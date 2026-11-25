@@ -2855,14 +2855,20 @@ export function tagUploadControls(): UploadSlot[] {
       const own = nameIn(chunks(anc, true));
       if (own) return own;
       // The rows above ours, nearest first, until one carries a control of its own.
+      // A status cell passed on the way (Name | Status | File: "Required" sits between the name
+      // and the control) is this slot's too — it was read and dropped for naming nothing (widget
+      // corpus, a requirements table).
+      let between = false;
       for (let sib = anc.previousElementSibling; sib; sib = sib.previousElementSibling) {
         if (isUpload(sib)) return null;
-        const got = nameIn(chunks(sib, false));
+        const sibChunks = chunks(sib, false);
+        const got = nameIn(sibChunks);
         if (got) {
           // A status cell in the row that names the slot, or in our own row, marks it tracked.
           const ownStatus = chunks(anc, false).some((s) => REQUIRED_STATUS.test(s));
-          return { heading: got.heading, required: got.required || ownStatus };
+          return { heading: got.heading, required: got.required || ownStatus || between };
         }
+        if (sibChunks.some((s) => REQUIRED_STATUS.test(s))) between = true;
       }
       if (!anc.parentElement || anc.parentElement.children.length !== 1) depth++;
     }
@@ -2877,7 +2883,9 @@ export function tagUploadControls(): UploadSlot[] {
   // and `required` adds the row's own status word.
   function deriveLabel(el: Element): { label: string; heading?: string; required: boolean } {
     const read = deriveOwnLabel(el);
-    if (!namesNoDocument(read)) return { label: read, heading: read.trim(), required: false };
+    // The label is the slot's own; the row's status word still says whether the portal tracks it
+    // as required (a requirements table whose name cell the label read directly).
+    if (!namesNoDocument(read)) return { label: read, heading: read.trim(), required: requirementRow(el)?.required === true };
     const owned = owningHeading(el);
     if (owned !== null) return { label: owned, heading: owned, required: false };
     const row = requirementRow(el);
