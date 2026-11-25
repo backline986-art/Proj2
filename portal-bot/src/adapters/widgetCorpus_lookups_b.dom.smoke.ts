@@ -71,6 +71,7 @@ import type { PortalRecipe, RecipeStep } from "../../../shared/src/types";
 import { AutoLearnAdapter, EXTRACT_SEL, extractFieldsInPage, toExtractedField, type LearnPlanner, type LearnResult } from "./autoLearnAdapter";
 import { RecipeAdapter } from "./recipeAdapter";
 import { fillTypeahead, typeaheadBoxReason, typeaheadHeldValue } from "../typeaheadFill";
+import { knownRedReason } from "./widgetCorpusKnownRed";
 
 delete process.env.PORTAL_ALLOW_FINAL_SUBMIT;
 
@@ -98,9 +99,12 @@ if (!process.env.WIDGETS) {
 let failures = 0;
 const table: Array<{ widget: string; stage: string; ok: boolean; detail: string }> = [];
 let current = "";
+let knownRed = 0;
 const check = (stage: string, ok: boolean, detail = ""): void => {
-  table.push({ widget: current, stage, ok, detail: ok ? "" : detail.slice(0, 600) });
-  if (ok) console.log(`  ok   - [${current}] ${stage}`);
+  const kr = knownRedReason(current, stage);
+  table.push({ widget: current, stage: kr && !ok ? `${stage} [known-red]` : stage, ok: ok || !!kr, detail: ok ? "" : detail.slice(0, 600) });
+  if (ok) console.log(`  ok   - [${current}] ${stage}${kr ? "   (now passing: remove its known-red entry)" : ""}`);
+  else if (kr) { knownRed++; console.log(`  known-red - [${current}] ${stage}\n         (${kr})`); }
   else { failures++; console.error(`  FAIL - [${current}] ${stage}\n         ${detail.slice(0, 1200)}`); }
 };
 

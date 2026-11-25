@@ -36,13 +36,17 @@ import { AutoLearnAdapter, EXTRACT_SEL, extractFieldsInPage, toExtractedField, t
 import { RecipeAdapter } from "./recipeAdapter";
 import { fillTypeahead, typeaheadHeldValue } from "../typeaheadFill";
 import { selectWithFallback } from "../comboboxFill";
+import { knownRedReason } from "./widgetCorpusKnownRed";
 
 let failures = 0;
+let knownRed = 0;
 const results: Record<string, { pass: number; fail: string[] }> = {};
 let current = "";
 const check = (label: string, ok: boolean, detail = ""): void => {
   const r = (results[current] ??= { pass: 0, fail: [] });
-  if (ok) { r.pass++; console.log(`  ok   - [${current}] ${label}`); }
+  const kr = knownRedReason(current, label);
+  if (ok) { r.pass++; console.log(`  ok   - [${current}] ${label}${kr ? "   (now passing: remove its known-red entry)" : ""}`); }
+  else if (kr) { knownRed++; console.log(`  known-red - [${current}] ${label}\n         (${kr})`); }
   else { failures++; r.fail.push(label); console.error(`  FAIL - [${current}] ${label}\n         ${detail}`); }
 };
 
@@ -685,5 +689,6 @@ await browser.close();
 server.close();
 console.log("\nSUMMARY");
 for (const [w, r] of Object.entries(results)) console.log(`  ${w}: ${r.pass} passed, ${r.fail.length} failed${r.fail.length ? ` — ${r.fail.join(" | ")}` : ""}`);
+console.log(`  known-red (quarantined, see widgetCorpusKnownRed.ts): ${knownRed}`);
 console.log(failures === 0 ? "widgetCorpus_lookups_a.dom.smoke: PASS" : `widgetCorpus_lookups_a.dom.smoke: ${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);

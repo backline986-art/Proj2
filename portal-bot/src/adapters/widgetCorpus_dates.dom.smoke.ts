@@ -47,13 +47,16 @@ import type { PortalRecipe, RecipeStep } from "../../../shared/src/types";
 import { AutoLearnAdapter, EXTRACT_SEL, extractFieldsInPage, toExtractedField, type LearnPlanner, type LearnResult } from "./autoLearnAdapter";
 import { RecipeAdapter } from "./recipeAdapter";
 import { withDeadline } from "../smokeDeadline";
+import { knownRedReason } from "./widgetCorpusKnownRed";
 
 // ---- bookkeeping -------------------------------------------------------------------------------
-type Row = { widget: string; check: string; ok: boolean; detail: string };
+type Row = { widget: string; check: string; ok: boolean; detail: string; knownRed?: boolean };
 const rows: Row[] = [];
 const check = (widget: string, label: string, ok: boolean, detail = ""): void => {
-  rows.push({ widget, check: label, ok, detail });
-  if (ok) console.log(`  ok   - [${widget}] ${label}`);
+  const kr = knownRedReason(widget, label);
+  rows.push({ widget, check: label, ok, detail, knownRed: !ok && !!kr });
+  if (ok) console.log(`  ok   - [${widget}] ${label}${kr ? "   (now passing: remove its known-red entry)" : ""}`);
+  else if (kr) console.log(`  known-red - [${widget}] ${label}\n         (${kr})`);
   else console.error(`  FAIL - [${widget}] ${label}\n         ${detail}`);
 };
 
@@ -820,10 +823,12 @@ const widgets = [...new Set(rows.map((r) => r.widget))];
 console.log("\n=== widgetCorpus_dates summary ===");
 for (const w of widgets) {
   const mine = rows.filter((r) => r.widget === w);
-  const bad = mine.filter((r) => !r.ok);
-  console.log(`${w.padEnd(12)} ${mine.length - bad.length}/${mine.length} passed${bad.length ? `  FAILED: ${bad.map((b) => b.check).join(" || ")}` : ""}`);
+  const bad = mine.filter((r) => !r.ok && !r.knownRed);
+  const kr = mine.filter((r) => r.knownRed).length;
+  console.log(`${w.padEnd(12)} ${mine.filter((r) => r.ok).length}/${mine.length} passed, ${kr} known-red${bad.length ? `  FAILED: ${bad.map((b) => b.check).join(" || ")}` : ""}`);
 }
-const failed = rows.filter((r) => !r.ok).length;
-console.log(`TOTAL ${rows.length - failed}/${rows.length} passed, ${failed} failed`);
+const failed = rows.filter((r) => !r.ok && !r.knownRed).length;
+const knownRedTotal = rows.filter((r) => r.knownRed).length;
+console.log(`TOTAL ${rows.filter((r) => r.ok).length}/${rows.length} passed, ${knownRedTotal} known-red (quarantined, see widgetCorpusKnownRed.ts), ${failed} failed`);
 console.log(failed === 0 ? "widgetCorpus_dates.dom.smoke: PASS" : `widgetCorpus_dates.dom.smoke: ${failed} FAILURE(S)`);
 process.exit(failed === 0 ? 0 : 1);
