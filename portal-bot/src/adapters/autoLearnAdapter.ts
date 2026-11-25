@@ -16,7 +16,7 @@ import { usStateCode } from "../../../backend/src/usState";
 import { typeaheadMatchMode, type TypeaheadSite } from "../typeaheadMatch";
 import { withoutLearnDataInSelectors, type LearnIdentity } from "../learnDataInSelectors";
 import { assertFilerIdentityHeld, FilerIdentityStop, filerIdentityFieldForSelect, filerIdentityStopMessage, selectFilerIdentity } from "../filerIdentitySelect";
-import { detectChallengeFrame, frameSelectorFor, maskId, readbackMatches, redactCaptureText, redactStatusText, safeAction, sleep, smartWait, waitForElement, waitForInteractiveControls } from "../safeAction";
+import { browserRefusesValue, detectChallengeFrame, frameSelectorFor, maskId, readbackMatches, redactCaptureText, redactStatusText, safeAction, sleep, smartWait, waitForElement, waitForInteractiveControls } from "../safeAction";
 import { clearSecretTags, secretMaskPatterns, tagSecretsForMask } from "../secretMask";
 import { applyFormatHint } from "../formatHint";
 import { scrapeReviewScreen as scrapeReviewScreenShared } from "../reviewScreenScraper";
@@ -15169,6 +15169,9 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         : String((await loc.inputValue().catch(() => "")) ?? "").trim();
       if (!v) return false;
       if (/^(please select|select\.\.\.|-- ?select|choose)/i.test(v)) return false;
+      // The browser itself will refuse what the control holds (out of range, against its pattern):
+      // the form will not post it — not held (browserRefusesValue, replay's fillHeld reads the same).
+      if (a.fillStrategy !== "typeahead" && await browserRefusesValue(loc)) return false;
       // When we have the literal we filled, a non-empty value that matches is best; but a
       // non-empty value that DIFFERS is still "filled" (the portal may reformat dates/numbers),
       // so we only treat truly-empty as a miss. readbackMatches is used opportunistically.
