@@ -22,18 +22,25 @@ const DIALOG = "a dialog the walk's own advance opened is dismissed as a stray p
 
 export const WIDGET_CORPUS_KNOWN_RED: KnownRedEntry[] = [
   // lookups set A
-  { widget: /^(select2|chosen)$/, check: /^(direct|diagnostic: once given|learn: the job's address is picked|learn: the lookup step is recorded|replay: a recorded lookup step|learn near-miss: the miss is said)/, reason: SELECT_OPEN },
+  { widget: /^(select2|chosen)$/, check: /^(direct|learn: the job's address is picked|learn: the lookup step is recorded|replay: a recorded lookup step|learn near-miss: the miss is said)/, reason: SELECT_OPEN },
+  { widget: /^select2$/, check: /^diagnostic: once given/, reason: SELECT_OPEN },
   // lookups set B
-  { widget: /^react-select$/, check: /^(fill: |learn: recorded as ONE typeahead|learn: nothing reported as not picked|replay: a recorded step)/, reason: PICK_EMPTIES_BOX },
+  { widget: /^react-select$/, check: /^(fill: (fillTypeahead picks|typeaheadHeldValue reads)|learn: recorded as ONE typeahead|learn: nothing reported as not picked|replay: a recorded step)/, reason: PICK_EMPTIES_BOX },
   { widget: /^Kendo ComboBox$/, check: /^(classify: |learn: recorded as ONE typeahead)/, reason: LABEL_KEY },
   // dates
-  { widget: /^flatpickr$/, check: /^(learn \(|replay \(|near-miss learn: the LEARNER names it)/, reason: DATE_READONLY },
+  { widget: /^flatpickr$/, check: /^(learn \((US|ISO)[^)]*\): (the form POSTS|a date step is recorded|the date that did not go in|finished within 90 s)|replay \((US|ISO)[^)]*\): the (form POSTS|read-back says held)|near-miss learn: the LEARNER names it)/, reason: DATE_READONLY },
   { widget: /^threeselect$/, check: /^(learn: the parts are BOUND|replay of the recorded steps for ANOTHER job|near-miss learn: the Year step)/, reason: DATE_SPLIT },
-  { widget: /^(native|bootstrap|jqueryui|masked)$/, check: /(the LEARNER names it|named by the LEARNER|refused value is NOT recorded|finished within 90 s)/, reason: DATE_NAMING },
-  { widget: /^(native|bootstrap|jqueryui|masked)$/, check: /^(learn \((ISO|US)[^)]*\): the form POSTS|learn \((ISO|US)\): a date step is recorded|replay \((ISO|US)[^)]*\): the (form POSTS|read-back says held)|DD\/MM\/YYYY box given)/, reason: DATE_FORMAT },
-  { widget: /^(bootstrap|jqueryui|masked)$/, check: /^near-miss (replay: the step is NOT verified|learn: the refusal reaches the result)/, reason: DATE_PAGE_MARK },
+  // native takes ISO only: the US value is the format gap; the other three take US: ISO is the gap.
+  { widget: /^native$/, check: /^(learn \(US[^)]*\): the form POSTS|learn \(US\): (a date step is recorded|finished within 90 s)|replay \(US[^)]*\): the (form POSTS|read-back says held))/, reason: DATE_FORMAT },
+  { widget: /^(bootstrap|jqueryui|masked)$/, check: /^(learn \(ISO[^)]*\): the form POSTS|replay \(ISO[^)]*\): the form POSTS)/, reason: DATE_FORMAT },
+  { widget: /^masked$/, check: /^(replay \(ISO\): the read-back says held|DD\/MM\/YYYY box given the job's MM\/DD)/, reason: DATE_FORMAT },
+  { widget: /^native$/, check: /^(learn \(US\): the date that did not go in|near-miss learn: (the LEARNER names it|a refused value is NOT recorded))/, reason: DATE_NAMING },
+  { widget: /^(bootstrap|jqueryui|masked)$/, check: /^(learn \(ISO\): (the date that did not go in|a value the control refused is NOT recorded)|near-miss learn: (the LEARNER names it|a refused value is NOT recorded))/, reason: DATE_NAMING },
+  { widget: /^(bootstrap|jqueryui|masked)$/, check: /^near-miss replay: the step is NOT verified/, reason: DATE_PAGE_MARK },
+  { widget: /^jqueryui$/, check: /^near-miss learn: the refusal reaches the result/, reason: DATE_PAGE_MARK },
   // uploads and wizards
-  { widget: /^(dz|dzclick)$/, check: /^(learn|replay|near miss)/, reason: DROPZONE },
+  { widget: /^dz$/, check: /^(learn|replay)/, reason: DROPZONE },
+  { widget: /^dzclick$/, check: /^(learn|replay|near miss)/, reason: DROPZONE },
   { widget: /^imm$/, check: /^near miss \(learn\): the server REFUSES the file/, reason: UPLOAD_NET },
   { widget: /^confirm$/, check: /^(learn: roof picked|learn: the recipe records BOTH clicks|replay: Next, the modal|near miss \((learn|replay)\) EXERCISED)/, reason: DIALOG },
 ];
