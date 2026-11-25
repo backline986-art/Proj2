@@ -147,6 +147,10 @@ export function suggestionText(raw: unknown): string {
   if (!t || NOT_A_SUGGESTION.test(t)) return "";
   // A status row that is a no-match sentence and names no house number is not an address.
   if (noMatchSaid(t) && !/\d/.test(t)) return "";
+  // …nor is one that OPENS with the no-match words, even when it echoes the query back (widget
+  // corpus: a select-replacement's "No results match 4821 W Example Dr, …" was read as the job's
+  // address and clicked). An address never begins "No results" / "No matches" / "Nothing found".
+  if (noMatchSaid(t) && /^(?:no\s+(?:results?|matches|match(?:ing)?|suggestions?|records?|addresses|propert(?:y|ies)|locations?|parcels?)\b|nothing\s+found\b|0\s+results?\b)/i.test(t)) return "";
   return t.slice(0, 200);
 }
 
