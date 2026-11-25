@@ -7306,7 +7306,7 @@ export class RecipeAdapter extends BasePortalAdapter {
     // take the city's row for a structural filing). bindRecipeForReplay writes it into the field
     // values for THIS project and track — the recipe's own recorded row means nothing here.
     const issuingAgency = String(this.fieldValues.issuingAgency ?? "").trim();
-    const { ranked, rejected, preference } = rankAddressVersions(rows.map((r: { key: string; text: string }) => r.text), {
+    const { ranked, rejected, preference, nearDirection } = rankAddressVersions(rows.map((r: { key: string; text: string }) => r.text), {
       city: this.fieldValues.city,
       zip: this.fieldValues.zip,
       homeownerName: this.fieldValues.homeownerName,
@@ -7321,7 +7321,9 @@ export class RecipeAdapter extends BasePortalAdapter {
     // How many the grid offered, always — "which row did it pick" is unanswerable otherwise.
     this.agingNotes.push(`address grid: ${rows.length} result(s) offered for ${String(this.fieldValues.city ?? "(no city)")} ${String(this.fieldValues.zip ?? "")}`.slice(0, 140));
     if (ranked.length === 0) {
-      this.driftWarnings.push(`address grid: none of ${rows.length} result(s) are in ${this.fieldValues.city ?? "(no city)"} ${this.fieldValues.zip ?? ""} — refusing to open an application against another property`);
+      this.driftWarnings.push(nearDirection.length
+        ? `address grid: only another street direction is listed (${nearDirection.slice(0, 3).map((t: string) => `"${t}"`).join(", ")}) for ${String(this.fieldValues.street ?? "")} — a person must say whether it is this job's property; refusing to pick it`
+        : `address grid: none of ${rows.length} result(s) are in ${this.fieldValues.city ?? "(no city)"} ${this.fieldValues.zip ?? ""} — refusing to open an application against another property`);
       return false;
     }
     if (preference.note) this.agingNotes.push(`address version: ${preference.note}`.slice(0, 300));

@@ -210,18 +210,42 @@ function suffixAfterWords(text: string, key: SiteKey): string {
 
 type Verdict = { kind: "exact" } | { kind: "near"; why: string } | { kind: "other" };
 
-/** How one suggestion fits the job's site key. */
-function fitSuggestion(text: string, key: SiteKey, city: string, projectStreet: string): Verdict {
+/** THE STREET LINE of one text against the job's key: "other" (another house number, other street
+ *  words, another suffix where both write one), "dirs" (the same line under another directional), or
+ *  "same". fitSuggestion's street half, and the whole of sameStreetLine. */
+function streetLineCompare(text: string, key: SiteKey, city: string, projectStreet: string): { verdict: "other" | "dirs" | "same"; part: string; rk: SiteKey | null } {
   const part = keyable(addressPart(text, key.house));
   const rk = siteKey({ street: part, city }, true);
-  if (!rk || rk.house !== key.house) return { kind: "other" };
+  if (!rk || rk.house !== key.house) return { verdict: "other", part, rk };
   // THE STREET NAME EXACTLY: rowFit only asks that the project's words appear in the row, so
   // "Example" would also fit "Example Ridge". A suggestion is picked on the same words in order.
-  if (rk.words.join(" ") !== key.words.join(" ")) return { kind: "other" };
+  if (rk.words.join(" ") !== key.words.join(" ")) return { verdict: "other", part, rk };
   // ...AND THE SAME SUFFIX when both write one (Court is not Drive), read where it is written.
   const ownSuffix = suffixAfterWords(keyable(streetLineOf(projectStreet)), key);
   const theirSuffix = suffixAfterWords(part, rk);
-  if (ownSuffix && theirSuffix && ownSuffix !== theirSuffix) return { kind: "other" };
+  if (ownSuffix && theirSuffix && ownSuffix !== theirSuffix) return { verdict: "other", part, rk };
+  return { verdict: rk.dirs.join(" ") !== key.dirs.join(" ") ? "dirs" : "same", part, rk };
+}
+
+/**
+ * IS THIS ROW ON THE JOB'S STREET LINE? — the street half of the suggestion rule, for a results grid
+ * whose rows carry jurisdiction / owner / status columns the city and unit checks were never written
+ * for: the same house number, the same street words in order (not "Example Ridge Dr" for "Example
+ * Dr"), the same directional(s) (not "123 S" for "123 W"), the same suffix where both write one.
+ * "dirs" names the near miss of a directional so a caller can say it; null when the job's street has
+ * no house number and street name to compare (the caller keeps its own rule).
+ */
+export function streetLineVerdict(text: string, street: string | null | undefined, city?: string | null): "other" | "dirs" | "same" | null {
+  const key = siteKey({ street: keyable(String(street ?? "")), city: String(city ?? "") });
+  if (!key) return null;
+  return streetLineCompare(String(text ?? ""), key, String(city ?? ""), String(street ?? "")).verdict;
+}
+
+/** How one suggestion fits the job's site key. */
+function fitSuggestion(text: string, key: SiteKey, city: string, projectStreet: string): Verdict {
+  const line = streetLineCompare(text, key, city, projectStreet);
+  if (line.verdict === "other" || !line.rk) return { kind: "other" };
+  const { part, rk } = line;
   const fit = rowFit(part, key);
   const reasons: string[] = [];
   if (fit.fit === "other") {

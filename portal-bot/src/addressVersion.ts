@@ -34,6 +34,8 @@
 // pickAddressVersionLive, fieldValues.issuingAgency), the hand-coded Oregon adapter, and the
 // backend's decision to lend a recipe across agencies (recipeReplayBinding imports issuingAgencyRow).
 
+import { streetLineVerdict } from "../../shared/src/addressMatch";
+
 export interface AddressVersion {
   index: number;
   text: string;
@@ -150,7 +152,7 @@ export function rankAddressVersions(
      *  and "150 N CAPITOL BLVD, Boise ID 83702" — the job has no unit, so the second is its row). */
     street?: string;
   },
-): { ranked: AddressVersion[]; rejected: string[]; preference: AddressRowPreference } {
+): { ranked: AddressVersion[]; rejected: string[]; preference: AddressRowPreference; nearDirection: string[] } {
   const cityUpper = (opts.city || "").toUpperCase();
   const zip = (opts.zip || "").trim();
   const surname = (opts.homeownerName || "").trim().split(/\s+/).pop() || "";
@@ -170,6 +172,7 @@ export function rankAddressVersions(
   const agency = issuingAgencyRow(agencyName, { city: opts.city });
   const candidates: Array<{ index: number; text: string; upper: string }> = [];
   const rejected: string[] = [];
+  const nearDirection: string[] = [];
   for (let index = 0; index < rowTexts.length; index++) {
     const text = (rowTexts[index] || "").replace(/\s+/g, " ").trim();
     if (!text) continue;
@@ -177,6 +180,21 @@ export function rankAddressVersions(
     if (!((cityUpper && upper.includes(cityUpper)) || (zip && text.includes(zip)))) { rejected.push(text.slice(0, 60)); continue; }
     if (streetNo && !new RegExp(`(^|[^0-9A-Za-z])${streetNo}(?![0-9])`, "i").test(text)) { rejected.push(text.slice(0, 60)); continue; }
     if (streetNo && streetCore.length && !carriesStreetName(text)) { rejected.push(text.slice(0, 60)); continue; }
+    // THE STREET LINE ITSELF, BY THE SHARED ADDRESS RULE (widget corpus, results-table lookups): the
+    // word test above drops directionals and lets extra street words through, so "4821 S …" and
+    // "4821 W … RIDGE DR" passed for a "4821 W … DR" job and the grid opened a stranger's house.
+    // streetLineVerdict (shared/src/addressMatch) is the type-ahead pick's own street rule — house,
+    // words in order, directional(s), suffix. Another street line is never a version of this
+    // property; the same line under another directional is a near miss, never ranked, and named
+    // (`nearDirection`) so the caller can say it. Unkeyable job street: the rules above stand.
+    if (opts.street) {
+      const v = streetLineVerdict(text, opts.street, opts.city);
+      if (v === "other" || v === "dirs") {
+        rejected.push(text.slice(0, 60));
+        if (v === "dirs") nearDirection.push(text.slice(0, 80));
+        continue;
+      }
+    }
     candidates.push({ index, text, upper });
   }
   // The agency decides only when a row of this property NAMES it; otherwise no row is invented.
@@ -217,5 +235,5 @@ export function rankAddressVersions(
         + (contradicts ? `, whose pick is a ${top!.kind.toUpperCase()} row while ${agencyName} is a ${agency.kind}` : "");
     }
   }
-  return { ranked, rejected, preference: { basis: byAgency ? "agency" : "discipline", agencyUnmatched, contradicts, note } };
+  return { ranked, rejected, nearDirection, preference: { basis: byAgency ? "agency" : "discipline", agencyUnmatched, contradicts, note } };
 }

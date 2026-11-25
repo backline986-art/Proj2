@@ -11887,12 +11887,18 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     // The looked-up issuing agency for THIS learn's track decides the row when it is known
     // (addressVersion: City of Jefferson's permits are Marion County's — the discipline
     // convention would take the city's row for a structural learn).
-    const { ranked, rejected, preference } = rankAddressVersions(rows.map((r) => r.text), {
+    const { ranked, rejected, preference, nearDirection } = rankAddressVersions(rows.map((r) => r.text), {
       city: id.city, zip: id.zip, homeownerName: id.homeownerName, isElectrical: id.isElectrical === true,
       issuingAgency: id.issuingAgency ?? undefined,
+      // The job's street line, as the dialog pass and replay give it: without it the first row in
+      // the job's city / ZIP won (widget corpus: a neighbouring street, another directional).
+      street: this.typeaheadSite.street || undefined,
     });
     if (ranked.length === 0) {
-      this.debug?.event({ type: "address_row_refused", why: "no result is this project's property", rejected: rejected.slice(0, 3).join(" | ").slice(0, 200) });
+      // A listed near miss (the job's line under another directional) is a question for a person,
+      // named here; the walk does not pick it.
+      if (nearDirection.length) this.addressRowRefusal = `the address list shows ${nearDirection.slice(0, 3).map((t) => `"${t}"`).join(", ")} — the street direction differs from the project's (${this.typeaheadSite.street}); a person must say whether it is this job's property`;
+      this.debug?.event({ type: "address_row_refused", why: nearDirection.length ? "only another street direction is listed" : "no result is this project's property", rejected: rejected.slice(0, 3).join(" | ").slice(0, 200) });
       return false;
     }
     if (preference.contradicts) {
