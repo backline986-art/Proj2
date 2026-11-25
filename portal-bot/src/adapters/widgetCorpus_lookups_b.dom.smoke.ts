@@ -97,12 +97,12 @@ if (!process.env.WIDGETS) {
 }
 
 let failures = 0;
-const table: Array<{ widget: string; stage: string; ok: boolean; detail: string }> = [];
+const table: Array<{ widget: string; stage: string; ok: boolean; knownRed?: boolean; detail: string }> = [];
 let current = "";
 let knownRed = 0;
 const check = (stage: string, ok: boolean, detail = ""): void => {
   const kr = knownRedReason(current, stage);
-  table.push({ widget: current, stage: kr && !ok ? `${stage} [known-red]` : stage, ok: ok || !!kr, detail: ok ? "" : detail.slice(0, 600) });
+  table.push({ widget: current, stage, ok, knownRed: !ok && !!kr, detail: ok ? "" : detail.slice(0, 600) });
   if (ok) console.log(`  ok   - [${current}] ${stage}${kr ? "   (now passing: remove its known-red entry)" : ""}`);
   else if (kr) { knownRed++; console.log(`  known-red - [${current}] ${stage}\n         (${kr})`); }
   else { failures++; console.error(`  FAIL - [${current}] ${stage}\n         ${detail.slice(0, 1200)}`); }
@@ -924,8 +924,9 @@ console.log("\nSUMMARY");
 const widgets = [...new Set(table.map((r) => r.widget))];
 for (const w of widgets) {
   const rows = table.filter((r) => r.widget === w);
-  const bad = rows.filter((r) => !r.ok);
-  console.log(`  ${w}: ${rows.length - bad.length}/${rows.length} passed${bad.length ? ` — failing: ${bad.map((b) => b.stage).join(" | ")}` : ""}`);
+  const bad = rows.filter((r) => !r.ok && !r.knownRed);
+  const kr = rows.filter((r) => r.knownRed).length;
+  console.log(`  ${w}: ${rows.filter((r) => r.ok).length}/${rows.length} passed, ${kr} known-red${bad.length ? ` — failing: ${bad.map((b) => b.stage).join(" | ")}` : ""}`);
 }
 console.log(failures === 0 ? "widgetCorpus_lookups_b.dom.smoke: PASS" : `widgetCorpus_lookups_b.dom.smoke: ${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);
