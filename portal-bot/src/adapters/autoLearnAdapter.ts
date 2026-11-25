@@ -6353,10 +6353,15 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     if (!page || typeof page.evaluate !== "function") return null;
     // The lookup words are the SHARED predicate's, asked in the page (never a second list here).
     if (opts.lookups) await page.evaluate(PORTAL_SAFETY_IN_PAGE_SOURCE).catch(() => null);
-    const raw = await page.evaluate((src: { lookups: boolean; global: string; answered: Array<{ id: string; label: string; holds: boolean }> }) => {
+    const raw = await page.evaluate((src: { lookups: boolean; global: string; answered: Array<{ id: string; label: string; holds: boolean }>; street: string }) => {
       // NO named functions in here: keepNames wraps them in __name, which the page may lack.
       type Sec = { key: number; heading: string; instruction: string; text: string; addNewId: string; selectId: string; editId: string; hasAddNew: boolean; hasEdit: boolean; lookups: Array<{ lookupKey: number; id: string; label: string; role: "link" | "button" }>; requiredBlank: string[]; typedTotal: number; typedBlank: number; addressTyped: boolean; typedLabels: string[]; typeaheadAnswered: string[]; searchOnlyFilled: number; hiddenNamed: number; hiddenNamedFilled: number };
       const out: Sec[] = [];
+      // The job's street line as a house number and its first street word (directionals skipped),
+      // for the one-line address box below. Empty when the job's street has no number.
+      const jobToks = String(src.street || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(Boolean);
+      const oneLineHouse = jobToks.length && /^\d+[a-z]?$/.test(jobToks[0]) ? jobToks[0] : "";
+      const oneLineWord = oneLineHouse ? (jobToks.slice(1).find((t) => !/^(n|s|e|w|ne|nw|se|sw|north|south|east|west|northeast|northwest|southeast|southwest)$/.test(t)) || "") : "";
       const containers: Element[] = [];
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const ps = (globalThis as any)[src.global];
@@ -6457,6 +6462,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         }
         let streetBoxes = 0;
         let streetBlank = 0;
+        let oneLineAddress = false;
         for (const el of Array.from(c.querySelectorAll("input, select, textarea"))) {
           const type = String(el.getAttribute("type") || "").toLowerCase();
           if (type === "hidden" && el.getAttribute("name")) {
@@ -6478,6 +6484,17 @@ export class AutoLearnAdapter extends BasePortalAdapter {
               if (tag === "input" && !el.getAttribute("name") && !el.getAttribute("form")) out[i].searchOnlyFilled++;
             }
             if (/\b(street|house)\s*(no\.?|number|#|num)\b|\bstreet\s*name\b/i.test(lbl)) { streetBoxes++; if (!val) streetBlank++; }
+            // A ONE-LINE ADDRESS BOX HOLDING THE JOB'S STREET LINE is the address typed too (widget
+            // corpus, a search box + results table): only the split Street No. / Street Name pair
+            // counted, so the section's Search went to the company search, which rolled its steps
+            // back — the Search press was never recorded and replay could not pass the page. The
+            // box holds the job's house number AND its first street word (directionals skipped), and
+            // it is a SEARCH box — it posts nothing itself (no name, no form attribute), so a contact
+            // section's own mailing-address line (which posts) never makes its lookup an address search.
+            else if (val && oneLineHouse && oneLineWord && tag === "input" && !el.getAttribute("name") && !el.getAttribute("form")) {
+              const toks = val.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ");
+              if (toks.includes(oneLineHouse) && toks.includes(oneLineWord)) oneLineAddress = true;
+            }
             // A box a type-ahead pick answered is not a blank, though the portal may show the pick
             // outside it and leave the box itself empty.
             if (el.hasAttribute("data-al-ta-picked")) out[i].typeaheadAnswered.push(lbl || out[i].heading);
@@ -6495,10 +6512,10 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             if (!out[i].requiredBlank.includes(out[i].heading)) out[i].requiredBlank.push(out[i].heading);
           }
         }
-        out[i].addressTyped = streetBoxes >= 2 && streetBlank === 0;
+        out[i].addressTyped = (streetBoxes >= 2 && streetBlank === 0) || (streetBoxes === 0 && oneLineAddress);
       }
       return out;
-    }, { lookups: !!opts.lookups, global: PORTAL_SAFETY_GLOBAL, answered: opts.typeaheadAnswered ?? [] }).catch(() => null);
+    }, { lookups: !!opts.lookups, global: PORTAL_SAFETY_GLOBAL, answered: opts.typeaheadAnswered ?? [], street: String(this.typeaheadSite?.street ?? "") }).catch(() => null);
     return Array.isArray(raw) ? raw : null;
   }
 
