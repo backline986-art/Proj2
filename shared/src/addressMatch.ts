@@ -231,14 +231,19 @@ function streetLineCompare(text: string, key: SiteKey, city: string, projectStre
  * IS THIS ROW ON THE JOB'S STREET LINE? — the street half of the suggestion rule, for a results grid
  * whose rows carry jurisdiction / owner / status columns the city and unit checks were never written
  * for: the same house number, the same street words in order (not "Example Ridge Dr" for "Example
- * Dr"), the same directional(s) (not "123 S" for "123 W"), the same suffix where both write one.
- * "dirs" names the near miss of a directional so a caller can say it; null when the job's street has
- * no house number and street name to compare (the caller keeps its own rule).
+ * Dr"), the same directional(s) where BOTH write one (not "123 S" for "123 W"), the same suffix where
+ * both write one. "dirs" names that near miss so a caller can say it. A row that writes NO directional
+ * for a job that has one (or the reverse) is not a conflict here: grids routinely drop it ("33 BROADWAY
+ * AVE … CITY APPLICATIONS" for "33 N Broadway Ave", accelaStep1Lookups), and the grid's city / ZIP
+ * rule still applies. null when the job's street has no house number and street name to compare (the
+ * caller keeps its own rule).
  */
 export function streetLineVerdict(text: string, street: string | null | undefined, city?: string | null): "other" | "dirs" | "same" | null {
   const key = siteKey({ street: keyable(String(street ?? "")), city: String(city ?? "") });
   if (!key) return null;
-  return streetLineCompare(String(text ?? ""), key, String(city ?? ""), String(street ?? "")).verdict;
+  const line = streetLineCompare(String(text ?? ""), key, String(city ?? ""), String(street ?? ""));
+  if (line.verdict === "dirs" && !(line.rk?.dirs.length && key.dirs.length)) return "same";
+  return line.verdict;
 }
 
 /** How one suggestion fits the job's site key. */
