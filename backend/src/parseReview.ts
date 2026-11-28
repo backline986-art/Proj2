@@ -170,7 +170,21 @@ export function sanitizeParseReview(raw: unknown, payload?: ParserPayload | null
 }
 
 function parseReviewIsEmpty(r: ParseReviewRecord): boolean {
-  return !r.flags.length && !r.uncertain.length && !r.missing.length && !r.conflicts.length && !r.visionPages.length && !r.pagesNotRead.length;
+  return !r.flags.length && !r.uncertain.length && !r.missing.length && !r.conflicts.length && !r.visionPages.length && !r.visionFields.length && !r.pagesNotRead.length;
+}
+
+/**
+ * VALUES READ FROM PICTURE PAGES ARE SAID, EVERYWHERE THE RECORD IS SHOWN. An image read is the
+ * weakest read there is (no text layer to check it against), and at an unattended door nobody saw
+ * it happen: a clean hybrid read used to save its picture-page values and show nothing. One
+ * sentence, the same in the review item, the project's parser summary and the dashboard panel
+ * (dashboard.js parseReviewPanelHtml carries the same words; parseReviewIntake.test pins them).
+ * "" when no field came from the image read.
+ */
+export function visionReadLine(review: Pick<ParseReviewRecord, "visionFields"> | null | undefined): string {
+  const n = review?.visionFields?.length ?? 0;
+  if (!n) return "";
+  return n === 1 ? "1 field was read from picture pages: check it against the sheet" : `${n} fields were read from picture pages: check them against the sheet`;
 }
 
 /** The counts normalize.ts prints in the project's parser summary. Nothing here ever reads as
@@ -185,6 +199,8 @@ export function parseReviewSummaryLines(review: ParseReviewRecord | null | undef
   if (review.conflicts.length) lines.push(`${review.conflicts.length} conflict(s) between readings`);
   if (review.pagesNotRead.length) lines.push(`${review.pagesNotRead.length} plan-set page(s) not read`);
   if (review.missing.length) lines.push(`${review.missing.length} field(s) no document states`);
+  const vision = visionReadLine(review);
+  if (vision) lines.push(vision);
   return lines;
 }
 
@@ -208,9 +224,15 @@ export function parseReviewFromExtraction(
     ...(extraction.outlinedTextPages ?? []).map((page) => ({ page, reason: "text drawn as outlines; a person reads this page" })),
     ...(extraction.planTextPagesNotRead ?? []).map((page) => ({ page, reason: "over the text read's length bound; not read" })),
   ];
+  // THE FIELDS THE IMAGE READ GAVE THIS JOB: the ones it SAVED. The merge already leaves out a field
+  // the text read answered; a withheld one is listed under `uncertain`, and one outside the save
+  // allowlist is on no project. (No payload: the caller's list as it stands.)
+  const held = (field: string) => { const v = payload?.[field]; return v != null && v !== "" && !(Array.isArray(v) && !v.length); };
+  const visionFields = (extraction.visionFields ?? []).filter((field) => !payload || held(field));
   // The model's notes are a review line only when the parse left something open: on a clean read
   // they are commentary, and a record that exists only to hold commentary would read as a problem.
-  const open = uncertain.length || pagesNotRead.length || (extraction.conflicts ?? []).length || extraction.imagePagesReadFailed;
+  // A value read from a picture page IS something open: the notes name the pages and say to verify.
+  const open = uncertain.length || pagesNotRead.length || (extraction.conflicts ?? []).length || extraction.imagePagesReadFailed || visionFields.length;
   return sanitizeParseReview({
     door,
     recordedAt: nowIso(),
@@ -218,7 +240,7 @@ export function parseReviewFromExtraction(
     uncertain,
     conflicts: (extraction.conflicts ?? []).map((c) => ({ field: c.field, readings: c.readings, note: c.note })),
     visionPages: extraction.visionPages ?? [],
-    visionFields: extraction.visionFields ?? [],
+    visionFields,
     pagesNotRead,
   }, payload);
 }
@@ -247,6 +269,11 @@ export function parseReviewNotice(review: ParseReviewRecord | null | undefined):
     const byReason = new Map<string, number[]>();
     for (const p of review.pagesNotRead) byReason.set(p.reason, [...(byReason.get(p.reason) ?? []), p.page]);
     parts.push(`Plan-set pages nobody read: ${[...byReason.entries()].slice(0, 6).map(([reason, pages]) => `${listPages(pages)} (${reason})`).join("; ")}.`);
+  }
+  const vision = visionReadLine(review);
+  if (vision) {
+    const where = review.visionPages.length ? `; page${review.visionPages.length === 1 ? "" : "s"} ${listPages(review.visionPages)}` : "";
+    parts.push(`${vision} (${review.visionFields.slice(0, 30).join(", ")}${review.visionFields.length > 30 ? `, and ${review.visionFields.length - 30} more` : ""}${where}).`);
   }
   return parts.join(" ").slice(0, 3000);
 }

@@ -495,6 +495,51 @@ await check("(8b) MUST-PASS: the lines the system writes, and a withheld street 
   assert.doesNotMatch(bare(JSON.stringify(own)), /7770004321/);
 });
 
+await check("(9a) MUST-PASS: a clean hybrid read at an unattended door SAYS which values came from picture pages — record, review item, parser summary and dashboard panel, in the same words", async () => {
+  const { visionReadLine } = await import("../src/parseReview");
+  const llm = {
+    async extractProjectFields(input: FakeInput) {
+      if (input.planPageImages) {
+        // dcKw agrees with the text read (the text read keeps it); contractorPhone is saved by no door.
+        return { provider: "claude", fields: { moduleListingAgency: sure("UL 61730", "datasheet", "LISTED TO UL 61730"), moduleVoc: sure(41.5, "datasheet", "Voc 41.5 V"), dcKw: sure(6.4), contractorPhone: sure("555-0100") }, lowConfidenceFields: [], notes: "image read" };
+      }
+      return { provider: "claude", fields: { street: sure("109 Test St", "PV-1", "Address: 109 Test St"), city: sure("Testville"), state: sure("ZZ"), zip: sure("00001"), dcKw: sure(6.4, "PV-1", "6.40 KW DC") }, lowConfidenceFields: [], notes: "text read" };
+    },
+  };
+  const placed = await placeIntakeJob(db, { client, files: [{ filename: "planset.pdf", content: await hybridSet(5, [4, 5]) }], extract: modelIntakeExtractor(db, llm as never), uploadedBy: "tester", source: "bulk_drop" });
+  assert.equal(placed.outcome, "created");
+  if (placed.outcome !== "created") return;
+  const review = snap(placed.projectId).parseReview;
+  assert.deepEqual([review.uncertain, review.conflicts, review.pagesNotRead], [[], [], []], "nothing else is open: this is the read that used to show nothing");
+  assert.deepEqual([...review.visionFields].sort(), ["moduleListingAgency", "moduleVoc"], "the fields the image read gave the job — not the one the text read kept, not one no door saves");
+  assert.deepEqual(review.visionPages, [4, 5]);
+  const line = "2 fields were read from picture pages: check them against the sheet";
+  assert.equal(visionReadLine(review), line);
+  assert.equal(visionReadLine({ visionFields: ["moduleVoc"] }), "1 field was read from picture pages: check it against the sheet");
+  const item = reviewItem(placed.projectId);
+  assert.equal(item?.status, "pending");
+  assert.ok(item!.notes.includes(`${line} (`) && /moduleListingAgency/.test(item!.notes) && /pages 4-5\)\.$/.test(item!.notes), item!.notes);
+  assert.equal(isCriticalReviewItem({ status: "pending", fieldName: item!.field_name, issueType: item!.issue_type }), false, "advisory: it never holds a gate");
+  assert.ok(placed.project.parserConfidenceSummary.includes(line), placed.project.parserConfidenceSummary);
+  assert.doesNotMatch(placed.project.parserConfidenceSummary, /without explicit review flags/);
+  // The dashboard panel: shown for a vision-only record, the sentence in its summary line.
+  const js = fs.readFileSync(path.join(REPO, "frontend", "dashboard.js"), "utf8");
+  const start = js.indexOf("function parseReviewPanelHtml(review) {");
+  const esc = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const plural = (n: number, w: string) => `${n} ${n === 1 ? w : `${w}s`}`;
+  const panel = new Function("esc", "plural", `${js.slice(start, js.indexOf("\n}\n", start) + 2)}; return parseReviewPanelHtml;`)(esc, plural) as (r: unknown) => string;
+  const html = panel(review);
+  assert.match(html, new RegExp(`<summary[^>]*>.*${line}.*</summary>`), "the panel's summary line says it");
+  assert.match(html, /<li><strong>moduleVoc<\/strong><\/li>/);
+  assert.match(html, /\(pages 4, 5\)/);
+  for (const fields of [["a"], ["a", "b", "<c>"]]) {
+    const only = panel({ door: "bulk_drop", visionFields: fields });
+    assert.ok(only.includes(visionReadLine({ visionFields: fields })), "the page's sentence is the backend's, at one field and at several");
+    assert.doesNotMatch(only, /<c>/);
+  }
+  assert.equal(panel({ door: "bulk_drop", visionFields: [] }), "");
+});
+
 console.log(`\nparseReviewIntake: ${passed} passed, ${failures} failed`);
 if (failures) { console.error(`FAIL - parseReviewIntake (${failures})`); process.exit(1); }
 console.log("ok - parseReviewIntake");

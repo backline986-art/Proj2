@@ -8636,7 +8636,12 @@ function parseReviewPanelHtml(review) {
   const unread = list(review.pagesNotRead);
   const missing = list(review.missing);
   const flags = list(review.flags);
-  const total = withheld.length + kept.length + conflicts.length + unread.length + missing.length;
+  // Values the image read gave this job (picture pages, no text layer to check them against). The
+  // sentence is the backend's own (parseReview.ts visionReadLine); parseReviewIntake.test pins the two equal.
+  const vision = list(review.visionFields);
+  const visionPages = list(review.visionPages);
+  const visionLine = !vision.length ? "" : vision.length === 1 ? "1 field was read from picture pages: check it against the sheet" : vision.length + " fields were read from picture pages: check them against the sheet";
+  const total = withheld.length + kept.length + conflicts.length + unread.length + missing.length + vision.length;
   if (!total && !flags.length) return "";
   const door = { parser_page: "the Parser page", email_intake: "email intake", bulk_drop: "a bulk drop" }[review.door] || "intake";
   const valueLine = (u) => `<li><strong>${esc(u.field)}</strong>${u.value ? `: ${esc(u.value)}` : ""} <span class="muted">${esc([u.kind, u.sheet, u.reason].filter(Boolean).join(" · "))}</span></li>`;
@@ -8649,6 +8654,7 @@ function parseReviewPanelHtml(review) {
     conflicts.length ? plural(conflicts.length, "conflict") : "",
     unread.length ? plural(unread.length, "page") + " not read" : "",
     missing.length ? plural(missing.length, "field") + " no document states" : "",
+    visionLine,
   ].filter(Boolean).join(" · ") || plural(flags.length, "review note");
   return `<details class="item" data-parse-review style="margin-bottom:.6rem"${withheld.length || unread.length ? " open" : ""}>
     <summary style="cursor:pointer"><strong>What the parser did not settle</strong> <span class="muted">(${esc(door)}) ${esc(summary)}</span></summary>
@@ -8656,6 +8662,7 @@ function parseReviewPanelHtml(review) {
     ${section("Plan-set pages nobody read", Object.keys(byReason).map((why) => `<li>Page${byReason[why].length === 1 ? "" : "s"} ${esc(byReason[why].join(", "))} <span class="muted">${esc(why)}</span></li>`))}
     ${section("The documents disagree", conflicts.map((c) => `<li><strong>${esc(c.field)}</strong>: ${esc(list(c.readings).map((r) => [r.value, r.sheet || r.source].filter(Boolean).join(" on ")).join(" vs "))} <span class="muted">${esc(c.note || "")}</span></li>`))}
     ${section("Saved as read, not confirmed", kept.map(valueLine))}
+    ${section(visionLine + (visionPages.length ? " (page" + (visionPages.length === 1 ? " " : "s ") + visionPages.join(", ") + ")" : ""), vision.map((f) => `<li><strong>${esc(f)}</strong></li>`))}
     ${section("No document states these", missing.map((m) => `<li><strong>${esc(m.field)}</strong> <span class="muted">${esc(m.why || "")}</span></li>`))}
     ${section("Parser review notes", flags.map((f) => `<li>${esc(f)}</li>`))}
   </details>`;
