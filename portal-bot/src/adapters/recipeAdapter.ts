@@ -3906,6 +3906,11 @@ export class RecipeAdapter extends BasePortalAdapter {
           const next = this.recipe.steps[stepIdx];
           const nextPicksAddress = !!next && (/data-al-row\s*=/.test(next.selector?.css ?? "") || /\baddress row:/i.test(String(next.note ?? "")));
           if (nextPicksAddress && await this.searchAddressAgain(this.page, stepIdx)) {
+            // AN UNPAINTED LIST IS NOT "NO LIST" (the rule the row picker applies): the first search's
+            // answer stands on the page until the new one paints. Wait, briefly, for rows to appear.
+            for (let waited = 0; waited < 8000 && (await listedAddressRowCount(this.page)) === 0; waited += 800) {
+              await this.page.waitForTimeout?.(800).catch(() => null);
+            }
             said = portalSaysNotServed(await visibleBodyText(this.page));
             reading = said ? await read() : null;
           }

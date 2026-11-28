@@ -110,7 +110,11 @@ const workLocation = (variant: string): string => `<!doctype html><html><head><t
     function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'); }
     function notice(){ return '<div class="ACA_Message_Notice"><span>' + SENTENCE + '</span></div>'; }
     function group(n, heading){
-      var h = '<div class="ACA_TabRow"><a href="#" onclick="return false;">&#9660;</a> <span>' + heading + '</span></div><div><table>';
+      // Two header shapes: a toggle link beside the name, and (odd groups) the header the #174 smoke
+      // records from a live Accela tenant — the name INSIDE the toggle, after an <img alt>.
+      var h = n % 2
+        ? '<div class="ServiceListGroupName"><a href="#" onclick="return false;"><img alt="Collapse" src="data:,"><span>' + heading + '</span></a></div><div class="ServiceItemList"><table>'
+        : '<div class="ACA_TabRow"><a href="#" onclick="return false;">&#9660;</a> <span>' + heading + '</span></div><div><table>';
       for (var i = 0; i < TYPES.length; i++) {
         var id = 'ctl00_PlaceHolderMain_serviceControl_rptAgency_ctl0' + n + '_cbListServices_' + i;
         h += '<tr><td><input type="checkbox" id="' + id + '" value="' + esc(heading + '/' + TYPES[i]) + '" onchange="ticked()"><label for="' + id + '">' + TYPES[i] + '</label></td></tr>';
@@ -144,16 +148,16 @@ const workLocation = (variant: string): string => `<!doctype html><html><head><t
       var no = document.getElementById('ctl00_PlaceHolderMain_StreetNo4Search').value.trim();
       var name = document.getElementById('ctl00_PlaceHolderMain_txtStreetName').value.trim();
       log('search', no + '|' + name);
+      var rows = no && name ? find(no, name) : [];
+      if (${JSON.stringify(AUTO_SELECTS.has(variant))} && rows.length === 1) {
+        // Answered AT ONCE (no list, no wait): the sentence is on the page when the click returns,
+        // so it is the replay's "not served" reading that meets it — not an empty-list wait.
+        document.getElementById('grid').innerHTML = '<span>Address found.</span>';
+        show(rows[0]);
+        return;
+      }
       document.getElementById('grid').innerHTML = '<span>Please wait...</span>';
-      setTimeout(function(){
-        var rows = no && name ? find(no, name) : [];
-        if (${JSON.stringify(AUTO_SELECTS.has(variant))} && rows.length === 1) {
-          document.getElementById('grid').innerHTML = '<span>Address found.</span>';
-          show(rows[0]);
-          return;
-        }
-        render(rows);
-      }, 250);
+      setTimeout(function(){ render(rows); }, 250);
     }
     function pick(id){
       log('pick', id);
