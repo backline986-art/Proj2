@@ -15,7 +15,7 @@
 // and never reaches the planner prompt (resolveRecipeFieldValues skips object values).
 import crypto from "node:crypto";
 import type { ParseReviewRecord, ParseReviewValue, ParserExtractionResponse, ParserPayload } from "../../shared/src/types";
-import { redactSecretValues } from "../../shared/src/portalSafety";
+import { redactDigitRuns, redactSecretValues } from "../../shared/src/portalSafety";
 import type { AppDb } from "./db";
 import { isPlannerSecretKey } from "./projectSecrets";
 import { nowIso } from "./time";
@@ -47,6 +47,45 @@ function secretsOf(payload: ParserPayload | null | undefined): unknown[] {
   return [p.account, p.meter, p.ubAccountNumber, p.ubMeterNumber, p.accountNumber, p.meterNumber];
 }
 
+/** What stands where a long number was (redactDigitRuns). No digit in it, so a second pass over a
+ *  saved record changes nothing (normalize.ts validates the record again on every save). */
+const NUMBER_WITHHELD = "[number withheld]";
+/** All a record ever says about an account / meter reading it does not carry. */
+const ANOTHER_READING = "another reading exists";
+const SECRET_NOT_KEPT = "the reading is not kept here: read it from the bill or the meter photo";
+/** A field value at most this long is a stated value (a zip, a size, a street line), not a narrative. */
+const SHORT_VALUE = 60;
+
+const digitsOf = (text: string): string => text.normalize("NFKC").replace(/\D/g, "");
+
+/**
+ * THE LONG NUMBERS THIS JOB STATES UNDER A NON-SECRET FIELD — the only ones prose may keep: each
+ * number in a short value of the payload (kW, watts, zip, the street number, a phone) and in the
+ * record's own non-secret readings (a withheld zip is shown as read, so prose repeating it says
+ * nothing new). Never a narrative field's text, never a value under a secret key, and never a
+ * number that IS one of the job's secrets.
+ */
+function knownNumbers(payload: ParserPayload | null | undefined, uncertain: unknown[], secrets: readonly unknown[]): Set<string> {
+  const known = new Set<string>();
+  const add = (value: unknown) => {
+    if (typeof value !== "string" && typeof value !== "number") return;
+    const text = String(value).trim();
+    if (!text || text.length > SHORT_VALUE) return;
+    for (const part of [text, ...(text.match(/\d[\d,.]*\d/g) ?? [])]) {
+      const digits = digitsOf(part);
+      if (digits.length >= 5) known.add(digits);
+    }
+  };
+  for (const [key, value] of Object.entries(payload ?? {})) {
+    if (key !== PARSE_REVIEW_KEY && !SECRET_FIELD.test(key)) add(value);
+  }
+  for (const entry of uncertain.map(obj)) {
+    if (!SECRET_FIELD.test(str(entry.field, 61))) add(entry.value);
+  }
+  for (const secret of secrets) known.delete(digitsOf(String(secret ?? "")));
+  return known;
+}
+
 /** Validate and bound a posted record. Returns null when there is nothing in it. */
 export function sanitizeParseReview(raw: unknown, payload?: ParserPayload | null): ParseReviewRecord | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -56,14 +95,29 @@ export function sanitizeParseReview(raw: unknown, payload?: ParserPayload | null
   // may quote it).
   const listed = [...arr(r.uncertain), ...arr(r.conflicts).flatMap((c) => arr(obj(c).readings).map((x) => ({ field: obj(c).field, value: obj(x).value })))]
     .map(obj).filter((e) => SECRET_FIELD.test(str(e.field, 61))).map((e) => e.value);
-  const scrub = scrubberFor([...secretsOf(payload), ...listed]);
+  const secrets = [...secretsOf(payload), ...listed];
+  const scrub = scrubberFor(secrets);
   const line = (v: unknown, cap: number) => scrub(str(v, cap));
-  // PROSE ABOUT A SECRET FIELD ("a smudged digit: … or …") can quote a reading that is neither the
-  // job's value nor the one listed, so no value-keyed scrub can find it: every digit run in a
-  // secret field's own reason / note goes.
-  const secretProse = (v: unknown, cap: number) => line(v, cap).replace(/\d[\d\s\-.]{2,}\d/g, "[withheld]");
+  // FREE PROSE CAN QUOTE AN ACCOUNT OR METER NUMBER NOBODY HOLDS AS A VALUE: the read returned no
+  // account field and quoted the digits in its notes, or in another field's reason or excerpt, or
+  // as "the other reading". No value-keyed scrub can find those, and no later one will (the project
+  // does not hold them as a secret). So every run of 5+ digits, separators ignored, leaves every
+  // prose line of EVERY field — unless it is exactly a number this job states under a non-secret
+  // field (knownNumbers: a zip, a wattage, a street number).
+  const known = knownNumbers(payload, arr(r.uncertain), secrets);
+  const prose = (v: unknown, cap: number) => redactDigitRuns(line(v, cap), (digits) => known.has(digits), () => NUMBER_WITHHELD);
+  // A SECRET FIELD'S OWN PROSE IS NEVER KEPT AT ALL ("a smudged digit: … or …"; a meter id is often
+  // letters and digits, which no digit rule finds). The record says only that the reading is not
+  // here and, when the prose quoted one or the documents disagree, that another reading exists.
+  const secretNote = (v: unknown, another = false) => {
+    const said = str(v, MAX.text);
+    return `${another || /\d/.test(said) || said.includes(ANOTHER_READING) ? `${ANOTHER_READING}; ` : ""}${SECRET_NOT_KEPT}`;
+  };
+  // A non-secret field's own READING is the thing a person must see (a withheld street, a zip): a
+  // short one is kept as read; a long one is prose and takes the prose rule.
+  const reading = (v: unknown) => (str(v, MAX.value).length <= SHORT_VALUE ? line(v, MAX.value) : prose(v, MAX.value));
   const pagesOf = (v: unknown) => [...new Set(arr(v).map(Number).filter((n) => Number.isInteger(n) && n > 0 && n < 100_000))].sort((a, b) => a - b).slice(0, MAX.pages);
-  const flags = [...new Set(arr(r.flags).map((f) => line(f, MAX.flagChars)).filter(Boolean))].slice(0, MAX.flags);
+  const flags = [...new Set(arr(r.flags).map((f) => prose(f, MAX.flagChars)).filter(Boolean))].slice(0, MAX.flags);
   const uncertain: ParseReviewValue[] = [];
   for (const entry of arr(r.uncertain).slice(0, MAX.values)) {
     const e = obj(entry);
@@ -72,16 +126,16 @@ export function sanitizeParseReview(raw: unknown, payload?: ParserPayload | null
     const secret = SECRET_FIELD.test(field);
     uncertain.push({
       field,
-      value: secret ? "" : line(e.value, MAX.value),
+      value: secret ? "" : reading(e.value),
       kind: str(e.kind, 24).toLowerCase().replace(/[^a-z_]/g, "") || "unsure",
-      reason: secret ? secretProse(e.reason, MAX.text) : line(e.reason, MAX.text),
-      sheet: line(e.sheet, 60),
-      excerpt: secret ? "" : line(e.excerpt, MAX.value),
+      reason: secret ? secretNote(e.reason, arr(r.conflicts).some((c) => str(obj(c).field, 61) === field)) : prose(e.reason, MAX.text),
+      sheet: prose(e.sheet, 60),
+      excerpt: secret ? "" : prose(e.excerpt, MAX.value),
       saved: e.saved === true,
     });
   }
   const missing = arr(r.missing).slice(0, MAX.values).map(obj)
-    .map((m) => ({ field: str(m.field, 61), why: line(m.why, MAX.text) }))
+    .map((m) => ({ field: str(m.field, 61), why: SECRET_FIELD.test(str(m.field, 61)) ? prose(m.why, MAX.text).replace(/\S*\d\S*/g, NUMBER_WITHHELD) : prose(m.why, MAX.text) }))
     .filter((m) => FIELD_ID.test(m.field));
   const conflicts = arr(r.conflicts).slice(0, MAX.conflicts).map(obj)
     .map((c) => {
@@ -89,14 +143,15 @@ export function sanitizeParseReview(raw: unknown, payload?: ParserPayload | null
       const secret = SECRET_FIELD.test(field);
       return {
         field,
-        readings: arr(c.readings).slice(0, MAX.readings).map(obj).map((x) => ({ value: secret ? "" : line(x.value, MAX.value), source: str(x.source, 40), sheet: line(x.sheet, 60) })),
-        note: secret ? secretProse(c.note, MAX.text) : line(c.note, MAX.text),
+        // The OTHER reading of a field is prose here: kept only when it is a number the job states.
+        readings: arr(c.readings).slice(0, MAX.readings).map(obj).map((x) => ({ value: secret ? "" : prose(x.value, MAX.value), source: str(x.source, 40).replace(/[^A-Za-z_ ]/g, ""), sheet: prose(x.sheet, 60) })),
+        note: secret ? secretNote(c.note, true) : prose(c.note, MAX.text),
       };
     })
     .filter((c) => FIELD_ID.test(c.field));
   const seenPages = new Set<number>();
   const pagesNotRead = arr(r.pagesNotRead).map(obj)
-    .map((p) => ({ page: Number(p.page), reason: line(p.reason, 200) }))
+    .map((p) => ({ page: Number(p.page), reason: prose(p.reason, 200) }))
     .filter((p) => Number.isInteger(p.page) && p.page > 0 && p.page < 100_000 && !seenPages.has(p.page) && Boolean(seenPages.add(p.page)))
     .sort((a, b) => a.page - b.page)
     .slice(0, MAX.pages);

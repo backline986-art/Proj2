@@ -426,6 +426,75 @@ await check("(7b) MUST-PASS: with a confident street the job is made WITHOUT the
   assert.doesNotMatch(bare(notes + JSON.stringify(s.parseReview)), /5550001234|778899/);
 });
 
+await check("(8a) MUST-NOT (rule 2): digits the read quotes OUTSIDE the account / meter field never reach the record or the review item; an account / meter's other reading is never stored", async () => {
+  const read = {
+    provider: "claude",
+    notes: "The bill shows acct 5550007777 and meter 44-556-677. The 11400 W inverter is at 10801 Test St, ZZ 00001.",
+    fields: {
+      street: sure("10801 Test St"), city: sure("Testville"), state: sure("ZZ"), zip: sure("00001"), invRatedPowerW: sure(11400), dcKw: sure(6.4),
+      busRating: low("200", "E-1", "ACCT 555/000/7777 MAIN 200A"),
+      roofMaterial: low("Comp shingle", "S-1", "METER 44–556–677 COMP SHINGLE 00001"),
+      meter: low("ZM-778899"),
+    },
+    lowConfidenceFields: ["busRating", "roofMaterial", "meter"],
+    uncertainties: [
+      { field: "busRating", kind: "inferred", reason: "the label sits beside account 555 000 7777; the 11400 W rating is on E-1" },
+      { field: "roofMaterial", kind: "inferred", reason: "see bill # 555-000-7777" },
+      { field: "meter", kind: "unreadable", reason: "could be ZM-778899 or ZM-77B-69K" },
+    ],
+    conflicts: [
+      { field: "account", readings: [{ value: "5550009991", source: "utility_bill", sheet: "bill" }, { value: "5550009992", source: "plan_set", sheet: "PV-1" }], note: "the bill says 5550009991, the plan set 5550009992, a stamp QX-9993-AB" },
+      { field: "dcKw", readings: [{ value: 6.4, source: "plan_set", sheet: "PV-1" }, { value: "5550008888", source: "utility_bill", sheet: "bill" }], note: "one reading is the account, 5550008888" },
+    ],
+  };
+  const placed = await placeIntakeJob(db, { client, files: [{ filename: "planset.pdf", content: await hybridSet(3, []) }], extract: async () => read as never, uploadedBy: "tester", source: "email_intake" });
+  assert.equal(placed.outcome, "created");
+  if (placed.outcome !== "created") return;
+  const review = snap(placed.projectId).parseReview;
+  const stored = JSON.stringify(review);
+  const notes = reviewItem(placed.projectId)!.notes;
+  assert.ok(review.flags.length === 1 && review.flags[0].includes("[number withheld]"), "the read's notes ARE kept (something is open), with the long numbers gone");
+  for (const text of [stored, notes]) {
+    assert.doesNotMatch(bare(text), /5550007777|44556677|5550008888|555000999/, "no quoted account / meter digits, whatever the separators");
+    assert.doesNotMatch(bare(text), /778899|77B69K|QX9993/i, "no reading of the meter, listed or alternate, digits or letters");
+  }
+  // MUST-PASS: the job's own non-secret numbers stay readable where the prose repeats them.
+  assert.match(review.flags[0], /The 11400 W inverter is at 10801 Test St, ZZ 00001\./);
+  const bus = review.uncertain.find((u: { field: string }) => u.field === "busRating");
+  assert.deepEqual([bus.value, bus.excerpt], ["200", "ACCT [number withheld] MAIN 200A"]);
+  assert.match(bus.reason, /the 11400 W rating is on E-1/);
+  assert.match(review.uncertain.find((u: { field: string }) => u.field === "roofMaterial").excerpt, /COMP SHINGLE 00001$/);
+  const meter = review.uncertain.find((u: { field: string }) => u.field === "meter");
+  assert.deepEqual([meter.value, meter.excerpt], ["", ""]);
+  assert.match(meter.reason, /^another reading exists; the reading is not kept here/);
+  const account = review.conflicts.find((c: { field: string }) => c.field === "account");
+  assert.match(account.note, /^another reading exists; the reading is not kept here/);
+  assert.ok(account.readings.every((r: { value: string }) => r.value === ""));
+  assert.deepEqual(review.conflicts.find((c: { field: string }) => c.field === "dcKw").readings.map((r: { value: string }) => r.value), ["6.4", "[number withheld]"]);
+  // An unrelated edit runs the validator again over the saved record: nothing more is lost.
+  const edited = updateProject(db, placed.projectId, { roofLayers: "1" }).project;
+  assert.deepEqual((edited.parserSnapshot as Record<string, any>).parseReview, review, "a second pass is a no-op");
+});
+
+await check("(8b) MUST-PASS: the lines the system writes, and a withheld street or zip, come through the number rule whole; it fails closed and is idempotent", () => {
+  const payload = { dcKw: 12.345, street: "10801 Test St", zip: "00001", sitePlanNotesText: "a long narrative field that happens to mention 7654321 is prose, not a stated value of the job" };
+  const posted = {
+    door: "bulk_drop", recordedAt: "2026-01-01T00:00:00.000Z",
+    flags: ["IMAGE-ONLY PAGES: pages 2, 4, 6, 8, 10 of this plan set carry no text layer.", "System size 12.345 kW at 10801 Test St 00001, 1,675 sq ft; narrative 7654321; fullwidth ５５５０００７."],
+    uncertain: [{ field: "street", value: "12345 Test St", kind: "unconfirmed", reason: "printed once: 12345 Test St", saved: false }],
+    pagesNotRead: [{ page: 9, reason: "over the 8-page cap" }, { page: 61, reason: "past the first 60 pages; text not read" }],
+  };
+  const record = sanitizeParseReview(posted, payload)!;
+  assert.equal(record.flags[0], posted.flags[0], "a page list is not a number");
+  assert.equal(record.flags[1], "System size 12.345 kW at 10801 Test St 00001, 1,675 sq ft; narrative [number withheld]; fullwidth [number withheld].");
+  assert.deepEqual([record.uncertain[0].value, record.uncertain[0].reason], ["12345 Test St", "printed once: 12345 Test St"], "the withheld street is readable");
+  assert.deepEqual(record.pagesNotRead.map((p) => p.reason), ["over the 8-page cap", "past the first 60 pages; text not read"]);
+  assert.deepEqual(sanitizeParseReview(record, payload), record, "idempotent");
+  // The job's own account is never a number prose may keep, even when another field repeats it.
+  const own = sanitizeParseReview({ flags: ["acct 77700-04321 on the bill"], uncertain: [] }, { account: "7770004321", parcelNumber: "7770004321" })!;
+  assert.doesNotMatch(bare(JSON.stringify(own)), /7770004321/);
+});
+
 console.log(`\nparseReviewIntake: ${passed} passed, ${failures} failed`);
 if (failures) { console.error(`FAIL - parseReviewIntake (${failures})`); process.exit(1); }
 console.log("ok - parseReviewIntake");
