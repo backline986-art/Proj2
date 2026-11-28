@@ -1156,7 +1156,9 @@ export function documentInventory(db: AppDb, project: ProjectRecord): DocumentIn
   // A doc type whose upload was the SAME FILE as another's (submissionDocuments.duplicateUploads) is
   // attached once, under the first type. Its row is FLAGGED rather than silently satisfied or
   // silently blocking: one datasheet can legitimately cover both (an AC module's sheet includes its
-  // microinverter), and a person confirms which.
+  // microinverter), and a person confirms which. That holds for one sheet the SPLITTER cut under two
+  // types as well (a combined MODULE / INVERTER sheet): both slots get the file, and the row still
+  // asks a person to confirm it covers the second product.
   const duplicates = new Map(duplicateUploads(projectDocsByType(db, project.id), splitCutFiles(db, project.id)).map((d) => [d.docType, d.sameAs]));
   const presence: DocPresence[] = required.map((item) => {
     const sameAs = duplicates.get(item.docType);
@@ -1167,7 +1169,9 @@ export function documentInventory(db: AppDb, project: ProjectRecord): DocumentIn
     // module data sheet as the inverter spec too because the sheet shows the integrated
     // microinverter's AC output and UL 1741 listing (docSplitter, the AC-module rule). The row says
     // which sheet covers it, so nobody looks for a standalone inverter sheet the set does not have.
-    if (item.docType === "inverter_spec" && p.present && p.via === "attached file" && uploads.inverter_spec) {
+    // This wording wins over "same file as module spec" for such a cut: the sheet itself was read as
+    // carrying the inverter, which is what the other wording asks a person to confirm.
+    if (item.docType === "inverter_spec" && p.present && (p.via === "attached file" || Boolean(sameAs)) && uploads.inverter_spec) {
       try {
         const cut = db.get<{ original_filename: string | null }>(
           "SELECT original_filename FROM project_documents WHERE project_id = ? AND doc_type = 'inverter_spec' AND source = 'split' AND stored_path = ?",

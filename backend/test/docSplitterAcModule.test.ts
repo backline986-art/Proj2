@@ -22,7 +22,7 @@ import "./_isolate"; // FIRST: runs in a temp cwd so docs never land in the repo
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+import { PDFDocument, StandardFonts } from "pdf-lib";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "doc-splitter-ac-module-test-"));
 process.env.AUTOPILOT_DB_PATH = path.join(tmpDir, "test.sqlite");
@@ -49,15 +49,26 @@ const run = (label: string, ok: boolean, detail = "") => {
 
 const titleBlock = (sheet: string, name: string) => ["ZZFIXTURE SOLAR CO  100 TEST ST", `SHEET NAME: ${name}`, `SHEET NUMBER: ${sheet}`];
 type Sheet = { lines: string[]; image?: boolean };
+// An image sheet carries a real RASTER (a pasted-in data sheet picture), as the splitter's image-only
+// test reads it: little body text AND a large picture. A drawn rectangle is not a picture.
+const { createCanvas } = await import("@napi-rs/canvas" as string);
+const RASTER_PNG: Buffer = (() => {
+  const cv = createCanvas(1000, 600);
+  const ctx = cv.getContext("2d");
+  ctx.fillStyle = "#d9d9d9";
+  ctx.fillRect(0, 0, 1000, 600);
+  return cv.toBuffer("image/png");
+})();
 // `tag` makes each plan set its own bytes: the read's note is keyed by them, and two fixtures built in
 // the same second would otherwise share one note.
 const mkPdf = async (sheets: Sheet[], tag: number): Promise<Buffer> => {
   const pdf = await PDFDocument.create();
   pdf.setTitle(`zzfixture plan set ${tag}`);
   const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const raster = sheets.some((s) => s.image) ? await pdf.embedPng(RASTER_PNG) : null;
   for (const s of sheets) {
     const page = pdf.addPage([1224, 792]);
-    if (s.image) page.drawRectangle({ x: 40, y: 120, width: 760, height: 620, color: rgb(0.85, 0.85, 0.85) });
+    if (s.image && raster) page.drawImage(raster, { x: 40, y: 120, width: 760, height: 456 });
     s.lines.forEach((line, i) => page.drawText(line, { x: 820, y: 740 - i * 20, size: 8, font }));
   }
   return Buffer.from(await pdf.save());
@@ -179,9 +190,22 @@ console.log("\nC. MUST STILL BLOCK: the read says a plain module sheet");
 }
 {
   const { id } = await projectWith([SLD, SITE, MODULE_TEXT], MICRO);
-  const result = await buildUtilityPackage(db, id, "all", { llm: fakeLlm({ [MODULE_PAGE]: { kind: "module_spec" } }) });
+  const llm = fakeLlm({ [MODULE_PAGE]: { kind: "module_spec", integratedInverter: true } });
+  const result = await buildUtilityPackage(db, id, "all", { llm });
   run("MUST-EXCLUDE: a text module sheet with no inverter evidence is not cut as the inverter spec", pagesOf(result, "inverter_spec") === "[]", JSON.stringify(result.parts.map((p) => [p.docType, p.pages])));
+  run("MUST-EXCLUDE: …and is not put to the page-index read: its text was read, a text sheet costs nothing new", llm.shown.length === 0, JSON.stringify(llm.shown));
+  run("…reconcile names nothing to read", (await reconcileSplitParts(db, id)).moduleSheetsToRead.length === 0);
   run("the gate holds the inverter row", inverterRow(id)?.present === false, JSON.stringify(inverterRow(id)));
+}
+{
+  // A data sheet with a full text layer AND a product picture is a text sheet, not an image-only one.
+  const body = ["MECHANICAL SPECIFICATION  FORMAT 1722 MM X 1134 MM X 30 MM  WEIGHT 21.3 KG  FRONT COVER TEMPERED GLASS",
+    "ELECTRICAL CHARACTERISTICS AT STC  PMAX 400 W  VOC 37.1 V  ISC 13.9 A  VMPP 31.0 V  IMPP 12.9 A  EFFICIENCY 20.5 %",
+    "TEMPERATURE COEFFICIENTS  PMAX -0.34 %/K  VOC -0.27 %/K  ISC 0.04 %/K  NOMINAL MODULE OPERATING TEMPERATURE 43 C"];
+  const { id } = await projectWith([SLD, SITE, { lines: [...MODULE_TEXT.lines, ...body], image: true }], MICRO);
+  const llm = fakeLlm({ [MODULE_PAGE]: { kind: "module_spec", integratedInverter: true } });
+  const result = await buildUtilityPackage(db, id, "all", { llm });
+  run("MUST-EXCLUDE: a text data sheet that also carries a picture is not put to the read", llm.shown.length === 0 && pagesOf(result, "inverter_spec") === "[]", JSON.stringify([llm.shown, result.parts.map((p) => [p.docType, p.pages])]));
 }
 
 // ---------------------------------------------------------------------------
@@ -254,7 +278,10 @@ console.log("\nF. A COMBINED MODULE / INVERTER SHEET fills both upload slots");
   run("the sheet is cut into both parts", pagesOf(result, "module_spec") === "[3]" && pagesOf(result, "inverter_spec") === "[3]", JSON.stringify(result.parts.map((p) => [p.docType, p.pages])));
   const picked = sub.submissionDocumentsByType(db, repo.getProjectDetail(db, id).project, null);
   run("MUST-PASS: both slots get a file", Boolean(picked.module_spec && picked.inverter_spec), JSON.stringify(Object.keys(picked)));
-  run("the gate row is an attached file, not 'attached once'", inverterRow(id)?.via === "attached file", String(inverterRow(id)?.via));
+  // Both slots get the file AND the row keeps main's prompt to a person (review of PR #303): a combined
+  // sheet is one file under two types, and someone confirms it covers the inverter.
+  run("the gate row is present and still asks a person to confirm the one sheet covers the inverter",
+    inverterRow(id)?.present === true && inverterRow(id)?.via === "same file as module spec — attached once; confirm it covers the inverter", String(inverterRow(id)?.via));
 }
 {
   // A person's byte-identical uploads are still one document.

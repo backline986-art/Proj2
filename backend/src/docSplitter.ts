@@ -770,6 +770,18 @@ async function classifyPlanSetPages(planSetPath: string, total: number, job?: Sp
       if (acModule.pages.length) {
         acModule.ask = [];
         byCategory.set("inverter_spec", acModule.pages.map((p) => p - 1));
+      } else if (acModule.ask.length) {
+        // ONLY AN IMAGE-ONLY SHEET IS PUT TO THE READ (review of PR #303). A module sheet with a text
+        // layer was read above, and its text did not show the inverter: asking a model about it is
+        // spend main never had, for an answer the text already gave. "Image-only" is the scanned-set
+        // reader's own predicate (little body text beside the title block AND a large raster). The
+        // page images cannot be sized → nothing is asked.
+        let imageOnly = new Set<number>();
+        try {
+          const { imageOnlyPages, rasterPixelsPerPage } = await import("./scannedPlanSet");
+          imageOnly = new Set(imageOnlyPages(pageTexts.slice(0, total), await rasterPixelsPerPage(new Uint8Array(fs.readFileSync(planSetPath)))));
+        } catch { imageOnly = new Set(); }
+        acModule.ask = acModule.ask.filter((p) => imageOnly.has(p));
       }
     }
   }
