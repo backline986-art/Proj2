@@ -20,6 +20,13 @@ export const SUFFIXES: Readonly<Record<string, string>> = {
   terrace: "ter", trl: "trl", trail: "trl", pkwy: "pkwy", parkway: "pkwy", hwy: "hwy", highway: "hwy", loop: "loop", sq: "sq",
   square: "sq", aly: "aly", alley: "aly", cv: "cv", cove: "cv", pt: "pt", point: "pt", run: "run", row: "row", walk: "walk", path: "path",
 };
+/** A STREET WORD, CANONICAL: a street-type word and its abbreviation are one word WHEREVER they stand
+ *  ("Highway 101" is "HWY 101"; "Hwy 20" is "HIGHWAY 20") — siteKey keeps a type word that LEADS the
+ *  name as a street word, so two spellings of it read as two streets. The table is SUFFIXES above,
+ *  which holds every pair of the repo's USPS table (backend/data/usps-street-abbreviations.json —
+ *  pinned by addressRowByJobAddress.test). Any other word is itself: a number or a letter after the
+ *  type ("HWY 10", "HWY 101A") is still another street. */
+export const streetWordCanon = (w: string): string => SUFFIXES[w] ?? w;
 // Exported (#236) so addressParse reads a unit designator and a state code with the same vocabulary.
 export const UNIT_WORD = /^(?:unit|apt|apartment|ste|suite|bldg|building|lot|space|spc|trlr|rm|room|fl|floor|no|num|number)$/;
 export const STATE =/^(?:al|ak|az|ar|ca|co|ct|de|fl|ga|hi|id|il|in|ia|ks|ky|la|me|md|ma|mi|mn|ms|mo|mt|ne|nv|nh|nj|nm|ny|nc|nd|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|vt|va|wa|wv|wi|wy|dc)$/;
@@ -219,7 +226,8 @@ function streetLineCompare(text: string, key: SiteKey, city: string, projectStre
   if (!rk || rk.house !== key.house) return { verdict: "other", part, rk };
   // THE STREET NAME EXACTLY: rowFit only asks that the project's words appear in the row, so
   // "Example" would also fit "Example Ridge". A suggestion is picked on the same words in order.
-  if (rk.words.join(" ") !== key.words.join(" ")) return { verdict: "other", part, rk };
+  // A type word that leads the name is compared canonically (streetWordCanon): "Highway" is "HWY".
+  if (rk.words.map(streetWordCanon).join(" ") !== key.words.map(streetWordCanon).join(" ")) return { verdict: "other", part, rk };
   // ...AND THE SAME SUFFIX when both write one (Court is not Drive), read where it is written.
   const ownSuffix = suffixAfterWords(keyable(streetLineOf(projectStreet)), key);
   const theirSuffix = suffixAfterWords(part, rk);
@@ -256,7 +264,7 @@ export interface LetteredStreet {
  *  [directional], then nothing, a unit, or the place (the given city, a state code, a ZIP). Only the
  *  part before the first comma is read. Anything else after the pair ("100 D St Louis Rd") is a
  *  longer street name, so it is not a lettered street. */
-export function letteredStreet(text: string | null | undefined, opts: { city?: string | null } = {}): LetteredStreet | null {
+export function letteredStreet(text: string | null | undefined, opts: { city?: string | null; row?: boolean } = {}): LetteredStreet | null {
   const raw = String(text ?? "");
   const line = raw.includes(",") ? raw.slice(0, raw.indexOf(",")) : raw;
   const toks = formKey(line.replace(/#/g, " unit ")).split(" ").filter(Boolean);
@@ -281,8 +289,22 @@ export function letteredStreet(text: string | null | undefined, opts: { city?: s
   if (!pair) return null;
   let next = at + 2;
   if (DIRECTIONAL.test(rest[next] ?? "")) { dirs.push(DIRECTION_CANON[rest[next]] ?? rest[next]); next++; }
+  const ends = (w: string): boolean => UNIT_WORD.test(w) || ZIP.test(w) || STATE.test(w) || Boolean(city && w === city);
   const tail = rest[next] ?? "";
-  if (tail && !(UNIT_WORD.test(tail) || ZIP.test(tail) || STATE.test(tail) || (city && tail === city))) return null;
+  if (tail && !ends(tail)) {
+    // ON A LIST ROW (`row`) the cells can run on with no comma: a description or the portal's own
+    // place word may follow the pair ("100 D AVE COUNTY APPLICATIONS TESTVILLE …", "100 D AVE
+    // RURALAREA OR 00001"). Words are let through UP TO THE PLACE (a ZIP, a state code, the city, a
+    // unit) — but never another street type, another single letter or a number ("100 D ST LOUIS RD"
+    // is a longer street name), and never when the street line ends first: a word the portal kept
+    // inside the line ("100 D AVE EXTENSION, TESTVILLE") is part of the street's name.
+    if (!opts.row) return null;
+    let k = next;
+    for (; k < rest.length && !ends(rest[k]); k++) {
+      if (SUFFIXES[rest[k]] || /^[a-z]$/.test(rest[k]) || /\d/.test(rest[k])) return null;
+    }
+    if (k >= rest.length) return null;
+  }
   return { house: toks[houseAt], letter: pair.letter, suffix: pair.suffix, dirs };
 }
 
@@ -290,7 +312,7 @@ export function letteredStreet(text: string | null | undefined, opts: { city?: s
  *  The same house, the same letter, the same type; "dirs" when both write a directional and they
  *  differ. A row that is not itself a lettered street is another street. */
 function letteredStreetVerdict(text: string, own: LetteredStreet, city: string): "other" | "dirs" | "same" {
-  const theirs = letteredStreet(addressPart(text, own.house), { city });
+  const theirs = letteredStreet(addressPart(text, own.house), { city, row: true });
   if (!theirs || theirs.house !== own.house || theirs.letter !== own.letter || theirs.suffix !== own.suffix) return "other";
   if (own.dirs.length && theirs.dirs.length && own.dirs.join(" ") !== theirs.dirs.join(" ")) return "dirs";
   return "same";

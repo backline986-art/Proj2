@@ -17,7 +17,10 @@
 //
 // Browser-free. Run: npx tsx portal-bot/src/addressRowByJobAddress.test.ts
 import assert from "node:assert/strict";
-import { letteredStreet, streetLineVerdict } from "../../shared/src/addressMatch";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { letteredStreet, streetLineVerdict, streetWordCanon } from "../../shared/src/addressMatch";
 import { addressRowLabel, agencyGroupFit, chooseAddressVersion, rankAddressVersions, rowVersionLabels, rowVersionUnconfirmed } from "./addressVersion";
 import { streetNameSearchTerms } from "./addressParse";
 
@@ -220,6 +223,128 @@ check("the street-name search terms: the 3-character portion, then the full name
   assert.deepEqual(streetNameSearchTerms("100 D Ave, Testville, ZZ, 00001"), ["D", "Ave"]);
   assert.deepEqual(streetNameSearchTerms("100 E Ave"), ["E", "Ave"]);
   assert.deepEqual(streetNameSearchTerms("100 Oak St"), ["Oak"]);
+});
+
+// ── the fix round on the adversarial review (items B, D, E, F, G2, G3) ───────────────────────────
+const T = "TESTVILLE ZZ 00001";
+const pickOf = (rows: string[], opts: Record<string, unknown>): string => {
+  const r = chooseAddressVersion(rows, { isElectrical: false, ...opts } as Parameters<typeof chooseAddressVersion>[1]);
+  return r.kind === "pick" ? `pick ${r.index}` : `stop ${r.reason}`;
+};
+const main100 = { street: "100 Main St", city: CITY, zip: ZIP };
+
+check("B MUST-PASS: a street TYPE word that leads the name is its abbreviation wherever it stands (\"Highway 101\" = \"HWY 101\", \"Hwy 20\" = \"HIGHWAY 20\")", () => {
+  assert.equal(streetLineVerdict(`2500 HWY 101, ${T}`, "2500 Highway 101", CITY), "same");
+  assert.equal(pickOf([`2500 HWY 101, ${T} CITY APPLICATIONS`], { street: "2500 Highway 101", city: CITY, zip: ZIP }), "pick 0");
+  assert.equal(pickOf([`2500 NW HWY 101, ${T} CITY APPLICATIONS`], { street: "2500 NW Highway 101", city: CITY, zip: ZIP }), "pick 0");
+  assert.equal(pickOf([`61000 HIGHWAY 20, ${T} COUNTY APPLICATIONS`], { street: "61000 Hwy 20", city: CITY, zip: ZIP, isElectrical: true }), "pick 0", "a five-digit house number is not the row's ZIP");
+});
+check("B MUST-EXCLUDE: another number or letter after the type is another street (\"HWY 10\", \"HWY 1011\", \"HWY 101A\", \"OLD HWY 30\")", () => {
+  for (const r of ["2500 HWY 10", "2500 HWY 1011", "2500 HWY 101A", "2500 HWY 99", "2500 ROAD 101"]) {
+    assert.equal(pickOf([`${r}, ${T} CITY APPLICATIONS`], { street: "2500 Highway 101", city: CITY, zip: ZIP }), "stop no-row", r);
+  }
+  assert.equal(pickOf([`100 OLD HWY 30, ${T} CITY APPLICATIONS`], { street: "100 Old Highway 99", city: CITY, zip: ZIP }), "stop no-row");
+});
+check("B: the one street-word table holds every pair of the repo's USPS table (backend/data/usps-street-abbreviations.json)", () => {
+  const usps = JSON.parse(fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../backend/data/usps-street-abbreviations.json"), "utf8")) as { suffixes: Record<string, string> };
+  const pairs = Object.entries(usps.suffixes);
+  assert.ok(pairs.length >= 10, "the table was read");
+  for (const [full, abbr] of pairs) assert.equal(streetWordCanon(full.toLowerCase()), streetWordCanon(abbr.toLowerCase()), `${full} / ${abbr}`);
+  assert.equal(streetWordCanon("101"), "101");
+});
+
+check("D MUST-EXCLUDE: a row in ANOTHER city — the job's city as a word of another city's name, of an owner's, the job's ZIP digits in a parcel number", () => {
+  assert.equal(pickOf(["100 MAIN ST, NORTH EXBEND ZZ 00002 CITY APPLICATIONS"], { street: "100 Main St", city: "Exbend", zip: ZIP, issuingAgency: "City of Exbend" }), "stop no-row");
+  assert.equal(pickOf(["100 MAIN ST, OTHERVILLE ZZ 00002 COUNTY APPLICATIONS TESTFORD"], { street: "100 Main St", city: "Testford", zip: ZIP, isElectrical: true, issuingAgency: "Testford County" }), "stop no-row");
+  assert.equal(pickOf(["100 MAIN ST, OTHERVILLE ZZ 00002 CITY APPLICATIONS MONROE FAMILY TRUST"], { street: "100 Main St", city: "Monroe", zip: ZIP }), "stop no-row");
+  assert.equal(pickOf(["100 MAIN ST, OTHERVILLE ZZ 00002 CITY APPLICATIONS R1000010"], main100), "stop no-row");
+  assert.equal(pickOf(["100 MAIN ST, OTHERVILLE ZZ CITY APPLICATIONS R1000010"], main100), "stop no-row", "ZIP digits inside a parcel number are not the row's ZIP");
+});
+check("D: a row that writes NO ZIP is held to the city as whole words that start a place in its address (\"NORTH EXBEND\" is not Exbend; an owner's word is not a place)", () => {
+  const exbend = { street: "100 Main St", city: "Exbend", zip: ZIP };
+  assert.equal(pickOf(["100 MAIN ST, EXBEND ZZ CITY APPLICATIONS"], exbend), "pick 0");
+  assert.equal(pickOf(["100 MAIN ST EXBEND ZZ CITY APPLICATIONS"], exbend), "pick 0", "no comma: the city right after the street type");
+  assert.equal(pickOf(["100 MAIN ST, NORTH EXBEND ZZ CITY APPLICATIONS"], exbend), "stop no-row");
+  assert.equal(pickOf(["100 MAIN ST, OTHERVILLE ZZ CITY APPLICATIONS EXBEND FAMILY TRUST"], exbend), "stop no-row");
+});
+check("D: with the grid's column headers the Address / City / ZIP cells are read — never the owner or parcel columns", () => {
+  const text = "Select 100 MAIN ST CITY APPLICATIONS OTHERVILLE ZZ 00002 R00001 TESTVILLE HOLDINGS";
+  assert.equal(pickOf([text], { ...main100, addressCells: [{ address: "100 MAIN ST", city: "OTHERVILLE", zip: "00002" }] }), "stop no-row");
+  assert.equal(pickOf([text], { street: "100 Main St", city: CITY, zip: "", addressCells: [{ address: "100 MAIN ST", city: "OTHERVILLE" }] }), "stop no-row", "the owner column names the job's city; the City cell does not");
+  const own = "Select 100 MAIN ST CITY APPLICATIONS TESTVILLE ZZ 00001 R00002 OTHERVILLE HOLDINGS";
+  assert.equal(pickOf([own], { ...main100, addressCells: [{ address: "100 MAIN ST", city: "TESTVILLE", zip: "00001" }] }), "pick 0");
+  assert.equal(pickOf([own], { street: "100 Main St", city: CITY, zip: "", addressCells: [{ address: "100 MAIN ST", city: "Testville" }] }), "pick 0");
+});
+
+check("E MUST-EXCLUDE: the only listed row is UNIT A for a Unit B job — a stop that names it, never a pick", () => {
+  const unitB = { street: "100 Main St Unit B", city: CITY, zip: ZIP };
+  const r = chooseAddressVersion([`100 MAIN ST UNIT A, ${T} CITY APPLICATIONS`], { ...unitB, isElectrical: false });
+  assert.equal(r.kind, "stop");
+  if (r.kind !== "stop") return;
+  assert.equal(r.reason, "other-unit");
+  assert.match(r.message, /100 MAIN ST UNIT A/);
+  assert.match(r.message, /is not offered here/);
+  assert.equal(pickOf([`100 MAIN ST, ${T} CITY APPLICATIONS`, `100 MAIN ST UNIT A, ${T} CITY APPLICATIONS`], unitB), "stop other-unit", "the plain row beside another unit's row is not the job's");
+});
+check("E MUST-PASS: the job's own unit row is the row (beside the plain one, beside another unit); a plain row is the job's only while no row writes a unit", () => {
+  const unitB = { street: "100 Main St Unit B", city: CITY, zip: ZIP };
+  assert.equal(pickOf([`100 MAIN ST, ${T} CITY APPLICATIONS`, `100 MAIN ST UNIT B, ${T} CITY APPLICATIONS`], unitB), "pick 1");
+  assert.equal(pickOf([`100 MAIN ST UNIT A, ${T} CITY APPLICATIONS`, `100 MAIN ST #B, ${T} CITY APPLICATIONS`], unitB), "pick 1");
+  assert.equal(pickOf([`100 MAIN ST, ${T} CITY APPLICATIONS`], unitB), "pick 0");
+  // A state code, a description word and the columns after the ZIP are never a unit.
+  assert.equal(pickOf(["100 MAIN ST UNIT B, TESTVILLE FL 00001 CITY APPLICATIONS LOT 5 NO 12"], unitB), "pick 0");
+  assert.equal(pickOf(["100 MAIN ST, TESTVILLE FL 00001 BUILDING APPLICATIONS LOT 5 NO 12"], unitB), "pick 0");
+  assert.equal(pickOf([`100 MAIN ST UNIT A, ${T} CITY APPLICATIONS`, `100 MAIN ST UNIT B, ${T} CITY APPLICATIONS`], main100), "stop tie", "a job with no unit and two unit rows is still a tie");
+});
+
+check("F MUST-EXCLUDE: an owner-name hit on ANOTHER agency's version never outranks the issuing agency's own listed row (either order)", () => {
+  const cityRow = `100 MAIN ST, ${T} CITY APPLICATIONS SAMPLE PAT`;
+  const countyRow = `100 MAIN ST, ${T} COUNTY APPLICATIONS ZZCOUNTY TRUST HOLDINGS`;
+  const opts = { ...main100, isElectrical: false, issuingAgency: AGENCY, homeownerName: "Pat Sample" };
+  for (const rows of [[cityRow, countyRow], [countyRow, cityRow]]) {
+    const r = chooseAddressVersion(rows, opts);
+    assert.equal(r.kind, "pick");
+    if (r.kind !== "pick") return;
+    assert.equal(r.text, countyRow);
+    assert.equal(r.agencyNamed, true);
+    assert.equal(r.otherVersions.length, 1, "the other agency's version is still named as another version");
+  }
+});
+check("F: the owner still orders the agency's OWN rows, and still outranks the discipline convention when no agency is known", () => {
+  const a = `100 MAIN ST, ${T} COUNTY APPLICATIONS ZZCOUNTY 11S01 PERSON, OTHER`;
+  const b = `100 MAIN ST, ${T} COUNTY APPLICATIONS ZZCOUNTY 11S02 SAMPLE, PAT`;
+  assert.equal(pickOf([a, b], { ...main100, issuingAgency: AGENCY, homeownerName: "Pat Sample" }), "pick 1");
+  const cityOwner = `100 MAIN ST, ${T} CITY APPLICATIONS SAMPLE PAT`;
+  const county = `100 MAIN ST, ${T} COUNTY APPLICATIONS PERSON, OTHER`;
+  assert.equal(pickOf([county, cityOwner], { ...main100, isElectrical: true, homeownerName: "Pat Sample" }), "pick 1");
+});
+check("F: \"contradicts\" is asked always — a row that names the agency under ANOTHER agency's version label is a stop, not a pick", () => {
+  const r = rankAddressVersions([`100 MAIN ST, ${T} CITY APPLICATIONS ZZCOUNTY COUNTY`], { ...main100, isElectrical: false, issuingAgency: AGENCY });
+  assert.equal(r.preference.basis, "agency");
+  assert.equal(r.preference.contradicts, true);
+  assert.equal(pickOf([`100 MAIN ST, ${T} CITY APPLICATIONS ZZCOUNTY COUNTY`], { ...main100, issuingAgency: AGENCY }), "stop other-agency");
+});
+
+check("G2 MUST-PASS: a lettered street's row with a description or the portal's own place word after the pair is still the job's row", () => {
+  const dAve = { street: "100 D Ave", city: CITY, zip: ZIP, isElectrical: true };
+  assert.equal(pickOf(["100 D AVE RURALAREA ZZ 00001 COUNTY APPLICATIONS"], dAve), "pick 0");
+  assert.equal(pickOf(["100 D AVE COUNTY APPLICATIONS TESTVILLE ZZ 00001"], dAve), "pick 0");
+  assert.equal(pickOf([`Select 100 AVE "D" COUNTY APPLICATIONS TESTVILLE ZZ 00001 00S01 TESTVILLE D AVE LLC`], { ...dAve, addressCells: [{ address: `100 AVE "D"`, city: "TESTVILLE", zip: "00001" }] }), "pick 0", "the Address cell alone is the street line");
+});
+check("G2 MUST-EXCLUDE: ...but never another street type, another letter or a number after the pair", () => {
+  const dSt = { street: "100 D St", city: CITY, zip: ZIP };
+  for (const r of ["100 D ST LOUIS RD TESTVILLE ZZ 00001", "100 D ST B TESTVILLE ZZ 00001 X", `100 ST "D" 5TH TESTVILLE ZZ 00001`, "100 D ST EXTENSION, TESTVILLE ZZ 00001"]) assert.equal(pickOf([`${r} CITY APPLICATIONS`], dSt), "stop no-row", r);
+  assert.equal(letteredStreet("100 D AVE COUNTY APPLICATIONS TESTVILLE", { city: CITY }), null, "the job's own street line stays strict");
+  assert.notEqual(letteredStreet("100 D AVE COUNTY APPLICATIONS TESTVILLE", { city: CITY, row: true }), null);
+  assert.equal(letteredStreet("100 D AVE COUNTY APPLICATIONS", { row: true }), null, "words that never reach a place are part of the street line");
+});
+
+check("G3: a heading that merely STARTS with the agency's name is not the agency's group (unknown); the agency with a building / permit office's words is", () => {
+  for (const h of ["Zzcounty County Fire District", "Zzcounty County Sanitary Authority", "Zzcounty County Road Department"]) assert.equal(agencyGroupFit(h, AGENCY, CITY), "unknown", h);
+  for (const h of ["Zzcounty County", "Zzcounty County Building Department", "Zzcounty County Permits", "County of Zzcounty Building Safety Division", "Zzcounty County Community Development"]) assert.equal(agencyGroupFit(h, AGENCY, CITY), "names", h);
+  assert.equal(agencyGroupFit("City of Testville Building Division", "City of Testville", CITY), "names");
+  assert.equal(agencyGroupFit("City of Testville Fire Department", "City of Testville", CITY), "unknown");
+  assert.equal(agencyGroupFit("Zzother County", AGENCY, CITY), "other");
 });
 
 if (failed) { console.log(`\n${failed} address-row-by-job-address check(s) FAILED (${passed} passed).`); process.exit(1); }

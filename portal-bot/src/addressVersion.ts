@@ -34,7 +34,7 @@
 // pickAddressVersionLive, fieldValues.issuingAgency), the hand-coded Oregon adapter, and the
 // backend's decision to lend a recipe across agencies (recipeReplayBinding imports issuingAgencyRow).
 
-import { streetLineVerdict } from "../../shared/src/addressMatch";
+import { SUFFIXES, siteKey, streetLineVerdict } from "../../shared/src/addressMatch";
 
 export interface AddressVersion {
   index: number;
@@ -173,12 +173,114 @@ export function agencyGroupFit(heading: string | null | undefined, issuingAgency
   if (!agency.kind) return "unknown";
   const text = String(heading ?? "").replace(/[^A-Za-z0-9 .,'/&-]+/g, " ").replace(/\s+/g, " ").trim();
   const h = issuingAgencyRow(text, { city });
-  if (h.kind === agency.kind && h.place === agency.place) return "names";
+  // THE HEADING MUST BE THE AGENCY, NOT MERELY START WITH ITS NAME: "Example County Fire District",
+  // "Example County Sanitary Authority" and "City of Example Fire Department" are other bodies. What
+  // is left of the heading once the agency's own name is taken out may only be a building / permit
+  // office's words; anything else is not known to be the agency's group (unknown: it never decides
+  // and never blocks).
+  const p = escapeRe(agency.place);
+  const formal = agency.kind === "county"
+    ? new RegExp(`\\bCOUNTY OF ${p}\\b|\\b${p} COUNTY\\b`)
+    : new RegExp(`\\b(?:CITY|TOWN|VILLAGE) OF ${p}\\b|\\b${p} CITY HALL\\b`);
+  const upperHeading = text.toUpperCase();
+  const sameByReading = h.kind === agency.kind && h.place === agency.place;
+  if (sameByReading || formal.test(upperHeading)) {
+    const own = formal.test(upperHeading) ? formal : new RegExp(`\\b${p}\\b`);
+    const left = upperHeading.replace(own, " ").replace(/[^A-Z0-9]+/g, " ").trim();
+    return left.split(" ").filter(Boolean).every((w) => AGENCY_OFFICE_WORD.test(w)) ? "names" : "unknown";
+  }
   const writtenAsJurisdiction = /\bcounty\b/i.test(text) || /\b(?:city|town|village)\s+of\b/i.test(text);
   return h.kind && writtenAsJurisdiction && text.split(" ").length <= 6 ? "other" : "unknown";
 }
 
+/** Words a heading may carry beside the agency's own name and still be that agency's group. */
+const AGENCY_OFFICE_WORD = /^(?:THE|OF|AND|BUILDING|BUILDINGS|PLANNING|PERMIT|PERMITS|PERMITTING|COMMUNITY|DEVELOPMENT|DEPARTMENT|DEPT|DIVISION|OFFICE|SERVICES?|INSPECTIONS?|CODES?|SAFETY|APPLICATIONS?)$/;
+
 const conventionLabel = (isElectrical: boolean) => (isElectrical ? "COUNTY APPLICATIONS" : "CITY APPLICATIONS");
+
+// ── THE ADDRESS PART OF A ROW: its place and its unit ───────────────────────────────────────────
+//
+// A grid row is the whole <tr> — address, description, city, ZIP, parcel, owner — and a substring
+// test over all of it took another property for the job's: the job's city is a word of another
+// city's name ("NORTH EXBEND" for Exbend) or of an owner's ("MONROE FAMILY TRUST"), the job's ZIP
+// digits sit inside a parcel number, the row's own ZIP says another town. So the place and the unit
+// are read from the ADDRESS only: the grid's own Address / City / ZIP cells where it has column
+// headers (`AddressRowCells`), else the row from its house number to its first ZIP — never the
+// columns after it.
+
+/** One row's cells, read under the grid's column headers ("Address", "City", "Zip"); absent keys:
+ *  the grid has no such column. */
+export interface AddressRowCells { address?: string; city?: string; zip?: string }
+
+interface RowTok { w: string; comma: boolean }
+// A unit designator ON A ROW: never "FL" / "NO" (a state code, a column word) as the shared UNIT_WORD.
+const ROW_UNIT_WORD = /^(?:unit|apt|apartment|ste|suite|bldg|building|lot|space|spc|trlr|rm|room)$/;
+const UNIT_VALUE = /^(?:\d+[a-z]?|[a-z]\d*)$/;
+const ZIP_TOKEN = /^(\d{5})(?:-\d{4})?$/;
+
+/** The row's address, tokenised from its house number on (the job's when it is in the text, else the
+ *  first number): lower-case words, each knowing whether a comma stands right before it. */
+function addressTokens(text: string, house: string): RowTok[] {
+  const t = String(text ?? "").replace(/\s+/g, " ").replace(/^\s*select\s+/i, "").replace(/#/g, " unit ");
+  const at = house ? new RegExp(`(^|[^0-9A-Za-z])${escapeRe(house)}(?![0-9A-Za-z])`, "i").exec(t) : null;
+  const from = at ? t.slice(at.index + at[1].length) : t.slice(Math.max(0, t.search(/(^|[^0-9A-Za-z])\d+[A-Za-z]?(?![0-9A-Za-z])/)));
+  const out: RowTok[] = [];
+  let comma = false;
+  for (const raw of from.replace(/,/g, " , ").split(/\s+/)) {
+    if (raw === ",") { comma = true; continue; }
+    const w = raw.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "");
+    if (!w) continue;
+    out.push({ w, comma });
+    comma = false;
+  }
+  return out;
+}
+
+/** The index of the row's own ZIP: the first whole five-digit token after the house number that is
+ *  not a unit's value. Digits inside a longer token (a parcel number) are never a ZIP. -1: none. */
+function zipAt(toks: RowTok[]): number {
+  for (let k = 1; k < toks.length; k++) if (ZIP_TOKEN.test(toks[k].w) && !ROW_UNIT_WORD.test(toks[k - 1].w)) return k;
+  return -1;
+}
+
+/** WHERE THE ROW SAYS IT IS, against the job: "zip" — the row's own ZIP is the job's; "city" — the
+ *  row writes no ZIP to compare and names the job's city; "other-zip" — its own ZIP is another;
+ *  "no" — neither. The city counts only as WHOLE WORDS that START a place: right after a comma, a
+ *  street type or a unit's value — so "NORTH EXBEND" is not Exbend, and an owner's or a description's
+ *  word is not a place. A City cell, where the grid has one, must BE the job's city. */
+function rowPlace(text: string, cells: AddressRowCells | null | undefined, job: { house: string; city: string; zip: string }): "zip" | "city" | "other-zip" | "no" {
+  const toks = addressTokens(cells?.address ?? text, job.house);
+  const z = zipAt(toks);
+  const cellZip = ZIP_TOKEN.exec(String(cells?.zip ?? "").trim())?.[1] ?? "";
+  const rowZip = cellZip || (z >= 0 ? ZIP_TOKEN.exec(toks[z].w)![1] : "");
+  if (job.zip && rowZip) return rowZip === job.zip ? "zip" : "other-zip";
+  const want = job.city.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(Boolean);
+  if (!want.length) return "no";
+  if (cells?.city !== undefined) return cells.city.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() === want.join(" ") ? "city" : "no";
+  // Without cells, only the address part: up to the row's own ZIP (the parcel and owner columns
+  // follow it); with no ZIP at all, the strict "starts a place" rule is all that stands.
+  const part = cells?.address !== undefined || z < 0 ? toks : toks.slice(0, z);
+  for (let i = 1; i + want.length <= part.length; i++) {
+    if (!want.every((w, k) => part[i + k].w === w)) continue;
+    const prev = part[i - 1].w;
+    const afterUnit = i >= 2 && ROW_UNIT_WORD.test(part[i - 2].w) && UNIT_VALUE.test(prev);
+    if (part[i].comma || Boolean(SUFFIXES[prev]) || afterUnit) return "city";
+  }
+  return "no";
+}
+
+/** The unit the row WRITES in its address ("UNIT B", "#2", "APT 12A"), lower-case; "" when none.
+ *  Read only up to the row's own ZIP, after a unit word, a value shaped like a unit — so a state
+ *  code ("FL"), an owner's or a description's word ("LOT …", "BUILDING APPLICATIONS") is not one. */
+function rowUnit(text: string, cells: AddressRowCells | null | undefined, house: string): string {
+  const toks = addressTokens(cells?.address ?? text, house);
+  const z = zipAt(toks);
+  const end = z >= 0 ? z : toks.length;
+  for (let k = 1; k + 1 < end; k++) {
+    if (ROW_UNIT_WORD.test(toks[k].w) && UNIT_VALUE.test(toks[k + 1].w)) return toks[k + 1].w;
+  }
+  return "";
+}
 
 /** The row label to aim at when there is no grid to rank (a single result, no identity): the
  *  agency's kind when the agency is a city or a county, else the discipline convention. */
@@ -199,10 +301,13 @@ export function rankAddressVersions(
      *  tenant qualifier (Boise's list: "150 N CAPITOL BLVD, B C O T, Boise City Hall, Boise ID 83702"
      *  and "150 N CAPITOL BLVD, Boise ID 83702" — the job has no unit, so the second is its row). */
     street?: string;
+    /** Each row's cells under the grid's own column headers (same order as `rowTexts`); null / absent
+     *  for a row, or a grid, without headers. The street line, the place and the unit are then read
+     *  from the Address cell alone — never the owner or parcel columns. */
+    addressCells?: Array<AddressRowCells | null | undefined>;
   },
-): { ranked: AddressVersion[]; rejected: string[]; preference: AddressRowPreference; nearDirection: string[]; tied: AddressVersion[] } {
-  const cityUpper = (opts.city || "").toUpperCase();
-  const zip = (opts.zip || "").trim();
+): { ranked: AddressVersion[]; rejected: string[]; preference: AddressRowPreference; nearDirection: string[]; tied: AddressVersion[]; otherUnit: string[] } {
+  const zip = (/\d{5}/.exec(opts.zip || "") || [""])[0];
   const surname = (opts.homeownerName || "").trim().split(/\s+/).pop() || "";
   const streetNo = ((opts.street || "").trim().match(/^\d+[A-Za-z]?/) || [""])[0];
   // THE STREET NAME TOO, NOT ONLY THE NUMBER (Helm review of PR #247): on a free search grid "150 W
@@ -212,22 +317,34 @@ export function rankAddressVersions(
   // row as a whole word. The plainness tie-break below then only ever chooses between versions of
   // the SAME property (#178's Boise case), never between two streets.
   const STREET_NOISE = /^(n|s|e|w|ne|nw|se|sw|north|south|east|west|st|street|ave|avenue|blvd|boulevard|dr|drive|rd|road|ln|lane|ct|court|cir|circle|pl|place|way|hwy|highway|pkwy|parkway|ter|terrace|trl|trail|loop)$/i;
-  const streetCore = (opts.street || "").trim().replace(/^\d+[A-Za-z]?\s*/, "").split(/[^0-9A-Za-z]+/)
+  // (The job's unit designator is not a street word: "Unit B" on the job is "#B" on a row.)
+  const streetCore = (opts.street || "").trim().replace(/^\d+[A-Za-z]?\s*/, "")
+    .replace(/[\s,]+(?:#|(?:unit|apt|apartment|ste|suite|bldg|building|lot|space|spc|trlr|rm|room)\b).*$/i, "").split(/[^0-9A-Za-z]+/)
     .filter((w) => w.length >= 2 && !STREET_NOISE.test(w));
   const carriesStreetName = (text: string): boolean => streetCore.every((w) => new RegExp(`(^|[^0-9A-Za-z])${w}(?![0-9A-Za-z])`, "i").test(text));
   const convention = opts.isElectrical ? COUNTY_ROW : CITY_ROW;
   const agencyName = String(opts.issuingAgency ?? "").replace(/\s+/g, " ").trim();
   const agency = issuingAgencyRow(agencyName, { city: opts.city });
-  const candidates: Array<{ index: number; text: string; upper: string }> = [];
+  let candidates: Array<{ index: number; text: string; upper: string; unit: string }> = [];
   const rejected: string[] = [];
   const nearDirection: string[] = [];
+  const otherUnit: string[] = [];
+  // The job's own unit ("100 Main St Unit B", "100 Main St B"): read from the job's street line.
+  const jobUnit = (siteKey({ street: String(opts.street ?? "") })?.unit ?? "").toLowerCase();
   for (let index = 0; index < rowTexts.length; index++) {
     const text = (rowTexts[index] || "").replace(/\s+/g, " ").trim();
     if (!text) continue;
     const upper = text.toUpperCase();
-    if (!((cityUpper && upper.includes(cityUpper)) || (zip && text.includes(zip)))) { rejected.push(text.slice(0, 60)); continue; }
-    if (streetNo && !new RegExp(`(^|[^0-9A-Za-z])${streetNo}(?![0-9])`, "i").test(text)) { rejected.push(text.slice(0, 60)); continue; }
-    if (streetNo && streetCore.length && !carriesStreetName(text)) { rejected.push(text.slice(0, 60)); continue; }
+    const cells = opts.addressCells?.[index] ?? null;
+    // What the row says of the ADDRESS: its Address cell where the grid has headers, else the row.
+    const addr = (cells?.address ?? "").replace(/\s+/g, " ").trim() || text;
+    // THE ROW'S OWN PLACE (rowPlace): its ZIP decides wherever it writes one — another ZIP is another
+    // town's row, however many of the job's words the rest of the row carries; without one, the
+    // job's city as whole words that start a place in the address.
+    const place = rowPlace(text, cells, { house: streetNo, city: opts.city || "", zip });
+    if (place !== "zip" && place !== "city") { rejected.push(text.slice(0, 60)); continue; }
+    if (streetNo && !new RegExp(`(^|[^0-9A-Za-z])${streetNo}(?![0-9])`, "i").test(addr)) { rejected.push(text.slice(0, 60)); continue; }
+    if (streetNo && streetCore.length && !carriesStreetName(addr)) { rejected.push(text.slice(0, 60)); continue; }
     // THE STREET LINE ITSELF, BY THE SHARED ADDRESS RULE (widget corpus, results-table lookups): the
     // word test above drops directionals and lets extra street words through, so "4821 S …" and
     // "4821 W … RIDGE DR" passed for a "4821 W … DR" job and the grid opened a stranger's house.
@@ -236,25 +353,36 @@ export function rankAddressVersions(
     // property; the same line under another directional is a near miss, never ranked, and named
     // (`nearDirection`) so the caller can say it. Unkeyable job street: the rules above stand.
     if (opts.street) {
-      const v = streetLineVerdict(text, opts.street, opts.city);
+      const v = streetLineVerdict(addr, opts.street, opts.city);
       if (v === "other" || v === "dirs") {
         rejected.push(text.slice(0, 60));
         if (v === "dirs") nearDirection.push(text.slice(0, 80));
         continue;
       }
     }
-    candidates.push({ index, text, upper });
+    candidates.push({ index, text, upper, unit: rowUnit(text, cells, streetNo) });
+  }
+  // THE JOB'S UNIT (a Unit B job): a row that writes ANOTHER unit is another door, never this job's
+  // row; a row that writes none is the job's row only while no listed version of the address writes
+  // a unit at all — beside unit rows the plain row is the building, and nothing here says the job's
+  // unit is in it. With the job's own unit listed, only that row stands.
+  if (jobUnit && candidates.some((c) => c.unit)) {
+    const own = candidates.filter((c) => c.unit === jobUnit);
+    for (const c of candidates) if (c.unit !== jobUnit) { rejected.push(c.text.slice(0, 60)); if (!own.length) otherUnit.push(c.text.slice(0, 80)); }
+    candidates = own;
   }
   // The agency decides only when a row of this property NAMES it; otherwise no row is invented.
   const agencyHits = agency.kind ? candidates.map((c) => rowNamesAgency(c.upper, agency)) : candidates.map(() => false);
   const byAgency = agencyHits.some(Boolean);
   const ranked: AddressVersion[] = candidates.map((c, i) => {
-    // Owner of record is the strongest signal available — each version can be a different
-    // parcel — so a surname hit outranks the jurisdiction preference. DEQ ranks last: it
-    // issues onsite/septic permits, never a residential structural or electrical one.
+    // Owner of record is a strong signal — each version can be a different parcel — so a surname
+    // hit outranks the discipline CONVENTION. It never outranks, and never tie-breaks against, the
+    // ISSUING AGENCY: while a listed version of the address names the agency, only such a row is
+    // first (an owner's name on the city's version sent a county's permit to the city's row). Among
+    // the agency's own rows the owner still orders. DEQ ranks last: it issues onsite/septic
+    // permits, never a residential structural or electrical one.
     const ownerHit = surname.length >= 3 && c.upper.includes(surname.toUpperCase());
-    const preferred = byAgency ? agencyHits[i] : convention.test(c.text);
-    const score = (ownerHit ? 4 : 0) + (preferred ? 2 : 0) + (/DEQ/i.test(c.text) ? -3 : 0);
+    const score = (byAgency && agencyHits[i] ? 100 : 0) + (ownerHit ? 4 : 0) + (!byAgency && convention.test(c.text) ? 2 : 0) + (/DEQ/i.test(c.text) ? -3 : 0);
     return { index: c.index, text: c.text, score, ownerHit, kind: rowKind(c.upper), agencyHit: agencyHits[i], labels: rowVersionLabels(c.upper) };
   });
   // Equal scores: the plain address before one carrying a unit / suite / tenant qualifier (a unit
@@ -274,23 +402,24 @@ export function rankAddressVersions(
   const conv = `${conventionLabel(opts.isElectrical)} for ${opts.isElectrical ? "electrical" : "structural"}`;
   let note = "";
   let agencyUnmatched = false;
-  let contradicts = false;
+  // ALWAYS ASKED when the agency is a city or a county — also when a row names it: the first row
+  // carries a version label and none of its labels is the agency's kind.
+  const top = ranked[0];
+  const contradicts = Boolean(agencyName && agency.kind && top && top.labels.length && !top.labels.includes(agency.kind.toUpperCase()));
+  const contradictsNote = contradicts ? `, whose pick is a ${top!.kind ? top!.kind.toUpperCase() : `${top!.labels.join(" / ")} APPLICATIONS`} row while ${agencyName} is a ${agency.kind}` : "";
   if (agencyName) {
     if (byAgency) {
-      note = `ranked by the issuing agency ${agencyName}: the ${agency.kind.toUpperCase()} row naming ${agency.place}`;
+      note = `ranked by the issuing agency ${agencyName}: the ${agency.kind.toUpperCase()} row naming ${agency.place}${contradictsNote}`;
     } else if (agency.ambiguous) {
       note = `the issuing agency "${agencyName}" names both a city and a county — ranked by the discipline convention (${conv})`;
     } else if (!agency.kind) {
       note = `the issuing agency ${agencyName} is neither a city nor a county — ranked by the discipline convention (${conv})`;
     } else {
       agencyUnmatched = true;
-      const top = ranked[0];
-      contradicts = Boolean(top && top.labels.length && !top.labels.includes(agency.kind.toUpperCase()));
-      note = `the issuing agency ${agencyName} names none of this property's ${candidates.length} version(s) (no ${agency.kind.toUpperCase()} row naming ${agency.place}) — no row invented; ranked by the discipline convention (${conv})`
-        + (contradicts ? `, whose pick is a ${top!.kind ? top!.kind.toUpperCase() : `${top!.labels.join(" / ")} APPLICATIONS`} row while ${agencyName} is a ${agency.kind}` : "");
+      note = `the issuing agency ${agencyName} names none of this property's ${candidates.length} version(s) (no ${agency.kind.toUpperCase()} row naming ${agency.place}) — no row invented; ranked by the discipline convention (${conv})${contradictsNote}`;
     }
   }
-  return { ranked, rejected, nearDirection, tied: tied.length > 1 ? tied : [], preference: { basis: byAgency ? "agency" : "discipline", agencyUnmatched, contradicts, note } };
+  return { ranked, rejected, nearDirection, otherUnit, tied: tied.length > 1 ? tied : [], preference: { basis: byAgency ? "agency" : "discipline", agencyUnmatched, contradicts, note } };
 }
 
 // ── THE ONE DECISION A DOOR ABOUT TO CLICK A ROW ASKS (replay: pickAddressVersionLive) ───────────
@@ -317,7 +446,7 @@ export type AddressVersionChoice =
     kind: "stop";
     /** no-row: no row is this job's address; near-direction: only its line under another directional;
      *  other-agency: only another agency's version of it; tie: several rows read as it equally. */
-    reason: "no-row" | "near-direction" | "other-agency" | "tie";
+    reason: "no-row" | "near-direction" | "other-unit" | "other-agency" | "tie";
     /** The stop, for a person, with the rows named. Worded "is not offered here" (the replay-failure
      *  classifier keeps a recipe on that family: this is the job's address, not recipe drift). */
     message: string;
@@ -335,11 +464,17 @@ export function addressRowLabel(text: string): string {
 }
 
 export function chooseAddressVersion(rowTexts: string[], opts: Parameters<typeof rankAddressVersions>[1]): AddressVersionChoice {
-  const { ranked, rejected, preference, nearDirection, tied } = rankAddressVersions(rowTexts, opts);
+  const { ranked, rejected, preference, nearDirection, tied, otherUnit } = rankAddressVersions(rowTexts, opts);
   const job = [String(opts.street ?? "").trim(), [opts.city, opts.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ") || "this job's address";
   const named = (texts: string[]): string => texts.slice(0, 4).map((t) => `"${addressRowLabel(t)}"`).join(" | ");
   const listed = rowTexts.map((t) => String(t ?? "").replace(/\s+/g, " ").trim()).filter(Boolean);
   if (ranked.length === 0) {
+    if (otherUnit.length) {
+      return {
+        kind: "stop", reason: "other-unit", searchAgain: false, preference, rejected: rejected.length,
+        message: `Address row: the row(s) listed for ${job} do not write this job's unit (${named(otherUnit)}) — this job's own unit row is not offered here, and another unit, or the building beside its unit rows, is another door. A person picks the row; nothing was selected.`,
+      };
+    }
     if (nearDirection.length) {
       return {
         kind: "stop", reason: "near-direction", searchAgain: true, preference, rejected: rejected.length,
