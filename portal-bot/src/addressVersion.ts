@@ -45,6 +45,8 @@ export interface AddressVersion {
   kind: "county" | "city" | "";
   /** The row names the issuing agency (its kind AND its place). */
   agencyHit: boolean;
+  /** The version label(s) the row carries, upper-case ("COUNTY", "DEQ"); [] for a row with none. */
+  labels: string[];
 }
 
 /** Who and where the project is, for choosing between versions of an address. Not fill data. */
@@ -72,8 +74,12 @@ export interface AddressRowPreference {
   basis: "agency" | "discipline";
   /** An issuing agency was supplied and no row of this property names it. */
   agencyUnmatched: boolean;
-  /** ...and the top-ranked row is positively the OTHER kind of jurisdiction (a CITY row for a
-   *  county agency, or the reverse). A door about to file must not click it. */
+  /** ...and the top-ranked row is positively ANOTHER agency's version: it carries a version label
+   *  and none of its labels is the agency's kind (a CITY row for a county agency or the reverse —
+   *  and a DEQ row for either: production 2026-11-27, the only version a search listed was DEQ's,
+   *  it was picked, and the portal's "no services" for THAT version was read as the county not
+   *  filing there). A row with no version label contradicts nothing. A door about to file must not
+   *  click it. */
   contradicts: boolean;
   /** One operator-readable line; "" when no agency was supplied. */
   note: string;
@@ -117,6 +123,16 @@ function rowKind(upper: string): "county" | "city" | "" {
   return county && !city ? "county" : city && !county ? "city" : "";
 }
 
+/** The version label(s) a row carries — the word before "APPLICATIONS" ("COUNTY", "CITY", "DEQ") —
+ *  upper-case, each once. A row with no such label has none (Boise's plain address list). */
+export function rowVersionLabels(text: string): string[] {
+  const out: string[] = [];
+  const re = /(?:^|[^A-Z0-9])([A-Z][A-Z&]*) APPLICATIONS(?![A-Z0-9])/g;
+  const upper = String(text ?? "").toUpperCase().replace(/\s+/g, " ");
+  for (let m = re.exec(upper); m; m = re.exec(upper)) if (!out.includes(m[1])) out.push(m[1]);
+  return out;
+}
+
 /** The row names the agency: its jurisdiction kind AND its place ("COUNTY APPLICATIONS … MARION"),
  *  or the agency's own name ("MARION COUNTY", "CITY OF COOS BAY"). */
 function rowNamesAgency(upper: string, agency: AgencyRow): boolean {
@@ -152,7 +168,7 @@ export function rankAddressVersions(
      *  and "150 N CAPITOL BLVD, Boise ID 83702" — the job has no unit, so the second is its row). */
     street?: string;
   },
-): { ranked: AddressVersion[]; rejected: string[]; preference: AddressRowPreference; nearDirection: string[] } {
+): { ranked: AddressVersion[]; rejected: string[]; preference: AddressRowPreference; nearDirection: string[]; tied: AddressVersion[] } {
   const cityUpper = (opts.city || "").toUpperCase();
   const zip = (opts.zip || "").trim();
   const surname = (opts.homeownerName || "").trim().split(/\s+/).pop() || "";
@@ -207,7 +223,7 @@ export function rankAddressVersions(
     const ownerHit = surname.length >= 3 && c.upper.includes(surname.toUpperCase());
     const preferred = byAgency ? agencyHits[i] : convention.test(c.text);
     const score = (ownerHit ? 4 : 0) + (preferred ? 2 : 0) + (/DEQ/i.test(c.text) ? -3 : 0);
-    return { index: c.index, text: c.text, score, ownerHit, kind: rowKind(c.upper), agencyHit: agencyHits[i] };
+    return { index: c.index, text: c.text, score, ownerHit, kind: rowKind(c.upper), agencyHit: agencyHits[i], labels: rowVersionLabels(c.upper) };
   });
   // Equal scores: the plain address before one carrying a unit / suite / tenant qualifier (a unit
   // word, or more comma-separated parts), then the shorter text. Only with a street given (#178):
@@ -215,6 +231,13 @@ export function rankAddressVersions(
   const UNIT = /\b(unit|suite|ste|apt|apartment|bldg|building|floor|fl|room|rm|tenant|space|lot)\b|#\s*\w/i;
   const plainness = (t: string): number => (UNIT.test(t) ? 1000 : 0) + t.split(",").length * 10 + Math.min(t.length, 400) / 400;
   ranked.sort((a, b) => (b.score - a.score) || (streetNo ? plainness(a.text) - plainness(b.text) : 0));
+  // TWO ROWS THAT READ AS THIS JOB'S ROW EQUALLY WELL (with a street given): the same score and the
+  // same qualifier class (unit word, comma-separated parts) — only the text length would order
+  // them, and each row can be a different parcel. Named, so a door about to click stops for a person.
+  const qualifier = (t: string): number => (UNIT.test(t) ? 1000 : 0) + t.split(",").length * 10;
+  const tied = streetNo && ranked.length > 1
+    ? ranked.filter((v) => v.score === ranked[0].score && qualifier(v.text) === qualifier(ranked[0].text))
+    : [];
 
   const conv = `${conventionLabel(opts.isElectrical)} for ${opts.isElectrical ? "electrical" : "structural"}`;
   let note = "";
@@ -230,10 +253,87 @@ export function rankAddressVersions(
     } else {
       agencyUnmatched = true;
       const top = ranked[0];
-      contradicts = Boolean(top && top.kind && top.kind !== agency.kind);
+      contradicts = Boolean(top && top.labels.length && !top.labels.includes(agency.kind.toUpperCase()));
       note = `the issuing agency ${agencyName} names none of this property's ${candidates.length} version(s) (no ${agency.kind.toUpperCase()} row naming ${agency.place}) — no row invented; ranked by the discipline convention (${conv})`
-        + (contradicts ? `, whose pick is a ${top!.kind.toUpperCase()} row while ${agencyName} is a ${agency.kind}` : "");
+        + (contradicts ? `, whose pick is a ${top!.kind ? top!.kind.toUpperCase() : `${top!.labels.join(" / ")} APPLICATIONS`} row while ${agencyName} is a ${agency.kind}` : "");
     }
   }
-  return { ranked, rejected, nearDirection, preference: { basis: byAgency ? "agency" : "discipline", agencyUnmatched, contradicts, note } };
+  return { ranked, rejected, nearDirection, tied: tied.length > 1 ? tied : [], preference: { basis: byAgency ? "agency" : "discipline", agencyUnmatched, contradicts, note } };
+}
+
+// ── THE ONE DECISION A DOOR ABOUT TO CLICK A ROW ASKS (replay: pickAddressVersionLive) ───────────
+//
+// THE ROW IS CHOSEN BY THIS JOB'S OWN ADDRESS. rankAddressVersions keeps only the rows that are the
+// job's street line in the job's city / ZIP; this turns its answer into "click this row" or "stop,
+// and say why" — never "skip the step and walk on" (production 2026-11-27: the pick fell through to
+// another agency's version, and the portal's answer about that version was written down as where the
+// job's agency files). The recorded description of the learn job's row ("City Applications") is not
+// an input here at all: between versions of the SAME address the issuing agency decides, then the
+// discipline convention, and neither ever rejects the job's own row.
+export type AddressVersionChoice =
+  | {
+    kind: "pick"; index: number; text: string;
+    /** The row for a person (`100 AVE "D", COUNTY APPLICATIONS, TESTVILLE … 00001`). */
+    label: string;
+    /** The row names the issuing agency (kind and place). */
+    agencyNamed: boolean;
+    /** The OTHER rows that are this job's address (its other versions), for a person. */
+    otherVersions: string[];
+    preference: AddressRowPreference; rejected: number;
+  }
+  | {
+    kind: "stop";
+    /** no-row: no row is this job's address; near-direction: only its line under another directional;
+     *  other-agency: only another agency's version of it; tie: several rows read as it equally. */
+    reason: "no-row" | "near-direction" | "other-agency" | "tie";
+    /** The stop, for a person, with the rows named. Worded "is not offered here" (the replay-failure
+     *  classifier keeps a recipe on that family: this is the job's address, not recipe drift). */
+    message: string;
+    /** Another search term could still list the job's own row (never for a tie). */
+    searchAgain: boolean;
+    preference: AddressRowPreference; rejected: number;
+  };
+
+/** A grid row named for a person: from its start to its first ZIP — the address and the version
+ *  description, never the parcel or owner columns after them. 60 characters when no ZIP is read. */
+export function addressRowLabel(text: string): string {
+  const t = String(text ?? "").replace(/\s+/g, " ").replace(/^\s*select\s+/i, "").trim();
+  const m = /^(.*?[A-Za-z].*?[^0-9]\d{5}(?:-\d{4})?)(?![0-9])/.exec(t);
+  return (m ? m[1] : t.slice(0, 60)).trim();
+}
+
+export function chooseAddressVersion(rowTexts: string[], opts: Parameters<typeof rankAddressVersions>[1]): AddressVersionChoice {
+  const { ranked, rejected, preference, nearDirection, tied } = rankAddressVersions(rowTexts, opts);
+  const job = [String(opts.street ?? "").trim(), [opts.city, opts.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ") || "this job's address";
+  const named = (texts: string[]): string => texts.slice(0, 4).map((t) => `"${addressRowLabel(t)}"`).join(" | ");
+  const listed = rowTexts.map((t) => String(t ?? "").replace(/\s+/g, " ").trim()).filter(Boolean);
+  if (ranked.length === 0) {
+    if (nearDirection.length) {
+      return {
+        kind: "stop", reason: "near-direction", searchAgain: true, preference, rejected: rejected.length,
+        message: `Address row: only another street direction is listed (${named(nearDirection)}) for ${job} — this job's own row is not offered here, and a person must say whether one of these is this job's property. Nothing was selected.`,
+      };
+    }
+    return {
+      kind: "stop", reason: "no-row", searchAgain: true, preference, rejected: rejected.length,
+      message: `Address row: none of the ${listed.length} row(s) listed is this job's address (${job}) — its row is not offered here in this list (listed: ${named(listed)}${listed.length > 4 ? " …" : ""}). Nothing was selected: refusing to open an application against another property.`,
+    };
+  }
+  if (preference.contradicts) {
+    return {
+      kind: "stop", reason: "other-agency", searchAgain: true, preference, rejected: rejected.length,
+      message: `Address version: the issuing agency's row (${String(opts.issuingAgency ?? "").trim()}) is not offered here — ${preference.note}. Listed for this address: ${named(ranked.map((v) => v.text))}. Refusing to file with the wrong agency: choose the row by hand, or correct the issuing agency on the per-job lookup.`,
+    };
+  }
+  if (tied.length > 1) {
+    return {
+      kind: "stop", reason: "tie", searchAgain: false, preference, rejected: rejected.length,
+      message: `Address row: ${tied.length} rows read as this job's address (${job}) equally well (${named(tied.map((v) => v.text))}) — a single row for this job is not offered here, and each row can be a different parcel. A person picks the row; nothing was selected.`,
+    };
+  }
+  const top = ranked[0];
+  return {
+    kind: "pick", index: top.index, text: top.text, label: addressRowLabel(top.text), agencyNamed: top.agencyHit,
+    otherVersions: ranked.slice(1).map((v) => addressRowLabel(v.text)), preference, rejected: rejected.length,
+  };
 }

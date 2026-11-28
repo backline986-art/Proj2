@@ -227,6 +227,75 @@ function streetLineCompare(text: string, key: SiteKey, city: string, projectStre
   return { verdict: rk.dirs.join(" ") !== key.dirs.join(" ") ? "dirs" : "same", part, rk };
 }
 
+// ── A LETTERED STREET: "100 D Ave" IS `100 AVE "D"` ─────────────────────────────────────────────
+//
+// Production replay, 2026-11-27 (a one-letter avenue on a statewide Accela portal): the job's street
+// was written name-then-type ("<number> D Ave") and the portal's own record type-then-name with the
+// letter quoted (`<number> AVE "D"`). siteKey reads street words in order, so the job's own row read
+// as another street and was rejected, while a row of ANOTHER agency's version, written the job's way,
+// was the only one left to pick. And a one-letter name that is also a compass letter ("E Ave") was
+// keyed as a DIRECTION on a street called "Ave", which a bare "AVE" row — or the neighbouring
+// lettered avenue under a grid that drops directionals — could then match.
+//
+// So a street whose NAME is one letter is read on its own, on both sides, before the word rule: the
+// house number, the letter and the type, in either order, quotes and case ignored. When a street type
+// stands beside it, a single letter is the street's name, never its direction. Another letter is
+// another street — never a near miss, never picked.
+export interface LetteredStreet {
+  house: string;
+  /** The street's one-letter name, lowercase. */
+  letter: string;
+  /** Its type, canonical ("ave"). */
+  suffix: string;
+  /** Directionals written around the pair, canonical ("n", "sw"), in order. */
+  dirs: string[];
+}
+
+/** `text` read as a lettered street — "100 D Ave", "100 N E St", `100 AVE "D"`, "100 Avenue D" — or
+ *  null when its street line is not exactly that: [directional] letter+type (either order)
+ *  [directional], then nothing, a unit, or the place (the given city, a state code, a ZIP). Only the
+ *  part before the first comma is read. Anything else after the pair ("100 D St Louis Rd") is a
+ *  longer street name, so it is not a lettered street. */
+export function letteredStreet(text: string | null | undefined, opts: { city?: string | null } = {}): LetteredStreet | null {
+  const raw = String(text ?? "");
+  const line = raw.includes(",") ? raw.slice(0, raw.indexOf(",")) : raw;
+  const toks = formKey(line.replace(/#/g, " unit ")).split(" ").filter(Boolean);
+  const houseAt = toks.findIndex((w) => /^\d+[a-z]?$/.test(w));
+  if (houseAt < 0) return null;
+  const rest = toks.slice(houseAt + 1);
+  const city = formKey(String(opts.city ?? "")).split(" ")[0] || "";
+  const pairAt = (k: number): { letter: string; suffix: string } | null => {
+    const a = rest[k] ?? "";
+    const b = rest[k + 1] ?? "";
+    if (/^[a-z]$/.test(a) && SUFFIXES[b]) return { letter: a, suffix: SUFFIXES[b] };
+    if (SUFFIXES[a] && /^[a-z]$/.test(b)) return { letter: b, suffix: SUFFIXES[a] };
+    return null;
+  };
+  // A leading directional when a whole pair still follows it ("N D Ave", "N Ave D"); otherwise the
+  // first token is the pair's own ("E Ave": the letter is the name).
+  const dirs: string[] = [];
+  let at = 0;
+  let pair = DIRECTIONAL.test(rest[0] ?? "") ? pairAt(1) : null;
+  if (pair) { dirs.push(DIRECTION_CANON[rest[0]] ?? rest[0]); at = 1; }
+  else pair = pairAt(0);
+  if (!pair) return null;
+  let next = at + 2;
+  if (DIRECTIONAL.test(rest[next] ?? "")) { dirs.push(DIRECTION_CANON[rest[next]] ?? rest[next]); next++; }
+  const tail = rest[next] ?? "";
+  if (tail && !(UNIT_WORD.test(tail) || ZIP.test(tail) || STATE.test(tail) || (city && tail === city))) return null;
+  return { house: toks[houseAt], letter: pair.letter, suffix: pair.suffix, dirs };
+}
+
+/** The lettered-street half of the street-line rule: a row against a job whose street is lettered.
+ *  The same house, the same letter, the same type; "dirs" when both write a directional and they
+ *  differ. A row that is not itself a lettered street is another street. */
+function letteredStreetVerdict(text: string, own: LetteredStreet, city: string): "other" | "dirs" | "same" {
+  const theirs = letteredStreet(addressPart(text, own.house), { city });
+  if (!theirs || theirs.house !== own.house || theirs.letter !== own.letter || theirs.suffix !== own.suffix) return "other";
+  if (own.dirs.length && theirs.dirs.length && own.dirs.join(" ") !== theirs.dirs.join(" ")) return "dirs";
+  return "same";
+}
+
 /**
  * IS THIS ROW ON THE JOB'S STREET LINE? — the street half of the suggestion rule, for a results grid
  * whose rows carry jurisdiction / owner / status columns the city and unit checks were never written
@@ -237,9 +306,22 @@ function streetLineCompare(text: string, key: SiteKey, city: string, projectStre
  * AVE … CITY APPLICATIONS" for "33 N Broadway Ave", accelaStep1Lookups), and the grid's city / ZIP
  * rule still applies. null when the job's street has no house number and street name to compare (the
  * caller keeps its own rule).
+ *
+ * A LETTERED job street ("100 D Ave") is judged by letteredStreet above, on both sides: `100 AVE "D"`
+ * is its line; `100 AVE "E"`, a bare "100 AVE" and "100 D St" are not.
  */
 export function streetLineVerdict(text: string, street: string | null | undefined, city?: string | null): "other" | "dirs" | "same" | null {
+  const lettered = letteredStreet(streetLineOf(String(street ?? "")));
   const key = siteKey({ street: keyable(String(street ?? "")), city: String(city ?? "") });
+  if (lettered) {
+    const v = letteredStreetVerdict(String(text ?? ""), lettered, String(city ?? ""));
+    if (v !== "other" || !DIRECTIONAL.test(lettered.letter) || lettered.dirs.length || !key) return v;
+    // A COMPASS LETTER MAY BE SPELLED OUT ON THE PORTAL ("100 E Ave" kept as "100 EAST AVE"): the old
+    // reading stands only where the row itself WRITES that direction. A bare "100 AVE" (a grid that
+    // drops directionals would have passed it) and "100 W AVE" are not this job's line.
+    const spelled = streetLineCompare(String(text ?? ""), key, String(city ?? ""), String(street ?? ""));
+    return spelled.verdict === "same" && spelled.rk?.dirs.length ? "same" : "other";
+  }
   if (!key) return null;
   const line = streetLineCompare(String(text ?? ""), key, String(city ?? ""), String(street ?? ""));
   if (line.verdict === "dirs" && !(line.rk?.dirs.length && key.dirs.length)) return "same";
