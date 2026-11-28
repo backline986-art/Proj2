@@ -34,7 +34,8 @@ delete process.env.ANTHROPIC_API_KEY;
 const { openDatabase } = await import("../src/db");
 const repo = await import("../src/repository");
 const { saveProjectDocument } = await import("../src/projectDocuments");
-const { buildUtilityPackage, reconcileSplitParts } = await import("../src/docSplitter");
+const { acModuleSheetByText, buildUtilityPackage, reconcileSplitParts } = await import("../src/docSplitter");
+const { INVERTER_LISTING_PATTERNS } = await import("../src/codeReviewRules");
 const req = await import("../src/requiredDocuments");
 const sub = await import("../src/submissionDocuments");
 const reads = await import("../src/planSetImageReads");
@@ -69,7 +70,9 @@ const mkPdf = async (sheets: Sheet[], tag: number): Promise<Buffer> => {
   for (const s of sheets) {
     const page = pdf.addPage([1224, 792]);
     if (s.image && raster) page.drawImage(raster, { x: 40, y: 120, width: 760, height: 456 });
-    s.lines.forEach((line, i) => page.drawText(line, { x: 820, y: 740 - i * 20, size: 8, font }));
+    // x = 620: a line that runs past the page edge is not in the text layer at all, and a fixture whose
+    // telling line is missing passes for the wrong reason (the longest line here ends inside the page).
+    s.lines.forEach((line, i) => page.drawText(line, { x: 620, y: 740 - i * 20, size: 8, font }));
   }
   return Buffer.from(await pdf.save());
 };
@@ -206,6 +209,58 @@ console.log("\nC. MUST STILL BLOCK: the read says a plain module sheet");
   const llm = fakeLlm({ [MODULE_PAGE]: { kind: "module_spec", integratedInverter: true } });
   const result = await buildUtilityPackage(db, id, "all", { llm });
   run("MUST-EXCLUDE: a text data sheet that also carries a picture is not put to the read", llm.shown.length === 0 && pagesOf(result, "inverter_spec") === "[]", JSON.stringify([llm.shown, result.parts.map((p) => [p.docType, p.pages])]));
+}
+
+// ---------------------------------------------------------------------------
+console.log("\nK. MUST STILL BLOCK: a sheet that only MENTIONS a microinverter is not its data sheet (review of PR #303)");
+{
+  // A microinverter job whose module is a plain DC module: the micro is a separate unit.
+  const DC_JOB = { pvMicroModel: "ZZ-MICRO-300", pvMicroQty: "20", moduleModel: "ZZ-MOD-400" };
+  const DS = titleBlock("DS-1", "PV MODULE SPECIFICATION SHEET");
+  const AC_BODY = AC_MODULE_TEXT.lines.slice(3); // the true AC-module sheet's body, without its title block
+  const blocks = async (label: string, sheet: Sheet, equipment: Record<string, string>) => {
+    const { id } = await projectWith([SLD, SITE, sheet], equipment);
+    const llm = fakeLlm({ [MODULE_PAGE]: { kind: "module_spec", integratedInverter: true } });
+    const result = await buildUtilityPackage(db, id, "all", { llm });
+    const parts = JSON.stringify(result.parts.map((p) => [p.docType, p.pages]));
+    run(`MUST-EXCLUDE: ${label}`, pagesOf(result, "module_spec") === `[${MODULE_PAGE}]` && pagesOf(result, "inverter_spec") === "[]", parts);
+    run("…the gate holds the inverter row, and no model was asked", inverterRow(id)?.present === false && llm.shown.length === 0, JSON.stringify([inverterRow(id)?.via, llm.shown]));
+  };
+  // The three sheets the review passed the gate with. None is an inverter data sheet.
+  await blocks("a DC module sheet with a designer's note naming the microinverter's listing", { lines: [...DS,
+    "ZZ-MOD-400  ELECTRICAL DATA (STC)  RATED OUTPUT POWER 400 W  VOC 37.1 V  ISC 13.9 A  VMP 31.0 V", "CERTIFICATES: UL 61730-1, UL 61730-2, IEC 61215",
+    "NOTE: MODULE TO BE INSTALLED WITH ZZ-MICRO-300 MICROINVERTER LISTED TO UL 1741-SB"] }, DC_JOB);
+  await blocks("a DC module sheet whose note says AC OUTPUT of the separate microinverter (words are not the module's identity)", { lines: [...DS,
+    "ZZ-MOD-400  ELECTRICAL DATA (STC)  PMAX 400 W  VOC 37.1 V  ISC 13.9 A  VMP 31.0 V", "CERTIFICATES: UL 61730-1, UL 61730-2, IEC 61215",
+    "NOTE: PAIRED MICROINVERTER ZZ-MICRO-300 (SEPARATE UNIT) AC OUTPUT 290 VA, LISTED TO UL 1741-SB"] }, DC_JOB);
+  await blocks("a designer's equipment-schedule page that tabulates the module and the microinverter", { lines: [...titleBlock("PV-5", "EQUIPMENT SCHEDULE"),
+    "PV MODULE SPECIFICATIONS  ZZ-MOD-400  PMAX 400 W  VOC 37.1 V  ISC 13.9 A",
+    "MICROINVERTER RATINGS  ZZ-MICRO-300  MAX CONTINUOUS OUTPUT POWER 290 VA  240 V  1.21 A  UL 1741-SB"] }, DC_JOB);
+  // One condition missing at a time, on a job whose module IS an AC module (MICRO): each still blocks.
+  await blocks("the designer's own drawing sheet (a PV-numbered sheet) is not a manufacturer's data sheet, whatever it tabulates",
+    { lines: [...titleBlock("PV-5", "PV MODULE SPECIFICATIONS"), ...AC_BODY] }, MICRO);
+  await blocks("an equipment schedule is not a data sheet, whatever its sheet number",
+    { lines: [...titleBlock("DS-1", "EQUIPMENT SCHEDULE"), "PV MODULE SPECIFICATIONS", ...AC_BODY] }, MICRO);
+  await blocks("a sheet that names a different microinverter than the job's",
+    { lines: [...DS, "ZZ-MOD-400/AC  ELECTRICAL CHARACTERISTICS  PMAX 400 W", "AC OUTPUT ELECTRICAL CHARACTERISTICS  ZZ-OTHER-250", "CERTIFICATES: UL 61730-1, UL 1741, IEEE 1547"] }, MICRO);
+  await blocks("a sheet for a different module than the job's AC module",
+    { lines: [...DS, "ZZ-OTHER-380/AC  ELECTRICAL CHARACTERISTICS  PMAX 380 W", "AC OUTPUT ELECTRICAL CHARACTERISTICS  ZZ-MICRO-300", "CERTIFICATES: UL 61730-1, UL 1741, IEEE 1547"] }, MICRO);
+  await blocks("an output rating that does not say AC (how a DC module and an optimizer are rated)",
+    { lines: [...DS, "ZZ-MOD-400/AC  ELECTRICAL CHARACTERISTICS  PMAX 400 W", "ZZ-MICRO-300  RATED OUTPUT POWER 300 VA  MAXIMUM OUTPUT CURRENT 1.25 A", "CERTIFICATES: UL 61730-1, UL 1741, IEEE 1547"] }, MICRO);
+  await blocks("a sheet with no UL 1741 listing on it",
+    { lines: [...DS, "ZZ-MOD-400/AC  ELECTRICAL CHARACTERISTICS  PMAX 400 W", "AC OUTPUT ELECTRICAL CHARACTERISTICS  ZZ-MICRO-300", "CERTIFICATES: UL 61730-1, IEEE 1547"] }, MICRO);
+  // MUST-PASS beside them: the same true sheet, with the record's fields as an intake writes them.
+  {
+    const { id } = await projectWith([SLD, SITE, AC_MODULE_TEXT], { pvMicroModel: "Zzmaker ZZ-MICRO-300", pvMicroQty: "20", moduleModel: "Zzmaker ZZ-MOD-400/AC 400W" });
+    const result = await buildUtilityPackage(db, id, "all", { llm: fakeLlm({}) });
+    run("MUST-PASS: a maker's name and a wattage around the record's models do not hide the sheet", pagesOf(result, "inverter_spec") === `[${MODULE_PAGE}]`, JSON.stringify(result.parts.map((p) => [p.docType, p.pages])));
+  }
+  const byText = (text: string, job: Record<string, string>) => acModuleSheetByText(text, job, new Set(), INVERTER_LISTING_PATTERNS);
+  run("MUST-PASS: the models are matched whatever the sheet's spacing, case and punctuation",
+    byText("zz mod 400 / ac  Output Data (AC)  Peak AC power 300 VA  Microinverter: ZZ MICRO 300  Listed to UL1741-SB", MICRO) === true);
+  run("MUST-PASS: a data sheet with no sheet number at all (a maker's page bound in as is)", byText(AC_BODY.join(" "), MICRO) === true);
+  run("MUST-EXCLUDE: a record with a microinverter count and no model names no microinverter", byText(AC_BODY.join(" "), { pvMicroQty: "20", moduleModel: "ZZ-MOD-400/AC" }) === false);
+  run("MUST-EXCLUDE: AC inside a longer model part is not the AC mark", byText("ZZ-MOD-400ACX ZZ-MICRO-300 AC OUTPUT UL 1741", { pvMicroModel: "ZZ-MICRO-300", moduleModel: "ZZ-MOD-400ACX" }) === false);
 }
 
 // ---------------------------------------------------------------------------

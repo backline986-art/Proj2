@@ -460,11 +460,11 @@ const VISION_PART_MARK = " (page-index read)";
 // spec sheet, so it was filed as the module spec only; no inverter spec was cut and the document gate
 // held the job for a sheet the plan set does not have and never will.
 //
-// The rule, for any plan set: on a MICROINVERTER job (codeReviewRules.isMicroinverterDesign, the one
-// predicate — the trigger for looking, never the answer) with no page filed as the inverter spec, a
-// page filed as the module spec is ALSO the inverter spec when the SHEET shows it:
-//   - its text carries an AC output rating AND the UL 1741 listing words (the reviewer's own
-//     INVERTER_LISTING_PATTERNS), or
+// The rule, for any plan set: on a MICROINVERTER job (codeReviewRules.isMicroinverterDesign on the
+// record's own fields, the one predicate — the trigger for looking, never the answer) with no inverter
+// spec from anywhere, a page filed as the module spec is ALSO the inverter spec when the SHEET shows
+// the inverter as part of the SAME product:
+//   - its TEXT does (acModuleSheetByText below), or
 //   - its body is an image and the existing page-index read (scannedPlanSet.readUndecidedSpecPages,
 //     same rule 2 screen and budget) says the sheet carries the integrated inverter's AC ratings and
 //     UL 1741 listing. The read is asked once per plan set and its answer is noted by the plan set's
@@ -472,7 +472,58 @@ const VISION_PART_MARK = " (page-index read)";
 //     model call and a pass never asks twice — also when the read could not run.
 // A module sheet that shows neither stays the module spec only, and the gate still asks for the
 // inverter's sheet. The inverter part names the sheet in its filename, which is what the gate words.
-const AC_OUTPUT_ON_SHEET = /\bAC\s+OUTPUT\b|\b(?:MAX(?:IMUM)?\.?|NOMINAL|RATED|PEAK|CONTINUOUS)\s+(?:CONTINUOUS\s+)?(?:AC\s+)?OUTPUT\s+(?:POWER|CURRENT|VOLTAGE)\b/i;
+//
+// A SHEET THAT ONLY MENTIONS A SEPARATE MICROINVERTER IS NOT THE INVERTER'S DATA SHEET (review of PR
+// #303). "An AC output rating and UL 1741 somewhere on the page" also describes a plain DC module
+// sheet with a designer's note about the microinverter it is paired with, and a designer's equipment
+// schedule that tabulates both products: the gate then passed a microinverter job that had no inverter
+// data sheet at all. The text counts only when EVERY one of these holds, and anything less is "not
+// covered": the gate keeps asking, and a person attaches the sheet.
+//   1. THE JOB'S MODULE IS AN AC MODULE, BY ITS OWN MODEL STRING on the record ("…/AC", "…-AC", "ACM",
+//      "AC MODULE"), and the sheet names that model, AC mark included. Words on the sheet ("AC OUTPUT",
+//      "integrated", "AC module") are never the identity: a note can say them of a separate unit.
+//   2. The sheet names the JOB'S MICROINVERTER model.
+//   3. The sheet states an AC output rating — "AC" in the wording, since "RATED OUTPUT POWER" is how a
+//      DC module and an optimizer are rated — and the UL 1741 listing (the reviewer's own patterns).
+//   4. The page is a manufacturer's data sheet, not the designer's own drawing: its sheet number is not
+//      a drawing discipline's (E, PV, S…), and it is not an equipment schedule / list.
+const AC_OUTPUT_ON_SHEET = /\bAC\s+OUTPUT\b|\bOUTPUT\s+(?:DATA\s*)?\(\s*AC\s*\)|\b(?:MAX(?:IMUM)?\.?|NOMINAL|RATED|PEAK|CONTINUOUS)\s+(?:CONTINUOUS\s+)?AC\s+(?:OUTPUT\s+)?(?:POWER|CURRENT|VOLTAGE)\b/i;
+/** A model string as a matching key: letters and digits only, upper-cased ("ZZ-MOD 400/AC" → "ZZMOD400AC"). */
+const modelKey = (s: string): string => s.toUpperCase().replace(/[^A-Z0-9]/g, "");
+/** The ways a record's model field may be printed on a sheet: the whole field and every run of its
+ *  words ("Maker ZZ-MOD-400/AC 400W" is printed "ZZ-MOD-400/AC"). A run is a name only when it is long
+ *  enough and has a letter and a digit: a maker's name or a wattage alone names no product. */
+function modelNames(model: string): string[] {
+  const words = model.trim().split(/\s+/).filter(Boolean).slice(0, 8);
+  const runs: string[] = [];
+  for (let i = 0; i < words.length; i++) for (let j = i; j < words.length; j++) runs.push(words.slice(i, j + 1).join(" "));
+  return runs.filter((r) => { const k = modelKey(r); return k.length >= 5 && /[A-Z]/.test(k) && /\d/.test(k); });
+}
+// The AC mark in a module's model string: "AC" or "ACM" standing as its own part, or the words AC MODULE.
+const AC_MODULE_MODEL = /(?:^|[\s\/\-+_.(])ACM?(?=$|[\s\/\-+_.)])|\bAC\s+MODULE\b/i;
+// A drawing discipline's sheet letters (electrical, PV, structural, architectural, civil, general,
+// mechanical, title): the designer's own sheets. A data sheet section is numbered apart (DS, SS, R…) or not at all.
+const DRAWING_SHEET_LETTERS = /^(?:E|EL|PV|S|ST|A|C|G|M|T)$/;
+const EQUIPMENT_SCHEDULE = /\b(?:EQUIPMENT|MATERIALS?|COMPONENTS?)\s+(?:SCHEDULE|LIST)\b|\bBILL\s+OF\s+MATERIALS?\b/i;
+
+/** Does this module sheet's own TEXT present the job's microinverter as part of the job's AC module
+ *  (the four conditions above)? `listed` are the cover index's sheet numbers, for a page whose number
+ *  is not labelled. Unsure is false. */
+export function acModuleSheetByText(text: string, snapshot: Record<string, unknown>, listed: Set<string>, inverterListing: RegExp[]): boolean {
+  const field = (key: string): string => { const v = snapshot[key]; return v == null ? "" : String(v).trim(); };
+  const sheetKey = modelKey(text);
+  // 1. the record's module model carries the AC mark, and the sheet names it with the mark.
+  if (!modelNames(field("moduleModel")).some((name) => AC_MODULE_MODEL.test(name) && sheetKey.includes(modelKey(name)))) return false;
+  // 2. the job's microinverter: its own field, else (a record with no micro field at all) the inverter field.
+  const micro = field("pvMicroModel") ? [field("pvMicroModel")] : field("pvMicroQty") ? [] : [field("invModel"), field("inverterModel")];
+  if (!micro.flatMap(modelNames).some((name) => sheetKey.includes(modelKey(name)))) return false;
+  // 3. an AC output rating and the UL 1741 listing.
+  if (!AC_OUTPUT_ON_SHEET.test(text) || !inverterListing.some((re) => re.test(text))) return false;
+  // 4. not the designer's own drawing sheet.
+  const own = labelledSheetNumber(text) ?? pageSheetNumber(text, listed) ?? "";
+  const letters = /^[A-Z]{1,3}/.exec(own)?.[0] ?? "";
+  return !DRAWING_SHEET_LETTERS.test(letters) && !EQUIPMENT_SCHEDULE.test(text);
+}
 const AC_MODULE_PART_MARK = " (AC module data sheet p";
 /** The plan-set pages an inverter-spec split part says are the AC module's own data sheet, from its
  *  filename; [] for any other file. Read by the document gate to say which sheet covers the row. */
@@ -763,7 +814,7 @@ async function classifyPlanSetPages(planSetPath: string, total: number, job?: Sp
       for (const i of modulePages) {
         const text = pageTexts[i] ?? "";
         const noted = job.reads[String(i + 1)];
-        if ((AC_OUTPUT_ON_SHEET.test(text) && INVERTER_LISTING_PATTERNS.some((re) => re.test(text))) || noted === "module_spec+inverter") acModule.pages.push(i + 1);
+        if (acModuleSheetByText(text, job.snapshot, index.listed, INVERTER_LISTING_PATTERNS) || noted === "module_spec+inverter") acModule.pages.push(i + 1);
         else if (!noted) acModule.ask.push(i + 1);
       }
       // One sheet that answers is the answer: nothing is left to ask.
