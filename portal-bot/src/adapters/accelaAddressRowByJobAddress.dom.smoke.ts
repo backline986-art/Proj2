@@ -301,6 +301,8 @@ try {
   check("MUST-EXCLUDE ...the stop names the rows listed (address and description only), is worded \"is not offered here\", and carries no notServed",
     /100 AVE "D", COUNTY APPLICATIONS/.test(none.message) && /100 AVE "E", COUNTY APPLICATIONS/.test(none.message) && /is not offered here/.test(none.message)
     && !/FIXTURE|SAMPLE|00S0000/.test(none.message) && none.notServed === null && /Searched twice/.test(none.message), say(none));
+  check("MUST-EXCLUDE ...the stop is the run's own message at the pick step — never a retried \"Recipe step failed\" that names the learn job's recorded row (\"City Applications\")",
+    /^Address row:/.test(none.message) && !/Recipe step failed|City Applications/.test(none.message) && none.failedAt === 4, say(none));
   const tie = await replay("tie", "100 D Ave");
   check("MUST-EXCLUDE two rows read as the job's address equally: NOTHING is selected, the stop names both", tie.picked === "" && !tie.ok && /2 rows read as this job's address/.test(tie.message) && /is not offered here/.test(tie.message) && tie.notServed === null, say(tie));
 
