@@ -267,6 +267,49 @@ console.log("\nF. A COMBINED MODULE / INVERTER SHEET fills both upload slots");
 }
 
 // ---------------------------------------------------------------------------
+console.log("\nJ. A PERSON'S INVERTER SPEC: the module sheet is not cut over it, and their file takes the slot");
+{
+  const personSheet = Buffer.from("%PDF-1.4\nzzfixture person-uploaded inverter data sheet\n");
+  const upload = (id: string) => saveProjectDocument(db, id, { docType: "inverter_spec", filename: "zzfixture-person-inverter-datasheet.pdf", contentType: "application/pdf", buffer: personSheet, source: "upload" });
+  const slotIsPersons = (id: string) => {
+    const picked = sub.submissionDocumentsByType(db, repo.getProjectDetail(db, id).project, null);
+    return Boolean(picked.inverter_spec) && fs.readFileSync(picked.inverter_spec).equals(personSheet);
+  };
+  {
+    // The upload is there BEFORE the split: a cut would be the newer inverter_spec row and ship.
+    const { id } = await projectWith([SLD, SITE, AC_MODULE_TEXT], MICRO);
+    upload(id);
+    const result = await buildUtilityPackage(db, id, "all", { llm: fakeLlm({}) });
+    run("MUST-EXCLUDE: a true AC-module sheet is not cut as the inverter spec over a person's upload", pagesOf(result, "inverter_spec") === "[]" && result.acModuleSheetPages === undefined, JSON.stringify(result.parts.map((p) => [p.docType, p.pages])));
+    run("…it is still the module spec", pagesOf(result, "module_spec") === `[${MODULE_PAGE}]`);
+    run("MUST-PASS: the inverter-spec upload slot gets the person's file", slotIsPersons(id));
+    run("the gate row is their attached file", inverterRow(id)?.present === true && inverterRow(id)?.via === "attached file", JSON.stringify(inverterRow(id)));
+  }
+  {
+    // An image-only module sheet: nothing to ask once the job has an inverter spec.
+    const { id } = await projectWith([SLD, SITE, MODULE_IMAGE], MICRO);
+    upload(id);
+    const llm = fakeLlm({ [MODULE_PAGE]: { kind: "module_spec", integratedInverter: true } });
+    const result = await buildUtilityPackage(db, id, "all", { llm });
+    run("MUST-EXCLUDE: with a person's inverter spec the module sheet is not put to the page-index read", llm.shown.length === 0, JSON.stringify(llm.shown));
+    run("…and is not cut as the inverter spec", pagesOf(result, "inverter_spec") === "[]" && slotIsPersons(id), JSON.stringify(result.parts.map((p) => [p.docType, p.pages])));
+    run("…reconcile names nothing to read", (await reconcileSplitParts(db, id)).moduleSheetsToRead.length === 0);
+  }
+  {
+    // The cut came FIRST, then the person attached their own sheet: the cut is withdrawn, not kept beside it.
+    const { id } = await projectWith([SLD, SITE, AC_MODULE_TEXT], MICRO);
+    const first = await buildUtilityPackage(db, id, "all", { llm: fakeLlm({}) });
+    run("(setup) the module sheet was cut as the inverter spec", pagesOf(first, "inverter_spec") === `[${MODULE_PAGE}]`);
+    upload(id);
+    const reconciled = await reconcileSplitParts(db, id);
+    run("MUST-PASS: reconcile withdraws the AC-module cut once a person's inverter spec is on file", reconciled.withdrawn.includes("inverter_spec") && partNames(id, "inverter_spec").length === 0, JSON.stringify([reconciled.withdrawn, partNames(id, "inverter_spec")]));
+    run("…the module part stays", partNames(id, "module_spec").length === 1 && !reconciled.withdrawn.includes("module_spec"), JSON.stringify(reconciled.withdrawn));
+    const again = await buildUtilityPackage(db, id, "all", { llm: fakeLlm({}) });
+    run("…a later split does not cut it again, and the slot is the person's file", pagesOf(again, "inverter_spec") === "[]" && slotIsPersons(id), JSON.stringify(again.parts.map((p) => [p.docType, p.pages])));
+  }
+}
+
+// ---------------------------------------------------------------------------
 console.log("\nH. The stage pass, the one door that holds a model, acts on the field");
 {
   const stage = fs.readFileSync(path.join(import.meta.dirname, "..", "src", "autoStageSteps.ts"), "utf8");

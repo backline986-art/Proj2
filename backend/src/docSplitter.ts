@@ -483,10 +483,24 @@ export function acModuleSheetPagesOfPart(filename: string): number[] {
   return m ? m[1].split(",").map(Number) : [];
 }
 
-interface SplitJob { snapshot: Record<string, unknown>; reads: Record<string, string> }
+interface SplitJob { snapshot: Record<string, unknown>; reads: Record<string, string>; hasOwnInverterSpec: boolean }
 /** What the classifier needs to know about the job: its parsed fields (for the microinverter
- *  predicate) and what the page-index read already said about this plan set's module sheets. */
+ *  predicate), what the page-index read already said about this plan set's module sheets, and whether
+ *  the job already has an inverter spec that is NOT a splitter cut.
+ *
+ *  A PERSON'S INVERTER SPEC ENDS THE AC-MODULE RULE (review of PR #303). The rule exists for a job
+ *  with no inverter sheet at all. Once someone has attached one, the module sheet is neither cut as
+ *  the inverter spec nor put to the page-index read: a cut made after their upload is the newer row
+ *  of its type and would take the portal's inverter-spec slot from the file they chose. An earlier
+ *  cut is then stale by the same classification, and reconcile withdraws it. Not readable → treated
+ *  as "has one": the rule stays off rather than risk displacing a file. */
 async function splitJob(db: AppDb, projectId: string, planSetFile: string): Promise<SplitJob> {
+  let hasOwnInverterSpec = true;
+  try {
+    hasOwnInverterSpec = db.query<{ stored_path: string | null }>(
+      "SELECT stored_path FROM project_documents WHERE project_id = ? AND doc_type = 'inverter_spec' AND COALESCE(source, '') <> 'split'", [projectId],
+    ).some((r) => Boolean(r.stored_path) && fs.existsSync(String(r.stored_path)));
+  } catch { hasOwnInverterSpec = true; }
   let snapshot: Record<string, unknown> = {};
   try {
     const parsed = JSON.parse(String(db.get<{ parser_json: string | null }>("SELECT parser_json FROM projects WHERE id = ?", [projectId])?.parser_json || "{}"));
@@ -494,7 +508,7 @@ async function splitJob(db: AppDb, projectId: string, planSetFile: string): Prom
   } catch { snapshot = {}; }
   let reads: Record<string, string> = {};
   try { reads = (await import("./planSetImageReads")).moduleSheetReads(db, projectId, planSetFile); } catch { reads = {}; }
-  return { snapshot, reads };
+  return { snapshot, reads, hasOwnInverterSpec };
 }
 
 /** The undecided spec pages for a log line: "4,5,6(structural)" — each page, and the category that
@@ -739,7 +753,7 @@ async function classifyPlanSetPages(planSetPath: string, total: number, job?: Sp
   }
   const acModule = { pages: [] as number[], ask: [] as number[] };
   const modulePages = byCategory.get("module_spec") ?? [];
-  if (job && modulePages.length && !(byCategory.get("inverter_spec")?.length)) {
+  if (job && !job.hasOwnInverterSpec && modulePages.length && !(byCategory.get("inverter_spec")?.length)) {
     const { isMicroinverterDesign, INVERTER_LISTING_PATTERNS } = await import("./codeReviewRules");
     // THE RECORD'S OWN MICROINVERTER FIELDS ONLY (review of PR #303): the predicate is given no plan
     // text, so its free-text fallback never fires here. A string / optimizer job whose inverter field is
