@@ -741,7 +741,11 @@ async function classifyPlanSetPages(planSetPath: string, total: number, job?: Sp
   const modulePages = byCategory.get("module_spec") ?? [];
   if (job && modulePages.length && !(byCategory.get("inverter_spec")?.length)) {
     const { isMicroinverterDesign, INVERTER_LISTING_PATTERNS } = await import("./codeReviewRules");
-    if (isMicroinverterDesign({ parserSnapshot: job.snapshot } as unknown as ProjectRecord, pageTexts.slice(0, total).join("\n"))) {
+    // THE RECORD'S OWN MICROINVERTER FIELDS ONLY (review of PR #303): the predicate is given no plan
+    // text, so its free-text fallback never fires here. A string / optimizer job whose inverter field is
+    // still empty carries the usual "MICROINVERTERS OR DC OPTIMIZERS" rapid-shutdown note, and that
+    // boilerplate is not a reason to look for an inverter on the module's sheet.
+    if (isMicroinverterDesign({ parserSnapshot: job.snapshot } as unknown as ProjectRecord, "")) {
       for (const i of modulePages) {
         const text = pageTexts[i] ?? "";
         const noted = job.reads[String(i + 1)];

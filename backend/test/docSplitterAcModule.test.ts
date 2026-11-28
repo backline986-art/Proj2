@@ -213,6 +213,18 @@ console.log("\nE. MUST-EXCLUDE: jobs the rule is not about");
   run("…and the module sheet is not asked about", llm.shown.length === 0, JSON.stringify(llm.shown));
   run("the gate row reads as an ordinary attached file", inverterRow(id)?.via === "attached file", String(inverterRow(id)?.via));
 }
+{
+  // A job whose record names NO inverter yet (module only), with the usual rapid-shutdown boilerplate
+  // on a notes sheet: the plan set's words are not the record's microinverter fields.
+  const NOTES: Sheet = { lines: [...titleBlock("PV-4", "ELECTRICAL NOTES"), "RAPID SHUTDOWN PER NEC 690.12: MICROINVERTERS OR DC OPTIMIZERS AT EACH MODULE"] };
+  const { id } = await projectWith([SLD, SITE, NOTES, MODULE_IMAGE], { moduleModel: "ZZ-MOD-400" });
+  const llm = fakeLlm({ 4: { kind: "module_spec", integratedInverter: true } });
+  const result = await buildUtilityPackage(db, id, "all", { llm });
+  run("MUST-EXCLUDE: a record with no microinverter field is not a microinverter job on the plan's boilerplate", pagesOf(result, "inverter_spec") === "[]", JSON.stringify(result.parts.map((p) => [p.docType, p.pages])));
+  run("…its module sheet is not put to the page-index read", llm.shown.length === 0, JSON.stringify(llm.shown));
+  run("…reconcile names nothing to read", (await reconcileSplitParts(db, id)).moduleSheetsToRead.length === 0);
+  run("…and the gate holds the inverter row", inverterRow(id)?.present === false, JSON.stringify(inverterRow(id)));
+}
 
 // ---------------------------------------------------------------------------
 console.log("\nI. ONE READ for the module sheet AND the undecided data sheets (the shape of a real set)");
