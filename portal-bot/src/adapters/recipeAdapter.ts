@@ -23,7 +23,7 @@ export const LEARN_ANSWER_NOTE_PREFIX = "replayed the learn's answer:";
 /** #236 review: the review hand-off line naming the steps the binder left blank for a person. */
 export const LEFT_FOR_PERSON_NOTE_PREFIX = "not answered by the replay:";
 import { collectPortalErrorBanner } from "../safeAction";
-import { GROUP_TOGGLE_CSS, recordTypeGroupOf, tagToggleByText, toggledListOpen } from "./recordTypeGroup";
+import { GROUP_TOGGLE_CSS, groupHeadingOfControl, recordTypeGroupOf, tagToggleByText, toggledListOpen } from "./recordTypeGroup";
 import { SERVICE_FEEDER_200A_FIELD, SERVICE_FEEDER_400A_FIELD, isServiceFeeder200Label, isServiceFeeder400Label } from "../../../shared/src/serviceLineLabels";
 import { contactFieldKind, contactKeyFor, contactRoleOfStep, isContactOpener, type ContactFieldKind, type ContactRole, type ContactTrack } from "../../../shared/src/contactRoles";
 import { structureTypeMeaning } from "../../../backend/src/permitProcess";
@@ -104,7 +104,9 @@ export function looksLikeProjectData(label: string, value: string): boolean {
   if (BARE_NAME_LABEL.test(l) && !NAMES_A_THING_NOT_A_PERSON.test(l)) return true;
   return UNAMBIGUOUS_PII_VALUE.test(v) || PHONE_VALUE.test(v);
 }
-import { rankAddressVersions } from "../addressVersion";
+import { agencyGroupFit, chooseAddressVersion, rowVersionUnconfirmed, type AddressVersionChoice } from "../addressVersion";
+import { streetNameSearchTerms } from "../addressParse";
+import { listedAddressRowCount } from "../addressRowsListed";
 import { jobValueShape } from "../jobValueShape";
 import { isVolatileControlId, volatileControlIdKind } from "../../../shared/src/volatileControlId";
 import { COMPANY_SUFFIX_WORDS, ROW_PICK_WORDS } from "../../../shared/src/rowPick";
@@ -328,7 +330,7 @@ import { tagUploadControls, visibleBodyText, policyScopeFor } from "./autoLearnA
 import { answerForUnrecordedControl, missingRequiredStopMessage, UNPINNED_CONTROL_WHY, type MissingRequired } from "../unrecordedControls";
 import { answerForRecordedPolicyStep, parsePolicyDefaultNote } from "../recordedPolicyAnswer";
 import { isComputeTotalsStep, prepareComputeSettle, waitForComputeSettled } from "../computeSettle";
-import { portalSaysNotServed } from "../../../shared/src/portalNotServed";
+import { portalSaysNotServed, readNotServed } from "../../../shared/src/portalNotServed";
 import { tightenAttachmentSaveStep } from "../attachmentSave";
 import { accessibleNameOf, nameAttributeCss, nameAttributeOf, nameAttributeOfCss, recordedNameAttribute } from "../../../shared/src/recipeSelector";
 
@@ -701,6 +703,18 @@ export class FinalSubmitStop extends Error {
   constructor(message: string, public readonly pauseReason: "mfa_captcha" | "fee_payment" | null) {
     super(message);
     this.name = "FinalSubmitStop";
+  }
+}
+
+/** THE ADDRESS LIST HAS NO ROW THIS RUN MAY CLICK (production 2026-11-27): none of the rows is this
+ *  job's own address, only another agency's version of it is listed, or several rows read as it
+ *  equally. Typed so the step loop returns AT ONCE with the rows named — never retried (the same
+ *  list gives the same answer), never healed (a heal reaches for the recorded "Select" fallback,
+ *  which is the FIRST row: another property), never skipped so the run walks on with no row chosen. */
+export class AddressRowStop extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AddressRowStop";
   }
 }
 
@@ -2432,6 +2446,20 @@ export class RecipeAdapter extends BasePortalAdapter {
    *  step, click and key press refuses — so a caller that swallows the stop (the re-assert pass)
    *  cannot carry the run on to Next without the address. */
   private typeaheadStop = "";
+  /** The address list offered no row this run may click (AddressRowStop). Sticky for the run like
+   *  typeaheadStop: a caller that swallows the throw cannot carry the run on with no row chosen. */
+  private addressRowStop = "";
+  /** THE ROW THIS RUN SELECTED in an address list (pickAddressVersionLive / pickAddressRowForProject),
+   *  for the "not served" reading: the portal's sentence about an address is a verdict only after a
+   *  row was selected, and it is about THAT row. `label`: the row for a person (address and version
+   *  description); `otherVersions`: the other listed rows that are this job's address;
+   *  `versionUnconfirmed`: the row is a labelled agency version not known to be the issuing agency's
+   *  (addressVersion.rowVersionUnconfirmed). null until a row is selected. */
+  private addressPick: { label: string; otherVersions: string[]; versionUnconfirmed: boolean } | null = null;
+  /** The "not served" sentence was seen over a list with no row selected yet (said once). */
+  private notServedOverListNoted = false;
+  /** The address search was asked a second time by another term of the job's street (once per run). */
+  private addressSearchedAgain = false;
   /** #161 — the required read-only box(es) THIS run's location pick filled, and the job's location
    *  they must hold. Armed by a picked type-ahead (fillTypeaheadStep); asked at the next forward
    *  click (guardedClick), which an empty or disagreeing box refuses (a sticky stop). */
@@ -3844,18 +3872,60 @@ export class RecipeAdapter extends BasePortalAdapter {
       }
       // WHO IS FILING STOPPED THE RUN (#524) on a path that swallowed the throw (a gap-fill write, an
       // array re-run): stop here, named, before the next step.
-      if (this.filerIdentityStop || this.typeaheadStop) {
-        return fail(this.filerIdentityStop || this.typeaheadStop, { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, failedStepIndex: Math.max(0, stepIdx - 1), trace, fieldsVerified: this.fieldsVerified, fieldsUnverified: this.fieldsUnverified });
+      if (this.filerIdentityStop || this.typeaheadStop || this.addressRowStop) {
+        return fail(this.filerIdentityStop || this.typeaheadStop || this.addressRowStop, { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, failedStepIndex: Math.max(0, stepIdx - 1), trace, fieldsVerified: this.fieldsVerified, fieldsUnverified: this.fieldsUnverified });
       }
       // THE PORTAL SAYS THIS ADDRESS IS NOT SERVED HERE (portal-truth D5): after every step that
       // moved the page (a click, a goto), ask the one predicate of the page's visible text. A replay
       // that lands on "No Building services were returned for this address" stops here, named, with
       // the portal's own words in data.notServed — the backend refuses the recipe for this entity.
+      //
+      // …BUT ONLY AS AN ANSWER ABOUT A SELECTED ROW (production 2026-11-27: the sentence stood under
+      // an address list, the row this run had taken was another agency's version of the address, and
+      // "the county does not file on this portal" was written down from it). readNotServed (shared,
+      // one reading with the learner): a list with no row selected yet is not an answer — the row is
+      // chosen first; a selected row beside other listed versions of the same address is an answer
+      // about THAT version — a pick problem for a person, with no notServed; so is a selected row that
+      // is some agency's labelled version, not known to be the issuing agency's; only the job's own
+      // row with no other version left, or a page with no address list at all, is the verdict.
       if (stepIdx > 0 && ["click", "goto"].includes(String(this.recipe.steps[stepIdx - 1]?.action))) {
-        const said = portalSaysNotServed(await visibleBodyText(this.page));
-        if (said) {
+        let said = portalSaysNotServed(await visibleBodyText(this.page));
+        const read = async () => readNotServed({
+          rowSelected: !!this.addressPick,
+          otherVersions: this.addressPick?.otherVersions.length ?? 0,
+          addressRowsListed: this.addressPick ? 0 : await listedAddressRowCount(this.page),
+          versionUnconfirmed: this.addressPick?.versionUnconfirmed === true,
+        });
+        let reading = said ? await read() : null;
+        // NO LIST AT ALL, AND THE NEXT STEP IS THE ADDRESS PICK: the portal took the search's single
+        // match itself and answered for it — which, for a street the portal keeps under another
+        // spelling (a lettered avenue, type first), can be another agency's version of the address.
+        // Before that is a verdict the search is asked ONCE more by the next term of this job's
+        // street (searchAddressAgain); a list that then appears is picked from as usual.
+        if (said && reading?.kind === "verdict" && reading.basis === "no-address-list" && !this.addressSearchedAgain) {
+          const next = this.recipe.steps[stepIdx];
+          const nextPicksAddress = !!next && (/data-al-row\s*=/.test(next.selector?.css ?? "") || /\baddress row:/i.test(String(next.note ?? "")));
+          if (nextPicksAddress && await this.searchAddressAgain(this.page, stepIdx)) {
+            said = portalSaysNotServed(await visibleBodyText(this.page));
+            reading = said ? await read() : null;
+          }
+        }
+        if (said && reading?.kind === "verdict") {
           return fail(`Stopped: the portal says this address is not served there — "${said}". This is not where this job's permit is filed; nothing was filed.`,
-            { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, failedStepIndex: stepIdx - 1, trace, notServed: said });
+            { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, failedStepIndex: stepIdx - 1, trace, notServed: said, notServedBasis: reading.basis });
+        }
+        if (said && reading?.kind === "version" && this.addressPick) {
+          const others = this.addressPick.otherVersions;
+          const agencyKnown = String(this.fieldValues.issuingAgency ?? "").trim();
+          const why = others.length
+            ? `and ${others.length} other version(s) of this address are listed (${others.slice(0, 4).map((t) => `"${t}"`).join(" | ")})`
+            : `and that row is an agency's version of the address not known to be the issuing agency's (${agencyKnown || "no issuing agency is known for this job"})`;
+          return fail(`Address version: the row selected for this job ("${this.addressPick.label}") offers no services — the portal says "${said}" about that version, ${why}. The permit type this job files is not offered here under the selected version: a person chooses the version. This is the portal's answer about one row, not about where this job's permit is filed; nothing was filed.`,
+            { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, failedStepIndex: stepIdx - 1, trace });
+        }
+        if (said && !this.notServedOverListNoted) {
+          this.notServedOverListNoted = true;
+          this.agingNotes.push(`"${said.slice(0, 120)}" stands over an address list with no row selected yet — not an answer about this job's address; the row is chosen first`);
         }
       }
       const recordedStep = this.recipe.steps[stepIdx];
@@ -4409,7 +4479,9 @@ export class RecipeAdapter extends BasePortalAdapter {
           // re-asks the same list the same question, and an optional skip leaves the portal's default
           // company standing.
           // A TYPEAHEAD QUESTION (#575) likewise: the same list would give the same near miss.
-          if (err instanceof FilerIdentityStop || err instanceof TypeaheadStop) {
+          // AN ADDRESS LIST WITH NO ROW THIS RUN MAY CLICK likewise (AddressRowStop): a heal would
+          // reach for the recorded "Select" fallback — the first row, another property.
+          if (err instanceof FilerIdentityStop || err instanceof TypeaheadStop || err instanceof AddressRowStop) {
             closePrevStepTiming();
             trace.push({ i: stepIdx, action: step.action, note: String(step.note ?? "").slice(0, 52), outcome: "FAILED", page: await currentPageLabel() });
             return fail(err.message, { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, failedStepIndex: stepIdx, trace, slowSteps, fieldsVerified: this.fieldsVerified, fieldsUnverified: this.fieldsUnverified, pageShotDir: this.pageShotDir, outcomeShotPath: this.outcomeShotPath });
@@ -7252,7 +7324,12 @@ export class RecipeAdapter extends BasePortalAdapter {
     // rows appear, briefly, instead of concluding the search found nothing.
     const scanOnce = async (): Promise<Array<{ key: string; text: string }>> => await evalScope.evaluate(() => {
       const vis = (e: Element) => { const r = (e as HTMLElement).getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-      const out: Array<{ key: string; text: string }> = [];
+      const out: Array<{ key: string; text: string } | null> = [];
+      // A WRAPPER ROW IS NOT A SECOND VERSION. ACA nests the results grid in a layout table, so the
+      // <tr> around the grid reaches the same "Select" as the first row inside it — and a short grid
+      // (one or two rows) slips under the length cap below. Counted as a row it read as a second,
+      // equally good copy of the job's address. The inner row, met later, replaces it.
+      const rowOf = new Map<Element, number>();
       let n = 0;
       for (const tr of Array.from(document.querySelectorAll("tr"))) {
         if (!vis(tr)) continue;
@@ -7267,16 +7344,30 @@ export class RecipeAdapter extends BasePortalAdapter {
         const action = link ?? (ticks.length === 1 && /\d/.test(text) ? ticks[0] : null);
         if (!action) continue;
         if (!text || text.length > 400) continue;
+        const outer = rowOf.get(action);
+        if (outer !== undefined) out[outer] = null;
+        rowOf.set(action, out.length);
         const key = `rr${n++}`;
         (action as HTMLElement).setAttribute("data-al-row", key);
         out.push({ key, text });
       }
-      return out;
+      return out.filter((r) => r !== null) as Array<{ key: string; text: string }>;
     }).catch(() => [] as Array<{ key: string; text: string }>);
-    let rows = await scanOnce();
-    for (let waited = 0; rows.length === 0 && waited < 8000; waited += 800) {
-      await this.page.waitForTimeout?.(800).catch(() => null);
-      rows = await scanOnce();
+    const readRows = async (): Promise<Array<{ key: string; text: string }>> => {
+      let found = await scanOnce();
+      for (let waited = 0; found.length === 0 && waited < 8000; waited += 800) {
+        await this.page.waitForTimeout?.(800).catch(() => null);
+        found = await scanOnce();
+      }
+      return found;
+    };
+    let rows = await readRows();
+    // THE LIST HAS NO ROWS AT ALL and the recipe's search can be asked again by another term of
+    // this job's street (see searchAddressAgain): once, before concluding the search found nothing.
+    let searchedAgain = "";
+    if (rows.length === 0) {
+      searchedAgain = await this.searchAddressAgain(evalScope);
+      if (searchedAgain) rows = await readRows();
     }
     if (rows.length === 0) {
       // The fifth silent return found today. A grid with no rows and no explanation is
@@ -7306,7 +7397,11 @@ export class RecipeAdapter extends BasePortalAdapter {
     // take the city's row for a structural filing). bindRecipeForReplay writes it into the field
     // values for THIS project and track — the recipe's own recorded row means nothing here.
     const issuingAgency = String(this.fieldValues.issuingAgency ?? "").trim();
-    const { ranked, rejected, preference, nearDirection } = rankAddressVersions(rows.map((r: { key: string; text: string }) => r.text), {
+    // THE ROW IS CHOSEN BY THIS JOB'S OWN ADDRESS (chooseAddressVersion — one decision): the rows
+    // that are the job's street line in its city / ZIP, the issuing agency's version among them. The
+    // recorded description of the learn job's row ("address version: City Applications") is not an
+    // input; `wantsElectrical` only orders versions of the SAME address when no agency is known.
+    const judge = (list: Array<{ key: string; text: string }>): AddressVersionChoice => chooseAddressVersion(list.map((r) => r.text), {
       city: this.fieldValues.city,
       zip: this.fieldValues.zip,
       homeownerName: this.fieldValues.homeownerName,
@@ -7318,27 +7413,49 @@ export class RecipeAdapter extends BasePortalAdapter {
       // "150 W Main St" for a "150 N Capitol Blvd" job. The number alone only when no line is bound.
       street: (String(this.fieldValues.street ?? "").trim() || String(this.fieldValues.streetNumber ?? "").trim()) || undefined,
     });
-    // How many the grid offered, always — "which row did it pick" is unanswerable otherwise.
-    this.agingNotes.push(`address grid: ${rows.length} result(s) offered for ${String(this.fieldValues.city ?? "(no city)")} ${String(this.fieldValues.zip ?? "")}`.slice(0, 140));
-    if (ranked.length === 0) {
-      this.driftWarnings.push(nearDirection.length
-        ? `address grid: only another street direction is listed (${nearDirection.slice(0, 3).map((t: string) => `"${t}"`).join(", ")}) for ${String(this.fieldValues.street ?? "")} — a person must say whether it is this job's property; refusing to pick it`
-        : `address grid: none of ${rows.length} result(s) are in ${this.fieldValues.city ?? "(no city)"} ${this.fieldValues.zip ?? ""} — refusing to open an application against another property`);
-      return false;
+    const offeredNote = (list: Array<{ key: string; text: string }>): void => {
+      // How many the grid offered, always — "which row did it pick" is unanswerable otherwise.
+      this.agingNotes.push(`address grid: ${list.length} result(s) offered for ${String(this.fieldValues.city ?? "(no city)")} ${String(this.fieldValues.zip ?? "")}`.slice(0, 140));
+    };
+    let choice = judge(rows);
+    offeredNote(rows);
+    // NO ROW THIS RUN MAY CLICK, AND ANOTHER SEARCH MAY STILL LIST THE JOB'S OWN ROW (production
+    // 2026-11-27: the portal kept the job's lettered avenue type-first, so a search by the letter
+    // listed only another agency's version of the address). Search ONCE more by the next term of
+    // this job's street, then judge the new list by the very same rule. Never for a tie: the same
+    // rows would come back.
+    if (choice.kind === "stop" && searchedAgain) {
+      // The recorded search listed nothing and the second one listed these rows: say both were asked.
+      choice = { ...choice, message: `${choice.message} (Searched twice: as recorded, which listed nothing, then by "${searchedAgain}".)` };
+    } else if (choice.kind === "stop" && choice.searchAgain) {
+      const first = choice;
+      searchedAgain = await this.searchAddressAgain(evalScope);
+      if (searchedAgain) {
+        const again = await readRows();
+        if (again.length) {
+          rows = again;
+          choice = judge(rows);
+          offeredNote(rows);
+        }
+        if (choice.kind === "stop") choice = { ...choice, message: `${again.length ? choice.message : first.message} (Searched twice: as recorded, then by "${searchedAgain}"${again.length ? "" : ", which listed nothing"}.)` };
+      }
     }
+    const preference = choice.preference;
     if (preference.note) this.agingNotes.push(`address version: ${preference.note}`.slice(0, 300));
-    // The agency's row is not on offer and the convention's pick is the OTHER kind of
-    // jurisdiction: clicking it files with an agency the lookup says does not issue this permit
-    // (rule 5's entity clause). Stop, named — the same way an unoffered record type stops.
-    if (preference.contradicts) {
-      // Worded in the "is not offered here" family on purpose: the replay-failure classifier
-      // (portalRecipes.replayFailureBlamesRecipe) reads that as THIS project's jurisdiction, not
-      // recipe drift, so a correct stop never demotes the recipe or queues a re-learn.
-      const why = `Address version: the issuing agency's row (${issuingAgency}) is not offered here — ${preference.note}. Refusing to file with the wrong agency: choose the row by hand, or correct the issuing agency on the per-job lookup.`;
-      this.driftWarnings.push(`address grid: ${preference.note}`.slice(0, 300));
-      throw new Error(why);
+    // NO ROW IS CLICKED AND THE RUN STOPS HERE, NAMED (AddressRowStop): none of the rows is this
+    // job's address, only another agency's version of it is listed (rule 5's entity clause: clicking
+    // it files with an agency the lookup says does not issue this permit), or several rows read as
+    // it equally. Never "skipped": the run used to walk on with no row chosen, or with the wrong one.
+    // Worded in the "is not offered here" family on purpose: the replay-failure classifier
+    // (portalRecipes.replayFailureBlamesRecipe) reads that as THIS project's jurisdiction, not
+    // recipe drift, so a correct stop never demotes the recipe or queues a re-learn.
+    if (choice.kind === "stop") {
+      this.driftWarnings.push(`address grid: ${choice.reason === "other-agency" ? preference.note : choice.message}`.slice(0, 300));
+      this.addressRowStop = choice.message;
+      throw new AddressRowStop(choice.message);
     }
-    const best = rows[ranked[0].index];
+    const best = rows[choice.index];
+    const rejectedCount = choice.rejected;
     // CLICK IN THE FRAME THE ROWS WERE READ IN (#178, #235). The scan above was made frame-aware for
     // Accela's work-location panel, but the click still looked for the stamped row in the MAIN
     // document — so a candidate list inside a dialog frame (Accela's "Address Search Result List"
@@ -7357,8 +7474,67 @@ export class RecipeAdapter extends BasePortalAdapter {
       });
     if (!okClick) return false;
     await smartWait(this.page, 2500);
-    this.agingNotes.push(`address version re-ranked live: ${(ranked[0].text.match(/(CITY|COUNTY|DEQ)\s+APPLICATIONS/i) || ["this property"])[0]}${preference.basis === "agency" ? ` (issuing agency ${issuingAgency})` : ""}${rejected.length ? `, ${rejected.length} other propert${rejected.length === 1 ? "y" : "ies"} rejected` : ""}`);
+    // The row this run selected, for the "not served" reading (readNotServed): the portal's sentence
+    // about an address is an answer only after this, and it is about THIS row.
+    this.addressPick = { label: choice.label, otherVersions: choice.otherVersions, versionUnconfirmed: rowVersionUnconfirmed(choice.text, issuingAgency, this.fieldValues.city) };
+    this.agingNotes.push(`address version re-ranked live: ${(choice.text.match(/(CITY|COUNTY|DEQ)\s+APPLICATIONS/i) || ["this property"])[0]}${preference.basis === "agency" ? ` (issuing agency ${issuingAgency})` : ""}${rejectedCount ? `, ${rejectedCount} other propert${rejectedCount === 1 ? "y" : "ies"} rejected` : ""}${searchedAgain ? ` (found on a second search, by "${searchedAgain}")` : ""}`);
     return true;
+  }
+
+  /**
+   * SEARCH THE ADDRESS ONCE MORE, BY THE NEXT TERM OF THIS JOB'S STREET — "" when it did not.
+   *
+   * The address pick follows a recorded split search: a street-name fill bound to this job's address
+   * (streetNameSearchPortion / streetNameCore) and ONE click between that fill and the pick. When the
+   * list that search returned has no row this run may click, the same box is filled with the next
+   * term of addressParse.streetNameSearchTerms that was not typed yet and the same recorded click is
+   * replayed — the learner's ladder (portion, then the full name), plus the two tokens of a lettered
+   * street. Once per run. A search form is the only thing touched: nothing is selected here, and the
+   * list that comes back is judged by the caller's own rule.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async searchAddressAgain(evalScope: { evaluate: (fn: any) => Promise<any> }, pickIdx = this.currentStepIdx): Promise<string> {
+    if (this.addressSearchedAgain) return "";
+    const steps = this.recipe.steps;
+    if (!(pickIdx > 0)) return "";
+    let nameIdx = -1;
+    for (let i = pickIdx - 1; i >= 0 && i >= pickIdx - 8; i--) {
+      const s = steps[i];
+      if (s.action === "goto" || s.action === "stopForReview") break;
+      if (s.action === "fill" && (s.field === "streetNameSearchPortion" || s.field === "streetNameCore")) { nameIdx = i; break; }
+    }
+    if (nameIdx < 0) return "";
+    const nameStep = steps[nameIdx];
+    const between = steps.slice(nameIdx + 1, pickIdx);
+    const clicks = between.filter((s) => s.action === "click");
+    if (clicks.length !== 1 || between.some((s) => !["click", "fill", "select"].includes(s.action))) return "";
+    const key = String(nameStep.field);
+    const typed = String(this.fieldValues[key] ?? "").trim().toLowerCase();
+    const address = String(this.fieldValues.projectAddress ?? "").trim() || String(this.fieldValues.street ?? "").trim();
+    const next = streetNameSearchTerms(address).find((t) => t.toLowerCase() !== typed);
+    if (!next) return "";
+    this.addressSearchedAgain = true;
+    // The rows on the page now are the FIRST search's: marked, so the new list is told from them.
+    await evalScope.evaluate(() => { document.querySelectorAll("[data-al-row]").forEach((n) => n.setAttribute("data-al-stale", "1")); }).catch(() => null);
+    this.fieldValues[key] = next;
+    const filled = await this.executeStep(nameStep, false).catch(() => false);
+    if (!filled) {
+      this.driftWarnings.push(`address grid: a second search by "${next}" could not be typed into the recorded street-name box — the first list stands`);
+      return "";
+    }
+    const clicked = await this.executeStep(clicks[0], false).catch(() => false);
+    if (!clicked) {
+      this.driftWarnings.push(`address grid: a second search by "${next}" was typed and the recorded search control could not be clicked — the first list stands`);
+      return "";
+    }
+    await smartWait(this.page, 2500);
+    for (let waited = 0; waited < 10000; waited += 500) {
+      const stale = await evalScope.evaluate(() => document.querySelectorAll("[data-al-stale]").length).catch(() => 0);
+      if (!stale) break;
+      await this.page.waitForTimeout?.(500).catch(() => null);
+    }
+    this.agingNotes.push(`address grid: the first list had no row this run may select — searched again by "${next}" (another term of this job's street)`);
+    return next;
   }
 
   /** The newest OTHER open page of this page's browser context (a popup a click opened), waited for
@@ -7499,6 +7675,7 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (this.inputsClosed) throw new ReplayGuardRefusal(`${INPUT_CLOSED} (step ${String(step.note || step.action)})`);
     if (this.filerIdentityStop) throw new FilerIdentityStop(this.filerIdentityStop, String(step.field ?? ""));
     if (this.typeaheadStop) throw new TypeaheadStop(this.typeaheadStop);
+    if (this.addressRowStop) throw new AddressRowStop(this.addressRowStop);
     // Which view each recorded write ran in (#362: a re-assert from another page is a pick).
     if (RecipeAdapter.WRITE_ACTIONS.has(step.action) && !this.inPolicyRetry) {
       const idx = this.recipe.steps.indexOf(step);
@@ -7902,6 +8079,35 @@ export class RecipeAdapter extends BasePortalAdapter {
       if (exactCount === 0 && (await this.page.getByRole(role, { name: wanted, exact: false }).count().catch(() => 0)) === 0) {
         await this.settle(4000);
         exactCount = await exact.count().catch(() => 0);
+      }
+      // THE RECORD TYPE IS CHOSEN UNDER THE JOB'S ISSUING AGENCY (production 2026-11-27: a statewide
+      // portal lists each agency's record types under the agency's own heading, and the same type
+      // name — "Residential - Structural" — stands under every agency that offers it). Each match's
+      // group heading is read off the page (recordTypeGroup.groupHeadingOfControl) and held against
+      // the looked-up issuing agency (addressVersion.agencyGroupFit — the predicate that reads the
+      // address rows). Listed under several headings: the ONE under the agency's is the type; none
+      // or several of those stays the refusal below. Listed once under a heading that plainly names
+      // ANOTHER agency: refused — ticking it files with that agency (rule 5's entity clause). A
+      // heading that is not a jurisdiction's name, or none read, changes nothing: an unknown never
+      // blocks and never decides.
+      const typeAgency = String(this.fieldValues.issuingAgency ?? "").trim();
+      const groups: Array<{ heading: string; fit: "names" | "other" | "unknown" }> = [];
+      if (typeAgency && exactCount >= 1 && exactCount <= 12) {
+        for (let k = 0; k < exactCount; k++) {
+          const heading = String(await exact.nth(k).evaluate(groupHeadingOfControl).catch(() => "") ?? "");
+          groups.push({ heading, fit: agencyGroupFit(heading, typeAgency, this.fieldValues.city) });
+        }
+      }
+      if (exactCount === 1 && groups[0]?.fit === "other") {
+        throw new Error(`Record type "${wanted}" is listed here under "${groups[0].heading.slice(0, 60)}", not under the issuing agency (${typeAgency}) — this job's type is not offered here under its own agency. Refusing to file with another agency: choose the address version by hand, or correct the issuing agency on the per-job lookup.`);
+      }
+      if (exactCount > 1) {
+        const own = groups.map((g, k) => (g.fit === "names" ? k : -1)).filter((k) => k >= 0);
+        if (own.length === 1) {
+          await withAutomationInput(this.page, () => exact.nth(own[0]).check({ timeout: 10000 }));
+          this.driftWarnings.push(`record type "${wanted}" selected by label under "${groups[own[0]].heading.slice(0, 60)}" — the issuing agency's group (${exactCount} groups list this type; positional fallback refused)`);
+          return true;
+        }
       }
       if (exactCount === 1) {
         await withAutomationInput(this.page, () => exact.first().check({ timeout: 10000 }));
@@ -13526,6 +13732,8 @@ export class RecipeAdapter extends BasePortalAdapter {
       return false;
     }
     this.driftWarnings.push(`address row chosen by matching "${picked.slice(0, 52)}" (the recorded row label belongs to the project this recipe was learned on)`);
+    // A row of the list is selected: the "not served" reading (readNotServed) is about it from here.
+    this.addressPick = { label: picked.slice(0, 80), otherVersions: [], versionUnconfirmed: rowVersionUnconfirmed(picked, String(this.fieldValues.issuingAgency ?? ""), this.fieldValues.city) };
     return true;
   }
 

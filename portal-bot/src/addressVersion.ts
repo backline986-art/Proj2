@@ -146,6 +146,38 @@ function rowNamesAgency(upper: string, agency: AgencyRow): boolean {
   return false;
 }
 
+/**
+ * IS THIS ROW A VERSION THE RUN CANNOT TIE TO THE JOB'S ISSUING AGENCY? — true when the row carries
+ * an agency-version label ("DEQ Applications", "City Applications") and either no issuing agency is
+ * known or the row does not name it. A row with no version label is the address itself (false).
+ * Asked by the "not served" reading (shared portalNotServed.readNotServed): the portal's "no
+ * services" for such a row is that version's answer, never the address's.
+ */
+export function rowVersionUnconfirmed(rowText: string | null | undefined, issuingAgency: string | null | undefined, city?: string | null): boolean {
+  const upper = String(rowText ?? "").toUpperCase().replace(/\s+/g, " ");
+  if (rowVersionLabels(upper).length === 0) return false;
+  const agency = issuingAgencyRow(issuingAgency, { city });
+  return !(agency.kind && rowNamesAgency(upper, agency));
+}
+
+/**
+ * DOES THIS GROUP HEADING NAME THE ISSUING AGENCY? — for a record type listed under an agency's own
+ * heading ("Example County" over its record types). "names": the heading reads as the agency (same
+ * kind, same place). "other": it positively reads as ANOTHER agency — a short heading written as a
+ * jurisdiction's name ("Elsewhere County", "City of Elsewhere") that is not the agency's. "unknown":
+ * no agency is known, or the heading is not plainly a jurisdiction's name (a category such as
+ * "Residential Electrical", a code) — an unknown never blocks and never decides.
+ */
+export function agencyGroupFit(heading: string | null | undefined, issuingAgency: string | null | undefined, city?: string | null): "names" | "other" | "unknown" {
+  const agency = issuingAgencyRow(issuingAgency, { city });
+  if (!agency.kind) return "unknown";
+  const text = String(heading ?? "").replace(/[^A-Za-z0-9 .,'/&-]+/g, " ").replace(/\s+/g, " ").trim();
+  const h = issuingAgencyRow(text, { city });
+  if (h.kind === agency.kind && h.place === agency.place) return "names";
+  const writtenAsJurisdiction = /\bcounty\b/i.test(text) || /\b(?:city|town|village)\s+of\b/i.test(text);
+  return h.kind && writtenAsJurisdiction && text.split(" ").length <= 6 ? "other" : "unknown";
+}
+
 const conventionLabel = (isElectrical: boolean) => (isElectrical ? "COUNTY APPLICATIONS" : "CITY APPLICATIONS");
 
 /** The row label to aim at when there is no grid to rank (a single result, no identity): the
