@@ -1441,16 +1441,24 @@
     return { spec, listed, names };
   }
   // The backend's label reader: the label in any case, a paper size between label and value skipped.
-  const SHEET_NUMBER_LABEL = /\bSHEET\s*(?:NUMBER|NO\.?|#)\s*:?\s*/i;
+  // Every label is read and the first one followed by a value wins (a "SHEET NO. DESCRIPTION" column
+  // heading carries none); the label ends at a word boundary, so "SHEET NOTES" is not "SHEET NO".
+  const SHEET_NUMBER_LABEL = /\bSHEET\s*(?:NUMBER\b|NO\b\.?|#)\s*:?\s*/gi;
+  const SHEET_NUMBER_VALUE = /^([A-Z]{1,3}\s?-?\s?\d{1,2}(?:\.\d{1,2})?)\b/;
   const LEADING_PAPER_SIZE = /^(?:(?:ANSI|ARCH|ISO)\s+)?(?:[A-E]\d?\s+)?\d{1,2}(?:\.\d+)?\s*(?:"|''|”|″)?\s*[xX×]\s*\d{1,2}(?:\.\d+)?\s*(?:"|''|”|″)?\s*/i;
+  /** docSplitter.ts labelledSheetNumber: the value of the first SHEET NUMBER label that has one. */
+  function labelledSheetNumber(text) {
+    for (const label of String(text || '').matchAll(SHEET_NUMBER_LABEL)) {
+      const value = SHEET_NUMBER_VALUE.exec(text.slice(label.index + label[0].length).replace(LEADING_PAPER_SIZE, ''));
+      if (value) return value[1];
+    }
+    return null;
+  }
   /** docSplitter.ts pageSheetNumber: the labelled SHEET NUMBER when there is one, else the only index number. */
   function pageSheetNumber(text, listed) {
-    const label = SHEET_NUMBER_LABEL.exec(text);
-    const labelled = label
-      ? /^([A-Z]{1,3}\s?-?\s?\d{1,2}(?:\.\d{1,2})?)\b/.exec(text.slice(label.index + label[0].length).replace(LEADING_PAPER_SIZE, ''))
-      : null;
+    const labelled = labelledSheetNumber(text);
     if (labelled) {
-      const key = (sheetNumbers(labelled[1])[0] || {}).key;
+      const key = (sheetNumbers(labelled)[0] || {}).key;
       return key && listed.has(key) ? key : null;
     }
     const onPage = new Set(sheetNumbers(text).map((n) => n.key).filter((k) => listed.has(k)));

@@ -30,7 +30,7 @@ delete process.env.ANTHROPIC_API_KEY;
 const { openDatabase } = await import("../src/db");
 const { createProject } = await import("../src/repository");
 const { saveProjectDocument } = await import("../src/projectDocuments");
-const { buildUtilityPackage, indexSpecSheets, isUndecidedSpecPage, scorePage } = await import("../src/docSplitter");
+const { buildUtilityPackage, indexSpecSheets, isUndecidedSpecPage, pageSheetNumber, scorePage } = await import("../src/docSplitter");
 
 const sandbox: { window: Record<string, unknown> } = { window: {} };
 vm.runInNewContext(fs.readFileSync(path.join(REPO, "frontend", "parser-review.js"), "utf8"), sandbox, { filename: "parser-review.js" });
@@ -86,6 +86,28 @@ for (const size of SIZES) {
 }
 
 // ---------------------------------------------------------------------------
+console.log("\n1b. EVERY LABEL IS READ, AND \"SHEET NOTES\" IS NOT \"SHEET NO\" (review of PR #303)");
+{
+  const index = indexSpecSheets([cover()]);
+  const fe = PR.indexSpecSheets([cover()]);
+  const both = (label: string, text: string, want: string | null) => {
+    run(label, pageSheetNumber(text, index.listed) === want, String(pageSheetNumber(text, index.listed)));
+    run("…and the parser page's copy agrees", PR.pageSheetNumber(text, fe.listed) === want, String(PR.pageSheetNumber(text, fe.listed)));
+  };
+  // A notes heading that cites another listed sheet, before the title block's own labelled number.
+  const notesFirst = "SHEET NOTES: 1. SEE PV 1.0 FOR CONDUCTOR SCHEDULE ZZFIXTURE SOLAR CO SHEET NUMBER: DS 01";
+  both("MUST-PASS: a SHEET NOTES heading before the labelled number does not hide it", notesFirst, "DS01");
+  run("…so the data sheet the index names is still reported undecided", isUndecidedSpecPage(notesFirst, scorePage(notesFirst), index) === true);
+  // A label with NO value (a column heading), then the label that has one: the reader scans on.
+  both("MUST-PASS: a label with no value is passed over for the one that has one", "SHEET NO. DESCRIPTION REVISION SEE PV 1.0 ZZFIXTURE SOLAR CO SHEET NUMBER: DS 01", "DS01");
+  // "SHEET NOTE 1" read as "SHEET NO" + "TE 1" gave the page an unlisted number, and so no number.
+  both("MUST-PASS: SHEET NOTE 1 is not a SHEET NO label", "SHEET NOTE 1: ALL WORK PER CODE ZZFIXTURE SOLAR CO SHEET NUMBER: DS 01", "DS01");
+  both("SHEET NO. with a value is still a label", "SHEET NO. DS 02 SEE PV 1.0", "DS02");
+  both("MUST-EXCLUDE: the first label WITH a value wins over a later one", "SHEET NUMBER: PV 1.0 SEE DETAIL SHEET NO. DS 01", "PV1.0");
+  both("MUST-EXCLUDE: a labelled number the index does not list is no answer (no fallback)", "SHEET NUMBER: ZZ 9 SEE DS 01", null);
+}
+
+// ---------------------------------------------------------------------------
 console.log("\n2. A PLACARD SHEET WITH AN ELECTRICAL SHEET NUMBER");
 {
   const index = indexSpecSheets([cover()]);
@@ -118,7 +140,8 @@ console.log("\n3. THROUGH THE SPLIT");
     { lines: ["Sheet Size Sheet Number", 'ANSI B 11" X 17" PV 1.0', "Sheet Name", "SITE PLAN", "FIRE ACCESS PATHWAYS"] },
     { lines: ["Sheet Size Sheet Number", 'ANSI B 11" X 17" E 1.1', "Sheet Name", "ELECTRICAL LINE DIAGRAM"] },
     { lines: ["Sheet Size Sheet Number", 'ANSI B 11" X 17" E 1.4', "Sheet Name", "PV ARRAY", "MAIN SERVICE PANEL", "AC DISCONNECT"] },
-    { lines: ["Sheet Size Sheet Number", 'ANSI B 11" X 17" DS 01', "Sheet Name"], image: true },
+    // A SHEET NOTES heading that cites another listed sheet: the labelled number is still the page's own.
+    { lines: ["SHEET NOTES: 1. SEE E 1.4", "Sheet Size Sheet Number", 'ANSI B 11" X 17" DS 01', "Sheet Name"], image: true },
     { lines: ["Sheet Size Sheet Number", 'ANSI B 11" X 17" DS 02', "Sheet Name"], image: true },
   ];
   for (const s of sheets) {

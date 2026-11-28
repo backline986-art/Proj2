@@ -287,19 +287,32 @@ export function indexSpecSheets(pageTexts: string[]): { spec: Set<string>; liste
 // The label in any case ("Sheet Number"), and a paper size the text layer puts between the label
 // and its value skipped ("Sheet Size Sheet Number ANSI B 11" X 17" DS 01": the label row, then the
 // value row). The value itself is still UPPERCASE letters then a number.
-const SHEET_NUMBER_LABEL = /\bSHEET\s*(?:NUMBER|NO\.?|#)\s*:?\s*/i;
+//
+// EVERY label on the page is read, and the first one FOLLOWED BY A VALUE is the page's number (review
+// of PR #303): a "SHEET NO. DESCRIPTION" column heading, a label with nothing after it, comes before
+// the title block's own "SHEET NUMBER: DS-1", and reading only the first label left that page with no
+// number. The label ends at a word boundary: "SHEET NOTES" / "SHEET NOTE 1" is not "SHEET NO".
+const SHEET_NUMBER_LABEL = /\bSHEET\s*(?:NUMBER\b|NO\b\.?|#)\s*:?\s*/gi;
+const SHEET_NUMBER_VALUE = /^([A-Z]{1,3}\s?-?\s?\d{1,2}(?:\.\d{1,2})?)\b/;
 const LEADING_PAPER_SIZE = /^(?:(?:ANSI|ARCH|ISO)\s+)?(?:[A-E]\d?\s+)?\d{1,2}(?:\.\d+)?\s*(?:"|''|”|″)?\s*[xX×]\s*\d{1,2}(?:\.\d+)?\s*(?:"|''|”|″)?\s*/i;
+
+/** The value of the page's labelled SHEET NUMBER / SHEET NO / SHEET #, as printed ("DS-1"): the
+ *  first label that is followed by a value. null when no label carries one. */
+function labelledSheetNumber(text: string): string | null {
+  for (const label of text.matchAll(SHEET_NUMBER_LABEL)) {
+    const value = SHEET_NUMBER_VALUE.exec(text.slice((label.index ?? 0) + label[0].length).replace(LEADING_PAPER_SIZE, ""));
+    if (value) return value[1];
+  }
+  return null;
+}
 
 /** The page's own sheet number among the index's: the labelled SHEET NUMBER / SHEET NO / SHEET #
  *  when the page has one (a labelled PV-11 that cites "SEE S-1" is PV-11, not S-1), else the only
  *  index number on the page. Anything else is no answer. */
 export function pageSheetNumber(text: string, listed: Set<string>): string | null {
-  const label = SHEET_NUMBER_LABEL.exec(text);
-  const labelled = label
-    ? /^([A-Z]{1,3}\s?-?\s?\d{1,2}(?:\.\d{1,2})?)\b/.exec(text.slice(label.index + label[0].length).replace(LEADING_PAPER_SIZE, ""))
-    : null;
+  const labelled = labelledSheetNumber(text);
   if (labelled) {
-    const key = sheetNumbers(labelled[1])[0]?.key;
+    const key = sheetNumbers(labelled)[0]?.key;
     return key && listed.has(key) ? key : null;
   }
   const onPage = new Set(sheetNumbers(text).map((n) => n.key).filter((k) => listed.has(k)));
