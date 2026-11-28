@@ -3722,9 +3722,11 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
     },
   },  {
     // WHAT THE SERVER'S OWN IMAGE READ OF A PLAN SET SAID ABOUT ITS AC DISCONNECT (#135,
-    // planSetImageReads.ts). Written only by the plan-scan route, at the one place the intake reads a
-    // scanned plan set by vision, keyed by the PDF's bytes (sha-256) because no job exists yet, and by
-    // the org that posted it (rule 6: its own org_id, from the session). Only the AC disconnect's own
+    // planSetImageReads.ts). Written only by parserExtraction.readPlanSetImagePages, the one image read
+    // of a plan set, which EVERY intake door calls: the Parser page's plan-scan route with a person
+    // present, and the unattended doors (email intake, bulk drop) with nobody there. Keyed by the PDF's
+    // bytes (sha-256) because no job exists yet, and by the org the read ran for (rule 6: its own
+    // org_id, from the session or the intake's own org, never a request body). Only the AC disconnect's own
     // fields, value and sheet; never the read's other fields. Created here, never lazily: the gate and
     // QC read it, and a read writes nothing.
     version: 83,
