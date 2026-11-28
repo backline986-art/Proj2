@@ -18,7 +18,8 @@
 // Browser-free. Run: npx tsx portal-bot/src/addressRowByJobAddress.test.ts
 import assert from "node:assert/strict";
 import { letteredStreet, streetLineVerdict } from "../../shared/src/addressMatch";
-import { addressRowLabel, chooseAddressVersion, rankAddressVersions, rowVersionLabels } from "./addressVersion";
+import { addressRowLabel, agencyGroupFit, chooseAddressVersion, rankAddressVersions, rowVersionLabels, rowVersionUnconfirmed } from "./addressVersion";
+import { streetNameSearchTerms } from "./addressParse";
 
 let passed = 0;
 let failed = 0;
@@ -176,6 +177,49 @@ check("MUST KEEP: the owner of record still decides between two such rows; the p
 check("the row named for a person ends at its ZIP — the address and the description only", () => {
   assert.equal(addressRowLabel(COUNTY_D), `100 AVE "D", COUNTY APPLICATIONS, TESTVILLE ZZCOUNTY ZZ 00001`);
   assert.equal(addressRowLabel("Select 12345 MAIN ST, City Applications, TESTVILLE ZZ 00001 City Applications 77S1 OWNER, AN"), "12345 MAIN ST, City Applications, TESTVILLE ZZ 00001");
+});
+
+// ── several versions of the same address, by the issuing agency ─────────────────────────────────
+const COUNTY_PLAIN_D = "Select 100 D AVE, COUNTY APPLICATIONS, TESTVILLE ZZ 00001 COUNTY APPLICATIONS TESTVILLE ZZ 00001 00S0000AA00100 FIXTURE, ALEX";
+check("several versions, an agency whose place NO row names: the convention's pick is taken only when it is the agency's KIND — a row of the other kind is a stop", () => {
+  // Structural: the convention's pick is the CITY row; the agency is a county → a stop, never CITY.
+  const structural = chooseAddressVersion([CITY_D, COUNTY_PLAIN_D], job("100 D Ave"));
+  assert.equal(structural.kind === "stop" && structural.reason, "other-agency");
+  // Electrical: the convention's pick is the COUNTY row — the agency's kind → that row.
+  const electrical = chooseAddressVersion([CITY_D, COUNTY_PLAIN_D], job("100 D Ave", { isElectrical: true }));
+  assert.equal(electrical.kind === "pick" && electrical.index, 1);
+  assert.equal(electrical.kind === "pick" && electrical.agencyNamed, false);
+});
+check("MUST KEEP (flagged for review): several versions and NO issuing agency known → the discipline convention still decides between them", () => {
+  const structural = chooseAddressVersion([COUNTY_PLAIN_D, CITY_D], job("100 D Ave", { issuingAgency: null }));
+  assert.equal(structural.kind === "pick" && structural.index, 1);
+  const electrical = chooseAddressVersion([COUNTY_PLAIN_D, CITY_D], job("100 D Ave", { issuingAgency: null, isElectrical: true }));
+  assert.equal(electrical.kind === "pick" && electrical.index, 0);
+});
+
+// ── the "not served" reading's row question, the record-type group, the search terms ────────────
+check("a labelled agency version the run cannot tie to the issuing agency is UNCONFIRMED; the agency's own row and a plain row are not", () => {
+  assert.equal(rowVersionUnconfirmed(DEQ_D, AGENCY, CITY), true);
+  assert.equal(rowVersionUnconfirmed(CITY_D, AGENCY, CITY), true);
+  assert.equal(rowVersionUnconfirmed(COUNTY_D, null, CITY), true, "no agency known");
+  assert.equal(rowVersionUnconfirmed(COUNTY_PLAIN_D, AGENCY, CITY), true, "the kind without the place is not the agency named");
+  assert.equal(rowVersionUnconfirmed(COUNTY_D, AGENCY, CITY), false);
+  assert.equal(rowVersionUnconfirmed("100 D AVE, Testville ZZ 00001", null, CITY), false);
+});
+check("a record-type group heading: the issuing agency's, ANOTHER agency's, or not a jurisdiction at all (never decides, never blocks)", () => {
+  assert.equal(agencyGroupFit("Zzcounty County", AGENCY, CITY), "names");
+  assert.equal(agencyGroupFit("▼ Zzcounty County", AGENCY, CITY), "names");
+  assert.equal(agencyGroupFit("Zzother County", AGENCY, CITY), "other");
+  assert.equal(agencyGroupFit("City of Testville", AGENCY, CITY), "other");
+  assert.equal(agencyGroupFit("City of Testville", "City of Testville", CITY), "names");
+  for (const h of ["Residential Electrical", "Building", "", "Select one or more record types for the county permit you are applying for today"]) assert.equal(agencyGroupFit(h, AGENCY, CITY), "unknown", h);
+  assert.equal(agencyGroupFit("Zzother County", null, CITY), "unknown", "no agency known");
+});
+check("the street-name search terms: the 3-character portion, then the full name; a lettered street adds its letter and its type word", () => {
+  assert.deepEqual(streetNameSearchTerms("925 N Grant St, Testville, ZZ, 00001"), ["Gra", "Grant"]);
+  assert.deepEqual(streetNameSearchTerms("100 D Ave, Testville, ZZ, 00001"), ["D", "Ave"]);
+  assert.deepEqual(streetNameSearchTerms("100 E Ave"), ["E", "Ave"]);
+  assert.deepEqual(streetNameSearchTerms("100 Oak St"), ["Oak"]);
 });
 
 if (failed) { console.log(`\n${failed} address-row-by-job-address check(s) FAILED (${passed} passed).`); process.exit(1); }
