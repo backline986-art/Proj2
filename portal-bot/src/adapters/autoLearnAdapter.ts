@@ -1,5 +1,5 @@
 import fs from "fs";
-import { preferredRowLabel, rankAddressVersions, rowVersionUnconfirmed, type SiteIdentity } from "../addressVersion";
+import { chooseAddressVersion, preferredRowLabel, rankAddressVersions, rowVersionUnconfirmed, type SiteIdentity } from "../addressVersion";
 import { imageToPdfBytes, pdfNameFor, shouldConvertToPdf } from "../imageToPdf";
 import path from "path";
 import type { Page, Frame, Locator } from "playwright";
@@ -80,7 +80,7 @@ import {
   type ContactFieldKind, type ContactRole, type ContactTrack,
 } from "../../../shared/src/contactRoles";
 import { portalSaysNotServed, readNotServed, type NotServedBasis } from "../../../shared/src/portalNotServed";
-import { listedAddressRowCount } from "../addressRowsListed";
+import { listedAddressRowCount, taggedAddressRowCells } from "../addressRowsListed";
 import { ATTACHMENT_SAVE_CSS } from "../attachmentSave";
 import { computeStaleAtExit, prepareComputeSettle, waitForComputeSettled } from "../computeSettle";
 
@@ -6110,7 +6110,9 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     // reported picking the city row while the page went on showing Coos County's services
     // (Commercial - Electrical, Residential - Electrical), the city's structural type was
     // never on offer, and the run spent twelve pages being refused.
-    if (await this.chooseProjectAddressRow(steps)) {
+    // (judgeSingle: this grid IS the address list, so a list of one row is held against the job's
+    // address too — refused by name, never clicked as "the first Select", when it is not the job's.)
+    if (await this.chooseProjectAddressRow(steps, true)) {
       selected = true;
       await page.waitForLoadState?.("networkidle", { timeout: 15000 }).catch(() => null);
     } else if (this.addressRowRefusal) {
@@ -11884,15 +11886,22 @@ export class AutoLearnAdapter extends BasePortalAdapter {
   // is not something a later step can undo. Rows outside this project's city/ZIP are refused
   // outright; among this property's own versions, order is a hint (the operator's rule is that
   // one record often carries both disciplines).
-  private async chooseProjectAddressRow(steps: RecipeStep[]): Promise<boolean> {
+  //
+  // `judgeSingle` (the work-location pass, which knows the grid IS the address list): a list of ONE
+  // row is judged too — refused by name when it is not the job's row, and otherwise left for the
+  // pass's own click (its recorded note is the discipline key), with the selection known.
+  private async chooseProjectAddressRow(steps: RecipeStep[], judgeSingle = false): Promise<boolean> {
     if (this.addressRowChosen || this.addressRowRefusal || !this.siteIdentity) return false;
     if (!this.page || typeof this.page.evaluate !== "function") return false;
     const id = this.siteIdentity;
     if (!id.city && !id.zip) return false; // nothing to verify identity against — don't guess
 
-    const rows = await this.page.evaluate(() => {
+    const scanned = await this.page.evaluate(() => {
       const vis = (e: Element) => { const r = (e as HTMLElement).getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-      const out: Array<{ key: string; text: string }> = [];
+      const out: Array<{ key: string; text: string } | null> = [];
+      // A wrapper row around a ONE-row grid reaches that row's own "Select": the row inside it, met
+      // later, replaces it (one row, read once — never two equal versions of the address).
+      const rowOf = new Map<Element, number>();
       let n = 0;
       for (const tr of Array.from(document.querySelectorAll("tr"))) {
         if (!vis(tr)) continue;
@@ -11906,41 +11915,56 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         const action = actions[0];
         const text = ((tr as HTMLElement).innerText || "").replace(/\s+/g, " ").trim();
         if (!text || text.length > 400) continue; // belt-and-braces on the same wrapper
+        const outer = rowOf.get(action);
+        if (outer !== undefined) out[outer] = null;
+        rowOf.set(action, out.length);
         const key = `ar${n++}`;
         (action as HTMLElement).setAttribute("data-al-row", key);
         out.push({ key, text });
       }
-      return out;
-    }).catch(() => [] as Array<{ key: string; text: string }>);
+      return { rows: out.filter((r) => r !== null) as Array<{ key: string; text: string }>, read: n };
+    }).catch(() => ({ rows: [] as Array<{ key: string; text: string }>, read: 0 }));
+    const rows = scanned.rows;
 
-    if (rows.length < 2) return false; // one row (or none) is not a choice
+    // One row (or none) is not a choice — unless the caller knows this grid is the address list.
+    if (scanned.read < 2 && !(judgeSingle && rows.length === 1)) return false;
+    if (rows.length === 0) return false;
 
     // The looked-up issuing agency for THIS learn's track decides the row when it is known
     // (addressVersion: City of Jefferson's permits are Marion County's — the discipline
     // convention would take the city's row for a structural learn).
-    const { ranked, rejected, preference, nearDirection } = rankAddressVersions(rows.map((r) => r.text), {
+    // THE ONE DECISION every door that clicks a row asks (addressVersion.chooseAddressVersion —
+    // the replay's own): the job's row, or a stop. A tie, another unit's row and "no row is the
+    // job's" are refusals here too — named, so the pass can never fall through to the first "Select".
+    const cells = await taggedAddressRowCells(this.page);
+    const versionOpts = {
       city: id.city, zip: id.zip, homeownerName: id.homeownerName, isElectrical: id.isElectrical === true,
       issuingAgency: id.issuingAgency ?? undefined,
       // The job's street line, as the dialog pass and replay give it: without it the first row in
       // the job's city / ZIP won (widget corpus: a neighbouring street, another directional).
       street: this.typeaheadSite.street || undefined,
-    });
-    if (ranked.length === 0) {
+      addressCells: rows.map((r) => cells[r.key] ?? null),
+    };
+    const choice = chooseAddressVersion(rows.map((r) => r.text), versionOpts);
+    const { ranked, rejected, preference, nearDirection } = rankAddressVersions(rows.map((r) => r.text), versionOpts);
+    if (choice.kind === "stop") {
       // A listed near miss (the job's line under another directional) is a question for a person,
-      // named here; the walk does not pick it.
-      if (nearDirection.length) this.addressRowRefusal = `the address list shows ${nearDirection.slice(0, 3).map((t) => `"${t}"`).join(", ")} — the street direction differs from the project's (${this.typeaheadSite.street}); a person must say whether it is this job's property`;
-      this.debug?.event({ type: "address_row_refused", why: nearDirection.length ? "only another street direction is listed" : "no result is this project's property", rejected: rejected.slice(0, 3).join(" | ").slice(0, 200) });
+      // named here; the walk does not pick it. The agency's row not on offer (the convention's pick
+      // is the OTHER kind of jurisdiction): a learn opens a real application, never against the
+      // wrong agency.
+      this.addressRowRefusal = choice.reason === "near-direction"
+        ? `the address list shows ${nearDirection.slice(0, 3).map((t) => `"${t}"`).join(", ")} — the street direction differs from the project's (${this.typeaheadSite.street}); a person must say whether it is this job's property`
+        : choice.reason === "other-agency" ? preference.note : choice.message;
+      this.debug?.event({ type: "address_row_refused", why: choice.reason === "other-agency" ? preference.note.slice(0, 300) : choice.reason, rejected: rejected.length });
       return false;
     }
-    if (preference.contradicts) {
-      // The agency's row is not on offer and the convention's pick is the OTHER kind of
-      // jurisdiction. A learn opens a real application: never against the wrong agency.
-      this.addressRowRefusal = preference.note;
-      this.debug?.event({ type: "address_row_refused", why: preference.note.slice(0, 300) });
+    const best = rows[choice.index];
+    if (!best || !ranked.length) return false;
+    if (scanned.read < 2) {
+      // The ONE row is the job's: the pass clicks and records it its own way; the selection is known.
+      this.addressRowPick = { otherVersions: 0, versionUnconfirmed: rowVersionUnconfirmed(choice.text, id.issuingAgency, id.city) };
       return false;
     }
-    const best = rows[ranked[0].index];
-    if (!best) return false;
     const css = `[data-al-row="${best.key}"]`;
     const clicked = await this.page.locator(css).first().click({ timeout: 12000 }).then(() => true).catch(() => false);
     if (!clicked) return false;
@@ -13942,10 +13966,13 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     // Select button (Accela's Address Search Result List — Boise 05:29). A radio row must read like an
     // address (a digit in it): a form's own Yes / No radio rows are not candidates. Scoped to rootSel
     // (an in-document modal) when given, else the whole document of the scope.
-    const scan = async (): Promise<Array<{ key: string; text: string; tick: boolean }>> => frame.evaluate((sel: string) => {
+    const scan = async (): Promise<Array<{ key: string; text: string; tick: boolean; wrapper?: boolean }>> => frame.evaluate((sel: string) => {
       const root: ParentNode = (sel && document.querySelector(sel)) || document;
       const vis = (e: Element) => { const r = (e as HTMLElement).getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-      const out: Array<{ key: string; text: string; tick: boolean }> = [];
+      const out: Array<{ key: string; text: string; tick: boolean; wrapper?: boolean }> = [];
+      // A wrapper row reaches the same action as the row inside it: marked, so it is read as a row
+      // of the list (the count) but never judged as a second, equal version of the address.
+      const rowOf = new Map<Element, number>();
       let n = 0;
       for (const tr of Array.from(root.querySelectorAll("tr"))) {
         if (!vis(tr)) continue;
@@ -13955,32 +13982,40 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         if (!text || text.length > 400) continue;
         const action = links.length === 1 ? links[0] : (!links.length && ticks.length === 1 && /\d/.test(text) ? ticks[0] : null);
         if (!action) continue;
+        const outer = rowOf.get(action);
+        if (outer !== undefined) out[outer].wrapper = true;
+        rowOf.set(action, out.length);
         const key = `af${n++}`;
         (action as HTMLElement).setAttribute("data-al-row", key);
         out.push({ key, text, tick: action === ticks[0] });
       }
       return out;
-    }, rootSel).catch(() => [] as Array<{ key: string; text: string; tick: boolean }>);
+    }, rootSel).catch(() => [] as Array<{ key: string; text: string; tick: boolean; wrapper?: boolean }>);
     let rows = await scan();
     for (let waited = 0; rows.length < 2 && waited < 6000; waited += 600) { await sleep(600); rows = await scan(); }
     // Counts only (no addresses): a list the scan could not read as rows is otherwise a silent miss.
     this.debug?.event({ type: "address_rows_read", scope: (frameName || rootSel || "page").slice(0, 40), rows: rows.length, radios: rows.filter((r) => r.tick).length });
     if (rows.length < 2) return false;
-    const { ranked, rejected, preference } = rankAddressVersions(rows.map((r) => r.text), {
+    rows = rows.filter((r) => !r.wrapper);
+    // The one decision (addressVersion.chooseAddressVersion), with the grid's own Address / City /
+    // ZIP cells where it has column headers: a tie or another unit's row is a named refusal too.
+    const cells = await taggedAddressRowCells(frame);
+    const versionOpts = {
       city: id.city, zip: id.zip, homeownerName: id.homeownerName, isElectrical: id.isElectrical === true, issuingAgency: id.issuingAgency ?? undefined,
       street: this.typeaheadSite.street || undefined,
-    });
-    if (ranked.length === 0) {
-      this.addressRowRefusal = `none of the ${rows.length} addresses listed is this job's (${[this.typeaheadSite.street, id.city, id.zip].filter(Boolean).join(", ")})`.replace(/\s+/g, " ").trim();
-      this.debug?.event({ type: "address_row_refused", why: "no result in the dialog is this project's property", rejected: rejected.slice(0, 3).join(" | ").slice(0, 200) });
+      addressCells: rows.map((r) => cells[r.key] ?? null),
+    };
+    const choice = chooseAddressVersion(rows.map((r) => r.text), versionOpts);
+    const { ranked, rejected, preference } = rankAddressVersions(rows.map((r) => r.text), versionOpts);
+    if (choice.kind === "stop") {
+      this.addressRowRefusal = choice.reason === "other-agency" ? preference.note
+        : choice.reason === "no-row" ? `none of the ${rows.length} addresses listed is this job's (${[this.typeaheadSite.street, id.city, id.zip].filter(Boolean).join(", ")})`.replace(/\s+/g, " ").trim()
+          : choice.message;
+      this.debug?.event({ type: "address_row_refused", why: choice.reason === "other-agency" ? preference.note.slice(0, 300) : choice.reason === "no-row" ? "no result in the dialog is this project's property" : choice.reason, rejected: rejected.length });
       return false;
     }
-    if (preference.contradicts) {
-      this.addressRowRefusal = preference.note;
-      this.debug?.event({ type: "address_row_refused", why: preference.note.slice(0, 300) });
-      return false;
-    }
-    const best = rows[ranked[0].index];
+    const best = rows[choice.index];
+    if (!best || !ranked.length) return false;
     const css = `[data-al-row="${best.key}"]`;
     if (!(await frame.locator(css).first().click({ timeout: 12000 }).then(() => true).catch(() => false))) return false;
     this.addressRowChosen = true;

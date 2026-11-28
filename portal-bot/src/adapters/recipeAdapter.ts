@@ -104,9 +104,10 @@ export function looksLikeProjectData(label: string, value: string): boolean {
   if (BARE_NAME_LABEL.test(l) && !NAMES_A_THING_NOT_A_PERSON.test(l)) return true;
   return UNAMBIGUOUS_PII_VALUE.test(v) || PHONE_VALUE.test(v);
 }
-import { agencyGroupFit, chooseAddressVersion, rowVersionUnconfirmed, type AddressVersionChoice } from "../addressVersion";
+import { addressRowLabel, agencyGroupFit, chooseAddressVersion, rowVersionUnconfirmed, type AddressVersionChoice } from "../addressVersion";
 import { streetNameSearchTerms } from "../addressParse";
-import { listedAddressRowCount } from "../addressRowsListed";
+import { listedAddressRowCount, taggedAddressRowCells, tickedAddressRowText } from "../addressRowsListed";
+import { noMatchSaid, readsAsJobAddress } from "../../../shared/src/addressMatch";
 import { jobValueShape } from "../jobValueShape";
 import { isVolatileControlId, volatileControlIdKind } from "../../../shared/src/volatileControlId";
 import { COMPANY_SUFFIX_WORDS, ROW_PICK_WORDS } from "../../../shared/src/rowPick";
@@ -2455,7 +2456,7 @@ export class RecipeAdapter extends BasePortalAdapter {
    *  description); `otherVersions`: the other listed rows that are this job's address;
    *  `versionUnconfirmed`: the row is a labelled agency version not known to be the issuing agency's
    *  (addressVersion.rowVersionUnconfirmed). null until a row is selected. */
-  private addressPick: { label: string; otherVersions: string[]; versionUnconfirmed: boolean } | null = null;
+  private addressPick: { label: string; otherVersions: string[]; versionUnconfirmed: boolean; /** ticked by a recorded step, not chosen by a picker */ unjudged?: boolean } | null = null;
   /** The "not served" sentence was seen over a list with no row selected yet (said once). */
   private notServedOverListNoted = false;
   /** The address search was asked a second time by another term of the job's street (once per run). */
@@ -3890,6 +3891,14 @@ export class RecipeAdapter extends BasePortalAdapter {
       // row with no other version left, or a page with no address list at all, is the verdict.
       if (stepIdx > 0 && ["click", "goto"].includes(String(this.recipe.steps[stepIdx - 1]?.action))) {
         let said = portalSaysNotServed(await visibleBodyText(this.page));
+        // A ROW OF THE LIST IS TICKED and no picker of this run chose it (a recorded "select first
+        // address result" check ran as recorded): a row IS selected — but one this run never held
+        // against the job's address, so the sentence is that row's answer for a person, never a
+        // verdict about where the job files.
+        if (said && !this.addressPick) {
+          const ticked = await tickedAddressRowText(this.page);
+          if (ticked) this.addressPick = { label: addressRowLabel(ticked), otherVersions: [], versionUnconfirmed: true, unjudged: true };
+        }
         const read = async () => readNotServed({
           rowSelected: !!this.addressPick,
           otherVersions: this.addressPick?.otherVersions.length ?? 0,
@@ -3904,7 +3913,7 @@ export class RecipeAdapter extends BasePortalAdapter {
         // street (searchAddressAgain); a list that then appears is picked from as usual.
         if (said && reading?.kind === "verdict" && reading.basis === "no-address-list" && !this.addressSearchedAgain) {
           const next = this.recipe.steps[stepIdx];
-          const nextPicksAddress = !!next && (/data-al-row\s*=/.test(next.selector?.css ?? "") || /\baddress row:/i.test(String(next.note ?? "")));
+          const nextPicksAddress = !!next && (/data-al-row\s*=/.test(next.selector?.css ?? "") || /\baddress row:/i.test(String(next.note ?? "")) || /\bwork location:.*\baddress row\b/i.test(String(next.note ?? "")));
           if (nextPicksAddress && await this.searchAddressAgain(this.page, stepIdx)) {
             // AN UNPAINTED LIST IS NOT "NO LIST" (the rule the row picker applies): the first search's
             // answer stands on the page until the new one paints. Wait, briefly, for rows to appear.
@@ -3924,7 +3933,9 @@ export class RecipeAdapter extends BasePortalAdapter {
           const agencyKnown = String(this.fieldValues.issuingAgency ?? "").trim();
           const why = others.length
             ? `and ${others.length} other version(s) of this address are listed (${others.slice(0, 4).map((t) => `"${t}"`).join(" | ")})`
-            : `and that row is an agency's version of the address not known to be the issuing agency's (${agencyKnown || "no issuing agency is known for this job"})`;
+            : this.addressPick.unjudged
+              ? "and that row was ticked by the recorded step without being held against this job's address"
+              : `and that row is an agency's version of the address not known to be the issuing agency's (${agencyKnown || "no issuing agency is known for this job"})`;
           return fail(`Address version: the row selected for this job ("${this.addressPick.label}") offers no services — the portal says "${said}" about that version, ${why}. The permit type this job files is not offered here under the selected version: a person chooses the version. This is the portal's answer about one row, not about where this job's permit is filed; nothing was filed.`,
             { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, failedStepIndex: stepIdx - 1, trace });
         }
@@ -7368,13 +7379,30 @@ export class RecipeAdapter extends BasePortalAdapter {
     };
     let rows = await readRows();
     // THE LIST HAS NO ROWS AT ALL and the recipe's search can be asked again by another term of
-    // this job's street (see searchAddressAgain): once, before concluding the search found nothing.
+    // this job's street (see searchAddressAgain): once — and ONLY when the page positively says the
+    // search found nothing (addressSearchSaidNothing). No list is not "nothing found": a portal that
+    // takes a search's single match itself shows no list either, and a second search by another
+    // term then REPLACED that match with a zero-result answer (PR #304 review) — the recipe's own
+    // search stands whenever the portal reports an address found or shows this job's address.
     let searchedAgain = "";
-    if (rows.length === 0) {
+    if (rows.length === 0 && await this.addressSearchSaidNothing(evalScope)) {
       searchedAgain = await this.searchAddressAgain(evalScope);
       if (searchedAgain) rows = await readRows();
     }
     if (rows.length === 0) {
+      // THE WORK LOCATION IS EMPTY AFTER THE RUN'S OWN SECOND SEARCH, and the portal says so: the
+      // run stops here, named. It walked on before, to a "work location is required" page that the
+      // recipe's remaining steps then reported as "stopped at review". Worded in the "is not offered
+      // here" family (this job's address, not recipe drift); no notServed — nothing was answered
+      // about where the job files.
+      const nothing = this.addressSearchedAgain ? await this.addressSearchSaidNothing(evalScope) : "";
+      if (nothing) {
+        const jobLine = [String(this.fieldValues.street ?? "").trim(), [this.fieldValues.city, this.fieldValues.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ") || "this job's address";
+        const message = `Address row: the address search lists no row for this job's address (${jobLine}) — the portal says "${nothing.slice(0, 120)}" after the search was asked twice (as recorded, then by another term of this job's street). This job's address row is not offered here, and the run does not go on with an empty work location. Nothing was selected: a person searches the address by hand.`;
+        this.driftWarnings.push(`address grid: ${message}`.slice(0, 300));
+        this.addressRowStop = message;
+        throw new AddressRowStop(message);
+      }
       // The fifth silent return found today. A grid with no rows and no explanation is
       // indistinguishable from a grid that was never looked at — which is exactly what had
       // happened, in the main frame instead of the child one.
@@ -7406,7 +7434,15 @@ export class RecipeAdapter extends BasePortalAdapter {
     // that are the job's street line in its city / ZIP, the issuing agency's version among them. The
     // recorded description of the learn job's row ("address version: City Applications") is not an
     // input; `wantsElectrical` only orders versions of the SAME address when no agency is known.
-    const judge = (list: Array<{ key: string; text: string }>): AddressVersionChoice => chooseAddressVersion(list.map((r) => r.text), {
+    // The grid's own Address / City / ZIP cells where it has column headers (taggedAddressRowCells):
+    // the place, the street line and the unit are then read from them, never the owner or parcel
+    // columns of the row.
+    const judge = async (list: Array<{ key: string; text: string }>): Promise<AddressVersionChoice> => {
+      const cells = await taggedAddressRowCells(evalScope);
+      return judgeWith(list, list.map((r) => cells[r.key] ?? null));
+    };
+    const judgeWith = (list: Array<{ key: string; text: string }>, addressCells: Array<{ address?: string; city?: string; zip?: string } | null>): AddressVersionChoice => chooseAddressVersion(list.map((r) => r.text), {
+      addressCells,
       city: this.fieldValues.city,
       zip: this.fieldValues.zip,
       homeownerName: this.fieldValues.homeownerName,
@@ -7422,7 +7458,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       // How many the grid offered, always — "which row did it pick" is unanswerable otherwise.
       this.agingNotes.push(`address grid: ${list.length} result(s) offered for ${String(this.fieldValues.city ?? "(no city)")} ${String(this.fieldValues.zip ?? "")}`.slice(0, 140));
     };
-    let choice = judge(rows);
+    let choice = await judge(rows);
     offeredNote(rows);
     // NO ROW THIS RUN MAY CLICK, AND ANOTHER SEARCH MAY STILL LIST THE JOB'S OWN ROW (production
     // 2026-11-27: the portal kept the job's lettered avenue type-first, so a search by the letter
@@ -7439,7 +7475,7 @@ export class RecipeAdapter extends BasePortalAdapter {
         const again = await readRows();
         if (again.length) {
           rows = again;
-          choice = judge(rows);
+          choice = await judge(rows);
           offeredNote(rows);
         }
         if (choice.kind === "stop") choice = { ...choice, message: `${again.length ? choice.message : first.message} (Searched twice: as recorded, then by "${searchedAgain}"${again.length ? "" : ", which listed nothing"}.)` };
@@ -7521,6 +7557,7 @@ export class RecipeAdapter extends BasePortalAdapter {
     this.addressSearchedAgain = true;
     // The rows on the page now are the FIRST search's: marked, so the new list is told from them.
     await evalScope.evaluate(() => { document.querySelectorAll("[data-al-row]").forEach((n) => n.setAttribute("data-al-stale", "1")); }).catch(() => null);
+    const typedBefore = this.fieldValues[key];
     this.fieldValues[key] = next;
     const filled = await this.executeStep(nameStep, false).catch(() => false);
     if (!filled) {
@@ -7533,13 +7570,41 @@ export class RecipeAdapter extends BasePortalAdapter {
       return "";
     }
     await smartWait(this.page, 2500);
+    let stale = 0;
     for (let waited = 0; waited < 10000; waited += 500) {
-      const stale = await evalScope.evaluate(() => document.querySelectorAll("[data-al-stale]").length).catch(() => 0);
+      stale = Number(await evalScope.evaluate(() => document.querySelectorAll("[data-al-stale]").length).catch(() => 0)) || 0;
       if (!stale) break;
       await this.page.waitForTimeout?.(500).catch(() => null);
     }
+    // THE LIST NEVER CHANGED: the first search's own rows are still on the page (the click did
+    // nothing, or the grid has not repainted). That is not a second search's answer — the caller must
+    // not judge those rows again and report "searched twice". The first list stands, and it is said.
+    if (stale) {
+      await evalScope.evaluate(() => { document.querySelectorAll("[data-al-stale]").forEach((n) => n.removeAttribute("data-al-stale")); }).catch(() => null);
+      this.fieldValues[key] = typedBefore;
+      this.driftWarnings.push(`address grid: a second search by "${next}" was asked and the list did not change — the first list stands`);
+      return "";
+    }
     this.agingNotes.push(`address grid: the first list had no row this run may select — searched again by "${next}" (another term of this job's street)`);
     return next;
+  }
+
+  /**
+   * DOES THE PAGE POSITIVELY SAY THE ADDRESS SEARCH FOUND NOTHING? — the portal's own short no-match
+   * line ("Address Not Found.", "No records were returned for this search."; shared noMatchSaid), ""
+   * otherwise. Never when the page reports an address found / selected, or shows a line that reads
+   * as this job's own address (readsAsJobAddress): the portal took the search's match itself, and a
+   * stray "no records" line of another section is not the search's answer. An empty list alone is
+   * never "nothing found".
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async addressSearchSaidNothing(evalScope: { evaluate: (fn: any) => Promise<any> }): Promise<string> {
+    const text = String(await evalScope.evaluate(() => (document.body ? document.body.innerText : "")).catch(() => "") ?? "");
+    const lines = text.split(/\n+/).map((l) => l.replace(/\s+/g, " ").trim()).filter((l) => l && l.length <= 200);
+    const site = { street: String(this.fieldValues.street ?? "").trim() || String(this.fieldValues.projectAddress ?? "").trim(), city: this.fieldValues.city, zip: this.fieldValues.zip };
+    const took = lines.some((l) => (/\b(?:address|location|parcel)\b[^.]{0,40}\b(?:found|selected|located|verified|validated)\b/i.test(l) && !noMatchSaid(l) && !/\b(?:no|not|none|never|unable|cannot|0)\b|n't\b/i.test(l)) || readsAsJobAddress(l, site));
+    if (took) return "";
+    return lines.map((l) => noMatchSaid(l)).find(Boolean) ?? "";
   }
 
   /** The newest OTHER open page of this page's browser context (a popup a click opened), waited for
@@ -8056,6 +8121,17 @@ export class RecipeAdapter extends BasePortalAdapter {
     // only sees rows carrying a "Select" link. It found none, warned that the grid was empty,
     // and the address matcher this step was written for never ran.
     if (/data-al-row\s*=/.test(step.selector?.css ?? "")) {
+      return this.pickAddressVersionLive(step);
+    }
+    // THE LEARNER'S FALLBACK SHAPE FOR THE SAME PICK goes through the same one picker: a plain click
+    // on a row's "Select" by the LEARN job's row description (`tr:has-text("CITY APPLICATIONS")
+    // a:has-text("Select")`, note "work location: select … address row"), with the first "Select" as
+    // its fallback. Run as recorded it took the donor's row or the first one — and, never having
+    // gone through a picker, left the "not served" reading believing no row was selected, so a true
+    // "No … services were returned" answer about the job's own row was walked past to review (PR
+    // #304 review). The row is this job's (chooseAddressVersion), the selection is known, and no
+    // row for the job is the same named stop.
+    if (step.action === "click" && (/\bwork location:.*\baddress row\b/i.test(String(step.note ?? "")) || /^\s*tr:has-text\("[^"]*APPLICATIONS"\)\s+a:has-text\("Select"\)\s*$/i.test(step.selector?.css ?? ""))) {
       return this.pickAddressVersionLive(step);
     }
     // #174: the group a record type sits in is opened by its name (and never healed by position).

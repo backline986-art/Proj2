@@ -26,6 +26,14 @@
 //   versions   the county's row lists no services and a City version of the address is listed too.
 //   twogroups  the row's services stand under two agency headings, the same type under both.
 //   othergroup the row's services stand under ANOTHER county's heading only.
+// Fix round on the PR #304 review (the "A / C / D / G…" checks at the end):
+//   legacy     the recipe's row pick is the learner's FALLBACK shape (a plain click on a row's
+//              "Select" by the donor's description); the county's only row lists no services.
+//   took       the letter search has one match and the portal takes it itself ("Address found.").
+//   cells      a row whose City cell is another city and whose Owner cell names the job's city.
+//   stuck      a second click on Search changes nothing.
+//   Also: the row counter on small pages (an acknowledgement row is not an address list), and the
+//   LEARN door (AutoLearnAdapter.chooseProjectAddressRow) on tie / two.
 //
 // MUST-PASS    live / two / single: the job's own row is selected (never DEQ's, never the other
 //              letter), the type is ticked under the county's heading, the run reaches review, and
@@ -42,6 +50,8 @@ import http from "node:http";
 import { chromium, type Page } from "playwright";
 import type { PortalRecipe, ProjectRecord, RecipeStep } from "../../../shared/src/types";
 import { RecipeAdapter } from "./recipeAdapter";
+import { AutoLearnAdapter } from "./autoLearnAdapter";
+import { listedAddressRowCount } from "../addressRowsListed";
 import { parseStreetName, parseStreetNumber } from "../addressParse";
 
 delete process.env.PORTAL_ALLOW_FINAL_SUBMIT;
@@ -80,15 +90,24 @@ const DBS: Record<string, Row[]> = {
   ],
   twogroups: [county("county-d", "D", "00S0000AA00100", "FIXTURE, ALEX", "two"), county("county-e", "E", "00S0000AA00101", "SAMPLE, JORDAN W")],
   othergroup: [county("county-d", "D", "00S0000AA00100", "FIXTURE, ALEX", "other"), county("county-e", "E", "00S0000AA00101", "SAMPLE, JORDAN W")],
+  // ── the fix round on the PR #304 review ──
+  // legacy: the county's own row, the only version, lists no services (the reviewer's probe v1).
+  legacy: [county("county-d", "D", "00S0000AA00100", "FIXTURE, ALEX", "none")],
+  // took: the letter search has ONE match, the county's own row; the portal takes it itself.
+  took: [{ id: "county-d", name: "D", address: "100 D AVE, COUNTY APPLICATIONS, TESTVILLE ZZCOUNTY ZZ 00001", desc: "COUNTY APPLICATIONS", city: "TESTVILLE", zip: "00001", parcel: "00S0000AA00100", owner: "FIXTURE, ALEX", services: "county" }],
+  // stuck: the first search lists the two rows; a second click on Search changes nothing.
+  stuck: [county("county-d", "D", "00S0000AA00100", "FIXTURE, ALEX"), county("county-e", "E", "00S0000AA00101", "SAMPLE, JORDAN W")],
+  // cells: a row in ANOTHER city (its City cell says so, no ZIP anywhere) whose OWNER cell names the job's city.
+  cells: [{ id: "other-d", name: "AVE", address: "100 D AVE, COUNTY APPLICATIONS", desc: "COUNTY APPLICATIONS", city: "OTHERVILLE", zip: "", parcel: "00S1", owner: "ESTATE, TESTVILLE", services: "county" }],
 };
 // Variants that LAND on a searched grid (the search already made, by the type word).
-const PRESEARCHED = new Set(["two", "mixed", "single", "tie", "noservice", "twogroups", "othergroup"]);
+const PRESEARCHED = new Set(["two", "mixed", "single", "tie", "noservice", "twogroups", "othergroup", "legacy", "cells"]);
 // Variants whose services area carries the sentence while NO row is selected.
 const SENTENCE_UNSELECTED = new Set(["two", "mixed", "single", "tie", "twogroups", "othergroup"]);
 // The landed list holds EVERY row of the variant (the name-first and the type-first forms together).
-const LISTS_ALL = new Set(["mixed"]);
+const LISTS_ALL = new Set(["mixed", "cells"]);
 // The portal takes a search's SINGLE match itself: no list is shown, the services area answers for it.
-const AUTO_SELECTS = new Set(["auto"]);
+const AUTO_SELECTS = new Set(["auto", "took"]);
 
 const workLocation = (variant: string): string => `<!doctype html><html><head><title>BuildingPermits.Test.gov</title></head><body>
   <h2>Enter Work Site Location</h2>
@@ -149,6 +168,12 @@ const workLocation = (variant: string): string => `<!doctype html><html><head><t
       var name = document.getElementById('ctl00_PlaceHolderMain_txtStreetName').value.trim();
       log('search', no + '|' + name);
       var rows = no && name ? find(no, name) : [];
+      if (${JSON.stringify(variant === "stuck")}) {
+        // The first search lists every row whatever was typed; a later click changes NOTHING.
+        if (window.__searched) return;
+        window.__searched = true;
+        rows = DB;
+      }
       if (${JSON.stringify(AUTO_SELECTS.has(variant))} && rows.length === 1) {
         // Answered AT ONCE (no list, no wait): the sentence is on the page when the click returns,
         // so it is the replay's "not served" reading that meets it — not an empty-list wait.
@@ -215,7 +240,13 @@ const searchSteps = (): RecipeStep[] => [
   { action: "fill", phase: "fill", selector: { css: "input[id*='txtStreetName']", fallbacks: [{ label: "Street Name" }] }, field: "streetNameSearchPortion", value: "Zzz", note: "work location: street name (portion)" },
   { action: "click", phase: "fill", selector: { css: "a[id$='WorkLocationEdit_btnSearch'], a[id^='ctl00_PlaceHolderMain'][id$='_btnSearch']" }, note: "work location: search" },
 ] as RecipeStep[];
-const recipeFor = (variant: string, agency: string): PortalRecipe => ({
+// The learner's FALLBACK shape for the row pick (autoLearnAdapter's work-location pass, when its
+// ranked chooser did not pick): a plain click on the row by the DONOR city's description.
+const LEGACY_PICK = { action: "click", phase: "fill", selector: { css: "tr:has-text(\"CITY APPLICATIONS\") a:has-text(\"Select\")", fallbacks: [{ role: "link", name: "Select", exact: true }] }, note: "work location: select city/structural address row" } as unknown as RecipeStep;
+const recipeFor = (variant: string, agency: string, pick: "tag" | "legacy" = "tag"): PortalRecipe => pick === "legacy"
+  ? { ...taggedRecipeFor(variant, agency), steps: taggedRecipeFor(variant, agency).steps.map((s) => (/data-al-row/.test(s.selector?.css ?? "") ? LEGACY_PICK : s)) }
+  : taggedRecipeFor(variant, agency);
+const taggedRecipeFor = (variant: string, agency: string): PortalRecipe => ({
   id: `borrowed-${variant}`, scopeType: "ahj", profileKey: "zz|city of zzdonor|zz power", state: "ZZ", ahj: "City of Zzdonor", utility: "ZZ Power",
   portalPlatform: "auto-learned", portalUrl: `${base}/`, status: "complete", version: 1, createdBy: "smoke", createdAt: "", updatedAt: "", notes: "", discipline: "structural",
   steps: [
@@ -242,14 +273,14 @@ const jobValues = (street: string, agency = "Zzcounty County"): Record<string, s
 
 const browser = await chromium.launch();
 interface Out { ok: boolean; message: string; picked: string; searches: string; types: string; at: string; notServed: unknown; basis: unknown; aging: string[]; drift: string[]; failedAt: unknown }
-async function replay(variant: string, street: string, agency = "Zzcounty County"): Promise<Out> {
+async function replay(variant: string, street: string, agency = "Zzcounty County", pick: "tag" | "legacy" = "tag"): Promise<Out> {
   const ctx = await browser.newContext();
   ctx.setDefaultTimeout(8000);
   await ctx.route("**/*", (route) => (/^https?:\/\/127\.0\.0\.1:/.test(route.request().url()) ? route.continue() : route.abort()));
   await ctx.addInitScript({ content: "globalThis.__name = globalThis.__name || ((f) => f);" });
   const page: Page = await ctx.newPage();
   did.searches = []; did.picks = []; did.ticked = ""; did.submitted = "";
-  const adapter = new RecipeAdapter(recipeFor(variant, agency), jobValues(street, agency), {}, {});
+  const adapter = new RecipeAdapter(recipeFor(variant, agency, pick), jobValues(street, agency), {}, {});
   (adapter as unknown as { page: unknown }).page = page;
   let result: { ok: boolean; message: string; data?: Record<string, unknown> };
   try { result = await adapter.fillApplication({} as ProjectRecord) as typeof result; }
@@ -324,6 +355,78 @@ try {
   const othergroup = await replay("othergroup", "100 D Ave");
   check("MUST-EXCLUDE the type stands only under ANOTHER county's heading: nothing is ticked, the stop names the heading and the agency",
     othergroup.types === "" && !othergroup.ok && !/\/review/.test(othergroup.at) && /Zzother County/.test(othergroup.message) && /Zzcounty County/.test(othergroup.message) && /is not offered here/.test(othergroup.message), say(othergroup));
+
+  // ── the fix round on the PR #304 review ────────────────────────────────────────────────────
+  // A — the recipe's OWN recorded click selects the row (the learner's fallback shape).
+  const legacy = await replay("legacy", "100 D Ave", "Zzcounty County", "legacy");
+  check("A MUST KEEP (the reviewer's probe v1): the recorded plain \"Select\" click picks the job's own, only row and the portal says it has no services — the run STOPS with the verdict, as main does; it never walks on to review",
+    legacy.picked === "county-d;" && !legacy.ok && !/\/review/.test(legacy.at) && legacy.notServed === SENTENCE && legacy.basis === "row-selected", say(legacy));
+  const legacyE = await replay("two", "100 E Ave", "Zzcounty County", "legacy");
+  check("A MUST-PASS: that recorded click goes through the one picker — the job's own row (\"E\"), never the donor's description or the first \"Select\"", legacyE.picked === "county-e;" && reachedReview(legacyE) && legacyE.types === OWN_TYPE, say(legacyE));
+  const legacyNone = await replay("two", "100 F Ave", "Zzcounty County", "legacy");
+  check("A MUST-EXCLUDE: ...and with no row for the job it selects NOTHING (a named stop), not the first \"Select\"", legacyNone.picked === "" && !legacyNone.ok && /^Address row:/.test(legacyNone.message) && /is not offered here/.test(legacyNone.message), say(legacyNone));
+
+  // C — the second search only after a positive no-result answer.
+  const took = await replay("took", "100 D Ave");
+  check("C MUST-PASS: the portal took the search's single match itself and says so (no list, its services shown): NO second search replaces it — the type is ticked and the run reaches review",
+    took.searches === "100|D;" && took.picked === "" && reachedReview(took) && took.types === OWN_TYPE, say(took));
+  const empty = await replay("live", "777 D Ave");
+  check("C MUST-EXCLUDE: both searches answer \"not found\" — the work location is empty: a named stop at the pick, never \"stopped at review\" as ok",
+    !empty.ok && !/\/review/.test(empty.at) && empty.searches === "777|D;777|Ave;" && /^Address row:/.test(empty.message) && /is not offered here/.test(empty.message) && /Address Not Found/.test(empty.message) && empty.notServed === null && empty.types === "", say(empty));
+
+  // D — the grid's own Address / City / ZIP cells.
+  const cells = await replay("cells", "100 D Ave");
+  check("D MUST-EXCLUDE: a row whose City cell is another city is never picked because its OWNER cell names the job's city", cells.picked === "" && !cells.ok && /^Address row:/.test(cells.message) && /is not offered here/.test(cells.message), say(cells));
+
+  // G5 — a second search that changed nothing is not "searched twice".
+  const stuck = await replay("stuck", "100 F Ave");
+  check("G5 MUST-EXCLUDE: the second Search click left the list as it was — the stop does not claim \"Searched twice\", and the run log says the list did not change",
+    stuck.picked === "" && !stuck.ok && /^Address row:/.test(stuck.message) && !/Searched twice/.test(stuck.message) && stuck.drift.some((d) => /did not change/.test(d)), say(stuck));
+
+  // G1 — "is an address list on the page": rows of a results grid with a Select control AND an address.
+  {
+    const ctx = await browser.newContext();
+    const page = await ctx.newPage();
+    const count = async (body: string): Promise<number> => { await page.setContent(`<!doctype html><html><body>${body}</body></html>`); return listedAddressRowCount(page); };
+    const ack = await count(`<table><tr><td><input type="checkbox" id="a"></td><td><label for="a">I have read notice 2 of the permit guide</label></td></tr></table><p>${SENTENCE}</p>`);
+    check("G1 MUST-EXCLUDE: an acknowledgement row (one checkbox, a digit in its words) is not an address list", ack === 0, `counted ${ack}`);
+    const grid = await count(`<table><tr><td><table><tr><th>Action</th><th>Address</th><th>Description</th></tr>
+      <tr><td><a href="#">Select</a></td><td>100 AVE "D", COUNTY APPLICATIONS, TESTVILLE ZZ 00001</td><td>COUNTY APPLICATIONS</td></tr>
+      <tr><td><a href="#">Select</a></td><td>2500 HWY 101, TESTVILLE ZZ 00001</td><td>CITY APPLICATIONS</td></tr></table></td></tr></table>`);
+    check("G1 MUST-PASS: the rows of a results grid (inside its layout table) are counted once each", grid === 2, `counted ${grid}`);
+    const radios = await count(`<table><tr><th></th><th>Address</th></tr><tr><td><input type="radio" name="r"></td><td>150 N CAPITOL BLVD, Testville ZZ 00001</td></tr><tr><td><input type="radio" name="r"></td><td>150 N CAPITOL BLVD, B C O T, Testville ZZ 00001</td></tr></table>
+      <table><tr><td><input type="radio" name="q"></td><td>Yes, 2 or more</td></tr></table><table><tr><td><a href="#">Select</a></td><td>License 12345 — Example Electric LLC</td></tr></table>`);
+    check("G1 MUST-PASS: radio rows that carry an address are counted; a Yes / No row and a licence row are not", radios === 2, `counted ${radios}`);
+    await ctx.close().catch(() => undefined);
+  }
+
+  // G4 — the LEARN door asks the same one decision: a tie or "no row" is a named refusal, never a click.
+  {
+    type Chooser = { page: unknown; typeaheadSite: { street: string; city?: string; zip?: string }; chooseProjectAddressRow(steps: RecipeStep[]): Promise<boolean>; addressRowRefusal?: string | null };
+    const learn = async (variant: string, street: string) => {
+      const ctx = await browser.newContext();
+      await ctx.addInitScript({ content: "globalThis.__name = globalThis.__name || ((f) => f);" });
+      const page = await ctx.newPage();
+      did.picks = [];
+      await page.goto(`${base}/wl/${variant}`);
+      await page.waitForSelector("#results");
+      const adapter = new AutoLearnAdapter("Address Row Smoke", {} as never, { maxPages: 1, siteIdentity: { city: "Testville", zip: "00001", homeownerName: "Pat Example", isElectrical: false, issuingAgency: "Zzcounty County" } });
+      const a = adapter as unknown as Chooser;
+      a.page = page;
+      a.typeaheadSite = { street, city: "Testville", zip: "00001" };
+      const steps: RecipeStep[] = [];
+      const chose = await a.chooseProjectAddressRow(steps).catch((e: unknown) => { console.error(e); return false; });
+      const out = { chose, picked: did.picks.join(";"), recorded: steps.length, refusal: String(a.addressRowRefusal ?? "") };
+      await ctx.close().catch(() => undefined);
+      return out;
+    };
+    const lTie = await learn("tie", "100 D Ave");
+    check("G4 MUST-EXCLUDE learn: two rows read as the job's address equally — NOTHING is clicked or recorded, the refusal names both", lTie.chose === false && lTie.picked === "" && lTie.recorded === 0 && /2 rows read as this job's address/.test(lTie.refusal), JSON.stringify(lTie));
+    const lNone = await learn("two", "100 F Ave");
+    check("G4 MUST-EXCLUDE learn: no row is the job's — NOTHING is clicked, and a named refusal stands (so the pass cannot fall through to the first \"Select\")", lNone.chose === false && lNone.picked === "" && /none of the 2 row\(s\) listed is this job's address/.test(lNone.refusal), JSON.stringify(lNone));
+    const lOwn = await learn("two", "100 E Ave");
+    check("G4 MUST-PASS learn: the job's own row is clicked and recorded", lOwn.chose === true && lOwn.picked === "county-e" && lOwn.recorded === 1 && lOwn.refusal === "", JSON.stringify(lOwn));
+  }
 } finally {
   await browser.close().catch(() => undefined);
   await new Promise<void>((r) => server.close(() => r()));
