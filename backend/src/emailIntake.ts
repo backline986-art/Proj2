@@ -106,7 +106,7 @@ import { intakeAuthRefusal } from "./intakeAuth";
 import { id } from "./ids";
 import { text } from "./json";
 import { logger } from "./logger";
-import { normalizeProject, normalizeTokens } from "./normalize";
+import { fieldAliases, normalizeProject, normalizeTokens } from "./normalize";
 import { saveProjectDocument } from "./projectDocuments";
 import { isPlannerSecretKey, projectSecretValuesById } from "./projectSecrets";
 import { createProject, getProjectDetail } from "./repository";
@@ -413,6 +413,15 @@ export const PARSER_PROJECT_FIELDS: ReadonlySet<string> = new Set([
   "invRatedPowerW", "pvMicroRatedPowerW",
 ]);
 
+/** The fields that say WHO the job is for and WHERE it and its filings go: the nine ids and every
+ *  key normalizeProject reads the same facts from (fieldAliases), so an alias cannot stand in. */
+export const IDENTITY_AND_ROUTING_FIELDS: ReadonlySet<string> = new Set([
+  "owner", "street", "city", "state", "zip", "ahj", "utility", "account", "meter",
+  ...["homeownerName", "projectAddress", "ahj", "utility", "accountNumber", "meterNumber"].flatMap((canonical) => [canonical, ...(fieldAliases[canonical] ?? [])]),
+]);
+/** A low-confidence reading of this field is never saved unattended, whatever kind the model gave it. */
+export const withheldWhenLow = (key: string): boolean => IDENTITY_AND_ROUTING_FIELDS.has(key) || isPlannerSecretKey(key);
+
 /**
  * Every confident extracted value the Parser page would save, keyed by its own field ids
  * (normalizeProject reads them).
@@ -425,9 +434,16 @@ export const PARSER_PROJECT_FIELDS: ReadonlySet<string> = new Set([
  * saw a blank field and a "clean" parse.
  * ONE KIND IS KEPT: a field whose every uncertainty row says `unconfirmed`. The prompt defines that
  * as a value PRINTED beside its label and merely not repeated on a second document — stated, not
- * guessed (the Parser page treats it as stated too). It is saved and still listed (`saved: true`).
- * A low-confidence field with no uncertainty row, or with any other kind, stays withheld.
+ * guessed. It is saved and still listed (`saved: true`). A low-confidence field with no uncertainty
+ * row, or with any other kind, stays withheld.
+ * NEVER FOR WHO AND WHERE (withheldWhenLow): the owner, the address, the AHJ, the utility, the
+ * account and the meter decide which job this is and where its filings go. The kind is the model's
+ * own label, and nothing here checks it against the page (the Parser page does, with a person
+ * looking). So a low-confidence one of these is ALWAYS withheld, whatever its kind — a job with no
+ * address then lands unsorted for a person, as it always did — and its reading still goes to
+ * `uncertain` for the record.
  */
+
 export function payloadFromExtraction(extraction: Pick<ParserExtractionResponse, "fields" | "lowConfidenceFields" | "uncertainties">): { payload: ParserPayload; unsure: string[]; uncertain: UncertainRead[] } {
   const payload: ParserPayload = {};
   const unsure: string[] = [];
@@ -439,7 +455,7 @@ export function payloadFromExtraction(extraction: Pick<ParserExtractionResponse,
     if (value == null || value === "" || (Array.isArray(value) && !value.length)) continue;
     if (low.has(key)) {
       const rows = (extraction.uncertainties ?? []).filter((u) => u?.field === key);
-      const statedOnly = rows.length > 0 && rows.every((u) => u.kind === "unconfirmed");
+      const statedOnly = !withheldWhenLow(key) && rows.length > 0 && rows.every((u) => u.kind === "unconfirmed");
       uncertain.push({
         field: key, value,
         kind: rows.find((u) => u.kind !== "unconfirmed")?.kind ?? rows[0]?.kind ?? "unsure",

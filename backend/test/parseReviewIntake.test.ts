@@ -360,6 +360,72 @@ await check("(6b) PIN: every field the extraction prompt asks for is saved by th
   assert.equal(intakeFieldLabel("invOutputW"), "Inverter output current (A)", "the client-facing label no longer calls amps watts");
 });
 
+// --- (7)-(9) the review of this change: who-and-where is never promoted, long numbers leave prose,
+//     picture-page values are said --------------------------------------------------------------
+
+const sure = (value: unknown, sheet?: string, excerpt?: string) => ({ value, confidence: 0.9, ...(sheet ? { evidence: { source: "plan_set", sheet, excerpt } } : {}) });
+const low = (value: unknown, sheet?: string, excerpt?: string) => ({ value, confidence: 0.4, ...(sheet ? { evidence: { source: "plan_set", sheet, excerpt } } : {}) });
+const statedOnce = (...fields: string[]) => fields.map((field) => ({ field, kind: "unconfirmed", reason: "printed once beside its label" }));
+const count = (sql: string, params: unknown[] = []) => Number(db.get<{ n: number }>(sql, params)!.n);
+const reviewItem = (projectId: string) => db.get<{ issue_type: string; field_name: string; notes: string; status: string }>("SELECT issue_type, field_name, notes, status FROM human_review_items WHERE project_id = ? AND field_name = ?", [projectId, PARSE_REVIEW_FIELD]);
+/** Every separator the redactor ignores, gone: what "these digits are not here" is checked on. */
+const bare = (text: string) => text.replace(/[\s\-.#/‐-―−]/g, "");
+
+await check("(7a) MUST-NOT, both unattended doors: an `unconfirmed` low-confidence address never places a job — no project made, nothing attached to the job already at that address", async () => {
+  const there = db.get<{ id: string }>("SELECT id FROM projects WHERE project_address LIKE '103 Test St%'")!;
+  assert.ok(there, "the fixture job at 103 Test St exists (2b)");
+  const before = { projects: count("SELECT COUNT(*) AS n FROM projects"), docs: count("SELECT COUNT(*) AS n FROM project_documents WHERE project_id = ?", [there.id]) };
+  const who = ["street", "city", "state", "zip", "owner", "ahj", "utility", "account", "meter"];
+  const read = {
+    provider: "claude", notes: "",
+    fields: { street: low("103 Test St", "PV-1", "SITE"), city: low("Testville"), state: low("ZZ"), zip: low("00001"), owner: low("Pat Example"), ahj: low("Testville"), utility: low("Zzfixture Power"), account: low("5550001234"), meter: low("ZM-778899"), dcKw: sure(6.4) },
+    lowConfidenceFields: who, uncertainties: statedOnce(...who),
+  };
+  for (const source of ["bulk_drop", "email_intake"] as const) {
+    const placed = await placeIntakeJob(db, { client, files: [{ filename: "planset.pdf", content: await hybridSet(3, []) }], extract: async () => read as never, uploadedBy: "tester", source });
+    assert.equal(placed.outcome, "unsorted", `${source}: lands unsorted for a person, as on main`);
+    if (placed.outcome === "unsorted") assert.equal(placed.reason, "address_unreadable");
+  }
+  assert.deepEqual({ projects: count("SELECT COUNT(*) AS n FROM projects"), docs: count("SELECT COUNT(*) AS n FROM project_documents WHERE project_id = ?", [there.id]) }, before, "no job created, no file attached to the job at that address");
+});
+
+await check("(7b) MUST-PASS: with a confident street the job is made WITHOUT the unconfirmed owner / AHJ / utility / account / meter / zip — each reading kept for a person — and another field's stated-once value is still saved", async () => {
+  const who = ["zip", "owner", "ahj", "utility", "account", "meter"];
+  const read = {
+    provider: "claude", notes: "",
+    fields: {
+      street: sure("108 Test St"), city: sure("Testville"), state: sure("ZZ"), zip: low("00001"), owner: low("Pat Example"), ahj: low("Testville County"), utility: low("Zzfixture Power"),
+      account: low("5550001234"), meter: low("ZM-778899"), windSpeed: low("110", "S-1", "WIND SPEED 110 MPH"),
+      // Aliases normalizeProject reads the same facts from: outside the save allowlist, so they cannot stand in.
+      ubAccountHolder: sure("Pat Example"), homeownerName: sure("Pat Example"), ubAccountNumber: sure("5550001234"), ubMeterNumber: sure("ZM-778899"),
+    },
+    lowConfidenceFields: [...who, "windSpeed"], uncertainties: statedOnce(...who, "windSpeed"),
+  };
+  const { payload, unsure } = payloadFromExtraction(read as never);
+  assert.deepEqual([...unsure].sort(), [...who].sort());
+  assert.deepEqual(Object.keys(payload).sort(), ["city", "state", "street", "windSpeed"], "only the confident address and the non-identity stated-once value are saved");
+  const placed = await placeIntakeJob(db, { client, files: [{ filename: "planset.pdf", content: await hybridSet(3, []) }], extract: async () => read as never, uploadedBy: "tester", source: "bulk_drop" });
+  assert.equal(placed.outcome, "created");
+  if (placed.outcome !== "created") return;
+  const p = placed.project;
+  assert.match(p.projectAddress, /^108 Test St/);
+  assert.deepEqual([p.homeownerName, p.zip, p.utility, p.accountNumber, p.meterNumber], ["", "", "", "", ""], "none of them is a fact on the job");
+  const s = snap(placed.projectId);
+  for (const key of who) assert.equal(s[key], undefined, `${key} is not in the snapshot`);
+  assert.notEqual(s.ahj, "Testville County");
+  assert.equal(String(s.windSpeed), "110", "the branch's rule stands for every other field");
+  const listed = Object.fromEntries(s.parseReview.uncertain.map((u: { field: string; value: string; saved: boolean }) => [u.field, u]));
+  for (const key of who) assert.equal(listed[key]?.saved, false, `${key} is listed as withheld`);
+  assert.deepEqual([listed.owner.value, listed.zip.value, listed.ahj.value, listed.utility.value], ["Pat Example", "00001", "Testville County", "Zzfixture Power"], "what was read is kept for a person");
+  assert.deepEqual([listed.account.value, listed.meter.value], ["", ""], "rule 2: never the account or meter reading");
+  assert.equal(listed.windSpeed.saved, true);
+  const notes = reviewItem(placed.projectId)!.notes;
+  assert.match(notes, /owner = Pat Example \[unconfirmed/);
+  assert.match(notes, /zip = 00001 \[unconfirmed/, "a withheld zip is shown as read, not scrubbed as a long number");
+  assert.match(notes, /account \(value not shown here\)/);
+  assert.doesNotMatch(bare(notes + JSON.stringify(s.parseReview)), /5550001234|778899/);
+});
+
 console.log(`\nparseReviewIntake: ${passed} passed, ${failures} failed`);
 if (failures) { console.error(`FAIL - parseReviewIntake (${failures})`); process.exit(1); }
 console.log("ok - parseReviewIntake");
