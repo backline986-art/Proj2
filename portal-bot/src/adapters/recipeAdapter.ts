@@ -3914,7 +3914,9 @@ export class RecipeAdapter extends BasePortalAdapter {
         if (said && reading?.kind === "verdict" && reading.basis === "no-address-list" && !this.addressSearchedAgain) {
           const next = this.recipe.steps[stepIdx];
           const nextPicksAddress = !!next && (/data-al-row\s*=/.test(next.selector?.css ?? "") || /\baddress row:/i.test(String(next.note ?? "")) || /\bwork location:.*\baddress row\b/i.test(String(next.note ?? "")));
-          if (nextPicksAddress && await this.searchAddressAgain(this.page, stepIdx)) {
+          // …but NOT when the match the portal took is this job's own address: then its answer is the
+          // verdict about this job (as on main), and a second search could only clear it.
+          if (nextPicksAddress && !(await this.pageShowsJobAddress(this.page)) && await this.searchAddressAgain(this.page, stepIdx)) {
             // AN UNPAINTED LIST IS NOT "NO LIST" (the rule the row picker applies): the first search's
             // answer stands on the page until the new one paints. Wait, briefly, for rows to appear.
             for (let waited = 0; waited < 8000 && (await listedAddressRowCount(this.page)) === 0; waited += 800) {
@@ -7599,12 +7601,32 @@ export class RecipeAdapter extends BasePortalAdapter {
    */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private async addressSearchSaidNothing(evalScope: { evaluate: (fn: any) => Promise<any> }): Promise<string> {
-    const text = String(await evalScope.evaluate(() => (document.body ? document.body.innerText : "")).catch(() => "") ?? "");
-    const lines = text.split(/\n+/).map((l) => l.replace(/\s+/g, " ").trim()).filter((l) => l && l.length <= 200);
-    const site = { street: String(this.fieldValues.street ?? "").trim() || String(this.fieldValues.projectAddress ?? "").trim(), city: this.fieldValues.city, zip: this.fieldValues.zip };
+    const lines = await this.addressPageLines(evalScope);
+    const site = this.jobSite();
     const took = lines.some((l) => (/\b(?:address|location|parcel)\b[^.]{0,40}\b(?:found|selected|located|verified|validated)\b/i.test(l) && !noMatchSaid(l) && !/\b(?:no|not|none|never|unable|cannot|0)\b|n't\b/i.test(l)) || readsAsJobAddress(l, site));
     if (took) return "";
     return lines.map((l) => noMatchSaid(l)).find(Boolean) ?? "";
+  }
+
+  /** The visible page text as short lines (the reading addressSearchSaidNothing and
+   *  pageShowsJobAddress share). */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async addressPageLines(evalScope: { evaluate: (fn: any) => Promise<any> }): Promise<string[]> {
+    const text = String(await evalScope.evaluate(() => (document.body ? document.body.innerText : "")).catch(() => "") ?? "");
+    return text.split(/\n+/).map((l) => l.replace(/\s+/g, " ").trim()).filter((l) => l && l.length <= 200);
+  }
+
+  private jobSite(): { street: string; city: string | undefined; zip: string | undefined } {
+    return { street: String(this.fieldValues.street ?? "").trim() || String(this.fieldValues.projectAddress ?? "").trim(), city: this.fieldValues.city, zip: this.fieldValues.zip };
+  }
+
+  /** A line of the page reads as THIS job's own address (readsAsJobAddress, the pick's own rule): the
+   *  portal took the search's match itself and it is the job's property. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async pageShowsJobAddress(evalScope: { evaluate: (fn: any) => Promise<any> }): Promise<boolean> {
+    const site = this.jobSite();
+    if (!site.street) return false;
+    return (await this.addressPageLines(evalScope)).some((l) => readsAsJobAddress(l, site));
   }
 
   /** The newest OTHER open page of this page's browser context (a popup a click opened), waited for
