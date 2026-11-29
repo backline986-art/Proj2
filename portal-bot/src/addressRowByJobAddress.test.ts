@@ -259,6 +259,9 @@ check("D MUST-EXCLUDE: a row in ANOTHER city — the job's city as a word of ano
   assert.equal(pickOf(["100 MAIN ST, OTHERVILLE ZZ 00002 CITY APPLICATIONS MONROE FAMILY TRUST"], { street: "100 Main St", city: "Monroe", zip: ZIP }), "stop no-row");
   assert.equal(pickOf(["100 MAIN ST, OTHERVILLE ZZ 00002 CITY APPLICATIONS R1000010"], main100), "stop no-row");
   assert.equal(pickOf(["100 MAIN ST, OTHERVILLE ZZ CITY APPLICATIONS R1000010"], main100), "stop no-row", "ZIP digits inside a parcel number are not the row's ZIP");
+  // The ZIP rule on its own: the row names the job's own city, but its own ZIP is another one (two
+  // towns sharing a name, or a mailing-city row) — another ZIP is another property, city or not.
+  assert.equal(pickOf(["100 MAIN ST, EXBEND ZZ 00002 CITY APPLICATIONS"], { street: "100 Main St", city: "Exbend", zip: ZIP, issuingAgency: "City of Exbend" }), "stop no-row", "the row's own ZIP is another: not the job's row although it names the job's city");
 });
 check("D: a row that writes NO ZIP is held to the city as whole words that start a place in its address (\"NORTH EXBEND\" is not Exbend; an owner's word is not a place)", () => {
   const exbend = { street: "100 Main St", city: "Exbend", zip: ZIP };
