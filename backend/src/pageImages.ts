@@ -148,14 +148,18 @@ function tokenize(value: string): string[] {
 // SIGNAGE; the cover's general notes mention labels and its sheet index names that sheet, so on
 // vocabulary alone the cover outranked it and the vision pass stored present:false for a
 // directory it was never shown (#347). Same whole-run rule: an index entry "PLACARD E 1.3:" or a
-// note "SEE PLACARD SHEET" is not a sheet named that.
-const LABEL_WORD = String.raw`(?:labels?|placards?|director(?:y|ies)|signage)`;
+// note "SEE PLACARD SHEET" is not a sheet named that. A bare singular "LABEL" / "WARNING LABEL"
+// is a CALLOUT on a drawing (an arrow to the label's spot), not a sheet name: it counts only with
+// a qualifier ("LABEL LOCATIONS") or in a pair ("LABEL & PLACARD").
+const LABEL_ANY = String.raw`(?:labels?|placards?|director(?:y|ies)|signage)`;
+const LABEL_HEAD = String.raw`(?:labels|placards?|director(?:y|ies)|signage)`;
+const LABEL_PAIR = String.raw`(?:\s*(?:&|and|\/|,)\s*(?:(?:pv|safety|warning)\s+)?${LABEL_ANY})`;
+const LABEL_SUFFIX = String.raw`(?:\s+(?:locations?|plan|sheet|details?|schedule))`;
 const TOPIC_SHEET_TITLES: Partial<Record<EvidenceTopic, RegExp>> = {
   sld: /^(?:(?:3|three|one|single)[-\s]?line|electrical|riser)\s+diagram$/i,
   labels: new RegExp(
-    String.raw`^(?:(?:pv|solar|electrical|safety|warning|caution)\s+)*${LABEL_WORD}`
-      + String.raw`(?:\s*(?:&|and|\/|,)\s*(?:(?:pv|safety|warning)\s+)?${LABEL_WORD})*`
-      + String.raw`(?:\s+(?:locations?|plan|sheet|details?|schedule))?$`,
+    String.raw`^(?:(?:pv|solar|electrical|safety|warning|caution)\s+)*`
+      + String.raw`(?:${LABEL_HEAD}${LABEL_PAIR}*${LABEL_SUFFIX}?|label${LABEL_PAIR}+${LABEL_SUFFIX}?|label${LABEL_SUFFIX})$`,
     "i",
   ),
 };
@@ -165,6 +169,13 @@ const TOPIC_SHEET_TITLES: Partial<Record<EvidenceTopic, RegExp>> = {
 // quote bonus alone handed the cover the crop over the placard sheet itself. The note says labels
 // are required; only the label sheet shows them. verifyOne still tries the next candidates (the
 // cover among them) when the label sheet does not confirm. sld keeps its plain +12 weight.
+//
+// For these topics the title must name ONE sheet, and never the sheet-index page:
+//  - an index laid out as a table ("E 1.3  PLACARD  0") makes the entry its own run, so on an
+//    index page a matching run is an entry, not that page's name;
+//  - the same name on two or more other sheets is a callout repeated across drawings, not a title
+//    block. Either way no page earns the title, and the ranking is exactly what it was without it,
+//    so no page becomes a vision candidate it was not before.
 const TITLE_RANKS_FIRST: ReadonlySet<EvidenceTopic> = new Set<EvidenceTopic>(["labels"]);
 // Topics whose evidence is a DRAWING, where a sheet named notes is boilerplate. Not labels: a
 // notes sheet that spells out the label text is real label evidence when no label sheet exists.
@@ -199,6 +210,13 @@ export function selectTopPagesForTopic(pages: string[], topic: EvidenceTopic, hi
   const keywords = (TOPIC_KEYWORDS[topic] || []).filter((kw) => !onEveryPage(kw));
   const excerptTokens = new Set(tokenize(excerpt).filter((t) => t.length >= 4 && !everyPage.has(t)));
   const titleRe = TOPIC_SHEET_TITLES[topic];
+  const titleFirst = TITLE_RANKS_FIRST.has(topic);
+  let titledPages = pages.map((text) => !!titleRe && sheetRuns(text).some((run) => titleRe.test(run)));
+  if (titleFirst) {
+    const named = titledPages.map((t, i) => t && !/sheet\s*index/i.test(pages[i]));
+    const unique = named.filter(Boolean).length === 1;
+    titledPages = named.map((t) => t && unique);
+  }
   // THE PAGE THAT HOLDS THE QUOTE. An evidence excerpt now LEADS with the matched text
   // (projectEvidence.matchSources), so its opening words are a literal quote of one sheet.
   // The longest opening that some page contains names the page the evidence came from —
@@ -223,12 +241,11 @@ export function selectTopPagesForTopic(pages: string[], topic: EvidenceTopic, hi
   pages.forEach((text, idx) => {
     const lower = text.toLowerCase();
     let score = 0;
-    let titled = false;
+    const titled = titledPages[idx];
     // Not skipped on a sheet-index page: on a real Salem set the 3-line sheet itself carries the
     // index block, and its index ENTRIES ("3-LINE DIAGRAM E 1.2:") are never a whole run.
     if (titleRe) {
       const runs = sheetRuns(text);
-      titled = runs.some((run) => titleRe.test(run));
       if (titled) score += 12;
       else if (NOTES_ARE_BOILERPLATE.has(topic) && runs.some((run) => NOTES_SHEET_TITLE.test(run))) score -= 8;
     }
@@ -250,7 +267,6 @@ export function selectTopPagesForTopic(pages: string[], topic: EvidenceTopic, hi
     if (quotePages.has(idx)) score += 14;
     if (score > 0 || titled) scored.push({ score, page: idx + 1, titled });
   });
-  const titleFirst = TITLE_RANKS_FIRST.has(topic);
   scored.sort((a, b) => (titleFirst ? Number(b.titled) - Number(a.titled) : 0) || b.score - a.score);
   return scored.slice(0, topN).map((s) => s.page);
 }
