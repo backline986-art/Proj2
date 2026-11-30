@@ -236,9 +236,11 @@ const browserGate = pLimit(1);
 // module exists — would be lost. Nor a launch failure, an in-page throw or timeout, or a private
 // redirect: those are ours, not the site's. The host STAMPED is the one that ANSWERED: a city page
 // that 302s to a vendor object that 403s stamps the vendor, never the city.
-// ONE WINDOW PER LOOKUP PASS (PR #308 review): where the lookup's reader DOES climb (the authority's
-// own official pages, a `windowPass` caller) it opens at most ONE window per walled host per pass,
-// recorded when the window opens.
+// THE LOOKUP'S OWN ALLOWANCE (PR #308 review): where the lookup's reader DOES climb (the authority's
+// own official pages, a `windowPass` caller) it opens at most ONE window per walled host per pass
+// (recorded when the window opens), and a window refused on one object stamps the lookup's own slot
+// (lookupRefused*), never documentRefused* — so the fee pass still has its one window. A challenge,
+// a notice or a 429 in that window is the host's answer to everyone and is stamped as before.
 // ---------------------------------------------------------------------------
 /** The owner's rule, in one constant: >= 10 s between requests to one host. agencyPageReader's
  *  PAGE_READ_MIN_GAP_MS is this value re-exported. */
@@ -257,6 +259,11 @@ interface HostRecord {
   documentRefusedAt?: number;
   documentRefusedUrl?: string;
   documentRefusedReason?: string;
+  /** THE LOOKUP'S OWN ALLOWANCE (PR #308 review): a window the per-AHJ lookup's reader opened (a
+   *  `windowPass` caller) and the site refused on one object. Withholds the LOOKUP's next window on
+   *  this host for the hour, never the fee pass's (documentRefused* above is the fee pass's slot). */
+  lookupRefusedAt?: number;
+  lookupRefusedReason?: string;
 }
 /** ONE LOOKUP PASS'S WINDOWS (PR #308 review): the hosts a window has OPENED on in this pass —
  *  recorded when it opens, success or refusal. A walled official host gets at most one window per
@@ -787,7 +794,13 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
     if (!pass) return null;
     const hosts = [...new Set([host, answering].filter(Boolean))];
     const used = hosts.find((h) => pass.opened.has(h));
-    const why = used ? `this lookup already opened its one window on ${used}` : "";
+    let why = used ? `this lookup already opened its one window on ${used}` : "";
+    if (!why) {
+      for (const h of hosts) {
+        const r = hostRecords.get(h);
+        if (r?.lookupRefusedAt && politeness.now() - r.lookupRefusedAt <= HOST_BACK_OFF_MS) { why = `a lookup's window on ${h} was refused within the hour (${r.lookupRefusedReason ?? ""})`; break; }
+      }
+    }
     if (!why) return null;
     const reason = `${blocked}; ${why} — not opened again: site refused automated read — a person must check it.`;
     return { ok: false, status: attempt.status, contentType: attempt.contentType, text: peek, via: "http", reason, finalUrl: attempt.finalUrl, siteRefused: true };
@@ -828,6 +841,15 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
         onSiteRefusal: (reason, finalUrl, scope) => {
           const at = finalUrl || attempt.finalUrl;
           const from = politeHostOf(at) || answering;
+          // The lookup's window refused on ONE object: its own slot, so the fee pass keeps its one
+          // window here. A challenge, a notice, a 429 is the host's answer to everyone: stamped.
+          if (pass && scope === "document" && from) {
+            const r = recordOf(from);
+            r.lookupRefusedAt = politeness.now();
+            r.lookupRefusedReason = reason.slice(0, 200);
+            logger.info("document-fetch", "the lookup's window was refused on one document — no second lookup window on this host for an hour; the fee pass keeps its own", { host: from, url: at });
+            return { scope: "document", host: from, at };
+          }
           return { scope: noteRefused(from, at, reason, scope), host: from, at };
         },
       });

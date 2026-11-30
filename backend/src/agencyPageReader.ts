@@ -12,7 +12,8 @@
 //     source predicate) lets fetchPublicDocument take its existing one-window rung when the host
 //     asked for, every hop and the landing all pass it (PR #308 review): ONE window per walled host
 //     per lookup pass (this reader's WindowPass, recorded when it opens; the pass's other walled
-//     pages there are listed for a person), a document URL fetched as a document, the 10 s gap, refusal stamping,
+//     pages there are listed for a person), the lookup's own allowance (its refused window never
+//     costs the fee pass its window), a document URL fetched as a document, the 10 s gap, refusal stamping,
 //     a challenge / "no automated access" notice / 429 never escalated. Third-party hosts stay
 //     plain-only. Headed on a desktop, headless on a server with no display (documentBrowserMode),
 //     and the read records which ran;

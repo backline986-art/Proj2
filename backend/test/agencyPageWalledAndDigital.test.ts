@@ -367,6 +367,24 @@ await check("(xi) three walled pages on one official host: ONE window (the permi
   for (const u of urls.slice(0, 2)) assert.ok(listed.includes(u), `${u} listed for a person (${JSON.stringify(reader.log.find((l) => l.url === u)?.reason)})`);
 });
 
+// ── (xii) PR #308 review: the lookup's refused window does not cost the fee pass its window ──
+await check("(xii) a lookup window refused on one page leaves the fee pass its one window on that host", async () => {
+  fresh();
+  const { launcher, state } = makeLauncher();
+  const reader = apr.createPageReader({ launcher, minGapMs: 0 });
+  const lp = await reader.read(at(H.many, "/walled-both"), { allowBrowserOn: official });
+  assert.equal(lp.ok, false);
+  assert.equal(state.launches, 1, "the lookup's window ran and was refused");
+  const fee = await df.fetchPublicDocument(at(H.many, "/fees.pdf"), { launcher });
+  assert.equal(state.launches, 2, `the fee pass still gets its window (${fee.reason})`);
+  // ...and a later lookup (a new reader) on the same host within the hour gets no window.
+  const reader2 = apr.createPageReader({ launcher, minGapMs: 0 });
+  apr._resetPoliteness();
+  const again = await reader2.read(at(H.many, "/about"), { allowBrowserOn: official });
+  assert.equal(state.launches, 2, "no second lookup window on that host this hour");
+  assert.match(again.reason, /a person must check it/);
+});
+
 server.close();
 console.log(failures ? `\n${failures} FAILED` : "\nagencyPageWalledAndDigital: all checks passed");
 if (failures) process.exitCode = 1;
