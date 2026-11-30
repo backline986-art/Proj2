@@ -1182,7 +1182,12 @@ export async function readAgencyEvidence(reader: PageReader, input: {
   // read is refused takes documentFetch's one-window rung; every other host stays plain-only.
   const ownOfficial = input.officialFeeHost;
   const climb = ownOfficial ? { allowBrowserOn: ownOfficial } : {};
-  const pages = await Promise.all(pageUrls.map((u) => reader.read(u, climb)));
+  // ONE WINDOW PER WALLED HOST PER PASS (PR #308 review): the reads queue per host in the order they
+  // are asked, so the permit / submittal page is asked FIRST and is the one a walled host's window
+  // reads; the pass's other walled pages there stay plain and are listed for a person.
+  const priority = (u: string) => (/submi|e-?plan|permit|apply|application|solar/i.test(u) ? 1 : 0);
+  const asked = new Map([...pageUrls].sort((a, b) => priority(b) - priority(a)).map((u) => [u, reader.read(u, climb)] as const));
+  const pages = await Promise.all(pageUrls.map((u) => asked.get(u)!));
   const okPages = pages.filter((p) => p.ok && p.kind === "html");
 
   const portal = okPages.length ? await resolvePortalFromPages(reader, okPages, { names, typeNames }) : null;

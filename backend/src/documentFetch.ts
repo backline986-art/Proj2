@@ -172,6 +172,10 @@ export interface FetchPublicDocumentOptions {
    *  allowBrowser:false (the host is not stamped for it). The per-AHJ lookup passes the one official-
    *  source predicate here, so only the authority's own pages earn the window. */
   allowBrowserOn?: (answeringUrl: string) => boolean;
+  /** The lookup pass this read belongs to: its own window allowance (one window per walled host per
+   *  pass, recorded on open; a refused one stamps the lookup's slot, never the fee pass's). Absent:
+   *  the shared fee/harvest allowance, unchanged. */
+  windowPass?: WindowPass;
   /** Take the page's RENDERED DOM instead of the raw bytes. What link discovery wants. */
   render?: boolean;
   /** Refuse anything larger. Default 32 MB — a fee schedule is ~1 MB. */
@@ -232,6 +236,9 @@ const browserGate = pLimit(1);
 // module exists — would be lost. Nor a launch failure, an in-page throw or timeout, or a private
 // redirect: those are ours, not the site's. The host STAMPED is the one that ANSWERED: a city page
 // that 302s to a vendor object that 403s stamps the vendor, never the city.
+// ONE WINDOW PER LOOKUP PASS (PR #308 review): where the lookup's reader DOES climb (the authority's
+// own official pages, a `windowPass` caller) it opens at most ONE window per walled host per pass,
+// recorded when the window opens.
 // ---------------------------------------------------------------------------
 /** The owner's rule, in one constant: >= 10 s between requests to one host. agencyPageReader's
  *  PAGE_READ_MIN_GAP_MS is this value re-exported. */
@@ -251,6 +258,11 @@ interface HostRecord {
   documentRefusedUrl?: string;
   documentRefusedReason?: string;
 }
+/** ONE LOOKUP PASS'S WINDOWS (PR #308 review): the hosts a window has OPENED on in this pass —
+ *  recorded when it opens, success or refusal. A walled official host gets at most one window per
+ *  pass; every later walled read on it stays plain and is listed for a person. Owned by the caller
+ *  (agencyPageReader: one per reader, i.e. one per lookup). */
+export interface WindowPass { opened: Set<string> }
 /** A refusal's scope: one document's, or the host's. */
 export type RefusalScope = "document" | "host";
 const hostRecords = new Map<string, HostRecord>();
@@ -767,7 +779,20 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
     const scope = noteRefused(answering, attempt.finalUrl, reason, "document");
     return { ok: false, status: attempt.status, contentType: attempt.contentType, text: peek, via: "http", reason, finalUrl: attempt.finalUrl, ...refusedFields(scope, answering) };
   };
-  const withheld = windowWithheld();
+  /** THE LOOKUP'S OWN ALLOWANCE: a window already opened on this host in this pass, or a lookup
+   *  window refused here this hour. Not stamped on the host (the fee pass keeps its window); the read
+   *  is refused and says a person must check it. */
+  const pass = opts.windowPass;
+  const lookupWithheld = (): FetchedDocument | null => {
+    if (!pass) return null;
+    const hosts = [...new Set([host, answering].filter(Boolean))];
+    const used = hosts.find((h) => pass.opened.has(h));
+    const why = used ? `this lookup already opened its one window on ${used}` : "";
+    if (!why) return null;
+    const reason = `${blocked}; ${why} — not opened again: site refused automated read — a person must check it.`;
+    return { ok: false, status: attempt.status, contentType: attempt.contentType, text: peek, via: "http", reason, finalUrl: attempt.finalUrl, siteRefused: true };
+  };
+  const withheld = lookupWithheld() ?? windowWithheld();
   if (withheld) return withheld;
 
   return browserGate(async () => {
@@ -775,8 +800,10 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
     // queued, and in that time this host may have refused somebody else's window.
     const meanwhile = hostRefusal(host) ?? hostRefusal(answering);
     if (meanwhile) return backedOffResult(hostRefusal(host) ? host : answering, meanwhile, checked.url.toString());
-    const withheldMeanwhile = windowWithheld();
+    const withheldMeanwhile = lookupWithheld() ?? windowWithheld();
     if (withheldMeanwhile) return withheldMeanwhile;
+    // Recorded as the window OPENS (success or refusal): this pass's one window on this host.
+    if (pass) { pass.opened.add(host); if (answering) pass.opened.add(answering); }
     logger.info("document-fetch", "plain fetch was refused — retrying with a real window", {
       host: checked.url.host,
       status: attempt.status,

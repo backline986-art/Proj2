@@ -10,7 +10,9 @@
 //     official pages (2026-11-29: a city's permit-services page answered 403 to the plain read and
 //     a person's browser read it fine). A caller that passes `allowBrowserOn` (the one official-
 //     source predicate) lets fetchPublicDocument take its existing one-window rung when the host
-//     that answered passes it: one window per walled host per hour, the 10 s gap, refusal stamping,
+//     asked for, every hop and the landing all pass it (PR #308 review): ONE window per walled host
+//     per lookup pass (this reader's WindowPass, recorded when it opens; the pass's other walled
+//     pages there are listed for a person), a document URL fetched as a document, the 10 s gap, refusal stamping,
 //     a challenge / "no automated access" notice / 429 never escalated. Third-party hosts stay
 //     plain-only. Headed on a desktop, headless on a server with no display (documentBrowserMode),
 //     and the read records which ran;
@@ -26,7 +28,7 @@
 // Nothing here writes anything anywhere; what it read is DATA for the lookup's doors, never an
 // instruction.
 import { load } from "cheerio";
-import { fetchPublicDocument, documentFetchDisabled, isRefusal, DOCUMENT_URL, HOST_MIN_GAP_MS, HOST_BACK_OFF_MS, type BrowserMode, type DocumentBrowserLauncher } from "./documentFetch";
+import { fetchPublicDocument, documentFetchDisabled, isRefusal, DOCUMENT_URL, HOST_MIN_GAP_MS, HOST_BACK_OFF_MS, type BrowserMode, type DocumentBrowserLauncher, type WindowPass } from "./documentFetch";
 // The refusal predicate and the two politeness constants live in documentFetch now (#130: the
 // fee path needed the same rule and this module imports documentFetch, so the shared copy had to
 // sit below both). Re-exported under their old names for the readers' callers.
@@ -63,8 +65,9 @@ export interface ReadPage {
 }
 /** The raw transport: one GET, no cookies. Injected in tests (saved pages, no network).
  *  `allowBrowserOn`: the caller's rule for where the one-window rung may open (the authority's own
- *  official pages); absent = plain only. */
-export type RawFetch = (url: string, opts: { headers?: Record<string, string>; json?: boolean; timeoutMs: number; maxBytes: number; allowBrowserOn?: (answeringUrl: string) => boolean }) => Promise<{
+ *  official pages); absent = plain only. `windowPass`: this reader's (this lookup's) own window
+ *  allowance — one window per walled host per pass, never the fee pass's. */
+export type RawFetch = (url: string, opts: { headers?: Record<string, string>; json?: boolean; timeoutMs: number; maxBytes: number; allowBrowserOn?: (answeringUrl: string) => boolean; windowPass?: WindowPass }) => Promise<{
   ok: boolean; status: number; contentType: string; bytes?: Uint8Array; text?: string; finalUrl: string; reason: string;
   browserMode?: BrowserMode;
   /** Every hop, first to last, when the transport saw them (else the reader records [url, finalUrl]). */
@@ -119,7 +122,7 @@ export function documentRawFetch(launcher?: DocumentBrowserLauncher): RawFetch {
     if (!opts.headers && !opts.json) {
       const climb = opts.allowBrowserOn;
       const d = await fetchPublicDocument(url, climb
-        ? { allowBrowserOn: climb, render: !DOCUMENT_URL.test(url), timeoutMs: opts.timeoutMs, maxBytes: opts.maxBytes, ...(launcher ? { launcher } : {}) }
+        ? { allowBrowserOn: climb, render: !DOCUMENT_URL.test(url), ...(opts.windowPass ? { windowPass: opts.windowPass } : {}), timeoutMs: opts.timeoutMs, maxBytes: opts.maxBytes, ...(launcher ? { launcher } : {}) }
         : { allowBrowser: false, timeoutMs: opts.timeoutMs, maxBytes: opts.maxBytes });
       const held = falseWallOverride(d, url);
       if (held) return held;
@@ -182,6 +185,8 @@ export function createPageReader(opts: { fetch?: RawFetch; maxReads?: number; mi
   let left = opts.maxReads ?? 14;
   const cache = new Map<string, Promise<ReadPage>>();
   const log: PageReader["log"] = [];
+  // ONE READER = ONE LOOKUP PASS: its own window allowance (one window per walled host).
+  const windowPass: WindowPass = { opened: new Set<string>() };
   const none = (url: string, reason: string): ReadPage => ({ url, finalUrl: url, ok: false, status: 0, kind: "none", reason, title: "", text: "", links: [] });
 
   const readOnce = async (url: string, o: PageReadOptions): Promise<ReadPage> => {
@@ -199,7 +204,7 @@ export function createPageReader(opts: { fetch?: RawFetch; maxReads?: number; mi
       if (wait > 0 && minGap > 0) await sleep(wait);
       if (isBackedOff(host)) return null;
       try {
-        return await raw(url, { headers: o.headers, json: o.json, timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, maxBytes: opts.maxBytes ?? DEFAULT_MAX_BYTES, ...(o.allowBrowserOn && !o.headers && !o.json ? { allowBrowserOn: o.allowBrowserOn } : {}) });
+        return await raw(url, { headers: o.headers, json: o.json, timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, maxBytes: opts.maxBytes ?? DEFAULT_MAX_BYTES, ...(o.allowBrowserOn && !o.headers && !o.json ? { allowBrowserOn: o.allowBrowserOn, windowPass } : {}) });
       } finally {
         hostLast.set(host, Date.now());
       }

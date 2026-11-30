@@ -84,6 +84,9 @@ function route(host: string, p: string, browser: boolean): { status: number; typ
   if (host === H.docs && p === "/DocumentCenter/View/12/Fee-Schedule") return walled({ type: "application/pdf", body: "%PDF-1.4\n%%EOF" });
   if (host === H.docs && p === "/empty.pdf") return walled({ type: "application/pdf", body: "" });
   if (host === H.docs && p === "/viewer") return walled({ type: "text/html", body: '<html><body style="margin:0"><embed type="application/pdf" src="about:blank"></body></html>' });
+  if (host === H.many && ["/about", "/contact", "/permit-submittal"].includes(p)) return walled({ type: "text/html", body: page(`Page ${p}`, "<p>All building permit applications are submitted online through the Online Permit Center.</p>") });
+  if (host === H.many && p === "/walled-both") return { status: 403, type: "text/html", body: WALL, server: "cloudflare" };
+  if (host === H.many && p === "/fees.pdf") return walled({ type: "application/pdf", body: "%PDF-1.4\n%%EOF" });
   if (host === H.cdn && p === "/go") return { status: 302, type: "text/plain", body: "", location: at(H.city, "/permit-services") };
   if (host === H.city && p === "/permit-services") return browser ? { status: 200, type: "text/html", body: SERVICES() } : { status: 403, type: "text/html", body: WALL, server: "cloudflare" };
   if (host === H.vendor && p === "/permit-services") return browser ? { status: 200, type: "text/html", body: SERVICES() } : { status: 403, type: "text/html", body: WALL, server: "cloudflare" };
@@ -348,6 +351,20 @@ await check("(x-b) a window that gets 0 bytes for a document, or shows a viewer 
     const listed = ppl.readsNeedingAPerson(reader.log).find((r) => r.url === u);
     assert.ok(listed && /a person must check this document/.test(listed.reason), `${p}: listed for a person (${JSON.stringify(listed)})`);
   }
+});
+
+// ── (xi) PR #308 review: one window per walled official host per lookup pass ────────────────
+await check("(xi) three walled pages on one official host: ONE window (the permit/submittal page), the rest listed for a person", async () => {
+  fresh();
+  const { launcher, state } = makeLauncher();
+  const reader = apr.createPageReader({ launcher, minGapMs: 0 });
+  const urls = ["/about", "/contact", "/permit-submittal"].map((p) => at(H.many, p));
+  const ev = await ppl.readAgencyEvidence(reader, { ahj: "City of Zzmany", state: "WA", agencyNames: [], citedUrls: urls, agencyCitation: urls[0], resultUrls: [], proposedPortals: [], officialFeeHost: official });
+  assert.equal(state.launches, 1, `windows on ${H.many} in one pass: ${state.launches} (visits: ${state.visits.join(", ")})`);
+  const permit = ev.pages.find((p) => p.url === urls[2]);
+  assert.ok(permit?.ok && permit.browserMode, `the permit/submittal page took the window (${permit?.reason})`);
+  const listed = ppl.readsNeedingAPerson(reader.log).map((r) => r.url);
+  for (const u of urls.slice(0, 2)) assert.ok(listed.includes(u), `${u} listed for a person (${JSON.stringify(reader.log.find((l) => l.url === u)?.reason)})`);
 });
 
 server.close();
