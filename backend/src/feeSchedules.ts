@@ -4393,6 +4393,8 @@ export interface ValuationLadder {
   roundUp: boolean;
   /** The clause this was read from, verbatim. A computed number must name its sentence. */
   quote: string;
+  /** Which printed shape the ladder was read from (#316), for the reason a walked quote carries. */
+  reading?: "printed clause" | "rate column";
 }
 
 /**
@@ -4419,7 +4421,7 @@ export interface ValuationLadder {
  * something else is two readings of one schedule that disagree, which is the condition this
  * file already refuses to quote through (see FEE_CONFLICT_MARKER) — not a licence to guess.
  */
-export function parseValuationLadder(b: FeeBracket): ValuationLadder | null {
+export function parseValuationLadder(b: FeeBracket, siblings: readonly FeeBracket[] = []): ValuationLadder | null {
   const label = String(b.label ?? "");
   if (!label) return null;
 
@@ -4427,7 +4429,7 @@ export function parseValuationLadder(b: FeeBracket): ValuationLadder | null {
 
   // "Fee for the first $25,000 | $ 540.78"  ·  "Fee for the first $500 | $ 167.00"
   const base = /Fee\s+for\s+the\s+first\s*\$\s*([\d,]+(?:\.\d+)?)\s*\|?\s*\$\s*([\d,]+(?:\.\d+)?)/i.exec(label);
-  if (!base) return null;
+  if (!base) return parseRateColumnLadder(b, siblings);
   const aboveUsd = num(base[1]);
   const baseUsd = num(base[2]);
 
@@ -4444,7 +4446,84 @@ export function parseValuationLadder(b: FeeBracket): ValuationLadder | null {
   // THE LADDER AND THE BRACKET MUST BE THE SAME MONEY. Sub-cent tolerance only.
   if (Math.abs(baseUsd - b.feeUsd) > 0.005) return null;
 
-  return { baseUsd, aboveUsd, stepUsd, ratePerStepUsd, roundUp, quote: label };
+  return { baseUsd, aboveUsd, stepUsd, ratePerStepUsd, roundUp, quote: label, reading: "printed clause" };
+}
+
+// A VALUATION TABLE THAT PRINTS ITS RATE IN A COLUMN (#316).
+//
+// Many building departments print the valuation table in three columns and state the rule ONCE, in
+// a footnote, instead of on every row:
+//
+//   Total valuation          | Fee for the first value | Additional fee per $1,000
+//   $2,001 - $25,000         | $125.00                 | $14.00
+//   * Fee amount for the first value indicated plus additional fee per $1,000 or fraction thereof.
+//
+// Stored, the row is "$2,001 - $25,000 | $125.00 | $14.00" (a PDF row joined with " | ") or
+// "$2,001 to $25,000* | $125.00 | $14.00" (an HTML row read as text), and the footnote lands either
+// on the row's own label or once on a sibling row. A row like that, read without its footnote, LOOKS
+// like a flat $125.00 — and was priced as one, dropping every per-$1,000 step: an under-quote that
+// looks finished. So the SHAPE alone (a range, a dollar base, a numeric third column) makes it a
+// formula; the footnote is what lets it be walked. No footnote that states the step: it refuses.
+//
+// The first column's dollar figure is the base; the third is the per-step rate. "The first value
+// indicated" is the row's own lower bound, i.e. the PREVIOUS row's upper bound ($2,000 for a row
+// printed from $2,001), so steps are counted above that.
+const RATE_COLUMN_ROW =
+  /^\s*\$\s*([\d,]+(?:\.\d+)?)\s*\*{0,3}\s*(?:(?:-|–|—|to|through|thru)\s*\$\s*([\d,]+(?:\.\d+)?)|(?:and\s+(?:up|over|above)|or\s+more|\+))\s*\*{0,3}\s*\|\s*\$\s*\|?\s*([\d,]+(?:\.\d+)?)\s*\|\s*(?:\$\s*\|?\s*)?([\d,]+(?:\.\d+)?)(?![\d,.]*\d)/i;
+
+// The footnote: "<fee> ... first ... plus ... per/each [additional] $<step> [or fraction thereof]".
+// No dollar AMOUNT may sit between "plus" and the step — that is a row's own formula, not the
+// table's rule, and the printed-clause reader above or the refusal owns it.
+const RATE_COLUMN_RULE =
+  /\b(?:fee|amount)\b[^|]{0,40}?\bfirst\b[^|]{0,60}?\bplus\b[^|$]{0,40}?\b(?:per|each)\s+(?:additional\s+)?\$\s*([\d,]+(?:\.\d+)?)((?:\s*,)?\s+or\s+(?:any\s+)?fraction\s+thereof)?/i;
+
+/** The three-column shape of a valuation row, or null. Only the shape: whether it can be walked
+ *  depends on the schedule's footnote (parseRateColumnLadder). */
+export function valuationRateColumn(label: string | undefined): { lowerUsd: number; upperUsd: number | null; baseUsd: number; ratePerStepUsd: number } | null {
+  const m = RATE_COLUMN_ROW.exec(String(label ?? ""));
+  if (!m) return null;
+  const num = (s: string): number => Number(s.replace(/,/g, ""));
+  const lowerUsd = num(m[1]);
+  const upperUsd = m[2] != null ? num(m[2]) : null;
+  const baseUsd = num(m[3]);
+  const ratePerStepUsd = num(m[4]);
+  if (![lowerUsd, baseUsd, ratePerStepUsd].every(Number.isFinite) || (upperUsd != null && !Number.isFinite(upperUsd))) return null;
+  return { lowerUsd, upperUsd, baseUsd, ratePerStepUsd };
+}
+
+function parseRateColumnLadder(b: FeeBracket, siblings: readonly FeeBracket[]): ValuationLadder | null {
+  const row = valuationRateColumn(b.label);
+  if (!row) return null;
+  // The bracket's own label first, then a footnote printed once elsewhere in the SAME schedule.
+  const texts = [String(b.label ?? ""), ...siblings.filter((s) => s !== b).map((s) => String(s.label ?? ""))];
+  let rule: RegExpExecArray | null = null;
+  for (const t of texts) { rule = RATE_COLUMN_RULE.exec(t); if (rule) break; }
+  if (!rule) return null;
+  const stepUsd = Number(rule[1].replace(/,/g, ""));
+  if (!Number.isFinite(stepUsd) || stepUsd <= 0 || row.ratePerStepUsd < 0 || row.lowerUsd < 0) return null;
+
+  // THE LADDER AND THE BRACKET MUST BE THE SAME MONEY — the same sub-cent rule as the clause above.
+  if (Math.abs(row.baseUsd - b.feeUsd) > 0.005) return null;
+
+  // "The first value indicated" = the previous row's upper bound. A table printed "$2,000 to $25,000"
+  // after "$500 to $2,000" shares the bound; one printed "$2,001 - $25,000" sits a dollar (or a cent)
+  // above it.
+  const siblingUppers = siblings.filter((s) => s !== b)
+    .map((s) => valuationRateColumn(s.label)?.upperUsd ?? s.maxValuationUsd ?? null)
+    .filter((u): u is number => u != null && Number.isFinite(u));
+  const sharesBound = siblingUppers.some((u) => Math.abs(u - row.lowerUsd) < 0.005);
+  const aboveUsd = sharesBound ? row.lowerUsd
+    : Number.isInteger(row.lowerUsd) ? Math.max(0, row.lowerUsd - 1) : Math.max(0, round2(row.lowerUsd - 0.01));
+
+  return {
+    baseUsd: row.baseUsd,
+    aboveUsd,
+    stepUsd,
+    ratePerStepUsd: row.ratePerStepUsd,
+    roundUp: !!rule[2],
+    quote: `${String(b.label ?? "")}${rule.input === b.label ? "" : ` — ${rule[0]}`}`,
+    reading: "rate column",
+  };
 }
 
 /** A per-kW RATE formula read out of a bracket's own printed wording. */
@@ -5410,6 +5489,7 @@ function evaluateSchedule(
     // showed no charges block at all and no sign that anything was missing. So the ladder only
     // replaces the bracket's AMOUNT, and every rule below runs on it unchanged.
     let ladderFeeUsd: number | null = null;
+    let ladderReason = "";
     // A per-kW rate formula whose parts are all printed (FirstEnergy Level 2 "$250.00 + $1.00 per
     // kW"): computed on the system rating, then every rule below runs on it like a ladder's answer.
     // A PERCENTAGE OF THE JOB'S COST (#692), computed on the cost its label names — and only on
@@ -5448,8 +5528,11 @@ function evaluateSchedule(
         };
       }
       ladderFeeUsd = computed;
-    } else if (bracketDescribesFormula(b.label)) {
-      const ladder = schedule.basis === "valuation" ? parseValuationLadder(b) : null;
+    } else if (bracketDescribesFormula(b.label) || (schedule.basis === "valuation" && valuationRateColumn(b.label) != null)) {
+      // A valuation row printing a per-step RATE COLUMN is a formula whatever its label says
+      // (#316): "$25,001 to $50,000* | $447.00 | $10.00" names no "per" at all, and priced flat it
+      // drops every step. Walked when the schedule's own footnote states the step; refused otherwise.
+      const ladder = schedule.basis === "valuation" ? parseValuationLadder(b, schedule.brackets) : null;
       if (!ladder) {
         return {
           feeUsd: null,
@@ -5477,6 +5560,12 @@ function evaluateSchedule(
         };
       }
       ladderFeeUsd = computed;
+      // A walked quote names the reading it walked, so a person can check the arithmetic (#316).
+      ladderReason = `Valuation ladder read from the ${ladder.reading === "rate column"
+        ? "schedule's rate column and its footnote" : "bracket's printed clause"}: $${ladder.baseUsd.toFixed(2)} for the first `
+        + `$${ladder.aboveUsd.toLocaleString("en-US")} plus $${ladder.ratePerStepUsd.toFixed(2)} per $${ladder.stepUsd.toLocaleString("en-US")}`
+        + `${ladder.roundUp ? " or fraction thereof" : ""} above it, on a valuation of $${inputs.valuationUsd!.toLocaleString("en-US")}: `
+        + `$${computed.toFixed(2)} — "${ladder.quote.slice(0, 200)}".`;
     }
 
     // THE EVIDENCE AND THE CHARGE MUST BE THE SAME MONEY.
@@ -5574,7 +5663,7 @@ function evaluateSchedule(
           : bracketLabel}`
         + (minimumApplied ? ` (the schedule's minimum applies: "${noPipe(minimum.label)}" $${minimum.amountUsd.toFixed(2)})` : ""),
       bracketQuote: stateSurchargeUsd == null ? bracketQuote
-        : `${bracketQuote}; ${eb.stateSurcharge!.quote} (+$${stateSurchargeUsd.toFixed(2)})${communitySurchargeUsd == null ? '' : `; ${eb.communitySurcharge!.quote} (+$${communitySurchargeUsd.toFixed(2)})`}.`, corroboration, reason: "" };
+        : `${bracketQuote}; ${eb.stateSurcharge!.quote} (+$${stateSurchargeUsd.toFixed(2)})${communitySurchargeUsd == null ? '' : `; ${eb.communitySurcharge!.quote} (+$${communitySurchargeUsd.toFixed(2)})`}.`, corroboration, reason: ladderReason };
   };
 
   // A DISPUTED FEE IS REFUSED BY ITS OWN BRANCH, AND IT IS THE FIRST ONE.
