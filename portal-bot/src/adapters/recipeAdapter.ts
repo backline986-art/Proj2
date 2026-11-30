@@ -136,7 +136,10 @@ import { siteOfUrl } from "../siteOf";
 import { isPathTenantedHost, portalHostOf, portalTenantKey, portalTenantOf, trackSafeUrl } from "../../../backend/src/portalChannel";
 import { dialogOpenedSince, readUnlessDialog } from "../personDialogs";
 import { cancelledMessage, cancelRequestOf, ReplayStallWatch, replayReviewTailMsFromEnv, replayStallMsFromEnv, type RunCancelRequest } from "./replayStopControl";
-import { autosavePending, installFilingBackstop, withBackstopWindow, withOwnWriteWindow, withAutomationInput, describeBackstopAbort, backstopSentLine, drainOwnWrites, unsavedAtReviewWarning, portalOwnCallsBlockedAtReview, reviewBlockedCallsLine, isStoppingAbort, type BackstopAbort, type FilingBackstop, type BackstopHumanRequest } from "../filingBackstop";
+import { autosavePending, installFilingBackstop, withBackstopWindow, withOwnWriteWindow, withAutomationInput, describeBackstopAbort, backstopSentLine, drainOwnWrites, unsavedAtReviewWarning, portalOwnCallsBlockedAtReview, reviewBlockedCallsLine, isStoppingAbort, type BackstopAbort, type FilingBackstop, type BackstopHumanRequest, type InfoPageAfterClickOutcome, type InfoPageAutoOptions, type InfoPageAutoPassRecord, type InfoPagePassOpen } from "../filingBackstop";
+import { INFO_PAGE_AUTO_PASS_WORDS } from "../../../shared/src/infoPageAutoPass";
+import { foreignInfoPageClickEffects, infoPageClickIncidentMessage, infoPageHeldSince, judgeInfoPageClickIncident, waitForInfoPageAutoAdmission, watchInfoPageClick, type InfoPageClickEffects, type InfoPageClickWatch } from "./infoPageClickWatch";
+import { infoPageProofStepRefusals, type InfoPageProofStep, type InfoPageRunState, type InfoPageRunStep } from "../../../shared/src/infoPagePass";
 
 /** #333: the run did not hand the review page over — its input watch could not be armed, or (Helm
  *  Should-fix 3) a stopping abort the watch did not flag as the person's is on record, so the run
@@ -677,6 +680,43 @@ export class ReplayGuardRefusal extends Error {
   constructor(public readonly reason: string) {
     super(`replay safety gate refused: ${reason}`);
     this.name = "ReplayGuardRefusal";
+  }
+}
+
+/**
+ * #279 (owner ruling 2026-11-24, "1 is yes") — WHAT REPLAY HANDS THE NETWORK BACKSTOP so a recorded
+ * forward click on an information page with NOTHING TO SEND may pass rule 4(b) once: the SAME one-time
+ * automatic slot a learn opens (filingBackstop.openInfoPagePass with `auto`). The one predicate
+ * (shared/src/infoPageAutoPass.ts) is read by the backstop at the click, never here. Built by the
+ * backend (repository prepareSubmission) from the same ledger the learn uses: the authority's
+ * person-verified domains, the address the recipe enters the portal on, the page switch keys switched
+ * off, the backend's prior-progress reasons for the AUTOMATIC pass (each refuses), this job's own
+ * values (the proof of progress after the pass), and three hooks — `reserve` (awaited at the
+ * admission: reads the off switch again and writes the ledger row), `reportIncident` (the page after
+ * read as filed / unread, or the page after took none of this job's data: the backend audits it and
+ * switches the page off for every job) and `judged` (the page after the pass was read). A PERSON'S
+ * verified page is never in it: replay hands the backstop `entries: []`. Malformed = none at all.
+ */
+export interface ReplayInfoPageAuto {
+  verifiedAuthorityHosts: string[];
+  entryUrls: string[];
+  switchedOff: string[];
+  priorInARow: number;
+  priorPassed: string[];
+  priorProgress: string[];
+  reserve: (rec: InfoPageAutoPassRecord) => ReadonlyArray<string> | Promise<ReadonlyArray<string>>;
+  proofValues: Record<string, string>;
+  reportIncident: (inc: { passId: string; where: string; why: string[] }) => void;
+  judged: (passId: string) => void;
+}
+
+/** #279 — THE PAGE AFTER AN AUTOMATICALLY PASSED INFORMATION PAGE was filed evidence or unreadable,
+ *  or the click's request was not the one the pass admits: the run stops here, named, at once —
+ *  never retried, reloaded or healed (its message never says "timeout"). */
+export class InfoPageAutoStop extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InfoPageAutoStop";
   }
 }
 
@@ -2079,6 +2119,9 @@ export class RecipeAdapter extends BasePortalAdapter {
        *  Nothing is merged by this: the backend keeps them on the run until a person saves them into
        *  the recipe. Stops at the person's final submit (nothing after a filing belongs to a recipe). */
       onHumanFixStep?: (step: RecipeStep) => void;
+      /** #279 — the automatic information-page pass on replay (see ReplayInfoPageAuto). Absent / null /
+       *  malformed = never asked: the terminal-page gate refuses an information page as drift, as before. */
+      infoPageAuto?: ReplayInfoPageAuto | null;
     } = {},
   ) {
     super();
@@ -2276,6 +2319,7 @@ export class RecipeAdapter extends BasePortalAdapter {
         if (this.replayStop) return fail(this.replayStop.message, this.replayStopData());
         if (err instanceof FilerIdentityStop) return fail(err.message, { driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals });
         if (err instanceof TypeaheadStop) return fail(err.message, { driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, fieldsVerified: this.fieldsVerified, fieldsUnverified: this.fieldsUnverified });
+        if (err instanceof InfoPageAutoStop) return fail(err.message, { driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals });
         throw err;
       }).finally(() => clearInterval(stopTimer));
       // #340 — a cancel or a stall is the run's answer however the step in flight ended (its own
@@ -2290,7 +2334,11 @@ export class RecipeAdapter extends BasePortalAdapter {
         ? fail(stopped, { ...(ranOrStop.data ?? {}), driftWarnings: this.driftWarnings, guardRefusals: this.guardRefusals })
         : ranOrStop;
       // A dismissed dialog cancelled the approved click: the result says so in data too.
-      const r = this.finalSubmitNothingSent ? { ...ran, data: { ...(ran.data ?? {}), finalSubmitClicked: false, finalSubmitRequestSent: false } } : ran;
+      const r0 = this.finalSubmitNothingSent ? { ...ran, data: { ...(ran.data ?? {}), finalSubmitClicked: false, finalSubmitRequestSent: false } } : ran;
+      // #279: an automatic information-page pass that ended as an incident, or whose page after took
+      // none of this job's data, is the run's answer (while the backstop is still installed).
+      if (!this.infoAutoStop) await this.proveInfoAutoPage().catch(() => null);
+      const r = this.settleInfoAutoAtEnd(r0);
       // Hand-off: the route comes off FIRST, then every abort up to that moment is counted (an
       // abort between the last check and the hand-off is not lost).
       await this.backstop?.dispose().catch(() => null);
@@ -2309,6 +2357,9 @@ export class RecipeAdapter extends BasePortalAdapter {
       // Every abort is reported (driftWarnings + guardRefusals, pushed by backstopStop); a
       // filing/payment/lockdown abort turns ANY ending — "reached review", or a step that then
       // "did not advance" because its request was aborted — into the backstop's named failure.
+      // #279: an information-page incident leads (its words say the click's effect is unknown and
+      // where to look); the backstop's aborts stay in the warnings, never a "nothing was sent" lead.
+      if (stop && this.infoAutoStop && !r.ok) return this.endReplay(r);
       if (stop) return this.endReplay(fail(r.ok ? stop : `${stop} (The run then reported: ${String(r.message ?? "").slice(0, 300)})`, { ...(r.data ?? {}), driftWarnings: this.driftWarnings, guardRefusals: this.guardRefusals }));
       return this.endReplay(r);
     } finally {
@@ -3844,8 +3895,8 @@ export class RecipeAdapter extends BasePortalAdapter {
       }
       // WHO IS FILING STOPPED THE RUN (#524) on a path that swallowed the throw (a gap-fill write, an
       // array re-run): stop here, named, before the next step.
-      if (this.filerIdentityStop || this.typeaheadStop) {
-        return fail(this.filerIdentityStop || this.typeaheadStop, { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, failedStepIndex: Math.max(0, stepIdx - 1), trace, fieldsVerified: this.fieldsVerified, fieldsUnverified: this.fieldsUnverified });
+      if (this.filerIdentityStop || this.typeaheadStop || this.infoAutoStop) {
+        return fail(this.filerIdentityStop || this.typeaheadStop || this.infoAutoStop!, { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, failedStepIndex: Math.max(0, stepIdx - 1), trace, fieldsVerified: this.fieldsVerified, fieldsUnverified: this.fieldsUnverified });
       }
       // THE PORTAL SAYS THIS ADDRESS IS NOT SERVED HERE (portal-truth D5): after every step that
       // moved the page (a click, a goto), ask the one predicate of the page's visible text. A replay
@@ -3992,6 +4043,10 @@ export class RecipeAdapter extends BasePortalAdapter {
       // #353, item 2): the auto-learner records PSE's Part 1 Submit with no stopForReview before it,
       // so that click step itself is where the page is answered — before clickDraftCreatingSubmit
       // reads it. A known control with no value stops here by name, before any click.
+      // #279: the page an automatically passed information page led to may BE the review page (the
+      // job's data entered, then the review stop or an approved click with no Next between): the proof
+      // is read here too, before the review lock and before any approved click's gate.
+      if (step.action === "stopForReview" || isFinalSubmitStep(step) || this.draftCreatingStepAt(stepIdx) >= 0) await this.proveInfoAutoPage();
       if (!pastReview && (step.action === "stopForReview" || isFinalSubmitStep(step) || this.draftCreatingStepAt(stepIdx) >= 0)) {
         // #232: the run got to its review marker — what ends it from here ends it AT review.
         this.reachedReviewMarker = true;
@@ -4409,7 +4464,7 @@ export class RecipeAdapter extends BasePortalAdapter {
           // re-asks the same list the same question, and an optional skip leaves the portal's default
           // company standing.
           // A TYPEAHEAD QUESTION (#575) likewise: the same list would give the same near miss.
-          if (err instanceof FilerIdentityStop || err instanceof TypeaheadStop) {
+          if (err instanceof FilerIdentityStop || err instanceof TypeaheadStop || err instanceof InfoPageAutoStop) {
             closePrevStepTiming();
             trace.push({ i: stepIdx, action: step.action, note: String(step.note ?? "").slice(0, 52), outcome: "FAILED", page: await currentPageLabel() });
             return fail(err.message, { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, failedStepIndex: stepIdx, trace, slowSteps, fieldsVerified: this.fieldsVerified, fieldsUnverified: this.fieldsUnverified, pageShotDir: this.pageShotDir, outcomeShotPath: this.outcomeShotPath });
@@ -7497,6 +7552,7 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (this.inputsClosed) throw new ReplayGuardRefusal(`${INPUT_CLOSED} (step ${String(step.note || step.action)})`);
     if (this.filerIdentityStop) throw new FilerIdentityStop(this.filerIdentityStop, String(step.field ?? ""));
     if (this.typeaheadStop) throw new TypeaheadStop(this.typeaheadStop);
+    if (this.infoAutoStop) throw new InfoPageAutoStop(this.infoAutoStop);
     // Which view each recorded write ran in (#362: a re-assert from another page is a pick).
     if (RecipeAdapter.WRITE_ACTIONS.has(step.action) && !this.inPolicyRetry) {
       const idx = this.recipe.steps.indexOf(step);
@@ -7522,6 +7578,14 @@ export class RecipeAdapter extends BasePortalAdapter {
     const written = this.writtenTarget;
     this.writtenTarget = null;
     if (done && !this.inPolicyRetry) await this.recordingOverwrotePick(written);
+    // #279: a CANDIDATE for the proof that the page an automatically passed information page led to
+    // took this job's own data (nothing is decided here: what the control HOLDS is read just before
+    // the run leaves the page — proveInfoAutoPage).
+    const proof = this.infoAutoProof;
+    if (done && written && proof && proof.kind === "form" && !proof.given && proof.candidates.length < 24 && /^(fill|select|check)$/.test(step.action)) {
+      const key = String(step.field ?? "");
+      proof.candidates.push({ step, target: written, value: String((key && this.fieldValues?.[key]) ?? step.value ?? "") });
+    }
     return done;
   }
 
@@ -9665,7 +9729,7 @@ export class RecipeAdapter extends BasePortalAdapter {
    */
   private async guardAction(intent:
     | { kind: "goto"; url: string; why: string }
-    | { kind: "click" | "press"; target: unknown; why: string; key?: string; passThrough?: boolean; finalSubmitApproved?: boolean; draftCreatingApproved?: boolean },
+    | { kind: "click" | "press"; target: unknown; why: string; key?: string; passThrough?: boolean; finalSubmitApproved?: boolean; draftCreatingApproved?: boolean; infoPageAuto?: InfoPagePassOpen | null },
   ): Promise<string> {
     const refuse = (reason: string): string => {
       const line = `REFUSED ${intent.kind} (${intent.why}): ${reason}`;
@@ -9729,6 +9793,13 @@ export class RecipeAdapter extends BasePortalAdapter {
     const label = await this.controlLabelOf(intent.target);
     // 1) Fees: never, in any mode, whatever the flag.
     if (isPayFee(label) || PAY_FEE_REPLAY_GATE.test(label)) return refuse(`"${label.slice(0, 60)}" pays a fee`);
+    // #279: an APPROVED click (the final submit, the known draft-creating submit) never follows an
+    // automatically passed information page whose proof of progress is not on record — only adds a
+    // refusal in front of the gates below, never lets anything through.
+    if (intent.finalSubmitApproved || intent.draftCreatingApproved) {
+      const held = this.infoAutoApprovedClickRefusal();
+      if (held) return refuse(held);
+    }
     if (intent.finalSubmitApproved) {
       // Only executeClick's flagged branch sets this, after finalSubmitRefusalsNow() passed.
       return "";
@@ -9744,6 +9815,9 @@ export class RecipeAdapter extends BasePortalAdapter {
     //     read as draft-created, or the run stops as an incident.
     if (intent.draftCreatingApproved) return "";
     const ctx = await this.pageSafetyContext();
+    // #279: the page this click / key press acts on shows a fillable control (or could not be read) —
+    // condition 5's formPageSeen for every later automatic information-page pass on this run.
+    if (ctx.readOnlyPage !== true) this.fillablePageSeen = true;
     // 2) THE filing click, as the shared predicate knows it: submit-worded, or "Continue
     //    Application" on a page that names itself the review step.
     if (isFinalSubmitControl(label, { reviewPage: ctx.reviewPage === true })) return refuse(`"${label.slice(0, 60)}" is the filing click on this page`);
@@ -9752,22 +9826,304 @@ export class RecipeAdapter extends BasePortalAdapter {
     // 3) A TERMINAL PAGE: it names itself the review step, or it is read-only and shows a
     //    filing-shaped control. On it, a pass-through click-through is refused whatever the
     //    control says, and so is any forward-shaped or unreadable control.
-    const terminal = ctx.reviewPage === true || (ctx.readOnlyPage === true && !!ctx.filingControl);
-    if (terminal) {
-      const why = ctx.reviewPage ? "the page names itself the review step" : `the page is read-only and shows the filing control "${String(ctx.filingControl).slice(0, 40)}"`;
-      if (intent.passThrough) return refuse(`terminal-page drift: ${why} — clicking through it would file the application`);
-      if (!label || /\b(continue|next|proceed|forward|submit|finish|finali[sz]e|complete|confirm|file|done|send|save\s*(and|&)\s*continue)\b/i.test(label)) {
-        return refuse(`terminal-page drift: ${why}, and "${label.slice(0, 60) || "(unreadable control)"}" would move past it`);
-      }
+    const drift = RecipeAdapter.terminalDriftWhy(label, ctx, intent.passThrough === true);
+    if (drift) {
+      // #279 (owner ruling 2026-11-24): the ONE exception — the network backstop opened its one-time
+      // AUTOMATIC slot for this exact control just now (executeClick's recorded forward click only;
+      // never a pass-through, a dismisser, a retry, Enter or an approved click). The predicate is the
+      // backstop's (shared/src/infoPageAutoPass.ts), never read here; the slot admits exactly the one
+      // expected request at 4(b), and the page after it is read before the run goes on.
+      const auto = intent.infoPageAuto;
+      if (auto && auto.automatic === true && auto.opened === true && intent.kind === "click" && !intent.passThrough && !intent.finalSubmitApproved && !intent.draftCreatingApproved) return "";
+      const autoWhy = auto ? (Array.isArray(auto.autoRefusals) && auto.autoRefusals.length ? auto.autoRefusals : auto.automatic === true ? ["the network backstop would not hold this click, so no automatic slot opened"] : auto.refusals) : [];
+      return refuse(`terminal-page drift: ${drift}${auto ? ` (not passed automatically as an information page with nothing to send: ${autoWhy.slice(0, 3).join("; ").slice(0, 400) || "no reason given"})` : ""}`);
     }
     return "";
   }
 
+  /** THE TERMINAL-PAGE GATE'S ONE READING (guardAction 3): a page that names itself the review step,
+   *  or is read-only and shows a filing-shaped control. On it a pass-through click-through is refused
+   *  whatever the control says, and so is any forward-shaped or unreadable control. Returns the drift
+   *  reason (what follows "terminal-page drift: "), or "" when the gate lets the click through. */
+  private static terminalDriftWhy(label: string, ctx: { reviewPage?: boolean; readOnlyPage?: boolean; filingControl?: string }, passThrough: boolean): string {
+    const terminal = ctx.reviewPage === true || (ctx.readOnlyPage === true && !!ctx.filingControl);
+    if (!terminal) return "";
+    const why = ctx.reviewPage ? "the page names itself the review step" : `the page is read-only and shows the filing control "${String(ctx.filingControl).slice(0, 40)}"`;
+    if (passThrough) return `${why} — clicking through it would file the application`;
+    if (!label || /\b(continue|next|proceed|forward|submit|finish|finali[sz]e|complete|confirm|file|done|send|save\s*(and|&)\s*continue)\b/i.test(label)) {
+      return `${why}, and "${label.slice(0, 60) || "(unreadable control)"}" would move past it`;
+    }
+    return "";
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // #279 (owner ruling 2026-11-24, "1 is yes") — THE AUTOMATIC INFORMATION-PAGE PASS ON REPLAY.
+  // Replay opens the same one-time pass a learn uses: just before the recorded forward click on a page
+  // the terminal-page gate would hold (or the next page of an automatic chain), it asks the network
+  // backstop's openInfoPagePass with `auto` and NO person's page (`entries: []`: a person's verified
+  // page stays the learner's). The backstop reads the one predicate itself; an opened automatic slot
+  // admits exactly one exact request at 4(b), the ledger row written AT THE ADMISSION. After the click
+  // the page it led to is read (checkInfoPageAfterClick): filed or unread is an incident (the backend
+  // switches the page off for every job) and the run stops; "form" or "other" go on under the proof
+  // hold exactly as the learn does. Nothing here reads or re-implements the predicate.
+  // ---------------------------------------------------------------------------------------------
+
+  /** The recipe steps whose forward click an automatic pass admitted (the run state's "admitted"). */
+  private infoAutoAdmittedSteps = new Set<number>();
+  /** Every automatic pass this run made, with what the page after it read as. */
+  private infoAutoPassed: Array<{ passId: string; where: string; outcome: InfoPageAfterClickOutcome }> = [];
+  /** The proof obligation the last pass left: "form" — the page after must take this job's own data
+   *  before the run leaves it; "other" — another page with no form, judged afresh at its own forward
+   *  click (the chain). Candidates are this run's recorded writes on that page. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private infoAutoProof: { passes: Array<{ passId: string; where: string }>; kind: "form" | "other"; candidates: Array<{ step: RecipeStep; target: any; value: string }>; given: boolean } | null = null;
+  /** Set by an incident: every later input is refused and the run ends with this message. */
+  private infoAutoStop: string | null = null;
+
+  /** The backend's automatic-pass input, every part given and well formed — or none at all. */
+  private infoAutoOptions(): ReplayInfoPageAuto | null {
+    const o = this.options.infoPageAuto;
+    if (!o || typeof o !== "object") return null;
+    const ok = typeof o.reserve === "function" && typeof o.reportIncident === "function" && typeof o.judged === "function"
+      && Array.isArray(o.verifiedAuthorityHosts) && Array.isArray(o.entryUrls) && Array.isArray(o.switchedOff) && Array.isArray(o.priorPassed) && Array.isArray(o.priorProgress)
+      && typeof o.priorInARow === "number" && Number.isFinite(o.priorInARow) && o.priorInARow >= 0
+      && !!o.proofValues && typeof o.proofValues === "object" && !Array.isArray(o.proofValues);
+    return ok ? o : null;
+  }
+
+  /** Ask the backstop for its one-time automatic slot for THIS recorded forward click, or null when
+   *  it is not asked (no input, no backstop, the gate would not hold the click and no chain is
+   *  pending). The run state is the WHOLE recipe prefix before this step (skipped steps included) and
+   *  every value this replay has entered so far, verified or not; condition 5 also gets the backend's
+   *  reasons. A refusal changes nothing: the gate refuses as before, naming why. */
+  private async askInfoAutoPass(scoped: unknown): Promise<InfoPagePassOpen | null> {
+    const auto = this.infoAutoOptions();
+    const bs = this.backstop;
+    if (!auto || !bs || typeof bs.openInfoPagePass !== "function" || this.infoAutoStop) return null;
+    const idx = this.currentStepIdx;
+    if (idx < 0 || idx >= this.recipe.steps.length) return null;
+    const chain = !!this.infoAutoProof && this.infoAutoProof.kind === "other" && !this.infoAutoProof.given;
+    if (!chain) {
+      const label = await this.controlLabelOf(scoped);
+      const ctx = await this.pageSafetyContext();
+      if (!RecipeAdapter.terminalDriftWhy(label, ctx, false)) return null;
+    }
+    const priorSteps: InfoPageRunStep[] = this.recipe.steps.slice(0, idx).map((s, i) => ({
+      action: String(s?.action ?? ""), note: s?.note, value: s?.action === "goto" ? s.value : undefined, admitted: this.infoAutoAdmittedSteps.has(i),
+    }));
+    const writes = this.fieldsVerified.length + this.fieldsUnverified.length + this.unrecordedWrites.length + this.uploadsPerformed.length;
+    const gapFills = Array.isArray(this.gapFillReport?.filled) ? this.gapFillReport.filled.length : 0;
+    const run: InfoPageRunState = {
+      priorSteps, formPageSeen: this.fillablePageSeen, continuedDraft: false, draftResume: false, signatureCheck: false, signatureStep: false, signatureDone: false,
+      writes, gapFills, priorProgress: auto.priorProgress.length > 0,
+      projectValues: Object.values(auto.proofValues).map((v) => String(v ?? "").trim()).filter((v) => v.length >= 4),
+      passUnavailable: false,
+    };
+    const reserve = auto.reserve;
+    const backstopAuto: InfoPageAutoOptions = {
+      verifiedAuthorityHosts: auto.verifiedAuthorityHosts.map((h) => String(h)), entryUrls: auto.entryUrls.map((u) => String(u)),
+      switchedOff: auto.switchedOff.map((k) => String(k)), priorInARow: auto.priorInARow, priorPassed: auto.priorPassed.map((k) => String(k)),
+      priorProgress: auto.priorProgress.map((x) => String(x)),
+      reserve: (rec) => reserve(rec),
+    };
+    let r: InfoPagePassOpen;
+    try {
+      // NEVER A PERSON'S PAGE: no verified entries and no person's reservation.
+      r = await bs.openInfoPagePass(this.page, scoped, { entries: [], run, auto: backstopAuto });
+    } catch (e) {
+      r = { opened: false, refusals: [`the automatic pass could not be asked (${String((e as { message?: string })?.message ?? e).slice(0, 80)})`], candidateWatch: false };
+    }
+    if (r.opened && r.automatic !== true) r = { opened: false, refusals: ["a slot that is not the automatic one is never replay's"], candidateWatch: false };
+    // A refusal may have opened a candidate WATCH (page text in memory): replay records no candidate.
+    if (!r.opened) { try { bs.closeInfoPagePass(); bs.takeInfoPageCandidate(); } catch { /* disposed */ } }
+    return r;
+  }
+
+  /** origin + path of a URL (the backstop's `where`); "" when it has none. */
+  private static whereOfUrl(url: string): string {
+    try { const u = new URL(url); return `${u.origin}${u.pathname}`; } catch { return String(url || "").split(/[?#]/)[0].slice(0, 200); }
+  }
+
+  /** Every automatic-pass incident this run reported: the backend's hook, and the run's result
+   *  (data.infoPageIncidents) so the backend can switch the page off even if the hook did not land. */
+  private infoAutoIncidents: Array<{ passId: string; where: string; why: string[] }> = [];
+  /** Set just before the click under an opened automatic slot is dispatched (guardedClick). */
+  private infoAutoClickAttempted = false;
+  /** #279 SHOULD-FIX — a page with a FILLABLE control was seen on this run (condition 5's
+   *  formPageSeen, as the learner sets it): read from the page every executed click / key press ran
+   *  on (guardAction's own reading). Unread counts as seen. */
+  private fillablePageSeen = false;
+
+  private reportInfoAutoIncident(inc: { passId: string; where: string; why: string[] }): void {
+    const rec = { passId: String(inc.passId ?? ""), where: String(inc.where ?? ""), why: (Array.isArray(inc.why) ? inc.why : []).map((w) => String(w)).slice(0, 8) };
+    if (!rec.passId) return;
+    this.infoAutoIncidents.push(rec);
+    try { this.infoAutoOptions()?.reportIncident(rec); } catch { /* the result carries it; the backend switches it off from there */ }
+  }
+
+  /** THE CLICK'S EFFECT IS UNKNOWN (#279): the automatic slot opened and the click went, but nothing
+   *  was admitted through it — or it also navigated / opened a page the pass does not admit. The
+   *  after-check runs on the clicked page and every page the click opened, the review lock is set, the
+   *  incident is ALWAYS reported (the backend switches the page off for every job), the run stops. */
+  private async infoAutoClickIncident(passes: Array<{ passId: string; where: string }>, effects: InfoPageClickEffects | null, foreign: string[], held: string[], admitted: boolean): Promise<never> {
+    this.infoAutoProof = null;
+    const why = await judgeInfoPageClickIncident(this.backstop, this.page, effects ?? { navs: [], popups: [], unwatched: true }, { admitted, held, foreign });
+    const auto = this.infoAutoOptions();
+    for (const p of passes) this.reportInfoAutoIncident({ ...p, why });
+    for (const p of passes) { try { auto?.judged(p.passId); } catch { /* reported */ } }
+    const msg = infoPageClickIncidentMessage(why, admitted);
+    this.infoAutoStop = msg;
+    if (!this.driftWarnings.includes(msg)) this.driftWarnings.push(msg);
+    throw new InfoPageAutoStop(msg);
+  }
+
+  /** After the asked click: close the slot, and when the backstop admitted the click's request through
+   *  the automatic slot, read the page it led to. Filed or unread: incident (the backend switches the
+   *  page off for every job), the run stops. "form" / "other": the proof obligation is armed. An
+   *  opened slot whose click went but admitted nothing, or a click that also navigated the page or
+   *  opened a new one: an incident whose effect is unknown (infoAutoClickIncident). */
+  private async settleInfoAutoClick(asked: InfoPagePassOpen, before: number, clicked: boolean, click: { watch: InfoPageClickWatch | null; where: string; heldBefore: number }): Promise<void> {
+    const bs = this.backstop;
+    const opened = asked.opened && asked.automatic === true;
+    if (!bs) { click.watch?.stop(); return; }
+    // The admission awaits the backend's reservation: a short bounded wait, the slot still open.
+    if (opened && clicked) await waitForInfoPageAutoAdmission(bs, before);
+    try { bs.closeInfoPagePass(); } catch { /* the slot has its own closers */ }
+    try { bs.takeInfoPageCandidate(); } catch { /* none */ }
+    const effects = click.watch ? click.watch.stop() : null;
+    const auto = this.infoAutoOptions();
+    const admitted = (Array.isArray(bs.infoPageAdmissions) ? bs.infoPageAdmissions.slice(before) : []).filter((a) => a.automatic === true && a.exempted === true);
+    const foreign = opened && effects ? foreignInfoPageClickEffects(effects, admitted.map((a) => a.where)) : [];
+    if (!admitted.length) {
+      if (opened && (clicked || foreign.length)) {
+        await this.infoAutoClickIncident([{ passId: String(asked.entryId ?? ""), where: click.where }], effects, foreign, infoPageHeldSince(bs, click.heldBefore), false);
+      }
+      return;
+    }
+    this.infoAutoAdmittedSteps.add(this.currentStepIdx);
+    if (foreign.length) {
+      for (const a of admitted) this.infoAutoPassed.push({ passId: a.entryId, where: a.where, outcome: "unread" });
+      await this.infoAutoClickIncident(admitted.map((a) => ({ passId: a.entryId, where: a.where })), effects, foreign, [], true);
+    }
+    try { await this.page.waitForLoadState("domcontentloaded", { timeout: 8_000 }); } catch { /* read what is there */ }
+    let after: { ok: boolean; refusals: string[]; outcome?: InfoPageAfterClickOutcome; filed?: string[] };
+    try { after = await bs.checkInfoPageAfterClick(this.page); }
+    catch (e) { after = { ok: false, refusals: [`the page after the click could not be read (${String((e as { message?: string })?.message ?? e).slice(0, 80)})`], outcome: "unread" }; }
+    // A backstop that gives no outcome is read as before: ok or an incident.
+    const outcome: InfoPageAfterClickOutcome = after.ok ? "form" : after.outcome ?? "filed";
+    const filed = outcome === "filed" && Array.isArray(after.filed) ? after.filed : [];
+    const why = [...new Set([...filed, ...(Array.isArray(after.refusals) ? after.refusals : [])])].slice(0, 8);
+    const passes = admitted.map((a) => ({ passId: a.entryId, where: a.where }));
+    for (const p of passes) this.infoAutoPassed.push({ ...p, outcome });
+    if (outcome === "filed" || outcome === "unread") {
+      this.infoAutoProof = null;
+      for (const p of passes) this.reportInfoAutoIncident({ ...p, why: why.length ? why : ["the page after the click could not be read"] });
+      for (const p of passes) { try { auto?.judged(p.passId); } catch { /* reported */ } }
+      const msg = `STOPPED AFTER AN AUTOMATICALLY PASSED INFORMATION PAGE: the network backstop let one request through on an information page with nothing to send, and the page it led to ${outcome === "filed" ? why.slice(0, 3).map((r) => r.replace(/^the page after the click /, "")).join("; ") : "could not be read"}. Nothing more was sent, nothing is recorded as filed, and automatic passing is switched off for that page until a named person re-enables it. The page may have filed — check the portal for this project before any run continues.`;
+      this.infoAutoStop = msg;
+      if (!this.driftWarnings.includes(msg)) this.driftWarnings.push(msg);
+      throw new InfoPageAutoStop(msg);
+    }
+    for (const p of passes) { try { auto?.judged(p.passId); } catch { /* the backend counts it unjudged: an incident, fail closed */ } }
+    this.infoAutoProof = { passes, kind: outcome === "form" ? "form" : "other", candidates: [], given: false };
+    this.agingNotes.push(`${INFO_PAGE_AUTO_PASS_WORDS} (${passes.map((p) => p.where).join(", ").slice(0, 160)}): the network backstop admitted its one request, and the page after it read as ${outcome === "form" ? "an application form — this job's own data must be entered there before the run leaves it" : "another page with no form — its own forward click is judged afresh"}`);
+  }
+
+  /** THE ONE LIFT (the learner's proveInfoPage): a recorded write on the page the last automatic pass
+   *  led to whose control, read back now, HOLDS this job's own value for its key outside the page's
+   *  chrome (shared infoPageProofStepRefusals). Then the backstop lifts its hold — only while the run
+   *  is still on that page's document. Read just before any click or key press that could leave it. */
+  private async proveInfoAutoPage(): Promise<void> {
+    const p = this.infoAutoProof;
+    const auto = this.infoAutoOptions();
+    const bs = this.backstop;
+    if (!p || p.kind !== "form" || p.given || !p.candidates.length || !auto || !bs || typeof bs.infoPageProofGiven !== "function") return;
+    if (typeof bs.infoPageProofState === "function" && bs.infoPageProofState() !== "pending") return;
+    if (!this.page || typeof this.page.evaluate !== "function") return;
+    await this.page.evaluate(PORTAL_SAFETY_IN_PAGE_SOURCE).catch(() => null);
+    for (const c of p.candidates) {
+      let read: { held: string[]; chrome: boolean } | null = null;
+      if (c.target && typeof c.target.evaluate === "function") {
+        const r = await Promise.race([
+          c.target.evaluate((el: Element, g: string) => {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const ps = (globalThis as any)[g];
+            return ps && typeof ps.infoPageProofControlInPage === "function" ? ps.infoPageProofControlInPage(el) : null;
+          }, PORTAL_SAFETY_GLOBAL).catch(() => null),
+          sleep(3000).then(() => null),
+        ]) as { held?: unknown; chrome?: unknown } | null;
+        if (r && Array.isArray(r.held) && typeof r.chrome === "boolean") read = { held: r.held.map((x) => String(x ?? "")), chrome: r.chrome };
+      }
+      const proofStep: InfoPageProofStep = {
+        action: String(c.step.action ?? ""), field: c.step.field, note: c.step.note, value: c.value, sensitive: c.step.sensitive === true,
+        ...(read ? { held: read.held, chrome: read.chrome } : {}),
+      };
+      if (infoPageProofStepRefusals(proofStep, auto.proofValues).length) continue;
+      p.given = bs.infoPageProofGiven();
+      return;
+    }
+  }
+
+  /** #279 — an APPROVED click (the final submit, the known draft-creating submit) never follows an
+   *  automatic pass whose page-after did not take this job's own data (or that stopped the run).
+   *  Synchronous. "" = no objection from here (every other gate still decides). */
+  private infoAutoApprovedClickRefusal(): string {
+    if (this.infoAutoStop) return this.infoAutoStop;
+    if (!this.infoAutoPassed.length) return "";
+    const p = this.infoAutoProof;
+    const st = this.backstop && typeof this.backstop.infoPageProofState === "function" ? this.backstop.infoPageProofState() : "none";
+    if (p && p.kind === "form" && (st === "proved" || st === "continued")) return "";
+    return `an information page was passed automatically on this run and the page it led to has not taken this job's own data (${!p ? "no proof on record" : p.kind === "other" ? "it was another page with no form" : `proof ${st}`}) — an approved click never follows it`;
+  }
+
+  /** #279 — THE RUN'S END (the learner's settleInfoPageProof): the page an automatic pass led to read
+   *  as a form and the run left it, ended or stopped without that page taking this job's own data —
+   *  or it then sent the data somewhere other than the interview's own form — is an INCIDENT (the
+   *  backend switches the page off for every job; the run fails, nothing recorded as filed). A chain
+   *  that ended on another page with no form is not an incident, but the run is never a success from
+   *  there. Every pass is in the result's data. */
+  private settleInfoAutoAtEnd(res: PortalStepResult): PortalStepResult {
+    // Every incident reported is NAMED in the result too (data.infoPageIncidents): the backend switches
+    // each page off from there when the hook's write did not land — never an incident flag alone.
+    const withPasses = (r: PortalStepResult, extra: Record<string, unknown> = {}): PortalStepResult => (this.infoAutoPassed.length || this.infoAutoIncidents.length || Object.keys(extra).length
+      ? { ...r, data: { ...(r.data ?? {}), ...extra,
+        ...(this.infoAutoPassed.length ? { infoPageAutoPassed: this.infoAutoPassed.map((x) => ({ ...x })) } : {}),
+        ...(this.infoAutoIncidents.length ? { infoPageIncidents: this.infoAutoIncidents.map((x) => ({ ...x, why: [...x.why] })) } : {}) } }
+      : r);
+    if (this.infoAutoStop) {
+      return withPasses(res.ok ? fail(this.infoAutoStop, { ...(res.data ?? {}), driftWarnings: this.driftWarnings, guardRefusals: this.guardRefusals }) : res, { infoPageIncident: true });
+    }
+    const p = this.infoAutoProof;
+    if (!p) return withPasses(res);
+    const bs = this.backstop;
+    const st = bs && typeof bs.infoPageProofState === "function" ? bs.infoPageProofState() : "none";
+    const strayed = st === "strayed";
+    if (p.kind === "form" && !strayed && (st === "proved" || st === "continued")) return withPasses(res);
+    this.infoAutoProof = null;
+    if (p.kind === "other" && !strayed) {
+      if (!res.ok) return withPasses(res);
+      return withPasses(fail(`STOPPED AFTER AN INFORMATION PAGE: the network backstop let one request through on an information page with nothing to send, and the page it led to was not an application form — nothing on it read as filed, so automatic passing is not switched off, but the run entered none of this job's own data after it, so nothing it did is an application. Nothing more was sent and nothing is recorded as filed. (The run said: ${String(res.message ?? "").slice(0, 240)})`,
+        { ...(res.data ?? {}), driftWarnings: this.driftWarnings, guardRefusals: this.guardRefusals }), { infoPageNoProgress: true });
+    }
+    const left = st === "left";
+    if (bs && !left) { try { bs.lockReview("an automatically passed information page led to a page that took none of this job's data"); } catch { /* disposed */ } }
+    const why = [strayed
+      ? "the page the automatic pass led to took this job's data, then sent it somewhere other than the interview's own form (the backstop held it) — not the next step of this application"
+      : `the page the automatic pass led to read as a form, and the run ${left ? "left it" : "ended"} without entering any of this job's own data there`];
+    for (const a of p.passes) this.reportInfoAutoIncident({ ...a, why });
+    return withPasses(fail(`STOPPED AFTER AN AUTOMATICALLY PASSED INFORMATION PAGE: ${why[0]}. It may have been a receipt: the page may have filed — check the portal for this project. Nothing is recorded as filed, and automatic passing is switched off for that page until a named person re-enables it. (The run said: ${String(res.message ?? "").slice(0, 240)})`,
+      { ...(res.data ?? {}), driftWarnings: this.driftWarnings, guardRefusals: this.guardRefusals }), { infoPageIncident: true });
+  }
+
   /** Every click in replay. Refused → throws ReplayGuardRefusal (named), nothing clicked. */
-  private async guardedClick(target: unknown, why: string, opts?: { timeout?: number; force?: boolean }, flags: { passThrough?: boolean; finalSubmitApproved?: boolean; draftCreatingApproved?: boolean } = {}): Promise<void> {
+  private async guardedClick(target: unknown, why: string, opts?: { timeout?: number; force?: boolean }, flags: { passThrough?: boolean; finalSubmitApproved?: boolean; draftCreatingApproved?: boolean; infoPageAuto?: InfoPagePassOpen | null } = {}): Promise<void> {
     if (this.inputsClosed) throw new ReplayGuardRefusal(`${INPUT_CLOSED} (${why})`);
     if (this.filerIdentityStop) throw new FilerIdentityStop(this.filerIdentityStop, "");
     if (this.typeaheadStop) throw new TypeaheadStop(this.typeaheadStop);
+    if (this.infoAutoStop) throw new InfoPageAutoStop(this.infoAutoStop);
+    // #279: the page an automatically passed information page led to may be left only after it took
+    // this job's own data — read back now, just before any click can leave it (the learner's moment).
+    await this.proveInfoAutoPage();
     const reason = await this.guardAction({ kind: "click", target, why, ...flags });
     if (reason) throw new ReplayGuardRefusal(reason);
     await this.locationForwardCheck(target, why);
@@ -9780,6 +10136,8 @@ export class RecipeAdapter extends BasePortalAdapter {
     // portal's "submit" endpoint too (the backstop's filing-URL rule would abort it otherwise), and
     // it is checked after the click by the page it produced, not by its URL.
     if (flags.finalSubmitApproved || flags.draftCreatingApproved) this.backstop?.allowApprovedFiling(20_000, { page: this.page });
+    // #279: from here the click under an opened automatic slot may have acted, whatever it then throws.
+    if (flags.infoPageAuto && flags.infoPageAuto.opened) this.infoAutoClickAttempted = true;
     // #333 — THE FENCE: the run's own click is never recorded as a person's input.
     await withAutomationInput(this.inputPageOf(target), () => (target as { click: (o?: unknown) => Promise<void> }).click(opts));
   }
@@ -9819,6 +10177,8 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (this.inputsClosed) throw new ReplayGuardRefusal(`${INPUT_CLOSED} (${why})`);
     if (this.filerIdentityStop) throw new FilerIdentityStop(this.filerIdentityStop, "");
     if (this.typeaheadStop) throw new TypeaheadStop(this.typeaheadStop);
+    if (this.infoAutoStop) throw new InfoPageAutoStop(this.infoAutoStop);
+    await this.proveInfoAutoPage();
     const focused = /^(enter|numpadenter|space| )$/i.test(key) && this.page && typeof this.page.locator === "function"
       ? (target && typeof (target as { evaluate?: unknown }).evaluate === "function" ? target : this.page.locator(":focus"))
       : target;
@@ -10357,7 +10717,10 @@ export class RecipeAdapter extends BasePortalAdapter {
     //    stopForReview, and a valid recipe shape. autoSubmit alone (a standing per-recipe arm)
     //    is not an approval, and never was meant to be one.
     if (flaggedFinal) {
-      const refusals = this.finalSubmitRefusalsNow();
+      // #279: synchronous, like the gate — an automatically passed information page whose proof of
+      // progress is not on record refuses the approved click too (only ever adds a refusal).
+      const infoHeld = this.infoAutoApprovedClickRefusal();
+      const refusals = [...this.finalSubmitRefusalsNow(), ...(infoHeld ? [infoHeld] : [])];
       if (refusals.length) {
         this.driftWarnings.push(`final submit NOT clicked — ${refusals.join("; ")}`);
         // A REFUSED approval is spent too (C1): the backend burns it on a refusal, and a second
@@ -10486,20 +10849,44 @@ export class RecipeAdapter extends BasePortalAdapter {
     // click is recorded, even when its id could not be read.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const clicked: any = typeof scoped?.elementHandle === "function" ? await scoped.elementHandle({ timeout: 1000 }).catch(() => null) : null;
+    // #279 (owner ruling 2026-11-24) — THE RECORDED FORWARD CLICK ON AN INFORMATION PAGE: asked of the
+    // network backstop's one-time AUTOMATIC slot only here (never a pass-through, a dismisser, a retry,
+    // Enter, a flagged step or anything past review — those returned above or never reach this), and
+    // only where the terminal-page gate would hold the click or an automatic pass's chain is pending.
+    const infoAsk = await this.askInfoAutoPass(scoped);
+    const infoBefore = infoAsk && this.backstop && Array.isArray(this.backstop.infoPageAdmissions) ? this.backstop.infoPageAdmissions.length : 0;
+    // #279 — AN OPENED AUTOMATIC SLOT: the click is WATCHED (main-frame navigations and new pages) from
+    // here to the settle, and where it was clicked and what the backstop held so far are kept.
+    const infoOpened = !!infoAsk && infoAsk.opened && infoAsk.automatic === true;
+    const infoClick = {
+      watch: infoOpened ? watchInfoPageClick(this.page) : null,
+      where: infoOpened ? RecipeAdapter.whereOfUrl(typeof this.page?.url === "function" ? String(this.page.url() ?? "") : "") : "",
+      heldBefore: infoOpened && this.backstop && Array.isArray(this.backstop.infoPageRefusedRequests) ? this.backstop.infoPageRefusedRequests.length : 0,
+    };
+    this.infoAutoClickAttempted = false;
+    let infoClicked = false;
     try {
-      await this.guardedClick(scoped, `recipe click${step.note ? ` (${String(step.note).slice(0, 50)})` : ""}`);
-      let liveId: string | null = null;
-      if (clicked && typeof clicked.evaluate === "function") {
-        const read = await Promise.race([
-          clicked.evaluate((el: Element, s: { attr: string; v: string }) => { el.setAttribute(s.attr, s.v); return el.getAttribute("id") || ""; },
-            { attr: ACTED_ON_ATTR, v: `${this.actedToken}:${this.currentStepIdx}` }).catch(() => null),
-          sleep(1500).then(() => null),
-        ]);
-        liveId = typeof read === "string" ? read : null;
+      try {
+        await this.guardedClick(scoped, `recipe click${step.note ? ` (${String(step.note).slice(0, 50)})` : ""}`, undefined, infoAsk ? { infoPageAuto: infoAsk } : {});
+        infoClicked = true;
+        let liveId: string | null = null;
+        if (clicked && typeof clicked.evaluate === "function") {
+          const read = await Promise.race([
+            clicked.evaluate((el: Element, s: { attr: string; v: string }) => { el.setAttribute(s.attr, s.v); return el.getAttribute("id") || ""; },
+              { attr: ACTED_ON_ATTR, v: `${this.actedToken}:${this.currentStepIdx}` }).catch(() => null),
+            sleep(1500).then(() => null),
+          ]);
+          liveId = typeof read === "string" ? read : null;
+        }
+        this.clickRecords.set(this.currentStepIdx, { liveId });
+      } finally {
+        if (clicked && typeof clicked.dispose === "function") void clicked.dispose().catch(() => null);
       }
-      this.clickRecords.set(this.currentStepIdx, { liveId });
     } finally {
-      if (clicked && typeof clicked.dispose === "function") void clicked.dispose().catch(() => null);
+      // Whatever the click's own outcome: the slot is closed, and an admitted request's page after is
+      // read (a click that timed out after its request was admitted is judged the same way).
+      if (infoAsk) await this.settleInfoAutoClick(infoAsk, infoBefore, infoClicked || this.infoAutoClickAttempted, infoClick);
+      else infoClick.watch?.stop();
     }
     // A recorded Next/Continue advances a Vue wizard to a not-yet-bound section. Wait for an
     // interactive control to mount before the next fill so we never type onto an unmounted page

@@ -5206,6 +5206,36 @@ export interface InfoPageCandidateCapture {
   /** #366: captured on a project that already made progress on this portal — its session may have
    *  sat at a later position of the interview, so the card warns the person verifying it. */
   capturedWithHistory?: boolean;
+  /** #279: the page was asked for an AUTOMATIC pass and refused — each failed condition, in words
+   *  ("condition 1: …"), so the person it goes to sees why it came to them. Absent = not asked. */
+  autoRefusals?: string[];
+}
+
+/**
+ * #279 — AN AUTOMATIC INFORMATION-PAGE PASS, as listed beside the passes people verified (owner
+ * ruling 2026-11-23). One row per page identity: the network backstop passed that page with NO
+ * person because it carried nothing to send (shared/src/infoPageAutoPass.ts, conditions 1-6).
+ * Always worded `words` ("passed automatically: an information page with nothing to send"), never
+ * "verified by <name>". `status` "off": an incident (the page after read as filed) or a named person
+ * switched it off — the page is held for a person again until a named person re-enables it.
+ */
+export interface InfoPageAutoPassListing {
+  /** "auto:" + the page's identity hash. */
+  id: string;
+  origin: string;
+  path: string;
+  controlLabel: string;
+  identityPrefix: string;
+  firstPassedAt: string;
+  lastPassedAt: string;
+  passCount: number;
+  status: "on" | "off";
+  words: string;
+  offAt: string;
+  offBy: string;
+  offReason: string;
+  reenabledAt: string;
+  reenabledBy: string;
 }
 
 /** A candidate row as the dashboard reads it (project-scoped evidence; never screenshot bytes). */

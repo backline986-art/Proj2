@@ -4413,10 +4413,41 @@ app.post("/api/projects/:id/info-page-candidates/:cid/dismiss", asyncHandler(asy
   res.json({ candidates: listInfoPageCandidates(db, pid) });
 }));
 app.get("/api/info-page-passes", asyncHandler(async (req, res) => {
-  const { listInfoPagePasses, listInfoPagePassFilingWarnings } = await import("./infoPages");
+  const { listInfoPagePasses, listInfoPagePassFilingWarnings, listInfoPageAutoPasses } = await import("./infoPages");
   // #344 round 3: each pass an after-click incident withdrew, with the projects that used it NAMED
   // only inside the caller's own org (reqOrgFilter; null = the superadmin) — rule 6.
-  res.json({ passes: listInfoPagePasses(db), filingWarnings: listInfoPagePassFilingWarnings(db, reqOrgFilter(db, req)) });
+  // #279: autoPasses — the pages passed AUTOMATICALLY (nothing to send), listed beside the passes
+  // people verified, always worded "passed automatically", never "verified by" (places and labels only).
+  res.json({ passes: listInfoPagePasses(db), filingWarnings: listInfoPagePassFilingWarnings(db, reqOrgFilter(db, req)), autoPasses: listInfoPageAutoPasses(db) });
+}));
+// #279 — AN AUTOMATIC PASS IS WITHDRAWABLE: a named person switches automatic passing OFF for that
+// page (every job's runs then hold it for a person), and only a named person re-enables it. Guarded
+// as a withdrawal of a person's verification is (same origin, superadmin when signed in, a named
+// person). The id is "auto:" + the page identity.
+const infoPageAutoIdentity = (req: Request): string => {
+  const m = /^auto:([0-9a-f]{64})$/.exec(String(req.params.autoId || ""));
+  if (!m) throw new HttpError(404, "Automatically passed information page not found.");
+  return m[1];
+};
+app.post("/api/info-page-passes/auto/:autoId/switch-off", asyncHandler(async (req, res) => {
+  requireSameOriginMutation(req);
+  requireSuperadminWhenSignedIn(req, "switch off an automatic information-page pass");
+  const { switchInfoPageAutoPassOff, listInfoPageAutoPasses } = await import("./infoPages");
+  const identity = infoPageAutoIdentity(req);
+  const reason = String(req.body?.reason || "").trim();
+  if (!reason || reason.length > 200) throw new HttpError(400, "A reason (up to 200 characters) is required to switch an automatic pass off.");
+  const who = await infoPagePerson(req, req.body?.switchedOffBy, "switch off an automatic information-page pass");
+  switchInfoPageAutoPassOff(db, identity, { actorType: "human", by: who.name, reason, userId: who.userId });
+  res.json({ autoPasses: listInfoPageAutoPasses(db) });
+}));
+app.post("/api/info-page-passes/auto/:autoId/reenable", asyncHandler(async (req, res) => {
+  requireSameOriginMutation(req);
+  requireSuperadminWhenSignedIn(req, "re-enable an automatic information-page pass");
+  const { reenableInfoPageAutoPass, listInfoPageAutoPasses } = await import("./infoPages");
+  const identity = infoPageAutoIdentity(req);
+  const who = await infoPagePerson(req, req.body?.reenabledBy, "re-enable an automatic information-page pass");
+  reenableInfoPageAutoPass(db, identity, { by: who.name, userId: who.userId });
+  res.json({ autoPasses: listInfoPageAutoPasses(db) });
 }));
 app.post("/api/info-page-passes/:passId/withdraw", asyncHandler(async (req, res) => {
   requireSameOriginMutation(req);

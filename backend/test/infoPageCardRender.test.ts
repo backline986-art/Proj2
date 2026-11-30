@@ -104,8 +104,10 @@ check("(e) verify goes through authForDecision + namedPersonConsent and sends th
   const apiFn = apiAt < 0 ? "" : dashboard.slice(apiAt, dashboard.indexOf("\n}\n", apiAt) + 2);
   const calls = [cut("bindInfoPageCandidateButtons"), cut("loadInfoPagePasses")].join("\n");
   const decisionCalls = calls.match(/await api\([^;]*method: "POST"[^;]*\);/g) ?? [];
-  check("(f) the dashboard's api() sends Content-Type: application/json, and verify / dismiss / allow once more / withdraw go through it with a JSON body and no header override",
-    /"Content-Type": "application\/json"/.test(apiFn) && decisionCalls.length === 4 && decisionCalls.every((c) => c.includes("JSON.stringify(") && !/headers\s*:/.test(c))
+  // #279: the fifth is the automatic pass's switch off / re-enable (one call, its action in the path).
+  check("(f) the dashboard's api() sends Content-Type: application/json, and verify / dismiss / allow once more / withdraw / an automatic pass's switch off or re-enable go through it with a JSON body and no header override",
+    /"Content-Type": "application\/json"/.test(apiFn) && decisionCalls.length === 5 && decisionCalls.every((c) => c.includes("JSON.stringify(") && !/headers\s*:/.test(c))
+    && decisionCalls.some((c) => c.includes("/api/info-page-passes/auto/"))
     && decisionCalls.some((c) => c.includes("/info-page-allow-once-more") && c.includes("scope: button.dataset.infoAllow") && c.includes("allowedBy: name")),
     JSON.stringify({ api: apiFn.slice(0, 200), decisionCalls }));
 }
