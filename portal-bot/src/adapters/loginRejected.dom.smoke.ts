@@ -25,9 +25,14 @@
 //                 non-login URL) with "Sign-in failed: user name or password not recognized."
 //                                                                       → login_rejected, 1 submit
 //                 (the issue's own shape — before the fix this read logged_in)
+//     /pb/login   a third layout: a table-laid server form that POSTs to its own URL and is
+//                 answered with the same page re-rendered (200, no redirect), the refusal in a
+//                 span above the table: "Invalid user ID or password."  → login_rejected, 1 submit
 //   MUST-EXCLUDE
 //     /ok/login   a good sign-in: POST → 302 to /ok/home, no sign-out control, and HELP TEXT that
 //                 says "password … incorrect … account" with no password field → logged_in
+//     /ok2/login  a good sign-in whose landing page still shows a "Sign in" link in its header
+//                 (a shared site header) and an "incorrect password" help line → logged_in
 //     /mfa/login  POST → 302 to /mfa/code, a one-time-code page: a second factor, not a
 //                 rejection → mfa_captcha (headless: the existing stop-for-a-person rule)
 //
@@ -92,6 +97,28 @@ const REDIRECTED_SIGNIN = `<!doctype html><html><head><title>Permit Center</titl
   </form>
 </body></html>`;
 
+// (2b) A THIRD LAYOUT: a table-laid server form posting to its own URL; the answer is the same
+// page re-rendered with the refusal in a span (no redirect, no script).
+const tableForm = (err: string): string => `<!doctype html><html><head><title>Online Services</title></head><body>
+  <form method="post" action="/pb/login">
+    ${err ? `<span class="validation-summary">${err}</span>` : ""}
+    <table>
+      <tr><td>User ID</td><td><input type="text" name="ctl00$Main$txtUser" id="ctl00_Main_txtUser"></td></tr>
+      <tr><td>Password</td><td><input type="password" name="ctl00$Main$txtPass" id="ctl00_Main_txtPass"></td></tr>
+      <tr><td></td><td><input type="submit" name="ctl00$Main$btnLogin" value="Log In"></td></tr>
+    </table>
+  </form>
+</body></html>`;
+
+// (3b) A GOOD SIGN-IN landing on a page whose shared header still shows a "Sign in" link, and whose
+// footer carries an "incorrect password" help line. Neither is a sign-in form.
+const OK2_HOME = `<!doctype html><html><head><title>Online Services - Dashboard</title></head><body>
+  <header><nav><a href="/ok2/">Home</a> | <a href="/ok2/login">Sign in</a> | <a href="/ok2/help">Help</a></nav></header>
+  <h1>Dashboard</h1>
+  <a href="/ok2/apply">New application</a>
+  <footer><p>Forgot or incorrect password? Use the reset link on the sign-in page.</p></footer>
+</body></html>`;
+
 // (3) A GOOD SIGN-IN, landing on a page with no sign-out control and help text that carries
 // every rejection word — but no password field.
 const OK_HOME = `<!doctype html><html><head><title>Permit Center - My Applications</title></head><body>
@@ -117,6 +144,8 @@ const server = http.createServer((q, r) => {
     posts[path] = (posts[path] ?? 0) + 1;
     q.resume();
     q.on("end", () => {
+      if (path === "/pb/login") { r.writeHead(200, { "content-type": "text/html" }); r.end(tableForm("Invalid user ID or password.")); return; }
+      if (path === "/ok2/session") return redirect("/ok2/home");
       if (path === "/sp/auth") { r.writeHead(200, { "content-type": "text/plain" }); r.end("no"); return; }
       if (path === "/rd/session") return redirect("/rd/home?e=1");
       if (path === "/ok/session") return redirect("/ok/home");
@@ -128,6 +157,9 @@ const server = http.createServer((q, r) => {
   if (path === "/sp/login") return send(SAME_PAGE);
   if (path === "/rd/login") return send(signInForm("/rd/session", "Permit Center - Sign In"));
   if (path === "/rd/home") return send(REDIRECTED_SIGNIN);
+  if (path === "/pb/login") return send(tableForm(""));
+  if (path === "/ok2/login") return send(signInForm("/ok2/session", "Online Services - Sign In"));
+  if (path === "/ok2/home") return send(OK2_HOME);
   if (path === "/ok/login") return send(signInForm("/ok/session", "Permit Center - Sign In"));
   if (path === "/ok/home") return send(OK_HOME);
   if (path === "/mfa/login") return send(signInForm("/mfa/session", "Permit Center - Sign In"));
@@ -175,6 +207,23 @@ await check("MUST-PASS (redirect): a redirected sign-in page with a rejection me
   assert.match(res.message, /the portal rejected the stored login for 127\.0\.0\.1 — check the password/, res.message);
   assert.equal(loginWasRefused(res.message), true);
   assert.doesNotMatch(res.message, /no stored credential|missing credential/i);
+});
+
+await check("MUST-PASS (third layout): a table-laid server form re-rendered at its own URL with a refusal → login_rejected, exactly one submit", async () => {
+  const { res } = await run("/pb/login");
+  assert.equal(posts["/pb/login"] ?? 0, 1, `exactly one sign-in attempt must reach the portal (got ${posts["/pb/login"] ?? 0})`);
+  assert.equal(res.status, "login_rejected", `got ${res.status}: ${res.message}`);
+  assert.match(res.message, /the portal rejected the stored login for 127\.0\.0\.1 — check the password/, res.message);
+  assert.equal(loginWasRefused(res.message), true);
+  assert.doesNotMatch(res.message, /no stored credential|missing credential/i);
+});
+
+await check("MUST-EXCLUDE: a good sign-in whose landing page still shows a \"Sign in\" link and an \"incorrect password\" help line → logged_in, one submit", async () => {
+  const { res, url } = await run("/ok2/login");
+  assert.match(url, /\/ok2\/home$/, "fixture sanity: the good sign-in landed");
+  assert.equal(posts["/ok2/session"] ?? 0, 1);
+  assert.equal(res.status, "logged_in", `a "Sign in" link and a help line are not a sign-in form — got ${res.status}: ${res.message}`);
+  assert.equal(res.ok, true);
 });
 
 await check("MUST-EXCLUDE: a good sign-in whose landing page has password help text and no field → logged_in, one submit", async () => {
