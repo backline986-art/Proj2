@@ -5611,6 +5611,42 @@ export interface SiteVouch {
   /** When Keelix read the vouching page (ISO). */
   fetchedAt: string;
 }
+/** How an authority takes a permit submission, as its own page states it:
+ *  portal — applied for / uploaded online; email_then_portal — email the inbox first, staff open the
+ *  record in the online system and send access, then upload there; email — sent to the inbox;
+ *  counter_mail — at the counter or by mail. */
+export type SubmissionChannelKind = "portal" | "email_then_portal" | "email" | "counter_mail";
+/** One fact of the submission steps: its value, the official page it was read on, the page's own
+ *  words (confirmed in the bytes Keelix retrieved, never model memory) and when it was read. */
+export interface SubmissionStepFact {
+  value: string;
+  sourceUrl: string;
+  quote: string;
+  fetchedAt: string;
+}
+export interface PermitSubmissionChannel {
+  /** null: nothing Keelix could read states the channel (see `unread`). */
+  kind: SubmissionChannelKind | null;
+  /** The words that state the kind. */
+  basis?: SubmissionStepFact;
+  /** The inbox the page says to email (email / email_then_portal). */
+  inbox?: SubmissionStepFact;
+  /** The online system's host, as the page links or prints it. */
+  portalHost?: SubmissionStepFact;
+  /** Whether an account is needed and how it is obtained. */
+  account?: SubmissionStepFact & { how: "self_register" | "access_code_from_staff" | "stated" };
+  /** File rules the page states (one PDF per document, flattened, unlocked, a naming rule). */
+  fileRules?: SubmissionStepFact[];
+  /** Who issues the electrical permit, when the page says (the city, the county, a state agency). */
+  electricalIssuer?: SubmissionStepFact & { by: "city" | "county" | "state" };
+  /** A counter / mail channel another page lists, which a page describing online or digital
+   *  submittal outranks — kept so a person can compare. */
+  outranked?: SubmissionStepFact & { kind: "counter_mail" };
+  /** Official pages Keelix was refused: "site refused automated read: <url> — a person must check it". */
+  unread?: Array<{ url: string; reason: string }>;
+  /** Always false: found from the source, never a person's verification. */
+  personVerified: false;
+}
 export interface PermitProcessLookup {
   profileKey: string;
   state: string;
@@ -5638,7 +5674,7 @@ export interface PermitProcessLookup {
   codes?: CitedFact<string[]>;
   /** Pages the lookup READ ITSELF (agency pages, the portal's public catalog, fee schedules), each
    *  with what came of the read — the audit trail for every value cited to one of them. */
-  pagesRead?: Array<{ url: string; ok: boolean; reason: string }>;
+  pagesRead?: Array<{ url: string; ok: boolean; reason: string; /** The window that read it, when the browser rung ran. */ browserMode?: "headed" | "headless" }>;
   /** Government pages that link this AHJ's own non-government site (SiteVouch). */
   siteVouches?: SiteVouch[];
   /** HOW A BATTERY (ESS) JOB IS PERMITTED here (lookup-battery-and-fees, 2026-11-10), each cited:
@@ -5648,6 +5684,10 @@ export interface PermitProcessLookup {
   batteryPermitting?: Array<CitedFact<BatteryPermittingAnswer>>;
   /** The review time a page states ("Allow 10 business days for review"), cited. Display only. */
   reviewTime?: CitedFact<string>;
+  /** HOW THIS AUTHORITY TAKES SUBMISSIONS, STEP BY STEP, as its own official pages say it
+   *  (2026-11-29; backend/src/submissionChannel.ts). Absent on older rows. Never person-verified and
+   *  never a filing door: where a filing goes stays a person's verification (rules 1 and 3). */
+  submission?: PermitSubmissionChannel;
   /** Pages the lookup was REFUSED (a challenge, 401/403/429, a host backed off after a refusal): a
    *  person reads them (lookup-door-fixes, 2026-11-10). Never retried in another style. */
   needsPersonRead?: Array<{ url: string; reason: string }>;

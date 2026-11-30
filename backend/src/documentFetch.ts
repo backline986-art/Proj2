@@ -96,6 +96,29 @@ export interface FetchedDocument {
    *  which is now backed off, process-wide, for an hour. A caller stops asking that host; absent,
    *  the host's other documents may still answer. */
   refusedHost?: string;
+  /** Set whenever the browser rung ran: which window it was. "headed" on a desktop (the WAFs this
+   *  rung exists for refuse headless), "headless" on a machine with no display to open one on
+   *  (documentBrowserMode). Absent when only the plain rung ran. */
+  browserMode?: BrowserMode;
+}
+
+/** The window the browser rung opens: a real headed one, or headless where there is no display. */
+export type BrowserMode = "headed" | "headless";
+
+/**
+ * ONE ANSWER to "which window can this process open?" (2026-11-29: the lookup must work the same on
+ * a desktop and on a server with no display). DOCUMENT_FETCH_HEADLESS=1 / =0 decides when set;
+ * otherwise a Linux (or other non-Windows, non-macOS) process with neither DISPLAY nor
+ * WAYLAND_DISPLAY has no screen to open a window on, so the rung runs headless there and headed
+ * everywhere else. Headless is the fallback, not the preference: it is the mode the coosbayor.gov WAF
+ * refused (header above), and a result records which ran so a refusal can be read against it.
+ */
+export function documentBrowserMode(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): BrowserMode {
+  const forced = String(env.DOCUMENT_FETCH_HEADLESS ?? "").trim().toLowerCase();
+  if (/^(1|true|yes|on)$/.test(forced)) return "headless";
+  if (/^(0|false|no|off)$/.test(forced)) return "headed";
+  if (platform === "win32" || platform === "darwin") return "headed";
+  return String(env.DISPLAY ?? "").trim() || String(env.WAYLAND_DISPLAY ?? "").trim() ? "headed" : "headless";
 }
 
 export interface DocumentLink {
@@ -125,7 +148,9 @@ export type BrowserHopKind = "redirect" | "navigation" | "subresource";
  *  the rule stays publicUrlGuard's and a launcher only has to wire it in (#407). */
 export type BrowserHopJudge = (url: string, kind: BrowserHopKind) => Promise<string | null>;
 
-export type DocumentBrowserLauncher = (opts: { timeoutMs: number; judgeHop: BrowserHopJudge }) => Promise<DocumentBrowserSession>;
+/** `headless`: the window this process can open (documentBrowserMode) — the production launcher
+ *  opens exactly that one; an injected test launcher can read which was asked for. */
+export type DocumentBrowserLauncher = (opts: { timeoutMs: number; judgeHop: BrowserHopJudge; headless: boolean }) => Promise<DocumentBrowserSession>;
 
 export interface FetchPublicDocumentOptions {
   /** Budget for the plain-HTTP rung. Default 20s. */
@@ -134,6 +159,12 @@ export interface FetchPublicDocumentOptions {
   browserTimeoutMs?: number;
   /** Set false to forbid the browser rung entirely (also DOCUMENT_FETCH_BROWSER=0). */
   allowBrowser?: boolean;
+  /** THE CALLER'S RULE FOR WHERE A WINDOW MAY OPEN, asked of the URL that ANSWERED the plain rung
+   *  (the redirect landing, never only the URL asked for — a government link that redirects onto a
+   *  vendor's wall gets no window). false: this caller would not climb there, exactly as
+   *  allowBrowser:false (the host is not stamped for it). The per-AHJ lookup passes the one official-
+   *  source predicate here, so only the authority's own pages earn the window. */
+  allowBrowserOn?: (answeringUrl: string) => boolean;
   /** Take the page's RENDERED DOM instead of the raw bytes. What link discovery wants. */
   render?: boolean;
   /** Refuse anything larger. Default 32 MB — a fee schedule is ~1 MB. */
@@ -684,13 +715,17 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
 
   const blocked = `${describeStatus(attempt.status, attempt.server)} from ${answeredBy} — the site refused an ordinary HTTP client`;
   const processForbidsWindow = process.env.DOCUMENT_FETCH_BROWSER === "0";
-  const browserAllowed = opts.allowBrowser !== false && !opts.allowUrl && !processForbidsWindow;
+  const allowOn = opts.allowBrowserOn;
+  const callerWouldClimb = !allowOn || (() => { try { return allowOn(attempt.finalUrl || checked.url.toString()) === true; } catch { return false; } })();
+  const browserAllowed = opts.allowBrowser !== false && !opts.allowUrl && !processForbidsWindow && callerWouldClimb;
   if (!browserAllowed) {
     // This caller's best permitted try was refused: the verdict says so. It COUNTS against the
     // host only when the PROCESS forbids the window — nobody here will try harder — never when the
     // caller alone would not climb (see the header: the lookup's reader must not cost the fee
     // pass its one window).
-    const reason = `${blocked}, and the browser fallback is switched off (DOCUMENT_FETCH_BROWSER=0 / allowBrowser:false).`;
+    const reason = !callerWouldClimb && opts.allowBrowser !== false && !opts.allowUrl && !processForbidsWindow
+      ? `${blocked}, and this caller opens a window only on the authority's own official pages (${politeHostOf(attempt.finalUrl || checked.url.toString()) || "this host"} is not one).`
+      : `${blocked}, and the browser fallback is switched off (DOCUMENT_FETCH_BROWSER=0 / allowBrowser:false).`;
     const scope = processForbidsWindow ? noteRefused(answering, attempt.finalUrl, reason, "document") : "document";
     return {
       ok: false,
@@ -733,7 +768,10 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
     });
     try {
       return await browserAttempt(checked.url, {
-        launcher: opts.launcher || headedChromiumLauncher,
+        // ONE RUNG, either window: the mode this process can open (documentBrowserMode), the same
+        // launcher, the same rules. Never a second fetch path.
+        launcher: opts.launcher || defaultDocumentLauncher,
+        mode: documentBrowserMode(),
         timeoutMs: opts.browserTimeoutMs ?? DEFAULT_BROWSER_TIMEOUT_MS,
         maxBytes,
         render: opts.render === true,
@@ -761,7 +799,7 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
 async function browserAttempt(
   url: URL,
   cfg: {
-    launcher: DocumentBrowserLauncher; timeoutMs: number; maxBytes: number; render: boolean; blocked: string; httpStatus: number;
+    launcher: DocumentBrowserLauncher; mode: BrowserMode; timeoutMs: number; maxBytes: number; render: boolean; blocked: string; httpStatus: number;
     /** Called when the SITE refused the window (wall, challenge, notice) — not when the window
      *  could not start, threw, or was sent somewhere private. `scope` is what the refusal read as
      *  (a bare wall on one object: "document"; a challenge, a notice, a 429: "host"); the answer is
@@ -773,7 +811,9 @@ async function browserAttempt(
   const deadline = Date.now() + cfg.timeoutMs;
   const remaining = (): number => Math.max(1_000, deadline - Date.now());
   const fail = (reason: string, status = cfg.httpStatus): FetchedDocument =>
-    ({ ok: false, status, contentType: "", via: "browser", reason, finalUrl: url.toString() });
+    ({ ok: false, status, contentType: "", via: "browser", browserMode: cfg.mode, reason, finalUrl: url.toString() });
+  /** The window's own words in every reason: "a headed browser" / "a headless browser". */
+  const windowWord = `a ${cfg.mode} browser`;
   /** The site's refusal of the window: reported like any failure, the host told, and the result
    *  carrying the verdict (siteRefused, and refusedHost when it read as the host's). */
   const refusedBySite = (kind: Exclude<Refusal, "none">, reason: string, status: number, finalUrl?: string): FetchedDocument => {
@@ -811,7 +851,7 @@ async function browserAttempt(
     const hop = refusedHops.find((h) => h.kind !== "subresource");
     if (!hop) return null;
     return {
-      ok: false, status: 0, contentType: "", via: "browser",
+      ok: false, status: 0, contentType: "", via: "browser", browserMode: cfg.mode,
       reason: `${cfg.blocked}. Refused: a real window on ${url.host} was ${hop.kind === "redirect" ? "redirected" : "sent"} to ${hop.url}. ${hop.refusal}`,
       finalUrl: hop.url,
       privateTarget: hop.url,
@@ -821,11 +861,11 @@ async function browserAttempt(
   let session: DocumentBrowserSession | null = null;
   try {
     try {
-      session = await cfg.launcher({ timeoutMs: cfg.timeoutMs, judgeHop });
+      session = await cfg.launcher({ timeoutMs: cfg.timeoutMs, judgeHop, headless: cfg.mode === "headless" });
     } catch (err) {
-      // A headed launch on a machine with no display is a real and common outcome. Say so
-      // plainly rather than reporting it as the site blocking us.
-      return fail(`${cfg.blocked}. The headed-browser fallback could not start (no display, or Chromium is not installed): `
+      // A launch that fails (no display for a headed window, Chromium not installed) is a real and
+      // common outcome. Say so plainly rather than reporting it as the site blocking us.
+      return fail(`${cfg.blocked}. The ${cfg.mode}-browser fallback could not start (no display, or Chromium is not installed): `
         + `${err instanceof Error ? err.message : String(err)}`);
     }
 
@@ -852,8 +892,8 @@ async function browserAttempt(
       }
       const bytes = new TextEncoder().encode(html);
       return {
-        ok: true, status, contentType: "text/html", bytes, text: html, via: "browser",
-        reason: `${cfg.blocked}; a headed browser rendered it (HTTP ${status}, ${bytes.length} bytes).`,
+        ok: true, status, contentType: "text/html", bytes, text: html, via: "browser", browserMode: cfg.mode,
+        reason: `${cfg.blocked}; ${windowWord} rendered it (HTTP ${status}, ${bytes.length} bytes).`,
         finalUrl: visited.url || url.toString(),
       };
     }
@@ -908,7 +948,8 @@ async function browserAttempt(
       bytes: got.bytes,
       text: decodeText(got.bytes, got.contentType),
       via: "browser",
-      reason: `${cfg.blocked}; a headed browser retrieved it (HTTP ${got.status}, ${got.bytes.length} bytes of ${got.contentType || "unknown type"}).`,
+      browserMode: cfg.mode,
+      reason: `${cfg.blocked}; ${windowWord} retrieved it (HTTP ${got.status}, ${got.bytes.length} bytes of ${got.contentType || "unknown type"}).`,
       finalUrl: got.url || url.toString(),
     };
   } finally {
@@ -1022,6 +1063,9 @@ export function chromiumDocumentLauncher(headless: boolean): DocumentBrowserLaun
 }
 
 export const headedChromiumLauncher: DocumentBrowserLauncher = chromiumDocumentLauncher(false);
+/** The production launcher: opens the window the ladder asks for (documentBrowserMode) — headed on a
+ *  desktop, headless on a server with no display — through the same Chromium setup and hop guard. */
+export const defaultDocumentLauncher: DocumentBrowserLauncher = (o) => chromiumDocumentLauncher(o.headless)(o);
 
 /** One request as Fetch.requestPaused reports it: at the request stage (no response fields) or
  *  at the response stage (responseStatusCode set). */

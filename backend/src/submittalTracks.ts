@@ -18,6 +18,7 @@ import type { AppDb } from "./db";
 import type {
   LastUnreadableCheck,
   PermitCheckOutcome,
+  PermitSubmissionChannel,
   ProjectRecord,
   StageDetail,
   StagedReviewView,
@@ -116,6 +117,10 @@ export interface SubmittalTrackView extends SubmittalTrack {
   channelCitation?: { sourceUrl: string; quote: string; fetchedAt?: string };
   /** Battery jobs only (#246): the fire review / separate ESS permit as the records on file say it. */
   essStep?: EssPermitStep;
+  /** Permit tracks: how the authority takes submissions, step by step, as its own pages say it (the
+   *  per-AHJ lookup's `submission`, submissionChannel.ts). Display only — found from the source,
+   *  never person-verified, never a door: it decides no channel, kind or URL. */
+  submission?: PermitSubmissionChannel;
   /** The track's newest staging run stopped on a fee (#576): what to pay, where, with whose card,
    *  and the way back to the application. Absent unless the track waits on payment. */
   payment?: TrackPaymentView;
@@ -1296,6 +1301,10 @@ export function getSubmittalTracks(db: AppDb, project: ProjectRecord): Submittal
       })(),
       channelKind: channelKindOf(resolved),
       ...(category === "permit" ? { structureBasis: answer.basis, prerequisites } : {}),
+      ...((): { submission?: PermitSubmissionChannel } => {
+        const s = category === "permit" ? permitProcessFor(issuerProject)?.submission : undefined;
+        return s && (s.kind || s.unread?.length) ? { submission: s } : {};
+      })(),
       // On the card the prerequisites ride (the building-side filing, or the one permit).
       ...(essStep && category === "permit" && type !== "electrical" && type !== "mpu" ? { essStep } : {}),
       status,

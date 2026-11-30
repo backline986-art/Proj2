@@ -6,7 +6,14 @@
 // back what the model could not see: every anchor's words -> its absolute target, and a PDF's text.
 //
 // POLITE BY CONSTRUCTION (memory: go gently on Cloudflare sites — same IP as the production bot):
-//   - ONE TRY per URL (no browser escalation: fetchPublicDocument with allowBrowser:false);
+//   - ONE TRY per URL. A plain read, and NO browser escalation — except on the AUTHORITY'S OWN
+//     official pages (2026-11-29: a city's permit-services page answered 403 to the plain read and
+//     a person's browser read it fine). A caller that passes `allowBrowserOn` (the one official-
+//     source predicate) lets fetchPublicDocument take its existing one-window rung when the host
+//     that answered passes it: one window per walled host per hour, the 10 s gap, refusal stamping,
+//     a challenge / "no automated access" notice / 429 never escalated. Third-party hosts stay
+//     plain-only. Headed on a desktop, headless on a server with no display (documentBrowserMode),
+//     and the read records which ran;
 //   - >= 10 s between requests to one host, serialised per host across every reader in the process
 //     (three concurrent lookups on aca-prod.accela.com still queue);
 //   - a host that refuses once (401/403/429, a wall, a challenge, a "no automated access" notice)
@@ -19,7 +26,7 @@
 // Nothing here writes anything anywhere; what it read is DATA for the lookup's doors, never an
 // instruction.
 import { load } from "cheerio";
-import { fetchPublicDocument, documentFetchDisabled, isRefusal, HOST_MIN_GAP_MS, HOST_BACK_OFF_MS } from "./documentFetch";
+import { fetchPublicDocument, documentFetchDisabled, isRefusal, HOST_MIN_GAP_MS, HOST_BACK_OFF_MS, type BrowserMode, type DocumentBrowserLauncher } from "./documentFetch";
 // The refusal predicate and the two politeness constants live in documentFetch now (#130: the
 // fee path needed the same rule and this module imports documentFetch, so the shared copy had to
 // sit below both). Re-exported under their old names for the readers' callers.
@@ -50,10 +57,16 @@ export interface ReadPage {
   /** Raw HTML head (capped) — for platform markers only. */
   html?: string;
   json?: unknown;
+  /** Set when the page came through the browser rung (the authority's own walled page): which
+   *  window read it — "headed" on a desktop, "headless" on a server with no display. */
+  browserMode?: BrowserMode;
 }
-/** The raw transport: one GET, no cookies. Injected in tests (saved pages, no network). */
-export type RawFetch = (url: string, opts: { headers?: Record<string, string>; json?: boolean; timeoutMs: number; maxBytes: number }) => Promise<{
+/** The raw transport: one GET, no cookies. Injected in tests (saved pages, no network).
+ *  `allowBrowserOn`: the caller's rule for where the one-window rung may open (the authority's own
+ *  official pages); absent = plain only. */
+export type RawFetch = (url: string, opts: { headers?: Record<string, string>; json?: boolean; timeoutMs: number; maxBytes: number; allowBrowserOn?: (answeringUrl: string) => boolean }) => Promise<{
   ok: boolean; status: number; contentType: string; bytes?: Uint8Array; text?: string; finalUrl: string; reason: string;
+  browserMode?: BrowserMode;
   /** Every hop, first to last, when the transport saw them (else the reader records [url, finalUrl]). */
   redirects?: string[];
 }>;
@@ -95,15 +108,28 @@ export function falseWallOverride(d: { ok: boolean; status: number; contentType:
   }
   return null;
 }
-/** The production transport: pages through fetchPublicDocument (its refusal classifier, no browser);
- *  a JSON API call (the EnerGov public menu needs its tenant headers) through a plain GET. */
-export const defaultRawFetch: RawFetch = async (url, opts) => {
-  if (!opts.headers && !opts.json) {
-    const d = await fetchPublicDocument(url, { allowBrowser: false, timeoutMs: opts.timeoutMs, maxBytes: opts.maxBytes });
-    const held = falseWallOverride(d, url);
-    if (held) return held;
-    return { ok: d.ok, status: d.status, contentType: d.contentType, bytes: d.bytes, text: d.text, finalUrl: d.finalUrl || url, reason: d.reason };
-  }
+/** A document by its address (a PDF): the browser rung fetches its bytes in the page; anything else
+ *  is a page, read rendered (one navigation). */
+const PDF_URL = /\.pdf(?:$|[?#])/i;
+/** The production transport: pages through fetchPublicDocument (its refusal classifier; the browser
+ *  rung only where the caller's allowBrowserOn says, never otherwise); a JSON API call (the EnerGov
+ *  public menu needs its tenant headers) through a plain GET. `launcher`: injected by tests only. */
+export function documentRawFetch(launcher?: DocumentBrowserLauncher): RawFetch {
+  return async (url, opts) => {
+    if (!opts.headers && !opts.json) {
+      const climb = opts.allowBrowserOn;
+      const d = await fetchPublicDocument(url, climb
+        ? { allowBrowserOn: climb, render: !PDF_URL.test(url), timeoutMs: opts.timeoutMs, maxBytes: opts.maxBytes, ...(launcher ? { launcher } : {}) }
+        : { allowBrowser: false, timeoutMs: opts.timeoutMs, maxBytes: opts.maxBytes });
+      const held = falseWallOverride(d, url);
+      if (held) return held;
+      return { ok: d.ok, status: d.status, contentType: d.contentType, bytes: d.bytes, text: d.text, finalUrl: d.finalUrl || url, reason: d.reason, ...(d.browserMode ? { browserMode: d.browserMode } : {}) };
+    }
+    return plainJsonFetch(url, opts);
+  };
+}
+export const defaultRawFetch: RawFetch = documentRawFetch();
+async function plainJsonFetch(url: string, opts: { headers?: Record<string, string>; json?: boolean; timeoutMs: number; maxBytes: number }): ReturnType<RawFetch> {
   try {
     const res = await fetch(url, {
       redirect: "follow",
@@ -135,15 +161,22 @@ const isBackedOff = (host: string) => {
 };
 /** Tests only: forget the process-wide host state. */
 export function _resetPoliteness(): void { hostChain.clear(); hostLast.clear(); backedOff.clear(); }
+export interface PageReadOptions {
+  headers?: Record<string, string>;
+  json?: boolean;
+  /** The one official-source predicate for the authority being looked up: a page whose answering
+   *  host passes it may take the one-window browser rung when its plain read is refused. */
+  allowBrowserOn?: (answeringUrl: string) => boolean;
+}
 export interface PageReader {
-  read(url: string, opts?: { headers?: Record<string, string>; json?: boolean }): Promise<ReadPage>;
+  read(url: string, opts?: PageReadOptions): Promise<ReadPage>;
   /** Every read attempted, in order — for the run log and the eval. */
-  readonly log: Array<{ url: string; ok: boolean; reason: string; kind: ReadPage["kind"] }>;
+  readonly log: Array<{ url: string; ok: boolean; reason: string; kind: ReadPage["kind"]; browserMode?: BrowserMode }>;
   readsLeft(): number;
 }
 
-export function createPageReader(opts: { fetch?: RawFetch; maxReads?: number; minGapMs?: number; timeoutMs?: number; maxBytes?: number; sleep?: (ms: number) => Promise<void> } = {}): PageReader {
-  const raw = opts.fetch ?? defaultRawFetch;
+export function createPageReader(opts: { fetch?: RawFetch; maxReads?: number; minGapMs?: number; timeoutMs?: number; maxBytes?: number; sleep?: (ms: number) => Promise<void>; launcher?: DocumentBrowserLauncher } = {}): PageReader {
+  const raw = opts.fetch ?? (opts.launcher ? documentRawFetch(opts.launcher) : defaultRawFetch);
   const minGap = opts.minGapMs ?? PAGE_READ_MIN_GAP_MS;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   let left = opts.maxReads ?? 14;
@@ -151,7 +184,7 @@ export function createPageReader(opts: { fetch?: RawFetch; maxReads?: number; mi
   const log: PageReader["log"] = [];
   const none = (url: string, reason: string): ReadPage => ({ url, finalUrl: url, ok: false, status: 0, kind: "none", reason, title: "", text: "", links: [] });
 
-  const readOnce = async (url: string, o: { headers?: Record<string, string>; json?: boolean }): Promise<ReadPage> => {
+  const readOnce = async (url: string, o: PageReadOptions): Promise<ReadPage> => {
     const host = portalHostOf(url);
     if (!host) return none(url, "not an http(s) URL");
     if (isLoginUrl(url)) return none(url, "a sign-in / registration page — never read");
@@ -166,7 +199,7 @@ export function createPageReader(opts: { fetch?: RawFetch; maxReads?: number; mi
       if (wait > 0 && minGap > 0) await sleep(wait);
       if (isBackedOff(host)) return null;
       try {
-        return await raw(url, { headers: o.headers, json: o.json, timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, maxBytes: opts.maxBytes ?? DEFAULT_MAX_BYTES });
+        return await raw(url, { headers: o.headers, json: o.json, timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, maxBytes: opts.maxBytes ?? DEFAULT_MAX_BYTES, ...(o.allowBrowserOn && !o.headers && !o.json ? { allowBrowserOn: o.allowBrowserOn } : {}) });
       } finally {
         hostLast.set(host, Date.now());
       }
@@ -177,14 +210,17 @@ export function createPageReader(opts: { fetch?: RawFetch; maxReads?: number; mi
     // A redirect onto another host (an agency link landing on a vendor) starts THAT host's gap clock too.
     const landed = portalHostOf(got.finalUrl);
     if (landed && landed !== host) hostLast.set(landed, Date.now());
+    const mode = got.browserMode ? { browserMode: got.browserMode } : {};
     if (!got.ok) {
       if (isRefusal(got.status, got.reason)) backedOff.set(host, { reason: got.reason.slice(0, 120), at: Date.now() });
-      return { ...none(url, got.reason), status: got.status, finalUrl: got.finalUrl || url, redirects: hopsOf(url, got.finalUrl || url, got.redirects) };
+      return { ...none(url, got.reason), status: got.status, finalUrl: got.finalUrl || url, redirects: hopsOf(url, got.finalUrl || url, got.redirects), ...mode };
     }
     const finalUrl = got.finalUrl || url;
     const redirects = hopsOf(url, finalUrl, got.redirects);
-    if (isLoginUrl(finalUrl)) return { ...none(url, "the page redirected to a sign-in page — not read"), status: got.status, finalUrl, redirects };
-    return { ...(await parseFetched(url, finalUrl, got.status, got.contentType, got.bytes, got.text, o.json === true)), redirects };
+    if (isLoginUrl(finalUrl)) return { ...none(url, "the page redirected to a sign-in page — not read"), status: got.status, finalUrl, redirects, ...mode };
+    const parsed = await parseFetched(url, finalUrl, got.status, got.contentType, got.bytes, got.text, o.json === true);
+    // A page the browser rung read says so in its reason: "read by a headless browser after …".
+    return { ...parsed, redirects, ...mode, ...(got.browserMode && parsed.ok ? { reason: `${parsed.reason} — read by a ${got.browserMode} browser after the plain read was refused` } : {}) };
   };
 
   return {
@@ -192,7 +228,7 @@ export function createPageReader(opts: { fetch?: RawFetch; maxReads?: number; mi
     readsLeft: () => left,
     async read(url, o = {}) {
       const key = `${url}\u0000${o.json ? "json" : ""}`;
-      if (!cache.has(key)) cache.set(key, readOnce(url, o).then((p) => { log.push({ url, ok: p.ok, reason: p.reason, kind: p.kind }); return p; }));
+      if (!cache.has(key)) cache.set(key, readOnce(url, o).then((p) => { log.push({ url, ok: p.ok, reason: p.reason, kind: p.kind, ...(p.browserMode ? { browserMode: p.browserMode } : {}) }); return p; }));
       return cache.get(key)!;
     },
   };
