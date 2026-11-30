@@ -57,8 +57,8 @@ const untouched: Record<string, { id: string; reason: RegExp }> = {
   none: { id: saved([...fx.fills(2), REVIEW]).id, reason: /no flagged final-submit step/ },
   two: { id: saved([...fx.fills(2), FINAL, FINAL]).id, reason: /2 steps are flagged isFinalSubmit/ },
   twoMarked: { id: saved([...fx.fills(2), REVIEW, FINAL, FINAL]).id, reason: /2 steps are flagged isFinalSubmit/ },
-  notLast: { id: saved([...fx.fills(1), FINAL, ...fx.fills(1)]).id, reason: /is not the last step/ },
-  notClick: { id: saved([...fx.fills(2), { ...fx.fills(1)[0], isFinalSubmit: true } as RecipeStep]).id, reason: /not a click/ },
+  notLast: { id: saved([...fx.fills(1), FINAL, ...fx.fills(1)]).id, reason: /^the flagged final-submit step \(index 1\) is not the last step/ },
+  notClick: { id: saved([...fx.fills(2), { ...fx.fills(1)[0], isFinalSubmit: true } as RecipeStep]).id, reason: /^the flagged final-submit step is a "fill", not a click/ },
   markerElsewhere: { id: saved([REVIEW, ...fx.fills(2), FINAL]).id, reason: /not in front of its final submit/ },
   alreadyMarked: { id: saved([...fx.fills(2), REVIEW, FINAL]).id, reason: /already carries the stopForReview marker/ },
 };
