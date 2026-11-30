@@ -1,5 +1,5 @@
 import fs from "fs";
-import { preferredRowLabel, rankAddressVersions, type SiteIdentity } from "../addressVersion";
+import { chooseAddressVersion, preferredRowLabel, rankAddressVersions, rowVersionUnconfirmed, type SiteIdentity } from "../addressVersion";
 import { imageToPdfBytes, pdfNameFor, shouldConvertToPdf } from "../imageToPdf";
 import path from "path";
 import type { Page, Frame, Locator } from "playwright";
@@ -81,7 +81,8 @@ import {
   contactFieldKind, contactKeyFor, contactKeyForRole, contactKeyRole, contactRoleOfStep, contactSectionRole, isContactOpener, planContactSections,
   type ContactFieldKind, type ContactRole, type ContactTrack,
 } from "../../../shared/src/contactRoles";
-import { portalSaysNotServed } from "../../../shared/src/portalNotServed";
+import { portalSaysNotServed, readNotServed, type NotServedBasis } from "../../../shared/src/portalNotServed";
+import { listedAddressRowCount, taggedAddressRowCells } from "../addressRowsListed";
 import { ATTACHMENT_SAVE_CSS } from "../attachmentSave";
 import { computeStaleAtExit, prepareComputeSettle, waitForComputeSettled } from "../computeSettle";
 
@@ -335,6 +336,8 @@ export interface LearnResult {
    *  services were returned for this address") — the walk stopped on them (stopReason
    *  "not_served") and the backend keeps nothing learned here under the AHJ (portal-truth D5). */
   notServed?: string;
+  /** What the "not served" verdict stood on (readNotServed); the backend writes nothing without it. */
+  notServedBasis?: NotServedBasis;
   /** REQUIRED secret boxes (account / meter number…) this learn left blank because the project
    *  has no value on file — labels only. Not a trust blocker (the recipe binds them by name); a
    *  person types them at review. Undefined when none. */
@@ -3283,6 +3286,11 @@ export class AutoLearnAdapter extends BasePortalAdapter {
   private readonly lookupPressed = new Set<string>();
   // A grid is chosen once per run; re-choosing on a re-scrape would re-click the row.
   private addressRowChosen = false;
+  /** The row this walk selected in an address list, for the "not served" reading (shared
+   *  portalNotServed.readNotServed): how many OTHER listed rows are versions of the job's address,
+   *  and whether the row is a labelled agency version not known to be the issuing agency's. null
+   *  until a row is selected; cleared by a fresh search. */
+  private addressRowPick: { otherVersions: number; versionUnconfirmed: boolean } | null = null;
   /** Set when the ranked chooser REFUSED the grid: the looked-up issuing agency names no row and
    *  the convention's pick is the other kind of jurisdiction. Nothing may pick a row after that. */
   private addressRowRefusal: string | null = null;
@@ -6125,6 +6133,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     // a recovery re-entry re-runs this search and lands back on the county's default row,
     // and a latch held from the previous grid then leaves it there.
     this.addressRowChosen = false;
+    this.addressRowPick = null;
     this.addressRowRefusal = null; // re-judged on this grid by the chooser below
     // RANKED FIRST — owner, city/ZIP and discipline together, recorded as a data-al-row
     // marker that replay re-ranks against ITS project's grid.
@@ -6137,7 +6146,9 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     // reported picking the city row while the page went on showing Coos County's services
     // (Commercial - Electrical, Residential - Electrical), the city's structural type was
     // never on offer, and the run spent twelve pages being refused.
-    if (await this.chooseProjectAddressRow(steps)) {
+    // (judgeSingle: this grid IS the address list, so a list of one row is held against the job's
+    // address too — refused by name, never clicked as "the first Select", when it is not the job's.)
+    if (await this.chooseProjectAddressRow(steps, true)) {
       selected = true;
       await page.waitForLoadState?.("networkidle", { timeout: 15000 }).catch(() => null);
     } else if (this.addressRowRefusal) {
@@ -6170,6 +6181,9 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       }
     }
     if (!selected) return bail("no address results to select");
+    // A row picked by the older fallbacks above (row text, the first result) is read as before: the
+    // "not served" reading only knows more about a row the ranked chooser picked.
+    if (!this.addressRowPick) this.addressRowPick = { otherVersions: 0, versionUnconfirmed: false };
     await page.waitForLoadState?.("networkidle", { timeout: 15000 }).catch(() => null);
     await page.waitForTimeout?.(1000).catch(() => null);
     // Selecting the row can itself advance the wizard (ASP.NET postback). Only click
@@ -9600,15 +9614,34 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           // recorded four more pages). The one predicate (shared portalNotServed), asked of the notices
           // and of the page's VISIBLE text: stop now, named, with the portal's own words — nothing
           // more is learned on a portal that does not take this address.
+          //
+          // …BUT ONLY AS AN ANSWER ABOUT A SELECTED ROW (production 2026-11-27; readNotServed, the
+          // one reading shared with the replay): over an address list with no row selected yet the
+          // sentence is not an answer (the walk goes on — the row is chosen first, or its refusal
+          // stops the walk in its own words); after a selected row that is one agency's version of
+          // the address, with other versions listed or not known to be the issuing agency's, it is
+          // that version's answer — a stop for a person, with no notServed.
           const said = portalSaysNotServed(notices.join(" \n ")) ?? portalSaysNotServed(await visibleBodyText(this.page));
-          if (said) {
-            this.debug?.event({ type: "not_served", page: pageCount, quote: said.slice(0, 200) });
+          const reading = said ? readNotServed({
+            rowSelected: !!this.addressRowPick,
+            otherVersions: this.addressRowPick?.otherVersions ?? 0,
+            addressRowsListed: this.addressRowPick ? 0 : await listedAddressRowCount(this.page),
+            versionUnconfirmed: this.addressRowPick?.versionUnconfirmed === true,
+          }) : null;
+          if (said && reading?.kind === "verdict") {
+            this.debug?.event({ type: "not_served", page: pageCount, quote: said.slice(0, 200), basis: reading.basis });
             return {
               ...fail(steps, this.portalName, `Stopped: ${hostPath.split("/")[0] || "the portal"} says this address is not served there — "${said}". This is not where this job's permit is filed; nothing learned here is kept for it.`, null, pageCount, portalNotices),
               notServed: said,
+              notServedBasis: reading.basis,
               stopReason: "not_served",
             };
           }
+          if (said && reading?.kind === "version") {
+            this.debug?.event({ type: "not_served_version", page: pageCount, quote: said.slice(0, 200), otherVersions: this.addressRowPick?.otherVersions ?? 0 });
+            return fail(steps, this.portalName, `Stopped: the address row selected for this job offers no services — ${hostPath.split("/")[0] || "the portal"} says "${said}" about that version of the address${(this.addressRowPick?.otherVersions ?? 0) > 0 ? `, and ${this.addressRowPick?.otherVersions} other version(s) of it are listed` : ", which is not known to be the issuing agency's"}. The permit type this job files is not offered here under the selected version: a person chooses the version. This is the portal's answer about one row, not about where this job's permit is filed.`, null, pageCount, portalNotices);
+          }
+          if (said) this.debug?.event({ type: "not_served_over_unselected_list", page: pageCount, quote: said.slice(0, 200) });
         }
 
         // THE SAME PAGE, OVER AND OVER, UNTIL THE BUDGET DIES.
@@ -11083,6 +11116,28 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             message: `Stopped: the planner returned a pay/fee control ("${advanceField.label}") as the advance button. Never automated. The recipe was recorded up to this page; a human must continue.`,
           };
         }
+        // A SUBMIT-WORDED CONTROL IS NEVER A MID-FLOW ADVANCE (widget corpus, "midsubmit"): on a
+        // fillable page not read as the review step the planner named a visible "Submit" as the
+        // advance, and the advance door pressed it — the filing POST went to the wizard's own URL,
+        // which the backstop's URL rule cannot know. The review page promotes such a control to the
+        // final submit (recorded, never clicked) above; anywhere else it is refused here by the SAME
+        // predicate replay's click gate uses (isFinalSubmitControl / isSubmitIntent with
+        // reviewPage:false, readOnlyPage:false — "Continue Application" on a fillable page stays an
+        // advance). Not clicked, not recorded; the walk stops, named.
+        {
+          const advLabel = String(advanceField.label ?? "").replace(/\s+/g, " ").trim();
+          if (advLabel && (isFinalSubmitControl(advLabel, { reviewPage: false }) || sharedIsSubmitIntent(advLabel, { reviewPage: false, readOnlyPage: false }))) {
+            this.debug?.event({ type: "advance_submit_refused", page: pageCount, label: advLabel.slice(0, 60) });
+            // The one submit-worded control the walk may press stays exactly as it was: a create
+            // dialog's own Submit, under clickCreateDialogAdvance's full conjunction (the path the
+            // walk takes when the planner names no advance).
+            if (await this.clickCreateDialogAdvance(steps)) continue;
+            return {
+              ...fail(steps, this.portalName, `Stopped: the planner returned a submit-worded control ("${advLabel.slice(0, 60)}") as the advance on page ${pageCount}, which does not read as the review step. The learn never presses a submit; the recipe was recorded up to this page and a person must continue.`, null, pageCount, portalNotices),
+              stopReason: "submit_worded_advance",
+            };
+          }
+        }
         // "SIGN IN" IS NEVER AN ADVANCE WHILE ITS CREDENTIAL BOXES ARE EMPTY (production,
         // city-of-jefferson: Sign In pressed on an empty Accela login form, 90 s timeout, then
         // re-entry and again, for six minutes). A login is the login pass's job (a1 above, with
@@ -12008,15 +12063,22 @@ export class AutoLearnAdapter extends BasePortalAdapter {
   // is not something a later step can undo. Rows outside this project's city/ZIP are refused
   // outright; among this property's own versions, order is a hint (the operator's rule is that
   // one record often carries both disciplines).
-  private async chooseProjectAddressRow(steps: RecipeStep[]): Promise<boolean> {
+  //
+  // `judgeSingle` (the work-location pass, which knows the grid IS the address list): a list of ONE
+  // row is judged too — refused by name when it is not the job's row, and otherwise left for the
+  // pass's own click (its recorded note is the discipline key), with the selection known.
+  private async chooseProjectAddressRow(steps: RecipeStep[], judgeSingle = false): Promise<boolean> {
     if (this.addressRowChosen || this.addressRowRefusal || !this.siteIdentity) return false;
     if (!this.page || typeof this.page.evaluate !== "function") return false;
     const id = this.siteIdentity;
     if (!id.city && !id.zip) return false; // nothing to verify identity against — don't guess
 
-    const rows = await this.page.evaluate(() => {
+    const scanned = await this.page.evaluate(() => {
       const vis = (e: Element) => { const r = (e as HTMLElement).getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-      const out: Array<{ key: string; text: string }> = [];
+      const out: Array<{ key: string; text: string } | null> = [];
+      // A wrapper row around a ONE-row grid reaches that row's own "Select": the row inside it, met
+      // later, replaces it (one row, read once — never two equal versions of the address).
+      const rowOf = new Map<Element, number>();
       let n = 0;
       for (const tr of Array.from(document.querySelectorAll("tr"))) {
         if (!vis(tr)) continue;
@@ -12030,39 +12092,61 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         const action = actions[0];
         const text = ((tr as HTMLElement).innerText || "").replace(/\s+/g, " ").trim();
         if (!text || text.length > 400) continue; // belt-and-braces on the same wrapper
+        const outer = rowOf.get(action);
+        if (outer !== undefined) out[outer] = null;
+        rowOf.set(action, out.length);
         const key = `ar${n++}`;
         (action as HTMLElement).setAttribute("data-al-row", key);
         out.push({ key, text });
       }
-      return out;
-    }).catch(() => [] as Array<{ key: string; text: string }>);
+      return { rows: out.filter((r) => r !== null) as Array<{ key: string; text: string }>, read: n };
+    }).catch(() => ({ rows: [] as Array<{ key: string; text: string }>, read: 0 }));
+    const rows = scanned.rows;
 
-    if (rows.length < 2) return false; // one row (or none) is not a choice
+    // One row (or none) is not a choice — unless the caller knows this grid is the address list.
+    if (scanned.read < 2 && !(judgeSingle && rows.length === 1)) return false;
+    if (rows.length === 0) return false;
 
     // The looked-up issuing agency for THIS learn's track decides the row when it is known
     // (addressVersion: City of Jefferson's permits are Marion County's — the discipline
     // convention would take the city's row for a structural learn).
-    const { ranked, rejected, preference } = rankAddressVersions(rows.map((r) => r.text), {
+    // THE ONE DECISION every door that clicks a row asks (addressVersion.chooseAddressVersion —
+    // the replay's own): the job's row, or a stop. A tie, another unit's row and "no row is the
+    // job's" are refusals here too — named, so the pass can never fall through to the first "Select".
+    const cells = await taggedAddressRowCells(this.page);
+    const versionOpts = {
       city: id.city, zip: id.zip, homeownerName: id.homeownerName, isElectrical: id.isElectrical === true,
       issuingAgency: id.issuingAgency ?? undefined,
-    });
-    if (ranked.length === 0) {
-      this.debug?.event({ type: "address_row_refused", why: "no result is this project's property", rejected: rejected.slice(0, 3).join(" | ").slice(0, 200) });
+      // The job's street line, as the dialog pass and replay give it: without it the first row in
+      // the job's city / ZIP won (widget corpus: a neighbouring street, another directional).
+      street: this.typeaheadSite.street || undefined,
+      addressCells: rows.map((r) => cells[r.key] ?? null),
+    };
+    const choice = chooseAddressVersion(rows.map((r) => r.text), versionOpts);
+    const { ranked, rejected, preference, nearDirection } = rankAddressVersions(rows.map((r) => r.text), versionOpts);
+    if (choice.kind === "stop") {
+      // A listed near miss (the job's line under another directional) is a question for a person,
+      // named here; the walk does not pick it. The agency's row not on offer (the convention's pick
+      // is the OTHER kind of jurisdiction): a learn opens a real application, never against the
+      // wrong agency.
+      this.addressRowRefusal = choice.reason === "near-direction"
+        ? `the address list shows ${nearDirection.slice(0, 3).map((t) => `"${t}"`).join(", ")} — the street direction differs from the project's (${this.typeaheadSite.street}); a person must say whether it is this job's property`
+        : choice.reason === "other-agency" ? preference.note : choice.message;
+      this.debug?.event({ type: "address_row_refused", why: choice.reason === "other-agency" ? preference.note.slice(0, 300) : choice.reason, rejected: rejected.length });
       return false;
     }
-    if (preference.contradicts) {
-      // The agency's row is not on offer and the convention's pick is the OTHER kind of
-      // jurisdiction. A learn opens a real application: never against the wrong agency.
-      this.addressRowRefusal = preference.note;
-      this.debug?.event({ type: "address_row_refused", why: preference.note.slice(0, 300) });
+    const best = rows[choice.index];
+    if (!best || !ranked.length) return false;
+    if (scanned.read < 2) {
+      // The ONE row is the job's: the pass clicks and records it its own way; the selection is known.
+      this.addressRowPick = { otherVersions: 0, versionUnconfirmed: rowVersionUnconfirmed(choice.text, id.issuingAgency, id.city) };
       return false;
     }
-    const best = rows[ranked[0].index];
-    if (!best) return false;
     const css = `[data-al-row="${best.key}"]`;
     const clicked = await this.page.locator(css).first().click({ timeout: 12000 }).then(() => true).catch(() => false);
     if (!clicked) return false;
     this.addressRowChosen = true;
+    this.addressRowPick = { otherVersions: ranked.length - 1, versionUnconfirmed: rowVersionUnconfirmed(ranked[0].text, id.issuingAgency, id.city) };
     await this.waitForDynamicFieldsSettle().catch(() => null);
     this.debug?.event({
       type: "address_row_chosen",
@@ -13769,7 +13853,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       const overlaysBefore = (await visibleOverlays()).map((o) => o.key);
       const docBefore = await stampDoc();
       const addressSearch = sec.addressTyped && !isPopulateWord(btn.label);
-      if (addressSearch) { this.addressRowChosen = false; this.addressRowRefusal = null; } // a fresh search is a fresh grid
+      if (addressSearch) { this.addressRowChosen = false; this.addressRowPick = null; this.addressRowRefusal = null; } // a fresh search is a fresh grid
       this.debug?.event({ type: "lookup_button_press", page: ctx.pageCount, section: sec.heading.slice(0, 40), label: btn.label.slice(0, 40), blanks: sec.requiredBlank.slice(0, 6) });
       // A POPUP WINDOW the press opens is the dialog (Accela: "Please Allow Pop-ups from This Site"):
       // listened for BEFORE the click on the page and on the context, adopted as the search scope
@@ -14098,10 +14182,13 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     // Select button (Accela's Address Search Result List — Boise 05:29). A radio row must read like an
     // address (a digit in it): a form's own Yes / No radio rows are not candidates. Scoped to rootSel
     // (an in-document modal) when given, else the whole document of the scope.
-    const scan = async (): Promise<Array<{ key: string; text: string; tick: boolean }>> => frame.evaluate((sel: string) => {
+    const scan = async (): Promise<Array<{ key: string; text: string; tick: boolean; wrapper?: boolean }>> => frame.evaluate((sel: string) => {
       const root: ParentNode = (sel && document.querySelector(sel)) || document;
       const vis = (e: Element) => { const r = (e as HTMLElement).getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-      const out: Array<{ key: string; text: string; tick: boolean }> = [];
+      const out: Array<{ key: string; text: string; tick: boolean; wrapper?: boolean }> = [];
+      // A wrapper row reaches the same action as the row inside it: marked, so it is read as a row
+      // of the list (the count) but never judged as a second, equal version of the address.
+      const rowOf = new Map<Element, number>();
       let n = 0;
       for (const tr of Array.from(root.querySelectorAll("tr"))) {
         if (!vis(tr)) continue;
@@ -14111,35 +14198,44 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         if (!text || text.length > 400) continue;
         const action = links.length === 1 ? links[0] : (!links.length && ticks.length === 1 && /\d/.test(text) ? ticks[0] : null);
         if (!action) continue;
+        const outer = rowOf.get(action);
+        if (outer !== undefined) out[outer].wrapper = true;
+        rowOf.set(action, out.length);
         const key = `af${n++}`;
         (action as HTMLElement).setAttribute("data-al-row", key);
         out.push({ key, text, tick: action === ticks[0] });
       }
       return out;
-    }, rootSel).catch(() => [] as Array<{ key: string; text: string; tick: boolean }>);
+    }, rootSel).catch(() => [] as Array<{ key: string; text: string; tick: boolean; wrapper?: boolean }>);
     let rows = await scan();
     for (let waited = 0; rows.length < 2 && waited < 6000; waited += 600) { await sleep(600); rows = await scan(); }
     // Counts only (no addresses): a list the scan could not read as rows is otherwise a silent miss.
     this.debug?.event({ type: "address_rows_read", scope: (frameName || rootSel || "page").slice(0, 40), rows: rows.length, radios: rows.filter((r) => r.tick).length });
     if (rows.length < 2) return false;
-    const { ranked, rejected, preference } = rankAddressVersions(rows.map((r) => r.text), {
+    rows = rows.filter((r) => !r.wrapper);
+    // The one decision (addressVersion.chooseAddressVersion), with the grid's own Address / City /
+    // ZIP cells where it has column headers: a tie or another unit's row is a named refusal too.
+    const cells = await taggedAddressRowCells(frame);
+    const versionOpts = {
       city: id.city, zip: id.zip, homeownerName: id.homeownerName, isElectrical: id.isElectrical === true, issuingAgency: id.issuingAgency ?? undefined,
       street: this.typeaheadSite.street || undefined,
-    });
-    if (ranked.length === 0) {
-      this.addressRowRefusal = `none of the ${rows.length} addresses listed is this job's (${[this.typeaheadSite.street, id.city, id.zip].filter(Boolean).join(", ")})`.replace(/\s+/g, " ").trim();
-      this.debug?.event({ type: "address_row_refused", why: "no result in the dialog is this project's property", rejected: rejected.slice(0, 3).join(" | ").slice(0, 200) });
+      addressCells: rows.map((r) => cells[r.key] ?? null),
+    };
+    const choice = chooseAddressVersion(rows.map((r) => r.text), versionOpts);
+    const { ranked, rejected, preference } = rankAddressVersions(rows.map((r) => r.text), versionOpts);
+    if (choice.kind === "stop") {
+      this.addressRowRefusal = choice.reason === "other-agency" ? preference.note
+        : choice.reason === "no-row" ? `none of the ${rows.length} addresses listed is this job's (${[this.typeaheadSite.street, id.city, id.zip].filter(Boolean).join(", ")})`.replace(/\s+/g, " ").trim()
+          : choice.message;
+      this.debug?.event({ type: "address_row_refused", why: choice.reason === "other-agency" ? preference.note.slice(0, 300) : choice.reason === "no-row" ? "no result in the dialog is this project's property" : choice.reason, rejected: rejected.length });
       return false;
     }
-    if (preference.contradicts) {
-      this.addressRowRefusal = preference.note;
-      this.debug?.event({ type: "address_row_refused", why: preference.note.slice(0, 300) });
-      return false;
-    }
-    const best = rows[ranked[0].index];
+    const best = rows[choice.index];
+    if (!best || !ranked.length) return false;
     const css = `[data-al-row="${best.key}"]`;
     if (!(await frame.locator(css).first().click({ timeout: 12000 }).then(() => true).catch(() => false))) return false;
     this.addressRowChosen = true;
+    this.addressRowPick = { otherVersions: ranked.length - 1, versionUnconfirmed: rowVersionUnconfirmed(ranked[0].text, id.issuingAgency, id.city) };
     await this.waitForDynamicFieldsSettle().catch(() => null);
     this.debug?.event({ type: "address_row_chosen", jurisdiction: (ranked[0].text.match(/(CITY|COUNTY|DEQ)\s+APPLICATIONS/i) || [])[0] || "unlabelled", basis: preference.basis, ownerMatched: ranked[0].ownerHit, considered: ranked.length, rejected: rejected.length, dialog: (frameName || rootSel || "page").slice(0, 40), shape: best.tick ? "radio + Select button" : "Select link" });
     steps.push({
@@ -15888,6 +15984,27 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         if (dbg && broke) console.error(`[clickResilient] attempt ${attempt}: neutralized an interceptor`);
         try { await this.page!.keyboard?.press?.("Escape"); } catch { /* no keyboard (mock) */ }
         await smartWait(this.page!, 600);
+      }
+    }
+    // A CONTROL NOBODY CAN SEE IS NEVER CLICKED SYNTHETICALLY (widget corpus "confirm"): a
+    // closed modal's display:none "Yes, submit" failed every real click as not visible, and the
+    // dispatchEvent fallback below then fired an untrusted click on it — the page's handler ran
+    // and filed. The fallbacks exist for a VISIBLE control something covers; a control with no
+    // layout box is absent to a person, so it is absent here (each door's named-absent handling).
+    // A hidden checkbox / radio stays clickable: custom toggles hide the real input behind a face.
+    // Hidden controls stay in the scrape on purpose; the gate is here, at the click.
+    {
+      const visible = typeof loc.isVisible === "function" ? await loc.isVisible().catch(() => true) : true;
+      if (visible === false) {
+        const toggle = typeof loc.evaluate === "function"
+          ? await loc.evaluate((el: Element) => el instanceof HTMLInputElement && /^(checkbox|radio)$/i.test(el.type)).catch(() => false)
+          : false;
+        if (!toggle) {
+          const nowUrl = (this.page && typeof this.page.url === "function") ? String(this.page.url() ?? "") : "";
+          if ((nowUrl && nowUrl !== preClickUrl) || this.tabCount() > preClickTabs) return;
+          if (dbg) console.error(`[clickResilient] not visible after retries — no force / synthetic click`);
+          throw new ControlAbsentError();
+        }
       }
     }
     // Fallback 1: force-click — bypasses Playwright's coverage/actionability check. Useful

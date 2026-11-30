@@ -42,7 +42,7 @@ import { createLLMProvider, getRecentLlmCalls } from "./llm";
 import { getDecryptedCredentialForPortal, getDecryptedCredentialByUrl, listPortalCredentials, nearestStoredLogins, recordLoginOutcome } from "./portalCredentials";
 import { learnNoteTopicsFromMisses, activeLearnedNoteTerms } from "./noteTopics";
 import { RECIPE_FIELD_DESCRIPTIONS, deadFieldBindings, resolveRecipeFieldValues, startPortalRecording, savePortalRecipeSteps, getPortalRecipe, convertLiteralsToBoundFields, findAnyRecipeForProject, appendHumanPatchSteps, promoteRecordingIfEligible, recipeDepth, recipeProfileKey, portalEntityEvidence, stampCompanyAttestations, withholdClientLicenceLiteralsFor, recordPortalNotServed } from "./portalRecipes";
-import { notServedInResult } from "../../shared/src/portalNotServed";
+import { notServedVerdictInResult } from "../../shared/src/portalNotServed";
 import { HUMAN_SUBMIT_OBSERVED_NOTE } from "../../portal-bot/src/humanCapture";
 import { submissionDocumentsByType, uploadDocumentGuard } from "./submissionDocuments";
 import { logger } from "./logger";
@@ -2144,7 +2144,9 @@ async function autoLearnPortalInner(
     });
   }
 
-  const notServedWords = notServedInResult(learn);
+  // Only a verdict that says what it stood on (readNotServed, asked by the learner): the words alone
+  // — an older door, a pick problem — write nothing about where this entity files.
+  const notServedWords = notServedVerdictInResult(learn)?.quote ?? null;
   if (notServedWords) {
     const where = scopeType === "utility" ? (project.utility || "this utility") : (project.ahj || "this AHJ");
     let host = portalUrl;

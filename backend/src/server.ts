@@ -58,6 +58,7 @@ import { createUser, getUserWorkload, listUsers, updateUser, assignProjectToUser
 import { listBackups, runBackup, startBackupScheduler } from "./backup";
 import { startArtifactRetention } from "./artifactRetention";
 import { startMonitorScheduler } from "./scheduler";
+import { attachHostThrottleStore, hostPauseLine, listHostPauses } from "./hostThrottle";
 import { startStaffDigestScheduler } from "./staffAlerts";
 import { startAhjFormRefreshScheduler, startKbLinkCheckScheduler } from "./ahjFormRefresh";
 import { startCecSyncScheduler, primeCecCache, syncCecEquipment } from "./cecEquipment";
@@ -270,6 +271,10 @@ const app = express();
 })();
 
 const db = await openDatabase();
+// Portal pauses (a host that rate-limited or banned us) are read back BEFORE any scheduler or job can
+// read a portal: a restart inside a Cloudflare ban must not knock again (hostThrottle.ts).
+attachHostThrottleStore(db);
+listHostPauses().forEach((p) => logger.warn("host-throttle", `still paused after restart: ${hostPauseLine(p)}`, { host: p.host }));
 // FRONTEND_DIR pins the dashboard WITH the backend (production 2026-09-27). The pinned server ran
 // 4bbd911's backend from .probe/prod-pinned but served frontend/ from the working directory — the
 // dev tree — so every frontend commit went live against the old backend: parser.html posted
@@ -4045,20 +4050,18 @@ app.post(
     if (!bytes || bytes.length < 5 || Buffer.from(bytes.subarray(0, 5)).toString() !== "%PDF-") throw new HttpError(400, "Post the plan-set PDF as the request body (application/pdf).");
     const defaultState = typeof req.query.defaultState === "string" ? req.query.defaultState : undefined;
     const { createLLMProvider } = await import("./llm");
-    const { readPlanSetForExtraction } = await import("./scannedPlanSet");
+    const { readPlanSetImagePages } = await import("./parserExtraction");
     try {
-      const read = await readPlanSetForExtraction(createLLMProvider(), bytes, { defaultState });
+      // ONE READ FOR EVERY DOOR (parserExtraction.readPlanSetImagePages): the unattended doors (email
+      // intake, bulk drop) call the same function, so they read the image-only pages this page does.
+      // It also keeps the server's own note of what this image read said about the AC disconnect,
+      // keyed by these bytes and the caller's org (#135, planSetImageReads): the read's result goes
+      // back to the parser page and returns on save as plain fields, which are never evidence by
+      // themselves. A failed note never takes down the read; the job is then held exactly as before.
+      const read = await readPlanSetImagePages(db, createLLMProvider(), bytes, { orgId: requestScope(db, req).orgId, defaultState });
       // Pages whose text is drawn as outlines (#696) are named even here: the text parser reads the
       // rest, those pages are read by nobody, and the parser review says so.
       if (read.mode === "text" || !read.extraction) throw new HttpError(409, `This plan set has a text layer (${read.textChars} characters over ${read.pageCount} page(s)) and no image-only page; the text parser reads it.`, read.outlinedPages?.length ? { outlinedTextPages: read.outlinedPages } : {});
-      // The server's own note of what this image read said about the AC disconnect, keyed by these
-      // bytes and the caller's org (#135, planSetImageReads): the read's result goes back to the parser
-      // page and returns on save as plain fields, which are never evidence by themselves. A failed
-      // note never takes down the read; the job is then held exactly as before.
-      try {
-        const { recordPlanSetImageRead } = await import("./planSetImageReads");
-        recordPlanSetImageRead(db, requestScope(db, req).orgId, bytes, read.extraction);
-      } catch (err) { logger.warn("parser", "could not note the plan set's image read", { err: err instanceof Error ? err.message : String(err) }); }
       // Hybrid: the image pages' read goes back to the parser page, which merges it under the text
       // read (the text read resolves the client).
       if (read.mode === "hybrid") { res.json(read.extraction satisfies ParserExtractionResponse); return; }

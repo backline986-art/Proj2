@@ -1389,9 +1389,19 @@
   const INDEX_CALCS_NAME = /\bCALC(?:ULATION)?S?\b/i;
   const INDEX_NAME_WORDS = 6;
   const INDEX_NAMES_END = /\bNOTES?\b\s*(?:[:\-\u2013]|1\b)|(?<!\bGENERAL\s+)\bNOTES?\b|(?:^|\s)1\.\s|\bPROJECT\s+DATA\b/i;
+  // The backend's paper-size rule: a title block's sheet size ("ANSI B 11" X 17"") is not two sheet
+  // numbers. Told by its shape (an inch mark, or one side of "<number> X <number>"), never by a letter list.
+  const SIZE_AFTER = /^(?:"|''|”|″|\s*[xX×]\s*\d)/;
+  const SIZE_BEFORE = /\d\s*(?:"|''|”|″)?\s*$/;
+  const QUOTE_BEFORE = /(?:"|'|“)$/;
   const sheetNumbers = (text) => [...text.matchAll(INDEX_SHEET_NUMBER)]
     .filter((m) => !NOT_A_SHEET_PREFIX.test(m[1]))
-    .map((m) => ({ key: `${m[1]}${m[2]}`, start: m.index, end: m.index + m[0].length }));
+    .map((m) => ({ key: `${m[1]}${m[2]}`, letters: m[1], start: m.index, end: m.index + m[0].length }))
+    .filter((n) => {
+      const before = text.slice(Math.max(0, n.start - 8), n.start);
+      if (SIZE_AFTER.test(text.slice(n.end, n.end + 8)) && !QUOTE_BEFORE.test(before)) return false;
+      return !(n.letters === 'X' && SIZE_BEFORE.test(before));
+    });
   const indexNames = (text, words) => {
     const end = INDEX_NAMES_END.exec(text);
     return (end ? text.slice(0, end.index) : text).trim().split(/\s+/).slice(0, words).join(' ');
@@ -1402,6 +1412,7 @@
   function indexSpecSheets(pageTexts) {
     const spec = new Set();
     const listed = new Set();
+    const names = new Map(); // the name a ROW gives its sheet number, as the backend keeps it
     for (const raw of pageTexts || []) {
       const text = String(raw || '');
       if (!isIndexOrNotesPage(text)) continue;
@@ -1413,7 +1424,9 @@
         const run = nums.slice(i, j + 1);
         for (const n of run) listed.add(n.key);
         if (run.length === 1) {
-          if (isIndexSpecName(indexNames(after, INDEX_NAME_WORDS))) spec.add(run[0].key);
+          const name = indexNames(after, INDEX_NAME_WORDS);
+          if (!names.has(run[0].key)) names.set(run[0].key, name);
+          if (isIndexSpecName(name)) spec.add(run[0].key);
         } else {
           const count = [...indexNames(after, run.length * INDEX_NAME_WORDS).matchAll(INDEX_SPEC_NAME)].length;
           const prefix = (k) => k.replace(/[\d.]+$/, '');
@@ -1425,13 +1438,27 @@
         i = j + 1;
       }
     }
-    return { spec, listed };
+    return { spec, listed, names };
+  }
+  // The backend's label reader: the label in any case, a paper size between label and value skipped.
+  // Every label is read and the first one followed by a value wins (a "SHEET NO. DESCRIPTION" column
+  // heading carries none); the label ends at a word boundary, so "SHEET NOTES" is not "SHEET NO".
+  const SHEET_NUMBER_LABEL = /\bSHEET\s*(?:NUMBER\b|NO\b\.?|#)\s*:?\s*/gi;
+  const SHEET_NUMBER_VALUE = /^([A-Z]{1,3}\s?-?\s?\d{1,2}(?:\.\d{1,2})?)\b/;
+  const LEADING_PAPER_SIZE = /^(?:(?:ANSI|ARCH|ISO)\s+)?(?:[A-E]\d?\s+)?\d{1,2}(?:\.\d+)?\s*(?:"|''|”|″)?\s*[xX×]\s*\d{1,2}(?:\.\d+)?\s*(?:"|''|”|″)?\s*/i;
+  /** docSplitter.ts labelledSheetNumber: the value of the first SHEET NUMBER label that has one. */
+  function labelledSheetNumber(text) {
+    for (const label of String(text || '').matchAll(SHEET_NUMBER_LABEL)) {
+      const value = SHEET_NUMBER_VALUE.exec(text.slice(label.index + label[0].length).replace(LEADING_PAPER_SIZE, ''));
+      if (value) return value[1];
+    }
+    return null;
   }
   /** docSplitter.ts pageSheetNumber: the labelled SHEET NUMBER when there is one, else the only index number. */
   function pageSheetNumber(text, listed) {
-    const labelled = /\bSHEET\s*(?:NUMBER|NO\.?|#)\s*:?\s*([A-Z]{1,3}\s?-?\s?\d{1,2}(?:\.\d{1,2})?)\b/.exec(text);
+    const labelled = labelledSheetNumber(text);
     if (labelled) {
-      const key = (sheetNumbers(labelled[1])[0] || {}).key;
+      const key = (sheetNumbers(labelled)[0] || {}).key;
       return key && listed.has(key) ? key : null;
     }
     const onPage = new Set(sheetNumbers(text).map((n) => n.key).filter((k) => listed.has(k)));
@@ -1443,20 +1470,24 @@
 
   /** docSplitter.ts scorePage: the page's single winning category (ties go to the earlier one),
    *  plus the combined MODULE / INV sheet as both specs; `byPattern` when the winner hit a sheet NAME. */
-  function scoreSplitPage(t) {
+  function scoreSplitPage(t, sheetName) {
     if (isIndexOrNotesPage(t)) return { docTypes: [], byPattern: false };
     const electrical = ELECTRICAL_SHEET.test(t);
     const calcs = isCalcsSheet(t);
     const notes = NOTES_SHEET.test(t);
     const battery = batteryPage(t);
     const hits = (res) => (res || []).reduce((n, re) => (re.test(t) ? n + 1 : n), 0);
+    // The backend's rule: on an electrical-numbered sheet a `words` hit counts when the word is the
+    // sheet's own name in the cover's index (a sheet NAMED "PLACARD" and numbered E 1.4).
+    const namedBy = (cat) => (!sheetName || (cat.wordsSkipNotes && NOTES_SHEET.test(sheetName))
+      ? 0 : (cat.words || []).reduce((n, re) => (re.test(sheetName) ? n + 1 : n), 0));
     let best = null;
     for (const cat of SPLIT_CATEGORIES) {
       if (calcs && SPEC_DOC_TYPES.has(cat.docType)) continue;
       if (cat.docType === 'battery_spec' && battery !== 'spec') continue;
       const patternHits = hits(cat.patterns);
       const score = patternHits + hits(cat.sheetNumbers)
-        + (electrical ? 0 : (cat.wordsSkipNotes && notes ? 0 : hits(cat.words)) + ((cat.vocabulary || []).some((re) => re.test(t)) ? 1 : 0));
+        + (electrical ? namedBy(cat) : (cat.wordsSkipNotes && notes ? 0 : hits(cat.words)) + ((cat.vocabulary || []).some((re) => re.test(t)) ? 1 : 0));
       if (score > 0 && (!best || score > best.score)) best = { docType: cat.docType, score, patternHits };
     }
     // A battery datasheet by its body wins over anything but another category's own sheet NAME (#261).
@@ -1491,7 +1522,7 @@
     const index = indexSpecSheets((allPages || pages || []).map((p) => String(p.text || '')));
     for (const p of pages || []) {
       const t = String(p.text || '');
-      const { docTypes } = scoreSplitPage(t);
+      const { docTypes } = scoreSplitPage(t, index.names.get(pageSheetNumber(t, index.listed) || '') || '');
       if (docTypes.includes('module_spec')) moduleSpecs.push(p.page);
       if (docTypes.includes('inverter_spec')) inverterSpecs.push(p.page);
     }
@@ -1501,7 +1532,7 @@
     // found by its content or name, not by a DS sheet code.
     for (const p of allPages || pages || []) {
       const t = String(p.text || '');
-      const scored = scoreSplitPage(t);
+      const scored = scoreSplitPage(t, index.names.get(pageSheetNumber(t, index.listed) || '') || '');
       if (scored.docTypes.includes('battery_spec')) batterySpecs.push(p.page);
       if (isUndecidedSpecPage(t, scored, index)) undecidedSpecs.push(p.page);
     }
@@ -1539,32 +1570,55 @@
       .replace(/\n{3,}/g, '\n\n');
   }
 
-  function layoutTextFromItems(items) {
-    const mapped = (items || [])
-      .map(item => {
-        const tx = item.transform || [1, 0, 0, 1, 0, 0];
-        return { str: String(item.str || '').trim(), x: Number(tx[4] || 0), y: Number(tx[5] || 0) };
-      })
-      .filter(item => item.str);
-    if (!mapped.length) return '';
-    // PDF text item order is not always visual order. Group by Y position and sort X left to right.
-    mapped.sort((a, b) => {
-      if (Math.abs(b.y - a.y) > 3) return b.y - a.y;
-      return a.x - b.x;
-    });
-    const lines = [];
-    for (const item of mapped) {
-      const last = lines[lines.length - 1];
-      if (!last || Math.abs(last.y - item.y) > 3) lines.push({ y: item.y, items: [item] });
-      else last.items.push(item);
+  // READING ORDER FROM ITEM GEOMETRY, AT ANY PAGE ROTATION. The browser copy of
+  // shared/src/pageTextLayout.ts (this page is a classic script and cannot import it);
+  // backend/test/pageTextLayout.test.ts pins the two equal. Each item is placed through the page's
+  // VIEWPORT transform (page.getViewport({ scale: 1 }).transform — it carries /Rotate), so a line is
+  // a line as the page is displayed: grouping by the raw matrix position made every "line" a visual
+  // COLUMN on a sheet stored rotated, and a table reached the model as all labels, then all values.
+  // Text turned on the displayed page (a sideways label) is laid out in its own reading frame and
+  // appended. With no transform, or an unrotated page of upright text, the output is what it was.
+  function layoutTextFromItems(items, viewportTransform) {
+    const V = Array.isArray(viewportTransform) && viewportTransform.length === 6 && viewportTransform.every((n) => Number.isFinite(Number(n)))
+      ? viewportTransform.map(Number)
+      : [1, 0, 0, -1, 0, 0];
+    // One list per reading direction on the displayed page: 0 upright, 1 reads downward, 2 upside
+    // down, 3 reads upward.
+    const frames = [[], [], [], []];
+    for (const item of items || []) {
+      const str = String((item && item.str) || '').trim();
+      if (!str) continue;
+      const tx = (item && item.transform) || [1, 0, 0, 1, 0, 0];
+      const a = Number(tx[0] || 0), b = Number(tx[1] || 0), e = Number(tx[4] || 0), f = Number(tx[5] || 0);
+      const px = V[0] * e + V[2] * f + V[4];
+      const py = V[1] * e + V[3] * f + V[5];
+      const dx = V[0] * a + V[2] * b;
+      const dy = V[1] * a + V[3] * b;
+      const frame = Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 0 : 2) : (dy > 0 ? 1 : 3);
+      const uv = frame === 0 ? [px, py] : frame === 2 ? [-px, -py] : frame === 1 ? [py, -px] : [-py, px];
+      frames[frame].push({ str, u: uv[0], v: uv[1] });
     }
-    return lines.map(line => line.items.sort((a, b) => a.x - b.x).map(i => i.str).join(' ')).join('\n');
+    const blocks = [];
+    for (const mapped of frames) {
+      if (!mapped.length) continue;
+      // PDF text item order is not always visual order. Group by line position, then left to right.
+      mapped.sort((p, q) => (Math.abs(p.v - q.v) > 3 ? p.v - q.v : p.u - q.u));
+      const lines = [];
+      for (const item of mapped) {
+        const last = lines[lines.length - 1];
+        if (!last || Math.abs(last.v - item.v) > 3) lines.push({ v: item.v, items: [item] });
+        else last.items.push(item);
+      }
+      blocks.push(lines.map(line => line.items.sort((p, q) => p.u - q.u).map(i => i.str).join(' ')).join('\n'));
+    }
+    return blocks.join('\n');
   }
 
-  /** One page's text as the page's local readers see it: layout copy, blank line, raw item order. */
-  function pdfPageText(items) {
+  /** One page's text as the page's local readers see it: layout copy, blank line, raw item order.
+   *  `viewportTransform` is the page's own (rotation-aware) viewport transform. */
+  function pdfPageText(items, viewportTransform) {
     const linear = (items || []).map(item => item.str || '').join(' ');
-    return normalizeText(`${layoutTextFromItems(items)}\n\n${linear}`);
+    return normalizeText(`${layoutTextFromItems(items, viewportTransform)}\n\n${linear}`);
   }
 
   const PLAN_PAGE_MARKER = /---\s*(?:OCR\s+)?PAGE\s+(\d+)\s*---/gi;
@@ -1631,7 +1685,122 @@
     return bad ? null : email;
   }
 
+  // -------------------------------------------------------------------------
+  // THE PARSE'S REVIEW RECORD — what this parse did not settle, SAVED with the project.
+  // The page built the review list, the flags and the unread pages, showed them, and dropped all of
+  // it at Save: the project then read "parser completed without explicit review flags" and the
+  // dashboard could not say which pages nobody read. buildParseReviewRecord is what the save sends
+  // (payload.parseReview); the backend validates and bounds it (backend/src/parseReview.ts) and
+  // never copies an account / meter reading. noteParseRead collects, from each server read, the
+  // pages read by vision and the pages NOBODY read (over the image-page cap, over the text bound,
+  // text drawn as outlines).
+  // -------------------------------------------------------------------------
+  function noteParseRead(acc, response) {
+    const out = acc || { visionPages: [], visionFields: [], pagesNotRead: [] };
+    const r = response || {};
+    const page = (n) => Number.isInteger(n) && n > 0;
+    for (const n of Array.isArray(r.visionPages) ? r.visionPages : []) if (page(n) && !out.visionPages.includes(n)) out.visionPages.push(n);
+    for (const f of Array.isArray(r.visionFields) ? r.visionFields : []) if (typeof f === 'string' && !out.visionFields.includes(f)) out.visionFields.push(f);
+    const unread = (n, reason) => { if (page(n) && !out.pagesNotRead.some((p) => p.page === n)) out.pagesNotRead.push({ page: n, reason: String(reason || 'not read') }); };
+    for (const s of Array.isArray(r.visionSkipped) ? r.visionSkipped : []) if (s) unread(s.page, s.reason);
+    const outlined = Array.isArray(r.outlinedTextPages) ? r.outlinedTextPages : (r.details && Array.isArray(r.details.outlinedTextPages) ? r.details.outlinedTextPages : []);
+    for (const n of outlined) unread(n, 'text drawn as outlines; a person reads this page');
+    for (const n of Array.isArray(r.planTextPagesNotRead) ? r.planTextPagesNotRead : []) unread(n, "over the text read's length bound; not read");
+    out.visionPages.sort((a, b) => a - b);
+    out.pagesNotRead.sort((a, b) => a.page - b.page);
+    return out;
+  }
+
+  // -------------------------------------------------------------------------
+  // A PHOTO IS FILED AS WHAT IT SHOWS, NOT AS THE BOX IT WAS DROPPED IN.
+  // The two photo boxes typed their files (utility_bill / meter_photo) by the box alone, so a bill
+  // dropped in the meter box was saved — and later uploaded to a portal — as the meter photo.
+  // The image read now says what each image shows (imageKinds); photoSlotFix turns that into ONE
+  // action the page applies before anything is saved. It acts only when the read is unambiguous:
+  //   swap          both boxes hold the other's kind;
+  //   bill_to_meter the bill box holds a meter photo and the meter box is empty (and the reverse);
+  // anything else (two images of the same kind, an image that is neither, a read that did not
+  // say) changes nothing and is a review line a person sees. `kinds` are the boxes of the images
+  // sent, in order; `imageKinds` the read's answer (1-based index, shows).
+  // -------------------------------------------------------------------------
+  function photoSlotFix(kinds, imageKinds, occupied) {
+    const sent = Array.isArray(kinds) ? kinds : [];
+    // `occupied`: which boxes hold ANY file. A box holding a PDF is not among the images sent, and a
+    // photo is never moved into a box that already holds a document.
+    const holds = (slot) => (occupied && typeof occupied[slot] === 'boolean' ? occupied[slot] : sent.includes(slot));
+    const shown = {};
+    for (const k of Array.isArray(imageKinds) ? imageKinds : []) {
+      if (k && Number.isInteger(k.index) && k.index >= 1 && k.index <= sent.length) shown[sent[k.index - 1]] = k.shows;
+    }
+    const name = { utility_bill: 'a utility bill', meter_photo: 'a meter photo', neither: 'neither a bill nor a meter' };
+    const box = { utility_bill: 'utility-bill', meter_photo: 'meter-photo' };
+    const other = { utility_bill: 'meter_photo', meter_photo: 'utility_bill' };
+    const hasBill = holds('utility_bill');
+    const hasMeter = holds('meter_photo');
+    const flags = [];
+    let action = 'none';
+    if (shown.utility_bill === 'meter_photo' && shown.meter_photo === 'utility_bill') {
+      action = 'swap';
+      flags.push("The two photos were in each other's boxes: the image in the utility-bill box shows the meter and the image in the meter-photo box shows the bill. They are filed by what they show (bill as the utility bill, meter as the meter photo).");
+    } else if (hasBill && !hasMeter && shown.utility_bill === 'meter_photo') {
+      action = 'bill_to_meter';
+      flags.push('The image in the utility-bill box shows the electric meter, not a bill: it is filed as the meter photo. No utility bill is attached.');
+    } else if (hasMeter && !hasBill && shown.meter_photo === 'utility_bill') {
+      action = 'meter_to_bill';
+      flags.push('The image in the meter-photo box shows a utility bill, not a meter: it is filed as the utility bill. No meter photo is attached.');
+    } else {
+      for (const slot of ['utility_bill', 'meter_photo']) {
+        if (!sent.includes(slot) || !shown[slot] || shown[slot] === slot) continue;
+        flags.push(`CHECK THE PHOTO in the ${box[slot]} box: it shows ${name[shown[slot]] || 'something else'}${shown[slot] === other[slot] ? ', and the other box does not hold the matching photo' : ''}. It is still filed as it was uploaded — replace it or move it before saving, so the wrong image is not sent to a portal.`);
+      }
+    }
+    return { action, flags };
+  }
+
+  /** Pages past the page's own text cap, minus the ones vision read: nobody took their text. */
+  function pagesPastTextCap(pagesRead, pageCount, reads) {
+    const seen = new Set((reads && reads.visionPages) || []);
+    const out = [];
+    for (let p = Number(pagesRead) + 1; p <= Number(pageCount); p++) if (!seen.has(p)) out.push({ page: p, reason: `past the first ${pagesRead} pages; text not read` });
+    return out;
+  }
+
+  /** The review line for image pages vision was NOT shown (the cap, the byte budget, a failed
+   *  render). '' when there are none. The outlined and over-the-bound pages have their own lines. */
+  function unreadImagePagesLine(reads) {
+    const skipped = ((reads && reads.pagesNotRead) || []).filter((p) => !/outlines|length bound/.test(p.reason));
+    if (!skipped.length) return '';
+    return `Plan-set page${skipped.length === 1 ? '' : 's'} ${skipped.map((p) => p.page).join(', ')} NOT read: ${[...new Set(skipped.map((p) => p.reason))].join('; ')}. Nothing on ${skipped.length === 1 ? 'it' : 'them'} reached the fields below — check ${skipped.length === 1 ? 'that sheet' : 'those sheets'} by hand.`;
+  }
+
+  function buildParseReviewRecord(input) {
+    const i = input || {};
+    const items = i.reviewItems || {};
+    const reads = i.reads || {};
+    const text = (v) => (v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
+    const record = {
+      door: i.door || 'parser_page',
+      flags: (i.flags || []).map(text).filter(Boolean),
+      // A person saw these marked on the page and saved: the value is on the project (saved: true).
+      uncertain: (items.unsure || []).map((u) => ({
+        field: u.field, value: text(u.value), kind: 'unsure', reason: text(u.why),
+        sheet: text(u.evidence && (u.evidence.sheet || u.evidence.source)), excerpt: text(u.evidence && u.evidence.excerpt), saved: true,
+      })),
+      missing: (items.missing || []).map((m) => ({ field: m.field, why: [text(m.why), m.suppliedBy ? `supplied by ${text(m.suppliedBy)}` : ''].filter(Boolean).join('; ') })),
+      conflicts: (items.conflicts || []).map((c) => ({
+        field: c.field, note: text(c.note),
+        readings: (c.readings || []).map((r) => ({ value: text(r.value), source: text(r.source), sheet: text(r.sheet) })),
+      })),
+      visionPages: reads.visionPages || [],
+      visionFields: reads.visionFields || [],
+      pagesNotRead: reads.pagesNotRead || [],
+    };
+    const empty = !record.flags.length && !record.uncertain.length && !record.missing.length && !record.conflicts.length && !record.visionPages.length && !record.pagesNotRead.length;
+    return empty ? null : record;
+  }
+
   return {
+    noteParseRead, pagesPastTextCap, unreadImagePagesLine, buildParseReviewRecord, photoSlotFix,
     looksLikeEmail, firstEmail, emailToSave,
     compareMeters, meterTargets, meterInText,
     mergeNotes, assertsMissingAttached,
@@ -1644,7 +1813,7 @@
     filterTapEvidence, isNoteMention,
     formatReviewList,
     isCalcsSheet, specSheetPages, specMapValue, SPEC_MAP_RULE, scoreSplitPage, SPLIT_CATEGORIES,
-    indexSpecSheets, isUndecidedSpecPage, batteryPage,
+    indexSpecSheets, isUndecidedSpecPage, batteryPage, pageSheetNumber,
     normalizeText, layoutTextFromItems, pdfPageText, collapseDoubledPage, textOncePerPage,
   };
 });

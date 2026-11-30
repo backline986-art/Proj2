@@ -2890,6 +2890,19 @@ const SECRET_SEPARATOR_CLASS_ORIGINAL = "[\\s\\-\\u2010-\\u2015\\u2212.#/]";
  *  output stays exactly main's and phase 3 only ever adds redactions on top of it
  *  (redactSecretValuesUnicode.test pins that against a verbatim copy of main's function). */
 const SECRET_SEPARATOR_CLASS_436 = "[\\s\\-\\u2010-\\u2015\\u2212.#/,_()]";
+/**
+ * EVERY RUN OF `min` OR MORE DIGITS, SEPARATORS IGNORED — for prose that may quote an account or
+ * meter number NOBODY HOLDS AS A VALUE (a read's note about a bill it could not settle), where the
+ * value-keyed scrub above has nothing to match on. The separators are phase 1's own class (space,
+ * dashes, dot, #, /): no comma, so a page list ("2, 4, 6, 8, 10") and a thousands comma are not a
+ * run. `keep` is asked with the run's digits and answers true for a number the caller KNOWS is not
+ * a secret (a zip, a wattage, a street number); everything else is replaced. A fullwidth digit
+ * counts as a digit. Fails closed: two short numbers a space apart read as one run and go.
+ */
+export function redactDigitRuns(text: string, keep: (digits: string) => boolean = () => false, replace: (hit: string) => string = () => "[redacted]", min = 5): string {
+  const run = new RegExp(`${SECRET_DIGIT_CLASS}(?:${SECRET_SEPARATOR_CLASS_ORIGINAL}*${SECRET_DIGIT_CLASS}){${Math.max(1, min - 1)},}`, "g");
+  return text.replace(run, (hit) => (keep(hit.normalize("NFKC").replace(/\D/g, "")) ? hit : replace(hit)));
+}
 /** One character of a secret as a phase-3 pattern: a digit or a Latin letter also as its fullwidth
  *  form (U+FF10-FF19, U+FF21-FF3A; the lowercase fullwidth forms come in through the `iu` flags). */
 const fullwidthAware = (ch: string): string => {
