@@ -850,7 +850,10 @@ function necRapidShutdownEvidence(nec: NecEditionRequirements, mlpe: boolean): s
     mlpe ? `${rs.article} module-level shutdown note (MLPE listing)` : `RSD device or inverter listing basis (${rs.article})`,
     ...(rs.insideBoundaryArticle ? [`Inside-array-boundary basis: listed PV hazard control system or listed RSD equipment (${rs.insideBoundaryArticle})`] : []),
     ...(rs.initiationDeviceArticle ? [`Initiation device location (${rs.initiationDeviceArticle})`] : [`RSD initiation/control location`]),
-    `Rapid shutdown label "${nec.labels.rapidShutdownWording}" (${nec.labels.rapidShutdown})`,
+    // A null wording cell (2026, #334) names the label by its section only — never a guessed text.
+    nec.labels.rapidShutdownWording
+      ? `Rapid shutdown label "${nec.labels.rapidShutdownWording}" (${nec.labels.rapidShutdown})`
+      : `Rapid shutdown label (${nec.labels.rapidShutdown})`,
     `NEC ${nec.edition} code-cycle note`,
   ];
 }
@@ -859,6 +862,10 @@ interface NecLabelRequirement {
   label: string;
   section: string;
   wording?: string;
+  /** The table cell the section comes from ("labels.disconnect"), so an unconfirmed one is said. */
+  cell?: string;
+  /** The edition's cell is null (#334): the label is still owed, cited generically (this ref). */
+  generic?: CodeReference;
   patterns: RegExp[];
 }
 
@@ -873,7 +880,7 @@ function necLabelRequirements(nec: NecEditionRequirements, opts: { rsdApplies: b
   const out: NecLabelRequirement[] = [];
   if (opts.rsdApplies) {
     out.push({
-      label: "Rapid shutdown label", section: l.rapidShutdown, wording: l.rapidShutdownWording,
+      label: "Rapid shutdown label", section: l.rapidShutdown, cell: "labels.rapidShutdown", ...(l.rapidShutdownWording ? { wording: l.rapidShutdownWording } : {}),
       // The 690.56(C) PLACARD, not the device: "rapid shutdown switch" names the initiation
       // device (690.12(C)) and must not satisfy the label.
       // The edition's own label section counts too (2023 moved it to 690.12(D), #215).
@@ -881,8 +888,12 @@ function necLabelRequirements(nec: NecEditionRequirements, opts: { rsdApplies: b
         ...(l.rapidShutdown !== "690.56(C)" ? [sectionPattern(l.rapidShutdown)] : [])],
     });
   }
-  out.push({ label: "Power-source directory", section: l.powerSourceDirectory, patterns: POWER_SOURCE_DIRECTORY_PATTERNS });
-  if (l.disconnect) out.push({ label: "PV system disconnect marking", section: l.disconnect, wording: "PV SYSTEM DISCONNECT", patterns: [/PV\s+system\s+disconnect/i, /690\.13/i] });
+  // Every edition asks for the directory. Where the table does not state the edition's number
+  // (2026, #334) it is asked under the generic citation, exactly as an untabled edition is.
+  out.push(l.powerSourceDirectory
+    ? { label: "Power-source directory", section: l.powerSourceDirectory, patterns: POWER_SOURCE_DIRECTORY_PATTERNS }
+    : { label: "Power-source directory", section: powerSourceDirectory.section, generic: powerSourceDirectory, patterns: POWER_SOURCE_DIRECTORY_PATTERNS });
+  if (l.disconnect) out.push({ label: "PV system disconnect marking", section: l.disconnect, cell: "labels.disconnect", wording: "PV SYSTEM DISCONNECT", patterns: [/PV\s+system\s+disconnect/i, /690\.13/i] });
   if (l.pointOfInterconnection) {
     out.push({
       label: "Point-of-interconnection label (rated AC output current, nominal AC voltage)", section: l.pointOfInterconnection,
@@ -1024,6 +1035,9 @@ export function evaluateDesignCodeFindings(
   // The edition's own section where the table states one; a null cell keeps the generic citation.
   const necRef = (section: string | null | undefined, fallback: CodeReference): CodeReference =>
     ctx && nec && section ? ctx.citationFor("NEC", section, fallback.title, { ...fallback, section }) : cite("NEC", fallback);
+  // A label the edition names cites its own section; one whose cell is null, the generic reference.
+  const labelRef = (l: NecLabelRequirement): CodeReference =>
+    l.generic ? cite("NEC", l.generic) : necRef(l.section, { ...rapidShutdownLabel, section: l.section, title: l.label });
   const electricalRef = cite("NEC", oregonElectrical2023);
   const rapidShutdownRef = necRef(nec?.rapidShutdown.article, rapidShutdown);
   const powerSourceDirectoryRef = necRef(nec?.labels.powerSourceDirectory, powerSourceDirectory);
@@ -1877,7 +1891,7 @@ export function evaluateDesignCodeFindings(
         ? ["Label schedule", "Placard locations", "Backfed breaker warning where applicable", ...necLabelRequirements(nec, { rsdApplies, standAlone: STAND_ALONE.test(all), dcCircuits: !isMicroinverterDesign(project, all) }).map((l) => `${l.label} (${l.section})`)]
         : ["Label schedule", "Placard locations", "Backfed breaker warning where applicable", "Power source directory"],
       codeReferences: nec
-        ? necLabelRequirements(nec, { rsdApplies, standAlone: STAND_ALONE.test(all), dcCircuits: !isMicroinverterDesign(project, all) }).map((l) => necRef(l.section, { ...rapidShutdownLabel, section: l.section, title: l.label }))
+        ? necLabelRequirements(nec, { rsdApplies, standAlone: STAND_ALONE.test(all), dcCircuits: !isMicroinverterDesign(project, all) }).map(labelRef)
         : [rapidShutdownRef, powerSourceDirectoryRef],
     }));
   } else if (nec) {
@@ -1904,11 +1918,14 @@ export function evaluateDesignCodeFindings(
         category: "electrical",
         title: `PV label schedule is missing labels NEC ${nec.edition} requires`,
         message: `The package shows a label schedule, but not: ${missingLabels.map((l) => `${l.label} (${l.section})`).join("; ")}.`
-          + (missingLabels.some((l) => l.section === nec.labels.rapidShutdown) && isUnconfirmed(nec, "labels.rapidShutdown") ? ` The rapid shutdown label section ${nec.labels.rapidShutdown} is${unconfirmedNote(nec, ["labels.rapidShutdown"])}.` : ""),
+          + (missingLabels.some((l) => l.section === nec.labels.rapidShutdown) && isUnconfirmed(nec, "labels.rapidShutdown") ? ` The rapid shutdown label section ${nec.labels.rapidShutdown} is${unconfirmedNote(nec, ["labels.rapidShutdown"])}.` : "")
+          // Any other label section resting on a secondary source says so too (2026's 690.13(C), #334).
+          + missingLabels.filter((l) => l.cell && l.cell !== "labels.rapidShutdown" && isUnconfirmed(nec, l.cell))
+            .map((l) => ` The ${l.label} section ${l.section} is${unconfirmedNote(nec, [l.cell!])}.`).join(""),
         cityFeedback: `Add the NEC ${nec.edition} labels to the label schedule: ${missingLabels.map((l) => `${l.section} ${l.label}${l.wording ? ` ("${l.wording}")` : ""}`).join("; ")}.`,
         designTeamAction: "Add the missing labels and their locations to the label sheet.",
         evidenceNeeded: missingLabels.map((l) => `${l.label} (${l.section})`),
-        codeReferences: missingLabels.map((l) => necRef(l.section, { ...rapidShutdownLabel, section: l.section, title: l.label })),
+        codeReferences: missingLabels.map(labelRef),
       }));
     }
   }

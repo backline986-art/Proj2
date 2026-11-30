@@ -2099,7 +2099,7 @@ export interface CodeEdition {
 }
 
 /** The NEC editions the plan-review rules know article by article (backend/src/necEditions.ts). */
-export type NecEditionYear = 2014 | 2017 | 2020 | 2023;
+export type NecEditionYear = 2014 | 2017 | 2020 | 2023 | 2026;
 
 /** What one NEC edition asks of a PV plan set for rapid shutdown, labels and interconnection.
  *  A `null` article means the table does not state that edition's number with confidence: the
@@ -2122,11 +2122,14 @@ export interface NecEditionRequirements {
   };
   labels: {
     rapidShutdown: string;
-    rapidShutdownWording: string;
+    /** null where no source read states the edition's label wording (2026). */
+    rapidShutdownWording: string | null;
     disconnect: string | null;
     dcSource: string | null;
     pointOfInterconnection: string | null;
-    powerSourceDirectory: string;
+    /** null where no source read states the edition's number: the directory is still asked for,
+     *  under the generic citation. */
+    powerSourceDirectory: string | null;
     standAloneDirectory: string | null;
     dcConductorMarking: string | null;
   };
