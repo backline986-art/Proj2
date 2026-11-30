@@ -1246,38 +1246,136 @@ const SITE_CONDITIONAL = /\bsite[-\s]specific\b|\b(?:below|above|under|over)\s+\
 const RUNS_ON = /(?:\b(?:for|at|above|below|over|under|of|in|to|and|or|with|where|when|if|except|than)|[,(=:-])\s*$/i;
 const CONTINUES = /^\s*[a-z(]/;
 
+/** WHICH DESIGN QUANTITY A LABEL NAMES (#333). "Snow" alone names both snow loads; a label for a
+ *  criterion with no number of its own here (seismic, exposure, a live load…) names "other". */
+type Quantity = "groundSnow" | "roofSnow" | "frost" | "wind" | "soil" | "other";
+function quantitiesNamed(label: string): Set<Quantity> {
+  const l = label.toLowerCase();
+  const s = new Set<Quantity>();
+  if (/ground\s+snow|\bp\s?g\b/.test(l)) s.add("groundSnow");
+  if (/roof\s+snow|\bp\s?[fsm]\b|flat\s+roof|sloped\s+roof/.test(l)) s.add("roofSnow");
+  if (/\bsnow\b/.test(l) && !s.has("groundSnow") && !s.has("roofSnow")) { s.add("groundSnow"); s.add("roofSnow"); }
+  if (/frost/.test(l)) s.add("frost");
+  if (/\bwind\b|\bv\s*_?\s*(?:ult|asd)\b|\bvult\b|\bvasd\b|ultimate\s+design/.test(l)) s.add("wind");
+  if (/\bsoils?\b|\bbearing\b/.test(l)) s.add("soil");
+  if (/seismic|\bsdc\b|exposure|(?:risk|occupancy)\s+cat|weathering|termite|decay|winter\s+design|ice\s+barrier|flood|\blive\s+load|\bdead\s+load/.test(l)) s.add("other");
+  return s;
+}
+const QUANTITY_OF: Partial<Record<LookupValue["criterion"], Quantity>> = {
+  groundSnowLoadPsf: "groundSnow", roofSnowLoadPsf: "roofSnow", frostDepthIn: "frost", windSpeedMph: "wind", soilBearingPsf: "soil",
+};
+
+/** The text's statements: its lines, joined across a line break that a wrapped sentence runs on
+ *  through (a PDF's "25 psf for sites at" / "elevations above 1,000 ft" is one statement). Each with
+ *  its offset in the text. */
+function statementsOf(text: string): Array<{ text: string; at: number }> {
+  const lines = text.split("\n");
+  const out: Array<{ text: string; at: number }> = [];
+  let at = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const start = at;
+    let j = i;
+    at += lines[i].length + 1;
+    while (j + 1 < lines.length && (RUNS_ON.test(lines[j]) || CONTINUES.test(lines[j + 1]))) { j++; at += lines[j].length + 1; }
+    out.push({ text: lines.slice(i, j + 1).join("\n"), at: start });
+    i = j;
+  }
+  return out;
+}
+
+/** A NEXT LABEL right before a number ("19 psf Roof Snow Load = 20 psf"): words that name a design
+ *  quantity, closed by "=" or ":", and not words that condition on the site ("for elevations:"). */
+const LABEL_BEFORE_NUMBER = /[A-Za-z][A-Za-z ()\/.'-]*\s*[=:]\s*$/;
+function nextLabelAt(between: string): number {
+  const m = LABEL_BEFORE_NUMBER.exec(between);
+  return m && quantitiesNamed(m[0]).size && !SITE_CONDITIONAL.test(m[0]) ? m.index : -1;
+}
+
+/**
+ * THE TEXT'S CLAUSES, EACH WITH THE QUANTITIES ITS LABEL NAMES (#333). A statement is cut at ";" / "|"
+ * and at a next label; a clause names what the words before its first number name, and a clause with
+ * no label of its own ("…; 25 psf for elevations above 4,500 ft") belongs to the labelled clause
+ * before it on the same statement. A clause on a statement of its own with no label (a heading, "Above
+ * 4,000 ft: 40 psf", "Site-specific above 4,000 ft") names nothing.
+ */
+function labelledClauses(text: string): Array<{ text: string; named: Set<Quantity> }> {
+  const out: Array<{ text: string; named: Set<Quantity> }> = [];
+  for (const st of statementsOf(text)) {
+    let carried = new Set<Quantity>();
+    for (const piece of st.text.split(/[;|]/)) {
+      const nums = numbersIn(piece);
+      const cuts = [0];
+      for (let i = 0; i + 1 < nums.length; i++) {
+        const k = nextLabelAt(piece.slice(nums[i].end, nums[i + 1].at));
+        if (k >= 0) cuts.push(nums[i].end + k);
+      }
+      cuts.push(piece.length);
+      for (let c = 0; c + 1 < cuts.length; c++) {
+        const t = piece.slice(cuts[c], cuts[c + 1]);
+        const named = quantitiesNamed(t.split(/\d/)[0]);
+        if (named.size) carried = named;
+        out.push({ text: t, named: named.size ? named : carried });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * IS THIS QUANTITY BANDED IN THE TEXT? (#333) A site condition (an elevation, "site-specific") counts
+ * against a value unless the clause that carries it is labelled for ANOTHER quantity only: a roof
+ * snow banded by elevation on the next line leaves the ground snow line alone, while a band of the
+ * same quantity, an unlabelled band ("Above 4,000 ft: 40 psf"), a heading ("Below 4,000 ft
+ * elevation") or a site-specific note keeps the value site-specific, on whatever line it sits.
+ */
+function bandedIn(text: string, criterion: LookupValue["criterion"]): boolean {
+  const mine = QUANTITY_OF[criterion];
+  return labelledClauses(text).some((c) => SITE_CONDITIONAL.test(c.text) && (!c.named.size || (mine !== undefined && c.named.has(mine))));
+}
+
 /**
  * THE NUMBER'S OWN CLAUSE (#333): the stretch of the quote that holds it, from the last line break /
- * ";" / "|" before it to the next one after it, joined across a line break that a wrapped sentence
- * runs on through. A site condition counts only here: "Ground Snow Load = 19 psf" then, on the next
- * line, "Roof Snow Load = 20 psf for elevations ... or under" keeps the 19 and drops the 20; "ground
- * snow 25 psf above 1,000 ft" stays site-specific.
+ * ";" / "|" before it to the next one after it (or to the next label), joined across a line break
+ * that a wrapped sentence runs on through. A site condition in it always makes the number
+ * site-specific; one elsewhere does unless it belongs to another quantity (bandedIn).
  */
 function clauseOf(q: string, at: number, end: number): string {
-  const lines = q.split("\n");
-  let li = 0;
-  let lineStart = 0;
-  while (li < lines.length - 1 && at >= lineStart + lines[li].length + 1) { lineStart += lines[li].length + 1; li++; }
-  let from = li;
-  let to = li;
-  while (from > 0 && (RUNS_ON.test(lines[from - 1]) || CONTINUES.test(lines[from]))) from--;
-  while (to + 1 < lines.length && (RUNS_ON.test(lines[to]) || CONTINUES.test(lines[to + 1]))) to++;
-  const blockStart = lines.slice(0, from).reduce((n, l) => n + l.length + 1, 0);
-  const block = lines.slice(from, to + 1).join("\n");
-  const head = block.slice(0, at - blockStart);
-  let tail = block.slice(end - blockStart);
+  const st = statementsOf(q).filter((x) => x.at <= at).pop() ?? { text: q, at: 0 };
+  const head = st.text.slice(0, at - st.at);
+  let tail = st.text.slice(end - st.at);
   const stop = tail.search(/[;|]/);
   if (stop >= 0) tail = tail.slice(0, stop);
-  // The NEXT LABEL ends it too ("19 psf Roof Snow Load = 20 psf ..." on one line): the words right
-  // before the next number, closed by "=" or ":". Never words that condition on the site ("for
-  // elevations: 4,500 ft"): those stay in the clause. Only the END is cut so: a condition printed
-  // before the label ("For elevations above 1,000 ft, ground snow load = 25 psf") still counts.
   const next = /\d/.exec(tail);
   if (next) {
-    const label = /[A-Za-z][A-Za-z ()\/.'-]*\s*[=:]\s*$/.exec(tail.slice(0, next.index));
-    if (label && !SITE_CONDITIONAL.test(label[0])) tail = tail.slice(0, label.index);
+    const k = nextLabelAt(tail.slice(0, next.index));
+    if (k >= 0) tail = tail.slice(0, k);
   }
-  return block.slice(Math.max(head.lastIndexOf(";"), head.lastIndexOf("|")) + 1, end - blockStart) + tail;
+  return st.text.slice(Math.max(head.lastIndexOf(";"), head.lastIndexOf("|")) + 1, end - st.at) + tail;
+}
+
+/** A footnote line ("* Sites above 4,000 ft …", "¹ …", "(1) …"). */
+const FOOTNOTE_LINE = /^\s*(?:[*†‡§¹²³⁴⁵]|\(\d\)|\[\d\])/;
+
+/**
+ * DOES THE PAGE PUBLISH A BAND FOR THIS QUANTITY? (#333) Then no single line of it is the
+ * jurisdiction's one value. A statement with a site condition competes when it names the quantity
+ * ("Ground Snow Load above 4,000 ft: 40 psf", a band table's header "Elevation (ft) | Ground Snow
+ * (psf)"), or when its site condition carries no label and the statement prints a number in the
+ * quantity's unit ("Elevations above 4,000 ft: 40 psf") or is a footnote ("* Sites above 4,000 ft
+ * require a site-specific study"). A band labelled for another quantity only does not compete.
+ */
+function pageBandsQuantity(page: string, criterion: LookupValue["criterion"]): boolean {
+  const mine = QUANTITY_OF[criterion];
+  for (const st of statementsOf(page)) {
+    if (!SITE_CONDITIONAL.test(st.text)) continue;
+    const clauses = labelledClauses(st.text);
+    if (mine !== undefined && clauses.some((c) => c.named.has(mine))) return true;
+    if (!clauses.some((c) => SITE_CONDITIONAL.test(c.text) && !c.named.size)) continue;
+    if (FOOTNOTE_LINE.test(st.text)) return true;
+    const nums = numbersIn(st.text);
+    if (nums.some((_, i) => { const m = publishedMeasure(criterion, st.text, nums, i); return m.norm !== null && m.unit !== ""; })) return true;
+  }
+  return false;
 }
 
 /** A page's own line that binds a number: "<label> = <number> <unit>" or "<label>: <number> <unit>",
@@ -1306,12 +1404,14 @@ function checkNumberInQuote(key: string, criterion: LookupValue["criterion"], qu
   const hits = measured.filter((x) => x.norm !== null && (x.n === value || x.norm === value));
   const misfit = measured.find((x) => x.norm === null && x.n === value);
   // The hits that may bind: not inside a range or list, and not conditioned on the site.
-  const usable = hits.filter((h) => !inRangeOrList(q, h.at, h.end) && !SITE_CONDITIONAL.test(clauseOf(q, h.at, h.end)));
+  const banded = bandedIn(q, criterion);
+  const usable = banded ? [] : hits.filter((h) => !inRangeOrList(q, h.at, h.end) && !SITE_CONDITIONAL.test(clauseOf(q, h.at, h.end)));
   if (!hits.length && misfit) why = `the value is published in ${misfit.unit}, not a unit this field holds`;
   else if (!hits.length) why = "quote does not contain the value";
   else if (hits.every((h) => inRangeOrList(q, h.at, h.end))) why = "value sits in a range or list";
-  // A site condition counts only in the number's OWN clause (#333): a quote that runs on into the
-  // next line's banded roof snow does not make this line's ground snow site-specific.
+  // A site condition counts in the number's OWN clause, and anywhere else in the quote unless it is
+  // labelled for another quantity (#333): a quote that runs on into the next line's banded ROOF snow
+  // does not make this line's ground snow site-specific; a ground snow band on any line does.
   else if (!usable.length) why = "quote makes the value site-specific";
   else if (criterion === "frostDepthIn") {
     const bound = usable.some((h) => {
@@ -1359,11 +1459,16 @@ function checkNumberInQuote(key: string, criterion: LookupValue["criterion"], qu
  * may still print the value on a line of its own — "Ground Snow Load = 19 psf". That line, verbatim
  * from the page's bytes (never assembled from a label and a number), is returned to be checked as
  * the quote exactly as the model's quote was. Only when the page's binding lines for this criterion
- * agree: another line binding a different number to the same quantity (another zone, another
- * elevation band) leaves the value unbound. A line over 240 characters, or one that runs on into its
- * neighbour, is not a single line's binding. Null when there is none.
+ * agree, and only when the page publishes no band for the quantity (pageBandsQuantity): another line
+ * binding a different number to it (another zone, another elevation band), a line holding two values
+ * in its unit, or a band line or band table for it leaves the value unbound. A line over 240
+ * characters, or one that runs on into its neighbour, is not a single line's binding. Null when
+ * there is none.
  */
 function bindingLineOnPage(key: string, criterion: LookupValue["criterion"], value: number | string, page: string): string | null {
+  // A page that publishes a band for the quantity has no single line for it.
+  if (pageBandsQuantity(page, criterion)) return null;
+  const mine = QUANTITY_OF[criterion];
   const binds: Array<{ line: string; qualifier: string }> = [];
   const others: string[] = [];
   const lines = page.split("\n").map((l) => l.trim());
@@ -1371,15 +1476,23 @@ function bindingLineOnPage(key: string, criterion: LookupValue["criterion"], val
     const line = lines[i];
     const m = BINDING_LINE.exec(line);
     if (!m) continue;
+    // TWO VALUES IN THE QUANTITY'S UNIT on one line ("25 psf (Zone A), 30 psf (Zone B)", a
+    // tab-separated row): not one value. For this quantity's label, the page publishes no one value.
+    const nums = numbersIn(line);
+    const inUnit = nums.filter((_, j) => { const u = publishedMeasure(criterion, line, nums, j); return u.norm !== null && u.unit !== ""; });
+    if (inUnit.length > 1) {
+      if (mine !== undefined && quantitiesNamed(m[1]).has(mine)) return null;
+      continue;
+    }
     // A line that runs on from the one before or into the one after is not a binding of its own: a
     // wrapped "Ground Snow Load = 25 psf for sites at" / "elevations above 1,000 ft" is one clause.
     const runsOn = (i > 0 && RUNS_ON.test(lines[i - 1])) || CONTINUES.test(line) || RUNS_ON.test(line) || CONTINUES.test(lines[i + 1] ?? "");
-    const mine = line.length <= 240 && !runsOn ? checkNumberInQuote(key, criterion, line, value) : null;
-    if (mine && !mine.why) { binds.push({ line, qualifier: mine.qualifier ?? "" }); continue; }
+    const own = line.length <= 240 && !runsOn ? checkNumberInQuote(key, criterion, line, value) : null;
+    if (own && !own.why) { binds.push({ line, qualifier: own.qualifier ?? "" }); continue; }
     // ANOTHER number bound to the same quantity on a line of its own — "Ground Snow Load (Zone 2) =
-    // 30 psf", or one for some elevations only: the page does not publish one value. Read for this
-    // check only (the label's digits masked so they are not numbers, the site words blanked so a
-    // banded line still counts), never stored.
+    // 30 psf": the page does not publish one value. Read for this check only (the label's digits
+    // masked so they are not numbers, the site words blanked so a banded line still counts), never
+    // stored.
     const n = Number(m[2].replace(/,/g, ""));
     if (Number.isFinite(n) && n !== value) {
       const probe = `${m[1].replace(/\d/g, "#")}${line.slice(m[1].length)}`.replace(new RegExp(SITE_CONDITIONAL.source, "gi"), " ");
