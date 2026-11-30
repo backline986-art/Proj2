@@ -70,7 +70,9 @@ import { PORTAL_SAFETY_GLOBAL, PORTAL_SAFETY_IN_PAGE_SOURCE, isAutocompleteWidge
 import { BATTERY_DECLARATION_QUESTION, batteryAttestationAnswer, batteryControlKind, batteryDeclarationAnswer } from "../../../shared/src/batteryControls";
 import { installFilingBackstop, withAutomationInput, withBackstopWindow, withOwnWriteWindow, describeBackstopAbort, backstopSentLine, backstopFor, isStoppingAbort, drainOwnWrites, unsavedAtReviewWarning, portalOwnCallsBlockedAtReview, reviewBlockedCallsLine } from "../filingBackstop";
 // Types only (erased): the information-page door is reached duck-typed on the installed backstop.
-import type { FilingBackstop, InfoPageCandidateTake, InfoPagePassOpen } from "../filingBackstop";
+import type { FilingBackstop, InfoPageAfterClickOutcome, InfoPageAutoOptions, InfoPageCandidateTake, InfoPagePassOpen } from "../filingBackstop";
+import { foreignInfoPageClickEffects, infoPageClickIncidentMessage, infoPageHeldSince, judgeInfoPageClickIncident, waitForInfoPageAutoAdmission, watchInfoPageClick, type InfoPageClickEffects, type InfoPageClickWatch } from "./infoPageClickWatch";
+import { INFO_PAGE_AUTO_PASS_WORDS } from "../../../shared/src/infoPageAutoPass";
 import { INFO_PAGE_PRIOR_PROGRESS_REFUSAL, infoPageEvidence, infoPageProofOfProgressRefusals, infoPageProofStepRefusals, type InfoPageProofStep, type InfoPageRunState, type InfoPageRunStep } from "../../../shared/src/infoPagePass";
 import type { InfoPageCandidateCapture, InfoPageIncident, InfoPageNextInformation, VerifiedInfoPage } from "../../../shared/src/types";
 import { hostOfUrl, sameCredentialScope } from "../siteOf";
@@ -384,6 +386,9 @@ export interface LearnResult {
   infoPageCandidate?: InfoPageCandidateCapture;
   /** Each human-verified information page this walk passed (one request each, rule 4(b) only). */
   infoPagePassed?: Array<{ passId: string; where: string }>;
+  /** #279: each information page this walk passed AUTOMATICALLY (nothing to send; no person). Never
+   *  among infoPagePassed: an automatic pass is not a person's verification and uses none. */
+  infoPageAutoPassed?: Array<{ passId: string; where: string }>;
   /** INCIDENTS on verified information pages (#344, proposal §4): the page drifted before the click
    *  (held exactly as on main), or the page after the verified click did not read as an unfiled
    *  form (the walk stopped, stopReason "info_page_incident"). The backend withdraws each pass. */
@@ -3123,7 +3128,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
   /** #344 round 5 — the backend's RESERVATION of a use, asked by the network backstop at the admission
    *  itself (the verification's limits checked again there). None = no use can be reserved: every
    *  verified page is held exactly as on main (fail closed). */
-  private reserveInfoPagePass: ((p: { passId: string; where: string }) => ReadonlyArray<string> | Promise<ReadonlyArray<string>>) | undefined;
+  private reserveInfoPagePass: ((p: { passId: string; where: string; switchKey?: string }) => ReadonlyArray<string> | Promise<ReadonlyArray<string>>) | undefined;
   /** The project's own values (street, name, parcel, system size): a page that shows them before
    *  anything was entered is a summary, never an information page. */
   private infoPageProjectValues: string[] = [];
@@ -3138,7 +3143,18 @@ export class AutoLearnAdapter extends BasePortalAdapter {
    *  incident. Round 4: `candidates` are the fills / selects / checks applied on that page; each is
    *  read back (what its control holds, whether it is chrome) just before the run leaves the page,
    *  and only one that passes the shared predicate then lifts the hold. */
-  private infoProof: { passes: Array<{ passId: string; where: string }>; page: number; step: RecipeStep | null; left: boolean; candidates: RecipeStep[] } | null = null;
+  private infoProof: { passes: Array<{ passId: string; where: string }>; page: number; step: RecipeStep | null; left: boolean; candidates: RecipeStep[]; kind: "form" | "other" } | null = null;
+  /** #279 — THE AUTOMATIC PASS (owner ruling 2026-11-23): what the backend hands so the network
+   *  backstop may pass an information page with nothing to send with no person (the authority's
+   *  person-verified domains, the page identities switched off, and the hook that checks the off
+   *  switch again and records each pass at the admission). None = no automatic pass, ever. */
+  private infoPageAuto: InfoPageAutoOptions | null;
+  private infoPageAutoPassed: Array<{ passId: string; where: string }> = [];
+  /** The failed conditions of the automatic pass on the page this walk was held at (for the card). */
+  private infoPageAutoRefusals: string[] = [];
+  /** #279 — what the backstop answered at the last forward-click ask (askInfoPagePass): whether an
+   *  AUTOMATIC slot opened for it, and its pass id (auto:<switch key>). */
+  private lastInfoAsk: InfoPagePassOpen | null = null;
   /** Q4: the proof settled as the walk left that page — kept so a SAME INTERVIEW stray the backstop
    *  held on the way out (state "strayed") is still the pass's incident at the walk's end. */
   private infoProofSettled: AutoLearnAdapter["infoProof"] = null;
@@ -3488,7 +3504,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       /** #344 round 5: the backend's reservation of a use (infoPages.reserveInfoPagePassUse), awaited
        *  by the network backstop at the admission of a verified page's one request. Refusals; empty =
        *  reserved. A refusal, a throw or none given holds the request exactly as on main. */
-      reserveInfoPagePass?: (p: { passId: string; where: string }) => ReadonlyArray<string> | Promise<ReadonlyArray<string>>;
+      reserveInfoPagePass?: (p: { passId: string; where: string; switchKey?: string }) => ReadonlyArray<string> | Promise<ReadonlyArray<string>>;
       /** #344 round 2: called synchronously for every information page the backstop admitted, the
        *  moment the click is settled (the backend records the use before the walk goes on). */
       onInfoPagePassed?: (p: { passId: string; where: string }) => void;
@@ -3498,6 +3514,9 @@ export class AutoLearnAdapter extends BasePortalAdapter {
        *  page, the page it led to must HOLD one of them, in a control bound to its key, before the
        *  run leaves it. Not given = none: every admitted pass then ends as an incident (fail closed). */
       infoPageProofValues?: Readonly<Record<string, string>>;
+      /** #279: the automatic information-page pass (see the field). Only the network backstop reads
+       *  it, with the one predicate (shared/src/infoPageAutoPass.ts). Not given = none. */
+      infoPageAuto?: InfoPageAutoOptions | null;
     } = {},
   ) {
     super();
@@ -3516,6 +3535,17 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     this.infoPagePassUnavailable = options.infoPagePassUnavailable !== false;
     this.onInfoPagePassed = typeof options.onInfoPagePassed === "function" ? options.onInfoPagePassed : undefined;
     this.reserveInfoPagePass = typeof options.reserveInfoPagePass === "function" ? options.reserveInfoPagePass : undefined;
+    const autoOpt = options.infoPageAuto;
+    // Every input given and well formed, or no automatic pass at all (fail closed).
+    this.infoPageAuto = autoOpt && typeof autoOpt === "object" && typeof autoOpt.reserve === "function"
+      && Array.isArray(autoOpt.verifiedAuthorityHosts) && Array.isArray(autoOpt.switchedOff) && Array.isArray(autoOpt.entryUrls)
+      && Array.isArray(autoOpt.priorPassed) && Array.isArray(autoOpt.priorProgress) && typeof autoOpt.priorInARow === "number" && Number.isFinite(autoOpt.priorInARow) && autoOpt.priorInARow >= 0
+      ? {
+        verifiedAuthorityHosts: autoOpt.verifiedAuthorityHosts.map((h) => String(h)), entryUrls: autoOpt.entryUrls.map((u) => String(u)),
+        switchedOff: autoOpt.switchedOff.map((h) => String(h)), priorInARow: autoOpt.priorInARow, priorPassed: autoOpt.priorPassed.map((h) => String(h)), priorProgress: autoOpt.priorProgress.map((x) => String(x)),
+        reserve: autoOpt.reserve,
+      }
+      : null;
     this.infoPageProofValues = Object.freeze(((): Record<string, string> => {
       const v = options.infoPageProofValues;
       const out: Record<string, string> = {};
@@ -5559,6 +5589,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       }
       if (this.infoPageCandidate) result = { ...result, infoPageCandidate: this.infoPageCandidate };
       if (this.infoPagePassed.length) result = { ...result, infoPagePassed: [...this.infoPagePassed] };
+      if (this.infoPageAutoPassed.length) result = { ...result, infoPageAutoPassed: [...this.infoPageAutoPassed] };
       if (this.infoPageIncidents.length) result = { ...result, infoPageIncidents: this.infoPageIncidents.map((i) => ({ ...i, why: i.why.map((w) => this.scrubSecrets(w)) })) };
       if (this.infoPageNextInfo.length) {
         result = {
@@ -9623,7 +9654,13 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         // The signature deliberately EXCLUDES body text — an inline validation message
         // changes that on every attempt, which would make a stuck page look like progress.
         {
-          const sig = `${hostPath}|${fields.length}|${fillCount}|${btnCount}`;
+          // #279: an information page the network backstop ADMITTED (a person's verification, or the
+          // automatic pass) moved the walk, even where a wizard serves every step at one address with
+          // the same Back / Next: each admission is a distinct page identity (the same identity is
+          // never admitted twice on a run) and both kinds are capped, so the count of admissions is
+          // part of the signature — a chain is not "the same page over and over".
+          const infoAdmitted = this.infoPagePassed.length + this.infoPageAutoPassed.length;
+          const sig = `${hostPath}|${fields.length}|${fillCount}|${btnCount}${infoAdmitted ? `|ip${infoAdmitted}` : ""}`;
           distinctPages.add(sig);
           repeatPageCounts.set(sig, (repeatPageCounts.get(sig) ?? 0) + 1);
           const seen = repeatPageCounts.get(sig) ?? 1;
@@ -11157,7 +11194,16 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         // above — each candidate's control is read back now, and only one that HOLDS the job's own
         // value for its key (outside the page's chrome) lifts the hold (noteInfoPageProof).
         if (this.infoProof && !this.infoProof.step) await this.proveInfoPage(steps);
-        if (this.infoProof && !(this.infoProof.step && steps.includes(this.infoProof.step))) {
+        // #279 — THE NEXT PAGE OF A CHAIN: the last pass led to a page that is simply another page
+        // (no form, nothing filed) and nothing of the job's was entered on it. If its way forward is
+        // a plain forward control, the network backstop is asked about THIS page exactly as about the
+        // first (a person's verification, or conditions 1-6 of the automatic pass, read fresh). The
+        // proof hold stays armed: with no pass the click is held and the page goes to a person.
+        const infoChainAsk = !!this.infoProof && this.infoProof.kind === "other"
+          && !(this.infoProof.step && steps.includes(this.infoProof.step))
+          && advanceField.fieldType === "button" && isInterstitialForwardLabel(advanceField.label);
+        if (infoChainAsk) this.debug?.event({ type: "info_page_chain_ask", page: pageCount, advance: String(advanceField.label ?? "").slice(0, 40) });
+        if (!infoChainAsk && this.infoProof && !(this.infoProof.step && steps.includes(this.infoProof.step))) {
           this.debug?.event({ type: "info_page_proof_missing", page: pageCount, advance: String(advanceField.label ?? "").slice(0, 40) });
           return {
             ...fail(steps, this.portalName, `the walk was about to press "${String(advanceField.label ?? "").slice(0, 40)}" without having entered any of this job's own data on the page.`, null, pageCount, portalNotices),
@@ -11167,7 +11213,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         // …and with the proof RECORDED, the walk leaves that page now: the proof is settled here, so a
         // later rollback of some other section's steps (an Accela contact bail) can never turn a
         // proved page into a false incident at the walk's end.
-        if (this.infoProof) {
+        if (this.infoProof && !infoChainAsk) {
           this.debug?.event({ type: "info_page_proof_settled", page: pageCount, field: String(this.infoProof.step?.field ?? "").slice(0, 40) });
           this.infoProofSettled = this.infoProof;
           this.infoProof = null;
@@ -11181,7 +11227,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         steps.push({
           action: "click",
           phase: "fill",
-          selector: interstitialAdvanceKey ? advanceField.selector : await this.recordedClickSelector(advanceField),
+          selector: interstitialAdvanceKey || infoChainAsk ? advanceField.selector : await this.recordedClickSelector(advanceField),
           note: `advance: ${advanceField.label || "next"}`,
         });
         // #344 — A HUMAN-VERIFIED INFORMATION PAGE: on the interstitial's forward click only (c2i'),
@@ -11196,7 +11242,12 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         const infoAdmissionsBefore = infoDoor && Array.isArray(infoDoor.infoPageAdmissions) ? infoDoor.infoPageAdmissions.length : 0;
         let infoPassTried = false;
         let infoShot: string | undefined;
-        let infoAdmitted: Array<{ passId: string; where: string }> = [];
+        let infoAdmitted: Array<{ passId: string; where: string; automatic?: boolean }> = [];
+        // #279 — AN OPENED AUTOMATIC SLOT (the replay's settle, shared: infoPageClickWatch): the click
+        // is watched from just before it to the settle, and the page, address and held requests kept.
+        const infoClick: { ask: InfoPagePassOpen | null; watch: InfoPageClickWatch | null; effects: InfoPageClickEffects | null; page: unknown; where: string; heldBefore: number; attempted: boolean } = {
+          ask: null, watch: null, effects: null, page: null, where: "", heldBefore: 0, attempted: false,
+        };
         const advBeforeUrl = typeof this.page.url === "function" ? String(this.page.url() ?? "") : "";
         const advBeforeFp = await this.pageFingerprint();
         const advBeforeSig = await advanceSignatureOf(this.page);
@@ -11213,21 +11264,59 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             // The element that was read first (#188, fieldClickLocator). An interstitial's forward
             // click (#344) keeps its selector lookup exactly as before: the information-page pass
             // below judges the control that lookup resolves, and that door is not changed here.
-            const loc = interstitialAdvanceKey ? await this.locator(advanceField.selector) : await this.fieldClickLocator(advanceField);
+            const loc = interstitialAdvanceKey || infoChainAsk ? await this.locator(advanceField.selector) : await this.fieldClickLocator(advanceField);
             if (!loc) throw new Error("advance selector unresolved");
             if (infoPassTried) {
               if (infoDoor && typeof infoDoor.closeInfoPagePass === "function") infoDoor.closeInfoPagePass();
-            } else if (interstitialAdvanceKey && infoDoor && typeof infoDoor.openInfoPagePass === "function") {
+            } else if ((interstitialAdvanceKey || infoChainAsk) && infoDoor && typeof infoDoor.openInfoPagePass === "function") {
               infoPassTried = true;
+              this.lastInfoAsk = null;
               infoShot = await this.askInfoPagePass(infoDoor as FilingBackstop, loc, advPrior, pageCount, signatureDone);
+              const asked = this.lastInfoAsk as InfoPagePassOpen | null;
+              if (asked && asked.opened && asked.automatic === true && asked.entryId) {
+                infoClick.ask = asked;
+                infoClick.page = this.page;
+                try { const u = new URL(String(this.page?.url() ?? "")); infoClick.where = `${u.origin}${u.pathname}`; } catch { infoClick.where = ""; }
+                infoClick.heldBefore = infoDoor && Array.isArray(infoDoor.infoPageRefusedRequests) ? infoDoor.infoPageRefusedRequests.length : 0;
+                infoClick.watch = watchInfoPageClick(this.page);
+              }
             }
             const gen = this.clickGeneration;
+            if (infoClick.ask) infoClick.attempted = true;
             await this.clickResilient(loc);
             if (this.clickGeneration !== gen) return; // retired mid-click; the walk owns the page
             await this.waitAfterClick(advBeforeUrl, advBeforeFp, advTabsBefore);
           });
         } finally {
+          // The admission awaits the backend's reservation: a short bounded wait, the slot still open.
+          if (infoClick.ask && infoClick.attempted && infoDoor) await waitForInfoPageAutoAdmission(infoDoor, infoAdmissionsBefore);
           if (infoPassTried && infoDoor) infoAdmitted = this.settleInfoPagePass(infoDoor as FilingBackstop, advStep, infoAdmissionsBefore, infoShot, pageCount);
+          if (infoClick.watch) infoClick.effects = infoClick.watch.stop();
+        }
+        // #279 (the replay's blocker, the same hole here): AN AUTOMATIC SLOT OPENED FOR THIS CLICK and
+        // the click went, but nothing was admitted through it — a page script turned it into a GET (same
+        // page or a popup), or the request was held — or the click also navigated the page / opened a
+        // page the pass does not admit. Its effect is UNKNOWN: the after-check runs on the clicked page
+        // and every page it opened, the review is locked, the incident is ALWAYS reported (the backend
+        // switches the page off for every job) and the walk stops. Never for a person's verified pass
+        // (its page after is judged by the after-check below).
+        const infoAsked = infoClick.ask;
+        if (infoAsked) {
+          const autoAdmitted = infoAdmitted.filter((a) => a.automatic);
+          const foreign = infoClick.effects ? foreignInfoPageClickEffects(infoClick.effects, autoAdmitted.map((a) => a.where)) : [];
+          if ((!infoAdmitted.length && (infoClick.attempted || foreign.length)) || (autoAdmitted.length && foreign.length)) {
+            const admittedToo = autoAdmitted.length > 0;
+            const why = await judgeInfoPageClickIncident(infoDoor, infoClick.page ?? this.page, infoClick.effects ?? { navs: [], popups: [], unwatched: true },
+              { admitted: admittedToo, held: admittedToo ? [] : infoPageHeldSince(infoDoor, infoClick.heldBefore), foreign });
+            this.infoProof = null;
+            const passes = admittedToo ? autoAdmitted.map((a) => ({ passId: a.passId, where: a.where })) : [{ passId: String(infoAsked.entryId ?? ""), where: infoClick.where }];
+            for (const p of passes) this.infoPageIncidents.push({ passId: p.passId, phase: "after", why, where: p.where });
+            this.debug?.event({ type: "info_page_incident", page: pageCount, phase: "after", automatic: true, unknownEffect: true, refusals: why.map((x) => this.scrubSecrets(x).slice(0, 160)) });
+            return {
+              ...fail(steps, this.portalName, infoPageClickIncidentMessage(why, admittedToo), null, pageCount, portalNotices),
+              stopReason: "info_page_incident",
+            };
+          }
         }
         if ((res as { timedOut?: boolean }).timedOut) {
           // (boundedClick has already retired the click still in flight.)
@@ -11264,39 +11353,94 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           const after = door && typeof door.checkInfoPageAfterClick === "function"
             ? await door.checkInfoPageAfterClick(this.page).catch((e: unknown) => ({ ok: false, refusals: [`the page after the click could not be read (${String((e as { message?: string })?.message ?? e).slice(0, 80)})`] }))
             : { ok: false, refusals: ["the network backstop cannot read the page after the click"] };
-          const nextInfoPage = !after.ok && (after as { nextInfoPage?: boolean }).nextInfoPage === true;
-          // THE PAGE AFTER, KEPT WITH THE RECORD (#279): its text (scrubbed, capped) and a masked
+          // #279 (owner ruling 2026-11-23): THREE outcomes. After an AUTOMATIC pass only FILED EVIDENCE
+          // on the page after is the incident; a page that is simply another page (no form, nothing
+          // filed) is not — the proof obligation is carried on, and that page is judged afresh at its
+          // own forward click. After a PERSON'S pass, a page that is neither a form nor another
+          // information page (#294) is an incident as on main (below). (A backstop that gives no
+          // outcome is read as before: ok or incident.)
+          const afterOutcome: InfoPageAfterClickOutcome = after.ok ? "form" : (after as { outcome?: InfoPageAfterClickOutcome }).outcome ?? "filed";
+          // The filed evidence first, then every refusal of the after-check (each rule that caught it).
+          const filedWhy = afterOutcome === "filed" && Array.isArray((after as { filed?: string[] }).filed) ? (after as { filed?: string[] }).filed! : [];
+          const afterWhy = [...new Set([...filedWhy, ...after.refusals])].slice(0, 8);
+          const automaticPass = infoAdmitted.some((a) => a.automatic);
+          // #294 — ANOTHER INFORMATION PAGE after a PERSON'S pass (the backstop says so only for a
+          // person's pass with nothing filed on the page after; never after an automatic pass).
+          const nextInfoPage = afterOutcome === "other" && !automaticPass && (after as { nextInfoPage?: boolean }).nextInfoPage === true;
+          // THE PAGE AFTER, KEPT WITH THE RECORD (#294): its text (scrubbed, capped) and a masked
           // screenshot, so a person can tell a second information page from a receipt.
           const afterText = redactCaptureText(this.scrubSecrets(String((after as { text?: string }).text ?? "")), 4000);
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const afterPg: any = this.page;
           const afterShot = after.ok || !afterPg || typeof afterPg.screenshot !== "function" ? undefined
             : await this.withSecretMask("info page after screenshot", (mask) => afterPg.screenshot({ fullPage: true, mask })).then((b) => (b ? Buffer.from(b as Buffer).toString("base64") : undefined)).catch(() => undefined);
-          this.debug?.event({ type: after.ok ? "info_page_after_click_ok" : nextInfoPage ? "info_page_next_information_page" : "info_page_incident", page: pageCount, phase: "after", refusals: after.refusals.slice(0, 6).map((x) => this.scrubSecrets(x).slice(0, 160)), ...(after.ok ? {} : { afterText, afterScreenshot: !!afterShot }) });
+          this.debug?.event({
+            type: afterOutcome === "form" ? "info_page_after_click_ok" : nextInfoPage ? "info_page_next_information_page" : afterOutcome === "filed" ? "info_page_incident" : afterOutcome === "other" ? "info_page_another_page" : "info_page_after_click_unread",
+            page: pageCount, phase: "after", automatic: automaticPass, refusals: afterWhy.map((x) => this.scrubSecrets(x).slice(0, 160)),
+            ...(after.ok ? {} : { afterText, afterScreenshot: !!afterShot }),
+          });
           if (!after.ok && afterShot) this.debug?.writeFile(`info-page-after-p${pageCount}.png`, Buffer.from(afterShot, "base64"));
-          if (nextInfoPage) {
-            // #279 (owner's option 1): ANOTHER INFORMATION PAGE, not a filing — the verification just
-            // used is KEPT (no incident). Nothing leaves this page unless a person verified it too
-            // (the backstop's NEXT INFORMATION PAGE hold): the walk goes on to it, its forward click
-            // is held and recorded as a candidate for a person (with its screenshot), or passed by
-            // its own verification. No proof of progress is asked here: that belongs to the page the
-            // last pass of the chain leads to.
-            for (const a of infoAdmitted) this.infoPageNextInfo.push({ passId: a.passId, where: a.where, afterText: afterText.slice(0, 1200) });
-          } else if (!after.ok) {
-            for (const a of infoAdmitted) this.infoPageIncidents.push({ passId: a.passId, phase: "after", why: after.refusals.slice(0, 6), where: a.where, afterText: afterText.slice(0, 1200) });
+          if (afterOutcome === "filed") {
+            this.infoProof = null;
+            for (const a of infoAdmitted) this.infoPageIncidents.push({ passId: a.passId, phase: "after", why: afterWhy, where: a.where, afterText: afterText.slice(0, 1200) });
+            const how = automaticPass
+              ? "on an information page it passed automatically (nothing to send)"
+              : "on the page a person verified";
+            const then = automaticPass
+              ? "automatic passing is switched off for that page until a named person re-enables it"
+              : "that verification is withdrawn";
             return {
-              ...fail(steps, this.portalName, `STOPPED AFTER A VERIFIED INFORMATION PAGE: the network backstop let "${String(advanceField.label ?? "").slice(0, 40)}" through on the page a person verified, and the page it led to ${after.refusals.slice(0, 3).map((r) => r.replace(/^the page after the click /, "")).join("; ")}. Nothing more was sent, nothing is recorded as filed, and that verification is withdrawn. The verified page may have filed — check the portal for this project before any run continues.`, null, pageCount, portalNotices),
+              ...fail(steps, this.portalName, `STOPPED AFTER ${automaticPass ? "AN AUTOMATICALLY PASSED" : "A VERIFIED"} INFORMATION PAGE: the network backstop let "${String(advanceField.label ?? "").slice(0, 40)}" through ${how}, and the page it led to ${afterWhy.slice(0, 3).map((r) => r.replace(/^the page after the click /, "")).join("; ")}. Nothing more was sent, nothing is recorded as filed, and ${then}. The page may have filed — check the portal for this project before any run continues.`, null, pageCount, portalNotices),
               stopReason: "info_page_incident",
             };
           }
-          // ROUND 3 — PROOF OF PROGRESS: the page read as an unfiled form; it must now TAKE THIS JOB'S
-          // OWN DATA before the run leaves it. The backstop holds everything but the run's own writes
-          // until a fill / select / check bound to one of the job's values is recorded there
+          if (afterOutcome === "unread") {
+            // FAIL CLOSED: a page after the click that could not be read was never judged — the same as a
+            // learn that died after the pass: an incident (a person's verification is withdrawn, an
+            // automatic pass switched off), exactly as before #279 for this case.
+            this.infoProof = null;
+            for (const a of infoAdmitted) this.infoPageIncidents.push({ passId: a.passId, phase: "after", why: afterWhy.length ? afterWhy : ["the page after the click could not be read"], where: a.where, afterText: afterText.slice(0, 1200) });
+            return {
+              ...fail(steps, this.portalName, `STOPPED AFTER ${automaticPass ? "AN AUTOMATICALLY PASSED" : "A VERIFIED"} INFORMATION PAGE: the network backstop let "${String(advanceField.label ?? "").slice(0, 40)}" through, and the page it led to could not be read. Nothing more was sent, nothing is recorded as filed, and ${automaticPass ? "automatic passing is switched off for that page until a named person re-enables it" : "that verification is withdrawn"}. The page may have filed — check the portal for this project before any run continues.`, null, pageCount, portalNotices),
+              stopReason: "info_page_incident",
+            };
+          }
+          if (nextInfoPage) {
+            // #294 (owner's option 1): ANOTHER INFORMATION PAGE, not a filing — the verification just
+            // used is KEPT (no incident; the backend makes it WAIT for a person's ruling on this page).
+            // Nothing leaves this page unless a person verified it too (the backstop's NEXT
+            // INFORMATION PAGE hold; never the automatic pass): the walk goes on to it, its forward
+            // click is held and recorded as a candidate for a person (with its screenshot), or passed
+            // by its own verification. No proof of progress is asked here: that belongs to the page
+            // the last pass of the chain leads to.
+            for (const a of infoAdmitted) this.infoPageNextInfo.push({ passId: a.passId, where: a.where, afterText: afterText.slice(0, 1200) });
+          } else if (afterOutcome === "other" && !automaticPass) {
+            // A PERSON'S pass led to a page that is not an application form, shows nothing filed and is
+            // not another information page (#294): the review page, an error, the same page again, a
+            // receipt with no number, an acknowledgement beside a small form. AN INCIDENT, exactly as
+            // on main e8c12060: the run stops behind the backstop's sticky lock and the verification is
+            // WITHDRAWN (with its may-have-filed warning). #294's wait cannot carry this stop: a person
+            // releases a wait only by verifying the page after (a candidate), and this page offers no
+            // forward control to read, is behind the lock (no candidate watch) and has no observed
+            // request to verify — a kept pass here could never be ruled on, so it is not kept.
+            this.infoProof = null;
+            for (const a of infoAdmitted) this.infoPageIncidents.push({ passId: a.passId, phase: "after", why: afterWhy, where: a.where, afterText: afterText.slice(0, 1200) });
+            return {
+              ...fail(steps, this.portalName, `STOPPED AFTER A VERIFIED INFORMATION PAGE: the network backstop let "${String(advanceField.label ?? "").slice(0, 40)}" through on the page a person verified, and the page it led to ${afterWhy.slice(0, 3).map((r) => r.replace(/^the page after the click /, "")).join("; ")}. Nothing more was sent, nothing is recorded as filed, and that verification is withdrawn. The verified page may have filed — check the portal for this project before any run continues.`, null, pageCount, portalNotices),
+              stopReason: "info_page_incident",
+            };
+          }
+          // ROUND 3 — PROOF OF PROGRESS: the page read as an unfiled form ("form"); it must now TAKE
+          // THIS JOB'S OWN DATA before the run leaves it. The backstop holds everything but the run's
+          // own writes until a fill / select / check bound to one of the job's values is recorded there
           // (applyFill reports it); leaving, ending or stopping first is the incident (learn()'s
-          // settleInfoPageProof).
+          // settleInfoPageProof). "other" (#279): the same hold is armed and the same proof lifts it,
+          // but a walk that goes no further is NOT an incident — nothing showed a filing.
+          // (#294: not on the NEXT INFORMATION PAGE — the proof belongs to the page the chain's last
+          // pass leads to.)
           if (!nextInfoPage) {
-            this.infoProof = { passes: [...infoAdmitted], page: pageCount, step: null, left: false, candidates: [] };
-            this.debug?.event({ type: "info_page_proof_pending", page: pageCount });
+            this.infoProof = { passes: infoAdmitted.map((a) => ({ passId: a.passId, where: a.where })), page: pageCount, step: null, left: false, candidates: [], kind: afterOutcome === "other" ? "other" : "form" };
+            this.debug?.event({ type: "info_page_proof_pending", page: pageCount, kind: this.infoProof.kind });
           }
         }
         if (!res.ok && !controlAbsent) {
@@ -11313,9 +11457,15 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           // STRUCTURE, NOT TEXT. advBeforeFp/advAfterFp include body-text length, so a page
           // that merely re-rendered a results panel reads as advanced — see advanceSignatureOf.
           const advAfterSig = await advanceSignatureOf(this.page);
+          // #279: the network backstop ADMITTED this click's one forward request off an information
+          // page (a person's verification or the automatic pass) and the page after it was read as not
+          // filed — the click went through, even when a wizard's next information page is built like
+          // the last one at the same address. (A portal that answered with the same page again is
+          // caught at that page's own forward click: the same identity is never admitted twice.)
           const movedForward = (advAfterUrl && advAfterUrl !== advBeforeUrl)
             || (!!advBeforeSig && !!advAfterSig && advAfterSig !== advBeforeSig)
-            || (!advBeforeSig && !!advAfterFp && advAfterFp !== advBeforeFp);
+            || (!advBeforeSig && !!advAfterFp && advAfterFp !== advBeforeFp)
+            || infoAdmitted.length > 0;
           if (!movedForward) {
             // A CONTROL THAT DID NOT MOVE THE PAGE MUST NOT BE CHOSEN AGAIN HERE.
             //
@@ -12492,16 +12642,21 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     let r: InfoPagePassOpen;
     // Round 5: the backstop awaits the backend's reservation at the admission itself.
     const reserveFn = this.reserveInfoPagePass;
-    const reserve = reserveFn ? (entryId: string, where: string) => reserveFn({ passId: entryId, where }) : undefined;
+    const reserve = reserveFn ? (entryId: string, where: string, meta?: { switchKey?: string }) => reserveFn({ passId: entryId, where, ...(meta && typeof meta.switchKey === "string" && meta.switchKey ? { switchKey: meta.switchKey } : {}) }) : undefined;
     try {
-      r = await door.openInfoPagePass(this.page, loc, { entries: this.infoPagePasses, run, reserve });
+      r = await door.openInfoPagePass(this.page, loc, { entries: this.infoPagePasses, run, reserve, ...(this.infoPageAuto ? { auto: this.infoPageAuto } : {}) });
     } catch (e) {
       r = { opened: false, refusals: [`the pass could not be asked (${String((e as { message?: string })?.message ?? e).slice(0, 80)})`], candidateWatch: false };
     }
+    this.lastInfoAsk = r;
     this.debug?.event({
       type: r.opened ? "info_page_pass_open" : "info_page_refused", page: pageCount, entryId: r.entryId, candidateWatch: r.candidateWatch,
       refusals: r.refusals.slice(0, 8).map((x) => this.scrubSecrets(String(x)).slice(0, 160)),
+      ...(r.automatic ? { automatic: true } : {}),
+      ...(Array.isArray(r.autoRefusals) ? { autoRefusals: r.autoRefusals.slice(0, 8).map((x) => this.scrubSecrets(String(x)).slice(0, 160)) } : {}),
     });
+    // #279: which conditions of the automatic pass failed — kept for the person the page goes to.
+    this.infoPageAutoRefusals = !r.opened && Array.isArray(r.autoRefusals) ? r.autoRefusals.slice(0, 8).map((x) => this.scrubSecrets(String(x)).slice(0, 200)) : [];
     // INVALIDATION BEFORE THE CLICK (proposal §4): a page a person verified at this host + path now
     // reads differently. The click is held exactly as on main; each such pass is an incident the
     // backend audits and withdraws, and the page as it is now becomes the fresh candidate.
@@ -12528,7 +12683,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
    *  record each verified page the click passed (the step object, so a rolled-back walk can never
    *  pass an unadmitted step off as admitted). Returns what this click passed (the caller then
    *  judges the page it led to). */
-  private settleInfoPagePass(door: FilingBackstop, advStep: RecipeStep, admissionsBefore: number, shot: string | undefined, pageCount: number): Array<{ passId: string; where: string }> {
+  private settleInfoPagePass(door: FilingBackstop, advStep: RecipeStep, admissionsBefore: number, shot: string | undefined, pageCount: number): Array<{ passId: string; where: string; automatic?: boolean }> {
     try { if (typeof door.closeInfoPagePass === "function") door.closeInfoPagePass(); } catch { /* the slot has its own closers */ }
     let take: InfoPageCandidateTake | null = null;
     try { take = typeof door.takeInfoPageCandidate === "function" ? door.takeInfoPageCandidate() : null; } catch { take = null; }
@@ -12559,6 +12714,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         evidence: infoPageEvidence(take.material, scrub),
         ...(shot ? { screenshotBase64: shot } : {}),
         ...(this.infoPageCandidateWithHistory ? { capturedWithHistory: true } : {}),
+        ...(this.infoPageAutoRefusals.length ? { autoRefusals: [...this.infoPageAutoRefusals] } : {}),
       };
       if (!this.infoPageCandidate || (!this.infoPageCandidate.observed && capture.observed)) this.infoPageCandidate = capture;
       this.debug?.event({ type: "info_page_candidate", page: pageCount, identity: take.digest.identitySha256.slice(0, 12), held: !!take.observed, screenshot: !!shot });
@@ -12567,13 +12723,19 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     if (admitted.length) {
       this.infoPassAdmittedSteps.add(advStep);
       for (const a of admitted) {
+        // #279: an AUTOMATIC pass is its own record (the backend wrote it at the admission, through
+        // the reserve hook) — never a use of a person's verification.
+        if (a.automatic) { this.infoPageAutoPassed.push({ passId: a.entryId, where: a.where }); continue; }
         this.infoPagePassed.push({ passId: a.entryId, where: a.where });
         // ON RECORD AT ONCE (round 2): the backend writes the use before the walk goes on.
         try { this.onInfoPagePassed?.({ passId: a.entryId, where: a.where }); } catch { /* the result still carries it */ }
       }
-      this.debug?.event({ type: "info_page_pass", page: pageCount, passes: admitted.map((a) => ({ passId: a.entryId, where: a.where })) });
+      const person = admitted.filter((a) => !a.automatic);
+      const automatic = admitted.filter((a) => a.automatic);
+      if (person.length) this.debug?.event({ type: "info_page_pass", page: pageCount, passes: person.map((a) => ({ passId: a.entryId, where: a.where })) });
+      if (automatic.length) this.debug?.event({ type: "info_page_auto_pass", page: pageCount, words: INFO_PAGE_AUTO_PASS_WORDS, passes: automatic.map((a) => ({ passId: a.entryId.slice(0, 17), where: a.where })) });
     }
-    return admitted.map((a) => ({ passId: a.entryId, where: a.where }));
+    return admitted.map((a) => ({ passId: a.entryId, where: a.where, ...(a.automatic ? { automatic: true } : {}) }));
   }
 
   /** A screenshot that may leave the process (vision planner, review verifier, bundle PNG) with
@@ -12708,6 +12870,29 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     const recorded = !!p.step && steps.includes(p.step)
       && infoPageProofOfProgressRefusals([this.infoProofStepOf(p.step)], this.infoPageProofValues).length === 0;
     if (recorded && !strayed) return result;
+    // #279 (owner ruling 2026-11-23): the page the pass led to was simply ANOTHER PAGE — it never read
+    // as a form, and nothing on it showed a filing. A walk that went no further (it was held there,
+    // or could not go on) is NOT an incident: no verification is withdrawn and no automatic pass is
+    // switched off. The backstop's hold stayed armed to the end, so nothing left that page.
+    // The walk is never a success from there, though: nothing of this job was entered after the
+    // information page, so a walk that went on to a review screen (or simply ended) recorded no
+    // application — it fails, with no final submit and no review reached, and nothing is withdrawn.
+    if (p.kind === "other" && !strayed) {
+      this.debug?.event({ type: "info_page_chain_ended", page: p.page, passes: p.passes.length, wasOk: result.ok === true });
+      this.infoProof = null;
+      if (result.ok !== true && result.reachedReview !== true && !steps.some((s) => s.isFinalSubmit === true)) return result;
+      const prior = String(result.message ?? "").slice(0, 240);
+      return {
+        ...result,
+        ok: false,
+        steps: steps.filter((s) => s.isFinalSubmit !== true),
+        finalSubmitRecorded: false,
+        reachedReview: false,
+        pauseReason: null,
+        stopReason: "info_page_no_progress",
+        message: `STOPPED AFTER AN INFORMATION PAGE: the network backstop let one request through on an information page, and the page it led to was not an application form — no record number or filed wording was on it, so no verification is withdrawn and no automatic pass is switched off, but the walk entered none of this job's own data after it, so nothing it recorded is an application. Nothing more was sent and nothing is recorded as filed. Check the portal for this project. (The walk said: ${prior})`,
+      };
+    }
     this.infoProof = null;
     this.infoProofSettled = null;
     const left = p.left || state === "left";

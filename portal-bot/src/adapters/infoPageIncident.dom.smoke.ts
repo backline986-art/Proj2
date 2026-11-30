@@ -7,6 +7,10 @@
 // verifiedInfoPageFromCandidate) is then live for every later walk. What the portal does with the
 // verified Next is chosen per walk by a cookie, so every walk passes the SAME verified page:
 //
+//   #279 x #294 (review blocker B1): after a PERSON'S pass, a page after that is neither a form nor
+//   another information page is an INCIDENT exactly as on main e8c12060 — the verification is
+//   withdrawn, so no other project re-uses it; the modes in HELD_279 below (no filed evidence on
+//   them) are asserted as incidents too, never as a kept pass.
 //   AFTER THE CLICK — the page the verified click leads to must read as an unfiled form. Each of
 //   these is an INCIDENT: the walk stops (stopReason "info_page_incident"), the pass is reported
 //   (infoPageIncidents, phase "after") for the backend to withdraw, the sticky lock is armed,
@@ -567,11 +571,32 @@ await Promise.all(Array.from({ length: 4 }, async () => {
   }
 }));
 
+// #279 x #294 (review blocker B1): these pages show NO FILED EVIDENCE (the review page, an error, the
+// same page, a receipt with no number or sent wording, an acknowledgement beside a small form) and are
+// not another information page (#294: no way forward). After a PERSON'S pass the rebased #279 stopped
+// on them and KEPT the pass with no wait, so the next project re-clicked it. #294's wait cannot carry
+// them (a person releases a wait only by verifying the page after, and these offer no forward request
+// to verify), so they are INCIDENTS exactly as on main e8c12060: the verification is withdrawn
+// (infoPages.test: the backend deletes it, so no other project re-uses it). Asserted below with every
+// other mode, plus that the stop is not the kept-pass stop.
+// KILL CHECK: restore the kept-pass branch in autoLearnAdapter (`afterOutcome === "other" &&
+// !automaticPass` returning info_page_no_progress with no incident) → every one of these FAILS.
+const HELD_279 = new Set([
+  "review", "error", "same", "list", "status", "iframe", "feedback", "confirmEdit", "confirmCertify",
+  "n5_contact_prefs", "n7_list_filters", "n11_aspx_shadow", "pq_aspx_copy", "pq_note", "pq_prefs", "pq_list",
+  "n4_wrongval", "n5_clear", "g_pqaspx", "clientid", "pq_list_ended", "r1_decimal",
+  "zzc_another", "zzc_more", "zzc_inqueue", "pq_list_bound",
+]);
 for (const mode of AFTER_MODES) {
   const w = results[mode];
   const p = posts(w);
   check(`after [${mode}]: the verified Next passed ONCE (its own multipart POST, carrying the submitter) and nothing else was sent`,
     p.length === 1 && p[0].startsWith(`POST ${P}/sg [`) && p[0].includes(NEXT) && (w.passed ?? []).length === 1, JSON.stringify({ posts: p, passed: w.passed }));
+  if (HELD_279.has(mode)) {
+    check(`after [${mode}] (#279 x #294, B1): no filed evidence and not another information page — still an INCIDENT after a person's pass (withdrawn), never the kept-pass stop`,
+      w.ok === false && w.stopReason === "info_page_incident" && (w.incidents ?? []).length === 1 && !/the verification stands/.test(w.message),
+      JSON.stringify({ ok: w.ok, stop: w.stopReason, incidents: w.incidents, message: w.message.slice(0, 300) }));
+  }
   check(`after [${mode}]: an INCIDENT — the walk stopped (info_page_incident), the pass reported for withdrawal (phase after)`,
     w.ok === false && w.stopReason === "info_page_incident" && /^STOPPED AFTER A VERIFIED INFORMATION PAGE/.test(w.message)
     && (w.incidents ?? []).length === 1 && w.incidents![0].passId === "pass-incident" && w.incidents![0].phase === "after",

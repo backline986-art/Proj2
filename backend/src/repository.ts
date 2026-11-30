@@ -124,7 +124,10 @@ import { annotateDraft, buildDraftTouch, recordDraftTouch } from "./draftLedger"
 import { logger } from "./logger";
 import { disarmDraftCreatingSubmit, draftContinuationGaps, draftSubmitStampForReplay, openPortalDraftFor, recordPortalDraft, DRAFT_SUBMIT_UNEXPECTED_ACTION, type ObservedDraft } from "./portalDraft";
 import { claimSignatureRequestApproval, runningJobSignatureRequestApprovalId } from "./signatureRequestApproval";
-import { deleteProjectInfoPages } from "./infoPages";
+import { deleteProjectInfoPages, infoPageAutoPassPriorProgress, infoPageAutoPassHeldKeys, infoPageProofValuesFor, recordInfoPagePassIncidents, reserveInfoPageAutoPass, switchInfoPageAutoPassOffInProcess } from "./infoPages";
+import { infoPageAutoPassIdentityOf, isInfoPageAutoPassId } from "../../shared/src/infoPageAutoPass";
+import { personVerifiedAuthorityHosts } from "./officialAuthorityHosts";
+import type { ReplayInfoPageAuto } from "../../portal-bot/src/adapters/recipeAdapter";
 import { nemSignatureState, nemStageIsResume } from "./signatureTrack";
 import { siteKey } from "../../portal-bot/src/draftCreated";
 import { safeRecordLink } from "../../portal-bot/src/adapters/submissionLedger";
@@ -11021,9 +11024,113 @@ export async function prepareSubmission(
             permitPath: track === "nem" ? null : resolvePermitPath(portalProject).path,
           })
         : null;
-      const replayOptions = { ...stageOptions, draftSubmitStamp, stagedReview, abortSignal: cancelSignal, ...(fixCapture ? { onHumanFixStep: fixCapture.onStep } : {}) };
+      // #279 (owner ruling 2026-11-24, "1 is yes") — THE AUTOMATIC INFORMATION-PAGE PASS ON REPLAY: what
+      // the network backstop needs to open the same one-time automatic slot a learn opens, read here once
+      // per attempt from the same ledger (infoPages): the authority's PERSON-verified domains (a utility
+      // recipe gets government hosts only), the address the recipe enters the portal on, the page switch
+      // keys switched off, the prior-progress reasons FOR THE AUTOMATIC PASS (this project without a
+      // person's allowance, and the client's shared portal session — each refuses), this job's own values
+      // (the proof of progress after a pass) and three hooks: the reservation at the admission (the only
+      // writer of the ledger row), an incident (audited; the page switched off for every job, in this
+      // process first if the write fails) and "the page after was judged". A PERSON'S verified page is
+      // never handed to replay. Unreadable = none at all: the terminal-page gate refuses as before.
+      const infoAuto = { reserved: [] as Array<{ passId: string; where: string; judged: boolean; incident: boolean }>, reported: new Set<string>() };
+      const infoAutoIncident = (inc: { passId: string; where: string; why: string[] }): void => {
+        const passId = String(inc?.passId ?? "");
+        infoAuto.reported.add(passId);
+        for (const r of infoAuto.reserved) if (r.passId === passId) r.incident = true;
+        try {
+          recordInfoPagePassIncidents(db, projectId, runId, [{ passId, phase: "after", why: (Array.isArray(inc?.why) ? inc.why : []).map((w) => String(w)).slice(0, 6), where: String(inc?.where ?? "") }]);
+        } catch (err) {
+          switchInfoPageAutoPassOffInProcess(infoPageAutoPassIdentityOf(passId));
+          logger.warn("prepare-submission", `automatic information-page incident not recorded (switched off in this process): ${err instanceof Error ? err.message : String(err)}`);
+        }
+      };
+      const infoPageAutoFor = (): ReplayInfoPageAuto | null => {
+        try {
+          const switchedOff = infoPageAutoPassHeldKeys(db); // B2: switched off, and held by a person's waiting pass
+          if (switchedOff === null) return null;
+          const entryUrl = String(recipe.portalUrl || "").trim();
+          if (!entryUrl) return null;
+          const side = recipe.scopeType === "utility" || track === "nem" ? "utility" : "ahj";
+          const verifiedAuthorityHosts = side === "ahj" && stagedProject.state && stagedProject.ahj ? personVerifiedAuthorityHosts(db, stagedProject.state, stagedProject.ahj) : [];
+          // A RE-STAGE (replay only — it only restricts): the project-wide reading skips this project's
+          // FAILED portal runs, but an earlier staging / replay run of this project on this side that
+          // recorded no filing may have left the portal session past the entry (an automatic pass it
+          // made included). Every one refuses, whatever its age; this run's own row does not count.
+          const ownEarlierRuns = ((): string[] => {
+            try {
+              const nem = side === "utility";
+              const n = db.query<{ permit_type: string | null; status: string | null; confirmation_number: string | null }>(
+                "SELECT permit_type, status, confirmation_number FROM portal_runs WHERE project_id = ? AND id != ?", [projectId, runId])
+                .filter((r) => (String(r.permit_type ?? "") === "nem") === nem && !String(r.confirmation_number ?? "").trim() && String(r.status ?? "") !== "submitted").length;
+              return n ? [`an earlier staging or replay run of this project on this side recorded no filing (${n}) — the portal session it left may already be past the entry`] : [];
+            } catch { return ["this project's earlier staging runs could not be read"]; }
+          })();
+          return {
+            verifiedAuthorityHosts,
+            entryUrls: [entryUrl],
+            switchedOff,
+            // Condition 8, per JOB: a staging replay starts the job's count; a headed retry after a pass
+            // gets no automatic pass at all (below).
+            priorInARow: 0,
+            priorPassed: [],
+            priorProgress: [...infoPageAutoPassPriorProgress(db, projectId, entryUrl, side), ...ownEarlierRuns],
+            proofValues: infoPageProofValuesFor(db, projectId, stagedProject, (p) => resolveRecipeFieldValues(db, p, identityPortal, track ?? null)),
+            reserve: (rec) => {
+              let why: string[];
+              try { why = reserveInfoPageAutoPass(db, rec); }
+              catch (err) { why = [`the automatic pass could not be recorded (${err instanceof Error ? err.message.slice(0, 80) : String(err).slice(0, 80)})`]; }
+              if (!why.length) infoAuto.reserved.push({ passId: String(rec?.passId ?? ""), where: String(rec?.where ?? ""), judged: false, incident: false });
+              return why;
+            },
+            reportIncident: infoAutoIncident,
+            judged: (passId) => { const r = infoAuto.reserved.find((x) => x.passId === String(passId ?? "") && !x.judged); if (r) r.judged = true; },
+          };
+        } catch { return null; }
+      };
+      // A pass the backstop ADMITTED (its ledger row written) whose page after was never judged — the
+      // replay threw, or ended before reading it — is an incident (fail closed: switched off).
+      // THE RESULT NAMES ITS INCIDENTS TOO (#279 review): the replay reports each through the hook AND
+      // lists it in its result (data.infoPageIncidents — on the result or any step's data). An incident
+      // the result names that no hook call recorded on this attempt — a click whose automatic pass
+      // admitted nothing, so nothing was ever `reserved` — is recorded here: the page is switched off for
+      // every job. An AUTOMATIC pass id only (a replay never withdraws a person's verification). A result
+      // that flags an incident (infoPageIncident) but names none and recorded none is audited, never
+      // left as a flag alone.
+      const infoAutoFromResult = (res: unknown): void => {
+        try {
+          const r = (res ?? {}) as { infoPageIncident?: unknown; infoPageIncidents?: unknown; data?: { infoPageIncident?: unknown; infoPageIncidents?: unknown }; steps?: Array<{ data?: { infoPageIncident?: unknown; infoPageIncidents?: unknown } } | null> };
+          const holders = [r, r.data, ...(Array.isArray(r.steps) ? r.steps.map((st) => st?.data) : [])].filter((x): x is { infoPageIncident?: unknown; infoPageIncidents?: unknown } => !!x && typeof x === "object");
+          let flagged = false;
+          for (const h of holders) {
+            if (h.infoPageIncident === true) flagged = true;
+            for (const inc of Array.isArray(h.infoPageIncidents) ? h.infoPageIncidents as Array<{ passId?: unknown; where?: unknown; why?: unknown }> : []) {
+              const passId = String(inc?.passId ?? "");
+              if (!isInfoPageAutoPassId(passId) || infoAuto.reported.has(passId)) continue;
+              infoAutoIncident({ passId, where: String(inc?.where ?? ""), why: (Array.isArray(inc?.why) ? inc.why as unknown[] : []).map((w) => String(w)).slice(0, 6) });
+            }
+          }
+          if (flagged && infoAuto.reported.size === 0) {
+            addAuditLog(db, projectId, "portal_bot", "network backstop", "portal.info_page_pass_incident", { passId: "", phase: "after", runId, why: ["the replay reported an information-page incident without naming the page — it could not be switched off; a person looks at the run"], withdrawn: false, automatic: true, switchedOff: false });
+            logger.warn("prepare-submission", "automatic information-page incident reported without a page name (not switched off)", { projectId, runId });
+          }
+        } catch (err) {
+          logger.warn("prepare-submission", `automatic information-page incidents in the result could not be read: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      };
+      const settleInfoAuto = (res?: unknown): void => {
+        infoAutoFromResult(res);
+        for (const r of infoAuto.reserved) {
+          if (r.judged || r.incident) continue;
+          infoAutoIncident({ passId: r.passId, where: r.where, why: ["the replay ended after an automatic pass without the page after it being judged"] });
+        }
+      };
+      const replayOptions = { ...stageOptions, draftSubmitStamp, stagedReview, abortSignal: cancelSignal, infoPageAuto: infoPageAutoFor(), ...(fixCapture ? { onHumanFixStep: fixCapture.onStep } : {}) };
       ledgerStagingLaunch(`staging replay (${track ?? "permit"} track, run ${runId})`, String(recipe.portalUrl || credentialUrl || ""));
-      result = await recipeStageRunner(boundRecipe, stagedProject, boundValues, docsByType, files, replayOptions);
+      let attemptResult: unknown = null;
+      try { result = await recipeStageRunner(boundRecipe, stagedProject, boundValues, docsByType, files, replayOptions); attemptResult = result; }
+      finally { settleInfoAuto(attemptResult); }
 
       // A BOT WALL MUST NOT BLOCK A FILING — RETRY WITH A REAL WINDOW.
       //
@@ -11053,17 +11160,30 @@ export async function prepareSubmission(
       const finalClickInResult = Boolean((result as { finalSubmitClicked?: unknown }).finalSubmitClicked)
         || (Array.isArray((result as { steps?: unknown[] }).steps)
           && ((result as { steps: Array<{ data?: { finalSubmitClicked?: unknown } }> }).steps).some((st) => st?.data?.finalSubmitClicked === true));
-      if (!result.ok && !draftClickReachedPortal && !stoppedFromOutside && !finalClickInResult && looksBotBlocked(stageFailureText(result)) && stageOptions.headless !== false
+      // Nor after an automatic information-page pass reached the portal (#279): the first browser's
+      // interview went past that page, so a second browser starts from a session that moved on.
+      // …or after an automatic pass's incident, admitted or not (#279 review): a click whose effect is
+      // unknown may have reached the portal, so a second browser never follows it.
+      const infoAutoReachedPortal = infoAuto.reserved.length > 0 || infoAuto.reported.size > 0;
+      if (!result.ok && !draftClickReachedPortal && !stoppedFromOutside && !finalClickInResult && !infoAutoReachedPortal && looksBotBlocked(stageFailureText(result)) && stageOptions.headless !== false
           && process.env.PORTAL_HEADED_RETRY !== "0") {
         logger.info("portal", "portal refused a headless browser at staging — retrying with a real window", {
           projectId, portal: portalLabel,
         });
         try {
           ledgerStagingLaunch(`staging replay (${track ?? "permit"} track, run ${runId}) — headed retry, a second browser; may leave a second draft`, String(recipe.portalUrl || credentialUrl || ""));
-          const headedResult = await recipeStageRunner(
-            boundRecipe, stagedProject, boundValues, docsByType, files,
-            { ...replayOptions, headless: false },
-          );
+          // The automatic pass is read again for the retry (the first attempt passed nothing).
+          const headedResult = await (async () => {
+            let retryResult: unknown = null;
+            try {
+              const got = await recipeStageRunner(
+                boundRecipe, stagedProject, boundValues, docsByType, files,
+                { ...replayOptions, infoPageAuto: infoPageAutoFor(), headless: false },
+              );
+              retryResult = got;
+              return got;
+            } finally { settleInfoAuto(retryResult); }
+          })();
           const before = Array.isArray((result as { steps?: unknown[] }).steps) ? (result as { steps: unknown[] }).steps.length : 0;
           const after = Array.isArray((headedResult as { steps?: unknown[] }).steps) ? (headedResult as { steps: unknown[] }).steps.length : 0;
           if (headedResult.ok || after > before) {

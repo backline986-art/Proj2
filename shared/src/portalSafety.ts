@@ -2362,11 +2362,68 @@ export function portalSafetyFactory() {
     return { readable: text.length > 0, fillable, terminal: typeof t.terminal === "boolean" ? t.terminal : null, text: text.slice(0, 20_000), formFields, frames, controlLabels };
   };
 
+  /**
+   * #279 — THE FORWARD CONTROL'S OWN FORM, READ FOR THE AUTOMATIC INFORMATION-PAGE PASS (condition 4,
+   * "only navigation", and condition 2's signature surface). Separate from infoPageIdentityInPage on
+   * purpose: its output is NOT part of the identity (changing that would void every verification).
+   * Returns the label of EVERY submit-capable control of the control's form (a <button> that is not
+   * type=button / reset, an input[type=submit|image]) — shown or not, enabled or not — and how many
+   * drawing surfaces (<canvas>: a signature pad) the page carries — in its OPEN SHADOW ROOTS too —
+   * and the text inside those shadow roots (the identity's textContent does not reach it; the
+   * automatic pass reads it with the page's text). A closed shadow root cannot be read by anyone.
+   * Anything unread refuses.
+   */
+  const infoPageNavControlsInPage = (control: Element | null | undefined): { ok: true; submitters: string[]; drawSurfaces: number; shadowText: string } | { ok: false; why: string } => {
+    try {
+      const d = (globalThis as { document?: Document }).document;
+      if (!d || !d.body || !control) return { ok: false, why: "no document or no control" };
+      const form = control.closest("form");
+      if (!form) return { ok: false, why: "the control has no form" };
+      const id = String(form.getAttribute("id") ?? "");
+      const typeOf = (el: Element): string => String(el.getAttribute("type") ?? "").trim().toLowerCase();
+      const isSubmitter = (el: Element): boolean => {
+        const t = el.tagName.toLowerCase();
+        if (t === "button") return !/^(button|reset)$/.test(typeOf(el));
+        return t === "input" && /^(submit|image)$/.test(typeOf(el));
+      };
+      const all = Array.from(d.querySelectorAll("button, input"));
+      const mine = all.filter((el) => isSubmitter(el) && (form.contains(el) ? !el.hasAttribute("form") || el.getAttribute("form") === id : !!id && el.getAttribute("form") === id));
+      if (!mine.includes(control)) return { ok: false, why: "the control is not a submit control of its own form" };
+      if (mine.length > 40) return { ok: false, why: "the form carries more than 40 submit controls" };
+      const submitters = mine.map((el) => String(controlLabelInPage(el) || "").replace(/\s+/g, " ").trim().slice(0, 80));
+      // Open shadow roots, every depth: their drawing surfaces and their text (script / style skipped).
+      let drawSurfaces = d.querySelectorAll("canvas").length;
+      const shadowParts: string[] = [];
+      let roots = 0;
+      const pending: Array<Document | ShadowRoot> = [d];
+      while (pending.length) {
+        const root = pending.shift() as Document | ShadowRoot;
+        for (const el of Array.from(root.querySelectorAll("*"))) {
+          const sr = (el as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot;
+          if (!sr) continue;
+          roots += 1;
+          if (roots > 400) return { ok: false, why: "the page carries more than 400 shadow roots" };
+          drawSurfaces += sr.querySelectorAll("canvas").length;
+          for (const n of Array.from(sr.childNodes)) {
+            if (n.nodeType === 1 && /^(script|style|noscript|template)$/i.test((n as Element).tagName)) continue;
+            shadowParts.push(String(n.textContent ?? ""));
+          }
+          pending.push(sr);
+        }
+      }
+      const shadowText = shadowParts.join(" ").replace(/\s+/g, " ").trim().slice(0, 20_000);
+      return { ok: true, submitters, drawSurfaces, shadowText };
+    } catch (e) {
+      return { ok: false, why: `the form's controls could not be read (${String((e as { message?: string })?.message ?? e).slice(0, 60)})` };
+    }
+  };
+
   return {
     INFO_PAGE_IDENTITY_VERSION,
     isInterstitialForwardLabel,
     infoPageIdentityInPage,
     infoPageAfterClickInPage,
+    infoPageNavControlsInPage,
     infoPageFieldChromeInPage,
     infoPageProofControlInPage,
     dismissalRefusalInPage,

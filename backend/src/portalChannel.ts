@@ -16,6 +16,8 @@
 // resolver avoids a circular import (repository imports this module, not vice versa).
 // (utilityIdentity is a leaf: it imports only permitPath's state parse.)
 import { foreignPowerClerkTenant } from "./utilityIdentity";
+import { registrableDomain } from "../../shared/src/registrableDomain";
+import { isPermitPlatformHost } from "../../shared/src/permitPlatformHosts";
 
 export type PortalChannel =
   | "api" // reserved — never selected in this build
@@ -446,49 +448,12 @@ export function isUtilityPlatformUrl(url: string | null | undefined): boolean {
 }
 
 // ── Permit-platform host knowledge (the OTHER direction of rule 5) ──────────────────────
-// Rule 5 is two-way: a permit track never launches a utility portal, AND a NEM track never
-// launches an AHJ permit portal. The second half had no predicate at all — the NEM chain took
-// the first URL any AHJ-keyed KB row offered, so a Coos Bay project's NEM stage could resolve
-// aca-oregon.accela.com. These are the permit-software VENDORS' own domains (a city's own .gov
-// domain is deliberately NOT here: municipal utilities file interconnections on .gov hosts too).
-const PERMIT_PLATFORM_HOSTS = [
-  "accela.com",            // Accela Citizen Access (aca-oregon, aca-prod/<agency>, …)
-  "tylerhost.net",         // Tyler EnerGov CSS (<city>-energovweb.tylerhost.net)
-  "iworq.net",             // iWorQ (<city>.portal.iworq.net)
-  "opengov.com",           // OpenGov / ViewPoint (<city>.portal.opengov.com)
-  "viewpointcloud.com",
-  "smartgovcommunity.com", // SmartGov
-  "citizenserve.com",
-  "mygovernmentonline.org", // MyGovernmentOnline (TX/LA/…) — one host, many jurisdictions
-  "avolvecloud.com",       // ProjectDox
-  "communitycore.com",
-  "bsaonline.com",
-  "permittrax.com",
-  "cloudpermit.com",
-  "permiteyes.us",
-  "civicgov4.com",
-  "govoutreach.com",
-  "mapsonline.net",        // PeopleGIS Simplicity
-  "aspgov.com",
-  "gosolarapp.org",        // SolarAPP+ — an AHJ permit, never an interconnection
-  "etrakit.net",
-  "mygov.us",              // MyGov (public.mygov.us/<city_st>/) — TX / OK small cities
-  "geocivix.com",          // Geocivix (<county>.geocivix.com) — Santa Fe County NM and others
-  // Vendors' marketing / hosting domains the lookup's portal door listed on its own (lookup-close-5
-  // MF2: two lists for one question — a page on a vendor's domain never vouches for a tenant).
-  "tylertech.com",         // Tyler Technologies (EnerGov's vendor)
-  "tylerportico.com",      // Tyler Portico (Tyler's hosted citizen services)
-  "govwelltech.com",       // GovWell
-  "cityview.com",          // CityView (Harris)
-  "clariti.com",           // Clariti
-  // The listed platforms' MARKETING domains (lookup-close-7 R3) — on the one list so the door asks
-  // isVendorRootOrMarketing of them; see VENDOR_MARKETING_DOMAINS.
-  "iworq.com", "bsasoftware.com", "centralsquare.com", "peoplegis.com", "avolvesoftware.com", "fullcircletech.com",
-];
+// The vendors' own domains: ONE list, in shared/src/permitPlatformHosts.ts (moved for #279 round 3 so
+// the automatic information-page pass asks the same question in shared code).
 export function isPermitPlatformUrl(url: string | null | undefined): boolean {
   const host = portalHostOf(url);
   if (!host) return false;
-  return PERMIT_PLATFORM_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+  return isPermitPlatformHost(host);
 }
 
 // ── A city's SELF-HOSTED permit portal (issue #128, rule 5) ─────────────────────────────
@@ -634,19 +599,9 @@ function isVendorOwnSiteHost(host: string): boolean {
   if (VENDOR_MARKETING_DOMAINS.includes(dom)) return true;
   return INSTANCE_ONLY_DOMAINS.includes(dom) && !isPathTenantedHost(host);
 }
-/** The organisation's domain of a host (co.marion.or.us keeps four labels, x.co.uk three). */
-export function registrableDomain(host: string): string {
-  const labels = String(host ?? "").toLowerCase().replace(/^www\./, "").split(".").filter(Boolean);
-  if (labels.length <= 2) return labels.join(".");
-  const tld = labels[labels.length - 1];
-  if (tld === "us" && labels.length >= 4 && /^[a-z]{2}$/.test(labels[labels.length - 2])) return labels.slice(-4).join(".");
-  // A three-label US locality (<town>.<st>.us: neighbortown.ma.us) is its own organisation — "<st>.us"
-  // is a public suffix, and reading it as the domain made every town in the state one site (a town's
-  // forms page "linked its own form" on another town's host; forms-find 2026-09-28).
-  if (tld === "us" && labels.length === 3 && /^[a-z]{2}$/.test(labels[1])) return labels.join(".");
-  if (/^[a-z]{2}$/.test(tld) && /^(?:co|com|gov|org|net|ac|govt)$/.test(labels[labels.length - 2])) return labels.slice(-3).join(".");
-  return labels.slice(-2).join(".");
-}
+/** The organisation's domain of a host (co.marion.or.us keeps four labels, x.co.uk three) — the one
+ *  definition lives in shared/src/registrableDomain.ts (#279). */
+export { registrableDomain };
 /** ONE definition of "a VENDOR's domain" — a permit-software platform's or a utility
  *  interconnection platform's — for the question "could this domain be the agency's own?": a link
  *  on a vendor's domain is never the organisation's own-domain link (lookup-close-5 MF2: the door

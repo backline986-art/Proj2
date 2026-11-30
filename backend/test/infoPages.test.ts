@@ -157,7 +157,7 @@ const stubLearn = () => ({
 // the attempts itself (report a use through the learner's own callback, throw, look bot-blocked…).
 type LearnInput = {
   infoPagePasses?: Array<{ id: string }>; infoPagePriorProgress?: boolean; onInfoPagePassed?: (p: { passId: string; where: string }) => void; infoPageProofValues?: Record<string, string>;
-  reserveInfoPagePass?: (p: { passId: string; where: string }) => ReadonlyArray<string> | Promise<ReadonlyArray<string>>;
+  reserveInfoPagePass?: (p: { passId: string; where: string; switchKey?: string }) => ReadonlyArray<string> | Promise<ReadonlyArray<string>>;
   infoPagePassUnavailable?: boolean;
 };
 let handedAll: LearnInput[] = [];
@@ -585,6 +585,201 @@ await check("#279 W7 A WAIT NEVER LAPSES WITH ITS PROJECT: deleting the project 
   assert.equal(a[0].project_id, null);
   assert.match(JSON.parse(a[0].details).reason, /waited for a person's ruling/);
   assert.ok(IP.liveInfoPagePasses(db).some((p) => p.id === untouched), "a pass with no wait on that project was withdrawn");
+});
+
+// #279 x #294, B2 — A PERSON'S WAIT OR WITHDRAWAL HOLDS THE AUTOMATIC PASS FOR THE SAME PAGE. Through
+// the real write paths: the learn's own reservation hook (carrying the page's switch key, as the
+// backstop reads it at the admission), #294's next-information report, the card's dismiss, a run's
+// after-click incident. Each case uses its own keys (the in-process off set is shared by the file).
+const hexOf = (seed: string): string => sha256Hex(seed);
+// (At a path of its own: W1's wait above came from a use that carried no switch key, so it holds its
+// whole PLACE — /permits/sfjsp — by the legacy rule, asserted in the WAIT case.)
+const autoRec = (key: string, exact: string, path = "/zz/b2-auto") => ({ passId: `auto:${key}`, identitySha256: key, exactSha256: exact, origin: ORIGIN, path, controlLabel: "Next", where: `${ORIGIN}${path}` });
+/** A learn that RESERVES the person's pass through the real hook (with the page's switch key), then
+ *  reports what the page after it read as. */
+const reservedThen = (passId: string, switchKey: string, then: Record<string, unknown>) => async (input: LearnInput) => {
+  const why = [...(await input.reserveInfoPagePass!({ passId, where: SFJSP, switchKey }))];
+  assert.deepEqual(why, [], `the person's use was not reserved: ${why.join("; ")}`);
+  return { ...stubLearn(), ...then };
+};
+await check("#279 B2 WAIT: while a person's pass waits, the automatic pass is refused (named) for its exact page AND for its switch key; another page is not; the release lifts it", async () => {
+  // KILL CHECK: delete the `held` refusal in reserveInfoPageAutoPass → the two refusals below fail.
+  const KEY = hexOf("b2-wait-switch-key");
+  const { P, passId } = await verifiedPage("B2 Wait First Page");
+  const exact = String(passRows().find((r) => r.id === passId)!.identity_sha256);
+  const nextText = "B2 Wait Second Page Your request is pending review. Continue";
+  const next = capture(material((m) => { m.title = "B2 Wait Second Page"; m.text = nextText; }));
+  scripted = [reservedThen(passId, KEY, { infoPageCandidate: next, infoPageNextInfo: [{ passId, where: SFJSP, afterText: nextText }] })];
+  await runLearn(fx.newProject());
+  assert.ok(IP.infoPagePassWaiting(db, passId), "the person's pass is not waiting");
+  assert.equal(fx.audits("portal.info_page_passed").filter((x) => JSON.parse(x.details).passId === passId && JSON.parse(x.details).switchKey === KEY).length, 1, "the use row does not carry the page's switch key");
+  // The exact page (same identity), seen under another switch key, and the same switch key with
+  // another exact identity (a rotating token): both refused, by name, nothing recorded.
+  const before = fx.audits("portal.info_page_auto_passed").length;
+  assert.deepEqual(IP.reserveInfoPageAutoPass(db, autoRec(hexOf("b2-wait-other-key"), exact)), [IP.INFO_PAGE_AUTO_PERSON_WAITING_REFUSAL]);
+  assert.deepEqual(IP.reserveInfoPageAutoPass(db, autoRec(KEY, hexOf("b2-wait-rotated-exact"))), [IP.INFO_PAGE_AUTO_PERSON_WAITING_REFUSAL]);
+  assert.equal(fx.audits("portal.info_page_auto_passed").length, before, "a refused automatic pass was recorded");
+  // The precheck's list carries both keys (the run's automatic option).
+  const held = IP.infoPageAutoPassHeldKeys(db)!;
+  assert.ok(held.includes(KEY) && held.includes(exact), JSON.stringify(held));
+  // …and the next learn is HANDED them (its automatic option's switchedOff list, the backstop's precheck).
+  // KILL CHECK: hand infoPageAutoPassSwitchedOff in autoLearn's infoPageAutoFor again → this fails.
+  await runLearn(fx.newProject());
+  const handedOff = ((handed as { infoPageAuto?: { switchedOff?: string[] } } | null)?.infoPageAuto?.switchedOff) ?? [];
+  assert.ok(handedOff.includes(KEY) && handedOff.includes(exact), `handed: ${JSON.stringify(handedOff)}`);
+  // Another page entirely: not held.
+  assert.deepEqual(IP.reserveInfoPageAutoPass(db, autoRec(hexOf("b2-wait-unrelated-key"), hexOf("b2-wait-unrelated-exact"))), []);
+  // LEGACY: W1's pass still waits, and its use carried no switch key — its whole place is held.
+  assert.ok(IP.infoPagePassWaiting(db, String(fx.audits("portal.info_page_next_information").map((x) => JSON.parse(x.details).passId)[0])), "W1's wait is gone (this case's setup changed)");
+  assert.deepEqual(IP.reserveInfoPageAutoPass(db, autoRec(hexOf("b2-wait-legacy-key"), hexOf("b2-wait-legacy-exact"), "/permits/sfjsp")), [IP.INFO_PAGE_AUTO_PERSON_WAITING_REFUSAL]);
+  // A named person verifies the page it led to (the release): the automatic pass is no longer held.
+  void P;
+  const R = String(db.get<{ project_id: string }>("SELECT project_id FROM portal_info_page_candidates WHERE identity_sha256 = ? AND status = 'open'", [next.identitySha256])!.project_id);
+  verifyFn(R, String(cand(R).find((x) => x.identity_sha256 === next.identitySha256)!.id), next.identitySha256);
+  assert.equal(IP.infoPagePassWaiting(db, passId), null);
+  assert.deepEqual(IP.reserveInfoPageAutoPass(db, autoRec(KEY, hexOf("b2-wait-rotated-exact"))), []);
+});
+await check("#279 B2 DECLINE: \"Not an information page\" on the page a person's pass led to also switches the AUTOMATIC pass off for that page (exact identity and switch key; generic reason; listed with its place; a named person re-enables)", async () => {
+  // KILL CHECK: delete the B2 switch-off in recordInfoPagePassIncidents → this check fails.
+  const KEY = hexOf("b2-decline-switch-key");
+  const { passId } = await verifiedPage("B2 Decline First Page");
+  const exact = String(passRows().find((r) => r.id === passId)!.identity_sha256);
+  const nextText = "B2 Decline Second Page We will contact you within 5 business days. Continue";
+  const next = capture(material((m) => { m.title = "B2 Decline Second Page"; m.text = nextText; }));
+  const R = fx.newProject();
+  scripted = [reservedThen(passId, KEY, { infoPageCandidate: next, infoPageNextInfo: [{ passId, where: SFJSP, afterText: nextText }] })];
+  await runLearn(R);
+  const nextCid = String(cand(R).find((x) => x.identity_sha256 === next.identitySha256)!.id);
+  IP.dismissInfoPageCandidate(db, R, nextCid, { dismissedBy: "Dana Dismisser", userId: "" });
+  assert.equal(db.query("SELECT id FROM portal_info_page_passes WHERE id = ?", [passId]).length, 0, "the person's pass was not withdrawn");
+  const off = IP.infoPageAutoPassSwitchedOff(db)!;
+  assert.ok(off.includes(KEY) && off.includes(exact), JSON.stringify(off));
+  assert.deepEqual(IP.reserveInfoPageAutoPass(db, autoRec(KEY, hexOf("b2-decline-rotated"))), ["automatic passing is switched off for this page until a named person re-enables it"]);
+  assert.deepEqual(IP.reserveInfoPageAutoPass(db, autoRec(hexOf("b2-decline-other-key"), exact)), ["automatic passing is switched off for this page until a named person re-enables it"]);
+  const rows = fx.audits("portal.info_page_auto_pass_off").filter((x) => [KEY, exact].includes(JSON.parse(x.details).identitySha256));
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every((x) => x.project_id === null && JSON.parse(x.details).reason === IP.INFO_PAGE_AUTO_OFF_PERSON_WITHDRAWN && !x.details.includes("Dana") && !x.details.includes("Decline Second Page")), JSON.stringify(rows.map((x) => x.details)));
+  const listed = IP.listInfoPageAutoPasses(db).find((x) => x.id === `auto:${KEY}`)!;
+  assert.equal(listed.status, "off");
+  assert.equal(listed.origin, ORIGIN);
+  IP.reenableInfoPageAutoPass(db, KEY, { by: "Rhea Reenabler", userId: "" });
+  assert.deepEqual(IP.reserveInfoPageAutoPass(db, autoRec(KEY, hexOf("b2-decline-rotated"))), []);
+});
+await check("#279 B2 INCIDENT: an after-click incident on a person's pass also switches the automatic pass off for that page; a before-click incident does not", async () => {
+  // KILL CHECK: delete the B2 switch-off in recordInfoPagePassIncidents → this check fails.
+  const KEY = hexOf("b2-incident-switch-key");
+  const { passId } = await verifiedPage("B2 Incident First Page");
+  const exact = String(passRows().find((r) => r.id === passId)!.identity_sha256);
+  scripted = [reservedThen(passId, KEY, { stopReason: "info_page_incident", infoPageIncidents: [{ passId, phase: "after", why: ["the page after the click reads as the review / terminal page"], where: SFJSP }] })];
+  await runLearn(fx.newProject());
+  assert.equal(db.query("SELECT id FROM portal_info_page_passes WHERE id = ?", [passId]).length, 0, "the person's pass was not withdrawn");
+  const off = IP.infoPageAutoPassSwitchedOff(db)!;
+  assert.ok(off.includes(KEY) && off.includes(exact), JSON.stringify(off));
+  assert.deepEqual(IP.reserveInfoPageAutoPass(db, autoRec(KEY, hexOf("b2-incident-rotated"))), ["automatic passing is switched off for this page until a named person re-enables it"]);
+  // Control: a BEFORE-click incident (the page drifted; nothing was sent) switches nothing off.
+  const b = await verifiedPage("B2 Before Incident Page");
+  const exactB = String(passRows().find((r) => r.id === b.passId)!.identity_sha256);
+  await runLearn(b.P, undefined, undefined, [{ passId: b.passId, phase: "before", why: ["the page's text changed"], where: SFJSP }]);
+  assert.ok(!IP.infoPageAutoPassSwitchedOff(db)!.includes(exactB), "a before-click incident switched the automatic pass off");
+});
+await check("#279 N4 (c): an AUTOMATIC id reported as leading to another information page is not trusted — it is an incident that switches that page off, and no wait is written", () => {
+  // KILL CHECK: delete the isInfoPageAutoPassId branch in recordInfoPageNextInformation → this check fails.
+  const K = hexOf("n4c-auto-next-info");
+  const P = fx.newProject();
+  IP.recordInfoPageNextInformation(db, P, "run-n4c", [{ passId: `auto:${K}`, where: SFJSP, afterText: "Second page. Continue" }]);
+  assert.ok(IP.infoPageAutoPassSwitchedOff(db)!.includes(K), "the automatic pass was not switched off");
+  assert.equal(fx.audits("portal.info_page_auto_pass_off").filter((x) => JSON.parse(x.details).identitySha256 === K).length, 1, "no off row on the ledger");
+  assert.equal(fx.audits("portal.info_page_next_information").filter((x) => JSON.parse(x.details).passId === `auto:${K}`).length, 0, "a wait was written for an automatic id");
+  const inc = fx.audits("portal.info_page_pass_incident").filter((x) => JSON.parse(x.details).passId === `auto:${K}`);
+  assert.equal(inc.length, 1);
+  assert.equal(JSON.parse(inc[0].details).automatic, true);
+});
+
+// #279 B2, review round 2 — A WAITING PASS REMOVED (a person's withdraw, or a project's deletion) and an
+// after-incident on a pass ALREADY GONE: the automatic pass's hold becomes an off switch ON THE LEDGER.
+// Asserted on the ledger rows only — infoPageAutoPassSwitchedOff also merges this process's in-memory set.
+const offRows = (keys: string[]) => fx.audits("portal.info_page_auto_pass_off").filter((x) => keys.includes(JSON.parse(x.details).identitySha256));
+/** A person's pass used with switch key KEY on a project whose run led to another information page: it waits. */
+const waitingPass = async (title: string, KEY: string) => {
+  const { P, passId } = await verifiedPage(title);
+  const exact = String(passRows().find((r) => r.id === passId)!.identity_sha256);
+  const nextText = `${title} Second Page Please read the steps below. Continue`;
+  const next = capture(material((m) => { m.title = `${title} Second Page`; m.text = nextText; }));
+  const R = fx.newProject();
+  scripted = [reservedThen(passId, KEY, { infoPageCandidate: next, infoPageNextInfo: [{ passId, where: SFJSP, afterText: nextText }] })];
+  await runLearn(R);
+  assert.ok(IP.infoPagePassWaiting(db, passId), "the person's pass is not waiting");
+  assert.deepEqual(IP.reserveInfoPageAutoPass(db, autoRec(KEY, hexOf(`${title} rotated`))), [IP.INFO_PAGE_AUTO_PERSON_WAITING_REFUSAL], "the wait does not hold the automatic pass (setup)");
+  return { P, R, passId, exact };
+};
+const assertHeldOff = (KEY: string, exact: string, title: string, mustNotCarry: string[]) => {
+  const rows = offRows([KEY, exact]);
+  assert.equal(rows.length, 2, `off rows on the ledger: ${JSON.stringify(rows.map((x) => x.details))}`);
+  assert.ok(rows.every((x) => x.project_id === null && JSON.parse(x.details).reason === IP.INFO_PAGE_AUTO_OFF_PERSON_WAIT_REMOVED && JSON.parse(x.details).origin === ORIGIN
+    && mustNotCarry.every((t) => !x.details.includes(t))), JSON.stringify(rows.map((x) => x.details)));
+  assert.deepEqual(IP.reserveInfoPageAutoPass(db, autoRec(KEY, hexOf(`${title} rotated`))), ["automatic passing is switched off for this page until a named person re-enables it"]);
+  assert.deepEqual(IP.reserveInfoPageAutoPass(db, autoRec(hexOf(`${title} other key`), exact)), ["automatic passing is switched off for this page until a named person re-enables it"]);
+  const listed = IP.listInfoPageAutoPasses(db).find((x) => x.id === `auto:${KEY}`)!;
+  assert.equal(listed.status, "off");
+  assert.equal(listed.origin, ORIGIN);
+  IP.reenableInfoPageAutoPass(db, KEY, { by: "Rhea Reenabler", userId: "" });
+  IP.reenableInfoPageAutoPass(db, exact, { by: "Rhea Reenabler", userId: "" });
+  assert.deepEqual(IP.reserveInfoPageAutoPass(db, autoRec(KEY, hexOf(`${title} rotated`))), []);
+};
+await check("#279 B2 r2 WITHDRAW: a person withdrawing a WAITING pass switches the automatic pass off for its page on the ledger (exact identity + switch key, generic reason, listed, re-enabled by a named person); withdrawing a pass that does not wait switches nothing off", async () => {
+  // KILL CHECK: drop the holdAutoPassForRemovedWaitingPass call in withdrawInfoPagePass → this check fails.
+  const KEY = hexOf("b2r2-withdraw-switch-key");
+  const { passId, exact } = await waitingPass("B2r2 Withdraw Page", KEY);
+  IP.withdrawInfoPagePass(db, passId, { by: "Wren Withdrawer", userId: "", reason: "zz private reason text" });
+  assertHeldOff(KEY, exact, "B2r2 Withdraw Page", ["zz private reason text", "Second Page"]);
+  // MUST-EXCLUDE: a pass used under a switch key but NOT waiting, withdrawn — no off row.
+  const KEY2 = hexOf("b2r2-withdraw-not-waiting-key");
+  const nw = await verifiedPage("B2r2 Not Waiting Page");
+  const exact2 = String(passRows().find((r) => r.id === nw.passId)!.identity_sha256);
+  scripted = [reservedThen(nw.passId, KEY2, {})];
+  await runLearn(fx.newProject());
+  assert.equal(IP.infoPagePassWaiting(db, nw.passId), null);
+  IP.withdrawInfoPagePass(db, nw.passId, { by: "Wren Withdrawer", userId: "", reason: "the page changed" });
+  assert.equal(offRows([KEY2, exact2]).length, 0, "withdrawing a pass that did not wait switched the automatic pass off");
+});
+await check("#279 B2 r2 DELETE: deleting the project a WAITING pass's wait was recorded on, or the project it was verified on, switches the automatic pass off for its page on the ledger", async () => {
+  // KILL CHECK: drop the holdAutoPassForRemovedWaitingPass calls in deleteProjectInfoPages → this check fails.
+  const KEY = hexOf("b2r2-delete-waited-key");
+  const a = await waitingPass("B2r2 Delete Waited Page", KEY);
+  fx.repo.deleteProject(db, a.R);
+  assert.equal(db.query("SELECT id FROM portal_info_page_passes WHERE id = ?", [a.passId]).length, 0, "the waiting pass outlived its project");
+  assertHeldOff(KEY, a.exact, "B2r2 Delete Waited Page", ["Second Page"]);
+  // The pass's OWN project (where it was verified) deleted while its wait sits on another project.
+  const KEYV = hexOf("b2r2-delete-verified-key");
+  const b = await waitingPass("B2r2 Delete Verified Page", KEYV);
+  fx.repo.deleteProject(db, b.P);
+  assert.equal(db.query("SELECT id FROM portal_info_page_passes WHERE id = ?", [b.passId]).length, 0, "the pass outlived the project it was verified on");
+  assertHeldOff(KEYV, b.exact, "B2r2 Delete Verified Page", ["Second Page"]);
+});
+await check("#279 B2 r2 GONE: an AFTER-click incident on a person's pass whose row is already gone switches the automatic pass off ON THE LEDGER by the switch keys its uses carried; a before-click one does not", async () => {
+  // KILL CHECK: drop the else-branch switch-off in recordInfoPagePassIncidents → this check fails
+  // (the page is off only in this process: no ledger row, lost at a restart).
+  const KEY = hexOf("b2r2-gone-switch-key");
+  const { passId } = await verifiedPage("B2r2 Gone Page");
+  scripted = [reservedThen(passId, KEY, {})];
+  await runLearn(fx.newProject());
+  IP.withdrawInfoPagePass(db, passId, { by: "Wren Withdrawer", userId: "", reason: "the page changed" });
+  assert.equal(offRows([KEY]).length, 0, "setup: a pass that did not wait was switched off at its withdraw");
+  await runLearn(fx.newProject(), undefined, undefined, [{ passId, phase: "after", why: ["the page after the click shows a confirmation number"], where: SFJSP }]);
+  const rows = offRows([KEY]);
+  assert.equal(rows.length, 1, "no off row on the ledger for the gone pass's switch key");
+  assert.equal(rows[0].project_id, null);
+  assert.equal(JSON.parse(rows[0].details).reason, IP.INFO_PAGE_AUTO_OFF_PERSON_WITHDRAWN);
+  assert.equal(JSON.parse(rows[0].details).origin, ORIGIN);
+  assert.equal(JSON.parse(rows[0].details).path, "/permits/sfjsp");
+  // Control: a BEFORE-click incident on a gone pass writes nothing.
+  const KEYB = hexOf("b2r2-gone-before-key");
+  const b = await verifiedPage("B2r2 Gone Before Page");
+  scripted = [reservedThen(b.passId, KEYB, {})];
+  await runLearn(fx.newProject());
+  IP.withdrawInfoPagePass(db, b.passId, { by: "Wren Withdrawer", userId: "", reason: "the page changed" });
+  await runLearn(fx.newProject(), undefined, undefined, [{ passId: b.passId, phase: "before", why: ["the page's text changed"], where: SFJSP }]);
+  assert.equal(offRows([KEYB]).length, 0, "a before-click incident on a gone pass switched the automatic pass off");
 });
 await check("an incident on a pass that is already gone is audited all the same (withdrawn: false)", async () => {
   const P = fx.newProject();
