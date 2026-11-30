@@ -338,6 +338,11 @@ interface StageOptions {
    *  open (at review, or at a failed step — then the window stays open for them; see runAdapter). The
    *  backend keeps them on the run; a person decides whether they go into the recipe. */
   onHumanFixStep?: (step: import("../../shared/src/types").RecipeStep) => void;
+  /** #279 (owner ruling 2026-11-24): what replay hands the network backstop so a recorded forward click
+   *  on an information page with nothing to send may pass 4(b) once, through the same one-time automatic
+   *  slot a learn opens (backend repository prepareSubmission; never a person's verified page). Absent =
+   *  never asked: the terminal-page gate refuses an information page as drift. */
+  infoPageAuto?: import("./adapters/recipeAdapter").ReplayInfoPageAuto | null;
 }
 
 // Headed, guided-manual staging leaves the browser OPEN at the review screen so the human
@@ -908,6 +913,7 @@ export async function stageWithRecipe(
     abortSignal: options.abortSignal ?? null,
     stallTimeoutMs: options.stallTimeoutMs,
     onHumanFixStep: options.onHumanFixStep,
+    infoPageAuto: options.infoPageAuto ?? null,
   }), project, files, options));
 }
 
@@ -1063,7 +1069,7 @@ export async function learnPortal(input: {
    *  the backend checks the verification's limits again and writes the use in one transaction
    *  (infoPages.reserveInfoPagePassUse). Refusals (empty = reserved); a refusal, a throw or none
    *  given holds the request exactly as on main. */
-  reserveInfoPagePass?: (p: { passId: string; where: string }) => ReadonlyArray<string> | Promise<ReadonlyArray<string>>;
+  reserveInfoPagePass?: (p: { passId: string; where: string; switchKey?: string }) => ReadonlyArray<string> | Promise<ReadonlyArray<string>>;
   /** #344 round 2: told at once of every information page the backstop admitted (the backend
    *  writes the use down before the walk goes on). */
   onInfoPagePassed?: (p: { passId: string; where: string }) => void;
@@ -1071,6 +1077,9 @@ export async function learnPortal(input: {
    *  page after a verified information page must HOLD one of them, in a control bound to its key,
    *  before the run leaves it. */
   infoPageProofValues?: Record<string, string>;
+  /** #279: the automatic information-page pass (backend autoLearn: the authority's person-verified
+   *  domains, the page identities switched off, the admission hook). null / absent = none. */
+  infoPageAuto?: import("./filingBackstop").InfoPageAutoOptions | null;
   // Equipment identity (inverterMake/inverterModel/moduleMake/moduleModel) for the
   // adapter's deterministic PV-spec combobox pass.
   equipment?: Record<string, string>;
@@ -1115,7 +1124,7 @@ export async function learnPortal(input: {
       input.onProgress?.({ phase: "page", pageCount: 0, maxPages: input.maxPages ?? 18, message: `Paused for a person: ${String(info.reason ?? "").slice(0, 200)}` });
     } catch { /* a notifier must never change the outcome */ }
   };
-  const adapter = new AutoLearnAdapter(input.portalName, input.planner, { parkMs: input.parkMs, credentialForUrl: input.credentialForUrl, noProgressBudgetMs: input.noProgressBudgetMs, maxPages: input.maxPages, budgetMs: input.budgetMs, docsByType: input.docsByType, beforeUpload: input.beforeUpload, uploadMode: input.uploadMode, policyProfile: input.policyProfile, bindableFields: input.bindableFields, onProgress: input.onProgress, onPark, equipment: input.equipment, certifiedAliases: input.certifiedAliases, contactIdentity: input.contactIdentity, siteContactIdentity: input.siteContactIdentity, siteIdentity: input.siteIdentity, targetRecordType: input.targetRecordType ?? null, allowFinalSubmit: input.allowFinalSubmit, hasBattery: input.hasBattery, allowConsentAccept: input.allowConsentAccept, continueDraft: input.continueDraft, signatureRequestApproval: input.signatureRequestApproval ?? null, runId: input.runId, infoPagePasses: input.infoPagePasses, infoPagePriorProgress: input.infoPagePriorProgress, infoPagePassUnavailable: input.infoPagePassUnavailable, reserveInfoPagePass: input.reserveInfoPagePass, onInfoPagePassed: input.onInfoPagePassed, infoPageProofValues: input.infoPageProofValues });
+  const adapter = new AutoLearnAdapter(input.portalName, input.planner, { parkMs: input.parkMs, credentialForUrl: input.credentialForUrl, noProgressBudgetMs: input.noProgressBudgetMs, maxPages: input.maxPages, budgetMs: input.budgetMs, docsByType: input.docsByType, beforeUpload: input.beforeUpload, uploadMode: input.uploadMode, policyProfile: input.policyProfile, bindableFields: input.bindableFields, onProgress: input.onProgress, onPark, equipment: input.equipment, certifiedAliases: input.certifiedAliases, contactIdentity: input.contactIdentity, siteContactIdentity: input.siteContactIdentity, siteIdentity: input.siteIdentity, targetRecordType: input.targetRecordType ?? null, allowFinalSubmit: input.allowFinalSubmit, hasBattery: input.hasBattery, allowConsentAccept: input.allowConsentAccept, continueDraft: input.continueDraft, signatureRequestApproval: input.signatureRequestApproval ?? null, runId: input.runId, infoPagePasses: input.infoPagePasses, infoPagePriorProgress: input.infoPagePriorProgress, infoPagePassUnavailable: input.infoPagePassUnavailable, reserveInfoPagePass: input.reserveInfoPagePass, onInfoPagePassed: input.onInfoPagePassed, infoPageProofValues: input.infoPageProofValues, infoPageAuto: input.infoPageAuto ?? null });
   let tmpStatePath: string | undefined;
   let leaveOpen = false;
   // Hold the login (#281: the second sign-in of 2026-11-23 was a LEARN on another utility's tenant),

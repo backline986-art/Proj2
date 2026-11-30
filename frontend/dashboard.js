@@ -10459,13 +10459,54 @@ function infoPagePassFilingWarningsHtml(list) {
   }).join("");
 }
 
+// #279 — the pages passed AUTOMATICALLY (nothing to send), beside the ones people verified. Always
+// "passed automatically", never "verified by"; a named person switches one off or back on.
+function infoPageAutoPassRowsHtml(list) {
+  const items = Array.isArray(list) ? list : [];
+  return items.slice(0, 200).map((a) => {
+    const off = a.status === "off";
+    return `
+    <article class="item ${off ? "warning" : "info"}" data-info-auto="${esc(a.id)}">
+      <div class="item-title"><span>${esc(a.origin)}${esc(a.path)}</span><span class="badge">${off ? "automatic pass switched off" : "passed automatically"}</span></div>
+      <p class="muted" style="font-size:12px">${esc(a.words || "")} · control <strong>${esc(a.controlLabel)}</strong> · ${esc(String(a.passCount || 0))} pass(es), last ${esc(String(a.lastPassedAt || "").slice(0, 10))} · identity ${esc(a.identityPrefix)}…</p>
+      ${off ? `<p class="muted" style="font-size:12px">Switched off ${esc(String(a.offAt || "").slice(0, 10))} by ${esc(a.offBy)}${a.offReason ? `: ${esc(a.offReason)}` : ""}. Every run holds this page for a person until a named person re-enables it.</p>` : ""}
+      <button class="secondary" data-info-auto-action="${off ? "reenable" : "switch-off"}" data-info-auto-id="${esc(a.id)}" style="font-size:12px">${off ? "Re-enable" : "Switch off"}</button>
+    </article>`;
+  }).join("");
+}
+
 async function loadInfoPagePasses() {
   const wrap = $("infoPagePasses");
   if (!wrap) return;
   let data;
   try { data = await api("/api/info-page-passes"); } catch (err) { wrap.innerHTML = `<p class="muted">${esc(err.message)}</p>`; return; }
   const passes = data.passes || [];
-  wrap.innerHTML = infoPagePassFilingWarningsHtml(data.filingWarnings) + infoPagePassRowsHtml(passes);
+  wrap.innerHTML = infoPagePassFilingWarningsHtml(data.filingWarnings) + infoPagePassRowsHtml(passes) + infoPageAutoPassRowsHtml(data.autoPasses);
+  wrap.querySelectorAll("button[data-info-auto-action]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const action = button.dataset.infoAutoAction === "reenable" ? "reenable" : "switch-off";
+      const auth = await authForDecision();
+      const name = namedPersonConsent(auth, action === "reenable"
+        ? "Re-enable the automatic pass for this information page? Runs may then pass it with no person while it has nothing to send."
+        : "Switch off the automatic pass for this information page? Every run then holds it for a person until a named person re-enables it.",
+        action === "reenable" ? "re-enabled this automatic pass" : "switched off this automatic pass", "a named person decides this");
+      if (name === null) return;
+      let reason = "";
+      if (action === "switch-off") {
+        reason = String(window.prompt("Why is it switched off? (required, up to 200 characters)", "") || "").trim();
+        if (!reason) { showMessage("A reason is required to switch an automatic pass off.", "warning"); return; }
+      }
+      button.disabled = true;
+      try {
+        const body = action === "reenable" ? { reenabledBy: name } : { switchedOffBy: name, reason: reason.slice(0, 200) };
+        await api(`/api/info-page-passes/auto/${encodeURIComponent(button.dataset.infoAutoId)}/${action}`, { method: "POST", body: JSON.stringify(body) });
+        loadInfoPagePasses();
+      } catch (err) {
+        showMessage(err.message, "error");
+        button.disabled = false;
+      }
+    });
+  });
   if ($("infoPagePassesCount")) $("infoPagePassesCount").textContent = `${passes.filter((p) => p.live === true).length} live`;
   wrap.querySelectorAll("button[data-info-withdraw]").forEach((button) => {
     button.addEventListener("click", async () => {

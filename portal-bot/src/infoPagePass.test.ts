@@ -785,6 +785,11 @@ console.log("\nGREP PINS");
     ["portal.info_page_may_have_filed", "ACT_MAY_HAVE_FILED", "recordInfoPagePassIncidents"],
     // Round 4: a deleted project's uses, kept for the expiry count — one writer: the project deletion.
     ["portal.info_page_pass_use_retained", "ACT_USE_RETAINED", "deleteProjectInfoPages"],
+    // #279: the automatic pass — recorded only at its admission, switched off only by its one writer
+    // (an incident or a named person), re-enabled only by a named person.
+    ["portal.info_page_auto_passed", "ACT_AUTO_PASSED", "reserveInfoPageAutoPass"],
+    ["portal.info_page_auto_pass_off", "ACT_AUTO_OFF", "switchInfoPageAutoPassOff"],
+    ["portal.info_page_auto_pass_reenabled", "ACT_AUTO_ON", "reenableInfoPageAutoPass"],
   ];
   for (const [literal, constant, writer] of ledger) {
     const namers = everything.filter((f) => fs.readFileSync(f, "utf8").includes(literal)).map(rel).sort();
@@ -818,7 +823,11 @@ console.log("\nGREP PINS");
   check("round 3: the learner lifts the proof-of-progress hold at exactly one place, after the shared proof predicate",
     lifts.length === 1 && /infoPageProofStepRefusals\(/.test(noteBody) && /\.infoPageProofGiven\(/.test(noteBody), `${lifts.length} lift(s)`);
   const replay = fs.readFileSync(path.join(root, "portal-bot/src/adapters/recipeAdapter.ts"), "utf8");
-  check("replay never opens one (learner-only in this change: replay stops as on main)", !/openInfoPagePass/.test(replay));
+  // #279 (owner ruling 2026-11-24, "1 is yes"): replay opens the door at exactly ONE place, only the
+  // AUTOMATIC slot — never a person's verified page (a literal `entries: []`, no person's reservation).
+  const replayOpens = replay.match(/\.openInfoPagePass\([^)]*\)/g) ?? [];
+  check("replay opens an information-page pass at exactly one place, the automatic one only: entries: [] and no person's reservation",
+    replayOpens.length === 1 && /entries: \[\]/.test(replayOpens[0]) && /auto:/.test(replayOpens[0]) && !/reserve\b/.test(replayOpens[0]), JSON.stringify(replayOpens));
   // Helm's review of #369 (S6): the stand-in's "no reading" reaches the learner through two forwards
   // the backend test's stubbed learner never crosses — each is pinned here, and the learner fails
   // closed (unavailable) when either is dropped.
@@ -831,7 +840,13 @@ console.log("\nGREP PINS");
     /new AutoLearnAdapter\([^;]*infoPagePassUnavailable:\s*input\.infoPagePassUnavailable/.test(runnerIndex));
   check("#366 S6: the learner is unavailable unless told otherwise (only an explicit false opens a pass or a card)",
     /this\.infoPagePassUnavailable = options\.infoPagePassUnavailable !== false;/.test(adapterSrc));
-  check("round 3: replay never lifts the proof hold either", !/infoPageProofGiven/.test(replay));
+  // #279: replay lifts the proof-of-progress hold at exactly one place too, after the same shared
+  // proof predicate (proveInfoAutoPage).
+  const replayLifts = replay.match(/\.infoPageProofGiven\(/g) ?? [];
+  const proveAt = replay.indexOf("private async proveInfoAutoPage(");
+  const proveBody = proveAt < 0 ? "" : replay.slice(proveAt, replay.indexOf("private infoAutoApprovedClickRefusal(", proveAt));
+  check("round 3 / #279: replay lifts the proof hold at exactly one place, after the shared proof predicate",
+    replayLifts.length === 1 && /infoPageProofStepRefusals\(/.test(proveBody) && /\.infoPageProofGiven\(/.test(proveBody), `${replayLifts.length} lift(s)`);
   const infoFiles = files.filter((f) => /infoPage/i.test(fs.readFileSync(f, "utf8")) && /allowApprovedFiling/.test(fs.readFileSync(f, "utf8")))
     .filter((f) => !/filingBackstop\.ts$|recipeAdapter\.ts$/.test(f)).map(rel);
   check("no info-page code path calls allowApprovedFiling", infoFiles.length === 0, JSON.stringify(infoFiles));

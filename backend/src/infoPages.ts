@@ -49,12 +49,15 @@ import { HttpError } from "./httpError";
 import { id as newId } from "./ids";
 import { nowIso } from "./time";
 import {
-  INFO_PAGE_IDENTITY_VERSION, infoPageAfterClickAckWording, infoPagePassExpiryRefusals, infoPageProjectValueRefusals, infoPageRequestRefusals, infoPageShapeRefusals, infoPageVerifyWarnings,
+  INFO_PAGE_IDENTITY_VERSION, infoPageAfterClickAckWording, infoPageJobValues, infoPagePassExpiryRefusals, infoPageProjectValueRefusals, infoPageRequestRefusals, infoPageShapeRefusals, infoPageVerifyWarnings,
   verifiedInfoPageFromCandidate,
   type InfoPageDigest, type InfoPageEvidence, type InfoPageObservedRequest, type InfoPagePrefixStep,
 } from "../../shared/src/infoPagePass";
+import { isPlannerSecretKey } from "./projectSecrets";
+import type { ProjectRecord } from "../../shared/src/types";
 import { isFilingOrPaymentRequest, isPayRequestUrl } from "../../shared/src/portalSafety";
-import type { InfoPageCandidateCapture, InfoPageCandidateRecord, InfoPageFilingWarning, InfoPageIncident, InfoPagePassFilingWarning, InfoPagePassRecord, InfoPageProjectSideState, VerifiedInfoPage } from "../../shared/src/types";
+import { INFO_PAGE_AUTO_PASS_WORDS, infoPageAutoPassIdentityOf, isInfoPageAutoPassId } from "../../shared/src/infoPageAutoPass";
+import type { InfoPageAutoPassListing, InfoPageCandidateCapture, InfoPageCandidateRecord, InfoPageFilingWarning, InfoPageIncident, InfoPagePassFilingWarning, InfoPagePassRecord, InfoPageProjectSideState, VerifiedInfoPage } from "../../shared/src/types";
 
 type Row = Record<string, unknown>;
 const s = (v: unknown): string => (v === null || v === undefined ? "" : String(v));
@@ -249,8 +252,10 @@ export function isCleanInfoPageHold(l: unknown): boolean {
   const passed = r.infoPagePassed as unknown[] | undefined;
   const incidents = r.infoPageIncidents as Array<{ phase?: string }> | undefined;
   const steps = r.steps as Array<{ action?: unknown }> | undefined;
+  // #279: a learn that passed an information page AUTOMATICALLY sent that page's request — never clean.
+  const autoPassed = r.infoPageAutoPassed as unknown[] | undefined;
   return r.stopReason === "backstop_abort" && !!cand && typeof cand === "object" && !!cand.observed
-    && !(Array.isArray(passed) && passed.length) && !(Array.isArray(incidents) && incidents.some((i) => i && i.phase === "after"))
+    && !(Array.isArray(passed) && passed.length) && !(Array.isArray(autoPassed) && autoPassed.length) &&!(Array.isArray(incidents) && incidents.some((i) => i && i.phase === "after"))
     && r.reachedReview !== true && !r.pauseReason && !r.continuedDraft
     && Array.isArray(steps) && !steps.some((st) => !st || typeof st !== "object" || WRITE_STEP.test(String(st.action ?? "")))
     && r.filledSomething !== true;
@@ -645,6 +650,13 @@ interface PriorProgressReasons {
  * A read error is a hard reason: an unknown never reassures.
  */
 export function infoPagePriorProgressReasons(db: AppDb, projectId: string, scopeType: Side, portalUrls: ReadonlyArray<string>): PriorProgressReasons {
+  return priorProgressReasonsOf(db, projectId, scopeType, portalUrls, "with-allowance");
+}
+
+/** The one reading behind infoPagePriorProgressReasons (a person's allowance lifts the LEARN reasons)
+ *  and infoPageAutoPassPriorProgress (#279 round 3, D: the automatic pass reads every learn reason,
+ *  WITHOUT the allowance — a person allowed one verified page, never automatic passes). */
+function priorProgressReasonsOf(db: AppDb, projectId: string, scopeType: Side, portalUrls: ReadonlyArray<string>, allowance: "with-allowance" | "ignore-allowance"): PriorProgressReasons {
   const hard: string[] = [];
   const learn: string[] = [];
   const side: Side = scopeType === "utility" ? "utility" : "ahj";
@@ -677,7 +689,7 @@ export function infoPagePriorProgressReasons(db: AppDb, projectId: string, scope
        ORDER BY rowid`,
       [projectId, ACT_LEARN_STARTED, ACT_LEARN_CLEAN, ACT_PASSED, ACT_ALLOWED_AGAIN]);
     const parsed = rows.map((r) => ({ rid: Number(r.rid), action: s(r.action), d: parse<Row>(r.details, {}), at: s(r.created_at).slice(0, 10) }));
-    const allowedAt = Math.max(0, ...parsed.filter((r) => r.action === ACT_ALLOWED_AGAIN && sideOf(r.d.scope) === side).map((r) => r.rid));
+    const allowedAt = allowance === "ignore-allowance" ? 0 : Math.max(0, ...parsed.filter((r) => r.action === ACT_ALLOWED_AGAIN && sideOf(r.d.scope) === side).map((r) => r.rid));
     const clean = new Set(parsed.filter((r) => r.action === ACT_LEARN_CLEAN).map((r) => s(r.d.startId)).filter(Boolean));
     for (const r of parsed) {
       if (r.rid <= allowedAt || r.action === ACT_ALLOWED_AGAIN || r.action === ACT_LEARN_CLEAN || !rowOnSide(r.d, side)) continue;
@@ -707,6 +719,97 @@ export function infoPagePriorProgress(db: AppDb, projectId: string, portalUrl: s
   const unreadable = r.hard.find((h) => h === INFO_PAGE_TRACKED_UNREADABLE || h === INFO_PAGE_PROGRESS_UNREADABLE);
   if (unreadable) throw new Error(unreadable);
   return r.hard.length > 0 || r.learn.length > 0;
+}
+
+/** How far back another project's run on the same portal host counts as sharing the session (B). */
+export const INFO_PAGE_SHARED_SESSION_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * #279 ROUND 3 — PRIOR PROGRESS FOR THE AUTOMATIC PASS ONLY (conditions 5): every reason the run may
+ * not be before its first entry, read by the backend. Empty = none. Never lifted by anything a
+ * person did for a VERIFIED page. Two halves:
+ *   D. THIS PROJECT: every reason of the prior-progress reading (a filing, a number, a draft, a stage
+ *      that reached review, paused or was interrupted, an earlier learn that did not end clean, an
+ *      earlier pass) — WITHOUT a person's "Allow once more for this project" (that allowance covers
+ *      one verified page, never automatic passes over that history).
+ *   B. THE SHARED SESSION: the portal session (cookies, the server-side interview) is kept per client
+ *      and portal host (repository portalProfileDir / autoLearn learnProfileName), so ANOTHER project
+ *      of the same client that, within the last 24 hours, ran a learn, replay or staging on the same
+ *      portal host that got past the entry and did not end in a recorded filing may have left an
+ *      interview the portal resumes here. Read from the backend's run records: a learn start with no
+ *      clean end (a learn ends clean only when it was held, untouched, at an information page), and
+ *      a portal run (staging / replay / reopen) with no confirmation number and not submitted. A run
+ *      whose host cannot be read counts (fail closed). Projects with no client share one profile and
+ *      count as one client.
+ * A read error is a reason (unread = refused). Reads only.
+ */
+export function infoPageAutoPassPriorProgress(db: AppDb, projectId: string, portalUrl: string, scopeType: Side, nowMs: number = Date.now()): string[] {
+  const out: string[] = [];
+  let host = "";
+  try { host = new URL(portalUrl).hostname.toLowerCase().replace(/^www\./, ""); } catch { host = ""; }
+  if (!host) return ["the portal's address could not be read, so its shared session could not be checked"];
+  // D — this project, the allowance ignored.
+  const own = priorProgressReasonsOf(db, projectId, scopeType, [portalUrl], "ignore-allowance");
+  for (const x of [...own.hard, ...own.learn]) out.push(`this project already made progress on this portal: ${x}`);
+  // B — this project's other track on the same host (siblings no longer count, 2026-11-24).
+  try {
+    const me = db.get<{ client_id: string | null }>("SELECT client_id FROM projects WHERE id = ?", [projectId]);
+    if (!me) return [...out, "this project could not be read, so the portal session it shares could not be checked"];
+    const since = new Date(nowMs - INFO_PAGE_SHARED_SESSION_MS).toISOString();
+    const hostOfUrl = (u: unknown): string => { try { return new URL(s(u)).hostname.toLowerCase().replace(/^www\./, ""); } catch { return ""; } };
+    const sameHost = (u: unknown): boolean => { const h = hostOfUrl(u); return !h || h === host; };
+    // This project's OTHER track on the same host (round-3 review note): a utility that takes its
+    // application inside the city's portal (the rule-5 carve-out) uses the same login there, so a
+    // learn of the other track that did not end clean counts as it would for a sibling.
+    {
+      const otherSide: Side = scopeType === "utility" ? "ahj" : "utility";
+      const rows = db.query<{ action: string; details: string }>(
+        "SELECT action, details FROM audit_logs WHERE project_id = ? AND action IN (?, ?) AND created_at >= ? ORDER BY rowid",
+        [projectId, ACT_LEARN_STARTED, ACT_LEARN_CLEAN, since]).map((r) => ({ action: s(r.action), d: parse<Row>(r.details, {}) }));
+      const clean = new Set(rows.filter((r) => r.action === ACT_LEARN_CLEAN).map((r) => s(r.d.startId)).filter(Boolean));
+      const unclean = rows.filter((r) => r.action === ACT_LEARN_STARTED && sideOf(r.d.scope) === otherSide && !clean.has(s(r.d.startId)) && sameHost(r.d.portalUrl)).length;
+      if (unclean) out.push(`this project's ${otherSide === "utility" ? "utility" : "permit"} track ran a learn on ${host} in the last 24 hours that did not end held, untouched, at an information page — the portal login it used is the same one`);
+    }
+    // (Sibling projects of the same client no longer count: owner ruling 2026-11-24, "Easier the better".)
+  } catch {
+    out.push("the other projects of this client could not be read, so the portal session it shares could not be checked");
+  }
+  return Array.from(new Set(out));
+}
+
+/**
+ * #344 round 3/4 — THIS JOB'S OWN VALUES (key → value), for the PROOF OF PROGRESS after an information
+ * page's pass: the keys whose value for this project is non-empty and differs from what a BLANK project
+ * of the same company, portal and track resolves to (per-job fields emptied; the id, client, state,
+ * AHJ, utility and account kept) — so a policy default ("0" stories, behind-the-meter), a company
+ * constant (licence, phone) or a per-job answer column never counts, and secrets never do (shared
+ * infoPageJobValues). Nothing the company or the defaults supply counts: a value the blank project
+ * resolves under ANY key, any field of the client record (its id included), the org's id, an id-shaped
+ * value or a key naming the company. `resolve` is the caller's own field resolver (the learn's, or the
+ * staging replay's), so both read the job's values exactly as they bind them. Unreadable = none (every
+ * admitted pass then ends as an incident). ONE helper for the learn (autoLearn) and the replay
+ * (repository prepareSubmission, #279). Reads only.
+ */
+export function infoPageProofValuesFor(db: AppDb, projectId: string, project: ProjectRecord, resolve: (p: ProjectRecord) => Record<string, string>): Record<string, string> {
+  try {
+    const values = resolve(project);
+    const blank: ProjectRecord = {
+      ...project, homeownerName: "", projectAddress: "", city: "", zip: "",
+      systemSizeDcKw: null, systemSizeAcKw: null, totalExportKw: null, parserSnapshot: {}, existingSystem: undefined,
+    };
+    const company: unknown[] = [project.clientId];
+    const collect = (v: unknown, depth: number): void => {
+      if (v === null || v === undefined) return;
+      if (typeof v === "string") {
+        company.push(v);
+        if (depth < 3 && /^\s*[[{]/.test(v)) { try { collect(JSON.parse(v), depth + 1); } catch { /* plain text */ } }
+      } else if (typeof v === "number") company.push(String(v));
+      else if (typeof v === "object" && depth < 3) for (const x of Object.values(v as Record<string, unknown>)) collect(x, depth + 1);
+    };
+    if (project.clientId) collect(db.get<Record<string, unknown>>("SELECT * FROM clients WHERE id = ?", [project.clientId]) ?? {}, 0);
+    collect(db.get<Record<string, unknown>>("SELECT org_id FROM projects WHERE id = ?", [projectId]) ?? {}, 0);
+    return infoPageJobValues(values, resolve(blank), isPlannerSecretKey, company);
+  } catch { return {}; }
 }
 
 /** What the project's card shows per side (round 2): the verified pages this project passed or was
@@ -1096,6 +1199,8 @@ export function withdrawInfoPagePass(db: AppDb, passId: string, input: { by: str
   db.transaction(() => {
     const r = db.get<Row>("SELECT * FROM portal_info_page_passes WHERE id = ?", [passId]);
     if (!r) throw new HttpError(404, "Verified information page not found.");
+    // B2 (review round 2): a WAITING pass withdrawn keeps the automatic pass off for its page.
+    holdAutoPassForRemovedWaitingPass(db, r, { actorType: "human", by: input.by, userId: input.userId });
     removeInfoPagePass(db, r, { projectId: null, actorType: "human", actor: input.by, action: "portal.info_page_pass_withdrawn", details: { reason: input.reason, byUserId: input.userId } });
   });
 }
@@ -1134,6 +1239,13 @@ export function recordInfoPageNextInformation(
   for (const r of Array.isArray(rows) ? rows.slice(0, 3) : []) {
     const passId = s(r?.passId).slice(0, 80);
     if (!passId) continue;
+    // A person's pass only: an automatic pass is never in this state (its page after is the automatic
+    // chain's) and has no pass row to wait. One reported here anyway is not trusted: fail closed, as
+    // an after-click incident (its page is switched off).
+    if (isInfoPageAutoPassId(passId)) {
+      recordInfoPagePassIncidents(db, projectId, runId, [{ passId, phase: "after", why: ["an automatic pass was reported as leading to another information page, a state only a person's pass may reach"], where: s(r?.where).slice(0, 200) }]);
+      continue;
+    }
     db.transaction(() => {
       // THE WAIT (Helm's review of #294): from this row on, the pass is not usable again until a person
       // rules on the page it led to (infoPagePassWaiting, asked at every admission).
@@ -1187,16 +1299,54 @@ export function recordInfoPagePassIncidents(db: AppDb, projectId: string | null,
     // keep a pass live after an incident (evidence never blocks the removal of authority).
     let where = s(inc?.where).slice(0, 200);
     let controlLabel = "";
+    // #279 FAIL CLOSED: an automatic pass's page is off in THIS process before anything is written —
+    // a ledger that cannot even open the transaction still never passes it again here.
+    if (isInfoPageAutoPassId(passId)) switchInfoPageAutoPassOffInProcess(infoPageAutoPassIdentityOf(passId));
+    // B2 — A PERSON'S PASS WITHDRAWN AFTER ITS CLICK (an after-click incident, or a person marking the
+    // page after it "not an information page": #294's decline comes through here) switches the
+    // AUTOMATIC pass off for the same page too — by its exact identity and by every switch key its
+    // uses carried — so an automatic pass never clicks a page a person's own pass was withdrawn on.
+    // Off in this process first (fail closed), then on the ledger below (a named person re-enables).
+    let personOffKeys: string[] = [];
+    if (phase === "after" && !isInfoPageAutoPassId(passId)) {
+      try { personOffKeys = personPassAutoKeys(db, passId); } catch { personOffKeys = []; }
+      for (const k of personOffKeys) switchInfoPageAutoPassOffInProcess(k);
+    }
     db.transaction(() => {
-      const r = db.get<Row>("SELECT * FROM portal_info_page_passes WHERE id = ?", [passId]);
       const afterText = phase === "after" ? s((inc as { afterText?: unknown })?.afterText).slice(0, 1200) : "";
       const details = { phase, why, runId: s(runId).slice(0, 120), where, ...(afterText ? { afterText } : {}) };
+      // #279: AN AUTOMATIC PASS'S INCIDENT switches automatic passing OFF for that page identity, for
+      // every job, until a named person re-enables it (it has no row of the pass table to withdraw).
+      if (isInfoPageAutoPassId(passId)) {
+        switchInfoPageAutoPassOff(db, infoPageAutoPassIdentityOf(passId), { actorType: "portal_bot", by: "network backstop", reason: `an incident ${phase} the click on a run`, why });
+        addAuditLog(db, projectId, "portal_bot", "network backstop", "portal.info_page_pass_incident", { passId, ...details, withdrawn: false, automatic: true, switchedOff: true });
+        return;
+      }
+      const r = db.get<Row>("SELECT * FROM portal_info_page_passes WHERE id = ?", [passId]);
       if (r) {
         if (!where) where = `${s(r.origin)}${s(r.path)}`;
         controlLabel = s(r.control_label);
+        // B2: the automatic pass for this page goes off with it (project-less, generic reason: rule 6).
+        if (phase === "after") {
+          const keys = personPassAutoKeys(db, passId, r);
+          for (const k of keys) {
+            switchInfoPageAutoPassOff(db, k, { actorType: "portal_bot", by: "network backstop", reason: INFO_PAGE_AUTO_OFF_PERSON_WITHDRAWN, origin: s(r.origin), path: s(r.path) });
+          }
+        }
         removeInfoPagePass(db, r, { projectId, actorType: "portal_bot", actor: "network backstop", action: "portal.info_page_pass_incident", details: { ...details, withdrawn: true } });
         withdrawn.push(passId);
       } else {
+        // B2 (review round 2): the pass row is already gone (withdrawn, or its project deleted, while
+        // this run was in flight) — the automatic pass still goes off ON THE LEDGER, not only in this
+        // process, by every switch key its uses carried (ACT_PASSED and the rows kept at a project's
+        // deletion: personPassAutoKeys with no row). Its exact identity went with the row.
+        if (phase === "after") {
+          let place: { origin: string; path: string } | null = null;
+          try { const u = new URL(where); place = { origin: u.origin, path: u.pathname }; } catch { place = null; }
+          for (const k of personOffKeys) {
+            switchInfoPageAutoPassOff(db, k, { actorType: "portal_bot", by: "network backstop", reason: INFO_PAGE_AUTO_OFF_PERSON_WITHDRAWN, ...(place ? place : {}) });
+          }
+        }
         addAuditLog(db, projectId, "portal_bot", "network backstop", "portal.info_page_pass_incident", { passId, ...details, withdrawn: false });
       }
     });
@@ -1299,12 +1449,17 @@ export function listInfoPagePassFilingWarnings(db: AppDb, orgId: string | null):
 export function deleteProjectInfoPages(db: AppDb, projectId: string): void {
   // ROUND 4 — THE EXPIRY COUNT NEVER DROPS: deleteProject deletes this project's audit rows after
   // this, so each pass it USED is first kept as a project-less row (infoPagePassUseCounts reads both).
-  const used = new Set<string>();
+  const used = new Map<string, Set<string>>();
   for (const u of db.query<{ details: string }>("SELECT details FROM audit_logs WHERE project_id = ? AND action = ?", [projectId, ACT_PASSED])) {
-    const passId = s(parse<Row>(u.details, {}).passId);
-    if (passId) used.add(passId);
+    const d = parse<Row>(u.details, {});
+    const passId = s(d.passId);
+    if (!passId) continue;
+    const keys = used.get(passId) ?? new Set<string>();
+    if (HEX64.test(s(d.switchKey))) keys.add(s(d.switchKey));
+    used.set(passId, keys);
   }
-  for (const passId of used) addAuditLog(db, null, "system", "project deletion", ACT_USE_RETAINED, { passId, projectId });
+  // B2: the switch keys the uses carried are kept with them (personPassSwitchKeys reads both rows).
+  for (const [passId, keys] of used) addAuditLog(db, null, "system", "project deletion", ACT_USE_RETAINED, { passId, projectId, ...(keys.size ? { switchKeys: Array.from(keys).slice(0, 8) } : {}) });
   // #279 — A WAIT NEVER LAPSES WITH ITS PROJECT (Helm's review of #294): a pass waiting on a page this
   // project's run reached is on hold only through this project's audit rows, which deleteProject
   // deletes after this, and its card goes with the candidates below. Fail closed: such a pass is
@@ -1316,11 +1471,16 @@ export function deleteProjectInfoPages(db: AppDb, projectId: string): void {
   }
   for (const passId of waitedHere) {
     const r = db.get<Row>("SELECT * FROM portal_info_page_passes WHERE id = ?", [passId]);
-    if (r) removeInfoPagePass(db, r, { projectId: null, actorType: "system", actor: "project deletion", action: "portal.info_page_pass_withdrawn", details: { reason: "it waited for a person's ruling on the page it led to, and the project that page was recorded on was deleted" } });
+    if (!r) continue;
+    // B2 (review round 2): nobody ruled — the automatic pass for this page stays off.
+    holdAutoPassForRemovedWaitingPass(db, r, { actorType: "system", by: "project deletion" });
+    removeInfoPagePass(db, r, { projectId: null, actorType: "system", actor: "project deletion", action: "portal.info_page_pass_withdrawn", details: { reason: "it waited for a person's ruling on the page it led to, and the project that page was recorded on was deleted" } });
   }
   const verified = db.query<Row>("SELECT id, pass_id FROM portal_info_page_candidates WHERE project_id = ? AND status = 'verified' AND pass_id <> ''", [projectId]);
   for (const c of verified) {
     const r = db.get<Row>("SELECT * FROM portal_info_page_passes WHERE id = ? AND source_candidate_id = ?", [s(c.pass_id), s(c.id)]);
+    // A pass verified on this project may wait on a page another project's run reached: the same hold.
+    if (r) holdAutoPassForRemovedWaitingPass(db, r, { actorType: "system", by: "project deletion" });
     if (r) removeInfoPagePass(db, r, { projectId: null, actorType: "system", actor: "project deletion", action: "portal.info_page_pass_withdrawn", details: { reason: "the project it was verified on was deleted" } });
   }
   db.run("DELETE FROM portal_info_page_candidates WHERE project_id = ?", [projectId]);
@@ -1411,11 +1571,13 @@ function passesWaitingOn(db: AppDb, candidateId: string): string[] {
  * reserved / recorded).
  */
 export function reserveInfoPagePassUse(
-  db: AppDb, projectId: string, runId: string, scope: Side, use: { passId: string; where: string },
+  db: AppDb, projectId: string, runId: string, scope: Side, use: { passId: string; where: string; switchKey?: string },
   opts: { nowMs?: number; admitted?: boolean } = {},
 ): string[] {
   const passId = s(use?.passId);
   const where = s(use?.where).slice(0, 200);
+  // B2: the page's SWITCH KEY as the backstop read it at the admission (a hash: place and shape only).
+  const switchKey = HEX64.test(s(use?.switchKey)) ? s(use?.switchKey) : "";
   return db.transaction(() => {
     if (opts.admitted !== true) {
       // The clock is read HERE, at the admission — never the hand-out's.
@@ -1445,7 +1607,7 @@ export function reserveInfoPagePassUse(
       const tracked = trackedNumberHardReason(db, projectId, scope === "utility" ? "utility" : "ahj", [where]);
       if (tracked) return [`the use could not be reserved (${tracked})`];
     }
-    addAuditLog(db, projectId, "portal_bot", "network backstop", ACT_PASSED, { runId, scope, passId, where });
+    addAuditLog(db, projectId, "portal_bot", "network backstop", ACT_PASSED, { runId, scope, passId, where, ...(switchKey ? { switchKey } : {}) });
     return [];
   });
 }
@@ -1478,4 +1640,248 @@ export function recordInfoPagePassUses(db: AppDb, projectId: string, runId: stri
   for (const p of Array.isArray(passed) ? passed : []) {
     reserveInfoPagePassUse(db, projectId, runId, scope, { passId: s(p.passId), where: s(p.where) }, { admitted: true });
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// #279 — THE AUTOMATIC PASS (owner ruling 2026-11-23: "can we just auto verify somehow, only when it
+// is not able to verify it comes to us?"). The network backstop passes an information page with
+// NOTHING TO SEND with no person (shared/src/infoPageAutoPass.ts, conditions 1-6 and the cap). It
+// is NEVER a row of portal_info_page_passes (that table is a person's verification and nothing
+// else); it lives in the audit ledger, by page identity, project-less (a project's deletion must
+// never switch a page back on), hashes, host, path and control label only (rule 6: no project, no
+// text, no values):
+//   ACT_AUTO_PASSED   one row per automatic admission — written at the admission itself
+//                     (reserveInfoPageAutoPass, the one writer), after the off switch is read again.
+//   ACT_AUTO_OFF      automatic passing switched OFF for that page identity, for every job: an
+//                     incident a run reported after it (the page after read as filed, the job's data
+//                     was never entered on the form it led to, or the learn died before it was judged),
+//                     or a named person (switchInfoPageAutoPassOff, the one writer).
+//   ACT_AUTO_ON       a NAMED PERSON re-enabled it (reenableInfoPageAutoPass, the one writer).
+// The latest of OFF / ON decides (infoPageAutoPassSwitchedOff); unreadable = every page is off.
+// ---------------------------------------------------------------------------------------------
+
+const ACT_AUTO_PASSED = "portal.info_page_auto_passed";
+const ACT_AUTO_OFF = "portal.info_page_auto_pass_off";
+const ACT_AUTO_ON = "portal.info_page_auto_pass_reenabled";
+
+// THE PAGE IDENTITY here is the SWITCH KEY (shared infoPagePass infoPageSwitchKey: host, path, title,
+// headings and form shape — no body text, no labels, no control names, no values, digits masked), so
+// a page whose view state, generated control names or signed-in company name change per load or per
+// account is switched off for every later load and every job (round 3, item C).
+//
+// FAIL CLOSED IN THIS PROCESS: an automatic pass switched off here is held in memory FIRST, then
+// written; if the write (or a run's incident record) throws, that page is still never passed
+// automatically again in this process (until a restart and a named person). Never authority to pass.
+const autoPassOffInProcess = new Set<string>();
+/** #279: switch automatic passing off for a page SWITCH KEY in this process only (the fail-closed
+ *  stand-in when the ledger write failed). */
+export function switchInfoPageAutoPassOffInProcess(identitySha256: string): void {
+  const identity = s(identitySha256);
+  if (HEX64.test(identity)) autoPassOffInProcess.add(identity);
+}
+
+/** The page SWITCH KEYS whose automatic pass is switched off now (the ledger, and any switched
+ *  off in this process whose write failed); null = the ledger could not be read (the caller hands the
+ *  run no automatic pass at all). Reads only. */
+export function infoPageAutoPassSwitchedOff(db: AppDb): string[] | null {
+  try {
+    const state = new Map<string, boolean>();
+    for (const r of db.query<{ action: string; details: string }>(
+      "SELECT action, details FROM audit_logs WHERE action IN (?, ?) ORDER BY rowid", [ACT_AUTO_OFF, ACT_AUTO_ON])) {
+      const identity = s(parse<Row>(r.details, {}).identitySha256);
+      if (HEX64.test(identity)) state.set(identity, r.action === ACT_AUTO_OFF);
+    }
+    for (const identity of autoPassOffInProcess) state.set(identity, true);
+    return Array.from(state.entries()).filter(([, off]) => off).map(([k]) => k);
+  } catch { return null; }
+}
+
+/**
+ * THE ADMISSION OF AN AUTOMATIC PASS: the network backstop awaits this (through the learner's
+ * infoPageAuto.reserve, autoLearn) the moment it would let the page's one request through. In ONE
+ * transaction the off switch is read again (switched off while the run was in flight refuses; an
+ * unreadable ledger refuses) and the pass is written. Returns the refusals (empty = recorded); a
+ * refusal or a throw holds the request exactly as before. THE ONLY WRITER OF ACT_AUTO_PASSED.
+ */
+export function reserveInfoPageAutoPass(
+  db: AppDb, rec: { passId: string; identitySha256: string; exactSha256?: string; origin: string; path: string; controlLabel: string; where: string },
+): string[] {
+  const identity = s(rec?.identitySha256);
+  if (!HEX64.test(identity) || s(rec?.passId) !== `auto:${identity}`) return ["the automatic pass could not be recorded (no page identity)"];
+  const exact = s(rec?.exactSha256);
+  return db.transaction(() => {
+    const off = infoPageAutoPassSwitchedOff(db);
+    if (off === null) return ["the automatic pass could not be recorded (the off switches could not be read)"];
+    // B2: switched off by its switch key — or, after a person's pass on this exact page was withdrawn
+    // after its click (an incident or a person's decline), by its exact identity.
+    if (off.includes(identity) || (HEX64.test(exact) && off.includes(exact))) return ["automatic passing is switched off for this page until a named person re-enables it"];
+    // B2 — A PERSON'S PASS FOR THIS PAGE WAITS for a person's ruling on the page it led to (#294): the
+    // automatic pass never clicks it meanwhile (same exact identity, same switch key, or — for a wait
+    // whose uses carried no switch key — the same place).
+    const held = infoPageAutoPassPersonHolds(db);
+    if (held === null) return ["the automatic pass could not be recorded (whether a person's verification of this page waits could not be read)"];
+    const place = `${s(rec?.origin)}${s(rec?.path)}`;
+    if ((HEX64.test(exact) && held.exact.includes(exact)) || held.keys.includes(identity) || (!!s(rec?.origin) && held.places.includes(place))) return [INFO_PAGE_AUTO_PERSON_WAITING_REFUSAL];
+    addAuditLog(db, null, "portal_bot", "network backstop", ACT_AUTO_PASSED, {
+      passId: `auto:${identity}`, identitySha256: identity, ...(HEX64.test(exact) ? { exactSha256: exact } : {}), origin: s(rec.origin).slice(0, 200), path: s(rec.path).slice(0, 200),
+      controlLabel: s(rec.controlLabel).slice(0, 80), where: s(rec.where).slice(0, 200),
+    });
+    return [];
+  });
+}
+
+/** The refusal an automatic pass gets while a PERSON'S verification of the same page waits (B2). */
+export const INFO_PAGE_AUTO_PERSON_WAITING_REFUSAL = "a person's verification of this page waits for a person's ruling on the page it led to — the automatic pass never clicks it meanwhile";
+/** The (generic — rule 6: no project, no page text, no name) reason on the off row a person's
+ *  withdrawn pass writes (B2). */
+export const INFO_PAGE_AUTO_OFF_PERSON_WITHDRAWN = "a person's verification of this page was withdrawn after its click (an incident, or the page after it was marked not an information page)";
+
+/** The (generic — rule 6) reason on the off row written when a person's pass is REMOVED while it waits
+ *  for a ruling on the page it led to (a person's withdraw, or its project's deletion): nobody ruled. */
+export const INFO_PAGE_AUTO_OFF_PERSON_WAIT_REMOVED = "a person's verification of this page was removed while it waited for a person's ruling on the page it led to (nobody ruled on that page)";
+
+/** B2 (review round 2) — A WAITING PASS REMOVED never lifts the automatic pass's hold without a ruling:
+ *  while it waited, infoPageAutoPassPersonHolds held the automatic pass for its page (it reads only
+ *  passes still on record). Before the delete, the hold is made an OFF switch — its exact identity and
+ *  every switch key its uses carried — through the one off-switch writer: project-less, generic
+ *  reason, with the page's place, listed so a named person can re-enable. A pass not waiting: nothing.
+ *  An unreadable wait reads as a wait (infoPagePassWaiting): off, fail closed. */
+function holdAutoPassForRemovedWaitingPass(db: AppDb, r: Row, by: { actorType: "human" | "system"; by: string; userId?: string }): void {
+  const passId = s(r.id);
+  if (!passId || isInfoPageAutoPassId(passId) || infoPagePassWaiting(db, passId) === null) return;
+  for (const k of personPassAutoKeys(db, passId, r)) {
+    switchInfoPageAutoPassOff(db, k, { actorType: by.actorType, by: by.by, reason: INFO_PAGE_AUTO_OFF_PERSON_WAIT_REMOVED, ...(by.userId ? { userId: by.userId } : {}), origin: s(r.origin), path: s(r.path) });
+  }
+}
+
+/** B2 — the automatic-pass keys of a PERSON'S pass: its exact identity (the row's identity_sha256,
+ *  the same digest as an automatic record's exactSha256) and every switch key its uses carried
+ *  (ACT_PASSED, and the rows kept when a project was deleted). Reads only. */
+function personPassAutoKeys(db: AppDb, passId: string, row?: Row | null): string[] {
+  const out = new Set<string>();
+  const r = row ?? db.get<Row>("SELECT identity_sha256 FROM portal_info_page_passes WHERE id = ?", [passId]);
+  if (r && HEX64.test(s(r.identity_sha256))) out.add(s(r.identity_sha256));
+  for (const k of personPassSwitchKeys(db, passId)) out.add(k);
+  return Array.from(out);
+}
+function personPassSwitchKeys(db: AppDb, passId: string): string[] {
+  const out = new Set<string>();
+  for (const u of db.query<{ details: string }>("SELECT details FROM audit_logs WHERE action IN (?, ?)", [ACT_PASSED, ACT_USE_RETAINED])) {
+    const d = parse<Row>(u.details, {});
+    if (s(d.passId) !== passId) continue;
+    if (HEX64.test(s(d.switchKey))) out.add(s(d.switchKey));
+    for (const k of Array.isArray(d.switchKeys) ? d.switchKeys as unknown[] : []) if (HEX64.test(s(k))) out.add(s(k));
+  }
+  return Array.from(out);
+}
+
+/**
+ * B2 — WHAT A PERSON'S WAITING PASS HOLDS FROM THE AUTOMATIC PASS: every pass still on record whose
+ * latest next-information row (#294) has no "released" ruling after it — its exact identity, its
+ * switch keys and, for a wait none of whose uses carried a switch key (a use from before B2), its
+ * place (origin + path: broader, on purpose). null = the ledger could not be read (refuse). Reads only.
+ */
+export function infoPageAutoPassPersonHolds(db: AppDb): { exact: string[]; keys: string[]; places: string[] } | null {
+  try {
+    const wait = new Map<string, boolean>();
+    for (const r of db.query<{ action: string; details: string }>(
+      "SELECT action, details FROM audit_logs WHERE action IN (?, ?) ORDER BY rowid", [ACT_NEXT_INFO, ACT_NEXT_INFO_RULED])) {
+      const d = parse<Row>(r.details, {});
+      const passId = s(d.passId);
+      if (!passId) continue;
+      if (s(r.action) === ACT_NEXT_INFO) wait.set(passId, true);
+      else if (s(d.ruling) === "released") wait.set(passId, false);
+    }
+    const exact = new Set<string>();
+    const keys = new Set<string>();
+    const places = new Set<string>();
+    for (const [passId, waiting] of wait) {
+      if (!waiting) continue;
+      const r = db.get<Row>("SELECT identity_sha256, origin, path FROM portal_info_page_passes WHERE id = ?", [passId]);
+      if (!r) continue;
+      if (HEX64.test(s(r.identity_sha256))) exact.add(s(r.identity_sha256));
+      const sk = personPassSwitchKeys(db, passId);
+      for (const k of sk) keys.add(k);
+      if (!sk.length) places.add(`${s(r.origin)}${s(r.path)}`);
+    }
+    return { exact: Array.from(exact), keys: Array.from(keys), places: Array.from(places) };
+  } catch { return null; }
+}
+
+/** B2 — the keys handed to a run with its automatic option (the precheck's `switchedOff` list): the
+ *  pages switched off, plus every page a person's waiting pass holds (exact identity and switch
+ *  key). null = unreadable (the run is handed no automatic pass). The reservation asks again. */
+export function infoPageAutoPassHeldKeys(db: AppDb): string[] | null {
+  const off = infoPageAutoPassSwitchedOff(db);
+  const held = infoPageAutoPassPersonHolds(db);
+  if (off === null || held === null) return null;
+  return Array.from(new Set([...off, ...held.exact, ...held.keys]));
+}
+
+/** AUTOMATIC PASSING SWITCHED OFF for one page identity, for every job, until a named person
+ *  re-enables it: by an incident a run reported (actorType portal_bot) or by a named person.
+ *  Project-less on purpose. THE ONLY WRITER OF ACT_AUTO_OFF. `origin` / `path` (B2): the page's place,
+ *  for the listing, when the page was never passed automatically (a person's withdrawn pass). */
+export function switchInfoPageAutoPassOff(
+  db: AppDb, identitySha256: string,
+  input: { actorType: "portal_bot" | "human" | "system"; by: string; reason: string; why?: string[]; userId?: string; origin?: string; path?: string },
+): void {
+  const identity = s(identitySha256);
+  if (!HEX64.test(identity)) throw new HttpError(400, "No such information page.");
+  // In memory FIRST: a write that throws still leaves the page off in this process (fail closed).
+  autoPassOffInProcess.add(identity);
+  addAuditLog(db, null, input.actorType, s(input.by).slice(0, 120) || "network backstop", ACT_AUTO_OFF, {
+    identitySha256: identity, passId: `auto:${identity}`, reason: s(input.reason).slice(0, 240),
+    why: (Array.isArray(input.why) ? input.why : []).map((w) => maskDigits(w).slice(0, 240)).slice(0, 6),
+    ...(input.userId ? { byUserId: s(input.userId) } : {}),
+    ...(input.origin ? { origin: s(input.origin).slice(0, 200), path: s(input.path).slice(0, 200) } : {}),
+  });
+}
+
+/** A NAMED PERSON re-enables automatic passing for a page that was switched off. Refused for a name
+ *  that is not a person's (isInfoPageDeciderName) and for a page that is not switched off. THE ONLY
+ *  WRITER OF ACT_AUTO_ON. */
+export function reenableInfoPageAutoPass(db: AppDb, identitySha256: string, input: { by: string; userId: string }): void {
+  const identity = s(identitySha256);
+  if (!HEX64.test(identity)) throw new HttpError(400, "No such information page.");
+  if (!isInfoPageDeciderName(input.by)) throw new HttpError(403, "Only a named person can re-enable automatic passing.");
+  db.transaction(() => {
+    const off = infoPageAutoPassSwitchedOff(db);
+    if (off === null) throw new HttpError(409, "The off switches could not be read.");
+    if (!off.includes(identity)) throw new HttpError(409, "Automatic passing is not switched off for this page.");
+    addAuditLog(db, null, "human", s(input.by).slice(0, 120), ACT_AUTO_ON, { identitySha256: identity, passId: `auto:${identity}`, byUserId: s(input.userId) });
+  });
+  autoPassOffInProcess.delete(identity);
+}
+
+/** The automatic passes, as listed beside the passes people verified: one row per page identity,
+ *  ALWAYS worded INFO_PAGE_AUTO_PASS_WORDS (never "verified by"), with whether it is switched off,
+ *  by whom and why. Places, labels and dates only. Reads only. */
+export function listInfoPageAutoPasses(db: AppDb): InfoPageAutoPassListing[] {
+  const by = new Map<string, InfoPageAutoPassListing>();
+  const blank = (identity: string): InfoPageAutoPassListing => ({
+    id: `auto:${identity}`, origin: "", path: "", controlLabel: "", identityPrefix: identity.slice(0, 12), firstPassedAt: "", lastPassedAt: "",
+    passCount: 0, status: "on", words: INFO_PAGE_AUTO_PASS_WORDS, offAt: "", offBy: "", offReason: "", reenabledAt: "", reenabledBy: "",
+  });
+  for (const r of db.query<{ action: string; actor_name: string; details: string; created_at: string }>(
+    "SELECT action, actor_name, details, created_at FROM audit_logs WHERE action IN (?, ?, ?) ORDER BY rowid", [ACT_AUTO_PASSED, ACT_AUTO_OFF, ACT_AUTO_ON])) {
+    const d = parse<Row>(r.details, {});
+    const identity = s(d.identitySha256);
+    if (!HEX64.test(identity)) continue;
+    const e = by.get(identity) ?? blank(identity);
+    if (r.action === ACT_AUTO_PASSED) {
+      e.origin = s(d.origin); e.path = s(d.path); e.controlLabel = s(d.controlLabel);
+      if (!e.firstPassedAt) e.firstPassedAt = s(r.created_at);
+      e.lastPassedAt = s(r.created_at);
+      e.passCount += 1;
+    } else if (r.action === ACT_AUTO_OFF) {
+      e.status = "off"; e.offAt = s(r.created_at); e.offBy = s(r.actor_name); e.offReason = s(d.reason); e.reenabledAt = ""; e.reenabledBy = "";
+      // B2: a page switched off by a person's withdrawn pass may never have been passed automatically.
+      if (!e.origin && s(d.origin)) { e.origin = s(d.origin); e.path = s(d.path); }
+    } else {
+      e.status = "on"; e.reenabledAt = s(r.created_at); e.reenabledBy = s(r.actor_name);
+    }
+    by.set(identity, e);
+  }
+  return Array.from(by.values()).sort((a, b) => (b.lastPassedAt || b.offAt).localeCompare(a.lastPassedAt || a.offAt)).slice(0, 200);
 }

@@ -50,7 +50,9 @@ import { ensurePlanSetSplit } from "./docSplitter";
 import { addAuditLog } from "./audit";
 import { HttpError } from "./httpError";
 import { projectClassHoldReason } from "./projectClassHold";
-import { expiredInfoPagePassFor, infoPagePriorProgress, isCleanInfoPageHold, liveInfoPagePasses, recordInfoPageCandidate, recordInfoPageHeldVerified, recordInfoPageLearnClean, linkInfoPageNextInformationPage, recordInfoPageLearnStart, recordInfoPageNextInformation, recordInfoPagePassIncidents, recordInfoPagePassUses, reserveInfoPagePassUse } from "./infoPages";
+import { expiredInfoPagePassFor, infoPageAutoPassPriorProgress, infoPageProofValuesFor, infoPageAutoPassHeldKeys, infoPagePriorProgress, switchInfoPageAutoPassOffInProcess, isCleanInfoPageHold, liveInfoPagePasses, recordInfoPageCandidate, recordInfoPageHeldVerified, recordInfoPageLearnClean, linkInfoPageNextInformationPage, recordInfoPageLearnStart, recordInfoPageNextInformation, recordInfoPagePassIncidents, recordInfoPagePassUses, reserveInfoPageAutoPass, reserveInfoPagePassUse } from "./infoPages";
+import { personVerifiedAuthorityHosts } from "./officialAuthorityHosts";
+import { infoPageAutoPassIdentityOf, isInfoPageAutoPassId } from "../../shared/src/infoPageAutoPass";
 import { formPurposeMismatch } from "./formPurpose";
 import { looksBotBlocked } from "./runAbort";
 import { id } from "./ids";
@@ -1361,20 +1363,75 @@ async function autoLearnPortalInner(
     reserved: [] as Array<{ passId: string; where: string }>,
     /** Round 5: why a reservation held the request (the run message names an expired verification). */
     reserveRefused: [] as string[],
+    /** #279: the automatic passes the CURRENT attempt recorded at their admission (a learn that throws
+     *  after one never had the page after it judged: each is an incident, switched off). */
+    autoAttempt: [] as Array<{ passId: string; where: string }>,
+    /** #279: EVERY automatic pass this JOB made, across its attempts (a headed retry carries the count
+     *  and the pages: it never gets a fresh allowance). */
+    autoAll: [] as Array<{ passId: string; where: string; identity: string }>,
   };
-  type InfoPageAttemptInput = { passes: ReturnType<typeof liveInfoPagePasses>; priorProgress: boolean; unavailable: boolean };
+  // #279 — THE AUTOMATIC PASS (owner ruling 2026-11-23): the authority's PERSON-verified domains (a
+  // government domain needs none; a government page's vouch is not enough here), the page identities
+  // switched off, and the admission hook that reads the off switch again and records the pass. Only
+  // for a project row on a learn; an unreadable switch ledger or a read that throws = none (every
+  // information page then goes to a person, as before). A utility learn gets government hosts only.
+  type InfoPageAutoInput = {
+    verifiedAuthorityHosts: string[];
+    entryUrls: string[];
+    switchedOff: string[];
+    priorInARow: number;
+    priorPassed: string[];
+    priorProgress: string[];
+    reserve: (rec: { passId: string; identitySha256: string; exactSha256: string; origin: string; path: string; controlLabel: string; where: string }) => string[];
+  };
+  const infoPageAutoFor = (): InfoPageAutoInput | null => {
+    if (!infoPageProjectRow) return null;
+    try {
+      const switchedOff = infoPageAutoPassHeldKeys(db); // B2: switched off, and held by a person's waiting pass
+      if (switchedOff === null) return null;
+      const verifiedAuthorityHosts = scopeType === "ahj" && project.state && project.ahj ? personVerifiedAuthorityHosts(db, project.state, project.ahj) : [];
+      return {
+        verifiedAuthorityHosts,
+        // Condition 6: the address this learn enters the authority's portal on.
+        entryUrls: [String(portalUrl ?? "")],
+        switchedOff,
+        // Condition 8, per JOB: what earlier attempts of this job passed (count and pages). (An attempt
+        // after one that passed anything is also refused by the project's prior progress: that
+        // attempt's learn never ends clean.)
+        priorInARow: infoPageCall.autoAll.length,
+        priorPassed: infoPageCall.autoAll.map((a) => a.identity),
+        // Condition 5 for the automatic pass (round 3): this project's prior progress WITHOUT a
+        // person's allowance (D), and the client's shared portal session (B). Read here, once per
+        // attempt; a read error is a reason (refused).
+        priorProgress: infoPageAutoPassPriorProgress(db, projectId, String(portalUrl ?? ""), scopeType),
+        reserve: (rec) => {
+          let why: string[];
+          try { why = reserveInfoPageAutoPass(db, rec); }
+          catch (err) { why = [`the automatic pass could not be recorded (${err instanceof Error ? err.message.slice(0, 80) : String(err).slice(0, 80)})`]; }
+          if (!why.length) {
+            const use = { passId: String(rec?.passId ?? ""), where: String(rec?.where ?? "") };
+            infoPageCall.autoAttempt.push(use);
+            infoPageCall.autoAll.push({ ...use, identity: String(rec?.identitySha256 ?? "") });
+          }
+          return why;
+        },
+      };
+    } catch { return null; }
+  };
+  type InfoPageAttemptInput = { passes: ReturnType<typeof liveInfoPagePasses>; priorProgress: boolean; unavailable: boolean; auto: InfoPageAutoInput | null };
   // The fail-closed stand-in (no project row, a read that threw, a retry after an admission): no pass
-  // AND no card (#366: "unavailable" is not a reading of this project's history).
-  const noInfoPagePass: InfoPageAttemptInput = { passes: [], priorProgress: true, unavailable: true };
+  // AND no card (#366: "unavailable" is not a reading of this project's history), and no automatic pass.
+  const noInfoPagePass: InfoPageAttemptInput = { passes: [], priorProgress: true, unavailable: true, auto: null };
   const armInfoPageAttempt = (attempt: number): InfoPageAttemptInput => {
     infoPageCall.attempt = [];
+    infoPageCall.autoAttempt = [];
     infoPageCall.attemptStartId = "";
     if (!infoPageProjectRow) return noInfoPagePass;
     let input: InfoPageAttemptInput;
     try {
       input = infoPageCall.admitted.length
         ? noInfoPagePass
-        : { passes: liveInfoPagePasses(db), priorProgress: infoPagePriorProgress(db, projectId, portalUrl, scopeType), unavailable: false };
+        : { passes: liveInfoPagePasses(db), priorProgress: infoPagePriorProgress(db, projectId, portalUrl, scopeType), unavailable: false, auto: infoPageAutoFor() };
     } catch { input = noInfoPagePass; }
     try { infoPageCall.attemptStartId = recordInfoPageLearnStart(db, projectId, scopeType, attempt, portalUrl); }
     catch { return noInfoPagePass; }
@@ -1386,12 +1443,13 @@ async function autoLearnPortalInner(
   // an expired verification (30 days, a skewed clock, 10 projects — counting the runs in flight that
   // reserved first) or a pass withdrawn meanwhile refuses, and a refusal or a throw holds the request
   // exactly as on main. A learn with no project row reserves nothing (and was handed no pass).
-  const reserveInfoPagePass = (p: { passId: string; where: string }): string[] => {
+  const reserveInfoPagePass = (p: { passId: string; where: string; switchKey?: string }): string[] => {
     const use = { passId: String(p?.passId ?? ""), where: String(p?.where ?? "") };
     let why: string[];
     if (!infoPageProjectRow) why = ["the use could not be reserved (no project row)"];
     else {
-      try { why = reserveInfoPagePassUse(db, projectId, "", scopeType, use); }
+      // B2: the page's switch key, as the backstop read it at the admission, rides on the use row.
+      try { why = reserveInfoPagePassUse(db, projectId, "", scopeType, { ...use, switchKey: String(p?.switchKey ?? "") }); }
       catch (err) { why = [`the use could not be reserved (${err instanceof Error ? err.message.slice(0, 80) : String(err).slice(0, 80)})`]; }
     }
     if (why.length) infoPageCall.reserveRefused.push(...why.slice(0, 3));
@@ -1437,6 +1495,9 @@ async function autoLearnPortalInner(
     const thisAttempt = [...infoPageCall.attempt];
     const incidents: InfoPageIncident[] = Array.isArray(l?.infoPageIncidents) ? [...l.infoPageIncidents] : [];
     if (threw) for (const a of thisAttempt) incidents.push({ passId: a.passId, phase: "after", why: ["the learn failed after the pass was used: the page after it was never judged"], where: a.where });
+    // #279: the same for an automatic pass (fail closed: it is switched off until a named person
+    // re-enables it).
+    if (threw) for (const a of infoPageCall.autoAttempt) incidents.push({ passId: a.passId, phase: "after", why: ["the learn failed after an automatic pass: the page after it was never judged"], where: a.where });
     if (incidents.length) {
       try {
         const out = recordInfoPagePassIncidents(db, infoPageProjectRow ? projectId : null, runId, incidents);
@@ -1447,6 +1508,10 @@ async function autoLearnPortalInner(
         if (incidents.some((i) => i.phase === "after")) infoPageCall.afterIncident = true;
       } catch (err) {
         infoPageCall.incidentError = err instanceof Error ? err.message.slice(0, 120) : String(err);
+        // #279 FAIL CLOSED: an automatic pass whose incident could not be written is switched off IN
+        // THIS PROCESS for its page (no further automatic pass of it until a restart and a person),
+        // and the learn says so (infoPageLine below).
+        for (const i of incidents) if (isInfoPageAutoPassId(i.passId)) switchInfoPageAutoPassOffInProcess(infoPageAutoPassIdentityOf(i.passId));
       }
     }
     if (!threw && Array.isArray(l?.infoPageNextInfo) && l.infoPageNextInfo.length) {
@@ -1478,27 +1543,7 @@ async function autoLearnPortalInner(
   // or the defaults supply: a value the blank project resolves under ANY key, any field of the client
   // record (its id included — clientId is read from the parser snapshot, so a blank resolves it to
   // ""), the org's id, an id-shaped value or a key naming the company is never this job's own.
-  const infoPageProofValues = ((): Record<string, string> => {
-    try {
-      const values = resolveRecipeFieldValues(db, project, portalType, learnTrack, issuerTrack);
-      const blank: ProjectRecord = {
-        ...project, homeownerName: "", projectAddress: "", city: "", zip: "",
-        systemSizeDcKw: null, systemSizeAcKw: null, totalExportKw: null, parserSnapshot: {}, existingSystem: undefined,
-      };
-      const company: unknown[] = [project.clientId];
-      const collect = (v: unknown, depth: number): void => {
-        if (v === null || v === undefined) return;
-        if (typeof v === "string") {
-          company.push(v);
-          if (depth < 3 && /^\s*[[{]/.test(v)) { try { collect(JSON.parse(v), depth + 1); } catch { /* plain text */ } }
-        } else if (typeof v === "number") company.push(String(v));
-        else if (typeof v === "object" && depth < 3) for (const x of Object.values(v as Record<string, unknown>)) collect(x, depth + 1);
-      };
-      if (project.clientId) collect(db.get<Record<string, unknown>>("SELECT * FROM clients WHERE id = ?", [project.clientId]) ?? {}, 0);
-      collect(db.get<Record<string, unknown>>("SELECT org_id FROM projects WHERE id = ?", [projectId]) ?? {}, 0);
-      return infoPageJobValues(values, resolveRecipeFieldValues(db, blank, portalType, learnTrack, issuerTrack), isPlannerSecretKey, company);
-    } catch { return {}; }
-  })();
+  const infoPageProofValues = infoPageProofValuesFor(db, projectId, project, (p) => resolveRecipeFieldValues(db, p, portalType, learnTrack, issuerTrack));
   let learn;
   // THE BUDGET IS FOR THE PORTAL, NOT FOR EACH ATTEMPT.
   //
@@ -1709,6 +1754,8 @@ async function autoLearnPortalInner(
       onInfoPagePassed,
       // #344 round 3: the page after a verified one must take one of these before the run leaves it.
       infoPageProofValues,
+      // #279: the automatic information-page pass (null = none: every page goes to a person).
+      infoPageAuto: infoPageInput.auto,
     });
   // WRITE IT DOWN BEFORE WE TOUCH THE PORTAL, NOT AFTER. This run is about to log into a
   // REAL account and start a REAL application; a run that dies mid-way has still created
@@ -1856,7 +1903,7 @@ async function autoLearnPortalInner(
     // below), or the page after the click did not read as an unfiled application form (the learn
     // stopped, ok:false: the failed outcome below, which records nothing as filed).
     if (infoPageCall.incidentError) {
-      infoPageLine += ` An incident on a verified information page could not be recorded (${infoPageCall.incidentError}).`;
+      infoPageLine += ` An incident on ${infoPageCall.autoAll.length ? "an information page (verified or passed automatically)" : "a verified information page"} could not be recorded (${infoPageCall.incidentError})${infoPageCall.autoAll.length ? "; automatic passing of the page(s) involved is switched off in this process until a restart and a named person" : ""}.`;
     } else if (infoPageCall.incidentRecorded) {
       infoPageLine += infoPageCall.withdrawn.length
         ? ` ${infoPageCall.afterIncident ? "The page after a verified information page did not read as an unfiled application form" : "A verified information page changed"}; that verification was withdrawn (${infoPageCall.withdrawn.length}) and a person must look again.`
