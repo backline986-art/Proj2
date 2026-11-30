@@ -2,8 +2,8 @@
 // a check that FAILS without its fix, beside a MUST-EXCLUDE that the accurate blocker still holds.
 //
 //   C3  the busbar rule read NEW equipment as a second EXISTING rating ("N NEW 240V/125A BUS BAR
-//       RATING" beside "EXISTING 240V/200A BUS BAR RATING, MAIN SERVICE PANEL" — Brittany Reavis
-//       6a1c2127, Randal Rowland b0ab5169), and any regex conflict was a hard blocker. Now: the
+//       RATING" beside "EXISTING 240V/200A BUS BAR RATING, MAIN SERVICE PANEL" — Riley Sample
+//       6a1c2127, Morgan Fixture b0ab5169), and any regex conflict was a hard blocker. Now: the
 //       statement's own nearest status word decides new/existing; a conflict blocks only when
 //       every value is stated as the existing gear; the reference cites the JOB's state.
 //
@@ -88,20 +88,20 @@ const findingOf = (pid: string, id: string) => repo.buildReviewerReportFor(db, r
 
 // ── C3 ─────────────────────────────────────────────────────────────────────────────────
 // The live one-line's own words (6a1c2127's SLD text layer, 2026-09-28), a new BACKUP panel beside the existing MSP.
-const REAVIS_SLD = [
+const SAMPLE_SLD = [
   "EXISTING BI-DIRECTIONAL UTILITY METER, 1-PHASE, 3W, 120V/240V N NEW 240V/125A BUS BAR RATING, SINGLE PHASE,",
   "WITH A NEW 100A MAIN BREAKER (BACKUP LOAD PANEL) 100A (E) LOADS N N L1 L2 G",
   "TYPE NON FUSIBLE BATTERY DISCONNECT NEMA 3R 60A-2P 120/240VAC EXISTING 240V/200A BUS BAR RATING, MAIN SERVICE PANEL,",
   "SINGLE PHASE, WITH A 200A MAIN BREAKER UTILITY COMPANY - PGE",
 ];
 await check("C3", "unit: a NEW bus with a voltage between the word and the amps is not the existing gear", () => {
-  const st = gate.serviceRatingStatements(REAVIS_SLD.join(" "));
+  const st = gate.serviceRatingStatements(SAMPLE_SLD.join(" "));
   assert.deepEqual(st.bus.map((b) => b.amps), [200], `bus statements: ${JSON.stringify(st.bus)}`);
   assert.deepEqual(gate.serviceRatingStatements("CT (N) 60A/2P N NEW 240V/125A BUS BAR RATING ... EXISTING 240V/200A BUS BAR RATING, MAIN SERVICE").bus.map((b) => b.amps), [200]);
 });
-await check("C3", "KILL (real path): the Reavis one-line holds nothing — no service-rating blocker in the reviewer list", async () => {
+await check("C3", "KILL (real path): the Riley Sample one-line holds nothing — no service-rating blocker in the reviewer list", async () => {
   const pid = mkProject();
-  await uploadTextPdf(pid, "sld", REAVIS_SLD);
+  await uploadTextPdf(pid, "sld", SAMPLE_SLD);
   const blockers = reviewerBlockerList(db, repo.getProjectDetail(db, pid).project).map((b) => b.code);
   assert.ok(!blockers.includes("city.elec.service-rating-mismatch"), `blockers: ${blockers.join(", ")}`);
 });

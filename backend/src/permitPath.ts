@@ -111,7 +111,7 @@ export const ENGINEERED_REQUIRED_DOCS = [
 //   The old rule matched "stamped" and its negative guard wanted "no stamp"
 //   ADJACENT. "PE" sat between them. Fixed in 8c6f6a8 by a DENIES_A_SEAL list.
 //
-//   Portland 26-033226-000-00-RS (Bren Trask, 11739 SE Reedway) — same defect,
+//   Portland 26-012345-000-00-RS (Jane Example, 100 SE Example St) — same defect,
 //   different words, straight through that list:
 //     "Vector Structural Engineering review block with signature/seal area shown
 //      (VSE Project U4703-1659-261) referencing a separate structural letter; the
@@ -508,7 +508,7 @@ export function resolvePermitPath(project: PermitPathInputs, opts: PermitPathOpt
 
   // 3. Stamp recommendation calling for a stamp / engineering review.
   //
-  // A HEDGE IS NOT A MANDATE. Brittany Reavis's parse carried "AHJ *may require* stamped
+  // A HEDGE IS NOT A MANDATE. Riley Sample's parse carried "AHJ *may require* stamped
   // structural documentation for the 2x4 truss roof" — and this rule's `requires?` matched the
   // "require" inside "may require", overriding the parser's own permitPath="prescriptive" and
   // demanding PE-stamped plans the filing never needed. Salem's ISSUED permit for that exact

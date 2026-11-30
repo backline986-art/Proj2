@@ -18,7 +18,7 @@
 //                 own review (#245); suppression now takes 706/R328/1207/clearance only.
 //   truss span  — /truss/i on framingType granted the span exemption even for "rafter/truss"
 //                 or "not truss", dropping the very demand that caught the overspan Portland
-//                 bounced Trask for.
+//                 bounced Jane Example for.
 //
 // Measured against the operator's 23-project book before shipping: zero real customer projects
 // change verdict on framing, ESS or truss. Only projects with no plan text at all newly flag.
@@ -206,7 +206,7 @@ const spanAsked = (framingType: string): boolean =>
     { framingType, permitPath: "Prescriptive", rafterSpacing: "24" });
 check("MUST EXCLUDE: a clean 'truss' still earns the exemption", () => {
   assert.equal(spanAsked("truss"), false,
-    "a pre-engineered truss roof was asked for a rafter clear span — the Reavis regression");
+    "a pre-engineered truss roof was asked for a rafter clear span — the Riley Sample regression");
 });
 for (const ambiguous of ["rafter/truss", "truss or rafter (unverified)", "not truss", "non-truss"]) {
   check(`MUST PASS: "${ambiguous}" does NOT earn the exemption`, () => {
@@ -216,7 +216,7 @@ for (const ambiguous of ["rafter/truss", "truss or rafter (unverified)", "not tr
 }
 check("MUST EXCLUDE: a plain 'rafter' keeps the full span demand", () => {
   assert.equal(spanAsked("rafter"), true,
-    "the rafter span demand disappeared — this is the overspan Portland bounced Trask for");
+    "the rafter span demand disappeared — this is the overspan Portland bounced Jane Example for");
 });
 
 console.log("\n5. MLPE — a battery brand is not an inverter topology");

@@ -943,7 +943,7 @@ export const INFO_PAGE_AFTER_CLICK_MIN_FIELDS = 2;
 
 /**
  * NUMBER-SHAPED TOKENS in a text, upper-cased, de-duplicated — what a confirmation, request,
- * receipt or reference number looks like WITHOUT a label (round 2: "Request 26-104233-000-00-PR",
+ * receipt or reference number looks like WITHOUT a label (round 2: "Request 26-067890-000-00-PR",
  * "Intake request #A-26-0042", "Your reference is SR-2026-104455" all passed
  * classifySubmissionText, whose record-number reading needs a "confirmation / record / application
  * … number" label). Deliberately broad, and only ever compared against the information page's own

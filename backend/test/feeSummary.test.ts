@@ -53,10 +53,10 @@ const ORIGINAL = `CITY OF
 PORTLAND, OREGON
 PORTLAND PERMITTING & DEVELOPMENT
 Billing Summary Today's Date:7/31/2026
-Site Address: IVR Number: 5264273
+Site Address: IVR Number: 5550100
 1 EXAMPLE ST
 EXAMPLE SOLAR
-Permit Number: 26-041592-000-00-RS Residential 1 & 2 Family Permit
+Permit Number: 26-054321-000-00-RS Residential 1 & 2 Family Permit
 APPLICANT EXAMPLE SOLAR LLC Phone: (555) 555-0100
 Fee Code Fee Description Fee Amount Paid To Date Balance
 141 Building Permit St. Sur. $31.94
@@ -139,8 +139,8 @@ $100.00 $0.00 $100.00`);
 });
 
 check("the permit number, its base and its date are read", () => {
-  assert.equal(original!.permitNumber, "26-041592-000-00-RS");
-  assert.equal(original!.basePermitNumber, "26-041592");
+  assert.equal(original!.permitNumber, "26-054321-000-00-RS");
+  assert.equal(original!.basePermitNumber, "26-054321");
   assert.equal(original!.revision, "", "the original is not a revision");
   assert.equal(original!.issuedAt.slice(0, 10), "2026-07-31");
   assert.equal(original!.authority, "City of Portland", "printed in caps on the letterhead");

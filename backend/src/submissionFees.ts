@@ -1433,7 +1433,7 @@ export function buildProjectFeeSheet(db: AppDb, project: ProjectRecord): Project
     serviceFeeUsd: quote.serviceFeeUsd,
     totalUsd: quote.totalUsd,
     // AN ESTIMATE IS NOT KNOWLEDGE. `known: feeUsd != null` marked the
-    // 1.5%-of-valuation heuristic as a known fee — measured on the live Trask /
+    // 1.5%-of-valuation heuristic as a known fee — measured on the live Jane Example /
     // City of Portland quote: $450.00, source valuation_estimate, known:true,
     // unknowns:[]. The basis SENTENCE was honest ("Rough estimate … true it
     // up") while the machine-readable flags claimed nothing was unknown, which

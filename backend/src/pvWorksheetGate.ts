@@ -221,7 +221,7 @@ export function pvWorksheetFindings(project: ProjectRecord, input: PvWorksheetGa
 // characters back and needed NEW immediately before the amps, so a one-line's "N NEW 240V/125A
 // BUS BAR RATING ... (BACKUP LOAD PANEL)" — a voltage between the word and the amps — read as a
 // second EXISTING busbar beside "EXISTING 240V/200A BUS BAR RATING, MAIN SERVICE PANEL", and the
-// finding held every track of Brittany Reavis (6a1c2127) and Randal Rowland (b0ab5169). The
+// finding held every track of Riley Sample (6a1c2127) and Morgan Fixture (b0ab5169). The
 // status now comes from the NEAREST status word inside the statement (back to the previous
 // comma / semicolon / sentence end, at most 60 characters): NEW / (N) -> not the existing gear;
 // EXISTING / (E) -> explicitly the existing gear; neither -> unmarked.

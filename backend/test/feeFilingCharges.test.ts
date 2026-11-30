@@ -3,8 +3,8 @@
 // THE DEFECT, IN THE OPERATOR'S OWN WORDS: "fees for PDX look messed up still …
 // they can get upward of like 1300$ sometimes."
 //
-// GROUND TRUTH — the operator's own PAID City of Portland receipt, 3915 N Kiska
-// St, IVR 5269491, paid 2026-09-18, for a 3.520 kW DC / 3.072 kW AC prescriptive
+// GROUND TRUTH — the operator's own PAID City of Portland receipt (site
+// address and IVR number withheld), paid 2026-09-18, for a 3.520 kW DC / 3.072 kW AC prescriptive
 // rooftop PV system. It is FOUR SEPARATE BILLS FROM THREE BUREAUS, $762.93:
 //
 //   Bill 5612247  Fire - Plan Review                        $50.00

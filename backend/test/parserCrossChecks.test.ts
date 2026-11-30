@@ -15,7 +15,7 @@ assert.ok(ids({ moduleQty: 12, moduleWattage: 440, dcKw: 8.2 }).includes("xcheck
 assert.ok(ids({ moduleQty: 12, dcKw: 5.28 }).every((r) => r !== "xcheck-module-math"), "missing wattage stays silent");
 ok("module qty × wattage vs dcKw");
 
-// 2) Combined-size arithmetic on additions (the Kristina Anderson shape passes).
+// 2) Combined-size arithmetic on additions (the Dana Synthetic shape passes).
 assert.ok(ids({ dcKw: 5.28, existingDcKw: 5.16, combinedDcKw: 10.44 }).every((r) => r !== "xcheck-combined-size"));
 assert.ok(ids({ dcKw: 5.28, existingDcKw: 5.16, combinedDcKw: 12.9 }).includes("xcheck-combined-size"));
 ok("combined = new + existing arithmetic");

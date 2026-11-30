@@ -221,7 +221,7 @@ await check("MUST DEMAND BOTH: a separate-permit AHJ needs a building-side AND a
 // one — but the rows stay VISIBLE and say where the application actually lives
 // (operator, 2026-09-21: "If no files found needed, call it out"). Salem's own
 // acquisition run says "online-only portal — no PDF template needed" while the
-// doc gate blocked Reavis's staging on the very same nonexistent PDFs.
+// doc gate blocked Riley Sample's staging on the very same nonexistent PDFs.
 // ---------------------------------------------------------------------------
 await check("PORTAL-ONLY MUST NOT BLOCK: the same separate-structure demands stop blocking when the AHJ is portal-entry-only", () => {
   const set = requiredApplicationDocs(prescriptive as never, { ...ctxFor(prescriptive), requiresPortalEntryOnly: true });

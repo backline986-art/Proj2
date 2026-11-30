@@ -8,7 +8,7 @@
 // pattern matched "stamped" and the negative guard wanted the words "no stamp" ADJACENT. "PE" sat
 // between them. Fixed in 8c6f6a8 by adding a DENIES_A_SEAL list.
 //
-// TWO — Portland 26-033226-000-00-RS (Bren Trask, 11739 SE Reedway St). Straight through that
+// TWO — Portland 26-012345-000-00-RS (Jane Example, 100 SE Example St). Straight through that
 // list. The project's own parserSnapshot.stampRecommendation reads, verbatim:
 //
 //   "Vector Structural Engineering review block with signature/seal area shown (VSE Project
@@ -33,7 +33,7 @@
 //                  document it already has; that is the mirror-image defect.
 //
 // THE KILL TEST: revert hasStampedStructuralEvidence in backend/src/permitPath.ts to the
-// DENIES_A_SEAL version from 8c6f6a8. Section 1's Trask checks and every [CALLER] check on Trask
+// DENIES_A_SEAL version from 8c6f6a8. Section 1's Jane Example checks and every [CALLER] check on Jane Example
 // go red — present becomes TRUE via "stamp in plan set" and missingBlocking empties — while the
 // MUST-KEEP checks stay green. That difference IS the finding.
 //
@@ -62,7 +62,7 @@ const withStamp = (text: string) => ({ parserSnapshot: { stampRecommendation: te
 const withCalcs = (text: string) => ({ parserSnapshot: { structuralCalcText: text } }) as never;
 
 // The two live sentences verbatim, then the ways a parser phrases the same fact.
-const TRASK_SENTENCE =
+const EXAMPLE_SENTENCE =
   "Vector Structural Engineering review block with signature/seal area shown (VSE Project U4703-1659-261) "
   + "referencing a separate structural letter; the letter itself was not supplied "
   + "— submit the sealed letter with the permit";
@@ -71,7 +71,7 @@ const ANN_SENTENCE =
 
 const ABSENT = [
   ANN_SENTENCE,
-  TRASK_SENTENCE,
+  EXAMPLE_SENTENCE,
   "No PE stamp shown on the structural sheets.",
   "No engineer's seal shown; the signature block is blank.",
   "Title block 'Signature with Seal' is blank.",
@@ -100,8 +100,8 @@ const ABSENT_UNANTICIPATED = [
 ];
 
 check("THE HEADLINE (Portland): 'the letter itself was not supplied' is NOT evidence of a letter", () => {
-  assert.equal(hasStampedStructuralEvidence(withStamp(TRASK_SENTENCE)), false,
-    "this exact sentence made documentInventory print the all-clear on 26-033226-000-00-RS");
+  assert.equal(hasStampedStructuralEvidence(withStamp(EXAMPLE_SENTENCE)), false,
+    "this exact sentence made documentInventory print the all-clear on 26-012345-000-00-RS");
 });
 
 check("THE FIRST OCCURRENCE (Coos Bay): the blank-seal-box sentence is still refused", () => {
@@ -162,7 +162,7 @@ check("THE TRAP THAT CAUSED IT: absence and the word 'stamped' in ONE sentence",
 });
 
 check("AN UNKNOWN IS NOT A REASSURANCE: mention + disclaimer in one blob reads NOT SATISFIED", () => {
-  // Trask's shape generalized: one field asserts, another retracts. The honest answer is no.
+  // Jane Example's shape generalized: one field asserts, another retracts. The honest answer is no.
   assert.equal(hasStampedStructuralEvidence({
     parserSnapshot: {
       stampRecommendation: "PE-sealed structural letter provided by Vector Structural Engineering.",
@@ -197,7 +197,7 @@ check("RAW TEXT CANNOT ASSERT: an empty title block's own label is not a seal", 
 check("RAW TEXT CANNOT ASSERT: a plan note pointing AT a letter is not the letter", () => {
   assert.equal(hasStampedStructuralEvidence({
     parserSnapshot: { planSetExtractedText: "SEE DETAIL IN STRUCTURAL LETTER FOR ADDITIONAL METAL ROOF CONNECTION REQUIREMENTS" },
-  } as never), false, "Trask's plan set says exactly this, and the letter was never sent");
+  } as never), false, "Jane Example's plan set says exactly this, and the letter was never sent");
 });
 
 check("RAW TEXT CAN STILL DENY: 'unstamped' on the sheets refuses an assessment that claims a seal", () => {
@@ -236,7 +236,7 @@ function inventoryFor(snapshot: Record<string, unknown>, extraDocs: string[] = [
   present: boolean; via: string; blocking: boolean; required: boolean; missingBlocking: string[];
 } {
   const detail = createProject(db, {
-    owner: "Bren Trask", street: "11739 SE Reedway St", city: "Portland", state: "OR", zip: "97266",
+    owner: "Jane Example", street: "100 SE Example St", city: "Portland", state: "OR", zip: "97266",
     ahj: "City of Portland", utility: "Portland General Electric", dcKw: "8.1",
     // The live snapshot's own path signal, so the structural_letter row is REQUIRED here for the
     // same reason it is required in production.
@@ -261,13 +261,13 @@ function inventoryFor(snapshot: Record<string, unknown>, extraDocs: string[] = [
 }
 
 check("[CALLER] premise: this project DOES require a sealed structural letter", () => {
-  const out = inventoryFor({ stampRecommendation: TRASK_SENTENCE });
+  const out = inventoryFor({ stampRecommendation: EXAMPLE_SENTENCE });
   assert.equal(out.required, true, "if the row is not even required the rest of this file proves nothing");
   assert.equal(out.blocking, true, "engineered path: the letter is a hard block, not an advisory");
 });
 
-check("[CALLER] THE REGRESSION: Trask's own sentence leaves the letter MISSING, not satisfied", () => {
-  const out = inventoryFor({ stampRecommendation: TRASK_SENTENCE });
+check("[CALLER] THE REGRESSION: Jane Example's own sentence leaves the letter MISSING, not satisfied", () => {
+  const out = inventoryFor({ stampRecommendation: EXAMPLE_SENTENCE });
   assert.equal(out.present, false, `documentInventory said present via "${out.via}"`);
   assert.equal(out.via, "", "there is no file and no seal, so there is no route to present");
   assert.ok(out.missingBlocking.includes("structural_letter"),

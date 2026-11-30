@@ -1,6 +1,6 @@
 // AN ESTIMATE MUST PRESENT AS AN ESTIMATE — the flags, not only the words.
 //
-// Measured on the live database (2026-09-14): Bren Trask's City of Portland
+// Measured on the live database (2026-09-14): Jane Example's City of Portland
 // permit (88647deb…) was quoted from the valuation heuristic — source valuation_estimate, basis
 // "Rough estimate: 1.5% of contract value … Enter the portal-calculated fee to
 // true it up" — while the fee SHEET said `known: true` and `unknowns: []`. The
@@ -71,7 +71,7 @@ async function main(): Promise<void> {
   // THE ROWS — Ivy's live Coos pair verbatim (city structural + county
   // electrical + the city→county hop), a $0 NEM tariff for each utility, and
   // DELIBERATELY NOTHING for City of Portland's permit: that absence is what
-  // produces Trask's estimate on the live database.
+  // produces Jane Example's estimate on the live database.
   // -------------------------------------------------------------------------
   const CITY = { state: "OR", ahj: "City of Coos Bay", track: "permit" as const };
   const COUNTY = { state: "OR", ahj: "Coos County", track: "permit" as const };
@@ -109,7 +109,7 @@ async function main(): Promise<void> {
   }
 
   // -------------------------------------------------------------------------
-  // THE PROJECTS — Trask's live shape. OPERATOR VALUATION FORMULA (ruling 2026-09-21):
+  // THE PROJECTS — Jane Example's live shape. OPERATOR VALUATION FORMULA (ruling 2026-09-21):
   // the permit valuation is 40% of contract + battery adders, so jobValue 30000 → valuation
   // $12,000 → 1.5% heuristic = $180.00 (clamped $150–900). The contract is what the client
   // pays; the valuation is what goes on the application. And
@@ -127,7 +127,7 @@ async function main(): Promise<void> {
     );
     return getProjectDetail(db, id).project;
   };
-  const TRASK = mkProject("proj-trask", "Bren Trask", "City of Portland", "PGE", 8.376, 10.32, { jobValue: 30000 });
+  const EXAMPLE_JOB = mkProject("proj-example", "Jane Example", "City of Portland", "PGE", 8.376, 10.32, { jobValue: 30000 });
   const IVY = mkProject("proj-ivy", "Drew Example", "City of Coos Bay", "Pacific Power", 3.072, 3.52, {
     mounting: "Roof mount", pvMicroMake: "Enphase", pvMicroModel: "IQ8PLUS-72-2-US",
   });
@@ -136,10 +136,10 @@ async function main(): Promise<void> {
   // 1. FIXTURE PREMISES — the live shapes, reproduced. If these drift, the
   //    rest of the file is testing something else.
   // -------------------------------------------------------------------------
-  const traskQuote = buildPaymentQuote(db, TRASK, "permit");
-  check("premise: Trask quotes $180.00 — 1.5% of the FORMULA valuation (40% of $30,000), not of the raw contract",
-    traskQuote.permitFeeUsd === 180 && traskQuote.permitFeeSource === "valuation_estimate" && traskQuote.permitFeeConfidence === "estimated",
-    `${traskQuote.permitFeeUsd} / ${traskQuote.permitFeeSource} / ${traskQuote.permitFeeConfidence}`);
+  const exampleQuote = buildPaymentQuote(db, EXAMPLE_JOB, "permit");
+  check("premise: Jane Example quotes $180.00 — 1.5% of the FORMULA valuation (40% of $30,000), not of the raw contract",
+    exampleQuote.permitFeeUsd === 180 && exampleQuote.permitFeeSource === "valuation_estimate" && exampleQuote.permitFeeConfidence === "estimated",
+    `${exampleQuote.permitFeeUsd} / ${exampleQuote.permitFeeSource} / ${exampleQuote.permitFeeConfidence}`);
   const ivyQuote = buildPaymentQuote(db, IVY, "permit");
   // #421: $335.00 of schedule + the 12% Oregon state surcharge the rows do not hold = $375.20.
   check("premise: Ivy quotes $375.20 from the published schedule ($335.00 + the modeled 12% state surcharge)",
@@ -149,41 +149,41 @@ async function main(): Promise<void> {
     db.query<{ n: number }>("SELECT COUNT(*) AS n FROM fee_schedules WHERE confidence = 'verified'")[0]?.n === 0);
 
   // -------------------------------------------------------------------------
-  // 2. THE FLAGS — Trask's sheet stops claiming knowledge it does not have.
+  // 2. THE FLAGS — Jane Example's sheet stops claiming knowledge it does not have.
   // -------------------------------------------------------------------------
-  const trask = buildProjectFeeSheet(db, TRASK);
-  const traskPermit = trask.lines.find((l) => l.track === "permit")!;
-  const traskNem = trask.lines.find((l) => l.track === "nem")!;
+  const example = buildProjectFeeSheet(db, EXAMPLE_JOB);
+  const examplePermit = example.lines.find((l) => l.track === "permit")!;
+  const exampleNem = example.lines.find((l) => l.track === "nem")!;
 
   check("2a. the estimated line is known:false — an estimate is not knowledge",
-    traskPermit.known === false && traskPermit.feeUsd === 180 && traskPermit.confidence === "estimated",
-    `known=${traskPermit.known} fee=${traskPermit.feeUsd} conf=${traskPermit.confidence}`);
-  const namedUnknown = trask.unknowns.find((u) => u.includes("City of Portland"));
+    examplePermit.known === false && examplePermit.feeUsd === 180 && examplePermit.confidence === "estimated",
+    `known=${examplePermit.known} fee=${examplePermit.feeUsd} conf=${examplePermit.confidence}`);
+  const namedUnknown = example.unknowns.find((u) => u.includes("City of Portland"));
   check("2b. unknowns NAMES the gap — no published fee schedule, this AHJ, this discipline",
     !!namedUnknown && /no published fee schedule/i.test(namedUnknown) && /\(permit\)/.test(namedUnknown)
     && /ESTIMATE/.test(namedUnknown) && namedUnknown.includes("$180.00"),
-    JSON.stringify(trask.unknowns));
+    JSON.stringify(example.unknowns));
   check("  and the honest basis sentence still travels with it",
     !!namedUnknown && /Rough estimate/i.test(namedUnknown), (namedUnknown || "").slice(0, 200));
   check("2c. MUST EXCLUDE: the estimate is KEPT — the total still states the best current answer",
-    trask.totalUsd === 380 && trask.jurisdictionFeesUsd === 180 && trask.serviceFeesUsd === 200,
-    `${trask.totalUsd} / ${trask.jurisdictionFeesUsd} / ${trask.serviceFeesUsd}`);
+    example.totalUsd === 380 && example.jurisdictionFeesUsd === 180 && example.serviceFeesUsd === 200,
+    `${example.totalUsd} / ${example.jurisdictionFeesUsd} / ${example.serviceFeesUsd}`);
   check("2d. the TOTAL says what it contains: totalConfidence is 'estimated'",
-    trask.totalConfidence === "estimated", String(trask.totalConfidence));
+    example.totalConfidence === "estimated", String(example.totalConfidence));
   check("2e. the sourced $0 NEM line stays knowledge — a known $0 is known",
-    traskNem.known === true && traskNem.feeUsd === 0 && traskNem.confidence === "seeded",
-    `known=${traskNem.known} fee=${traskNem.feeUsd} conf=${traskNem.confidence}`);
+    exampleNem.known === true && exampleNem.feeUsd === 0 && exampleNem.confidence === "seeded",
+    `known=${exampleNem.known} fee=${exampleNem.feeUsd} conf=${exampleNem.confidence}`);
 
   // -------------------------------------------------------------------------
   // 3. THE RENDER — the CLI fee sheet (same structure the dashboard draws).
   // -------------------------------------------------------------------------
-  const traskText = renderFeeSheet(buildFeeSheetPresentation(db, TRASK));
+  const exampleText = renderFeeSheet(buildFeeSheetPresentation(db, EXAMPLE_JOB));
   check("3a. the rendered total is marked an estimate, not flat fact",
-    /PROJECT TOTAL\s+≈ \$380\.00\s+\(ESTIMATE\)/.test(traskText) && traskText.includes("INCLUDES AN ESTIMATE"),
-    traskText.split("\n").filter((l) => /PROJECT TOTAL|INCLUDES/.test(l)).join(" | "));
+    /PROJECT TOTAL\s+≈ \$380\.00\s+\(ESTIMATE\)/.test(exampleText) && exampleText.includes("INCLUDES AN ESTIMATE"),
+    exampleText.split("\n").filter((l) => /PROJECT TOTAL|INCLUDES/.test(l)).join(" | "));
   check("3b. the estimate banner renders (the house PROVISIONAL pattern)",
-    /1 fee\(s\) above are ESTIMATES/.test(traskText) && /STILL UNKNOWN/.test(traskText),
-    traskText.split("\n").filter((l) => /ESTIMATES|STILL UNKNOWN/.test(l)).join(" | "));
+    /1 fee\(s\) above are ESTIMATES/.test(exampleText) && /STILL UNKNOWN/.test(exampleText),
+    exampleText.split("\n").filter((l) => /ESTIMATES|STILL UNKNOWN/.test(l)).join(" | "));
 
   // -------------------------------------------------------------------------
   // 4. MUST EXCLUDE — Ivy's fully-published sheet carries NO estimate caveat.
@@ -205,8 +205,8 @@ async function main(): Promise<void> {
   // 5. THE FLAG LIFECYCLE — the portal's real figure retires the estimate, the
   //    named unknown, and the total's caveat, through the production true-up.
   // -------------------------------------------------------------------------
-  recordActualPermitFee(db, TRASK, "permit", "418.00", "portal_review");
-  const trued = buildProjectFeeSheet(db, TRASK);
+  recordActualPermitFee(db, EXAMPLE_JOB, "permit", "418.00", "portal_review");
+  const trued = buildProjectFeeSheet(db, EXAMPLE_JOB);
   const truedPermit = trued.lines.find((l) => l.track === "permit")!;
   check("5a. the recorded fee is knowledge: known:true, confidence actual",
     truedPermit.known === true && truedPermit.feeUsd === 418 && truedPermit.confidence === "actual",
@@ -214,7 +214,7 @@ async function main(): Promise<void> {
   check("5b. the named unknown is gone and the total sheds its estimate grade",
     trued.unknowns.length === 0 && trued.totalUsd === 618 && trued.totalConfidence === "seeded",
     `${JSON.stringify(trued.unknowns)} / ${trued.totalUsd} / ${trued.totalConfidence}`);
-  const truedText = renderFeeSheet(buildFeeSheetPresentation(db, TRASK));
+  const truedText = renderFeeSheet(buildFeeSheetPresentation(db, EXAMPLE_JOB));
   check("5c. the render drops the caveat once the number is real",
     !truedText.includes("INCLUDES AN ESTIMATE") && /PROJECT TOTAL\s+\$618\.00/.test(truedText),
     truedText.split("\n").filter((l) => /PROJECT TOTAL|INCLUDES/.test(l)).join(" | "));

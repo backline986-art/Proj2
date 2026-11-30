@@ -4419,7 +4419,7 @@ export interface ParserExtractionResolution {
 // client picker can pre-select the company instead of asking a human to.
 //
 // MEASURED ON THE REAL CORPUS (operator drive, 10 plan sets + all 23 pages of
-// Bren Trask's set): the title block prints the COMPANY NAME, ADDRESS, PHONE
+// Jane Example's set): the title block prints the COMPANY NAME, ADDRESS, PHONE
 // and website — and NO CCB number at all. So the CCB leg (the only one allowed
 // to bind without a human) is correct but usually silent, and the phone is the
 // only exact identifier these plan sets actually carry. That is why phone is an

@@ -24,7 +24,7 @@ const ok = (name: string) => { passed++; console.log(`ok   ${name}`); };
 // 1) First parse: plain install, no existing-system evidence → flag absent
 //    (blank, not "No") in the persisted snapshot.
 const created = createProject(db, {
-  owner: "Kristina Anderson", street: "4891 Bonanza Dr NE", city: "Salem", state: "OR", zip: "97305",
+  owner: "Dana Synthetic", street: "300 Example Dr NE", city: "Salem", state: "OR", zip: "97305",
   ahj: "City of Salem", utility: "PGE", dcKw: 5.28, acKw: 5.376,
   moduleModel: "ZXM7-UHLD108-440/N", moduleQty: 12,
 });

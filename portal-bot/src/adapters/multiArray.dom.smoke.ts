@@ -2,8 +2,8 @@
 //
 // A learn records ONE array's worth of steps, because one PV Array row is what the portal
 // renders on a fresh application. Real projects routinely have several. Measured on live
-// data: Bren Trask has FOUR arrays (10 + 3 + 5 + 6 = 24 modules) and the PGE recipe LEARNED
-// ON HIM types "10"; Randal Rowland has two (18 + 5 = 23) and gets 18. A 10.32 kW system
+// data: Jane Example has FOUR arrays (10 + 3 + 5 + 6 = 24 modules) and the PGE recipe LEARNED
+// ON HIM types "10"; Morgan Fixture has two (18 + 5 = 23) and gets 18. A 10.32 kW system
 // was going to the utility as roughly 4.4 kW.
 //
 // Replay now repeats the recorded array block once per roof plane. Two things make that
@@ -63,7 +63,7 @@ const page = (clonable: boolean): string => `<!doctype html><html><body>
 </body></html>`;
 
 // CASE 3 FIXTURE — PowerClerk's actual shape, which the plain fixture above does not
-// model and which is exactly where a live Rowland replay corrupted its own arrays:
+// model and which is exactly where a live Morgan Fixture replay corrupted its own arrays:
 //   - values COMMIT on blur (per-field autosave); "Add Array" posts and RE-RENDERS the
 //     whole section from server state with fresh ids, so an uncommitted value is gone;
 //   - each array row carries its own Manufacturer/Model CASCADE (model list loads after
@@ -238,7 +238,7 @@ const mkRecipe = (url: string) => ({
   createdBy: "test", createdAt: "", updatedAt: "", notes: "", discipline: "",
 } as unknown as PortalRecipe);
 
-// Bren Trask, exactly as the live data resolves.
+// Jane Example, exactly as the live data resolves.
 const FIELDS: Record<string, string> = {
   array1ModuleQuantity: "10", array1Tilt: "22", array1Azimuth: "270",
   array2ModuleQuantity: "3", array2Tilt: "17", array2Azimuth: "180",
@@ -313,7 +313,7 @@ check("and the merge and the shortfall are both reported, not swallowed", () => 
   assert.match(warnings, /16 of 24 modules/i, `the warning should name the shortfall; got: ${warnings.slice(0, 300)}`);
 });
 
-// CASE 3 — POWERCLERK'S SHAPE. Everything below was measured failing on a live Rowland
+// CASE 3 — POWERCLERK'S SHAPE. Everything below was measured failing on a live Morgan Fixture
 // replay (2026-08-30): the recorded block carries battery + duplicate inverter steps
 // between the array fields; every label is a bare "Manufacturer"/"Model"; selects commit
 // on blur only; and Add Array re-renders the section from server state. Mutation notes:
@@ -341,7 +341,7 @@ const mkPclerkRecipe = (url: string) => ({
   createdBy: "test", createdAt: "", updatedAt: "", notes: "", discipline: "",
 } as unknown as PortalRecipe);
 
-// Randal Rowland, as the live data resolves: two roof planes, 18 + 5 modules.
+// Morgan Fixture, as the live data resolves: two roof planes, 18 + 5 modules.
 const PCLERK_FIELDS: Record<string, string> = {
   array1ModuleQuantity: "18", array1Tilt: "22", array1Azimuth: "270",
   array2ModuleQuantity: "5", array2Tilt: "3", array2Azimuth: "180",

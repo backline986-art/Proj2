@@ -951,7 +951,7 @@ function finding(input: {
 /**
  * Documents that ARE the stamped engineering. `structural` is deliberately absent: that is
  * the framing sheet out of the plan set, which is what a design HAS while still owing the
- * jurisdiction a sealed calculation. Bren Trask's Portland package carried `structural` and
+ * jurisdiction a sealed calculation. Jane Example's Portland package carried `structural` and
  * a plan set naming a Vector Structural Engineering review block, and Portland still
  * demanded calculations — because none had been attached.
  */
@@ -1141,7 +1141,7 @@ export function evaluateDesignCodeFindings(
 
   // THE DESIGN LEANS ON ENGINEERING IT HAS NOT ATTACHED.
   //
-  // Portland bounced Bren Trask (26-033226-000-00-RS) on the roof: "Roof is overspanned. In
+  // Portland bounced Jane Example (26-012345-000-00-RS) on the roof: "Roof is overspanned. In
   // the prescriptive span tables, 2x4 rafters can span roughly half the distance that is
   // shown in the drawings... Unsupported intermediate brace or collar tie do not alter span
   // length of rafter. Please provide engineering calculations to show that roof structure is
@@ -1239,12 +1239,12 @@ export function evaluateDesignCodeFindings(
   // encoded in bcdChecklistFacts) splits framing into two arms: the TRUSS arm asks for
   // framing type + spacing <= 24" — trusses are pre-engineered components — while clear
   // span (+ the rafter exception) belongs only to the RAFTER arm. This rule used to
-  // demand span for both, which blocked Brittany Reavis's 2x4 truss @ 24" o.c. roof —
+  // demand span for both, which blocked Riley Sample's 2x4 truss @ 24" o.c. roof —
   // the exact roof Salem issued 26-108868-DW for, prescriptive, no span table anywhere.
-  // Rafters keep the full demand: Portland bounced Trask for precisely that overspan.
+  // Rafters keep the full demand: Portland bounced Jane Example for precisely that overspan.
   // ONLY AN UNAMBIGUOUS TRUSS EARNS THE EXEMPTION. A bare /truss/i opened it for
   // "rafter/truss", "truss or rafter (unverified)" and even "not truss" — dropping the very
-  // clear-span demand that caught the overspan Portland bounced Trask for. Ambiguity keeps the
+  // clear-span demand that caught the overspan Portland bounced Jane Example for. Ambiguity keeps the
   // full demand, because the stricter arm is the safe one to land on when the framing is
   // genuinely unclear.
   const framingTypeText = str(project, "framingType");

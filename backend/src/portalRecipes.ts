@@ -2118,7 +2118,7 @@ export function resolveRecipeFieldValues(
   const homeownerLastName = hoNameParts.slice(1).join(" ") || "";
 
   // Street-only address (no city/state/zip) for portals that split the address.
-  // Comma-delimited addresses split cleanly; a comma-LESS parsed address ("7307 SW Arranmore
+  // Comma-delimited addresses split cleanly; a comma-LESS parsed address ("100 SW Example
   // Way Portland OR 97223" — common from OCR) would leak city/state/zip into the street
   // field, so also strip a trailing "<city> [ST [zip]]" tail when it matches the project.
   // The whole street line, city/state/zip removed — shared with the learn adapter, which

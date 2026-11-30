@@ -438,7 +438,7 @@ console.log("\nAFTER THE CLICK (proposal §4; round 2): only POSITIVE evidence o
     check("#279 MUST-EXCLUDE: a receipt with no way forward (round 2's f_receipt_miss2) stays an incident",
       !infoPageAfterClickIsNextInformationPage(infoPageAfterClickRefusals(noNext, base279), noNext, base279));
     for (const [why, text, labels] of [
-      ["a new record number", "Before You Apply Request 26-104233 was created successfully. Previous Next", ["Previous", "Next"]],
+      ["a new record number", "Before You Apply Request 26-067890 was created successfully. Previous Next", ["Previous", "Next"]],
       ["sent / received wording", "Your request was sent to the City. Previous Next", ["Previous", "Next"]],
       ["filed wording (the shared receipt reader)", "Your application has been submitted. Previous Next", ["Previous", "Next"]],
       ["a submit-worded control", "Before You Apply Have your site plan ready. Previous Submit Application", ["Previous", "Submit Application"]],
@@ -463,9 +463,9 @@ console.log("\nAFTER THE CLICK (proposal §4; round 2): only POSITIVE evidence o
   // the page reader reads them — a header search box or a feedback box is a visible fillable control
   // (fillable 1) but never a plain field of an application form (formFields 0).
   const bad: Array<[string, Record<string, unknown>, RegExp]> = [
-    ["s1 f_receipt_miss1: 'request has been created and sent … Request 26-104233-000-00-PR' + a header search box",
-      { text: "Your solar permit request has been created and sent to a Permit Tech for intake. Request 26-104233-000-00-PR.", fillable: 1, formFields: 0 }, /no application form/],
-    ["s1 f_receipt_miss1: …and its request number is new", { text: "Your solar permit request has been created and sent to a Permit Tech for intake. Request 26-104233-000-00-PR.", fillable: 1, formFields: 0 }, /number that was not on the information page/],
+    ["s1 f_receipt_miss1: 'request has been created and sent … Request 26-067890-000-00-PR' + a header search box",
+      { text: "Your solar permit request has been created and sent to a Permit Tech for intake. Request 26-067890-000-00-PR.", fillable: 1, formFields: 0 }, /no application form/],
+    ["s1 f_receipt_miss1: …and its request number is new", { text: "Your solar permit request has been created and sent to a Permit Tech for intake. Request 26-067890-000-00-PR.", fillable: 1, formFields: 0 }, /number that was not on the information page/],
     ["s1 f_receipt_miss2: 'We've got your permit request' + a search box", { text: "We've got your permit request. A Permit Tech will contact you.", fillable: 1, formFields: 0 }, /no application form/],
     ["s1 f_receipt_miss3: 'Your request was sent to the City on 10/16/2026' + a feedback textarea in main content", { text: "Your request was sent to the City on 10/16/2026. Tell us how we did.", fillable: 1, formFields: 0 }, /no application form/],
     ["s1 f_receipt_miss4: 'Intake request #A-26-0042 is now in the queue' + a search box", { text: "Intake request #A-26-0042 is now in the queue.", fillable: 1, formFields: 0 }, /number that was not on the information page/],
@@ -480,7 +480,7 @@ console.log("\nAFTER THE CLICK (proposal §4; round 2): only POSITIVE evidence o
     ["s2 confirmEdit: a prefilled input and 'Submit Application'", { text: "Confirm and send. Press Submit Application to send it to the City.", fillable: 1, formFields: 0, controlLabels: ["Previous", "Submit Application"] }, /submit-, filing- or pay-worded control/],
     ["s2 confirmCertify: an input, an 'I certify' box and 'Send to City'", { text: "I certify the information is correct. Send to City", fillable: 2, formFields: 0, controlLabels: ["Send to City"] }, /no application form/],
     // Each rule on its own (the other rules satisfied): what pins the rule, not the shape.
-    ["a new number beside a real two-field form (the token rule alone)", { text: "Project Information Request 26-104233 Site Address Unit / Suite Previous Next" }, /number that was not on the information page/],
+    ["a new number beside a real two-field form (the token rule alone)", { text: "Project Information Request 26-067890 Site Address Unit / Suite Previous Next" }, /number that was not on the information page/],
     ["a filing-worded control beside a real two-field form (the control rule alone)", { controlLabels: ["Previous", "Submit Application"] }, /submit-, filing- or pay-worded control/],
     ["a pay-worded control beside a real two-field form", { controlLabels: ["Previous", "Pay Fees"] }, /submit-, filing- or pay-worded control/],
     ["one empty plain field only (the field rule alone)", { formFields: 1 }, /no application form/],
@@ -508,10 +508,10 @@ console.log("\nAFTER THE CLICK (proposal §4; round 2): only POSITIVE evidence o
   check("refused: the information page's own tokens were not kept (no baseline)", infoPageAfterClickRefusals(form, null).some((x) => /own text was not kept/.test(x)));
   check("refused: a malformed baseline", infoPageAfterClickRefusals(form, { tokens: null } as never).some((x) => /own text was not kept/.test(x)));
   check("quoted evidence never carries the number itself", !infoPageAfterClickRefusals({ ...form, text: "Confirmation number: PR-2026-00042" }, baseline).join(" ").includes("2026")
-    && !infoPageAfterClickRefusals({ ...form, text: "Request 26-104233-000-00-PR" }, baseline).join(" ").includes("104233"));
+    && !infoPageAfterClickRefusals({ ...form, text: "Request 26-067890-000-00-PR" }, baseline).join(" ").includes("067890"));
   // The token shape.
   const tok = (t: string): string[] => infoPageNumberTokens(t);
-  const has: Array<[string, string]> = [["Request 26-104233-000-00-PR.", "26-104233-000-00-PR"], ["Intake request #A-26-0042", "A-26-0042"], ["Confirmation: PR-2026-00042", "PR-2026-00042"],
+  const has: Array<[string, string]> = [["Request 26-067890-000-00-PR.", "26-067890-000-00-PR"], ["Intake request #A-26-0042", "A-26-0042"], ["Confirmation: PR-2026-00042", "PR-2026-00042"],
     ["number is 26-104455-rs.", "26-104455-RS"], ["reference SR2026104455", "SR2026104455"], ["Receipt 1044552", "1044552"], ["Request #12345", "12345"], ["Ref 26–104455", "26-104455"]];
   for (const [t, want] of has) check(`a number-shaped token: "${t}" → ${want}`, tok(t).includes(want), JSON.stringify(tok(t)));
   const none = ["Step 2 of 5", "Max 1000 characters", "Copyright 2026", "COVID-19 notice", "ZIP 97204", "Form W-9", "Unit 4B", "10/16/2026"];
