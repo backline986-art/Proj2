@@ -115,6 +115,9 @@ export interface TypeaheadBoxFacts {
   /** The class attributes of the box's own widget, nearest first: its ancestors up to the highest one
    *  that holds no other text-entry control (at most four levels, never past a <form>). */
   widgetClasses?: string[];
+  /** pdx-address: the box belongs to a SELECT-REPLACEMENT WIDGET — a hidden native <select> beside its
+   *  widget that the widget renders (portalSafety pairedSelectInPage, read by structure). */
+  pairedSelect?: boolean;
 }
 
 /** A word that names a search-as-you-type widget, inside one class token / id / label word. */
@@ -142,6 +145,12 @@ const classTokens = (cls: unknown): string[] => String(cls ?? "").toLowerCase().
  *      2026-11-15): <input id="autocomplete_1" aria-label="properties autocomplete" class="form-control"
  *      placeholder="Search properties…"> inside div.autocomplete-template, no role, no name; recorded
  *      as a plain fill, the replay typed the address, picked nothing, and called the step verified.
+ *   4. A SELECT-REPLACEMENT WIDGET (pdx-address): the box's widget renders a HIDDEN native <select>
+ *      beside it (pairedSelect — read by structure, never by a library's class name). The page posts
+ *      the select; the box only searches its list, and a pick writes the select and empties the box.
+ *      Live (2026-11-24): a required "Address" whose box carried type="select-one", no role, no aria
+ *      and no autocomplete word anywhere; filled as a plain box, nothing was picked and the select
+ *      stayed empty.
  * Never "Search…" wording alone: a keyword box (Tigard's) is typed into and searched, not picked from.
  */
 export function typeaheadBoxSays(f: TypeaheadBoxFacts | null | undefined): string {
@@ -150,6 +159,7 @@ export function typeaheadBoxSays(f: TypeaheadBoxFacts | null | undefined): strin
   const completes = String(f.ariaAutocomplete ?? "").trim().toLowerCase();
   if (role === "combobox" && (completes === "list" || completes === "both")) return `role=combobox with aria-autocomplete=${completes}`;
   if (isAutocompleteWidgetClass(f.className)) return `an autocomplete widget's stamp on the box (class "${String(f.className ?? "").trim().slice(0, 60)}")`;
+  if (f.pairedSelect === true) return "it is the search box of a select-replacement widget (a hidden <select> beside it holds the pick)";
   const id = String(f.id ?? "").trim();
   if (namesTypeahead(id)) return `its own id "${id.slice(0, 60)}" names it an autocomplete`;
   const aria = String(f.ariaLabel ?? "").replace(/\s+/g, " ").trim();
