@@ -125,7 +125,7 @@ import { reviewComparison, scrapeReviewScreen as scrapeReviewScreenShared, typed
 import { controlReadsUnanswered, pinEmptyRequiredControl, PINNED_CONTROL_ATTR, SWEPT_BLANK_ATTR, sweepEmptyRequiredControls, type EmptyRequired } from "../requiredControlSweep";
 import { openPortal } from "../browser";
 import { selectWithFallback, comboboxFaceInPage, type ComboboxPick } from "../comboboxFill";
-import { fillTypeahead, LOCATION_FORWARD_WORDS, locationResultRefusal, readLocationResultBoxes, typeaheadBoxReason, typeaheadFailureLine, typeaheadPortalAnswered, TypeaheadStop, type LocationResultBox } from "../typeaheadFill";
+import { fillTypeahead, LOCATION_FORWARD_WORDS, locationResultRefusal, readLocationResultBoxes, typeaheadBoxReason, typeaheadFailureLine, typeaheadHeldValue, typeaheadPortalAnswered, TypeaheadStop, type LocationResultBox } from "../typeaheadFill";
 import { typeaheadMatchMode, type TypeaheadSite } from "../typeaheadMatch";
 import { isPrintedDateLabel, resultRowRoleOf, type ResultRowRole } from "../learnDataInSelectors";
 import { assertFilerIdentityHeld, FilerIdentityStop, filerIdentityFieldForSelect, filerIdentityStopMessage, isFilerIdentityField, isUnansweredOption, readNativeSelect, selectFilerIdentity } from "../filerIdentitySelect";
@@ -6265,7 +6265,12 @@ export class RecipeAdapter extends BasePortalAdapter {
     }
     if (out.outcome === "picked") {
       await this.waitForAutosaveCommitted();
-      const shown = String((await scoped.inputValue?.({ timeout: 2000 }).catch(() => "")) ?? "").trim();
+      // pdx-address: the box, else the hidden <select> a select-replacement widget renders (its pick
+      // empties the box by design) — the one read-back (typeaheadHeldValue).
+      // pdx-address round 3: through the box that was filled (out.box) — the recorded locator may find
+      // nothing once the widget holds the pick (it drops the placeholder it was located by).
+      const held = out.box ?? scoped;
+      const shown = await typeaheadHeldValue(held);
       if (!shown) {
         this.driftWarnings.push(`FAILED "${label}": picked "${out.picked}" and the box was empty once the page saved — the portal did not keep the pick`);
         if (!this.fieldsUnverified.includes(fieldName)) this.fieldsUnverified.push(fieldName);
@@ -6273,7 +6278,7 @@ export class RecipeAdapter extends BasePortalAdapter {
         return false;
       }
       if (!this.fieldsVerified.includes(fieldName)) this.fieldsVerified.push(fieldName);
-      this.writtenTarget = scoped;
+      this.writtenTarget = held;
       return true;
     }
     const line = typeaheadFailureLine(label, out);
@@ -10365,7 +10370,7 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (!this.page || typeof this.page.evaluate !== "function") return;
     await this.page.evaluate(PORTAL_SAFETY_IN_PAGE_SOURCE).catch(() => null);
     for (const c of p.candidates) {
-      let read: { held: string[]; chrome: boolean } | null = null;
+      let read: { held: string[]; chrome: boolean; formLookup: boolean } | null = null;
       if (c.target && typeof c.target.evaluate === "function") {
         const r = await Promise.race([
           c.target.evaluate((el: Element, g: string) => {
@@ -10374,12 +10379,12 @@ export class RecipeAdapter extends BasePortalAdapter {
             return ps && typeof ps.infoPageProofControlInPage === "function" ? ps.infoPageProofControlInPage(el) : null;
           }, PORTAL_SAFETY_GLOBAL).catch(() => null),
           sleep(3000).then(() => null),
-        ]) as { held?: unknown; chrome?: unknown } | null;
-        if (r && Array.isArray(r.held) && typeof r.chrome === "boolean") read = { held: r.held.map((x) => String(x ?? "")), chrome: r.chrome };
+        ]) as { held?: unknown; chrome?: unknown; formLookup?: unknown } | null;
+        if (r && Array.isArray(r.held) && typeof r.chrome === "boolean") read = { held: r.held.map((x) => String(x ?? "")), chrome: r.chrome, formLookup: r.formLookup === true };
       }
       const proofStep: InfoPageProofStep = {
         action: String(c.step.action ?? ""), field: c.step.field, note: c.step.note, value: c.value, sensitive: c.step.sensitive === true,
-        ...(read ? { held: read.held, chrome: read.chrome } : {}),
+        ...(read ? { held: read.held, chrome: read.chrome, formLookup: read.formLookup } : {}),
       };
       if (infoPageProofStepRefusals(proofStep, auto.proofValues).length) continue;
       p.given = bs.infoPageProofGiven();

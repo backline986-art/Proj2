@@ -11,7 +11,7 @@ import { knowledgeNameMatchScore } from "../../../backend/src/knowledgeBase";
 import { BasePortalAdapter, HUMAN_REVIEW_MESSAGE, type PortalContext, type PortalStepResult } from "../adapter";
 import { openPortal } from "../browser";
 import { selectWithFallback, readClosedComboboxOptions } from "../comboboxFill";
-import { fillTypeahead, locationResultRefusal, readLocationResultBoxes, typeaheadBoxReason, typeaheadFailureLine, type LocationResultBox } from "../typeaheadFill";
+import { fillTypeahead, locationResultRefusal, readLocationResultBoxes, typeaheadBoxReason, typeaheadFailureLine, typeaheadHeldValue, type LocationResultBox } from "../typeaheadFill";
 import { usStateCode } from "../../../backend/src/usState";
 import { typeaheadMatchMode, type TypeaheadSite } from "../typeaheadMatch";
 import { withoutLearnDataInSelectors, type LearnIdentity } from "../learnDataInSelectors";
@@ -3163,7 +3163,12 @@ export class AutoLearnAdapter extends BasePortalAdapter {
   private infoProofValues = new WeakMap<RecipeStep, string>();
   /** Round 4 — what the proved step's control HELD when it was read back, and whether it was chrome
    *  (memory only): the walk's end re-judges the proof with the same facts. */
-  private infoProofReads = new WeakMap<RecipeStep, { held: string[]; chrome: boolean }>();
+  private infoProofReads = new WeakMap<RecipeStep, { held: string[]; chrome: boolean; formLookup?: boolean }>();
+  /** pdx-address round 3 — the box a type-ahead step's pick was made in, bound to that element
+   *  (fillTypeahead's `box`; memory only): the proof reads THAT control back. The step's selector may
+   *  find nothing, or the widget's hidden <select>, once the widget holds the pick (it drops the
+   *  placeholder the box was located by). */
+  private typeaheadPickBoxes = new WeakMap<RecipeStep, unknown>();
   /** Lines for the person at review that come from the PAGE, not the run (#302: PSE's red
    *  "file as a modification on the original record" notice). */
   private pageReviewNotes: string[] = [];
@@ -12807,15 +12812,15 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     await this.page.evaluate(PORTAL_SAFETY_IN_PAGE_SOURCE).catch(() => null);
     for (const s of candidates) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const loc = (await this.locator(s.selector).catch(() => null)) as any;
-      let read: { held: string[]; chrome: boolean } | null = null;
+      const loc = (this.typeaheadPickBoxes.get(s) ?? await this.locator(s.selector).catch(() => null)) as any;
+      let read: { held: string[]; chrome: boolean; formLookup: boolean } | null = null;
       if (loc && typeof loc.evaluate === "function") {
         const r = await loc.evaluate((el: Element, g: string) => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const ps = (globalThis as any)[g];
           return ps && typeof ps.infoPageProofControlInPage === "function" ? ps.infoPageProofControlInPage(el) : null;
-        }, PORTAL_SAFETY_GLOBAL).catch(() => null) as { held?: unknown; chrome?: unknown } | null;
-        if (r && Array.isArray(r.held) && typeof r.chrome === "boolean") read = { held: r.held.map((x) => String(x ?? "")), chrome: r.chrome };
+        }, PORTAL_SAFETY_GLOBAL).catch(() => null) as { held?: unknown; chrome?: unknown; formLookup?: unknown } | null;
+        if (r && Array.isArray(r.held) && typeof r.chrome === "boolean") read = { held: r.held.map((x) => String(x ?? "")), chrome: r.chrome, formLookup: r.formLookup === true };
       }
       if (read) this.infoProofReads.set(s, read);
       if (this.noteInfoPageProof(s)) return;
@@ -12845,7 +12850,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     const read = this.infoProofReads.get(step);
     return {
       action: String(step.action ?? ""), field: step.field, note: step.note, value: this.infoProofValues.get(step) ?? "", sensitive: step.sensitive === true,
-      ...(read ? { held: read.held, chrome: read.chrome } : {}),
+      ...(read ? { held: read.held, chrome: read.chrome, formLookup: read.formLookup } : {}),
     };
   }
 
@@ -13052,8 +13057,11 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     else {
       // A pick the BOX holds: remembered for this page visit by the box's own id and label, so the
       // lookup-button pass leaves the answered box (and its section's search helpers) alone.
-      const id = loc && typeof loc.evaluate === "function"
-        ? String((await loc.evaluate((el: Element) => el.getAttribute("id") || "", undefined, { timeout: 1500 }).catch(() => "")) ?? "")
+      // pdx-address round 3: read off the box that was filled (out.box) — the field's locator may find
+      // nothing once the widget holds the pick (it drops the placeholder it was located by).
+      const held = out.box ?? loc;
+      const id = held && typeof held.evaluate === "function"
+        ? String((await held.evaluate((el: Element) => el.getAttribute("id") || "", undefined, { timeout: 1500 }).catch(() => "")) ?? "")
         : "";
       this.typeaheadListPicks.push({ id, label });
     }
@@ -13070,6 +13078,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     // BOUND, NEVER THE SUGGESTION'S TEXT: a recipe is shared, and each replay types ITS job's value
     // and picks ITS job's suggestion by the same rule. The job's own address typed unbound is
     // rebound to `street` (correctTruncatedAddressFill's reason: never this project's literal).
+    if (out.box) this.typeaheadPickBoxes.set(step, out.box);
     const bindable = (k: string): boolean => !this.bindableFields.size || this.bindableFields.has(k);
     if (fillReq.field && bindable(fillReq.field)) step.field = fillReq.field;
     else if (mode === "site" && bindable("street")) step.field = "street";
@@ -15248,7 +15257,12 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         return Boolean(isChecked) === want;
       }
       if (typeof loc.inputValue !== "function") return true;
-      const v = String((await loc.inputValue().catch(() => "")) ?? "").trim();
+      // pdx-address: a type-ahead's answer may live in the hidden <select> its widget renders (the pick
+      // empties the box by design) — the one read-back (typeaheadHeldValue), so a held pick is never
+      // re-typed over by the re-assert pass.
+      const v = a.fillStrategy === "typeahead"
+        ? await typeaheadHeldValue(loc)
+        : String((await loc.inputValue().catch(() => "")) ?? "").trim();
       if (!v) return false;
       if (/^(please select|select\.\.\.|-- ?select|choose)/i.test(v)) return false;
       // When we have the literal we filled, a non-empty value that matches is best; but a
