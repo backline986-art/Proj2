@@ -944,9 +944,12 @@ export function readsNeedingAPerson(log: ReadonlyArray<{ url: string; ok: boolea
     if (l.ok) continue;
     const reason = str(l.reason);
     const status = Number(/HTTP (\d{3})\b/.exec(reason)?.[1] ?? 0);
-    if (!isRefusal(status, reason) && !/backed off/i.test(reason)) continue;
+    // "a person must check": a window that saw only a PDF viewer / an empty page, or a walled page the
+    // pass's one window was not spent on — an unknown, never a clean miss. Said first: the reason is cut.
+    const mustCheck = /a person must check[^.;)]*/i.exec(reason)?.[0];
+    if (!isRefusal(status, reason) && !/backed off/i.test(reason) && !mustCheck) continue;
     if (out.some((o) => pageKey(o.url) === pageKey(l.url))) continue;
-    out.push({ url: l.url, reason: reason.slice(0, 120) });
+    out.push({ url: l.url, reason: (mustCheck && !reason.toLowerCase().startsWith(mustCheck.toLowerCase()) ? `${mustCheck} — ${reason}` : reason).slice(0, 120) });
   }
   return out.slice(0, 10);
 }

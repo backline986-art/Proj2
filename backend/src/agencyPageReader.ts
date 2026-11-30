@@ -26,7 +26,7 @@
 // Nothing here writes anything anywhere; what it read is DATA for the lookup's doors, never an
 // instruction.
 import { load } from "cheerio";
-import { fetchPublicDocument, documentFetchDisabled, isRefusal, HOST_MIN_GAP_MS, HOST_BACK_OFF_MS, type BrowserMode, type DocumentBrowserLauncher } from "./documentFetch";
+import { fetchPublicDocument, documentFetchDisabled, isRefusal, DOCUMENT_URL, HOST_MIN_GAP_MS, HOST_BACK_OFF_MS, type BrowserMode, type DocumentBrowserLauncher } from "./documentFetch";
 // The refusal predicate and the two politeness constants live in documentFetch now (#130: the
 // fee path needed the same rule and this module imports documentFetch, so the shared copy had to
 // sit below both). Re-exported under their old names for the readers' callers.
@@ -108,9 +108,9 @@ export function falseWallOverride(d: { ok: boolean; status: number; contentType:
   }
   return null;
 }
-/** A document by its address (a PDF): the browser rung fetches its bytes in the page; anything else
- *  is a page, read rendered (one navigation). */
-const PDF_URL = /\.pdf(?:$|[?#])/i;
+/** A document by its address (DOCUMENT_URL, the one predicate: a PDF, /DocumentCenter/View/,
+ *  showpublisheddocument, /WebLink/, /eDoc/): the browser rung fetches its bytes in the page; anything
+ *  else is a page, read rendered (one navigation). */
 /** The production transport: pages through fetchPublicDocument (its refusal classifier; the browser
  *  rung only where the caller's allowBrowserOn says, never otherwise); a JSON API call (the EnerGov
  *  public menu needs its tenant headers) through a plain GET. `launcher`: injected by tests only. */
@@ -119,7 +119,7 @@ export function documentRawFetch(launcher?: DocumentBrowserLauncher): RawFetch {
     if (!opts.headers && !opts.json) {
       const climb = opts.allowBrowserOn;
       const d = await fetchPublicDocument(url, climb
-        ? { allowBrowserOn: climb, render: !PDF_URL.test(url), timeoutMs: opts.timeoutMs, maxBytes: opts.maxBytes, ...(launcher ? { launcher } : {}) }
+        ? { allowBrowserOn: climb, render: !DOCUMENT_URL.test(url), timeoutMs: opts.timeoutMs, maxBytes: opts.maxBytes, ...(launcher ? { launcher } : {}) }
         : { allowBrowser: false, timeoutMs: opts.timeoutMs, maxBytes: opts.maxBytes });
       const held = falseWallOverride(d, url);
       if (held) return held;

@@ -79,6 +79,11 @@ const DIGITAL = () => page("Digital Plan Submittal", [
 const MANY_LINKS = () => page("Building", [1, 2, 3, 4, 5].map((n) => `<p><a href="${at(H.valley, `/e-plan-${n}`)}">Electronic plan review ${n}</a></p>`).join(""));
 
 function route(host: string, p: string, browser: boolean): { status: number; type: string; body: string; server?: string; location?: string } {
+  const walled = (ok: { type: string; body: string }) => browser ? { status: 200, ...ok } : { status: 403, type: "text/html", body: WALL, server: "cloudflare" };
+  if (host === H.docs && p === "/building") return { status: 200, type: "text/html", body: page("Building", `<p><a href="${at(H.docs, "/DocumentCenter/View/12/Fee-Schedule")}">Building Permit Fee Schedule</a></p>`) };
+  if (host === H.docs && p === "/DocumentCenter/View/12/Fee-Schedule") return walled({ type: "application/pdf", body: "%PDF-1.4\n%%EOF" });
+  if (host === H.docs && p === "/empty.pdf") return walled({ type: "application/pdf", body: "" });
+  if (host === H.docs && p === "/viewer") return walled({ type: "text/html", body: '<html><body style="margin:0"><embed type="application/pdf" src="about:blank"></body></html>' });
   if (host === H.cdn && p === "/go") return { status: 302, type: "text/plain", body: "", location: at(H.city, "/permit-services") };
   if (host === H.city && p === "/permit-services") return browser ? { status: 200, type: "text/html", body: SERVICES() } : { status: 403, type: "text/html", body: WALL, server: "cloudflare" };
   if (host === H.vendor && p === "/permit-services") return browser ? { status: 200, type: "text/html", body: SERVICES() } : { status: 403, type: "text/html", body: WALL, server: "cloudflare" };
@@ -293,6 +298,56 @@ await check("(ix) a third-party URL redirecting onto a walled official page gets
   assert.equal(pg.ok, false);
   assert.match(pg.reason, /only on the authority's own official pages \(zzfixture-cdn/);
   assert.ok(ppl.readsNeedingAPerson(reader.log).some((r) => r.url === u), "listed for a person");
+});
+
+// ── (x) PR #308 review: a document URL is fetched as a document, never rendered as a page ─────
+/** Like a real Chromium: visit() of a PDF shows the built-in viewer shell, not the PDF's text. */
+function makeShellLauncher() {
+  const state = { launches: 0, visits: [] as string[], inPage: [] as string[] };
+  const ask = async (url: string) => {
+    const res = await fetch(url, { headers: { "x-zz-browser": "1" } });
+    return { status: res.status, contentType: res.headers.get("content-type") || "", bytes: new Uint8Array(await res.arrayBuffer()), url };
+  };
+  const launcher: DocumentBrowserLauncher = async (): Promise<DocumentBrowserSession> => {
+    state.launches++;
+    return {
+      async visit(url) {
+        state.visits.push(url);
+        const g = await ask(url);
+        const html = /pdf/i.test(g.contentType) ? '<html><body style="margin:0"><embed type="application/pdf" src="about:blank"></body></html>' : new TextDecoder().decode(g.bytes);
+        return { status: g.status, html, url };
+      },
+      async fetchInPage(url) { state.inPage.push(url); return ask(url); },
+      async close() {},
+    };
+  };
+  return { launcher, state };
+}
+await check("(x-a) a walled /DocumentCenter/View/ fee document is fetched as bytes, never rendered as a page", async () => {
+  fresh();
+  const { launcher, state } = makeShellLauncher();
+  const reader = apr.createPageReader({ launcher, minGapMs: 0 });
+  const u = at(H.docs, "/building");
+  await ppl.readAgencyEvidence(reader, { ahj: "City of Zzdocs", state: "WA", agencyNames: [], citedUrls: [u], agencyCitation: u, resultUrls: [], proposedPortals: [], officialFeeHost: official });
+  const doc = at(H.docs, "/DocumentCenter/View/12/Fee-Schedule");
+  assert.ok(reader.log.some((l) => l.url === doc), "the fee document was read");
+  assert.ok(!state.visits.includes(doc), `never navigated as a page (visits: ${state.visits.join(", ")})`);
+  assert.ok(state.inPage.includes(doc), "fetched in the page as a document");
+  const entry = reader.log.find((l) => l.url === doc)!;
+  assert.ok(!(entry.ok && entry.kind === "html"), `not an ok HTML page (${entry.kind}: ${entry.reason})`);
+});
+await check("(x-b) a window that gets 0 bytes for a document, or shows a viewer shell for a page: not ok, listed for a person", async () => {
+  for (const p of ["/empty.pdf", "/viewer"]) {
+    fresh();
+    const { launcher, state } = makeShellLauncher();
+    const reader = apr.createPageReader({ launcher, minGapMs: 0 });
+    const u = at(H.docs, p);
+    const pg = await reader.read(u, { allowBrowserOn: official });
+    assert.equal(state.launches, 1, `${p}: the window ran`);
+    assert.equal(pg.ok, false, `${p}: not ok (${pg.reason})`);
+    const listed = ppl.readsNeedingAPerson(reader.log).find((r) => r.url === u);
+    assert.ok(listed && /a person must check this document/.test(listed.reason), `${p}: listed for a person (${JSON.stringify(listed)})`);
+  }
 });
 
 server.close();

@@ -102,6 +102,12 @@ export interface FetchedDocument {
   browserMode?: BrowserMode;
 }
 
+/** THE ONE "this address is a document" predicate (a PDF, a CivicPlus DocumentCenter / published-
+ *  document link, a Laserfiche WebLink / eDoc): re-exported by permitPlatformCatalog. The browser rung
+ *  never RENDERS such a URL as a page — it is fetched as a document (bytes), because a real window's
+ *  navigation to a PDF shows the built-in viewer shell, not the document's text (PR #308 review). */
+export const DOCUMENT_URL = /\.pdf(?:$|[?#])|showpublisheddocument|\/documentcenter\/view\/|\/weblink\/|\/edoc\//i;
+
 /** The window the browser rung opens: a real headed one, or headless where there is no display. */
 export type BrowserMode = "headed" | "headless";
 
@@ -784,7 +790,8 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
         mode: documentBrowserMode(),
         timeoutMs: opts.browserTimeoutMs ?? DEFAULT_BROWSER_TIMEOUT_MS,
         maxBytes,
-        render: opts.render === true,
+        // A DOCUMENT is never rendered as a page (PR #308 review): fetched as bytes in the page.
+        render: opts.render === true && !DOCUMENT_URL.test(checked.url.toString()) && !DOCUMENT_URL.test(attempt.finalUrl || ""),
         blocked,
         httpStatus: attempt.status,
         // The window was the one try this host gets. Refused on one object: no second window this
@@ -804,6 +811,17 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
       if (answering !== host) noteRequest(answering);
     }
   });
+}
+
+/** The words a window result carries when what it saw cannot be read as the document: listed for a
+ *  person (permitProcessLookup.readsNeedingAPerson matches them), never a clean miss. */
+export const PERSON_MUST_CHECK_DOCUMENT = "a person must check this document";
+/** A Chromium PDF-viewer shell (an <embed>/<object>/<iframe> of a PDF, the pdf-viewer element) or
+ *  a page with no visible text at all. */
+export function isViewerShellOrEmpty(html: string): boolean {
+  if (/<(?:embed|object|iframe)\b[^>]*(?:type\s*=\s*["']?application\/pdf|\.pdf\b)/i.test(html) || /<pdf-viewer\b|id\s*=\s*["']?pdf-viewer/i.test(html)) return true;
+  const visible = html.replace(/<(script|style|noscript)\b[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;|&#160;/gi, " ").replace(/\s+/g, "");
+  return visible.length === 0;
 }
 
 async function browserAttempt(
@@ -900,6 +918,8 @@ async function browserAttempt(
         // A 404 / 500 in the window is a missing page, not the site refusing us.
         return fail(`${cfg.blocked}, and a real window was refused too (${describeStatus(status, "")}).`, status);
       }
+      // A PDF-viewer shell or an empty page is NOT a read: nothing on it is the page's text.
+      if (isViewerShellOrEmpty(html)) return fail(`${cfg.blocked}. A real window showed a PDF viewer or an empty page, not readable text — ${PERSON_MUST_CHECK_DOCUMENT}.`, status);
       const bytes = new TextEncoder().encode(html);
       return {
         ok: true, status, contentType: "text/html", bytes, text: html, via: "browser", browserMode: cfg.mode,
@@ -949,6 +969,10 @@ async function browserAttempt(
     }
     if (got.status < 200 || got.status >= 300) {
       return fail(`${cfg.blocked}, and a real window was refused too (${describeStatus(got.status, "")}).`, got.status);
+    }
+    // Empty bytes, or an HTML viewer shell where a document was asked for, is not a document.
+    if (!got.bytes.length || (/html/i.test(got.contentType) && isViewerShellOrEmpty(decodeText(got.bytes, got.contentType) ?? ""))) {
+      return fail(`${cfg.blocked}. A real window got no document (${got.bytes.length} bytes of ${got.contentType || "unknown type"}) — ${PERSON_MUST_CHECK_DOCUMENT}.`, got.status);
     }
 
     return {
