@@ -321,7 +321,7 @@ const normPhrase = (s: string | null | undefined): string => String(s ?? "").toL
 // the replay is on the wrong page. PowerClerk's Ameren form reports zero inputs for several
 // seconds after its URL loads; judging it on the first DOM read failed whole runs.
 const DRIFT_SETTLE_MS = Math.max(2000, Number(process.env.RECIPE_DRIFT_SETTLE_MS ?? 15000));
-import { redactCaptureText, readbackMatches, detectChallengeFrame, frameSelectorFor, hasNumericValidationError, RETRY_BACKOFF_MS, sleep, smartWait, toBareNumber, waitForElement, waitForInteractiveControls } from "../safeAction";
+import { browserRefusesValue, redactCaptureText, readbackMatches, detectChallengeFrame, frameSelectorFor, hasNumericValidationError, RETRY_BACKOFF_MS, sleep, smartWait, toBareNumber, waitForElement, waitForInteractiveControls } from "../safeAction";
 import { ONE_TIME_CODE_FIELD, readSecondFactor, secondFactorReason } from "../safeAction";
 import { isPaymentField as isCardFieldIdentity, type FieldIdentity } from "../../../shared/src/portalSafety";
 import { findFilingStatus } from "../statusFinder";
@@ -13355,6 +13355,9 @@ export class RecipeAdapter extends BasePortalAdapter {
     const want = String(expected ?? "").trim();
     if (!want) return true;
     if (!shown.trim()) return false; // the one unambiguous failure: we typed, the box is empty
+    // …and the other: the browser itself will refuse what the box holds (out of range, against its
+    // pattern) — the form will not post it, however well the text reads (browserRefusesValue).
+    if (await browserRefusesValue(scoped)) return false;
     const norm = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, "");
     const a = norm(shown), b = norm(want);
     if (a === b) return true;

@@ -194,6 +194,14 @@ check("a no-match status row in a suggestion list is not a suggestion; an addres
   assert.equal(suggestionText("No results match your search"), "");
   assert.equal(suggestionText("4821 W QUILLFEATHER DR, MARROWVALE, UT 84999"), "4821 W QUILLFEATHER DR, MARROWVALE, UT 84999");
 });
+check("a no-results row that ECHOES the query (house number and all) is still not a suggestion, and is never picked", () => {
+  const echo = "No results match 4821 W Quillfeather Dr, Marrowvale, UT 84999";
+  assert.equal(suggestionText(echo), "");
+  assert.equal(suggestionText("Nothing found for 4821 W Quillfeather Dr"), "");
+  assert.notEqual(chooseAddressSuggestion([echo], { street: "4821 W Quillfeather Dr", city: "Marrowvale", zip: "84999" }).kind, "pick");
+  // mustPass: an address row that merely contains such words later is still an address.
+  assert.equal(suggestionText("4821 W NO RESULTS RD, MARROWVALE, UT 84999"), "4821 W NO RESULTS RD, MARROWVALE, UT 84999");
+});
 
 // ---- HOW A FILL IS JUDGED -------------------------------------------------------------------
 check("bound to the project's street: judged as the job's site (city/ZIP checked)", () => {
