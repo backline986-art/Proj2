@@ -3275,16 +3275,17 @@ async function researchWithIssuerPage(
           : `no design-criteria page found (${pages(probe.pagesRead.length)}${probe.hubBudget !== undefined ? `; hub reads capped at ${probe.hubBudget}` : ""})`;
     return { research: await llm.researchDesignCriteria({ state, ahj }), issuerProbe };
   }
+  // The page THIS process read, for the official-source landing (#683): a value whose quote is in
+  // these bytes, on the authority's official host, lands official; a model's answer never does. The
+  // parser may also bind a value by its own line on it (#333) — the landing is unchanged.
+  const retrieved = probe!.candidateText && probe!.candidateReadAt ? [{ url, text: probe!.candidateText, fetchedAt: probe!.candidateReadAt }] : [];
   const { parseDesignCriteriaLookup } = await import("./llm");
-  const fromPage = parseDesignCriteriaLookup(probe!.raw ?? {}, true, false, { ahj, state });
+  const fromPage = parseDesignCriteriaLookup(probe!.raw ?? {}, true, false, { ahj, state }, retrieved);
   // ANSWERED needs a STRENGTH-LEVEL ground snow (#250): a page giving only the ASD pg (qualifier
   // pg_asd) still sends the web round to look for the strength-level one it does not state.
   const answered = fromPage.values.some((v) => v.criterion === "groundSnowLoadPsf" && v.qualifier !== "pg_asd") && fromPage.values.some((v) => v.criterion === "windSpeedMph");
   const read = pages(probe!.pagesRead.length);
   const dropped = /Dropped: [^]*?\.(?= |$)/.exec(fromPage.notes)?.[0] ?? "";
-  // The page THIS process read, for the official-source landing (#683): a value whose quote is in
-  // these bytes, on the authority's official host, lands official; a model's answer never does.
-  const retrieved = probe!.candidateText && probe!.candidateReadAt ? [{ url, text: probe!.candidateText, fetchedAt: probe!.candidateReadAt }] : [];
   if (answered) {
     return { research: {
       provider: "issuer_page", values: fromPage.values, webGrounded: true, issuerPage: { url, parsed: true }, retrieved,
