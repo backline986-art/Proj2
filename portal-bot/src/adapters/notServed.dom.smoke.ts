@@ -14,6 +14,10 @@
 //              job-value fill (the box stays empty) with data.notServed.
 //   MUST-EXCLUDE (norecords): "No records were returned for this search." is not a refusal — the
 //              learner and the replay walk on to review, notServed unset.
+//   MUST-EXCLUDE (unselected, production 2026-11-27): the same words standing over an ADDRESS LIST
+//              with no row selected are not an answer about the job's address — neither the learner
+//              nor the replay reports notServed (shared readNotServed). The verdict of the first
+//              variant carries what it stood on (notServedBasis "no-address-list").
 //
 // Run: npx tsx portal-bot/src/adapters/notServed.dom.smoke.ts
 import "../smokeArtifactDirs"; // hand-run safe: artifact dirs default to a temp folder, never data/
@@ -49,7 +53,10 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === "/result") {
     res.end(html("Permits - Select Record Type", `<h2>Select a Record Type</h2>
-      <div class="ACA_Message_Notice"><span>${MESSAGES[variant]}</span></div>
+      ${variant === "unselected" ? `<table id="addresses"><tr><th>Action</th><th>Address</th><th>Description</th></tr>
+        <tr><td><a href="#" onclick="return false;">Select</a></td><td>953 TEST ST, TESTVILLE OR 97330</td><td>COUNTY APPLICATIONS</td></tr>
+        <tr><td><a href="#" onclick="return false;">Select</a></td><td>953 TEST ST, TESTVILLE OR 97330</td><td>City Applications</td></tr></table>` : ""}
+      <div class="ACA_Message_Notice"><span>${MESSAGES[variant] ?? MESSAGES.notserved}</span></div>
       <form action="/review" method="get"><label for="jv">Job Value:</label> <input id="jv" name="jv" type="text">
       <button type="submit">Continue Application</button></form>`));
     return;
@@ -139,6 +146,17 @@ try {
   check("MUST-PASS replay: the replay stops after Search with data.notServed = the portal's words, and the job value is never typed",
     c.result.ok === false && c.result.data?.notServed === MESSAGES.notserved && (c.jobValue === "" || c.jobValue === "(no box)"),
     `ok=${String(c.result.ok)} notServed=${JSON.stringify(c.result.data?.notServed)} jobValue=${c.jobValue} at=${c.at} msg=${c.result.message.slice(0, 300)}`);
+
+  check("the verdict says what it stood on: no address list on the page (learn and replay)",
+    (a.r as { notServedBasis?: string } | null)?.notServedBasis === "no-address-list" && c.result.data?.notServedBasis === "no-address-list",
+    `learn=${JSON.stringify((a.r as { notServedBasis?: string } | null)?.notServedBasis)} replay=${JSON.stringify(c.result.data?.notServedBasis)}`);
+
+  const e = await learn("unselected");
+  check("MUST-EXCLUDE learn: the words over an address list with NO row selected are not a verdict — notServed unset, never stopReason \"not_served\"",
+    !e.r?.notServed && e.r?.stopReason !== "not_served", `notServed=${JSON.stringify(e.r?.notServed)} stopReason=${e.r?.stopReason} at=${e.at} ${e.threw} msg=${String(e.r?.message ?? "").slice(0, 300)}`);
+  const f = await replay("unselected");
+  check("MUST-EXCLUDE replay: the words over an address list with NO row selected are not a verdict — no notServed",
+    !f.result.data?.notServed && !/not served there/.test(f.result.message), `notServed=${JSON.stringify(f.result.data?.notServed)} at=${f.at} msg=${f.result.message.slice(0, 300)}`);
 
   const d = await replay("norecords");
   check("MUST-EXCLUDE replay: 'No records were returned' walks on — no notServed, the job value is typed",

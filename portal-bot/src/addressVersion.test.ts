@@ -59,4 +59,26 @@ const common = { city: "Boise", zip: "83702", isElectrical: false, issuingAgency
   ok("without a street line the ranker is unchanged");
 }
 
+// MUST-EXCLUDE (widget corpus): the job's line under ANOTHER written directional, or with extra street
+// words, is never a version of this property; the directional near miss is named.
+{
+  const job = { city: "Marrowvale", zip: "84999", isElectrical: false, issuingAgency: null, street: "4821 W Quillfeather Dr" };
+  const rows = ["4821 S QUILLFEATHER DR MARROWVALE UT 84999", "4821 W QUILLFEATHER RIDGE DR MARROWVALE UT 84999", "4821 W QUILLFEATHER DR MARROWVALE UT 84999"];
+  const r = rankAddressVersions(rows, job);
+  assert.deepEqual(r.ranked.map((v) => v.text), [rows[2]], JSON.stringify(r));
+  assert.deepEqual(r.nearDirection, [rows[0]], JSON.stringify(r));
+  const near = rankAddressVersions(rows.slice(0, 2), job);
+  assert.equal(near.ranked.length, 0, JSON.stringify(near));
+  ok("another written directional and a longer street name are rejected; the directional is named");
+}
+
+// MUST-PASS (accelaStep1Lookups): a grid row that writes NO directional for the job's "33 N" is still
+// the job's line — grids drop it; the city / ZIP rule still decides.
+{
+  const rows = ["Select 33 BROADWAY AVE MERIDIAN ID 83642 CITY APPLICATIONS", "Select 33 BROADWAY AVE BOISE ID 83702 CITY APPLICATIONS"];
+  const r = rankAddressVersions(rows, { city: "Meridian", zip: "83642", isElectrical: false, issuingAgency: null, street: "33 N Broadway Ave" });
+  assert.deepEqual(r.ranked.map((v) => v.text), [rows[0]], JSON.stringify(r));
+  ok("a row without the job's directional is still its line (no conflict); another city is not");
+}
+
 console.log(`\nAll ${passed} address-version checks passed.`);

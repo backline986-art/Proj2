@@ -203,14 +203,20 @@ check("MUST-EXCLUDE: an unmatched agency whose convention pick is the OTHER kind
   assert.equal(m.preference.agencyUnmatched, true);
   assert.equal(m.preference.contradicts, true);
 });
-check("MUST-EXCLUDE: the owner of record still outranks the agency preference", () => {
+// CHANGED ON PURPOSE (PR #304 review, item F): this check used to pin "the owner of record still
+// outranks the agency preference" — an owner-name hit on the CITY's version took a county's permit to
+// the city's row while the county's own row was listed. The owner now orders only rows of the same
+// agency standing; it still outranks the discipline convention (the check above, no agency known).
+check("MUST-EXCLUDE: the owner of record never outranks the issuing agency's own listed row", () => {
   const rows = [
     "Select 540 MOCKUP AVE, COUNTY APPLICATIONS, COOS BAY COOS OR 97420 COUNTY APPLICATIONS COOS BAY OR 97420 25S1320CC02503 HUISMAN, VINCENT",
     "Select 540 MOCKUP AVE, City Applications, COOS BAY OR 97420 City Applications COOS BAY OR 97420 25S13W20CCTL0250300 EXAMPLE, DREW A",
   ];
   const r = rank(rows, IVY, true, "Coos County");
-  assert.match(r.ranked[0].text, /EXAMPLE, DREW/);
-  assert.equal(r.preference.contradicts, false, "the agency's row exists — the owner's parcel is a choice, not a contradiction");
+  assert.match(r.ranked[0].text, /COUNTY APPLICATIONS/);
+  assert.equal(r.ranked[0].agencyHit, true);
+  assert.equal(r.ranked[1].ownerHit, true, "the owner's row is still a listed version — second, never first");
+  assert.equal(r.preference.contradicts, false, "the agency's own row is first: nothing contradicts");
 });
 check("MUST-EXCLUDE: DEQ still ranks last and another town's row is still rejected with an agency supplied", () => {
   const r = rank(KENTUCKY, IVY, false, "Coos County");
