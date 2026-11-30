@@ -84,7 +84,7 @@ import { liveReviewSessionUnder } from "../../portal-bot/src/reviewSession";
 import { portalAutomationDisabled, resolveHeadless } from "../../portal-bot/src/browser";
 import { handFixesAwaitingProof, markHandFixesProven, openRunFixCapture, runFixSummaries, secretFreeFields } from "./runFixSteps";
 import { learnRecordNumberFormat, findCompleteRecipeForProject, findAnyRecipeForProject, resolveRecipeFieldValues, markPortalRecipeForRerecord, demoteOnReplayFailure, collectHealedSteps, persistHealedSteps, getPortalRecipe, portalEntityEvidence, recipeHostFit, findBorrowableRecipe, replayFailureBlamesRecipe, recipeStepsSignature, isNotServedRecipe, recordPortalNotServed, type BorrowedRecipeChoice } from "./portalRecipes";
-import { notServedInResult } from "../../shared/src/portalNotServed";
+import { notServedVerdictInResult } from "../../shared/src/portalNotServed";
 import { notifyClientOfStatusChange, shouldNotifyClient } from "./clientNotifier";
 import { notifyClientOfFiling } from "./clientFilingUpdate";
 import { alertStaffOnCorrection, alertStaffOnRunOutcome, alertStaffOnStageHeld, alertStaffOnStatusChange, alertStaffOnUnmatchedCorrectionEmail } from "./staffAlerts";
@@ -11162,7 +11162,15 @@ export async function prepareSubmission(
       // recipe is refused (flagged, demoted — never replayed again until a person clears it); on a
       // BORROWED run the donor is untouched and a refused row is saved for THIS entity, so the next
       // stage neither borrows nor falls back to this host.
-      const notServed = replayFailed ? notServedInResult(result) : null;
+      //
+      // ONLY A VERDICT THAT SAYS WHAT IT STOOD ON (production 2026-11-27: a borrowed replay took
+      // another agency's version of the job's address, the portal's "no services" for that row was
+      // carried here as the words alone, and a refused row for the borrower plus "does not file this
+      // permit on that portal — confirm its own portal" were written from a failed row pick).
+      // notServedVerdictInResult answers only when the door's reading (readNotServed: the job's own
+      // row selected and the services read, or no address list at all) came with the words. A pick
+      // problem carries no notServed: it is reported below in the run's own words and writes nothing.
+      const notServed = replayFailed ? (notServedVerdictInResult(result)?.quote ?? null) : null;
       if (notServed) {
         const where = track === "nem" ? (portalProject.utility || "this utility") : (portalProject.ahj || "this AHJ");
         const host = portalHostOf(String(recipe.portalUrl ?? "")) || String(recipe.portalUrl ?? "");

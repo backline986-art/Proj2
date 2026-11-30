@@ -1732,7 +1732,7 @@ await check("#365, HELM'S 10-18 RE-CHECK OF #369: a lookup that names no platfor
     return rows[0];
   };
   const cityEnergov = "https://cedarvaleor-energovweb.tylerhost.net/apps/selfservice";
-  const refused = await learnOn("Dixon Municipal Power", tenantOf("Dixon Municipal Power"), { notServed: "This address is not in our service territory." });
+  const refused = await learnOn("Dixon Municipal Power", tenantOf("Dixon Municipal Power"), { notServed: "This address is not in our service territory.", notServedBasis: "no-address-list" });
   assert.ok(isNotServedRecipe(refused) && refused.status === "needs_rerecord", `precondition: a refused stub — ${JSON.stringify(refused)}`);
   await counts(project("Dixon Municipal Power"), acaCedar, "B2 a refused stub (not served) on the city's Accela");
   await counts(project("Dixon Municipal Power"), cityLanding, "B2 a refused stub, on the city landing page");
@@ -1753,7 +1753,7 @@ await check("#365, HELM'S 10-18 RE-CHECK OF #369: a lookup that names no platfor
   const ivPdf = "https://www.ivybridge.gov/files/interconnection-application.pdf";
   assert.equal(isInformationalPageUrl(ivPdf), true, "precondition: the PDF is an information page");
   kbRow("kb-r5-iv", "Ivybridge Light", ivPdf, { verified: true });
-  await learnOn("Ivybridge Light", tenantOf("Ivybridge Light"), { notServed: "No service at this address." });
+  await learnOn("Ivybridge Light", tenantOf("Ivybridge Light"), { notServed: "No service at this address.", notServedBasis: "no-address-list" });
   await counts(project("Ivybridge Light"), acaCedar, "B2 a verified row naming the city's PDF plus a refused stub");
   // A COMPLETE RECIPE vouches (skipped), with a NEM row kept on the tenant too; refused, it no longer
   // does — and a refused row re-promoted WITH ITS FLAG (savePortalRecipeSteps keeps flag_reason) still
