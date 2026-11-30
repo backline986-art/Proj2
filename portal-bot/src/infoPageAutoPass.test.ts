@@ -360,15 +360,17 @@ console.log("\nROUND 3 (F) — after an AUTOMATIC pass, an acknowledgement alone
   check("a word the information page itself carried (baseline) is not new",
     infoPageAfterAutoPassAckEvidence(reading("ZZ Permit Center. Thank you for using the portal. Previous Next") as never, { tokens: [], ack: ["thank you"] } as never).length === 0);
   check("another information page with none of the four is not", infoPageAfterAutoPassAckEvidence(reading("ZZ Permit Center. Locating the site. Enter the nearest cross street. Previous Next") as never, baseline as never).length === 0);
-  // LIVE FALSE STOP 2026-11-24: the word inside a CONDITION or a NEGATION is an instruction, not a
-  // report. KILL CHECK: drop the two `continue` lines in infoPageAfterAutoPassAckEvidence → these fail.
+  // LIVE FALSE STOP 2026-11-24: the word right after a NEGATION is an instruction, not a report
+  // (infoPageAckIsConditionOrNegation). KILL CHECK: drop its `continue` in
+  // infoPageAfterAutoPassAckEvidence → these fail.
   for (const t of [
     "Locate the site. If the site lookup does not successfully find a match, choose Not Listed below. Site (required)",
-    "Unless it was received by the deadline, contact the counter.",
     "A request that was never submitted is kept as a draft.",
     "If you haven't received a code, ask again.",
   ]) check(`instruction, not acknowledgement: "${t.slice(0, 60)}…"`, infoPageAfterAutoPassAckEvidence(reading(`ZZ Permit Center. ${t} Previous Next`) as never, baseline as never).length === 0);
-  for (const t of ["Your application was successfully submitted.", "Thank you, if you have questions call the counter.", "We have received your request."])
+  // A CONDITION alone is no exemption (one rule for both acknowledgement readers): an unpunctuated
+  // "… if plans change" heading would otherwise swallow a receipt's "Thank you". Stopping is the safe side.
+  for (const t of ["Your application was successfully submitted.", "Thank you, if you have questions call the counter.", "We have received your request.", "Unless it was received by the deadline, contact the counter."])
     check(`a report still counts: "${t}"`, infoPageAfterAutoPassAckEvidence(reading(`ZZ Permit Center. ${t} Previous Next`) as never, baseline as never).length > 0);
   // REVIEW OF #279, ROUND 2 (N3 reverted): ordinary GUIDANCE on a second information page is NOT
   // acknowledgement for an automatic pass, though #294's wider reading (infoPageAfterClickAckWording)
