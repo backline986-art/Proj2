@@ -16,6 +16,8 @@
 //                 the bot is told autoSubmit=false, no approval, and the refusal is the approval.
 //   MUST-EXCLUDE  the learned shape with the marker, approved, PORTAL_ALLOW_FINAL_SUBMIT unset → the
 //                 same, and the refusal is the switch.
+//   MUST-EXCLUDE  a learned recipe with a mid-flow flagged Submit, two terminal flagged submits, or
+//                 the marker AFTER the submit → still refused on "recipe shape", approved, env 1.
 //   BOT SIDE      the portal-bot's own click gate (mayClickFinalSubmit) on that valid shape is false
 //                 without the approval and false without the switch.
 //
@@ -119,6 +121,23 @@ await check("MUST-EXCLUDE: the learned shape with the marker and a named approva
   assert.match(declineReasons(projectId), /PORTAL_ALLOW_FINAL_SUBMIT is not 1/);
   const direct = repo.automaticSubmitRefusals(db, { recipeId: recipe.id, runApproval: { approver: "A. Person", runId: "run-y" }, runId: "run-y", env: {}, filingDoor: { url: fx.FIXTURE_DOOR } });
   assert.deepEqual(direct, ["PORTAL_ALLOW_FINAL_SUBMIT is not 1 on this process"]);
+});
+
+await check("MUST-EXCLUDE: a learned recipe with a mid-flow flagged Submit, two terminal flagged submits, or the marker AFTER the submit → still refused on recipe shape, even approved with PORTAL_ALLOW_FINAL_SUBMIT=1", () => {
+  const submit = (): RecipeStep => ({ action: "click", phase: "review", selector: { text: "Submit Application" }, isFinalSubmit: true, note: "final submit" } as RecipeStep);
+  const marker = (): RecipeStep => ({ action: "stopForReview", phase: "review" } as RecipeStep);
+  const shapes: Array<[name: string, steps: RecipeStep[]]> = [
+    // The learner's helper used for a mid-flow submit: steps keep coming after it.
+    ["a mid-flow flagged Submit", (() => { const st = fx.fills(2); pushFinalSubmitBehindReviewMarker(st, submit()); return [...st, ...fx.fills(2)]; })()],
+    ["two terminal flagged submits", (() => { const st = fx.fills(3); pushFinalSubmitBehindReviewMarker(st, submit()); return [...st, submit()]; })()],
+    ["the marker after the submit", [...fx.fills(3), submit(), marker()]],
+  ];
+  for (const [name, steps] of shapes) {
+    const recipe = fx.completeRecipe(steps);
+    const refusals = repo.automaticSubmitRefusals(db, { recipeId: recipe.id, runApproval: { approver: "A. Person", runId: "run-z" }, runId: "run-z", env: { PORTAL_ALLOW_FINAL_SUBMIT: "1" }, filingDoor: { url: fx.FIXTURE_DOOR } });
+    assert.ok(refusals.some((r) => /^recipe shape/.test(r)), `${name}: not refused on recipe shape — refusals: ${JSON.stringify(refusals)}`);
+    assert.equal(mayClickFinalSubmit({ envAllows: true, runApproval: { approver: "A. Person", runId: "r" }, runId: "r", stepIsTerminalFlagged: true, recipeShapeValid: isRecipeShapeValid(steps) }), false, `${name}: the bot's click gate allowed it`);
+  }
 });
 
 await check("BOT SIDE: on the learned valid shape the bot's own click gate is false without the approval, and false without the switch", () => {

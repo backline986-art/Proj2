@@ -11,7 +11,9 @@
 // IT CHANGES ONE THING, ON ONE SHAPE. A recipe gets the marker only when its steps have exactly ONE
 // isFinalSubmit step, that step is the LAST step and a click, and the recipe carries NO stopForReview
 // anywhere. The marker goes immediately before that click; nothing else in the row moves (status,
-// version, every other step, prev_steps_json stay as they are). Every other recipe is listed as
+// version, every other step, prev_steps_json stay as they are) except structure_sig, recomputed from
+// the new steps, a note, and auto_submit_enabled, forced to 0 (never authority; the script never
+// arms anything). It NEVER marks a recipe approved or complete. Every other recipe is listed as
 // untouched with the reason: no flagged step, two or more, a flagged step that is not last or not a
 // click, a marker already present (so a second run changes nothing), unreadable steps.
 //

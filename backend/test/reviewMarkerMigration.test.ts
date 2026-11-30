@@ -9,7 +9,7 @@
 //   MUST-ADD      [...fills, flagged click] → [...fills, stopForReview, flagged click]; nothing else in
 //                 the row's steps moves; the result passes recipeShapeProblems; one audit row.
 //   MUST-EXCLUDE  0 flagged, 2 flagged, a flagged click that is not last, a flagged fill, a marker
-//                 elsewhere, a marker already in front → untouched, listed with the reason, steps
+//                 elsewhere, a marker AFTER the submit, a marker already in front → untouched, listed with the reason, steps
 //                 byte-identical after --apply.
 //   IDEMPOTENT    a second plan adds nothing; a second --apply writes nothing.
 //   CAS           a row whose steps changed after the plan is not written.
@@ -60,6 +60,7 @@ const untouched: Record<string, { id: string; reason: RegExp }> = {
   notLast: { id: saved([...fx.fills(1), FINAL, ...fx.fills(1)]).id, reason: /^the flagged final-submit step \(index 1\) is not the last step/ },
   notClick: { id: saved([...fx.fills(2), { ...fx.fills(1)[0], isFinalSubmit: true } as RecipeStep]).id, reason: /^the flagged final-submit step is a "fill", not a click/ },
   markerElsewhere: { id: saved([REVIEW, ...fx.fills(2), FINAL]).id, reason: /not in front of its final submit/ },
+  markerAfter: { id: saved([...fx.fills(2), FINAL, REVIEW]).id, reason: /^the flagged final-submit step \(index 2\) is not the last step/ },
   alreadyMarked: { id: saved([...fx.fills(2), REVIEW, FINAL]).id, reason: /already carries the stopForReview marker/ },
 };
 const beforeUntouched = Object.fromEntries(Object.values(untouched).map(({ id }) => [id, stepsJson(id)]));
