@@ -267,7 +267,9 @@ function scoreLearnOutcomeInner(outcome: LearnOutcome): LearnScore {
   if (loginCause === "toggle_click" || /did not post the form/i.test(msg)) {
     return { rung: "login_failed", index: 1, reason: "the submit click did not post the login form (a panel toggle was clicked as the submit)", owner: "engine" };
   }
-  if (loginStatus === "still_on_login" || /still on the login form|likely rejected/i.test(msg)) {
+  // login_rejected (#298): the portal answered the one sign-in attempt with its form again and/or
+  // a rejection — the same credential owner as the older still_on_login wording.
+  if (loginStatus === "login_rejected" || loginStatus === "still_on_login" || /rejected the stored login|still on the login form|likely rejected/i.test(msg)) {
     return { rung: "login_failed", index: 1, reason: "the stored credential was refused by the portal", owner: "credential" };
   }
   if (loginStatus === "mfa_captcha" || /mfa|captcha/i.test(msg)) {

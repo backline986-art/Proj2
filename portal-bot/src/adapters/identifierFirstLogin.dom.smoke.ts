@@ -21,7 +21,7 @@
 //                beside it is never typed into); a headed-style park that the person completes.
 //   MUST-EXCLUDE no social/help/unlock/create/forgot/keep-signed-in/"verify with something else"
 //                click; the factor screen is never typed into and its "Send me an email" never
-//                pressed; a wrong password stays a FAILED login (still_on_login, not MFA); a
+//                pressed; a wrong password stays a FAILED login (login_rejected, not MFA); a
 //                factor on a headless run returns mfa_captcha promptly and NOT the "likely
 //                rejected" message that marks a credential stale; the credential is never typed
 //                into a consumer identity provider's page; neither the username nor the password
@@ -398,12 +398,12 @@ await check("MUST-EXCLUDE: on page 1 and page 2 nothing but Email/Next/Password/
   await context.close();
 });
 
-await check("MUST-EXCLUDE: a WRONG password stays a failed login (still_on_login) — not MFA, not a park", async () => {
+await check("MUST-EXCLUDE: a WRONG password stays a failed login (login_rejected, #298) — not MFA, not a park", async () => {
   const { context, page } = await freshPage();
   await page.goto(AUTHORIZE);
   const res = await performLogin(page, { username: USER, password: BAD_PW }, { parkMs: 60_000 });
   results.push(res.message);
-  assert.equal(res.status, "still_on_login", `got ${res.status}: ${res.message}`);
+  assert.equal(res.status, "login_rejected", `got ${res.status}: ${res.message}`);
   await context.close();
 });
 
