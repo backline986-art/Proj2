@@ -53,6 +53,65 @@ export function portalSaysNotServed(text: string | null | undefined): string | n
   return null;
 }
 
+// ── THE SENTENCE IS AN ANSWER ABOUT A SELECTED ROW (production 2026-11-27) ─────────────────────
+//
+// A statewide portal lists an address once per agency VERSION and shows the services of the row a
+// person selects; with nothing selected — or with another agency's version selected — the services
+// area reads "No Building services were returned for this address." A replay on a borrowed recipe
+// took another agency's version of the job's address, read that sentence, and the backend wrote
+// "the county does not file this permit on that portal" and told a person to look for another
+// portal. The county's own row, one line away, lists its building services.
+//
+// So the sentence is a VERDICT only when it can be about the job's address as a whole:
+//   - no address list is on the page at all (the search itself answered), or
+//   - this run selected the job's row, no other listed row is a version of the same address, and
+//     the row is not a labelled version the run cannot tie to the job's issuing agency.
+// Over a list with NO row selected yet it is not an answer (the row is chosen first). After a
+// selected row with OTHER versions of the address still listed — or a selected row that is some
+// agency's labelled version, not known to be the issuing agency's — it is an answer about that one
+// version: a pick problem for a person — no notServed, nothing written about where the job files.
+// ONE reading, asked by the replay (recipeAdapter) and the learner (autoLearnAdapter); the backend
+// acts only on a verdict that says what it stood on (notServedVerdictInResult).
+export type NotServedBasis = "no-address-list" | "row-selected";
+export type NotServedReading =
+  | { kind: "verdict"; basis: NotServedBasis }
+  | { kind: "not-yet" }
+  | { kind: "version" };
+
+export function readNotServed(page: {
+  /** This run selected a row of the address list. */
+  rowSelected: boolean;
+  /** The OTHER listed rows that are versions of the job's address (0 when none, or none selected). */
+  otherVersions: number;
+  /** Selectable address rows on the page now (asked only while no row is selected). */
+  addressRowsListed: number;
+  /** The selected row carries an agency-version label ("DEQ Applications", "City Applications") and
+   *  is not known to be the job's issuing agency's version (no agency known, or the row does not
+   *  name it). Its "no services" is that version's answer, never the address's. */
+  versionUnconfirmed?: boolean;
+}): NotServedReading {
+  if (page.rowSelected) return page.otherVersions > 0 || page.versionUnconfirmed === true ? { kind: "version" } : { kind: "verdict", basis: "row-selected" };
+  return page.addressRowsListed > 0 ? { kind: "not-yet" } : { kind: "verdict", basis: "no-address-list" };
+}
+
+/** THE VERDICT A BACKEND MAY ACT ON: the portal's words AND what the door's reading stood on, else
+ *  null. Words with no basis come from a door that never asked the reading above (an older build,
+ *  another adapter): they are reported as the run's stop and nothing is written from them. */
+export function notServedVerdictInResult(result: unknown): { quote: string; basis: NotServedBasis } | null {
+  const quote = notServedInResult(result);
+  const basis = quote ? notServedBasisInResult(result) : null;
+  return quote && basis ? { quote, basis } : null;
+}
+
+/** What the replay's verdict stood on (step data.notServedBasis), else null: a result that carries
+ *  the words without it comes from a door that never asked (an older build, another adapter). */
+export function notServedBasisInResult(result: unknown): NotServedBasis | null {
+  const r = result as { notServedBasis?: unknown; data?: { notServedBasis?: unknown }; steps?: Array<{ data?: { notServedBasis?: unknown } }> } | null | undefined;
+  if (!r || typeof r !== "object") return null;
+  const pick = (v: unknown): NotServedBasis | null => (v === "no-address-list" || v === "row-selected" ? v : null);
+  return pick(r.notServedBasis) ?? pick(r.data?.notServedBasis) ?? (Array.isArray(r.steps) ? r.steps.map((st) => pick(st?.data?.notServedBasis)).find(Boolean) ?? null : null);
+}
+
 /** The "not served" words an adapter result carries — its own field, or a step's data — else null.
  *  Read from the structured field the learner / replay set, never sniffed from a message. */
 export function notServedInResult(result: unknown): string | null {

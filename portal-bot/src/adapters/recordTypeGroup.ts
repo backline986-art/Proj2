@@ -131,6 +131,37 @@ export function toggledListOpen(attr: string): boolean | null {
   return null;
 }
 
+/**
+ * Runs INSIDE the page, on a record-type control (a checkbox / radio). THE HEADING OF THE GROUP IT
+ * SITS IN — the nearest shown, short text block that PRECEDES the list holding the control and holds
+ * no option itself (a statewide portal lists each agency's record types under the agency's name:
+ * "Example County" over thirteen checkboxes). "" when none is read: an unknown, never an answer —
+ * the caller keeps its own rule. Read-only.
+ */
+export function groupHeadingOfControl(el: Element): string {
+  const id = el.getAttribute("id") || "";
+  let own = "";
+  if (id) {
+    for (const lab of Array.from(document.querySelectorAll("label"))) {
+      if (lab.getAttribute("for") === id) { own = (lab as HTMLElement).innerText || lab.textContent || ""; break; }
+    }
+  }
+  own = (own || el.getAttribute("title") || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().toLowerCase();
+  let node: Element | null = el;
+  for (let depth = 0; node && depth < 8; depth++) {
+    let sib = node.previousElementSibling as HTMLElement | null;
+    for (let back = 0; sib && back < 3; back++) {
+      const box = sib.getBoundingClientRect();
+      const words = (sib.innerText || "").replace(/\s+/g, " ").trim();
+      const holdsOption = sib.matches("input, select, textarea") || !!sib.querySelector("input[type='checkbox'], input[type='radio']");
+      if (box.width > 0 && box.height > 0 && !holdsOption && words && words.length <= 80 && words.toLowerCase() !== own) return words;
+      sib = sib.previousElementSibling as HTMLElement | null;
+    }
+    node = node.parentElement;
+  }
+  return "";
+}
+
 /** The selector to record for a toggle: tried in this order on the live page, the first that
  *  resolves to exactly one element becomes the primary, the rest its fallbacks (css last). */
 export function toggleSelectorCandidates(info: GroupToggleInfo): RecipeSelector[] {

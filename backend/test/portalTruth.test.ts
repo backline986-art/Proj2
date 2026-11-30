@@ -271,10 +271,20 @@ const learnSteps = (): RecipeStep[] => [
 ];
 const recipeRowsFor = (ahj: string) => db.query<{ id: string; portal_url: string; status: string; steps_json: string; flag_reason: string; discipline: string }>(
   "SELECT id, portal_url, status, steps_json, flag_reason, discipline FROM portal_recipes WHERE ahj = ?", [ahj]);
+await check("(d5-l0) MUST-EXCLUDE (production 2026-11-27): a learn result that carries the portal's words with NO basis (the door never asked whether a row was selected) is not a verdict — no refused row flagged \"not served here\", no \"not where it files\" sentence", async () => {
+  const ahj = "City of Brackenford";
+  learnResult = { ok: false, portalName: "stub", steps: learnSteps(), reviewScreen: { fields: [], bodyTextSnippet: "" }, finalSubmitRecorded: false, pageCount: 5, pauseReason: null,
+    message: "Stopped: the address row selected for this job offers no services.", notServed: NOT_SERVED };
+  const projectId = fx.newProject({ ahj, city: "Brackenford", zip: "97330", utility: "Pacific Power" });
+  const res = await autoLearn.autoLearnPortal(db, projectId, { scope: "ahj", portalUrl: ACA_OREGON, urlSource: "statewide", createdBy: "auto-seed (staging)", permitType: "structural", discipline: "structural" });
+  assert.doesNotMatch(String(res.message), /not served there|this is not where|own portal/i);
+  assert.ok(!recipeRowsFor(ahj).some((r) => String(r.flag_reason ?? "").startsWith(notServed.NOT_SERVED_FLAG_PREFIX)), JSON.stringify(recipeRowsFor(ahj)));
+  assert.equal(fx.audits("portal.auto_learn_not_served").filter((a) => a.project_id === projectId).length, 0);
+});
 await check("(d5-l1) MUST-EXCLUDE (Corvallis's shape): a learn the statewide portal refused keeps NOTHING learned there — a refused row (no steps, flagged with the portal's words), never the AHJ's own portal, and the statewide fallback is withheld on it", async () => {
   const ahj = "City of Glenmarsh";
   learnResult = { ok: false, portalName: "stub", steps: learnSteps(), reviewScreen: { fields: [], bodyTextSnippet: "" }, finalSubmitRecorded: false, pageCount: 5, pauseReason: null,
-    message: `Stopped: aca-oregon.accela.com says this address is not served there — "${NOT_SERVED}".`, notServed: NOT_SERVED, stopReason: "not_served" };
+    message: `Stopped: aca-oregon.accela.com says this address is not served there — "${NOT_SERVED}".`, notServed: NOT_SERVED, notServedBasis: "no-address-list", stopReason: "not_served" };
   const projectId = fx.newProject({ ahj, city: "Glenmarsh", zip: "97330", utility: "Pacific Power" });
   const res = await autoLearn.autoLearnPortal(db, projectId, { scope: "ahj", portalUrl: ACA_OREGON, urlSource: "statewide", createdBy: "auto-seed (staging)", permitType: "structural", discipline: "structural" });
   assert.equal(res.status, "failed");
@@ -309,7 +319,7 @@ await check("(d5-l3) MUST-EXCLUDE: a not-served learn never touches the AHJ's CO
   const ahj = "City of Kestrel Point";
   const own = recipes.startPortalRecording(db, { scopeType: "ahj", state: "OR", ahj, utility: "Pacific Power", portalUrl: "https://aca-prod.accela.com/KESTRELPOINT/Default.aspx", discipline: "structural", portalPlatform: "accela", createdBy: "test" });
   recipes.savePortalRecipeSteps(db, own.id, accelaSteps("Residential - Structural"), { status: "complete" });
-  learnResult = { ok: false, portalName: "stub", steps: learnSteps(), reviewScreen: { fields: [], bodyTextSnippet: "" }, finalSubmitRecorded: false, pageCount: 3, pauseReason: null, message: "stub", notServed: NOT_SERVED, stopReason: "not_served" };
+  learnResult = { ok: false, portalName: "stub", steps: learnSteps(), reviewScreen: { fields: [], bodyTextSnippet: "" }, finalSubmitRecorded: false, pageCount: 3, pauseReason: null, message: "stub", notServed: NOT_SERVED, notServedBasis: "no-address-list", stopReason: "not_served" };
   const projectId = fx.newProject({ ahj, city: "Kestrel Point", zip: "97330", utility: "Pacific Power" });
   await autoLearn.autoLearnPortal(db, projectId, { scope: "ahj", portalUrl: ACA_OREGON, urlSource: "statewide", createdBy: "operator", permitType: "structural", discipline: "structural" });
   const row = fx.recipeRow(own.id);
@@ -325,7 +335,7 @@ await check("(d5-r1) MUST-EXCLUDE: an own recipe whose REPLAY the portal refused
   fx.stubRunner(async () => {
     ran++;
     return { ok: false, finalSubmitClicked: false, message: "Stopped: the portal says this address is not served there",
-      steps: [{ ok: true, message: "Opened stub portal." }, { ok: false, message: `Stopped: the portal says this address is not served there — "${NOT_SERVED}".`, data: { notServed: NOT_SERVED } }] };
+      steps: [{ ok: true, message: "Opened stub portal." }, { ok: false, message: `Stopped: the portal says this address is not served there — "${NOT_SERVED}".`, data: { notServed: NOT_SERVED, notServedBasis: "row-selected" } }] };
   });
   const projectId = fx.newProject({ ahj, city: "Otterbrook", zip: "97330", utility: "Pacific Power" });
   await repo.prepareSubmission(db, projectId, "building");

@@ -3722,9 +3722,11 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
     },
   },  {
     // WHAT THE SERVER'S OWN IMAGE READ OF A PLAN SET SAID ABOUT ITS AC DISCONNECT (#135,
-    // planSetImageReads.ts). Written only by the plan-scan route, at the one place the intake reads a
-    // scanned plan set by vision, keyed by the PDF's bytes (sha-256) because no job exists yet, and by
-    // the org that posted it (rule 6: its own org_id, from the session). Only the AC disconnect's own
+    // planSetImageReads.ts). Written only by parserExtraction.readPlanSetImagePages, the one image read
+    // of a plan set, which EVERY intake door calls: the Parser page's plan-scan route with a person
+    // present, and the unattended doors (email intake, bulk drop) with nobody there. Keyed by the PDF's
+    // bytes (sha-256) because no job exists yet, and by the org the read ran for (rule 6: its own
+    // org_id, from the session or the intake's own org, never a request body). Only the AC disconnect's own
     // fields, value and sheet; never the read's other fields. Created here, never lazily: the gate and
     // QC read it, and a read writes nothing.
     version: 83,
@@ -4076,6 +4078,45 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
       // approval minted before this column) = nothing was released: any override-relaxed blocker stops
       // that run at review, the safe direction.
       addColumnIfMissing(db, "portal_run_approvals", "released_overrides_json", "TEXT NOT NULL DEFAULT '[]'");
+    },
+  },
+  {
+    // v94 (portal rate limits; live 2026-11-27: Cloudflare Error 1015 from Oregon ePermitting after the
+    // link check and the status sweep read it back to back). Helm renumbers at merge if the queue
+    // changes — nothing here depends on the number.
+    version: 94,
+    name: "portal_host_pacing",
+    up: (db) => {
+      // A HOST THAT TOLD AUTOMATION TO STOP (hostThrottle.ts): one row per host, written ONLY by
+      // hostThrottle.noteHostVerdict, read back at boot so a restart inside a ban does not knock again.
+      // kind: rate_limited | banned | challenge | blocked | unavailable; until_at: nothing automatic is
+      // sent to the host before it; strikes / last_strike_at: the exponential back-off's memory (a
+      // strike more than a day after the last starts again at 1). Shared on purpose like portal_recipes:
+      // a portal's rate limit is the same for every tenant (one IP), and the row holds no tenant data.
+      //
+      // HOW GENTLY TO READ A HOST, AS DATA (portal_host_pacing), never a place in code (placeNameGuard):
+      // min_gap_ms only WIDENS the owner's 10 s floor; max_per_hour replaces the default hourly budget
+      // (hostThrottle.DEFAULT_MAX_PER_HOUR). NULL = the default. Set by a person (set_by), never learned.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS portal_host_pauses (
+          host TEXT PRIMARY KEY,
+          kind TEXT NOT NULL,
+          reason TEXT NOT NULL DEFAULT '',
+          since_at TEXT NOT NULL,
+          until_at TEXT NOT NULL,
+          strikes INTEGER NOT NULL DEFAULT 1,
+          last_strike_at TEXT NOT NULL,
+          feature TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS portal_host_pacing (
+          host TEXT PRIMARY KEY,
+          min_gap_ms INTEGER,
+          max_per_hour INTEGER,
+          note TEXT NOT NULL DEFAULT '',
+          set_by TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL DEFAULT ''
+        );
+      `);
     },
   },
 ];
