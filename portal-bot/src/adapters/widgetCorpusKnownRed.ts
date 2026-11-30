@@ -19,7 +19,8 @@ const DATE_PAGE_MARK = "the widget refuses the date only by page-authored marks 
 const DROPZONE = "a hidden file input outside its drop area takes the heading by document order; a drop-area face with no input is not a slot — needs the filechooser face-binding work";
 const UPLOAD_NET = "an attach the server refuses (4xx/5xx) is judged only by banner words, not the network response";
 const PR299 = "the fix is in open PR #299 (learn never presses a hidden or mid-flow Submit); this branch does not carry it, so the check stays red until #299 lands";
-const DIALOG ="a dialog the walk's own advance opened is dismissed as a stray popup instead of planned as that step's continuation (must land together with the submit-intent gate review)";
+const PR304 = "the address-row fixes are in open PR #304 (a row on another street line / a row that writes no directional); this branch does not carry them, so the check stays red until #304 lands (all green with #304's two commits applied)";
+const DIALOG = "a dialog the walk's own advance opened is dismissed as a stray popup instead of planned as that step's continuation (must land together with the submit-intent gate review)";
 
 export const WIDGET_CORPUS_KNOWN_RED: KnownRedEntry[] = [
   // lookups set A
@@ -39,6 +40,7 @@ export const WIDGET_CORPUS_KNOWN_RED: KnownRedEntry[] = [
   { widget: /^(bootstrap|jqueryui|masked)$/, check: /^(learn \(ISO\): (the date that did not go in|a value the control refused is NOT recorded)|near-miss learn: (the LEARNER names it|a refused value is NOT recorded))/, reason: DATE_NAMING },
   { widget: /^(bootstrap|jqueryui|masked)$/, check: /^near-miss replay: the step is NOT verified/, reason: DATE_PAGE_MARK },
   { widget: /^jqueryui$/, check: /^near-miss learn: the refusal reaches the result/, reason: DATE_PAGE_MARK },
+  { widget: /^(EnerGov-style search \+ table|Accela-style split search \+ grid)$/, check: /^(learn: Search pressed, the job's row selected|near \((learn|replay)\): )/, reason: PR304 },
   // uploads and wizards
   { widget: /^dz$/, check: /^(learn|replay)/, reason: DROPZONE },
   { widget: /^dzclick$/, check: /^(learn|replay|near miss)/, reason: DROPZONE },
