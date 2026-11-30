@@ -92,7 +92,7 @@ import { installerHandoffNoteBody, sendInstallerHandoff } from "./installerHando
 // detectPlatform moved with the target INSERT into submittalTracks.ts's ensureCheckTarget; the
 // card's Edit (updatePermitCheckTarget) re-detects with the same function when the URL changes.
 import { accelaModulesForNumber, detectPlatform, publicPermitStatusCheck, searchAccelaRecordByNumber } from "./publicPermitStatus";
-import { planSetTextForProject, projectDocsByType, shippedPlanSetOutlinedPages, DOCS_DIR, PLAN_TEXT_DOC_TYPES } from "./projectDocuments";
+import { planSetTextForProject, projectDocsByType, readingOrderTextOfRow, shippedPlanSetOutlinedPages, DOCS_DIR, PLAN_TEXT_DOC_TYPES } from "./projectDocuments";
 import { activeStructuralLetterConfirmation, structuralLetterState } from "./structuralLetter";
 import { statePermitRulesFor } from "./stateRules";
 import type { DesignTextSource } from "./designCriteria";
@@ -407,10 +407,25 @@ const DESIGN_DOC_LABELS: Record<string, string> = {
   module_spec: "Module spec sheet", inverter_spec: "Inverter spec sheet",
 };
 export function designDocumentTexts(db: AppDb, projectId: string): DesignTextSource[] {
-  const out: DesignTextSource[] = [];
+  return designDocumentRows(db, projectId).map(({ docType, row }) => ({ label: DESIGN_DOC_LABELS[docType] ?? docType, text: text(row.extracted_text) }));
+}
+
+/** The same documents as designDocumentTexts, each one's READING-ORDER text (#350, layout_text: a
+ *  label and its value on one line where the drawing tool wrote the table column by column), or its
+ *  extracted_text until the background extraction has filled it. For deterministic readers only —
+ *  never a prompt input, the parser snapshot or the design digest. */
+export function designDocumentLayoutTexts(db: AppDb, projectId: string): Array<DesignTextSource & { docType: string; documentId: string }> {
+  return designDocumentRows(db, projectId).map(({ docType, row }) => ({
+    label: DESIGN_DOC_LABELS[docType] ?? docType, docType, documentId: text(row.id), text: readingOrderTextOfRow(row),
+  }));
+}
+
+/** Newest per doc_type, the rule both accessors above share. */
+function designDocumentRows(db: AppDb, projectId: string): Array<{ docType: string; row: Row }> {
+  const out: Array<{ docType: string; row: Row }> = [];
   const seen = new Set<string>();
   for (const row of db.query<Row>(
-    "SELECT doc_type, source, extracted_text FROM project_documents WHERE project_id = ? ORDER BY uploaded_at DESC",
+    "SELECT id, doc_type, source, extracted_text, layout_text FROM project_documents WHERE project_id = ? ORDER BY uploaded_at DESC",
     [projectId],
   )) {
     const docType = text(row.doc_type);
@@ -420,7 +435,7 @@ export function designDocumentTexts(db: AppDb, projectId: string): DesignTextSou
     const body = text(row.extracted_text);
     if (text(row.source) === "split" || !body.trim() || body === "[no text layer]") continue;
     seen.add(docType);
-    out.push({ label: DESIGN_DOC_LABELS[docType] ?? docType, text: body });
+    out.push({ docType, row });
   }
   return out;
 }

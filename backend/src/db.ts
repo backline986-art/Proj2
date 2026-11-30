@@ -4119,6 +4119,20 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
       `);
     },
   },
+  {
+    // v95 (#350). Helm renumbers at merge if the queue changes — nothing here depends on the number.
+    version: 95,
+    name: "project_documents_layout_text",
+    up: (db) => {
+      // A PLAN-SET-FAMILY DOCUMENT'S READING-ORDER TEXT (#350): each page under its "--- PAGE n ---"
+      // marker, lines built from item geometry at the page's rotation (shared/src/pageTextLayout.ts),
+      // written next to extracted_text by the same background extraction. extracted_text stays the
+      // stream-order text every tuned consumer reads. '' = not read yet (readers fall back to
+      // extracted_text and the lazy trigger fills it once); '[no text layer]' = read, nothing there.
+      // For deterministic readers only: never a prompt, the parser snapshot or the design digest.
+      addColumnIfMissing(db, "project_documents", "layout_text", "TEXT NOT NULL DEFAULT ''");
+    },
+  },
 ];
 
 /** v47 was edited in place while #218 was open (Helm's review at 0116f98a): a DB that ran an earlier
