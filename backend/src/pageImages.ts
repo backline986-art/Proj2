@@ -142,9 +142,33 @@ function tokenize(value: string): string[] {
 //
 // Only a WHOLE run counts: the sheet index lists "3-LINE DIAGRAM E 1.2:" and a notes body
 // says "SEE 3-LINE DIAGRAM", and neither is a sheet named that.
+//
+// A LABEL SHEET IS NAMED FOR ITS LABELS. The 705.10 directory, warning labels and placards sit on
+// a sheet whose title block reads PLACARD(S), WARNING LABELS, LABEL LOCATIONS, DIRECTORY or
+// SIGNAGE; the cover's general notes mention labels and its sheet index names that sheet, so on
+// vocabulary alone the cover outranked it and the vision pass stored present:false for a
+// directory it was never shown (#347). Same whole-run rule: an index entry "PLACARD E 1.3:" or a
+// note "SEE PLACARD SHEET" is not a sheet named that.
+const LABEL_WORD = String.raw`(?:labels?|placards?|director(?:y|ies)|signage)`;
 const TOPIC_SHEET_TITLES: Partial<Record<EvidenceTopic, RegExp>> = {
   sld: /^(?:(?:3|three|one|single)[-\s]?line|electrical|riser)\s+diagram$/i,
+  labels: new RegExp(
+    String.raw`^(?:(?:pv|solar|electrical|safety|warning|caution)\s+)*${LABEL_WORD}`
+      + String.raw`(?:\s*(?:&|and|\/|,)\s*(?:(?:pv|safety|warning)\s+)?${LABEL_WORD})*`
+      + String.raw`(?:\s+(?:locations?|plan|sheet|details?|schedule))?$`,
+    "i",
+  ),
 };
+// Topics where a sheet NAMED for the topic is ranked ahead of every sheet that is not, whatever
+// the vocabulary or quote score. A label finding's evidence excerpt quotes the FIRST label mention
+// in the set, which is the cover's general note "ALL WARNING LABELS ... SHALL BE PROVIDED" — so the
+// quote bonus alone handed the cover the crop over the placard sheet itself. The note says labels
+// are required; only the label sheet shows them. verifyOne still tries the next candidates (the
+// cover among them) when the label sheet does not confirm. sld keeps its plain +12 weight.
+const TITLE_RANKS_FIRST: ReadonlySet<EvidenceTopic> = new Set<EvidenceTopic>(["labels"]);
+// Topics whose evidence is a DRAWING, where a sheet named notes is boilerplate. Not labels: a
+// notes sheet that spells out the label text is real label evidence when no label sheet exists.
+const NOTES_ARE_BOILERPLATE: ReadonlySet<EvidenceTopic> = new Set<EvidenceTopic>(["sld"]);
 // A sheet NAMED notes is boilerplate for a drawing topic — it describes every option the
 // diagram might take, so it can never be the drawing.
 // No trailing colon: "PHOTOVOLTAIC NOTES:" is a heading over a notes BLOCK, which a diagram
@@ -195,16 +219,18 @@ export function selectTopPagesForTopic(pages: string[], topic: EvidenceTopic, hi
     }
   }
 
-  const scored: { score: number; page: number }[] = [];
+  const scored: { score: number; page: number; titled: boolean }[] = [];
   pages.forEach((text, idx) => {
     const lower = text.toLowerCase();
     let score = 0;
+    let titled = false;
     // Not skipped on a sheet-index page: on a real Salem set the 3-line sheet itself carries the
     // index block, and its index ENTRIES ("3-LINE DIAGRAM E 1.2:") are never a whole run.
     if (titleRe) {
       const runs = sheetRuns(text);
-      if (runs.some((run) => titleRe.test(run))) score += 12;
-      else if (runs.some((run) => NOTES_SHEET_TITLE.test(run))) score -= 8;
+      titled = runs.some((run) => titleRe.test(run));
+      if (titled) score += 12;
+      else if (NOTES_ARE_BOILERPLATE.has(topic) && runs.some((run) => NOTES_SHEET_TITLE.test(run))) score -= 8;
     }
     // THE SHEET-INDEX PAGE MATCHES EVERYTHING. The cover/first sheet lists every sheet NAME,
     // so it scores for every topic and its sheer token count swallows excerpt overlap — on a
@@ -222,9 +248,10 @@ export function selectTopPagesForTopic(pages: string[], topic: EvidenceTopic, hi
       score += Math.min(8, overlap);
     }
     if (quotePages.has(idx)) score += 14;
-    if (score > 0) scored.push({ score, page: idx + 1 });
+    if (score > 0 || titled) scored.push({ score, page: idx + 1, titled });
   });
-  scored.sort((a, b) => b.score - a.score);
+  const titleFirst = TITLE_RANKS_FIRST.has(topic);
+  scored.sort((a, b) => (titleFirst ? Number(b.titled) - Number(a.titled) : 0) || b.score - a.score);
   return scored.slice(0, topN).map((s) => s.page);
 }
 
