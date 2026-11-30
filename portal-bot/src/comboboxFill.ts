@@ -174,6 +174,21 @@ function norm(s: string): string {
   return (s || "").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
+/** A CONTAINS MATCH NEVER SPLITS A NUMBER (widget corpus: "4821 w quillfeather dr" was found inside
+ *  "14821 w quillfeather dr…" and a neighbour's record was selected). `needle` occurs in `hay` where
+ *  a needle that starts with a digit is not preceded by one and a needle that ends with a digit is
+ *  not followed by one. Otherwise the plain substring rule ("Schedule 7" in "Schedule 7 - Res…").
+ *  The in-page copy in selectWithFallback is the same rule (no shared helper can cross into a page). */
+export function containsWholeNumbers(hay: string, needle: string): boolean {
+  if (!needle) return false;
+  for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + 1)) {
+    if (/^\d/.test(needle) && i > 0 && /\d/.test(hay[i - 1])) continue;
+    if (/\d$/.test(needle) && /\d/.test(hay[i + needle.length] ?? "")) continue;
+    return true;
+  }
+  return false;
+}
+
 // Poll until at least one option row is rendered (async option lists load AFTER the
 // search keystrokes settle — a fixed sleep races them, leaving count()===0 so the
 // matcher falls through and either picks nothing or, worse, a stale row). Returns when
@@ -250,7 +265,7 @@ async function bestOptionMatch(page: any, value: string, ownScope?: any): Promis
     const text = norm(raw);
     if (!text || /^(please\s+)?select\.{0,3}$/.test(text)) continue;
     if (text === want) return rows.nth(i); // exact wins immediately
-    if (containsIdx < 0 && (text.includes(want) || want.includes(text))) containsIdx = i;
+    if (containsIdx < 0 && (containsWholeNumbers(text, want) || containsWholeNumbers(want, text))) containsIdx = i;
     if (digitSigIdx < 0 && digitSigApplies && text.includes(wantAlpha)
         && wantDigits.every((d) => new RegExp(`(^|\\D)${d}(\\D|$)`).test(text))) {
       digitSigIdx = i;
@@ -877,9 +892,19 @@ export async function selectWithFallback(page: any, loc: any, value: string, pic
         if (loose(o.textContent || "") === lw) return o.value;
       }
     }
+    // containsWholeNumbers, in-page: a contains match never splits a number ("4821" is not in "14821").
+    const whole = (hay: string, needle: string): boolean => {
+      if (!needle) return false;
+      for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + 1)) {
+        if (/^\d/.test(needle) && i > 0 && /\d/.test(hay[i - 1])) continue;
+        if (/\d$/.test(needle) && /\d/.test(hay[i + needle.length] || "")) continue;
+        return true;
+      }
+      return false;
+    };
     for (const o of options) {
       const t = norm(o.textContent || "");
-      if (t.includes(w) || w.includes(t)) return o.value;
+      if (whole(t, w) || whole(w, t)) return o.value;
     }
     return "";
   }, value).catch(() => "");
