@@ -69,7 +69,8 @@ type Sc =
   | "table" | "table_nosld" | "table_moved"
   | "wiz" | "wiz_miss"
   | "confirm" | "confirm_submit"
-  | "side" | "side_miss";
+  | "side" | "side_miss"
+  | "midsubmit";
 
 const shell = (o: { title: string; content: string; nav?: string; side?: string; script?: string }): string => `<!doctype html><html><head><meta charset="utf-8"><title>ZZ Permit Center</title>
 <style>body{font:14px sans-serif;margin:0} .wrap{display:flex} .side{width:220px;padding:8px} .main{flex:1;padding:8px}
@@ -367,6 +368,12 @@ const pagesOf = (sc: Sc): string[] => {
     case "confirm_submit": return [confirmPage("submit"), reviewPage()];
     case "side": return [applicantPage(sidebar(1)), wizPage(false, sidebar(2)), reviewPage(sidebar(3))];
     case "side_miss": return [applicantPage(sidebar(1)), wizPage(true, sidebar(2)), reviewPage(sidebar(3))];
+    // A fillable page (not the review step) whose only forward control is a VISIBLE "Submit" that files.
+    case "midsubmit": return [shell({
+      title: "Applicant",
+      content: `<p>Who is applying.</p><div class="form-group"><label for="app_phone">Applicant phone *</label> <input id="app_phone" name="app_phone" type="tel" required></div>`,
+      nav: `<button type="submit" name="nav_submit" value="1" class="btn btn-primary" id="btnSubmit">Submit</button>`,
+    }), reviewPage()];
   }
 };
 
@@ -475,7 +482,9 @@ const makePlanner = (blind: boolean): LearnPlanner => async (req): Promise<Learn
   const dialogShown = /are you sure/i.test(String(req.bodyText ?? ""));
   const yes = blind || dialogShown ? buttons.find((x) => /^yes\b/i.test(x.l)) : undefined;
   const next = buttons.find((x) => /^(next|continue)$/i.test(x.l));
-  const adv = yes ?? next;
+  // Blind only: with no Next, a mid-flow "Submit" is named as the advance (the learner must refuse it).
+  const sub = blind ? buttons.find((x) => /^submit$/i.test(x.l)) : undefined;
+  const adv = yes ?? next ?? sub;
   return { fills, atReview: false, ...(adv ? { advanceSelectorIndex: adv.i } : {}) };
 };
 const planner = makePlanner(false);
@@ -821,6 +830,12 @@ async function confirmBlind(): Promise<void> {
   const wbs = await learnWalk("confirm_submit", DOCS, blindPlanner);
   check("confirm", "gate (learn, blind planner): the planner names the CLOSED modal's \"Yes, submit\" as the advance — never pressed (filed = 0)",
     wbs.filed === 0, brief(wbs) + ` backstopInstalledDuringWalk=${wbs.backstopSeen}`);
+  // The same refusal with the control VISIBLE (the click gate above cannot be what holds it): a
+  // fillable page that does not read as the review step, whose only forward control is "Submit".
+  const wms = await learnWalk("midsubmit", DOCS, blindPlanner);
+  check("confirm", "gate (learn, blind planner): a VISIBLE mid-flow \"Submit\" named as the advance on a fillable, non-review page — never pressed (filed = 0), not recorded, the run stops",
+    wms.filed === 0 && !wms.steps.some((s) => s.action === "click" && /submit/i.test(String(s.note ?? ""))) && !wms.ok,
+    brief(wms) + ` plannerAdvances=${JSON.stringify(wms.plannerAdvances)}`);
 }
 
 // ==========================================================================================

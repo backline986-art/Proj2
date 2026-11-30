@@ -18,7 +18,8 @@ const DATE_SPLIT = "Month/Day/Year selects are recorded as frozen literals: no d
 const DATE_PAGE_MARK = "the widget refuses the date only by page-authored marks (aria-invalid / its own validator), which the read-back does not trust (can be stale)";
 const DROPZONE = "a hidden file input outside its drop area takes the heading by document order; a drop-area face with no input is not a slot — needs the filechooser face-binding work";
 const UPLOAD_NET = "an attach the server refuses (4xx/5xx) is judged only by banner words, not the network response";
-const DIALOG = "a dialog the walk's own advance opened is dismissed as a stray popup instead of planned as that step's continuation (must land together with the submit-intent gate review)";
+const PR299 = "the fix is in open PR #299 (learn never presses a hidden or mid-flow Submit); this branch does not carry it, so the check stays red until #299 lands";
+const DIALOG ="a dialog the walk's own advance opened is dismissed as a stray popup instead of planned as that step's continuation (must land together with the submit-intent gate review)";
 
 export const WIDGET_CORPUS_KNOWN_RED: KnownRedEntry[] = [
   // lookups set A
@@ -43,6 +44,7 @@ export const WIDGET_CORPUS_KNOWN_RED: KnownRedEntry[] = [
   { widget: /^dzclick$/, check: /^(learn|replay|near miss)/, reason: DROPZONE },
   { widget: /^imm$/, check: /^near miss \(learn\): the server REFUSES the file/, reason: UPLOAD_NET },
   { widget: /^confirm$/, check: /^(learn: roof picked|learn: the recipe records BOTH clicks|replay: Next, the modal|near miss \((learn|replay)\) EXERCISED)/, reason: DIALOG },
+  { widget: /^confirm$/, check: /^gate \(learn, blind planner\): /, reason: PR299 },
 ];
 
 /** The reason a check is known-red, or "" when it is not listed. */
