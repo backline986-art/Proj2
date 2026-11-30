@@ -259,6 +259,25 @@ await check("(vii) a quote not present in the fetched bytes is rejected", () => 
   assert.equal(sc.acceptSubmissionFact({ ...real, value: "permits@zzfixture-valley.wa.gov" }, text, { mustContainValue: true }), false, "the quote must carry the inbox");
 });
 
+// ── (viii) shapes the first live read found (2026-11-29), synthetic words ────────────────────
+await check("(viii) a negated city issuer, a same-page over-the-counter line, board and image links", () => {
+  const src = at(H.city, "/x");
+  const mk = (text: string, links: Array<{ text: string; href: string }> = []) => ({ ok: true, url: src, finalUrl: src, status: 200, reason: "HTTP 200", text, links });
+  const neg = sc.extractSubmissionChannel([mk("Online application submittal is available.\nThe City of Zz does not issue electrical permits.\nElectrical permits are issued by the Washington State Department of Labor and Industries.")], official);
+  assert.equal(neg?.electricalIssuer?.by, "state", `negation then the state (${JSON.stringify(neg?.electricalIssuer)})`);
+  const negOnly = sc.extractSubmissionChannel([mk("Online application submittal is available.\nThe City of Zz does not issue electrical permits.")], official);
+  assert.equal(negOnly?.electricalIssuer, undefined, "a negation alone names no issuer — never 'the city'");
+  const same = sc.extractSubmissionChannel([mk("Online application submittal is available.\nSome projects can be permitted over-the-counter in one visit.")], official);
+  assert.equal(same?.kind, "portal");
+  assert.equal(same?.outranked, undefined, "a digital page's own over-the-counter line is not a competing channel");
+  const links = [
+    { text: "Apply online", href: at(H.city, "/government/advisory-board-commission-application") },
+    { text: "", href: at(H.city, "/files/My-Portal.png") },
+    { text: "Digital Plan Submittal", href: at(H.city, "/codes/digital-plan-submittal") },
+  ];
+  assert.deepEqual(sc.submittalFollowUps([mk("x", links)], official), [at(H.city, "/codes/digital-plan-submittal")]);
+});
+
 server.close();
 console.log(failures ? `\n${failures} FAILED` : "\nagencyPageWalledAndDigital: all checks passed");
 if (failures) process.exitCode = 1;

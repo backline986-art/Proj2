@@ -27,8 +27,15 @@ const DIGITAL_LINK = /\bdigital (?:plan )?submi(?:ttal|ssion)s?\b|\be-?plans?\b|
 function slugWords(href: string): string {
   try { return decodeURIComponent(new URL(href).pathname).replace(/[-_/+.]+/g, " "); } catch { return ""; }
 }
+/** Not a permit submittal: an application to sit on a board, a job, a business licence, a picture.
+ *  (First live read, 2026-11-29: a city's "apply online" link to a board/commission application.) */
+const NOT_PERMIT_SUBJECT = /\b(?:boards?|commissions?|committees?|councils?|advisory|jobs?|employment|careers?|volunteer\w*|business licen[cs]e\w*|utility billing|recreation|parks?)\b/i;
+const IMAGE_ASSET = /\.(?:png|jpe?g|gif|svg|webp|ico|bmp)(?:$|[?#])/i;
 export function isDigitalSubmittalLink(link: { text: string; href: string }): boolean {
-  return DIGITAL_LINK.test(String(link.text ?? "")) || DIGITAL_LINK.test(slugWords(link.href));
+  const text = String(link.text ?? "");
+  const slug = slugWords(link.href);
+  if (IMAGE_ASSET.test(link.href) || NOT_PERMIT_SUBJECT.test(text) || NOT_PERMIT_SUBJECT.test(slug)) return false;
+  return DIGITAL_LINK.test(text) || DIGITAL_LINK.test(slug);
 }
 /** AT MOST THIS MANY follow-up pages per lookup. */
 export const MAX_SUBMITTAL_FOLLOW_UPS = 3;
@@ -83,7 +90,8 @@ const FILE_RULE = /\bflatten\w*|\bunlock\w*|\bnot (?:be )?(?:password[- ]protect
 const ELECTRICAL = /\belectrical (?:permits?|inspections?|work)\b/i;
 const ISSUED_WORDS = /\b(?:issu\w*|obtain\w*|purchas\w*|applied for|apply for|handled|administer\w*|sold|through|by)\b/i;
 const STATE_ISSUER = /\b(?:state|department of labor|labor (?:and|&) industries|l\s?&\s?i|state electrical (?:board|division))\b/i;
-const COUNTER = /\bin[- ]person\b|\bover[- ]the[- ]counter\b|\bat the (?:\w+ )?(?:counter|front desk|permit desk)\b|\bwalk[- ]ins?\b|\b(?:mail|deliver|drop(?:ped)? off|bring|brought|hand[- ]deliver)\w*\b[^.]{0,60}?\b(?:to|at)\b[^.]{0,40}?\b(?:city hall|street|st\.?|avenue|ave\.?|suite|floor|office|counter|building)\b/i;
+const NOT_ISSUED = /\b(?:does not|doesn't|do not|don't|no longer|cannot|can't)\s+(?:issue|sell|handle|process)\b|\bnot (?:issued|sold|handled|processed) by the (?:city|town|village|county)\b/i;
+const COUNTER =/\bin[- ]person\b|\bover[- ]the[- ]counter\b|\bat the (?:\w+ )?(?:counter|front desk|permit desk)\b|\bwalk[- ]ins?\b|\b(?:mail|deliver|drop(?:ped)? off|bring|brought|hand[- ]deliver)\w*\b[^.]{0,60}?\b(?:to|at)\b[^.]{0,40}?\b(?:city hall|street|st\.?|avenue|ave\.?|suite|floor|office|counter|building)\b/i;
 
 /** THE ONE DOOR every submission fact passes: the quote is on the page as Keelix read it, and it
  *  carries the value it is cited for when the value is an inbox or an address. Exported for tests. */
@@ -122,7 +130,9 @@ export function extractSubmissionChannel(pages: ReadonlyArray<PageIn>, official:
     const src = pg.finalUrl || pg.url;
     const fact = (value: string, quote: string): SubmissionStepFact => ({ value: value.slice(0, 200), sourceUrl: src, quote: quote.slice(0, SENTENCE_MAX), fetchedAt });
     const keep = (f: SubmissionStepFact, mustContainValue = false) => (acceptSubmissionFact(f, pg.text, { mustContainValue }) ? f : undefined);
-    for (const s of sentencesOf(pg.text)) {
+    const all = sentencesOf(pg.text);
+    for (let i = 0; i < all.length; i++) {
+      const s = all[i];
       const isDigital = DIGITAL_WORDS.test(s) && SUBMIT_WORDS.test(s);
       const mail = EMAIL.exec(s)?.[0];
       if (mail && !inbox && (isDigital || SUBMIT_WORDS.test(s))) inbox = keep(fact(mail, s), true);
@@ -148,8 +158,16 @@ export function extractSubmissionChannel(pages: ReadonlyArray<PageIn>, official:
         if (f) fileRules.push(f);
       }
       if (!electricalIssuer && ELECTRICAL.test(s) && ISSUED_WORDS.test(s)) {
-        const by = STATE_ISSUER.test(s) ? "state" as const : /\bcounty\b/i.test(s) ? "county" as const : /\b(?:city|town|village)\b/i.test(s) ? "city" as const : null;
-        const f = by ? keep(fact(by === "state" ? "a state agency" : `the ${by}`, s)) : undefined;
+        // "The City does not issue electrical permits." names who does NOT; the issuer is a state
+        // agency only when this sentence or the next one names one (first live read, 2026-11-29: the
+        // negation alone read as "issued by the city"). A negation with no issuer named records none.
+        const negated = NOT_ISSUED.test(s);
+        const next = all[i + 1] ?? "";
+        const quote = negated && !STATE_ISSUER.test(s) && STATE_ISSUER.test(next) ? `${s} ${next}` : s;
+        const by = STATE_ISSUER.test(quote) ? "state" as const
+          : negated ? null
+          : /\bcounty\b/i.test(s) ? "county" as const : /\b(?:city|town|village)\b/i.test(s) ? "city" as const : null;
+        const f = by ? keep(fact(by === "state" ? "a state agency" : `the ${by}`, quote)) : undefined;
         if (f && by) electricalIssuer = { ...f, by };
       }
       if (!counter && COUNTER.test(s) && !EMAIL.test(s) && !DIGITAL_WORDS.test(s)) counter = keep(fact("at the counter / by mail", s));
@@ -176,7 +194,9 @@ export function extractSubmissionChannel(pages: ReadonlyArray<PageIn>, official:
     ...(account && kind !== "counter_mail" ? { account } : {}),
     ...(fileRules.length ? { fileRules } : {}),
     ...(electricalIssuer ? { electricalIssuer } : {}),
-    ...(digitalKind && counter ? { outranked: { ...counter, kind: "counter_mail" as const } } : {}),
+    // Outranked only when ANOTHER page lists the counter: a digital page's own "some projects are
+    // permitted over-the-counter" is not a competing channel (first live read, 2026-11-29).
+    ...(digitalKind && counter && basis && counter.sourceUrl !== basis.sourceUrl ? { outranked: { ...counter, kind: "counter_mail" as const } } : {}),
     ...(unread.length ? { unread } : {}),
     personVerified: false,
   };
