@@ -159,9 +159,10 @@ export interface FetchPublicDocumentOptions {
   browserTimeoutMs?: number;
   /** Set false to forbid the browser rung entirely (also DOCUMENT_FETCH_BROWSER=0). */
   allowBrowser?: boolean;
-  /** THE CALLER'S RULE FOR WHERE A WINDOW MAY OPEN, asked of the URL that ANSWERED the plain rung
-   *  (the redirect landing, never only the URL asked for — a government link that redirects onto a
-   *  vendor's wall gets no window). false: this caller would not climb there, exactly as
+  /** THE CALLER'S RULE FOR WHERE A WINDOW MAY OPEN, asked of the URL asked for, every redirect hop
+   *  AND the URL that ANSWERED the plain rung — all must pass (a government link that redirects onto
+   *  a vendor's wall gets no window; nor does a vendor link that redirects onto a government wall,
+   *  since the window would navigate the vendor's URL). false: this caller would not climb there, exactly as
    *  allowBrowser:false (the host is not stamped for it). The per-AHJ lookup passes the one official-
    *  source predicate here, so only the authority's own pages earn the window. */
   allowBrowserOn?: (answeringUrl: string) => boolean;
@@ -463,6 +464,8 @@ interface HttpAttempt {
   callerRefused?: boolean;
   /** A redirect hop pointed at a host that is backed off (#130): nothing was sent to it. */
   backedOffHost?: { host: string; refusedAt: number; refusedReason: string };
+  /** Every URL the plain rung requested, first to last (the asked URL, each redirect hop). */
+  hops?: string[];
 }
 
 async function httpAttempt(
@@ -473,8 +476,10 @@ async function httpAttempt(
   // ONE deadline for the whole chain, as fetch's own redirect:"follow" had.
   const signal = AbortSignal.timeout(opts.timeoutMs);
   let current = url;
+  const hops: string[] = [];
   try {
     for (let hop = 0; ; hop++) {
+      hops.push(current);
       // ASK BEFORE EVERY REQUEST. redirect:"follow" asked nothing past the first URL, so a public
       // host answering 302 Location: http://169.254.169.254/ took the server there (#391).
       const refusal = await publicUrlRefusal(current);
@@ -526,7 +531,7 @@ async function httpAttempt(
       if (bytes.length > opts.maxBytes) {
         return { ...blank, status: res.status, contentType, server, finalUrl: current, networkError: `document is ${bytes.length} bytes, over the ${opts.maxBytes}-byte cap` };
       }
-      return { status: res.status, contentType, server, bytes, finalUrl: current };
+      return { status: res.status, contentType, server, bytes, finalUrl: current, hops };
     }
   } catch (err) {
     // A name that answered public to the check and private to the connection: the same refusal
@@ -716,7 +721,12 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
   const blocked = `${describeStatus(attempt.status, attempt.server)} from ${answeredBy} — the site refused an ordinary HTTP client`;
   const processForbidsWindow = process.env.DOCUMENT_FETCH_BROWSER === "0";
   const allowOn = opts.allowBrowserOn;
-  const callerWouldClimb = !allowOn || (() => { try { return allowOn(attempt.finalUrl || checked.url.toString()) === true; } catch { return false; } })();
+  // THE CALLER'S RULE IS ASKED OF EVERY URL THE WINDOW WOULD TOUCH (PR #308 review): the URL asked
+  // for (the window navigates it, and warms up on its origin), every redirect hop, and the landing.
+  // A third-party link that 302s onto an official wall gets no window — all must pass.
+  const climbUrls = [checked.url.toString(), ...(attempt.hops ?? []), attempt.finalUrl].filter(Boolean);
+  const notClimbable = !allowOn ? undefined : climbUrls.find((u) => { try { return allowOn(u) !== true; } catch { return true; } });
+  const callerWouldClimb = !allowOn || notClimbable === undefined;
   const browserAllowed = opts.allowBrowser !== false && !opts.allowUrl && !processForbidsWindow && callerWouldClimb;
   if (!browserAllowed) {
     // This caller's best permitted try was refused: the verdict says so. It COUNTS against the
@@ -724,7 +734,7 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
     // caller alone would not climb (see the header: the lookup's reader must not cost the fee
     // pass its one window).
     const reason = !callerWouldClimb && opts.allowBrowser !== false && !opts.allowUrl && !processForbidsWindow
-      ? `${blocked}, and this caller opens a window only on the authority's own official pages (${politeHostOf(attempt.finalUrl || checked.url.toString()) || "this host"} is not one).`
+      ? `${blocked}, and this caller opens a window only on the authority's own official pages (${politeHostOf(notClimbable ?? "") || "a host on the way"} is not one).`
       : `${blocked}, and the browser fallback is switched off (DOCUMENT_FETCH_BROWSER=0 / allowBrowser:false).`;
     const scope = processForbidsWindow ? noteRefused(answering, attempt.finalUrl, reason, "document") : "document";
     return {

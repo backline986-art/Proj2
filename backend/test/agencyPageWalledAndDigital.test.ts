@@ -53,6 +53,9 @@ const H = {
   town: "zzfixture-town.or.gov",
   county: "zzfixture-county.co.gov",
   valley: "zzfixture-valley.wa.gov",
+  cdn: "zzfixture-cdn.example.com",
+  docs: "zzfixture-docs.wa.gov",
+  many: "zzfixture-many.wa.gov",
 };
 const at = (host: string, p: string) => `http://${host}:${PORT}${p}`;
 const SERVICES = () => page("Permit Services", [
@@ -75,7 +78,8 @@ const DIGITAL = () => page("Digital Plan Submittal", [
 ].join(""));
 const MANY_LINKS = () => page("Building", [1, 2, 3, 4, 5].map((n) => `<p><a href="${at(H.valley, `/e-plan-${n}`)}">Electronic plan review ${n}</a></p>`).join(""));
 
-function route(host: string, p: string, browser: boolean): { status: number; type: string; body: string; server?: string } {
+function route(host: string, p: string, browser: boolean): { status: number; type: string; body: string; server?: string; location?: string } {
+  if (host === H.cdn && p === "/go") return { status: 302, type: "text/plain", body: "", location: at(H.city, "/permit-services") };
   if (host === H.city && p === "/permit-services") return browser ? { status: 200, type: "text/html", body: SERVICES() } : { status: 403, type: "text/html", body: WALL, server: "cloudflare" };
   if (host === H.vendor && p === "/permit-services") return browser ? { status: 200, type: "text/html", body: SERVICES() } : { status: 403, type: "text/html", body: WALL, server: "cloudflare" };
   if (host === H.town) return { status: 403, type: "text/html", body: CHALLENGE, server: "cloudflare" };
@@ -91,7 +95,7 @@ const server = http.createServer((req, res) => {
   const browser = req.headers["x-zz-browser"] === "1";
   requests.push({ host, path: req.url || "/", browser });
   const r = route(host, req.url || "/", browser);
-  res.writeHead(r.status, { "content-type": r.type, ...(r.server ? { server: r.server } : {}) });
+  res.writeHead(r.status, { "content-type": r.type, ...(r.server ? { server: r.server } : {}), ...(r.location ? { location: r.location } : {}) });
   res.end(r.body);
 });
 await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
@@ -276,6 +280,19 @@ await check("(viii) a negated city issuer, a same-page over-the-counter line, bo
     { text: "Digital Plan Submittal", href: at(H.city, "/codes/digital-plan-submittal") },
   ];
   assert.deepEqual(sc.submittalFollowUps([mk("x", links)], official), [at(H.city, "/codes/digital-plan-submittal")]);
+});
+
+// ── (ix) PR #308 review: a third-party URL that redirects onto an official wall ───────────────
+await check("(ix) a third-party URL redirecting onto a walled official page gets no window; recorded as refused", async () => {
+  fresh();
+  const { launcher, state } = makeLauncher();
+  const reader = apr.createPageReader({ launcher, minGapMs: 0 });
+  const u = at(H.cdn, "/go");
+  const pg = await reader.read(u, { allowBrowserOn: official });
+  assert.equal(state.launches, 0, `no window (visits: ${state.visits.join(", ")})`);
+  assert.equal(pg.ok, false);
+  assert.match(pg.reason, /only on the authority's own official pages \(zzfixture-cdn/);
+  assert.ok(ppl.readsNeedingAPerson(reader.log).some((r) => r.url === u), "listed for a person");
 });
 
 server.close();
