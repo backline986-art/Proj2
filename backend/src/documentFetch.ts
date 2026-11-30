@@ -815,6 +815,12 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
     if (meanwhile) return backedOffResult(hostRefusal(host) ? host : answering, meanwhile, checked.url.toString());
     const withheldMeanwhile = lookupWithheld() ?? windowWithheld();
     if (withheldMeanwhile) return withheldMeanwhile;
+    // THE GAP HOLDS INSIDE THE LADDER TOO (PR #308 review): >= the gap between the refused plain
+    // request and the window's first request (the warm-up or the page) on this host. ONE wait, then
+    // the window's own requests run as a browser makes them.
+    const sinceLast = Math.max(hostRecords.get(host)?.lastRequestAt ?? 0, hostRecords.get(answering)?.lastRequestAt ?? 0);
+    const gapWait = sinceLast + politeness.minGapMs - politeness.now();
+    if (gapWait > 0 && politeness.minGapMs > 0) await politeness.sleep(gapWait);
     // Recorded as the window OPENS (success or refusal): this pass's one window on this host.
     if (pass) { pass.opened.add(host); if (answering) pass.opened.add(answering); }
     logger.info("document-fetch", "plain fetch was refused — retrying with a real window", {
@@ -873,6 +879,12 @@ export function isViewerShellOrEmpty(html: string): boolean {
   return visible.length === 0;
 }
 
+/** A browser launch that failed because there is no display to open a window on (Chromium's
+ *  "Missing X server or $DISPLAY", "cannot open display", a Wayland connect failure). */
+export function isDisplayLaunchError(message: string): boolean {
+  return /missing x server|\$DISPLAY\b|cannot open display|could not open display|no display|wayland[^\n]{0,40}(?:connect|fail)|ozone platform/i.test(message);
+}
+
 async function browserAttempt(
   url: URL,
   cfg: {
@@ -889,8 +901,9 @@ async function browserAttempt(
   const remaining = (): number => Math.max(1_000, deadline - Date.now());
   const fail = (reason: string, status = cfg.httpStatus): FetchedDocument =>
     ({ ok: false, status, contentType: "", via: "browser", browserMode: cfg.mode, reason, finalUrl: url.toString() });
-  /** The window's own words in every reason: "a headed browser" / "a headless browser". */
-  const windowWord = `a ${cfg.mode} browser`;
+  /** The window's own words in every reason: "a headed browser" / "a headless browser" (read when
+   *  used: a headed launch that failed for want of a display is retried headless, below). */
+  const windowWord = () => `a ${cfg.mode} browser`;
   /** The site's refusal of the window: reported like any failure, the host told, and the result
    *  carrying the verdict (siteRefused, and refusedHost when it read as the host's). */
   const refusedBySite = (kind: Exclude<Refusal, "none">, reason: string, status: number, finalUrl?: string): FetchedDocument => {
@@ -940,10 +953,25 @@ async function browserAttempt(
     try {
       session = await cfg.launcher({ timeoutMs: cfg.timeoutMs, judgeHop, headless: cfg.mode === "headless" });
     } catch (err) {
-      // A launch that fails (no display for a headed window, Chromium not installed) is a real and
-      // common outcome. Say so plainly rather than reporting it as the site blocking us.
-      return fail(`${cfg.blocked}. The ${cfg.mode}-browser fallback could not start (no display, or Chromium is not installed): `
-        + `${err instanceof Error ? err.message : String(err)}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      // A HEADED launch that failed for want of a display (a stale DISPLAY over a dropped ssh X
+      // forward, PR #308 review): retried ONCE headless — the same rung, the same rules — and the
+      // result says so. Any other launch failure, or a headless one, is reported as before.
+      if (cfg.mode === "headed" && isDisplayLaunchError(msg)) {
+        try {
+          session = await cfg.launcher({ timeoutMs: cfg.timeoutMs, judgeHop, headless: true });
+          cfg.mode = "headless";
+          cfg.blocked = `${cfg.blocked} (the headed window could not start for want of a display — retried once headless)`;
+          logger.info("document-fetch", "headed launch failed for want of a display — retried once headless", { host: url.host });
+        } catch (err2) {
+          return fail(`${cfg.blocked}. The headed-browser fallback could not start (${msg}), and the one headless retry could not start either: `
+            + `${err2 instanceof Error ? err2.message : String(err2)}`);
+        }
+      } else {
+        // A launch that fails (no display for a headed window, Chromium not installed) is a real and
+        // common outcome. Say so plainly rather than reporting it as the site blocking us.
+        return fail(`${cfg.blocked}. The ${cfg.mode}-browser fallback could not start (no display, or Chromium is not installed): ${msg}`);
+      }
     }
 
     // RENDERED MODE: the page itself is the answer (this is what link discovery wants), so
@@ -972,7 +1000,7 @@ async function browserAttempt(
       const bytes = new TextEncoder().encode(html);
       return {
         ok: true, status, contentType: "text/html", bytes, text: html, via: "browser", browserMode: cfg.mode,
-        reason: `${cfg.blocked}; ${windowWord} rendered it (HTTP ${status}, ${bytes.length} bytes).`,
+        reason: `${cfg.blocked}; ${windowWord()} rendered it (HTTP ${status}, ${bytes.length} bytes).`,
         finalUrl: visited.url || url.toString(),
       };
     }
@@ -1032,7 +1060,7 @@ async function browserAttempt(
       text: decodeText(got.bytes, got.contentType),
       via: "browser",
       browserMode: cfg.mode,
-      reason: `${cfg.blocked}; ${windowWord} retrieved it (HTTP ${got.status}, ${got.bytes.length} bytes of ${got.contentType || "unknown type"}).`,
+      reason: `${cfg.blocked}; ${windowWord()} retrieved it (HTTP ${got.status}, ${got.bytes.length} bytes of ${got.contentType || "unknown type"}).`,
       finalUrl: got.url || url.toString(),
     };
   } finally {

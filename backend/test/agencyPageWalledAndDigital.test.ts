@@ -385,6 +385,60 @@ await check("(xii) a lookup window refused on one page leaves the fee pass its o
   assert.match(again.reason, /a person must check it/);
 });
 
+// ── (xiii) PR #308 review: >= 10 s between the refused plain request and the window's first ───
+await check("(xiii) one wait of the gap between the refused plain request and the window's first request", async () => {
+  fresh();
+  let clock = 5_000_000;
+  const sleeps: number[] = [];
+  df._setDocumentFetchPoliteness({ minGapMs: 10_000, now: () => clock, sleep: async (ms) => { sleeps.push(ms); clock += ms; } });
+  try {
+    const inner = makeLauncher();
+    let firstWindowAt = -1;
+    const launcher: DocumentBrowserLauncher = async (o) => {
+      const s = await inner.launcher(o);
+      return { ...s, async visit(u, t) { if (firstWindowAt < 0) firstWindowAt = clock; return s.visit(u, t); }, async fetchInPage(u, t) { if (firstWindowAt < 0) firstWindowAt = clock; return s.fetchInPage(u, t); } };
+    };
+    const plainAt = clock;
+    const reader = apr.createPageReader({ launcher, minGapMs: 0 });
+    const pg = await reader.read(at(H.city, "/permit-services"), { allowBrowserOn: official });
+    assert.ok(pg.ok, pg.reason);
+    assert.ok(firstWindowAt - plainAt >= 10_000, `window's first request ${firstWindowAt - plainAt} ms after the plain one`);
+    assert.deepEqual(sleeps, [10_000], `one wait (sleeps: ${JSON.stringify(sleeps)})`);
+  } finally {
+    df._setDocumentFetchPoliteness({ minGapMs: 0, sleep: async () => {} });
+  }
+});
+
+// ── (xiv) PR #308 review: a headed launch with no display is retried once headless ───────────
+await check("(xiv) a headed launch that fails for want of a display is retried ONCE headless, and recorded", async () => {
+  fresh();
+  const inner = makeLauncher();
+  const asked: boolean[] = [];
+  const launcher: DocumentBrowserLauncher = async (o) => {
+    asked.push(o.headless);
+    if (!o.headless) throw new Error("Target page, context or browser has been closed. Missing X server or $DISPLAY");
+    return inner.launcher(o);
+  };
+  const reader = apr.createPageReader({ launcher, minGapMs: 0 });
+  const pg = await reader.read(at(H.city, "/permit-services"), { allowBrowserOn: official });
+  assert.ok(pg.ok, pg.reason);
+  assert.deepEqual(asked, [false, true], "headed, then once headless");
+  assert.equal(pg.browserMode, "headless");
+  assert.equal(reader.log[0]?.browserMode, "headless", "the read log records the headless window");
+  fresh();
+  asked.length = 0;
+  const d = await df.fetchPublicDocument(at(H.city, "/permit-services"), { launcher, render: true });
+  assert.ok(d.ok && d.browserMode === "headless", d.reason);
+  assert.match(d.reason, /retried once headless/, "the result says why it ran headless");
+  // Any other launch failure is not retried.
+  fresh();
+  const asked2: boolean[] = [];
+  const reader2 = apr.createPageReader({ launcher: async (o) => { asked2.push(o.headless); throw new Error("Executable doesn't exist"); }, minGapMs: 0 });
+  const pg2 = await reader2.read(at(H.city, "/permit-services"), { allowBrowserOn: official });
+  assert.equal(pg2.ok, false);
+  assert.deepEqual(asked2, [false], "no retry for a missing Chromium");
+});
+
 server.close();
 console.log(failures ? `\n${failures} FAILED` : "\nagencyPageWalledAndDigital: all checks passed");
 if (failures) process.exitCode = 1;
