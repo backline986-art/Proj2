@@ -15,7 +15,7 @@
 // WHAT THE REAL PLAN SETS ACTUALLY CARRY — MEASURED, NOT ASSUMED
 //
 // Corpus: the operator's drive, L:/INFINITY SOLAR DOCS/01 - CUSTOMERS. Ten customer plan
-// sets sampled (one synthetic-named control folder and nine real customers, names withheld),
+// sets sampled (ten real customer folders, names withheld),
 // plus a full sweep of all 23 pages of
 // "Jane Example - Portland, OR/Jane Example - Portland, OR.pdf".
 //
