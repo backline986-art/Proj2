@@ -111,7 +111,7 @@ for (const [ahj] of LAYOUTS) {
 check("P2 the reason names the reading used, and a contract-sourced walk is not an estimate", () => {
   const l = line(LAYOUTS[3][0], 9500);
   assert.match(l.reason, /rate column and its footnote/, l.reason);
-  assert.match(l.reason, /\$125\.00 for the first \$2,000 plus \$14\.00 per \$1,000 or fraction thereof/, l.reason);
+  assert.match(l.reason, /\$125\.00 for the first \$2,000 plus \$14\.00 per \$1,000 or part thereof above it, on a valuation of \$9,500: \$237\.00/, l.reason);
   assert.equal(l.valuationEstimated, false);
 });
 
@@ -159,6 +159,67 @@ check("X3 a printed base that disagrees with the bracket's own fee is refused (s
 check("X4 a footnote is not read off a sibling's own amount-bearing formula", () => {
   const siblings: FeeBracket[] = [{ feeUsd: 104, label: "$1 - $4,000 | $104 + $13.34 for each add'l $1000 over $1,000" }];
   assert.equal(FS.parseValuationLadder({ feeUsd: 125, label: PDF_ROWS[1] }, siblings), null);
+});
+
+// ── REVIEW #367: round-up synonyms, .99 bounds, a cell's own step, a percent cell ──────────────
+// Every round-up wording a schedule prints rounds a part step up — on both footnote layouts.
+for (const [wording, tag] of [["or portion thereof", "H"], ["or part thereof", "I"], ["or fractional part thereof", "J"], ["or any portion thereof", "K"]] as const) {
+  const note = `* Fee amount for the first value indicated plus additional fee per $1,000 ${wording}`;
+  const onRow = `Synthetic Town ${tag}1 ("${wording}" on each row)`;
+  const onSibling = `Synthetic Town ${tag}2 ("${wording}" once on a sibling)`;
+  save(onRow, PDF_ROWS.map((label, i) => ({ minValuationUsd: BANDS[i][0], maxValuationUsd: BANDS[i][1], feeUsd: BANDS[i][2], label: `${label} ${note}` })));
+  save(onSibling, [
+    { minValuationUsd: 1, maxValuationUsd: 500, feeUsd: 50, label: `$1 - $500 | Minimum fee | $50.00 ${note}` },
+    ...HTML_ROWS.map((label, i) => ({ minValuationUsd: BANDS[i][0], maxValuationUsd: BANDS[i][1], feeUsd: BANDS[i][2], label })),
+  ]);
+  for (const ahj of [onRow, onSibling]) {
+    check(`P5 ${ahj}: $3,001 → $153.00 and $9,500 → $237.00 (a part step rounds up)`, () => {
+      assert.equal(line(ahj, 3001).feeUsd, 153);
+      assert.equal(line(ahj, 9500).feeUsd, 237);
+    });
+  }
+}
+save("Synthetic Town L (unread rounding wording)", PDF_ROWS.map((label, i) => ({ minValuationUsd: BANDS[i][0], maxValuationUsd: BANDS[i][1], feeUsd: BANDS[i][2],
+  label: `${label} * Fee amount for the first value indicated plus additional fee per $1,000 or increment thereof` })));
+check("X5 an \"or <x> thereof\" rounding rule that cannot be read refuses — it never floors", () => {
+  const l = line("Synthetic Town L (unread rounding wording)", 3001);
+  assert.equal(l.feeUsd, null, `priced ${l.feeUsd}`);
+  assert.match(l.reason, /FORMULA, not a flat fee/);
+});
+
+// .99 upper bounds: the first value indicated is $2,000 (the round figure), not $1,999.
+const CENT_PDF = ["$500 - $1,999.99 | $50.00 | $5.00", "$2,000 - $24,999.99 | $125.00 | $14.00", "$25,000 - $49,999.99 | $447.00 | $10.00"];
+const CENT_HTML = ["$500 to $1,999.99* | $50.00 | $5.00", "$2,000 to $24,999.99* | $125.00 | $14.00", "$25,000 to $49,999.99* | $447.00 | $10.00"];
+const CENT_BANDS: Array<[number, number, number]> = [[500, 1999.99, 50], [2000, 24999.99, 125], [25000, 49999.99, 447]];
+save("Synthetic Town M (.99 bounds, PDF, footnote on each row)", CENT_PDF.map((label, i) => ({ minValuationUsd: CENT_BANDS[i][0], maxValuationUsd: CENT_BANDS[i][1], feeUsd: CENT_BANDS[i][2], label: `${label} ${FOOTNOTE}` })));
+save("Synthetic Town N (.99 bounds, HTML, footnote on a sibling)", [
+  { minValuationUsd: 1, maxValuationUsd: 499.99, feeUsd: 50, label: `$1 - $499.99 | Minimum fee | $50.00 ${FOOTNOTE}` },
+  ...CENT_HTML.map((label, i) => ({ minValuationUsd: CENT_BANDS[i][0], maxValuationUsd: CENT_BANDS[i][1], feeUsd: CENT_BANDS[i][2], label })),
+]);
+for (const ahj of ["Synthetic Town M (.99 bounds, PDF, footnote on each row)", "Synthetic Town N (.99 bounds, HTML, footnote on a sibling)"]) {
+  check(`P6 ${ahj}: $2,000 → $125.00, $3,000 → $139.00, $25,000 → $447.00`, () => {
+    assert.equal(line(ahj, 2000).feeUsd, 125);
+    assert.equal(line(ahj, 3000).feeUsd, 139);
+    assert.equal(line(ahj, 25000).feeUsd, 447);
+  });
+}
+
+// A rate cell that names its own step must agree with the footnote.
+check("X6 a cell printed \"per $100\" under a footnote that says $1,000 refuses (the schedule disagrees with itself)", () => {
+  const sib: FeeBracket[] = [{ feeUsd: 50, label: `$1 - $500 | Minimum fee | $50.00 ${FOOTNOTE}` }];
+  assert.equal(FS.parseValuationLadder({ feeUsd: 10, label: "$501 - $2,000 | $10.00 | $3.05 per $100" }, sib), null);
+  save("Synthetic Town O (cell step disagrees)", [...sib, { minValuationUsd: 501, maxValuationUsd: 2000, feeUsd: 10, label: "$501 - $2,000 | $10.00 | $3.05 per $100" }]);
+  assert.equal(line("Synthetic Town O (cell step disagrees)", 1500).feeUsd, null);
+});
+check("P7 a cell whose own step agrees with the footnote walks", () => {
+  const sib: FeeBracket[] = [{ feeUsd: 50, label: `$1 - $500 | Minimum fee | $50.00 ${FOOTNOTE}` }];
+  const l = FS.parseValuationLadder({ feeUsd: 125, label: "$2,001 - $25,000 | $125.00 | $14.00 per $1,000" }, sib);
+  assert.ok(l, "no ladder");
+  assert.equal(FS.evaluateValuationLadder(l!, 9500), 237);
+});
+check("X7 a percent third cell is not a dollar-per-step rate", () => {
+  assert.equal(FS.valuationRateColumn("$2,001 - $25,000 | $125.00 | 2.5%"), null);
+  assert.equal(FS.valuationRateColumn("$2,001 - $25,000 | $125.00 | 2.5 %"), null);
 });
 
 db.close();

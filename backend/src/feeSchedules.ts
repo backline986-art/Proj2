@@ -638,7 +638,8 @@ export interface FeeScheduleLine {
    *  "already verified" — the line's `confidence` is the two together. */
   bracketVouched?: boolean;
   hopVouched?: boolean;
-  /** Populated when feeUsd is null. */
+  /** Populated when feeUsd is null. On a priced line, blank, except a walked valuation ladder,
+   *  which names the reading and arithmetic that computed it (#316). */
   reason: string;
   /** TRUE ONLY WHEN THIS LINE IS A DELEGATION WHOSE COLLECTOR HAS NO SCHEDULE ON FILE (the City of
    *  Jefferson's electrical row points at Marion County, and nothing is stored under Marion County):
@@ -4438,7 +4439,10 @@ export function parseValuationLadder(b: FeeBracket, siblings: readonly FeeBracke
   if (!step) return null;
   const stepUsd = num(step[1]);
   const ratePerStepUsd = num(step[3]);
-  const roundUp = /fraction\s+thereof/i.test(step[2]);
+  // The shared clause (OR_PART_THEREOF, below): "portion thereof" rounds up exactly as "fraction
+  // thereof" does. An "or ... thereof" we cannot read refuses rather than flooring.
+  const roundUp = OR_PART_THEREOF.test(step[2]);
+  if (!roundUp && /\bor\b[^|.;]{0,30}\bthereof\b/i.test(step[2])) return null;
 
   if (!Number.isFinite(aboveUsd) || !Number.isFinite(baseUsd) || !Number.isFinite(stepUsd) || !Number.isFinite(ratePerStepUsd)) return null;
   if (stepUsd <= 0 || ratePerStepUsd < 0 || aboveUsd < 0) return null;
@@ -4465,21 +4469,34 @@ export function parseValuationLadder(b: FeeBracket, siblings: readonly FeeBracke
 // looks finished. So the SHAPE alone (a range, a dollar base, a numeric third column) makes it a
 // formula; the footnote is what lets it be walked. No footnote that states the step: it refuses.
 //
-// The first column's dollar figure is the base; the third is the per-step rate. "The first value
-// indicated" is the row's own lower bound, i.e. the PREVIOUS row's upper bound ($2,000 for a row
-// printed from $2,001), so steps are counted above that.
+// SCOPE OF THE SHAPE: a label that STARTS with a dollar range and separates its cells with "|" (how
+// the harvester stores a table row). Other renderings (tabs, bare spacing, a range with no "$") are
+// not recognised here and price as they did before this reader existed.
+//
+// The second cell's dollar figure is the base; the third is the per-step rate. A third cell that is
+// a percentage ("2.5%") is not a dollar rate and does not make the shape. A third cell that names
+// its OWN step ("$3.05 per $100") must agree with the footnote's step, or the row refuses: a source
+// that disagrees with itself is not quoted.
 const RATE_COLUMN_ROW =
-  /^\s*\$\s*([\d,]+(?:\.\d+)?)\s*\*{0,3}\s*(?:(?:-|–|—|to|through|thru)\s*\$\s*([\d,]+(?:\.\d+)?)|(?:and\s+(?:up|over|above)|or\s+more|\+))\s*\*{0,3}\s*\|\s*\$\s*\|?\s*([\d,]+(?:\.\d+)?)\s*\|\s*(?:\$\s*\|?\s*)?([\d,]+(?:\.\d+)?)(?![\d,.]*\d)/i;
+  /^\s*\$\s*([\d,]+(?:\.\d+)?)\s*\*{0,3}\s*(?:(?:-|–|—|to|through|thru)\s*\$\s*([\d,]+(?:\.\d+)?)|(?:and\s+(?:up|over|above)|or\s+more|\+))\s*\*{0,3}\s*\|\s*\$\s*\|?\s*([\d,]+(?:\.\d+)?)\s*\|\s*(?:\$\s*\|?\s*)?([\d,]+(?:\.\d+)?)(?![\d,.]*\d)(?!\s*%)(?:\s*(?:per|for\s+each|each|\/)\s*(?:additional\s+|add'?l\.?\s+)?\$\s*([\d,]+(?:\.\d+)?))?/i;
 
-// The footnote: "<fee> ... first ... plus ... per/each [additional] $<step> [or fraction thereof]".
+// A part step charged as a whole one. ONE clause for both ladder readers, every synonym schedules
+// print: "or fraction thereof", "or fractional part thereof", "or portion thereof", "or part
+// thereof", "or any portion thereof".
+const OR_PART_THEREOF = /\bor\s+(?:any\s+)?(?:fraction(?:al)?(?:\s+part)?|portion|part)\s+thereof\b/i;
+// Any "or <something> thereof" tail. One that OR_PART_THEREOF does not recognise is a rounding rule
+// we cannot read, and a ladder walked without it would floor where the schedule rounds up: refuse.
+const OR_SOMETHING_THEREOF = /^\s*,?\s*or\b[^|.;]{0,30}\bthereof\b/i;
+
+// The footnote: "<fee> ... first ... plus ... per/each [additional] $<step> [or ... thereof]".
 // No dollar AMOUNT may sit between "plus" and the step — that is a row's own formula, not the
 // table's rule, and the printed-clause reader above or the refusal owns it.
 const RATE_COLUMN_RULE =
-  /\b(?:fee|amount)\b[^|]{0,40}?\bfirst\b[^|]{0,60}?\bplus\b[^|$]{0,40}?\b(?:per|each)\s+(?:additional\s+)?\$\s*([\d,]+(?:\.\d+)?)((?:\s*,)?\s+or\s+(?:any\s+)?fraction\s+thereof)?/i;
+  /\b(?:fee|amount)\b[^|]{0,40}?\bfirst\b[^|]{0,60}?\bplus\b[^|$]{0,40}?\b(?:per|each)\s+(?:additional\s+)?\$\s*([\d,]+(?:\.\d+)?)([^|]{0,40})/i;
 
 /** The three-column shape of a valuation row, or null. Only the shape: whether it can be walked
  *  depends on the schedule's footnote (parseRateColumnLadder). */
-export function valuationRateColumn(label: string | undefined): { lowerUsd: number; upperUsd: number | null; baseUsd: number; ratePerStepUsd: number } | null {
+export function valuationRateColumn(label: string | undefined): { lowerUsd: number; upperUsd: number | null; baseUsd: number; ratePerStepUsd: number; cellStepUsd: number | null } | null {
   const m = RATE_COLUMN_ROW.exec(String(label ?? ""));
   if (!m) return null;
   const num = (s: string): number => Number(s.replace(/,/g, ""));
@@ -4487,8 +4504,19 @@ export function valuationRateColumn(label: string | undefined): { lowerUsd: numb
   const upperUsd = m[2] != null ? num(m[2]) : null;
   const baseUsd = num(m[3]);
   const ratePerStepUsd = num(m[4]);
-  if (![lowerUsd, baseUsd, ratePerStepUsd].every(Number.isFinite) || (upperUsd != null && !Number.isFinite(upperUsd))) return null;
-  return { lowerUsd, upperUsd, baseUsd, ratePerStepUsd };
+  const cellStepUsd = m[5] != null ? num(m[5]) : null;
+  if (![lowerUsd, baseUsd, ratePerStepUsd].every(Number.isFinite)) return null;
+  if ((upperUsd != null && !Number.isFinite(upperUsd)) || (cellStepUsd != null && !Number.isFinite(cellStepUsd))) return null;
+  return { lowerUsd, upperUsd, baseUsd, ratePerStepUsd, cellStepUsd };
+}
+
+/** Trailing zeros of an amount written in cents: $2,000.00 → 5, $1,999.99 → 0, $2,001 → 2. */
+function centsRoundness(usd: number): number {
+  let cents = Math.round(usd * 100);
+  if (cents === 0) return 99;
+  let zeros = 0;
+  while (cents % 10 === 0) { zeros += 1; cents /= 10; }
+  return zeros;
 }
 
 function parseRateColumnLadder(b: FeeBracket, siblings: readonly FeeBracket[]): ValuationLadder | null {
@@ -4501,26 +4529,34 @@ function parseRateColumnLadder(b: FeeBracket, siblings: readonly FeeBracket[]): 
   if (!rule) return null;
   const stepUsd = Number(rule[1].replace(/,/g, ""));
   if (!Number.isFinite(stepUsd) || stepUsd <= 0 || row.ratePerStepUsd < 0 || row.lowerUsd < 0) return null;
+  // The cell names its own step and the footnote names another: the schedule disagrees with itself.
+  if (row.cellStepUsd != null && Math.abs(row.cellStepUsd - stepUsd) > 0.005) return null;
+  const tail = rule[2] ?? "";
+  const roundUp = OR_SOMETHING_THEREOF.test(tail) && OR_PART_THEREOF.test(tail);
+  if (OR_SOMETHING_THEREOF.test(tail) && !roundUp) return null;
 
   // THE LADDER AND THE BRACKET MUST BE THE SAME MONEY — the same sub-cent rule as the clause above.
   if (Math.abs(row.baseUsd - b.feeUsd) > 0.005) return null;
 
-  // "The first value indicated" = the previous row's upper bound. A table printed "$2,000 to $25,000"
-  // after "$500 to $2,000" shares the bound; one printed "$2,001 - $25,000" sits a dollar (or a cent)
-  // above it.
-  const siblingUppers = siblings.filter((s) => s !== b)
+  // "THE FIRST VALUE INDICATED" is where the previous row stops, as a schedule writes it. Two
+  // readings of it are on the page: the adjoining bound below (a sibling's upper bound within a
+  // dollar of this row's lower one, else a dollar or a cent below it) and this row's printed lower
+  // bound. A table printed "$2,001 – $25,000" after "… – $2,000" means $2,000; one printed
+  // "$2,000 – $24,999.99" after "… – $1,999.99" means $2,000 too. The round figure is the one the
+  // schedule priced, so it wins; a tie keeps the bound below.
+  const adjoining = siblings.filter((s) => s !== b)
     .map((s) => valuationRateColumn(s.label)?.upperUsd ?? s.maxValuationUsd ?? null)
-    .filter((u): u is number => u != null && Number.isFinite(u));
-  const sharesBound = siblingUppers.some((u) => Math.abs(u - row.lowerUsd) < 0.005);
-  const aboveUsd = sharesBound ? row.lowerUsd
-    : Number.isInteger(row.lowerUsd) ? Math.max(0, row.lowerUsd - 1) : Math.max(0, round2(row.lowerUsd - 0.01));
+    .filter((u): u is number => u != null && Number.isFinite(u) && u <= row.lowerUsd + 0.005 && u >= row.lowerUsd - 1 - 0.005);
+  const below = adjoining.length ? Math.max(...adjoining)
+    : Number.isInteger(row.lowerUsd) ? row.lowerUsd - 1 : round2(row.lowerUsd - 0.01);
+  const aboveUsd = Math.max(0, centsRoundness(row.lowerUsd) > centsRoundness(below) ? row.lowerUsd : below);
 
   return {
     baseUsd: row.baseUsd,
     aboveUsd,
     stepUsd,
     ratePerStepUsd: row.ratePerStepUsd,
-    roundUp: !!rule[2],
+    roundUp,
     quote: `${String(b.label ?? "")}${rule.input === b.label ? "" : ` — ${rule[0]}`}`,
     reading: "rate column",
   };
@@ -5489,7 +5525,7 @@ function evaluateSchedule(
     // showed no charges block at all and no sign that anything was missing. So the ladder only
     // replaces the bracket's AMOUNT, and every rule below runs on it unchanged.
     let ladderFeeUsd: number | null = null;
-    let ladderReason = "";
+    let walkedLadder: ValuationLadder | null = null;
     // A per-kW rate formula whose parts are all printed (FirstEnergy Level 2 "$250.00 + $1.00 per
     // kW"): computed on the system rating, then every rule below runs on it like a ladder's answer.
     // A PERCENTAGE OF THE JOB'S COST (#692), computed on the cost its label names — and only on
@@ -5560,12 +5596,7 @@ function evaluateSchedule(
         };
       }
       ladderFeeUsd = computed;
-      // A walked quote names the reading it walked, so a person can check the arithmetic (#316).
-      ladderReason = `Valuation ladder read from the ${ladder.reading === "rate column"
-        ? "schedule's rate column and its footnote" : "bracket's printed clause"}: $${ladder.baseUsd.toFixed(2)} for the first `
-        + `$${ladder.aboveUsd.toLocaleString("en-US")} plus $${ladder.ratePerStepUsd.toFixed(2)} per $${ladder.stepUsd.toLocaleString("en-US")}`
-        + `${ladder.roundUp ? " or fraction thereof" : ""} above it, on a valuation of $${inputs.valuationUsd!.toLocaleString("en-US")}: `
-        + `$${computed.toFixed(2)} — "${ladder.quote.slice(0, 200)}".`;
+      walkedLadder = ladder;
     }
 
     // THE EVIDENCE AND THE CHARGE MUST BE THE SAME MONEY.
@@ -5663,7 +5694,17 @@ function evaluateSchedule(
           : bracketLabel}`
         + (minimumApplied ? ` (the schedule's minimum applies: "${noPipe(minimum.label)}" $${minimum.amountUsd.toFixed(2)})` : ""),
       bracketQuote: stateSurchargeUsd == null ? bracketQuote
-        : `${bracketQuote}; ${eb.stateSurcharge!.quote} (+$${stateSurchargeUsd.toFixed(2)})${communitySurchargeUsd == null ? '' : `; ${eb.communitySurcharge!.quote} (+$${communitySurchargeUsd.toFixed(2)})`}.`, corroboration, reason: ladderReason };
+        : `${bracketQuote}; ${eb.stateSurcharge!.quote} (+$${stateSurchargeUsd.toFixed(2)})${communitySurchargeUsd == null ? '' : `; ${eb.communitySurcharge!.quote} (+$${communitySurchargeUsd.toFixed(2)})`}.`, corroboration,
+      // A WALKED LADDER NAMES THE READING IT WALKED (#316), so a person can check the arithmetic.
+      // Composed here, after the schedule's minimum, so it never states a figure the line overrode.
+      reason: walkedLadder && ladderFeeUsd != null
+        ? `Valuation ladder read from the ${walkedLadder.reading === "rate column" ? "schedule's rate column and its footnote" : "bracket's printed clause"}: `
+          + `$${walkedLadder.baseUsd.toFixed(2)} for the first $${walkedLadder.aboveUsd.toLocaleString("en-US")} plus $${walkedLadder.ratePerStepUsd.toFixed(2)} `
+          + `per $${walkedLadder.stepUsd.toLocaleString("en-US")}${walkedLadder.roundUp ? " or part thereof" : ""} above it, on a valuation of `
+          + `$${inputs.valuationUsd!.toLocaleString("en-US")}: $${ladderFeeUsd.toFixed(2)}`
+          + (minimumApplied ? `, raised to the schedule's minimum $${minimum.amountUsd.toFixed(2)}` : "")
+          + ` — "${walkedLadder.quote.slice(0, 200)}".`
+        : "" };
   };
 
   // A DISPUTED FEE IS REFUSED BY ITS OWN BRANCH, AND IT IS THE FIRST ONE.
