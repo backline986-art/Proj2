@@ -31,6 +31,7 @@ import { INFO_PAGE_PASS_EXPIRED, infoPageJobValues } from "../../shared/src/info
 import { isPlannerSecretKey, projectSecretValues } from "./projectSecrets";
 import { perJobAnswerKeyFor, perJobControlOfField } from "../../shared/src/perJobQuestions";
 import { parseHasBattery } from "../../shared/src/batteryControls";
+import { generatorFieldValue, generatorStatus, parseHasGenerator } from "../../shared/src/generatorStatus";
 import { recipeSequenceProblems, recipeSequenceSentence } from "../../shared/src/recipeSequence";
 import { learnPortal, browserLimiter } from "../../portal-bot/src/index";
 import { resolveHeadless } from "../../portal-bot/src/browser";
@@ -1717,6 +1718,9 @@ async function autoLearnPortalInner(
       // silence about a battery is not the same as the project stating there isn't one.
       // The one tri-state parse (shared batteryControls) the learner and replay read too.
       hasBattery: parseHasBattery((project.parserSnapshot as Record<string, unknown> | undefined)?.hasBattery),
+      // A back-up generator on the premises (shared generatorStatus): true / false when the job says
+      // so, undefined when it does not — the learner then leaves the question for a person, named.
+      hasGenerator: parseHasGenerator(generatorFieldValue(generatorStatus(project.parserSnapshot as Record<string, unknown> | undefined))),
       siteIdentity: {
         city: project.city,
         zip: project.zip,

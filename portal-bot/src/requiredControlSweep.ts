@@ -83,6 +83,69 @@ export function controlReadsUnanswered(el: Element): boolean {
 }
 
 /**
+ * IS THIS CONTROL MARKED REQUIRED BY THE BLOCK IT SITS IN? — THE ONE READING for a marker that is
+ * neither on the control nor inside its own <label>.
+ *
+ * Live (a utility PowerClerk program, 2026-11-30): a required Yes/No question renders its caption and
+ * a separate red " * " span ABOVE a <fieldset> whose (visually hidden) legend repeats the caption
+ * without the asterisk; a required file slot renders "<label for=…>System Schematic</label><span> *
+ * </span>" several wrappers above an input whose own nearest label is the empty Browse face. Every
+ * reader that looked at the control, its label or its fieldset legend called both optional: the
+ * questions were left unanswered, the schematic slot empty, and the sweep said nothing was blank.
+ *
+ * So: climb from the control through the ancestors that hold NO other answerable control (for a radio
+ * or checkbox, its own group's mates do not count) — the block that is this control's and nobody
+ * else's — and in each, look for a VISIBLE required marker: a leaf whose whole text is "*" or
+ * "(required)", an element whose data-test-role / class names a required indicator, an
+ * <abbr title="required">, a short caption ending in its asterisk ("Back-up generator? *"), or
+ * aria-required on the block. The climb stops at the first ancestor that holds another control (that
+ * is the form, not this field) and at <form> / <body>. A form's legend ("* means required", "fields
+ * marked with an asterisk") is never a marker.
+ *
+ * SELF-CONTAINED ON PURPOSE, like controlReadsUnanswered: the sweep embeds its source and the upload
+ * tagger is handed it, so it has no outer references, no nested functions and its regexes inline.
+ */
+export function requiredMarkNearInPage(el: Element): boolean {
+  const own: Element[] = [el];
+  const type = String(el.getAttribute("type") || "").toLowerCase();
+  const nm = el.getAttribute("name");
+  const root = el.getRootNode() as Document | ShadowRoot;
+  if ((type === "radio" || type === "checkbox") && nm && typeof (root as Document).querySelectorAll === "function") {
+    const mates = (root as Document).querySelectorAll(`input[name="${CSS.escape(nm)}"]`);
+    for (let i = 0; i < mates.length; i++) if (own.indexOf(mates[i]) < 0) own.push(mates[i]);
+  }
+  let anc: Element | null = el.parentElement;
+  for (let depth = 0; anc && depth < 14; depth++, anc = anc.parentElement) {
+    const tag = anc.tagName.toLowerCase();
+    if (tag === "body" || tag === "html" || tag === "form") return false;
+    const ctrls = anc.querySelectorAll("input:not([type=hidden]):not([type=button]):not([type=submit]):not([type=reset]):not([type=image]), select, textarea");
+    let foreign = false;
+    for (let i = 0; i < ctrls.length; i++) if (own.indexOf(ctrls[i]) < 0) { foreign = true; break; }
+    if (foreign) return false;
+    if (anc.getAttribute("aria-required") === "true") return true;
+    const all = anc.querySelectorAll("*");
+    for (let i = 0; i < all.length; i++) {
+      const m = all[i] as HTMLElement;
+      if (own.indexOf(m) >= 0) continue;
+      const tg = m.tagName.toLowerCase();
+      if (tg === "script" || tg === "style" || tg === "template" || tg === "noscript" || tg === "option") continue;
+      const hook = `${m.getAttribute("data-test-role") || ""} ${typeof m.className === "string" ? m.className : ""}`;
+      const leaf = m.children.length === 0;
+      const text = leaf ? String(m.textContent || "").replace(/\s+/g, " ").trim() : "";
+      const mark = (leaf && (text === "*" || /^\(?required\)?$/i.test(text)))
+        || /\brequired[-_]?(indicator|marker|mark|asterisk|star)\b/i.test(hook)
+        || (tg === "abbr" && /required/i.test(m.getAttribute("title") || ""))
+        || (leaf && text.length <= 200 && /\S\s*\*$/.test(text) && !/asterisk|marked with|indicat|denote|all fields|means required/i.test(text));
+      if (!mark) continue;
+      const cs = getComputedStyle(m);
+      if (cs.display === "none" || cs.visibility === "hidden") continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Every visible required control still empty on the current page.
  *
  * Deliberately conservative about FALSE positives: a warning that fires on a correctly
@@ -97,7 +160,7 @@ export async function sweepEmptyRequiredControls(
   // the same function text a single-control caller evaluates. The __name shim first: tsx/esbuild
   // wraps the sweep's inner arrow functions in __name(…) calls the page does not define.
   const swept = await page.evaluate(
-    `globalThis.__name = globalThis.__name || function (fn) { return fn; };\n(${sweepInPage.toString()})(${controlReadsUnanswered.toString()}, ${JSON.stringify(SWEPT_BLANK_ATTR)})`,
+    `globalThis.__name = globalThis.__name || function (fn) { return fn; };\n(${sweepInPage.toString()})(${controlReadsUnanswered.toString()}, ${JSON.stringify(SWEPT_BLANK_ATTR)}, null, ${requiredMarkNearInPage.toString()})`,
   ).catch(() => ({ empty: [], requiredSeen: [] })) as { empty: EmptyRequired[]; requiredSeen: string[] };
 
   // NORMALISE BEFORE RETURNING. The .catch above absorbs a page that throws, but not a page
@@ -134,7 +197,7 @@ export async function pinEmptyRequiredControl(page: Page, name: string, token: s
   if (!page || typeof page.evaluate !== "function") return 0;
   const pin = JSON.stringify({ name: String(name ?? ""), token: String(token ?? ""), attr: PINNED_CONTROL_ATTR });
   const res = await page.evaluate(
-    `globalThis.__name = globalThis.__name || function (fn) { return fn; };\n(${sweepInPage.toString()})(${controlReadsUnanswered.toString()}, null, ${pin})`,
+    `globalThis.__name = globalThis.__name || function (fn) { return fn; };\n(${sweepInPage.toString()})(${controlReadsUnanswered.toString()}, null, ${pin}, ${requiredMarkNearInPage.toString()})`,
   ).catch(() => null) as { pinned?: unknown } | null;
   return typeof res?.pinned === "number" ? res.pinned : 0;
 }
@@ -146,6 +209,8 @@ const sweepInPage = (
   unanswered: (el: Element) => boolean,
   BLANK: string | null,
   pin?: { name: string; token: string; attr: string } | null,
+  // requiredMarkNearInPage: a required marker in the block a radio group or a file slot sits in.
+  markedNear?: ((el: Element) => boolean) | null,
 ): { empty: Array<{ name: string; why: string; handed?: Array<{ next: string; unattributed: string }>; file?: boolean }>; requiredSeen: string[]; pinned?: number } => {
   {
     if (BLANK) for (const el of Array.from(document.querySelectorAll(`[${BLANK}]`))) el.removeAttribute(BLANK);
@@ -206,6 +271,9 @@ const sweepInPage = (
       .filter((el) => {
         const t = (el.getAttribute("type") || "").toLowerCase();
         if (["hidden", "submit", "button", "checkbox", "radio", "image", "reset"].includes(t)) return false;
+        // A file input hidden behind its own visible Browse face (a styled <label> wrapping it) is a
+        // slot a person sees: its face, not its own box, says it is on the page.
+        if (t === "file" && !visible(el)) { const face = el.closest("label"); return !!face && visible(face); }
         return visible(el);
       });
 
@@ -391,11 +459,14 @@ const sweepInPage = (
     for (const el of controls) {
       const { labelText, containerText } = captionOf(el);
       const asterisk = /\*/.test(labelText) || (containerText.length <= 160 && /\*/.test(containerText));
+      // A FILE SLOT'S ASTERISK MAY SIT WITH ITS HEADING, wrappers above the input (requiredMarkNearInPage).
+      const fileSlot = el.tagName === "INPUT" && (el.getAttribute("type") || "").toLowerCase() === "file";
 
       const required = el.hasAttribute("required")
         || el.getAttribute("aria-required") === "true"
         || asterisk
-        || claimed.has(el);
+        || claimed.has(el)
+        || (fileSlot && !!markedNear && markedNear(el));
       if (!required) continue;
       // EVERY REQUIRED CONTROL, not only the empty ones. "Nothing was left blank" is only
       // half an answer: it cannot distinguish a page where twenty required fields were all
@@ -518,7 +589,11 @@ const sweepInPage = (
       const marked = answerable && (members.some((r) => r.required || r.getAttribute("aria-required") === "true")
         || !!members[0].closest('[role="radiogroup"][aria-required="true"]'));
       const caption = answerable ? rowCaptionOf(cont, members) : "";
-      if (!marked && !/\*/.test(text.slice(0, 200)) && !COMPLAINT.test(text) && !/\*/.test(caption)) continue;
+      // A group whose asterisk sits in its block but outside both its container and the caption read
+      // above (a red * span beside the question, the fieldset's hidden legend repeating it bare) is
+      // required too — requiredMarkNearInPage, the one reading the upload tagger shares.
+      const markedInBlock = answerable && !!markedNear && markedNear(members[0]);
+      if (!marked && !/\*/.test(text.slice(0, 200)) && !COMPLAINT.test(text) && !/\*/.test(caption) && !markedInBlock) continue;
       push((caption || text).replace(/\s*\*\s*/g, " ").trim(), "radio-group");
     }
 

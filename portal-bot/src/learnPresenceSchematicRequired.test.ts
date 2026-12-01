@@ -1,0 +1,93 @@
+// THE LEARN'S YES/NO PRESENCE QUESTIONS, ITS SCHEMATIC SLOT AND ITS ID SELECTORS — the pure readings.
+//
+// Live (a utility PowerClerk program's "System Information" step, 2026-11-30): the learn left a
+// battery question and a back-up generator question unanswered (both "No" clicks went to a label "No"
+// whose #id fallback was not valid CSS), left the REQUIRED "System Schematic" slot empty while the job
+// held a split one-line, and reported no required field blank. The page-level proof is the DOM smoke
+// learnRadioHoldSchematic.dom.smoke.ts; this pins the pure pieces it stands on:
+//
+//   1. generatorStatus: yes / no only when the job says so (a flag, a generator on file, the plan
+//      set's own "no generator"); silence is "unknown", never "no".
+//   2. GENERATOR_PRESENCE_QUESTION reads a back-up / standby generator question, never the solar
+//      system's own "customer generator" / "generating facility" wording.
+//   3. A "System Schematic" slot is the one-line on both tables (the learner's UPLOAD_LABEL_PATTERNS
+//      and the backend's requirementSlots), and a site-plan slot stays a site plan.
+//   4. idCss / usableCss: an id that starts with a digit is addressed as [id="…"], never `#1…`.
+//
+// KILL: drop `\bschematics?\b` from UPLOAD_LABEL_PATTERNS' sld row → check 3 fails; make
+// generatorStatus return "no" on silence → check 1 fails; make idCss return `#${id}` → check 4 fails.
+// Run: npx tsx portal-bot/src/learnPresenceSchematicRequired.test.ts
+import assert from "node:assert/strict";
+import { generatorStatus, GENERATOR_PRESENCE_QUESTION, parseHasGenerator, generatorFieldValue } from "../../shared/src/generatorStatus";
+import { idCss, usableCss } from "../../shared/src/recipeSelector";
+import { UPLOAD_LABEL_PATTERNS } from "./adapters/autoLearnAdapter";
+import { requirementSlots } from "../../backend/src/requirementSlots";
+
+let failures = 0;
+const check = (label: string, fn: () => void): void => {
+  try { fn(); console.log(`  ok   - ${label}`); }
+  catch (e) { failures++; console.error(`  FAIL - ${label}\n         ${(e as Error).message}`); }
+};
+
+console.log("[1] generatorStatus: the job's answer, or unknown");
+check("an explicit flag reads yes / no", () => {
+  assert.equal(generatorStatus({ hasGenerator: "Yes" }), "yes");
+  assert.equal(generatorStatus({ hasBackupGenerator: "No" }), "no");
+  assert.equal(generatorStatus({ generator: "none" }), "no");
+});
+check("a generator on file (its model / size) reads yes", () => {
+  assert.equal(generatorStatus({ generatorModel: "ZZ-STANDBY-22" }), "yes");
+  assert.equal(generatorStatus({ generatorKw: "22" }), "yes");
+});
+check("the plan set's own words stating none read no", () => {
+  assert.equal(generatorStatus({ notes: "EXISTING 200A SERVICE. NO BACKUP GENERATOR ON SITE." }), "no");
+  assert.equal(generatorStatus({ notes: "Generator: None" }), "no");
+  assert.equal(generatorStatus({ notes: "installed without a standby generator" }), "no");
+});
+check("SILENCE IS UNKNOWN, never no", () => {
+  assert.equal(generatorStatus({}), "unknown");
+  assert.equal(generatorStatus(null), "unknown");
+  assert.equal(generatorStatus({ notes: "Show any back-up generator on the one-line diagram." }), "unknown");
+  assert.equal(generatorStatus({ hasBattery: "No" }), "unknown");
+});
+check("the tri-state carries through the field value and its parse", () => {
+  assert.equal(parseHasGenerator(generatorFieldValue("yes")), true);
+  assert.equal(parseHasGenerator(generatorFieldValue("no")), false);
+  assert.equal(parseHasGenerator(generatorFieldValue("unknown")), undefined);
+});
+
+console.log("[2] GENERATOR_PRESENCE_QUESTION");
+check("reads back-up / standby generator questions", () => {
+  for (const q of ["Is there a back-up generator?", "Is there any standby generator on site?", "Is a standby generator installed?", "Does the home have a backup generator?", "Back-up generator *"]) {
+    assert.ok(GENERATOR_PRESENCE_QUESTION.test(q), q);
+  }
+});
+check("never the solar system's own generator wording", () => {
+  for (const q of ["Customer generator name", "Is the customer-generator facility new?", "Method of Generation", "Generating facility capacity (kW)", "Is there a battery backup system?"]) {
+    assert.ok(!GENERATOR_PRESENCE_QUESTION.test(q), q);
+  }
+});
+
+console.log("[3] a schematic slot is the one-line, on both tables");
+const learnerType = (label: string): string | undefined => UPLOAD_LABEL_PATTERNS.find(({ re }) => re.test(label))?.docType;
+check("learner: System Schematic / Wiring Schematic / Line Diagram → sld", () => {
+  for (const l of ["System Schematic", "Schematic", "Wiring Schematic", "Electrical Line Diagram", "Single-Line Diagram", "One Line"]) assert.equal(learnerType(l), "sld", l);
+});
+check("learner: Site Plan diagram stays the site plan", () => assert.equal(learnerType("Site Plan diagram"), "site_plan"));
+check("backend requirementSlots: System Schematic → sld", () => assert.deepEqual(requirementSlots("System Schematic"), ["sld"]));
+
+console.log("[4] an id that is not a CSS identifier is never `#id`");
+check("idCss", () => {
+  assert.equal(idCss("SitePlanInput"), "#SitePlanInput");
+  assert.equal(idCss("7bInput_2"), '[id="7bInput_2"]');
+  assert.equal(idCss('a"b'), '[id="a\\"b"]');
+});
+check("usableCss rewrites only a bare digit-first #id", () => {
+  assert.equal(usableCss("#7bInput_2"), '[id="7bInput_2"]');
+  assert.equal(usableCss("#ok_id"), "#ok_id");
+  assert.equal(usableCss("form #7b"), "form #7b");
+  assert.equal(usableCss('[name="x"]'), '[name="x"]');
+});
+
+if (failures > 0) { console.error(`\n${failures} presence / schematic / id check(s) FAILED.`); process.exit(1); }
+console.log("\nAll presence / schematic / id checks passed.");

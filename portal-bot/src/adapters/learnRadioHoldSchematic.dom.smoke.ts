@@ -1,0 +1,273 @@
+// A YES/NO ANSWER THE LEARN GAVE MUST HOLD; A SCHEMATIC SLOT TAKES THE ONE-LINE; THE REQUIRED SWEEP
+// COUNTS RADIO GROUPS AND FILE SLOTS.
+//
+// Live (a utility PowerClerk program's "System Information" page, 2026-11-30), one learn left:
+//   (1) two REQUIRED Yes/No questions — a battery one and a back-up generator one — unanswered,
+//       though the planner had chosen "No" for each and the walk believed it had clicked them;
+//   (2) the REQUIRED "System Schematic" slot empty ("no document of this job fits it", read as
+//       optional) while the job held a split one-line diagram;
+//   (3) and its result said its required-field sweep "found no required field left blank".
+//
+// This page is a synthetic replica of that page's SHAPE (no portal text, no ids from the live page):
+//   - every Yes/No question is a caption + a red " * " span ABOVE a fieldset whose visually hidden
+//     legend repeats the caption bare; the options are labelled just "Yes" / "No";
+//   - the battery and generator options have ids that START WITH A DIGIT (generated ids do), so
+//     `#<id>` is not valid CSS — the bug that sent both "No" clicks to the first "No" on the page;
+//   - the radios are STYLED: ticking the input alone is put back by the widget's own model a moment
+//     later; only clicking the LABEL changes the model (and so holds);
+//   - three attachment slots: "System Schematic" * and "Site Plan diagram" * (asterisk beside the
+//     heading, several wrappers above an input whose own label is the empty Browse face) and an
+//     optional "Supplemental Attachments"; an attached slot turns into a disabled box with the file
+//     name and Download / Remove buttons, as the live portal does.
+// The job: no battery, no back-up generator (and, in the second run, a job silent about one), with a
+// plan set, a split one-line and a site plan.
+//
+// Run: npx tsx portal-bot/src/adapters/learnRadioHoldSchematic.dom.smoke.ts
+import "../smokeArtifactDirs"; // hand-run safe: artifact dirs default to a temp folder, never data/
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { chromium } from "playwright";
+import type { ProjectRecord, RecipeStep } from "../../../shared/src/types";
+import { AutoLearnAdapter, tagUploadControls, type LearnPlanner, type LearnResult, type UploadSlot } from "./autoLearnAdapter";
+import { requiredMarkNearInPage, sweepEmptyRequiredControls } from "../requiredControlSweep";
+
+let failures = 0;
+const check = (label: string, ok: boolean, detail = ""): void => {
+  if (ok) console.log(`  ok   - ${label}`);
+  else { failures++; console.error(`  FAIL - ${label}\n         ${detail}`); }
+};
+
+const EXPORT_Q = "Will the system send power back to the grid?";
+const BATTERY_Q = "Is there any battery storage on this system?";
+const GENERATOR_Q = "Is there any standby generator on site?";
+// A question whose widget keeps NO answer, whatever is clicked: the walk's answer cannot hold, and
+// must be named as not held (never left looking answered).
+const LOCKED_Q = "Is the service panel behind a locked door?";
+
+// One required Yes/No question, in the replica's shape. `base` is the option ids' stem.
+const question = (base: string, group: string, caption: string): string => `
+  <div class="p-2" data-type="RadioButtonListElement"><div class="row"><div class="mb-3 col-12">
+    <div id="${base}Input"><div><div class="d-inline-block">
+      <span class="d-inline" data-test-role="input-label">${caption}</span><span data-test-role="required-indicator" class="text-danger"> * </span>
+      <button type="button" aria-label="help" class="help">?</button>
+    </div></div>
+    <fieldset><legend class="visually-hidden">${caption}</legend><div class="">
+      <div class="ms-3 form-check"><input id="${base}Input_1" name="${group}" class="form-check-input" type="radio" value=""><label for="${base}Input_1" class="form-check-label">Yes</label></div>
+      <div class="ms-3 form-check"><input id="${base}Input_2" name="${group}" class="form-check-input" type="radio" value=""><label for="${base}Input_2" class="form-check-label">No</label></div>
+    </div></fieldset>
+    </div>
+  </div></div></div>`;
+
+// One attachment slot. `required` puts the red " * " beside the heading — nowhere else.
+const slot = (id: string, heading: string, required: boolean): string => `
+  <div class="p-2" data-type="AttachmentElement" data-heading="${heading}"><div class="row align-items-baseline">
+    <div class="d-inline-block col-auto"><label for="${id}" class="d-inline" data-test-role="input-label">${heading}</label>${required ? '<span data-test-role="required-indicator" class="text-danger"> * </span>' : ""}<button type="button" aria-label="help" class="help">?</button></div>
+    <div class="col-12"><div class="row"><div class="col-6"><div class="row"><div class="col-auto">
+      <div data-test-role="input-file-wrapper" class="wrap"><div data-test-role="input-file">
+        <label tabindex="0" class="form-control pc-custom-file" data-browse="Browse"> <input class="invisible" type="file" id="${id}" accept=".docx, .xlsx, .csv, .pdf"></label>
+      </div></div>
+    </div></div></div></div></div>
+  </div></div>`;
+
+const UPLOADED = (id: string, name: string): string => `
+  <div data-test-role="input-file-uploaded" class="input-group"><input id="${id}" disabled type="text" class="form-control" value="${name}">
+  <button type="button" data-test-role="view-btn">Download</button><button type="button" data-test-role="remove-btn">Remove</button></div>
+  <div class="small">Uploaded just now</div>`;
+
+const FORM = `
+  <h2>System Details</h2>
+  ${question("Xq", "g_export", EXPORT_Q)}
+  ${question("7b", "g_battery", BATTERY_Q)}
+  ${question("4g", "g_generator", GENERATOR_Q)}
+  ${question("Lk", "g_locked", LOCKED_Q)}
+  ${slot("9schInput", "System Schematic", true)}
+  ${slot("SitePlanInput", "Site Plan diagram", true)}
+  ${slot("SuppInput", "Supplemental Attachments", false)}
+  <div><button id="next" type="button">Next</button></div>`;
+
+const REVIEW = `<h2>Review</h2><p>Please review your application before submitting.</p><button id="submit" type="button">Submit Application</button>`;
+
+const PAGE = `<!doctype html><html><head><title>Edit Project</title><style>
+  body { font: 14px sans-serif; padding: 16px }
+  .visually-hidden { position: absolute !important; width: 1px !important; height: 1px !important; overflow: hidden !important; clip: rect(0,0,0,0) !important; white-space: nowrap !important }
+  .invisible { visibility: hidden }
+  .form-check { position: relative; padding-left: 1.8em; margin: 2px 0 }
+  .form-check-input { position: absolute; left: 0; top: 2px; opacity: 0; width: 14px; height: 14px; margin: 0 }
+  .form-check-label::before { content: ""; display: inline-block; width: 11px; height: 11px; border: 1px solid #333; border-radius: 50%; margin-right: 4px }
+  .form-check-label[aria-checked="true"]::before { background: #333 }
+  .pc-custom-file { display: inline-block; min-width: 14em; border: 1px solid #999; padding: 4px }
+  .pc-custom-file::after { content: attr(data-browse) }
+  .text-danger { color: #b00 }
+</style></head>
+<body><div id="app"></div>
+<script>
+  // The widget's own model: an option is selected only when its LABEL was clicked. Any change on
+  // the input is re-rendered from the model a moment later (a Vue-style controlled component).
+  var model = {};
+  var uploads = {};
+  window.__model = model;
+  window.__uploads = uploads;
+  function render(group) {
+    var inputs = document.querySelectorAll('input[type=radio][name="' + group + '"]');
+    for (var i = 0; i < inputs.length; i++) {
+      inputs[i].checked = model[group] === inputs[i].id;
+      var l = document.querySelector('label[for="' + inputs[i].id + '"]');
+      if (l) l.setAttribute('aria-checked', String(model[group] === inputs[i].id));
+    }
+  }
+  function wire() {
+    var radios = document.querySelectorAll('input[type=radio]');
+    for (var i = 0; i < radios.length; i++) {
+      (function (r) {
+        r.addEventListener('change', function () { setTimeout(function () { render(r.name); }, 60); });
+        var l = document.querySelector('label[for="' + r.id + '"]');
+        if (l) l.addEventListener('click', function () { if (r.name !== 'g_locked') model[r.name] = r.id; });
+      })(radios[i]);
+    }
+    var files = document.querySelectorAll('input[type=file]');
+    for (var j = 0; j < files.length; j++) {
+      (function (f) {
+        f.addEventListener('change', function () {
+          var name = f.files && f.files[0] ? f.files[0].name : '';
+          if (!name) return;
+          var box = f.closest('[data-type="AttachmentElement"]');
+          uploads[box.getAttribute('data-heading')] = name;
+          var wrap = f.closest('[data-test-role="input-file-wrapper"]');
+          wrap.innerHTML = ${JSON.stringify(UPLOADED("__ID__", "__NAME__"))}.replace('__ID__', f.id).replace('__NAME__', name);
+        });
+      })(files[j]);
+    }
+    document.getElementById('next').addEventListener('click', function () {
+      document.getElementById('app').innerHTML = ${JSON.stringify(REVIEW)};
+      window.__step = 2;
+    });
+  }
+  document.getElementById('app').innerHTML = ${JSON.stringify(FORM)};
+  window.__step = 1;
+  wire();
+</script></body></html>`;
+
+const server = http.createServer((_req, res) => { res.writeHead(200, { "Content-Type": "text/html" }); res.end(PAGE); });
+await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+const port = (server.address() as { port: number }).port;
+const base = `http://127.0.0.1:${port}`;
+
+// The job's documents: a plan set, its split one-line and its site plan (tiny synthetic PDFs).
+const docDir = fs.mkdtempSync(path.join(os.tmpdir(), "radio-hold-docs-"));
+const doc = (name: string): string => { const p = path.join(docDir, name); fs.writeFileSync(p, "%PDF-1.4\n% synthetic\n"); return p; };
+const DOCS = { plan_set: doc("zz-plan-set.pdf"), sld: doc("zz-one-line.pdf"), site_plan: doc("zz-site-plan.pdf") };
+
+// The planner answers as the live one did: by INDEX, "No" for the battery and generator questions
+// and "Yes" for the export one — it sees only the option words, never the questions.
+const planner: LearnPlanner = async (req) => {
+  if (/please review your application/i.test(req.bodyText)) return { fills: [], atReview: true };
+  const next = req.fields.findIndex((f) => f.fieldType === "button" && /^next$/i.test(String(f.label ?? "").trim()));
+  const radios = req.fields.map((f, i) => ({ f, i })).filter((x) => x.f.fieldType === "radio");
+  const pick = (n: number) => (radios[n] ? [{ selectorIndex: radios[n].i, value: "true" }] : []);
+  return { fills: [...pick(0), ...pick(3), ...pick(5), ...pick(7)], advanceSelectorIndex: next >= 0 ? next : undefined, atReview: false };
+};
+
+const browser = await chromium.launch();
+type Run = { result: LearnResult; checked: Record<string, string>; uploads: Record<string, string>; events: string };
+async function learnOn(tag: string, job: { hasBattery?: boolean; hasGenerator?: boolean }): Promise<Run> {
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), `radio-hold-${tag}-`));
+  process.env.AUTOLEARN_RUN_DIR = runDir;
+  const adapter = new AutoLearnAdapter(`radio-hold smoke (${tag})`, planner, { policyProfile: "none", maxPages: 4, docsByType: DOCS, ...job });
+  const ctx = await browser.newContext();
+  await ctx.addInitScript("globalThis.__name = globalThis.__name || function (fn) { return fn; };");
+  const p = await ctx.newPage();
+  // What the page holds as the walk leaves it: read on the Next click, before the review replaces it.
+  await p.goto(`${base}/`);
+  await p.evaluate(() => {
+    document.addEventListener("click", (e) => {
+      const t = e.target as HTMLElement | null;
+      if (t && t.id === "next") {
+        const out: Record<string, string> = {};
+        document.querySelectorAll("input[type=radio]").forEach((r) => { if ((r as HTMLInputElement).checked) out[(r as HTMLInputElement).name] = String((r.nextElementSibling as HTMLElement | null)?.textContent ?? ""); });
+        (window as unknown as { __leftChecked: Record<string, string> }).__leftChecked = out;
+      }
+    }, true);
+  });
+  (adapter as unknown as { page: unknown }).page = p;
+  const result = await adapter.learn({} as never, {} as ProjectRecord);
+  const checked = await p.evaluate(() => (window as unknown as { __leftChecked?: Record<string, string> }).__leftChecked ?? {}).catch(() => ({}));
+  const uploads = await p.evaluate(() => (window as unknown as { __uploads?: Record<string, string> }).__uploads ?? {}).catch(() => ({}));
+  const dir = adapter.debug?.dir ?? "";
+  const events = dir && fs.existsSync(path.join(dir, "events.jsonl")) ? fs.readFileSync(path.join(dir, "events.jsonl"), "utf8") : "";
+  await ctx.close();
+  return { result, checked: checked as Record<string, string>, uploads: uploads as Record<string, string>, events };
+}
+
+const T0 = Date.now();
+const [main, silent] = await Promise.all([
+  learnOn("job-says", { hasBattery: false, hasGenerator: false }),
+  learnOn("job-silent", { hasBattery: false }),
+]);
+console.log(`  [${((Date.now() - T0) / 1000).toFixed(0)}s] both learns finished`);
+const misses = (r: LearnResult): string[] => r.requiredFieldMisses ?? [];
+const checks = (r: LearnResult): RecipeStep[] => (r.steps ?? []).filter((s) => s.action === "check");
+const stepFor = (r: LearnResult, idStem: string): RecipeStep | undefined => checks(r).find((s) => JSON.stringify(s.selector ?? {}).includes(idStem));
+console.log(`   job-says:   reachedReview=${main.result.reachedReview} checked=${JSON.stringify(main.checked)} uploads=${JSON.stringify(main.uploads)} misses=${JSON.stringify(misses(main.result))}`);
+console.log(`   job-silent: reachedReview=${silent.result.reachedReview} checked=${JSON.stringify(silent.checked)} misses=${JSON.stringify(misses(silent.result))}`);
+const trail = (events: string): string => events.split("\n")
+  .filter((l) => /"type":"(choice_[a-z_]+|presence_[a-z_]+|fills_did_not_hold|required_never_filled|upload_slot[a-z_]*|upload_slots_headed)"/.test(l))
+  .map((l) => l.replace(/^\{"t":"[^"]*","ms":\d+,/, "{")).slice(0, 24).join("\n         ");
+console.log(`   job-says trail:\n         ${trail(main.events)}`);
+console.log(`   job-silent trail:\n         ${trail(silent.events)}`);
+
+console.log("\n[A] a Yes/No answer the learn chose is HELD on the page it leaves (styled radios, digit-first ids)");
+check("the battery question is left answered No", main.checked.g_battery === "No", `left checked: ${JSON.stringify(main.checked)}`);
+check("the generator question is left answered No", main.checked.g_generator === "No", `left checked: ${JSON.stringify(main.checked)}`);
+check("the export question is left answered Yes (its click held through the label)", main.checked.g_export === "Yes", `left checked: ${JSON.stringify(main.checked)}`);
+check("an answer the widget will not keep is named as NOT HELD (fills_did_not_hold)", /"type":"fills_did_not_hold"[^\n]*"No"/.test(main.events), trail(main.events));
+check("…and its unanswered question is a named required blank", misses(main.result).some((m) => m.includes(LOCKED_Q.replace(/\?$/, ""))), JSON.stringify(misses(main.result)));
+
+console.log("\n[B] job-dependent questions are answered from the job, bound, never a guessed literal");
+const bat = stepFor(main.result, "7bInput_2");
+const gen = stepFor(main.result, "4gInput_2");
+check("the battery No is recorded bound to hasBattery", bat?.field === "hasBattery", `step: ${JSON.stringify(bat ?? null)}`);
+check("the generator No is recorded bound to hasGenerator", gen?.field === "hasGenerator", `step: ${JSON.stringify(gen ?? null)}`);
+check("no Yes option of either question is recorded", !stepFor(main.result, "7bInput_1") && !stepFor(main.result, "4gInput_1"), JSON.stringify(checks(main.result).map((s) => s.selector)));
+check("a job silent about a generator: the generator question is NOT answered (left for a person)", !silent.checked.g_generator && !stepFor(silent.result, "4gInput_"), `left checked: ${JSON.stringify(silent.checked)}; steps: ${JSON.stringify(checks(silent.result).map((s) => s.selector))}`);
+
+console.log("\n[C] the schematic slot takes the one-line, the site-plan slot the site plan, the optional slot nothing");
+check("System Schematic holds the one-line", /one-line/.test(main.uploads["System Schematic"] ?? ""), JSON.stringify(main.uploads));
+check("Site Plan diagram holds the site plan", /site-plan/.test(main.uploads["Site Plan diagram"] ?? ""), JSON.stringify(main.uploads));
+check("Supplemental Attachments stays empty", !main.uploads["Supplemental Attachments"], JSON.stringify(main.uploads));
+check("the schematic slot is read as REQUIRED (its asterisk sits beside its heading)", /System Schematic \(required\)/.test(main.events), trail(main.events));
+
+console.log("\n[D] the required sweep counts radio groups and file slots; never 'none blank' while one is");
+check("job-says: nothing required is left blank but the one question the portal will not keep", misses(main.result).every((m) => m === "No" || m.includes(LOCKED_Q.replace(/\?$/, ""))), JSON.stringify(misses(main.result)));
+check("job-silent: the unanswered generator question is named as a required blank", misses(silent.result).some((m) => /standby generator/i.test(m)), JSON.stringify(misses(silent.result)));
+
+// The readers, on still pages: the tagger's required reading, and THE sweep (replay's too).
+const ctx = await browser.newContext();
+await ctx.addInitScript("globalThis.__name = globalThis.__name || function (fn) { return fn; };");
+const sp = await ctx.newPage();
+const still = (body: string): string => `<!doctype html><html><head><style>.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}.invisible{visibility:hidden}.pc-custom-file{display:inline-block;min-width:10em;border:1px solid #999}</style></head><body>${body}</body></html>`;
+await sp.setContent(still(`${question("7b", "g_battery", BATTERY_Q)}${slot("9schInput", "System Schematic", true)}${slot("SuppInput", "Supplemental Attachments", false)}`));
+const slots = await sp.evaluate(`globalThis.__name = globalThis.__name || function (fn) { return fn; };\n(${tagUploadControls.toString()})(${requiredMarkNearInPage.toString()})`) as UploadSlot[];
+check("tagger: the schematic slot is required", slots.find((s) => /schematic/i.test(s.label))?.required === true, JSON.stringify(slots));
+check("tagger: the supplemental slot is optional", slots.find((s) => /supplemental/i.test(s.label))?.required === false, JSON.stringify(slots));
+const swept = await sweepEmptyRequiredControls(sp);
+const names = swept.empty.map((e) => e.name);
+check("sweep: the unanswered battery question is named by its question", names.some((n) => n.includes(BATTERY_Q.replace(/\?$/, ""))), JSON.stringify(swept.empty));
+check("sweep: the empty schematic slot is named", names.some((n) => /System Schematic/.test(n)), JSON.stringify(swept.empty));
+check("sweep: the optional slot is not named", !names.some((n) => /Supplemental/.test(n)), JSON.stringify(swept.empty));
+await sp.setContent(still(`<div data-type="AttachmentElement"><label for="9schInput">System Schematic</label><span class="text-danger" data-test-role="required-indicator"> * </span>${UPLOADED("9schInput", "zz-one-line.pdf")}</div>`));
+const after = await sweepEmptyRequiredControls(sp);
+check("sweep: an attached slot (now a disabled box with its file name) is not named", !after.empty.some((e) => /Schematic/.test(e.name)), JSON.stringify(after.empty));
+await ctx.close();
+
+await browser.close();
+server.close();
+fs.rmSync(docDir, { recursive: true, force: true });
+
+if (failures > 0) {
+  console.error(`\n${failures} radio-hold / schematic / required-sweep smoke check(s) FAILED.`);
+  process.exit(1);
+}
+console.log("\nAll radio-hold / schematic / required-sweep smoke checks passed (real Chromium).");
+process.exit(0);

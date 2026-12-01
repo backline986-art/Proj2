@@ -115,6 +115,7 @@ import { isCompanyIdentityLabel } from "../../../shared/src/companyFacts";
 import { licenceKeyForLabel } from "../../../shared/src/licenceKinds";
 import { completionEvidence, labelWords } from "../../../shared/src/portalSafety";
 import { bareAnswerPolarity, batteryControlKind, batteryControlOfStep, batteryDeclarationAnswer, batteryQuestionTextOfStep, parseHasBattery } from "../../../shared/src/batteryControls";
+import { parseHasGenerator } from "../../../shared/src/generatorStatus";
 import { imageToPdfBytes, shouldConvertToPdf } from "../imageToPdf";
 import { removeUploadStaging, uploadPayloadFor, type PreparedUpload } from "./uploadPayload";
 import { attachmentTypeFor, isDocumentTypeList } from "./attachmentTypes";
@@ -336,7 +337,7 @@ import { answerForRecordedPolicyStep, parsePolicyDefaultNote } from "../recorded
 import { isComputeTotalsStep, prepareComputeSettle, waitForComputeSettled } from "../computeSettle";
 import { portalSaysNotServed, readNotServed } from "../../../shared/src/portalNotServed";
 import { tightenAttachmentSaveStep } from "../attachmentSave";
-import { accessibleNameOf, nameAttributeCss, nameAttributeOf, nameAttributeOfCss, recordedNameAttribute } from "../../../shared/src/recipeSelector";
+import { accessibleNameOf, nameAttributeCss, nameAttributeOf, nameAttributeOfCss, recordedNameAttribute, usableCss } from "../../../shared/src/recipeSelector";
 import { noteHostBlockText, hostPauseLine } from "../../../backend/src/hostThrottle";
 
 // RecipeAdapter — replays a recorded portal recipe (see portal_recipes / the recorder).
@@ -7059,7 +7060,16 @@ export class RecipeAdapter extends BasePortalAdapter {
   private batteryRadioConflict(step: RecipeStep): string | null {
     if (step.action !== "check") return null;
     const answer = bareAnswerPolarity(step.selector?.label || step.note);
-    if (!answer || this.batteryKindOf(step) !== "declaration") return null;
+    // A BACK-UP GENERATOR QUESTION BOUND TO THE JOB (the learner binds it: shared generatorStatus). The
+    // recorded option is ticked only when it is THIS job's answer; a job that does not say whether it
+    // has one leaves the question for a person — never the learn job's "No".
+    if (answer && step.field === "hasGenerator") {
+      const has = parseHasGenerator(this.fieldValues.hasGenerator);
+      if (has !== undefined && (answer === "yes") === has) return null;
+      const question = String(step.fingerprint?.section ?? "the back-up generator question").replace(/\s+/g, " ").trim().slice(0, 70);
+      return `left "${question}" for a person — the recorded answer "${String(step.selector?.label || step.note).trim()}" was the learn job's, and this project ${has === undefined ? "does not say whether it has a back-up generator" : has ? "has a back-up generator" : "has no back-up generator"}`;
+    }
+    if (!answer || (this.batteryKindOf(step) !== "declaration" && step.field !== "hasBattery")) return null;
     const hasBattery = this.projectHasBattery();
     if (hasBattery === undefined || (answer === "yes") === hasBattery) return null;
     const question = String(step.fingerprint?.section ?? step.note ?? "the storage question").replace(/\s+/g, " ").trim().slice(0, 70);
@@ -15343,7 +15353,8 @@ export class RecipeAdapter extends BasePortalAdapter {
     else if (sel.placeholder) loc = scope.getByPlaceholder(sel.placeholder, { exact: sel.exact });
     else if (sel.testId) loc = scope.getByTestId(sel.testId);
     else if (sel.text) loc = scope.getByText(sel.text, { exact: sel.exact });
-    else if (sel.css) loc = scope.locator(sel.css);
+    // usableCss: a recorded `#<id>` whose id is not a CSS identifier (a digit first) is `[id="…"]`.
+    else if (sel.css) loc = scope.locator(usableCss(sel.css));
     // A BARE `name` IS THE CONTROL'S NAME ATTRIBUTE, never an accessible name (#229, the one
     // reading in shared/src/recipeSelector). Recipes saved before the learner wrote it as css
     // carry it, and it fell through to the throw below: City of Star's valuation box.

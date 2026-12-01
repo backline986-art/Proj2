@@ -76,3 +76,37 @@ export function nameAttributeOfCss(css: string | null | undefined): string {
 export function recordedNameAttribute(sel: NamedSelector | null | undefined): string {
   return nameAttributeOf(sel) || nameAttributeOfCss(sel?.css);
 }
+
+// AN ID THAT IS NOT A CSS IDENTIFIER IS NOT A `#id` SELECTOR.
+//
+// A generated id often starts with a digit ("1AB2…Input_44"). `#1AB2…` is not valid CSS: the
+// browser throws on it, Playwright's count() of it rejects, and every reader that catches the
+// rejection reads it as "matched nothing". Live (a utility PowerClerk program, two required Yes/No
+// questions): each "No" was recorded as label "No" — ambiguous, every question on the page has one —
+// with the option's own #id as the fallback meant to pin it. The fallback "matched nothing", the
+// ambiguous label won, and the learn clicked the FIRST "No" on the page instead of the two it meant.
+// Both questions were left unanswered while the walk believed it had answered them.
+//
+// So an id is written as `#id` only when it IS an identifier, else as `[id="…"]` (quoted, `\` and
+// `"` escaped, as nameAttributeCss quotes a name). And a recorded bare `#id` that is not an
+// identifier is read the same way at every locator builder (usableCss), so recipes saved before
+// this resolve their control too.
+
+/** A CSS identifier as `#id` takes it unescaped: a letter or `_` first (after an optional `-`). */
+const CSS_IDENT = /^-?[A-Za-z_ -￿][\w -￿-]*$/;
+
+/** The css that addresses the element whose id is `id`. */
+export function idCss(id: string): string {
+  const v = String(id ?? "");
+  if (CSS_IDENT.test(v)) return `#${v}`;
+  return `[id="${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r\n|\r|\n|\f/g, "\\a ")}"]`;
+}
+
+/** A recorded css, made usable: a bare `#<id>` whose id is not a CSS identifier becomes
+ *  `[id="<id>"]` (idCss). Anything else is returned unchanged. */
+export function usableCss(css: string): string {
+  const s = String(css ?? "");
+  const m = /^#([^\s>+~,.:[\]#()*"'=]+)$/.exec(s);
+  if (!m || CSS_IDENT.test(m[1])) return s;
+  return idCss(m[1]);
+}
