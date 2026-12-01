@@ -446,7 +446,7 @@ console.log("\nAFTER THE CLICK (proposal §4; round 2): only POSITIVE evidence o
       ["TWO forms each holding a lookup", { lookupForms: 2 }, /no application form/],
       ["a lookup, and a submit-worded control", { lookupForms: 1, controlLabels: ["Previous", "Submit Application"] }, /submit-, filing- or pay-worded control/],
       ["a lookup, and fresh acknowledgement wording", { lookupForms: 1, text: "Thank you, your request was received. Address (required) Next" }, /acknowledgement/],
-      ["a lookup, and a new record number", { lookupForms: 1, text: "Request 26-104233-000-00-PR Address (required) Next" }, /number that was not on the information page/],
+      ["a lookup, and a new record number", { lookupForms: 1, text: "Request 26-067890-000-00-PR Address (required) Next" }, /number that was not on the information page/],
       ["a lookup, and a frame", { lookupForms: 1, frames: 1 }, /frame/],
       ["a lookup, on the review page", { lookupForms: 1, terminal: true }, /review \/ terminal page/],
     ] as Array<[string, Record<string, unknown>, RegExp]>) {

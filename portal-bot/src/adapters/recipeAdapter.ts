@@ -3881,7 +3881,7 @@ export class RecipeAdapter extends BasePortalAdapter {
     // THE RECORDED ARRAY BLOCK. A learn records one array's worth of steps because that is
     // what the portal renders on a fresh application — but real projects routinely have
     // several roof planes. Measured: Jane Example has FOUR arrays (10+3+5+6 = 24 modules) and
-    // the recipe learned on him types "10"; Morgan Fixture has two (18+5 = 23) and gets 18.
+    // the recipe learned on them types "10"; Morgan Fixture has two (18+5 = 23) and gets 18.
     // A 10.32 kW system was being filed as roughly 4.4 kW.
     // #386 — hand-patched row writes never replay, so they never stretch the block either (a row-2
     // Qty the merge bound to array1ModuleQuantity by value would otherwise become its last step).

@@ -194,7 +194,7 @@ async function main(): Promise<void> {
     );
     return getProjectDetail(db, id).project;
   };
-  const KISKA = mkProject("proj-kiska", "City of Portland");
+  const RECEIPT_JOB = mkProject("proj-receipt", "City of Portland");
   const IVY = mkProject("proj-ivy", "City of Coos Bay");
 
   // The dashboard's card, lifted OUT OF THE SHIPPED FILE. Not a copy: a copy would
@@ -240,7 +240,7 @@ async function main(): Promise<void> {
   // 2. SCHEDULE TIER — the claim is TRUE here and must survive untouched.
   //    Withdrawing it everywhere would be the over-correction.
   // =========================================================================
-  const scheduleTier = draw("proj-kiska");
+  const scheduleTier = draw("proj-receipt");
   check("2a. PRECONDITION: the published schedule produced this fee",
     scheduleTier.line.source === "published_schedule" && scheduleTier.line.feeUsd === 762.93,
     `source=${scheduleTier.line.source} fee=${scheduleTier.line.feeUsd}`);
@@ -271,8 +271,8 @@ async function main(): Promise<void> {
   // 3. HIGHER TIER — the operator's $812.40 portal actual. THE CLAIM GOES;
   //    the itemisation stays.
   // =========================================================================
-  recordActualPermitFee(db, KISKA, "permit", 812.4, "operator");
-  const higherTier = draw("proj-kiska");
+  recordActualPermitFee(db, RECEIPT_JOB, "permit", 812.4, "operator");
+  const higherTier = draw("proj-receipt");
   check("3a. PRECONDITION: the portal actual won the amount, and it is not the schedule's",
     higherTier.line.source === "actual" && higherTier.line.feeUsd === 812.4,
     `source=${higherTier.line.source} fee=${higherTier.line.feeUsd}`);
@@ -309,8 +309,8 @@ async function main(): Promise<void> {
   // 4. IT IS THE TIER, NOT THE WORD "actual". A second Portland project now reads
   //    the median of real fees seen here before — also above the schedule.
   // =========================================================================
-  mkProject("proj-kiska2", "City of Portland");
-  const learnedTier = draw("proj-kiska2");
+  mkProject("proj-receipt2", "City of Portland");
+  const learnedTier = draw("proj-receipt2");
   check("4a. PRECONDITION: this one is sourced from learned history, not the schedule",
     learnedTier.line.source === "learned_history" && learnedTier.line.feeUsd === 812.4,
     `source=${learnedTier.line.source} fee=${learnedTier.line.feeUsd}`);
@@ -337,7 +337,7 @@ async function main(): Promise<void> {
   //    one, and the incomplete branch must stay AHEAD of the tier question.
   // =========================================================================
   savePortland(true); // the fire review becomes conditional and nobody has answered it
-  const incompleteHigher = draw("proj-kiska"); // still carrying the $812.40 actual
+  const incompleteHigher = draw("proj-receipt"); // still carrying the $812.40 actual
   check("5a. PRECONDITION: a charge is unpriced while a HIGHER tier owns the amount",
     incompleteHigher.line.source === "actual"
     && incompleteHigher.line.charges.some((c) => c.amountUsd == null),
@@ -357,7 +357,7 @@ async function main(): Promise<void> {
     !/712\.93/.test(incompleteHigher.cli) && !/712\.93/.test(incompleteHigher.html));
 
   // The same guard on the SCHEDULE tier, which is where the previous round left it.
-  const incompleteSchedule = draw("proj-kiska2");
+  const incompleteSchedule = draw("proj-receipt2");
   check("5e. PRECONDITION: schedule tier cannot own an unpriced filing — it falls through",
     incompleteSchedule.line.source !== "published_schedule", incompleteSchedule.line.source);
   check("5f. and it still claims nothing", /INCOMPLETE/.test(incompleteSchedule.cli)
@@ -410,7 +410,7 @@ async function main(): Promise<void> {
   // 7. THE REAL CLI ENTRY. Section 3 drove the exported renderer; this drives the
   //    SCRIPT, argv and all, because that is what an operator types.
   // =========================================================================
-  const cliRun = spawnSync("npx", ["tsx", "scripts/fee-sheet.ts", "--project", "proj-kiska", "--db", dbPath], {
+  const cliRun = spawnSync("npx", ["tsx", "scripts/fee-sheet.ts", "--project", "proj-receipt", "--db", dbPath], {
     cwd: process.cwd(), encoding: "utf8", shell: process.platform === "win32", timeout: 180_000,
     env: { ...process.env, AUTOPILOT_DB_PATH: dbPath, AUTOPILOT_LOG_FILE: "" },
   });

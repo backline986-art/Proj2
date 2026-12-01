@@ -11,7 +11,7 @@
 //
 // Measured on a live PacifiCorp interconnection application: Charles Bitton of TML
 // INTERNATIONAL LLC, 808 SE Chkalov Dr, Vancouver WA — replaced in the PREPARER block by
-// the homeowner Morgan Fixture at his own site address. Both the recipe bindings
+// the homeowner Morgan Fixture at their own site address. Both the recipe bindings
 // (installerFirstName vs homeownerFirstName) and the backend resolution were CORRECT. Only
 // replay's page tracking was wrong, which is why nothing upstream could catch it. Recorded
 // steps carry section:"" so there is no heading to disambiguate with — but "we just wrote

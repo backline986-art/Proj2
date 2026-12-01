@@ -93,7 +93,7 @@ console.log("\n2. ROTATION RETIRES THE AUTOMATIC SERIES ONLY");
     isAutomaticSnapshot("autopilot-2026-09-20T15-34-23-000Z.sqlite"), "stamped name not recognised");
   for (const pinned of [
     "autopilot-manual-20260920T153423-preD.sqlite",
-    "autopilot-pre-connie.sqlite",
+    "autopilot-pre-example.sqlite",
     "autopilot-BEFORE-round2.sqlite",
   ]) {
     check(`2b. "${pinned}" is a pin, not part of the series`, !isAutomaticSnapshot(pinned));
@@ -103,7 +103,7 @@ console.log("\n2. ROTATION RETIRES THE AUTOMATIC SERIES ONLY");
   // pinned before a risky change. KEEP is 6 and there are already more than 6 automatic ones.
   const pins = [
     "autopilot-manual-20260920T153423-preD.sqlite",
-    "autopilot-pre-connie.sqlite",
+    "autopilot-pre-example.sqlite",
     "autopilot-BEFORE-round2.sqlite",
   ];
   for (const pin of pins) fs.writeFileSync(path.join(backupDir, pin), "pinned restore point");

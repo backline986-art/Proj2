@@ -222,7 +222,7 @@ async function main(): Promise<void> {
   // The receipt's own job: 3.520 kW DC / 3.072 kW AC, roof mounted, PRESCRIPTIVE —
   // the path is DERIVED from this snapshot by the production resolver, not stipulated.
   const PRESCRIPTIVE_SNAPSHOT = { mounting: "Roof mount", pvMicroMake: "Enphase", pvMicroModel: "IQ8PLUS-72-2-US" };
-  const KISKA = mkProject("proj-kiska", "City of Portland", 3.072, 3.52, PRESCRIPTIVE_SNAPSHOT);
+  const RECEIPT_JOB = mkProject("proj-receipt", "City of Portland", 3.072, 3.52, PRESCRIPTIVE_SNAPSHOT);
   const IVY = mkProject("proj-ivy", "City of Coos Bay", 3.072, 3.52, PRESCRIPTIVE_SNAPSHOT);
 
   // =========================================================================
@@ -231,7 +231,7 @@ async function main(): Promise<void> {
   check("1a. every reported charge was found PRINTED in the retrieved document",
     corroborated.held.length === 3 && corroborated.dropped.length === 0,
     `held=${corroborated.held.length} dropped=${JSON.stringify(corroborated.dropped)}`);
-  const stored = feeForProject(db, KISKA, "permit");
+  const stored = feeForProject(db, RECEIPT_JOB, "permit");
   check("1b. both Portland rows resolve for this project", !!stored && stored.lines.length === 2,
     `lines=${stored?.lines.length}`);
   check("1c. research landed as SEEDED — code never writes 'verified' (hard rule 3)",
@@ -324,7 +324,7 @@ async function main(): Promise<void> {
   //    UNRESOLVED and keeps every other charge on screen.
   // =========================================================================
   savePortland(true);
-  const partial = feeForProject(db, KISKA, "permit");
+  const partial = feeForProject(db, RECEIPT_JOB, "permit");
   check("4a. the total is UNRESOLVED, not a smaller confident number",
     partial?.feeUsd == null, String(partial?.feeUsd));
   // 712.93 is what silently dropping the charge produces. Asserted by NAME because
@@ -362,14 +362,14 @@ async function main(): Promise<void> {
 
   // THE SHEET NAMES THE MISSING CHARGE. "The permit fee is unknown" would send an
   // operator hunting a permit fee that is sitting right there at $153.
-  const sheet = buildProjectFeeSheet(db, KISKA);
+  const sheet = buildProjectFeeSheet(db, RECEIPT_JOB);
   check("4h. the fee sheet's `unknowns` names the charge, not just 'the permit fee'",
     sheet.unknowns.some((u) => /Fire - Plan Review/.test(u)), JSON.stringify(sheet.unknowns).slice(0, 300));
 
   // =========================================================================
   // 5. PRESENTATION — the CLI the operator reads.
   // =========================================================================
-  const view = buildFeeSheetPresentation(db, KISKA);
+  const view = buildFeeSheetPresentation(db, RECEIPT_JOB);
   const permitLine = view.sheet.lines.find((l) => l.track === "permit");
   const rendered = renderFeeLine(permitLine!, view.schedules.permit, view.agreements.permit, view.sheet.billingRequired);
   // SHOW_FEE_SHEET=1 prints the operator's actual screen. The assertions below are

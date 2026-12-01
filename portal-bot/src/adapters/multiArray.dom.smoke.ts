@@ -3,7 +3,7 @@
 // A learn records ONE array's worth of steps, because one PV Array row is what the portal
 // renders on a fresh application. Real projects routinely have several. Measured on live
 // data: Jane Example has FOUR arrays (10 + 3 + 5 + 6 = 24 modules) and the PGE recipe LEARNED
-// ON HIM types "10"; Morgan Fixture has two (18 + 5 = 23) and gets 18. A 10.32 kW system
+// ON THEM types "10"; Morgan Fixture has two (18 + 5 = 23) and gets 18. A 10.32 kW system
 // was going to the utility as roughly 4.4 kW.
 //
 // Replay now repeats the recorded array block once per roof plane. Two things make that

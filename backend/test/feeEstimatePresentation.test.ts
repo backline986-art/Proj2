@@ -1,7 +1,7 @@
 // AN ESTIMATE MUST PRESENT AS AN ESTIMATE — the flags, not only the words.
 //
 // Measured on the live database (2026-09-14): Jane Example's City of Portland
-// permit (88647deb…) was quoted from the valuation heuristic — source valuation_estimate, basis
+// permit was quoted from the valuation heuristic — source valuation_estimate, basis
 // "Rough estimate: 1.5% of contract value … Enter the portal-calculated fee to
 // true it up" — while the fee SHEET said `known: true` and `unknowns: []`. The
 // sentence was honest; the machine-readable flags claimed nothing was unknown,

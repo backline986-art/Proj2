@@ -14,7 +14,7 @@
 //     AutoLearnAdapter 59 / RecipeAdapter 33 / NoAdapter 3 — so EVERY live approval takes the
 //     real-portal branch this round is about.
 //   * Their `current_stage` prose is frequently NOT the tidy "staged, awaiting human" sentence:
-//     Jane Example 88647deb reads "COMBO City of Portland (permit portal) run failed — not staged…"
+//     Jane Example reads "COMBO City of Portland (permit portal) run failed — not staged…"
 //     while the project sits at `awaiting_human_submit` with one awaiting run AND one later
 //     failed run. That is the fixture below.
 //   * Project status and run status disagree in live data (Fixture cf1c56aa: `qc_passed` with NINE

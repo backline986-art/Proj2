@@ -2,8 +2,8 @@
 // a check that FAILS without its fix, beside a MUST-EXCLUDE that the accurate blocker still holds.
 //
 //   C3  the busbar rule read NEW equipment as a second EXISTING rating ("N NEW 240V/125A BUS BAR
-//       RATING" beside "EXISTING 240V/200A BUS BAR RATING, MAIN SERVICE PANEL" — Riley Sample
-//       6a1c2127, Morgan Fixture b0ab5169), and any regex conflict was a hard blocker. Now: the
+//       RATING" beside "EXISTING 240V/200A BUS BAR RATING, MAIN SERVICE PANEL" — Riley Sample,
+//       Morgan Fixture), and any regex conflict was a hard blocker. Now: the
 //       statement's own nearest status word decides new/existing; a conflict blocks only when
 //       every value is stated as the existing gear; the reference cites the JOB's state.
 //
