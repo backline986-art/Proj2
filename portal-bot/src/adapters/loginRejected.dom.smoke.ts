@@ -35,6 +35,9 @@
 //                 (a shared site header) and an "incorrect password" help line → logged_in
 //     /mfa/login  POST → 302 to /mfa/code, a one-time-code page: a second factor, not a
 //                 rejection → mfa_captcha (headless: the existing stop-for-a-person rule)
+//     /noop/login a "Sign In" button that posts NOTHING (zero requests) and writes a client-side
+//                 line "Invalid user name or password." beside the form. The portal never saw the
+//                 password → NOT login_rejected, never read as refused (an engine fault, #298 review)
 //
 // Run: npx tsx portal-bot/src/adapters/loginRejected.dom.smoke.ts
 import assert from "node:assert/strict";
@@ -110,6 +113,24 @@ const tableForm = (err: string): string => `<!doctype html><html><head><title>On
   </form>
 </body></html>`;
 
+// (2c) A BUTTON THAT POSTS NOTHING. Its click only writes a client-side line with every
+// rejection word beside the form; no request leaves the browser. The portal never saw the
+// password, so nothing it shows is the portal's answer about it.
+const NOOP_SIGNIN = `<!doctype html><html><head><title>Permit Center - Sign In</title></head><body>
+  <h1>Sign In</h1>
+  <div id="panel">
+    <div id="msg" class="error" role="alert"></div>
+    <label for="u">Username</label><input type="text" id="u" name="username">
+    <label for="p">Password</label><input type="password" id="p" name="password">
+    <button type="button" id="go">Sign In</button>
+  </div>
+  <script>
+    document.getElementById("go").addEventListener("click", function () {
+      document.getElementById("msg").textContent = "Invalid user name or password.";
+    });
+  </script>
+</body></html>`;
+
 // (3b) A GOOD SIGN-IN landing on a page whose shared header still shows a "Sign in" link, and whose
 // footer carries an "incorrect password" help line. Neither is a sign-in form.
 const OK2_HOME = `<!doctype html><html><head><title>Online Services - Dashboard</title></head><body>
@@ -158,6 +179,7 @@ const server = http.createServer((q, r) => {
   if (path === "/rd/login") return send(signInForm("/rd/session", "Permit Center - Sign In"));
   if (path === "/rd/home") return send(REDIRECTED_SIGNIN);
   if (path === "/pb/login") return send(tableForm(""));
+  if (path === "/noop/login") return send(NOOP_SIGNIN);
   if (path === "/ok2/login") return send(signInForm("/ok2/session", "Online Services - Sign In"));
   if (path === "/ok2/home") return send(OK2_HOME);
   if (path === "/ok/login") return send(signInForm("/ok/session", "Permit Center - Sign In"));
@@ -240,6 +262,18 @@ await check("MUST-EXCLUDE: an MFA/code page after the password → mfa_captcha (
   assert.equal(posts["/mfa/session"] ?? 0, 1);
   assert.equal(res.status, "mfa_captcha", `got ${res.status}: ${res.message}`);
   assert.equal(loginWasRefused(res.message), false, "a second factor is not a refused credential");
+});
+
+await check("MUST-EXCLUDE: a \"Sign In\" button that posts nothing (zero requests) is NOT login_rejected and never read as refused", async () => {
+  const before = Object.values(posts).reduce((a, b) => a + b, 0);
+  const { res, url } = await run("/noop/login");
+  assert.match(url, /\/noop\/login$/, "fixture sanity: the page never moved");
+  assert.equal(Object.values(posts).reduce((a, b) => a + b, 0) - before, 0, "fixture sanity: nothing was posted");
+  assert.notEqual(res.status, "login_rejected", `a click that sent nothing is not the portal's answer — got ${res.status}: ${res.message}`);
+  assert.equal(res.ok, false);
+  assert.equal(loginWasRefused(res.message), false, `the stored login must not be marked stale over a click that sent nothing (got: ${res.message})`);
+  assert.doesNotMatch(res.message, /rejected the stored login/i);
+  assert.equal(res.detail?.posted, false);
 });
 
 await context.close();

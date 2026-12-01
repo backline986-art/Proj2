@@ -60,9 +60,10 @@ export interface LoginDetail {
   posted?: boolean;
   /** The portal's refusal banner read beside the form, when one was shown. */
   banner?: string;
-  /** Named cause of a still_on_login: the click toggled a panel instead of posting, or the
-   *  portal answered with a refusal banner. */
-  cause?: "toggle_click" | "refused_banner";
+  /** Named cause of a still_on_login: the click toggled a panel instead of posting, or nothing
+   *  left the browser at all (never_posted, #298) — or of a login_rejected: the portal answered
+   *  with a refusal banner. */
+  cause?: "toggle_click" | "never_posted" | "refused_banner";
 }
 
 export interface LoginResult {
@@ -96,7 +97,7 @@ export function rejectionWording(text: string): boolean {
 }
 
 /** The one sentence a rejected sign-in stops with — the host it was typed into, and the fix. */
-function rejectedLogin(loginUrl: string, banner: string, detail: LoginDetail): LoginResult {
+export function rejectedLogin(loginUrl: string, banner: string, detail: LoginDetail): LoginResult {
   let host = loginUrl;
   try { host = new URL(loginUrl).hostname || loginUrl; } catch { /* not an absolute URL */ }
   const answered = banner ? ` (the portal answered "${banner}")` : "";
@@ -2098,7 +2099,10 @@ export async function performLogin(
         // a redirected one on the same origin) carrying a NEW rejection banner beside it is the
         // portal's answer about this password: stop now, one attempt, never typed again. A
         // second factor has no password box (detectSecondFactor), so it never lands here.
-        {
+        // ONLY ONCE SOMETHING WAS POSTED: a banner beside a form that sent nothing (a client-side
+        // validation line, a no-op button) is not the portal's answer about this password. Where
+        // the request listener cannot run (a test double), the old reading stands.
+        if (posted || !canListen) {
           const rejected = await rejectionAnswer(page, loginUrl, bannerBefore, credential.username);
           if (rejected) return rejectedLogin(loginUrl, rejected, { ...detail, posted });
         }
@@ -2156,6 +2160,23 @@ export async function performLogin(
     const bannerNow = sameOrigin ? await loginRefusalBanner(page) : "";
     // Never the username (a banner may echo it: "x@y is not recognised") — the module's own norm.
     const banner = bannerNow && bannerNow !== bannerBefore ? withoutUsername(bannerNow, credential.username) : "";
+    // A REJECTION NEEDS A SUBMIT THE PORTAL RECEIVED (#298 review). Nothing left the browser and
+    // the form is still here on the same page: whatever the page now says, the portal never saw
+    // the password, so "the portal rejected the stored login" would send a person to check a
+    // password that was never presented. Named as the engine's fault, and worded so it never
+    // reads as refused (loginWasRefused): the credential is not marked stale. Unknowable where
+    // the request listener cannot run (a test double) — there the old reading stands.
+    if (canListen && !posted && formStillThere && samePageIgnoringQuery(endUrl, loginUrl)) {
+      if (detail.submittedVia === "enter") {
+        return { ok: false, status: "no_submit_control", message: "Filled the login form but found no Log In button, and submitting with Enter did not advance the page — record this portal's login control manually.", detail: { ...detail, cause: "never_posted" } };
+      }
+      return {
+        ok: false,
+        status: "still_on_login",
+        message: "The sign-in submit did not post the form: no request left the browser and the sign-in form is still shown on the same page. The stored username/password was never presented to the portal, so nothing is known about it. An engine fault in the submit pick — record this portal's login control manually.",
+        detail: { ...detail, ...(banner ? { banner } : {}), cause: "never_posted" },
+      };
+    }
     if (banner) return rejectedLogin(loginUrl, banner, detail);
     if (!samePageIgnoringQuery(endUrl, loginUrl) && endShape) {
       // A SECOND LOGIN IS NOT A LOGGED-IN PAGE. Baltimore County's run followed

@@ -134,7 +134,12 @@ const OKTA_PAGE = (title: string, captcha: boolean) => `<!doctype html><html><he
       var pw = document.getElementById('input60').value;
       if (pw === ${JSON.stringify(GOOD_PW)}) { setTimeout(function () { location.href = ${JSON.stringify(`${TENANT}/apps/selfservice#/home`)}; }, 400); return; }
       if (pw === ${JSON.stringify(MFA_PW)}) { setTimeout(factor, 400); return; }
-      setTimeout(function () { page2('Password is incorrect'); }, 400);
+      // A real identity provider VERIFIES the password server-side: the wrong one is a POST to
+      // its own origin answered with the error (#298 review: a submit that sent nothing is never
+      // the portal's answer, so the fixture must post like the real thing). The body is a stand-in.
+      fetch('/idp/verify', { method: 'POST', body: 'x' }).catch(function () {}).then(function () {
+        setTimeout(function () { page2('Password is incorrect'); }, 400);
+      });
     };
   }
   function factor() {
@@ -177,6 +182,10 @@ async function routeReplicas(context: BrowserContext): Promise<void> {
     if (u.pathname.startsWith("/oauth2/")) {
       const title = u.searchParams.get("title") === "plain" ? "Community Access Services" : "Community Access Services - Authentication";
       return route.fulfill({ contentType: "text/html", body: OKTA_PAGE(title, u.searchParams.get("captcha") === "1") });
+    }
+    // The password verify the replica posts (the real IdP's server-side check): a refusal.
+    if (u.pathname === "/idp/verify" && route.request().method() === "POST") {
+      return route.fulfill({ status: 401, contentType: "application/json", body: '{"error":"invalid"}' });
     }
     trapHits.push(`${u.host}${u.pathname}`);
     return route.fulfill({ contentType: "text/html", body: TRAP_PAGE(`trap ${u.pathname}`) });
