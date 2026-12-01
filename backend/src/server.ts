@@ -1803,6 +1803,55 @@ app.get("/api/public/portal/:token", (req, res) => {
   res.json(payload);
 });
 
+// Public (no auth): "Send a new job" on the company's tracking page (clientPortalUpload.ts). Four
+// labelled boxes, one multipart POST; the files run through email intake's own per-job pipeline
+// under the token's client and ITS org (rule 6). Rate-limited per address on top of the per-link
+// daily cap; never cached.
+const portalUploadLimiter = publicRateLimit({ windowMs: 10 * 60_000, max: 60, maxMisses: 20 });
+const portalUploadPublic = [portalUploadLimiter, (_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  next();
+}];
+app.get("/api/public/portal/:token/upload", ...portalUploadPublic, asyncHandler(async (req, res) => {
+  const { portalUploadInfo } = await import("./clientPortalUpload");
+  res.json(portalUploadInfo(db, String(req.params.token || "")));
+}));
+app.post(
+  "/api/public/portal/:token/jobs",
+  ...portalUploadPublic,
+  (req, res, next) => {
+    void import("./clientPortalUpload").then(({ portalUploadMaxBytes }) =>
+      express.raw({ type: "multipart/form-data", limit: portalUploadMaxBytes() + 64 * 1024 })(req, res, next)).catch(next);
+  },
+  asyncHandler(async (req, res) => {
+    const { submitPortalJob, clientForPortalToken } = await import("./clientPortalUpload");
+    const { isIntakeSlot } = await import("./emailIntake");
+    const token = String(req.params.token || "");
+    // The token first: an unknown link learns nothing about the body it sent.
+    if (!clientForPortalToken(db, token)) throw new HttpError(404, "Unknown tracking link.");
+    const body = req.body;
+    if (!Buffer.isBuffer(body) || !body.length) throw new HttpError(400, "Send the files as a multipart form.");
+    let form: FormData;
+    try {
+      form = await new globalThis.Response(body as unknown as BodyInit, { headers: { "content-type": String(req.headers["content-type"] || "") } }).formData();
+    } catch {
+      throw new HttpError(400, "Could not read the uploaded files. Try again.");
+    }
+    // Each file's form field name is the box it was put in; any other field name is ignored.
+    const files: Array<{ filename: string; content: Buffer; slot: import("./emailIntake").IntakeSlot }> = [];
+    for (const [field, value] of form.entries()) {
+      if (!isIntakeSlot(field) || typeof value === "string") continue;
+      files.push({ filename: String(value.name || "").slice(0, 200), content: Buffer.from(await value.arrayBuffer()), slot: field });
+    }
+    const { page, projectId } = await submitPortalJob(db, token, files);
+    sseBroadcast({ type: "intake_submitted", ...(projectId ? { projectId } : {}), message: page.outcome === "received"
+      ? "A client sent files from their portal page; they are in Email intake, Unsorted."
+      : `A client sent a new job from their portal page: ${page.address}.` });
+    res.json(page);
+  }),
+);
+
 // Mint (or re-read) a company's stable tracking link. Operator-only; the link itself is public.
 app.post("/api/clients/:id/portal-link", (req, res) => {
   const clientId = String(req.params.id);

@@ -4390,7 +4390,7 @@ export interface ParseReviewValue {
  * a fill value or reaches the planner prompt. A parse that read everything cleanly saves none.
  */
 export interface ParseReviewRecord {
-  /** "parser_page" | "email_intake" | "bulk_drop". */
+  /** "parser_page" | "email_intake" | "bulk_drop" | "client_portal". */
   door: string;
   recordedAt: string;
   /** The parse's own review lines (the Parser page's flags; the model's notes at the unattended doors). */
