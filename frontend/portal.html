@@ -448,7 +448,8 @@
     const isPdf = (f) => /\.pdf$/i.test(f.name) || f.type === "application/pdf";
 
     // A file dropped beside a box (not on one) must not make the browser open it and leave the page.
-    for (const ev of ["dragover", "drop"]) window.addEventListener(ev, (e) => { if (!e.target.closest || !e.target.closest(".drop")) e.preventDefault(); });
+    // (Guarded so the page's script still runs where there is no window, e.g. statusHistoryTransitions' harness.)
+    if (typeof window !== "undefined") for (const ev of ["dragover", "drop"]) window.addEventListener(ev, (e) => { if (!e.target.closest || !e.target.closest(".drop")) e.preventDefault(); });
 
     async function renderUpload(app, token) {
       let info;
