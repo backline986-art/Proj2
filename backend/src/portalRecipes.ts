@@ -16,6 +16,7 @@ import {
   type HostFit, type PortalEntity, type PortalUrlSource,
 } from "./portalChannel";
 import { isHarnessAbort, looksBotBlocked } from "./runAbort";
+import { loginWasRefused } from "../../portal-bot/src/adapters/loginFlow";
 import { NOT_SERVED_FLAG_PREFIX } from "../../shared/src/portalNotServed";
 import { recipeSequenceProblems, recipeSequenceSentence, type RecipeSequenceProblem } from "../../shared/src/recipeSequence";
 import { certifiedModelFor } from "./cecEquipment";
@@ -1304,7 +1305,10 @@ const TRANSIENT_FAILURE: Array<[RegExp, string]> = [
   // Reuses the shared vocabulary rather than growing a fourth copy of it (see runAbort.ts).
   [/\bnet::ERR_[A-Z_]+|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|socket hang up|dns|tunnel connection failed/i, "the portal host could not be reached"],
   [/\b(5\d\d)\b.{0,40}(error|server|gateway|unavailable)|internal server error|bad gateway|service unavailable|gateway time-?out|under maintenance|temporarily unavailable|scheduled maintenance/i, "the portal returned a server error or maintenance page"],
-  [/still on the login form|username\/password was likely rejected|login failed|sign ?in failed|invalid (username|password|credential)|credential(s)? (rejected|expired|invalid)|password (has )?expired|account (is )?locked|no stored credential/i, "the stored login was refused — a credential problem, not a recipe problem"],
+  // performLogin's own refusal wording is asked through loginWasRefused (below), never re-copied
+  // here (#298: a copy that missed "rejected the stored login" demoted shared recipes); these are
+  // the OTHER shapes a refused credential is reported in.
+  [/login failed|sign ?in failed|invalid (username|password|credential)|credential(s)? (rejected|expired|invalid)|password (has )?expired|account (is )?locked|no stored credential/i, "the stored login was refused — a credential problem, not a recipe problem"],
   [/mfa|multi.?factor|one.?time (code|password)|\botp\b|captcha|recaptcha|hcaptcha|verification code|two.?factor/i, "a human challenge (MFA/CAPTCHA) blocked the run"],
   [/already (running|logged in|signed in)|another (session|user) is|session (is )?(already )?(in use|active)|concurrent (session|login)|logged in from another|single session|session limit/i, "the account was already in session elsewhere — one-session-per-account collision"],
   // A NAVIGATION timeout is the portal not answering. A SELECTOR/wait timeout is the page
@@ -1383,6 +1387,10 @@ export function replayFailureBlamesRecipe(failureText: unknown): { blamesRecipe:
   if (!text) return { blamesRecipe: false, attribution: "unknown", reason: "the run reported no failure message to attribute" };
   if (isHarnessAbort(text)) return { blamesRecipe: false, attribution: "not_recipe", reason: "our own browser or process went away mid-run (or our own profile lease refused to start it)" };
   if (looksBotBlocked(text)) return { blamesRecipe: false, attribution: "not_recipe", reason: "the portal refused the automated browser (WAF/bot wall)" };
+  // THE ONE ANSWER TO "DID THE PORTAL REFUSE THE STORED LOGIN?" (loginFlow.ts) — the same
+  // predicate the learn side reads (autoLearn.ts), so a refusal performLogin reports, in any
+  // wording it has ever used, never demotes a shared recipe or turns its auto-submit off (#298).
+  if (loginWasRefused(text)) return { blamesRecipe: false, attribution: "not_recipe", reason: "the stored login was refused — a credential problem, not a recipe problem" };
   for (const [re, reason] of [...TRANSIENT_FAILURE, ...PROJECT_OR_OUTCOME_FAILURE]) {
     if (re.test(text)) return { blamesRecipe: false, attribution: "not_recipe", reason };
   }
