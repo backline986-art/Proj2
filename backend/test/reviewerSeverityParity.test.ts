@@ -233,7 +233,16 @@ await check("5. MUST-EXCLUDE a verdict cached for the micro-inverter WARNING doe
   assert.notEqual(visionQuestionFor(blocker), visionQuestionFor(warning!), "the two findings ask the same question: this case proves nothing");
   const got = await readers(id, after);
   for (const [reader, value] of Object.entries(got)) if (reader !== "packetCount") assert.ok(value.includes(RSD), `${reader} relaxed the blocker on the warning's verdict`);
-  assertAllReaders(got, blockersOf(after), "raw");
+  // A verdict to the SAME question on the same sheet is not what this case excludes (cases 1-2 relax
+  // on exactly that). Under an edition whose label list does not change with the inverter type (the
+  // NEC 2026 row has no 690.53 cell, #334), the label finding asks the identical question before and
+  // after the swap, so its own verdict legitimately answers it. Only those leave the expected set;
+  // RSD's question changed (asserted above) and it holds everywhere.
+  const answeredSameQuestion = new Set(after.findings
+    .filter((f) => f.id !== RSD && f.severity === "blocker" && cachedVerdict(id, f.id)?.question === visionQuestionFor(f) && cachedVerdict(id, f.id)?.present === true)
+    .map((f) => f.id));
+  assert.ok(!answeredSameQuestion.has(DC), "the measured DC finding must never leave the expected set");
+  assertAllReaders(got, blockersOf(after).filter((b) => !answeredSameQuestion.has(b)), "raw less same-question verdicts");
 });
 
 // 6: one door, checked on the syntax tree.
