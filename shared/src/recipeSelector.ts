@@ -79,22 +79,25 @@ export function recordedNameAttribute(sel: NamedSelector | null | undefined): st
 
 // AN ID THAT IS NOT A CSS IDENTIFIER IS NOT A `#id` SELECTOR.
 //
-// A generated id often starts with a digit ("1AB2…Input_44"). `#1AB2…` is not valid CSS: the
+// A generated id often starts with a digit ("1AB2...Input_44"). `#1AB2...` is not valid CSS: the
 // browser throws on it, Playwright's count() of it rejects, and every reader that catches the
 // rejection reads it as "matched nothing". Live (a utility PowerClerk program, two required Yes/No
-// questions): each "No" was recorded as label "No" — ambiguous, every question on the page has one —
+// questions): each "No" was recorded as label "No" - ambiguous, every question on the page has one -
 // with the option's own #id as the fallback meant to pin it. The fallback "matched nothing", the
 // ambiguous label won, and the learn clicked the FIRST "No" on the page instead of the two it meant.
 // Both questions were left unanswered while the walk believed it had answered them.
 //
-// So an id is written as `#id` only when it IS an identifier, else as `[id="…"]` (quoted, `\` and
+// So an id is written as `#id` only when it IS an identifier, else as `[id="..."]` (quoted, `\` and
 // `"` escaped, as nameAttributeCss quotes a name). And a recorded bare `#id` that is not an
 // identifier is read the same way at every locator builder (usableCss), so recipes saved before
 // this resolve their control too.
 
 /** A CSS identifier as `#id` takes it unescaped: a letter, `_` or a non-ASCII character first
- *  (after an optional `-`), then those, digits and `-`. Written as escapes so no editor can mangle it. */
-const CSS_IDENT = /^-?[A-Za-z_ -￿][\w -￿-]*$/;
+ *  (after an optional `-`), then those, digits and `-`. The non-ASCII range (U+00A0 to U+FFFF) is
+ *  written as code-point escapes (the `u` flag), so the source stays pure ASCII and no editor or
+ *  patch tool can turn it into raw bytes. A character past U+FFFF is not in the range: such an id
+ *  is written as `[id="..."]`, which is always valid. */
+const CSS_IDENT = /^-?[A-Za-z_\u{a0}-\u{ffff}][\w\u{a0}-\u{ffff}-]*$/u;
 
 /** The css that addresses the element whose id is `id`. */
 export function idCss(id: string): string {
