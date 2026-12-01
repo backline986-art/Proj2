@@ -155,7 +155,7 @@ const PAGE = {
     { index: 3, label: "Pay Fees", fieldType: "button" },
   ],
   bodyText: "Step 2 of 6",
-  projectFields: { homeownerFirstName: "Abigail", homeownerLastName: "Boileau" },
+  projectFields: { homeownerFirstName: "Avery", homeownerLastName: "Placeholder" },
   alreadyFilledLabels: [],
 };
 
@@ -165,8 +165,8 @@ const PAGE = {
 
 nextText = JSON.stringify({
   fills: [
-    { index: 0, value: "Abigail", field: "homeownerFirstName" },
-    { index: 1, value: "Boileau", field: null },
+    { index: 0, value: "Avery", field: "homeownerFirstName" },
+    { index: 1, value: "Placeholder", field: null },
   ],
   navigateIndex: null, advanceIndex: 2, finalSubmitIndex: null,
   atReview: false, confidence: "high", notes: "filled customer block",
@@ -197,7 +197,7 @@ await check("effort is still set alongside the format — the schema did not dis
 
 await check("a schema-shaped response flows through to a real plan", () => {
   assert.equal(plan.fills.length, 2);
-  assert.deepEqual(plan.fills[0], { index: 0, value: "Abigail", field: "homeownerFirstName" });
+  assert.deepEqual(plan.fills[0], { index: 0, value: "Avery", field: "homeownerFirstName" });
   assert.equal(plan.fills[1].field, undefined, "the schema's explicit null must read as 'no field key', not the string 'null'");
   assert.equal(plan.advanceIndex, 2);
   assert.equal(plan.navigateIndex, undefined, "a null index is absent, not index 0");

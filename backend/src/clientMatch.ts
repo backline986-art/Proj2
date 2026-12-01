@@ -13,7 +13,7 @@
  *
  * WHAT THE REAL PLAN SETS ACTUALLY CARRY (measured, not assumed — 10 plan sets
  * sampled from L:/INFINITY SOLAR DOCS/01 - CUSTOMERS, plus every one of the 23
- * pages of "Bren Trask - Portland, OR.pdf", plus one live extraction run through
+ * pages of "Jane Example - Portland, OR.pdf", plus one live extraction run through
  * this repo's own Claude provider):
  *
  *     contractorCompany = "Infinity Home Solutions"          (conf 0.92)

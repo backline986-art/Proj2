@@ -4498,7 +4498,7 @@ export function evaluateValuationLadder(ladder: ValuationLadder, valuationUsd: n
   if (over <= 0) return round2(ladder.baseUsd);
   const rawSteps = over / ladder.stepUsd;
   // "or fraction thereof" is the jurisdiction saying a part step is charged as a whole one.
-  // Without those words a part step is not charged at all. The difference on Trask's $30,000
+  // Without those words a part step is not charged at all. The difference on Jane Example's $30,000
   // job is nothing; on a $30,001 job it is one whole $10.26 step, which is why it is read
   // from the wording and not assumed.
   const steps = ladder.roundUp ? Math.ceil(rawSteps) : Math.floor(rawSteps);
@@ -4761,7 +4761,7 @@ function pathRefusalReason(schedule: FeeScheduleRecord, path: FeePathInput | und
 // ---------------------------------------------------------------------------
 // THE REST OF THE BILL — PRICING THE CHARGES THAT ARE NOT THE PERMIT.
 //
-// Measured on a real paid City of Portland receipt (3915 N Kiska St, IVR 5269491,
+// Measured on a real paid City of Portland receipt (site address and IVR number withheld,
 // paid 2026-09-18) for a 3.520 kW DC / 3.072 kW AC prescriptive rooftop system:
 // FOUR BILLS FROM THREE BUREAUS, $762.93, of which $354 is permits —
 //
@@ -5405,7 +5405,7 @@ function evaluateSchedule(
     // WHAT THIS MUST NOT DO IS RETURN HERE. The first version of this computed the amount and
     // returned it on the spot, skipping everything below — the evidence/amount conflict check,
     // the bracket's surcharges, and the FILING's ancillary charges, whose percentages are
-    // functions OF the permit fee. Measured on Trask: Portland's 65% Plan Review/Process Fee is
+    // functions OF the permit fee. Measured on Jane Example: Portland's 65% Plan Review/Process Fee is
     // an UNCONDITIONAL charge on his structural permit, $384.85 of real money, and his sheet
     // showed no charges block at all and no sign that anything was missing. So the ladder only
     // replaces the bracket's AMOUNT, and every rule below runs on it unchanged.
