@@ -58,12 +58,20 @@ export function generatorStatus(snapshot: Record<string, unknown> | null | undef
     const v = str(s[key]);
     if (v && !NO.test(v) && v !== "0") return "yes";
   }
-  // The plan set's own words: a stated "no generator" anywhere in the job's text.
-  for (const v of Object.values(s)) {
-    if (typeof v !== "string" || v.length < 6) continue;
-    if (NO_GENERATOR_TEXT.test(v)) return "no";
+  // The plan set's own words: a stated "no generator" anywhere in the job's text — a top-level note,
+  // or one inside a list / group of notes (the parser keeps some sheet notes as arrays), two levels deep.
+  return statesNoGenerator(Object.values(s), 0) ? "no" : "unknown";
+}
+
+function statesNoGenerator(values: unknown[], depth: number): boolean {
+  for (const v of values) {
+    if (typeof v === "string") {
+      if (v.length >= 6 && NO_GENERATOR_TEXT.test(v)) return true;
+    } else if (v && typeof v === "object" && depth < 2) {
+      if (statesNoGenerator(Array.isArray(v) ? v : Object.values(v as Record<string, unknown>), depth + 1)) return true;
+    }
   }
-  return "unknown";
+  return false;
 }
 
 /** The tri-state as the learner and replay carry it: true / false, undefined = unknown. */

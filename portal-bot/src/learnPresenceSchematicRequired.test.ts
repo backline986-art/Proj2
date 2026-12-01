@@ -22,6 +22,8 @@ import { generatorStatus, GENERATOR_PRESENCE_QUESTION, parseHasGenerator, genera
 import { idCss, usableCss } from "../../shared/src/recipeSelector";
 import { UPLOAD_LABEL_PATTERNS } from "./adapters/autoLearnAdapter";
 import { requirementSlots } from "../../backend/src/requirementSlots";
+import { RecipeAdapter } from "./adapters/recipeAdapter";
+import type { RecipeStep } from "../../shared/src/types";
 
 let failures = 0;
 const check = (label: string, fn: () => void): void => {
@@ -87,6 +89,37 @@ check("usableCss rewrites only a bare digit-first #id", () => {
   assert.equal(usableCss("#ok_id"), "#ok_id");
   assert.equal(usableCss("form #7b"), "form #7b");
   assert.equal(usableCss('[name="x"]'), '[name="x"]');
+});
+
+console.log("[5] replay: a generator answer bound to hasGenerator is ticked only when it is this job's");
+type Replay = { batteryRadioConflict(s: RecipeStep): string | null };
+const replayWith = (fieldValues: Record<string, string>): Replay => {
+  const a = Object.create(RecipeAdapter.prototype) as Record<string, unknown>;
+  a.fieldValues = fieldValues;
+  a.recipe = { steps: [] };
+  return a as unknown as Replay;
+};
+const GEN_Q = "Is there any standby generator on site?";
+const genStep = (label: string): RecipeStep =>
+  ({ action: "check", phase: "fill", field: "hasGenerator", note: label, selector: { label }, fingerprint: { section: GEN_Q } } as RecipeStep);
+check("a job with no generator: the recorded No is ticked", () => assert.equal(replayWith({ hasGenerator: "No" }).batteryRadioConflict(genStep("No")), null));
+check("a job WITH a generator: the learn job's No is left for a person, named", () => {
+  assert.match(String(replayWith({ hasGenerator: "Yes" }).batteryRadioConflict(genStep("No"))), /^left "Is there any standby generator on site\?" for a person .* has a back-up generator$/);
+});
+check("a job silent about one: the recorded answer is NEVER replayed (no guessed No)", () => {
+  assert.match(String(replayWith({ hasGenerator: "" }).batteryRadioConflict(genStep("No"))), /does not say whether it has a back-up generator$/);
+});
+check("MUST-EXCLUDE: an unbound No on another question is not touched by the generator rule", () => {
+  const other = { action: "check", phase: "fill", note: "No", selector: { label: "No" }, fingerprint: { section: "Have you submitted a pre-application?" } } as RecipeStep;
+  assert.equal(replayWith({ hasGenerator: "Yes" }).batteryRadioConflict(other), null);
+});
+check("MUST-EXCLUDE: the PV system's own 'generator' wording in the plan set is not a stated no", () => {
+  assert.equal(generatorStatus({ notes: "Customer generator: 7.2 kW DC photovoltaic generator, roof mounted." }), "unknown");
+  assert.equal(generatorStatus({ sheetNotes: ["PV GENERATOR OUTPUT CIRCUIT", "NO BACKUP GENERATOR"] }), "no", "a stated none inside a list of notes still counts");
+});
+check("MUST-EXCLUDE (stated choice): a 'Site Plan' slot is a site plan even with 'diagram' in it; a schematic is the one-line", () => {
+  assert.equal(learnerType("Site Plan diagram"), "site_plan");
+  assert.equal(learnerType("Site Plan Schematic"), "sld", "the schematic row is ahead of the site-plan row on purpose: a schematic is electrical");
 });
 
 if (failures > 0) { console.error(`\n${failures} presence / schematic / id check(s) FAILED.`); process.exit(1); }

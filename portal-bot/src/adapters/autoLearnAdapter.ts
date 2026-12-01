@@ -2629,10 +2629,31 @@ interface AppliedFill {
   required: boolean;
   /** Radio-group identity of the filled field (see ExtractedField.group). */
   group?: string;
+  /** For a choice labelled only by its answer word ("Yes" / "No"): the question its group asks
+   *  (choiceQuestionOf). A miss on it is named by the question (appliedMissName), never a bare "No". */
+  question?: string;
   /** Set when this fill TYPED the project's own secret, read by name (accountNumber /
    *  meterNumber): the read-back then checks the box is non-empty and re-types it by the same
    *  name. The value itself is never held here. */
   secretBinding?: string;
+}
+
+/** THE QUESTION A BARE-ANSWER CHOICE ANSWERS. A radio / checkbox labelled only "Yes" / "No" is asked
+ *  through its group's question: the fieldset legend / radiogroup name (groupPrompt), else the first
+ *  of its other question texts that is not itself an answer word. "" for any other control. */
+export function choiceQuestionOf(field: Pick<ExtractedField, "fieldType" | "label" | "groupPrompt" | "questions">): string {
+  if (field.fieldType !== "radio" && field.fieldType !== "checkbox") return "";
+  if (!bareAnswerPolarity(field.label)) return "";
+  return [field.groupPrompt, ...(field.questions ?? [])]
+    .map((q) => String(q ?? "").replace(/\s+/g, " ").replace(/[\s*]+$/, "").trim())
+    .find((q) => q && !bareAnswerPolarity(q)) ?? "";
+}
+
+/** WHAT A FILL THAT DID NOT HOLD IS CALLED in fills_did_not_hold and the required misses: its label,
+ *  or — for a bare "Yes" / "No" choice — its question with the answer that did not hold. On a page
+ *  where every question has a "No", a bare "No" names nothing a person can find. */
+export function appliedMissName(a: Pick<AppliedFill, "label" | "question">): string {
+  return a.question ? `${a.question} (answer "${a.label}" did not hold)` : a.label;
 }
 
 /**
@@ -10440,6 +10461,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             sensitive,
             required: !!field.required,
             group: field.group,
+            ...(choiceQuestionOf(field) ? { question: choiceQuestionOf(field) } : {}),
             secretBinding: this.typedSecretBinding(step),
           });
         }
@@ -10982,6 +11004,10 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             }
           }
         }
+        // A question whose answer the read-back already named as not held ("<question> (answer "No"
+        // did not hold)") is one miss, not two: the sweep's bare name for the same group is dropped.
+        const looseName = (t: string): string => String(t ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+        unfilled = unfilled.filter((m) => !fillVerifyMisses.some((f) => /\(answer "[^"]*" did not hold\)$/.test(f) && looseName(f).startsWith(`${looseName(m)} answer `)));
         for (const m of unfilled) {
           if (!fillVerifyMisses.includes(m)) fillVerifyMisses.push(m);
           if (!missesNeverFilled.includes(m) && !missesDidNotHold.includes(m)) missesNeverFilled.push(m);
@@ -15342,13 +15368,13 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     let { stepsFrom, appliedFrom } = ctx;
     const answered = new Set<string>();
     for (const late of ctx.applied.slice(appliedFrom)) {
-      if (late.sensitive || !ctx.didNotHold.includes(late.label) || !(await holds(late))) continue;
-      answered.add(late.label);
+      if (late.sensitive || !ctx.didNotHold.includes(appliedMissName(late)) || !(await holds(late))) continue;
+      answered.add(appliedMissName(late));
       const key = JSON.stringify(late.selector);
       let superseded = false;
       for (let a = appliedFrom - 1; a >= 0; a--) {
         const early = ctx.applied[a];
-        if (JSON.stringify(early.selector) !== key || !ctx.didNotHold.includes(early.label)) continue;
+        if (JSON.stringify(early.selector) !== key || !ctx.didNotHold.includes(appliedMissName(early))) continue;
         ctx.applied.splice(a, 1);
         appliedFrom--;
         superseded = true;
@@ -15367,7 +15393,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       if (stillBlank.includes(norm(label))) continue;
       let allHeld = true;
       for (const a of ctx.applied) {
-        if (a.label !== label || !a.required || (a.sensitive && !a.secretBinding)) continue;
+        if (appliedMissName(a) !== label || !a.required || (a.sensitive && !a.secretBinding)) continue;
         if (!(await holds(a))) { allHeld = false; break; }
       }
       if (!allHeld) continue;
@@ -15461,7 +15487,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       // caption, outside the fieldset), and a "not required" choice that silently did not hold left
       // two required questions blank on a live learn that reported itself complete.
       const choiceMeantOn = (a.fieldType === "checkbox" || a.fieldType === "radio") && /^(true|yes|on|1)$/i.test(a.expected);
-      if (!(await this.fieldHoldsValue(loc, a)) && (a.required || choiceMeantOn)) misses.push(a.label);
+      if (!(await this.fieldHoldsValue(loc, a)) && (a.required || choiceMeantOn)) misses.push(appliedMissName(a));
     }
     return misses;
   }
@@ -15473,10 +15499,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
    *  (the battery select keeps its own declaration guard below). */
   private presenceQuestionOf(field: ExtractedField): { key: "hasBattery" | "hasGenerator"; question: string } | null {
     if (field.fieldType === "radio") {
-      if (!bareAnswerPolarity(field.label)) return null;
-      const question = [field.groupPrompt, ...(field.questions ?? [])]
-        .map((q) => String(q ?? "").replace(/\s+/g, " ").replace(/[\s*]+$/, "").trim())
-        .find((q) => q && !bareAnswerPolarity(q)) ?? "";
+      const question = choiceQuestionOf(field);
       if (!question) return null;
       if (GENERATOR_PRESENCE_QUESTION.test(question)) return { key: "hasGenerator", question };
       if (batteryControlKind(question, { control: "radio", options: ["Yes", "No"] }) === "declaration") return { key: "hasBattery", question };

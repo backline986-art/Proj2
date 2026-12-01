@@ -92,7 +92,8 @@ export function recordedNameAttribute(sel: NamedSelector | null | undefined): st
 // identifier is read the same way at every locator builder (usableCss), so recipes saved before
 // this resolve their control too.
 
-/** A CSS identifier as `#id` takes it unescaped: a letter or `_` first (after an optional `-`). */
+/** A CSS identifier as `#id` takes it unescaped: a letter, `_` or a non-ASCII character first
+ *  (after an optional `-`), then those, digits and `-`. Written as escapes so no editor can mangle it. */
 const CSS_IDENT = /^-?[A-Za-z_ -￿][\w -￿-]*$/;
 
 /** The css that addresses the element whose id is `id`. */

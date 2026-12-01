@@ -76,12 +76,15 @@ const UPLOADED = (id: string, name: string): string => `
   <button type="button" data-test-role="view-btn">Download</button><button type="button" data-test-role="remove-btn">Remove</button></div>
   <div class="small">Uploaded just now</div>`;
 
-const FORM = `
+// `withLocked`: the page with the question whose widget keeps no answer (job-says), or without it
+// (job-silent), so that run's ONLY blank is the generator question — and with the sweep extension
+// killed its misses come back EMPTY, the false "none blank" of the live run.
+const FORM = (withLocked: boolean): string => `
   <h2>System Details</h2>
   ${question("Xq", "g_export", EXPORT_Q)}
   ${question("7b", "g_battery", BATTERY_Q)}
   ${question("4g", "g_generator", GENERATOR_Q)}
-  ${question("Lk", "g_locked", LOCKED_Q)}
+  ${withLocked ? question("Lk", "g_locked", LOCKED_Q) : ""}
   ${slot("9schInput", "System Schematic", true)}
   ${slot("SitePlanInput", "Site Plan diagram", true)}
   ${slot("SuppInput", "Supplemental Attachments", false)}
@@ -89,7 +92,7 @@ const FORM = `
 
 const REVIEW = `<h2>Review</h2><p>Please review your application before submitting.</p><button id="submit" type="button">Submit Application</button>`;
 
-const PAGE = `<!doctype html><html><head><title>Edit Project</title><style>
+const PAGE = (withLocked: boolean): string => `<!doctype html><html><head><title>Edit Project</title><style>
   body { font: 14px sans-serif; padding: 16px }
   .visually-hidden { position: absolute !important; width: 1px !important; height: 1px !important; overflow: hidden !important; clip: rect(0,0,0,0) !important; white-space: nowrap !important }
   .invisible { visibility: hidden }
@@ -144,12 +147,12 @@ const PAGE = `<!doctype html><html><head><title>Edit Project</title><style>
       window.__step = 2;
     });
   }
-  document.getElementById('app').innerHTML = ${JSON.stringify(FORM)};
+  document.getElementById('app').innerHTML = ${JSON.stringify(FORM(withLocked))};
   window.__step = 1;
   wire();
 </script></body></html>`;
 
-const server = http.createServer((_req, res) => { res.writeHead(200, { "Content-Type": "text/html" }); res.end(PAGE); });
+const server = http.createServer((req, res) => { res.writeHead(200, { "Content-Type": "text/html" }); res.end(PAGE(!String(req.url ?? "").startsWith("/nolock"))); });
 await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
 const port = (server.address() as { port: number }).port;
 const base = `http://127.0.0.1:${port}`;
@@ -171,7 +174,7 @@ const planner: LearnPlanner = async (req) => {
 
 const browser = await chromium.launch();
 type Run = { result: LearnResult; checked: Record<string, string>; uploads: Record<string, string>; events: string };
-async function learnOn(tag: string, job: { hasBattery?: boolean; hasGenerator?: boolean }): Promise<Run> {
+async function learnOn(tag: string, job: { hasBattery?: boolean; hasGenerator?: boolean }, pagePath = "/"): Promise<Run> {
   const runDir = fs.mkdtempSync(path.join(os.tmpdir(), `radio-hold-${tag}-`));
   process.env.AUTOLEARN_RUN_DIR = runDir;
   const adapter = new AutoLearnAdapter(`radio-hold smoke (${tag})`, planner, { policyProfile: "none", maxPages: 4, docsByType: DOCS, ...job });
@@ -179,7 +182,7 @@ async function learnOn(tag: string, job: { hasBattery?: boolean; hasGenerator?: 
   await ctx.addInitScript("globalThis.__name = globalThis.__name || function (fn) { return fn; };");
   const p = await ctx.newPage();
   // What the page holds as the walk leaves it: read on the Next click, before the review replaces it.
-  await p.goto(`${base}/`);
+  await p.goto(`${base}${pagePath}`);
   await p.evaluate(() => {
     document.addEventListener("click", (e) => {
       const t = e.target as HTMLElement | null;
@@ -203,7 +206,7 @@ async function learnOn(tag: string, job: { hasBattery?: boolean; hasGenerator?: 
 const T0 = Date.now();
 const [main, silent] = await Promise.all([
   learnOn("job-says", { hasBattery: false, hasGenerator: false }),
-  learnOn("job-silent", { hasBattery: false }),
+  learnOn("job-silent", { hasBattery: false }, "/nolock"),
 ]);
 console.log(`  [${((Date.now() - T0) / 1000).toFixed(0)}s] both learns finished`);
 const misses = (r: LearnResult): string[] => r.requiredFieldMisses ?? [];
@@ -221,8 +224,9 @@ console.log("\n[A] a Yes/No answer the learn chose is HELD on the page it leaves
 check("the battery question is left answered No", main.checked.g_battery === "No", `left checked: ${JSON.stringify(main.checked)}`);
 check("the generator question is left answered No", main.checked.g_generator === "No", `left checked: ${JSON.stringify(main.checked)}`);
 check("the export question is left answered Yes (its click held through the label)", main.checked.g_export === "Yes", `left checked: ${JSON.stringify(main.checked)}`);
-check("an answer the widget will not keep is named as NOT HELD (fills_did_not_hold)", /"type":"fills_did_not_hold"[^\n]*"No"/.test(main.events), trail(main.events));
-check("…and its unanswered question is a named required blank", misses(main.result).some((m) => m.includes(LOCKED_Q.replace(/\?$/, ""))), JSON.stringify(misses(main.result)));
+const LOCKED_NOT_HELD = `${LOCKED_Q} (answer "No" did not hold)`;
+check("an answer the widget will not keep is named as NOT HELD, by its question (fills_did_not_hold)", main.events.split("\n").some((l) => /"type":"fills_did_not_hold"/.test(l) && l.includes(JSON.stringify(LOCKED_NOT_HELD))), trail(main.events));
+check("…and it is a required miss under that name, once (no bare \"No\", no second copy)", JSON.stringify(misses(main.result)) === JSON.stringify([LOCKED_NOT_HELD]), JSON.stringify(misses(main.result)));
 
 console.log("\n[B] job-dependent questions are answered from the job, bound, never a guessed literal");
 const bat = stepFor(main.result, "7bInput_2");
@@ -239,8 +243,8 @@ check("Supplemental Attachments stays empty", !main.uploads["Supplemental Attach
 check("the schematic slot is read as REQUIRED (its asterisk sits beside its heading)", /System Schematic \(required\)/.test(main.events), trail(main.events));
 
 console.log("\n[D] the required sweep counts radio groups and file slots; never 'none blank' while one is");
-check("job-says: nothing required is left blank but the one question the portal will not keep", misses(main.result).every((m) => m === "No" || m.includes(LOCKED_Q.replace(/\?$/, ""))), JSON.stringify(misses(main.result)));
-check("job-silent: the unanswered generator question is named as a required blank", misses(silent.result).some((m) => /standby generator/i.test(m)), JSON.stringify(misses(silent.result)));
+check("job-silent: its ONE blank, the unanswered generator question, is the whole list of required misses", JSON.stringify(misses(silent.result)) === JSON.stringify([GENERATOR_Q]), JSON.stringify(misses(silent.result)));
+check("job-silent: the run is not reported as free of required blanks", misses(silent.result).length > 0, JSON.stringify(misses(silent.result)));
 
 // The readers, on still pages: the tagger's required reading, and THE sweep (replay's too).
 const ctx = await browser.newContext();
