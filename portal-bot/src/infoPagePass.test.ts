@@ -32,7 +32,7 @@ import {
   INFO_PAGE_IDENTITY_VERSION, INFO_PAGE_NO_MATCH, INFO_PAGE_NO_PROGRESS, INFO_PAGE_PASS_CLOCK_SKEW_MS, INFO_PAGE_PASS_EXPIRED, INFO_PAGE_PASS_MAX_AGE_DAYS, INFO_PAGE_PASS_MAX_PROJECTS, digestInfoPageIdentity, infoPageAfterClickSentWording, infoPageJobValueKeys, infoPageJobValues, infoPagePassExpiryRefusals, infoPageProofNorm, infoPageLabeledCodes, infoPageProofOfProgressRefusals, infoPageProofStepRefusals, infoPageAfterClickRefusals, infoPageAfterClickIsNextInformationPage, infoPageBackstopRefusals, infoPageDriftedEntries, infoPageEvidence, infoPageMatchRefusals,
   infoPageNumberTokens, infoPageAfterClickAckWording, infoPageObservedRequest, infoPagePassRefusals, infoPagePrefixOf, infoPageProjectValueRefusals, infoPageRequestRefusals, infoPageRunStateRefusals,
   infoPageShapeRefusals, infoPageVerifyWarnings, isDigitRunValue, isMatchClassRefusal, isSecretLikeFieldName, mayPassInfoPage, opensInfoPageCandidateWatch, parseFormBodyFields, verifiedInfoPageFromCandidate,
-  INFO_PAGE_PRIOR_PROGRESS_REFUSAL,
+  INFO_PAGE_PRIOR_PROGRESS_REFUSAL, infoPageAckIsConditionOrNegation, infoPageAfterAutoPassAckEvidence,
   type InfoPageBackstopState, type InfoPageIdentityMaterial, type InfoPagePassContext, type InfoPageProofStep, type InfoPageRunState, type InfoPageRunStep,
 } from "../../shared/src/infoPagePass";
 import { classifySubmissionText, isInterstitialForwardLabel, portalSafetyFactory } from "../../shared/src/portalSafety";
@@ -420,6 +420,42 @@ console.log("\nAFTER THE CLICK (proposal §4; round 2): only POSITIVE evidence o
     }
     const legit = infoPageAfterClickRefusals(formReading(`Project Information Please complete the following. Site Address Unit / Suite Next ${INFO_TEXT}`), ackBase);
     check("Q4: the next step's form (the information page's own wording beside it) is not an acknowledgement", legit.length === 0, JSON.stringify(legit));
+    // pdx-address round 2: ONE condition / negation rule for both acknowledgement readers.
+    const LIVE_SHAPE = "Pick the work site. If the search does not successfully find the property, pick the nearest listed address and continue. Address (required) Unit or suite Gate code Next";
+    const live = infoPageAfterClickRefusals(formReading(LIVE_SHAPE), ackBase);
+    check("round 2: the live-shape sentence (\"If the search does not successfully find the property, …\") is NOT an acknowledgement — the after-click reader asks the same condition / negation rule as the automatic-pass reader",
+      infoPageAfterClickAckWording(LIVE_SHAPE).length === 0 && live.length === 0, JSON.stringify({ hits: infoPageAfterClickAckWording(LIVE_SHAPE), live }));
+    for (const t of ["It was never submitted.", "This request is not complete until you press Next.", "You haven't received a code yet."]) {
+      check(`round 2 mustExclude: "${t}" is no acknowledgement (both readers)`,
+        infoPageAfterClickAckWording(t).length === 0 && infoPageAfterAutoPassAckEvidence(formReading(t) as never, ackBase as never).length === 0,
+        JSON.stringify(infoPageAfterClickAckWording(t)));
+    }
+    // A CONDITION is no exemption (address review round 2): an unpunctuated "…if plans change" heading
+    // must not swallow a receipt's "Thank you"; "unless / whether" wording stops too (a safe false stop).
+    for (const t of ["Your request was successfully received.", "Thank you. If you have questions, call us.", "If approved, we will contact you within 5 business days.", "Success! You can now track it.", "What to do if plans change Thank you You are all set", "unless it was received by the City, call us", "Whether your request is accepted depends on the review."]) {
+      const r = infoPageAfterClickRefusals(formReading(`${t} Site Address Unit / Suite Next`), ackBase);
+      check(`round 2 mustPass: "${t}" still reads as an acknowledgement`, r.some((x) => /acknowledgement/.test(x)), JSON.stringify({ r, hits: infoPageAfterClickAckWording(t) }));
+    }
+    // pdx-address round 2, proposal (b): ONE form holding a required lookup of the main form is a form.
+    const one = (o: Record<string, unknown>) => ({ readable: true, fillable: 1, terminal: false, text: "Pick the work site Address (required) Next", formFields: 0, frames: 0, controlLabels: ["Previous", "Next"], ...o });
+    check("round 2 (b): one form holding an empty required lookup of the main form (lookupForms 1), no plain field — reads as a FORM",
+      infoPageAfterClickRefusals(one({ lookupForms: 1 }) as never, ackBase).length === 0, JSON.stringify(infoPageAfterClickRefusals(one({ lookupForms: 1 }) as never, ackBase)));
+    for (const [what, o, re] of [
+      ["no lookup (a one-control page with a plain required box)", { lookupForms: 0, formFields: 1 }, /no application form/],
+      ["the reading carries no lookup count", {}, /no application form/],
+      ["TWO forms each holding a lookup", { lookupForms: 2 }, /no application form/],
+      ["a lookup, and a submit-worded control", { lookupForms: 1, controlLabels: ["Previous", "Submit Application"] }, /submit-, filing- or pay-worded control/],
+      ["a lookup, and fresh acknowledgement wording", { lookupForms: 1, text: "Thank you, your request was received. Address (required) Next" }, /acknowledgement/],
+      ["a lookup, and a new record number", { lookupForms: 1, text: "Request 26-104233-000-00-PR Address (required) Next" }, /number that was not on the information page/],
+      ["a lookup, and a frame", { lookupForms: 1, frames: 1 }, /frame/],
+      ["a lookup, on the review page", { lookupForms: 1, terminal: true }, /review \/ terminal page/],
+    ] as Array<[string, Record<string, unknown>, RegExp]>) {
+      const r = infoPageAfterClickRefusals(one(o) as never, ackBase);
+      check(`round 2 (b): ${what} — still refuses`, r.some((x) => re.test(x)), JSON.stringify(r));
+    }
+    check("round 2: the rule itself — only a negation at most two words before (a condition is no exemption)",
+      [["If it is successfully", false], ["it was not yet received", true], ["If not, ok. It was received", false], ["Your request was received", false], ["does not successfully", true]]
+        .every(([t, want]) => infoPageAckIsConditionOrNegation(t as string, (t as string).lastIndexOf(" ") + 1) === want));
   }
   // #279 (owner's option 1): ANOTHER INFORMATION PAGE — refused (no form, "successfully"), but only its
   // own shape refused, it offers a Next, and it is not the verified page again: not an incident.
