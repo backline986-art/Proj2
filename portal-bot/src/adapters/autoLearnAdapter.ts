@@ -592,6 +592,25 @@ function hostOf(url: string): string {
 }
 
 /**
+ * RECORD THE FLAGGED FINAL SUBMIT BEHIND A stopForReview MARKER (#242, owner ruling 2026-11-30).
+ * The one recipe shape a final submit may live in (shared recipeShapeProblems) is ONE terminal
+ * isFinalSubmit click immediately after a stopForReview marker; the recorder writes exactly that
+ * (recordRecipe.finalizeRecordedSteps), and the learner pushed the click with no marker, so every
+ * auto-learned recipe failed the shape and "Approve & auto-submit" was refused on all of them.
+ * This only RECORDS: the marker is where replay stops at review, the click is still never made
+ * here, and whether a replay may make it is still mayClickFinalSubmit / automaticSubmitRefusals
+ * alone (a named person's approval of that run AND PORTAL_ALLOW_FINAL_SUBMIT=1), unchanged.
+ * A plain marker already in front (never a signature request's outward stop) is not doubled.
+ */
+export function pushFinalSubmitBehindReviewMarker(steps: RecipeStep[], submitStep: RecipeStep): void {
+  const prev = steps[steps.length - 1];
+  if (!(prev && prev.action === "stopForReview" && !prev.outwardAction && prev.isFinalSubmit !== true)) {
+    steps.push({ action: "stopForReview", phase: "review", note: "Stop at review — human submits manually." });
+  }
+  steps.push(submitStep);
+}
+
+/**
  * THE ACA MODULE TO RE-ENTER (B8). Taken from the page we are on (…?module=Permitting), else the
  * run's own entry URL, else "Building" — never hard-coded: Lee County files solar under
  * module=Permitting (Permitting/Solar/NA/NA), and a Building re-entry there opens the wrong
@@ -11007,7 +11026,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             isFinalSubmit: true,
             note: `final submit: ${submitField.label || "submit"} (recorded, NOT clicked)`,
           };
-          steps.push(submitStep);
+          pushFinalSubmitBehindReviewMarker(steps, submitStep);
           finalSubmitRecorded = true;
 
           if (delegated) {
@@ -11630,7 +11649,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           // leave carries what we typed. A portal that autosaves and takes values back has
           // done exactly that between the mid-page verify and here (live Ameren).
           await this.verifyFillsLanded(appliedThisPage, { budgetMs: 25_000, requiredOnly: true }).catch(() => [] as string[]);
-          steps.push({
+          pushFinalSubmitBehindReviewMarker(steps, {
             action: "click",
             phase: "review",
             selector: terminal.field.selector,
