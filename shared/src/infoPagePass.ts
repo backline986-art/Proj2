@@ -68,6 +68,7 @@
 
 import { createHash } from "node:crypto";
 import type { VerifiedInfoPage } from "./types";
+import { readsAsJobAddress } from "./addressMatch";
 import {
   INFO_PAGE_IDENTITY_VERSION,
   classifySubmissionText,
@@ -920,6 +921,10 @@ export interface InfoPageAfterClickReading {
    *  class or role names a header, nav, footer, menu, toolbar, search or lookup, search / feedback /
    *  sign-in boxes not counted (see portalSafety infoPageAfterClickInPage). */
   formFields: number;
+  /** pdx-address round 2 (proposal (b)): how many of those same forms hold an EMPTY, shown, enabled
+   *  REQUIRED LOOKUP OF THE MAIN FORM (portalSafety infoPageFormLookupInPage). Exactly 1 makes the page
+   *  a form even with fewer than INFO_PAGE_AFTER_CLICK_MIN_FIELDS empty plain fields. Absent = 0. */
+  lookupForms?: number;
   /** Visible iframe / frame / object / embed: what the reading cannot see into. */
   frames: number;
   /** Every visible button's label. */
@@ -1079,14 +1084,36 @@ const AFTER_CLICK_ACK_WORDING: RegExp[] = [
   /\breceipt\b/gi,
   /\b(?:tracking|reference|ticket|case)\s*(?:number|no\.?|id|#|code)\b/gi,
 ];
-/** Every acknowledgement hit in a text, lower-cased with whitespace collapsed (the comparable form). */
+/**
+ * THE ONE RULE (pdx-address round 2, one question, one predicate): IS THE ACKNOWLEDGEMENT WORD AT
+ * `index` INSIDE A CONDITION OR A NEGATION? Then it is an instruction, not a report — "If the search
+ * does not successfully find the property, …", "unless it was received", "never submitted" (a live
+ * false stop, 2026-11-24; synthetic wording). Only the same clause counts: the text since the last sentence end, comma,
+ * semicolon or colon before the word — a condition word (if / unless / whether / in case) anywhere in
+ * it, or a negation (not / never / no / n't) at most two words before the word. Asked by BOTH
+ * acknowledgement readers (infoPageAfterClickAckWording, infoPageAfterAutoPassAckEvidence) so they
+ * can never disagree again. `text` is the whitespace-collapsed text the hit was found in.
+ */
+export function infoPageAckIsConditionOrNegation(text: string, index: number): boolean {
+  const clause = String(text ?? "").slice(0, Math.max(0, index)).split(/[.!?;:,]\s/).pop() ?? "";
+  // Conditions ("if", "unless") are NOT exempted (review round 2 of the address fix: an unpunctuated
+  // "…if plans change" heading swallowed a receipt's "Thank you"). Only a negation right before the
+  // word ("does not successfully", "never submitted", "haven't received") makes it an instruction.
+  return /\b(?:not|never|no)\s+(?:\S+\s+){0,2}$|n['’]t\s+(?:\S+\s+){0,2}$/i.test(clause);
+}
+
+/** Every acknowledgement hit in a text, lower-cased with whitespace collapsed (the comparable form).
+ *  A hit inside a condition or a negation is not one (infoPageAckIsConditionOrNegation). */
 export function infoPageAfterClickAckWording(text: string | null | undefined): string[] {
   // Invisible characters (zero-width, soft hyphen, bidi marks) never split a word apart.
   const t = String(text ?? "").replace(/[\u00AD\u200B-\u200F\u2060\uFEFF]/g, "").replace(/\s+/g, " ");
   const out = new Set<string>();
   for (const re of AFTER_CLICK_ACK_WORDING) {
     re.lastIndex = 0;
-    for (let m = re.exec(t); m; m = re.exec(t)) out.add(m[0].toLowerCase().replace(/’/g, "'"));
+    for (let m = re.exec(t); m; m = re.exec(t)) {
+      if (infoPageAckIsConditionOrNegation(t, m.index)) continue;
+      out.add(m[0].toLowerCase().replace(/’/g, "'"));
+    }
   }
   return Array.from(out);
 }
@@ -1105,7 +1132,8 @@ const isFilingWordedLabel = (l: string): boolean => isFinalSubmitControl(l) || i
  *     classifySubmissionText: what every submit outcome reads), and (round 3) no wording says
  *     something was sent or received (infoPageAfterClickSentWording — this door only);
  *   - ONE form offers at least INFO_PAGE_AFTER_CLICK_MIN_FIELDS empty plain fields outside the
- *     page's chrome (search / feedback / sign-in boxes never count);
+ *     page's chrome (search / feedback / sign-in boxes never count) — or (pdx-address round 2) exactly
+ *     ONE such form holds an empty required lookup of the main form (lookupForms === 1);
  *   - no frame, and no visible filing-, submit- or pay-worded control;
  *   - no number-shaped token that was not on the information page itself (infoPageNumberTokens) —
  *     and the information page's own tokens must have been kept (no baseline refuses).
@@ -1129,7 +1157,11 @@ export function infoPageAfterClickRefusals(r: InfoPageAfterClickReading | null |
   const ownAck = new Set(baseline && Array.isArray(baseline.ack) ? baseline.ack.map((x) => String(x).toLowerCase()) : []);
   const ack = infoPageAfterClickAckWording(r.text).filter((x) => !ownAck.has(x));
   if (ack.length) out.push(`the page after the click reads as an acknowledgement, not the next step ("${mask(ack[0])}")`);
-  if (!(typeof r.formFields === "number" && Number.isFinite(r.formFields) && r.formFields >= INFO_PAGE_AFTER_CLICK_MIN_FIELDS)) {
+  // pdx-address round 2 (proposal (b), approved by the owner): ONE form holding a required lookup of
+  // the main form (an empty address lookup the application asks for) is a form too, whatever its count
+  // of plain fields. Nothing else about this reading changes: every other refusal below still applies.
+  const lookupForm = r.lookupForms === 1;
+  if (!lookupForm && !(typeof r.formFields === "number" && Number.isFinite(r.formFields) && r.formFields >= INFO_PAGE_AFTER_CLICK_MIN_FIELDS)) {
     out.push(`the page after the click shows no application form (fewer than ${INFO_PAGE_AFTER_CLICK_MIN_FIELDS} empty plain fields in one form outside the page's header, navigation, footer and search; search, feedback and sign-in boxes do not count)`);
   }
   if (!(typeof r.frames === "number" && Number.isFinite(r.frames))) out.push("the page after the click was not read for frames");
@@ -1242,12 +1274,9 @@ export function infoPageAfterAutoPassAckEvidence(r: InfoPageAfterClickReading | 
   for (const m of text.matchAll(AUTO_PASS_ACK)) {
     const w = m[0].toLowerCase();
     // NOT AN ACKNOWLEDGEMENT (live false stop, 2026-11-24): the word inside a CONDITION or a
-    // NEGATION is an instruction, not a report — "If the lookup does not successfully find an
-    // address, …", "unless it was received", "never submitted". Only the same clause counts: the
-    // text since the last sentence end, comma, semicolon or colon before the word.
-    const clause = text.slice(0, m.index ?? 0).split(/[.!?;:,]\s/).pop() ?? "";
-    if (/\b(?:if|unless|whether|in\s+case)\b/i.test(clause)) continue;
-    if (/\b(?:not|never|no)\s+(?:\S+\s+){0,2}$|n['’]t\s+(?:\S+\s+){0,2}$/i.test(clause)) continue;
+    // NEGATION is an instruction, not a report — the one rule both readers ask
+    // (infoPageAckIsConditionOrNegation).
+    if (infoPageAckIsConditionOrNegation(text, m.index ?? 0)) continue;
     // The information page's own acknowledgement phrases (baseline.ack: "application was submitted",
     // "successfully" …) — a word one of them carries is not new.
     if (!own.has(w) && ![...own].some((a) => a.includes(w))) hits.add(w);
@@ -1276,7 +1305,16 @@ export interface InfoPageProofStep {
   /** Every rendering of what the control holds (a select: its chosen option's text and value). */
   held?: string | ReadonlyArray<string>;
   chrome?: boolean;
+  /** pdx-address: the control is a REQUIRED LOOKUP OF THE PAGE'S MAIN FORM (portalSafety
+   *  infoPageFormLookupInPage: a lookup, outside every header / nav / footer / menu / toolbar
+   *  landmark or name, in a form that is no search / sign-in widget, labelled — never as a site
+   *  search — and required). Only `true` lifts the search / lookup chrome reading, and only then is
+   *  an address held judged by the address rule (readsAsJobAddress) instead of exact equality. */
+  formLookup?: boolean;
 }
+
+/** The bound fields whose value IS the project's site address (typeaheadMatch's SITE_ADDRESS_FIELDS). */
+const PROOF_ADDRESS_FIELDS = new Set(["street", "projectAddress"]);
 
 /** THE ONE NORMALIZER of a proof value (round 4): case, whitespace and punctuation dropped
  *  ("(503) 555-0199" = "5035550199"; "101 Solar Way" = "101 SOLAR WAY."), accents folded. Used for
@@ -1351,9 +1389,23 @@ export function infoPageProofStepRefusals(step: InfoPageProofStep | null | undef
   if (TRIVIAL_VALUE.test(value) || (value.match(/[A-Za-z0-9]/g) ?? []).length < 2) out.push("the value entered is empty or trivial");
   // ROUND 4 — THE VALUE THE CONTROL HOLDS, not the binding the planner claimed.
   const held = typeof step.held === "string" ? [step.held] : Array.isArray(step.held) ? (step.held as ReadonlyArray<unknown>).map((h) => String(h ?? "")) : null;
+  // pdx-address: a required lookup of the main form holding the job's ADDRESS — its selection reads
+  // as the portal's record ("12 ZZ TEST WAY, TESTVILLE 00001"), judged by the one address rule the
+  // pick itself used (shared addressMatch.readsAsJobAddress): a near miss (a directional, a unit,
+  // another city or ZIP) or another address is never the job's.
+  const lookupAddress = step.formLookup === true && own !== "" && PROOF_ADDRESS_FIELDS.has(field);
+  const site = lookupAddress
+    ? { street: String(jobValues![field] ?? ""), city: String(jobValues!.city ?? "") || undefined, zip: String(jobValues!.zip ?? "") || undefined }
+    : null;
+  const holdsOwn = (h: string): boolean => infoPageProofNorm(h) === own || (site !== null && readsAsJobAddress(h, site));
   if (!held) out.push("what the control holds after the fill was not read");
-  else if (own && !held.some((h) => infoPageProofNorm(h) === own)) out.push(`the control does not hold this job's own value for "${field.slice(0, 40)}" (it holds ${held.some((h) => h.trim()) ? "other text" : "nothing"}: the planner typed something else, or the page cleared or rewrote it)`);
-  if (step.chrome !== false) out.push(step.chrome === true
+  else if (own && !held.some(holdsOwn)) out.push(`the control does not hold this job's own value for "${field.slice(0, 40)}" (it holds ${held.some((h) => h.trim()) ? "other text" : "nothing"}: the planner typed something else, or the page cleared or rewrote it)`);
+  // pdx-address: a required lookup of the main form is read as chrome only for its search / lookup
+  // NAMES (a "…-lookup" wrapper, a placeholder that says "search"); formLookup is true
+  // only where no landmark, frame name, widget form or site-search label applies, so it lifts those
+  // names and nothing else.
+  if (step.chrome === true && step.formLookup === true) { /* a field of the form, not chrome */ }
+  else if (step.chrome !== false) out.push(step.chrome === true
     ? "the control sits in the page's header, navigation, footer, menu, toolbar, search or lookup — never form evidence, never the proof"
     : "whether the control sits in the page's chrome was not read");
   return out;
