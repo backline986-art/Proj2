@@ -74,10 +74,10 @@ check("adoptedNecEdition is one shared function (requiredDocuments re-exports ne
   assert.equal(adoptedNecEdition(nec("2017")), 2017);
   assert.equal(adoptedNecEdition([{ code: "OESC", edition: "2023", basedOn: "2023 NEC" }]), 2023);
 });
-check("the table covers 2014/2017/2020/2023 and nothing else", () => {
-  assert.deepEqual(Object.keys(NEC_EDITION_REQUIREMENTS), ["2014", "2017", "2020", "2023"]);
+check("the table covers 2014/2017/2020/2023/2026 (#334) and nothing else", () => {
+  assert.deepEqual(Object.keys(NEC_EDITION_REQUIREMENTS), ["2014", "2017", "2020", "2023", "2026"]);
   assert.equal(necEditionRequirements(2011), null);
-  assert.equal(necEditionRequirements(2026), null);
+  assert.equal(necEditionRequirements(2029), null);
   assert.equal(necEditionRequirements(null), null);
 });
 
@@ -186,10 +186,10 @@ check("model-code defaults (no profile) are placeholders, not an adoption → un
   assert.equal(get(fs, LABELS_EDITION), undefined);
   assert.ok(get(fs, UNKNOWN));
 });
-check("an edition the table does not cover (NEC 2026) → unknown, and the callout says which year", () => {
-  const fs = run({ edition: "2026" });
+check("an edition the table does not cover (NEC 2029) → unknown, and the callout says which year", () => {
+  const fs = run({ edition: "2029" });
   assert.equal(get(fs, RSD_EDITION), undefined);
-  assert.match(get(fs, UNKNOWN)!.message, /NEC 2026/);
+  assert.match(get(fs, UNKNOWN)!.message, /NEC 2029/);
 });
 check("no context at all → exactly the legacy findings: no callout, generic labels evidence", () => {
   const fs = run({ noCtx: true, text: "E-1 ONE-LINE DIAGRAM. RAPID SHUTDOWN DEVICES AT ARRAY." });
