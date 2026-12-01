@@ -373,6 +373,91 @@ await check("MUST-PASS: without the retrieved page on the result, the bound valu
   assert.equal(cite(WHO, "groundSnowLoadPsf")?.tier, undefined);
 });
 
+console.log("review r3: the page path is fail-closed; a band's label after its number is read");
+
+// The table-shaped quote for each quantity (binds nothing, so only a page line could bind it).
+const UNBOUND = { groundSnowLoadPsf: "Wind Speed (mph) Snow (psf)\n115 25", roofSnowLoadPsf: "Wind Speed (mph) Snow (psf)\n115 25", frostDepthIn: "Wind Speed (mph) Depth (in)\n115 30" } as const;
+const Q3 = [
+  { key: "groundSnowLoadPsf", label: "Ground Snow Load", v: 25, u: "psf", b: 40 },
+  { key: "roofSnowLoadPsf", label: "Roof Snow Load", v: 25, u: "psf", b: 40 },
+  { key: "frostDepthIn", label: "Frost Depth", v: 30, u: "inches", b: 42 },
+] as const;
+const LAYOUTS = [["PDF", PDF_URL, " ="], ["HTML", HTML_URL, ":"]] as const;
+const pageBinds = (key: string, v: number, url: string, text: string) =>
+  valueOf(parseDesignCriteriaLookup(ans({ [key]: { value: v, sourceUrl: url, quote: UNBOUND[key as keyof typeof UNBOUND] } }), true, false, PDF_CITY, [{ url, text }]), key);
+
+await check("sanity: the same clean page line DOES bind each quantity on both layouts (so each exclusion below tests its band, not the fixture)", () => {
+  for (const { key, label, v, u } of Q3) for (const [layout, url, sep] of LAYOUTS) {
+    assert.equal(pageBinds(key, v, url, `${label}${sep} ${v} ${u}`).length, 1, `${layout} ${key}`);
+  }
+});
+
+await check("MUST-EXCLUDE (r3 A): a zone row's second value, with or without a unit (',' ';' '/' tab), never binds — ground, roof, frost, both layouts", () => {
+  for (const { key, label, v, u, b } of Q3) for (const [layout, url, sep] of LAYOUTS) {
+    for (const line of [
+      `${label}${sep} ${v} ${u}, Zone B ${b}`, `${label}${sep} ${v} ${u}\t${b}`, `${label}${sep} ${v} ${u} (Zone A); ${b} (Zone B)`,
+      `${label}${sep} ${v} ${u} / ${b} (Zone B)`, `${label}${sep} ${v} ${u}, ${b} ${u}`, `${label}${sep} ${v} ${u}\t${b} ${u}`,
+    ]) assert.deepEqual(pageBinds(key, v, url, line), [], `${layout} ${key}: bound from ${JSON.stringify(line)}`);
+  }
+});
+
+await check("MUST-EXCLUDE (r3 B): a page that bands the quantity anywhere never binds its base line — ground, roof, frost, both layouts", () => {
+  for (const { key, label, v, u, b } of Q3) for (const [layout, url, sep] of LAYOUTS) {
+    const base = `${label}${sep} ${v} ${u}`;
+    for (const extra of [
+      "Site-specific above 4,000 ft", `Sites above 4,000 ft require a site-specific study`, "Note: Elevations above 4,000 ft require a site-specific study.",
+      `Above 4,000 ft elevation: ${b}`, `Zone | ${label} (${u})\nA | ${v}\nB | ${b}`, `Zone B${sep} ${b} ${u}`, `${label} (Zone 2)${sep} ${b}`,
+      `${label} (High Zone) ${b} ${u}`, `4,001 ft and higher: ${b} ${u}`, `> 4,000 ft: ${b} ${u}`, `Altitude 4,000 - 6,000 ft: ${b} ${u}`,
+      `Mountain areas: ${b} ${u}`, `Up to 4,000 ft: ${v} ${u}`,
+    ]) {
+      for (const text of [`${base}\n${extra}`, `${extra}\n${base}`]) {
+        assert.deepEqual(pageBinds(key, v, url, text), [], `${layout} ${key}: bound from ${JSON.stringify(text)}`);
+      }
+    }
+    assert.deepEqual(pageBinds(key, v, url, `Below 4,000 ft elevation\n${base}`), [], `${layout} ${key}: heading band`);
+  }
+});
+
+await check("MUST-EXCLUDE (r3 B): end to end through runDesignCriteriaResearch with a stub reader, a zone line on the city's page lands nothing", async () => {
+  const { createPageReader } = await import("../src/agencyPageReader");
+  const { savePermitProcessLookup } = await import("../src/permitProcess");
+  const WHO = { state: "ZX", ahj: "City of Hollinbrook" };
+  const ORIGIN = "https://www.hollinbrookzx.gov";
+  const PAGE = `${ORIGIN}/220/Design-Criteria`;
+  const html = (title: string, body: string) => `<!doctype html><html><head><title>${title}</title></head><body><h1>${title}</h1>${body}</body></html>`;
+  const site = new Map<string, string>([
+    [`${ORIGIN}/`, html("City Home", `<a href="${PAGE}">Design Criteria</a>`)],
+    [PAGE, html("Design Criteria", `<table><tr><td>Ground Snow Load (ASCE 7-22)</td><td>25 psf</td></tr><tr><td>Wind Speed</td><td>115 mph</td></tr></table><p>Ground snow load: 25 psf</p><p>Mountain areas: 40 psf</p>`)],
+  ]);
+  const fakeFetch = async (url: string) => {
+    const text = site.get(url);
+    return text ? { ok: true, status: 200, contentType: "text/html", text, finalUrl: url, reason: "HTTP 200" }
+      : { ok: false, status: 404, contentType: "text/html", text: "Not found", finalUrl: url, reason: "HTTP 404" };
+  };
+  const saved = savePermitProcessLookup(db, {
+    state: WHO.state, ahj: WHO.ahj, lookedUpAt: new Date().toISOString(), permits: [],
+    issuingAgency: { value: WHO.ahj, sourceUrl: `${ORIGIN}/150/Building`, quote: "Building permits are issued by the City", origin: "lookup" },
+    permitStructure: { value: "combo", sourceUrl: `${ORIGIN}/150/Building`, quote: "one combination permit", origin: "lookup" },
+  } as unknown as Parameters<typeof savePermitProcessLookup>[1]);
+  assert.equal(saved.saved, true, saved.reason);
+  const llm = { researchDesignCriteria: async () => ({ provider: "claude", webGrounded: true, values: [], notes: "" }) } as unknown as Parameters<typeof CP.runDesignCriteriaResearch>[2];
+  const r = await CP.runDesignCriteriaResearch(db, WHO, llm, createPageReader({ fetch: fakeFetch, minGapMs: 0, maxReads: 8 }));
+  assert.equal(own(WHO)?.designCriteria.groundSnowLoadPsf, undefined, JSON.stringify(r));
+});
+
+await check("MUST-EXCLUDE (r3 C): a band whose label follows its number, after a roof-snow or a wind value, keeps the ground snow site-specific — both layouts", () => {
+  for (const [layout, url, sep] of LAYOUTS) {
+    for (const quote of [
+      `Ground Snow Load${sep} 25 psf\nRoof Snow Load${sep} 20 psf (ground snow 40 psf above 4,000 ft)`,
+      `Ground Snow Load${sep} 25 psf\nRoof Snow Load${sep} 20 psf; 40 psf ground snow above 4,000 ft`,
+      `Ground Snow Load${sep} 25 psf\nWind Speed${sep} 115 mph; 40 psf snow above 4,000 ft`,
+    ]) {
+      const r = parseDesignCriteriaLookup(ans({ groundSnowLoadPsf: { value: 25, sourceUrl: url, quote } }), true, false, PDF_CITY, [{ url, text: quote }]);
+      assert.deepEqual(snow(r), [], `${layout}: kept from ${JSON.stringify(quote)}`);
+    }
+  }
+});
+
 console.log("the issuer probe's own table parse gets the page it read (researchWithIssuerPage)");
 
 await check("MUST-PASS (low): a table row whose label cites a standard ('Ground Snow Load (ASCE 7-22) | 19 psf') binds by the page's notes line, lands official, no web round", async () => {
@@ -417,7 +502,7 @@ await check("no AHJ name or URL lives in the parser's new code (llm.ts binding h
   const block = src.slice(from, to);
   assert.doesNotMatch(block, /https?:\/\//);
   assert.doesNotMatch(block, /\b(?:City|County|Town|Village) of\b/);
-  for (const fixture of ["Quillmont", "Brindle", "Harrowgate", "Ollerby", "Tamsworth", "Wrenfield", "Fallowmere"]) assert.ok(!src.includes(fixture), fixture);
+  for (const fixture of ["Quillmont", "Brindle", "Harrowgate", "Ollerby", "Tamsworth", "Wrenfield", "Fallowmere", "Hollinbrook"]) assert.ok(!src.includes(fixture), fixture);
 });
 
 if (failures) { console.error(`\n${failures} check(s) failed`); process.exit(1); }
