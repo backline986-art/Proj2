@@ -57,7 +57,11 @@ export type TypeaheadOutcome =
       /** #161 — the required read-only box(es) of the box's form the forward question judges: one
        *  labelled as a location selection ("The location you have selected"), or one the pick changed
        *  to the job's address / tax lot (locationResultBoxesOf, locationResultRefusal). */
-      resultBoxes?: LocationResultBox[] }
+      resultBoxes?: LocationResultBox[];
+      /** Select-replacement pick: THE BOX ITSELF, bound to the element that was filled (its TYPEAHEAD_PIN_ATTR
+       *  mark), for the caller's read-backs. The caller's own locator may find nothing once the pick is
+       *  held: a select-replacement widget drops the placeholder it was located by. */
+      box?: any }
   /** A near miss or several equal candidates: nothing picked, the box cleared; ask `question`. */
   | { outcome: "ask"; question: string; offered: string[]; typed: string; why: string }
   /** `portalSaid`: the portal's own no-match words, when it printed any. */
@@ -126,7 +130,9 @@ const loose = (s: string): string => String(s ?? "").toLowerCase().replace(/[^a-
  * (data-al-ta-widget) are marked for the fill's list and selected-value reads. No nested functions
  * (esbuild keepNames → __name).
  */
-export function typeaheadBoxFactsInPage(el: Element, mark: boolean): TypeaheadBoxFacts {
+export function typeaheadBoxFactsInPage(el: Element, arg: boolean | { mark: boolean; g?: string }): TypeaheadBoxFacts {
+  const mark = typeof arg === "boolean" ? arg : !!(arg && arg.mark);
+  const g = typeof arg === "object" && arg ? String(arg.g || "") : "";
   if (mark) {
     const old = document.querySelectorAll("[data-al-ta-widget], [data-al-ta-box], [data-al-ta-pre]");
     for (let i = 0; i < old.length; i++) {
@@ -136,8 +142,16 @@ export function typeaheadBoxFactsInPage(el: Element, mark: boolean): TypeaheadBo
     }
   }
   const box = el as HTMLInputElement;
-  const type = String(el.getAttribute("type") || "text").toLowerCase();
+  // THE TYPE AS THE BROWSER READS IT (pdx-address): an unknown type attribute is a text box (a
+  // select-replacement widget writes type="select-one" on the box it draws; the attribute read
+  // called it no text box at all, so the widget was filled like a plain box and nothing was picked).
+  const type = String((el.tagName === "INPUT" ? box.type : "") || el.getAttribute("type") || "text").toLowerCase();
   const textBox = el.tagName === "INPUT" && (type === "text" || type === "search");
+  // THE HIDDEN <select> A SELECT-REPLACEMENT WIDGET RENDERS (pdx-address): the shared reading
+  // (portalSafety pairedSelectInPage), asked when the caller installed the safety predicates.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const ps = g ? (globalThis as any)[g] : null;
+  const pairedSelect = !!(ps && typeof ps.pairedSelectInPage === "function" && ps.pairedSelectInPage(el));
   const editable = !box.readOnly && !box.disabled && el.getAttribute("aria-readonly") !== "true" && el.getAttribute("aria-disabled") !== "true";
   const ENTRY = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]):not([type=checkbox]):not([type=radio]):not([type=file]), select, textarea, [contenteditable="true"], [contenteditable=""]';
   const widgetClasses: string[] = [];
@@ -167,6 +181,7 @@ export function typeaheadBoxFactsInPage(el: Element, mark: boolean): TypeaheadBo
     id: String(el.getAttribute("id") || "").slice(0, 120),
     ariaLabel: String(el.getAttribute("aria-label") || "").slice(0, 200),
     widgetClasses,
+    pairedSelect,
   };
 }
 
@@ -268,11 +283,118 @@ export function selectionRewritten(
 export async function typeaheadBoxReason(loc: any): Promise<string> {
   if (!loc || typeof loc.evaluate !== "function") return "";
   try {
-    const facts = await loc.evaluate(typeaheadBoxFactsInPage, false, { timeout: 1500 });
+    await installSafetyNear(loc);
+    const facts = await loc.evaluate(typeaheadBoxFactsInPage, { mark: false, g: PORTAL_SAFETY_GLOBAL }, { timeout: 1500 });
     return typeaheadBoxSays(facts as TypeaheadBoxFacts | null);
   } catch {
     return "";
   }
+}
+
+/** Install the shared in-page safety predicates in the box's own document (its frame, else its page).
+ *  Best effort: an unreadable box simply reads no paired select. */
+async function installSafetyNear(loc: any): Promise<void> {
+  try {
+    const h = typeof loc.elementHandle === "function" ? await loc.elementHandle({ timeout: 1500 }) : null;
+    const f = h && typeof h.ownerFrame === "function" ? await h.ownerFrame() : null;
+    await h?.dispose?.().catch(() => null);
+    if (f && typeof f.evaluate === "function") { await f.evaluate(PORTAL_SAFETY_IN_PAGE_SOURCE).catch(() => null); return; }
+    const pg = typeof loc.page === "function" ? loc.page() : null;
+    if (pg && typeof pg.evaluate === "function") await pg.evaluate(PORTAL_SAFETY_IN_PAGE_SOURCE).catch(() => null);
+  } catch { /* nothing to install into */ }
+}
+
+/** pdx-address round 3 — THE MARK THAT KEEPS THE BOX FINDABLE ONCE IT HOLDS A PICK. The live widget
+ *  (a selectize-style select replacement) drops its box's placeholder as soon as it holds an item and
+ *  parks the box off-screen; the learner had located the box BY that placeholder, so every read after
+ *  the click found no element and a correct pick read as "the box is empty afterwards". The element
+ *  that was filled is marked once (kept across fills of the same box, never removed: like
+ *  TYPEAHEAD_OWNED_ATTR it is only a name for the element) and read back through that mark. */
+export const TYPEAHEAD_PIN_ATTR = "data-al-ta-pin";
+
+/** Runs IN THE PAGE. The box's pin (TYPEAHEAD_PIN_ATTR), set if it has none: unique in its document.
+ *  No nested functions. */
+export function pinTypeaheadBoxInPage(el: Element): string {
+  const had = el.getAttribute("data-al-ta-pin");
+  if (had) return had;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const w = globalThis as any;
+  w.__alTaPinSeq = (Number(w.__alTaPinSeq) || 0) + 1;
+  let pin = `p${w.__alTaPinSeq}`;
+  while (document.querySelector(`[data-al-ta-pin="${pin}"]`)) { w.__alTaPinSeq++; pin = `p${w.__alTaPinSeq}`; }
+  el.setAttribute("data-al-ta-pin", pin);
+  return pin;
+}
+
+/** The box as a locator BOUND TO THE ELEMENT that was filled (its pin) while that element is still in
+ *  the document; the caller's locator only when the box could not be pinned or the widget re-drew it
+ *  (the pin matches nothing). Never a union: in document order the widget's hidden <select> comes
+ *  first, and a locator that also matched it would read the select, not the box. Asked AFTER the
+ *  pick, so the answer is about the document as the pick left it. */
+async function pinnedBox(doc: any, loc: any, pin: string): Promise<any> {
+  if (!/^p[0-9]+$/.test(pin) || !doc || typeof doc.locator !== "function") return loc;
+  const own = doc.locator(`[${TYPEAHEAD_PIN_ATTR}="${pin}"]`);
+  const n = typeof own.count === "function" ? Number(await own.count().catch(() => 0)) : 0;
+  return n === 1 ? own.first() : loc;
+}
+
+/** THE SELECTION A SELECT-REPLACEMENT WIDGET HOLDS (pdx-address): the text of the selected option of
+ *  the hidden <select> the box renders (portalSafety pairedSelectInPage), when that option has a
+ *  value; "" when the box renders no select, nothing is selected, or it cannot be read. Assumes the
+ *  safety predicates are installed in the box's document. */
+async function pairedSelectedText(loc: any): Promise<string> {
+  if (!loc || typeof loc.evaluate !== "function") return "";
+  const t = await loc.evaluate((el: Element, g: string) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ps = (globalThis as any)[g];
+    const sel = ps && typeof ps.pairedSelectInPage === "function" ? ps.pairedSelectInPage(el) as HTMLSelectElement | null : null;
+    const o = sel && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+    return o && String(o.value || "") !== "" ? String(o.text || "") : "";
+  }, PORTAL_SAFETY_GLOBAL, { timeout: 1500 }).catch(() => "");
+  return String(t ?? "").replace(/\s+/g, " ").trim();
+}
+
+/** pdx-address round 2: THE VALUE (not the text) of the selected option of the hidden <select> a
+ *  select-replacement box renders; "" when none. A widget that CREATES an option from what was typed
+ *  (selectize create:true, select2 tags) posts the typed words as that value. */
+async function pairedSelectedValue(loc: any): Promise<string> {
+  if (!loc || typeof loc.evaluate !== "function") return "";
+  const v = await loc.evaluate((el: Element, g: string) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ps = (globalThis as any)[g];
+    const sel = ps && typeof ps.pairedSelectInPage === "function" ? ps.pairedSelectInPage(el) as HTMLSelectElement | null : null;
+    const o = sel && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+    return o ? String(o.value || "") : "";
+  }, PORTAL_SAFETY_GLOBAL, { timeout: 1500 }).catch(() => "");
+  return String(v ?? "");
+}
+
+/** WHAT A TYPE-AHEAD BOX SHOWS AS ITS ANSWER (pdx-address), for every "is the box still answered?"
+ *  read-back (the learner's re-assert pass, the replay's read after the autosave): the box's own
+ *  value — but for the box of a select-replacement widget ONLY the selected option of the hidden
+ *  <select> it renders (what the form posts; its pick empties the box, and words left in the box are
+ *  a query, never the value). "" = nothing held. */
+export async function typeaheadHeldValue(loc: any): Promise<string> {
+  if (!loc) return "";
+  await installSafetyNear(loc);
+  // pdx-address round 3: a locator re-resolved after the pick may land on the widget's hidden <select>
+  // itself (its placeholder is the box's, and the box no longer carries it): its answer is the
+  // selected option's TEXT (a record id is no address), "" when the selected option has no value.
+  const read = typeof loc.evaluate === "function"
+    ? await loc.evaluate((el: Element, g: string) => {
+      if (el.tagName === "SELECT") {
+        const s = el as HTMLSelectElement;
+        const o = s.selectedIndex >= 0 ? s.options[s.selectedIndex] : null;
+        return { select: true, text: o && String(o.value || "") !== "" ? String(o.text || "") : "", paired: false };
+      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const ps = (globalThis as any)[g];
+      return { select: false, text: "", paired: !!(ps && typeof ps.pairedSelectInPage === "function" && ps.pairedSelectInPage(el)) };
+    }, PORTAL_SAFETY_GLOBAL, { timeout: 1500 }).catch(() => null) as { select: boolean; text: string; paired: boolean } | null
+    : null;
+  if (read?.select) return String(read.text ?? "").replace(/\s+/g, " ").trim();
+  if (read?.paired) return pairedSelectedText(loc);
+  return String((await loc.inputValue?.({ timeout: 2000 }).catch(() => "")) ?? "").replace(/\s+/g, " ").trim();
 }
 
 /**
@@ -284,8 +406,13 @@ export async function typeaheadBoxReason(loc: any): Promise<string> {
  * renders its results there with no role and no menu/option class, so neither reading above saw
  * them (City of Star, live 2026-11-15: the panel spans the widget's column, not the box). No nested
  * functions (esbuild keepNames → __name).
+ * pdx-address round 2: A WIDGET'S CREATE / ADD-NEW ROW IS NEVER A SUGGESTION (selectize create:true
+ * draws "Add <typed words>…" when no record matches; picking it posts the free text as a new option).
+ * A row classed create / create-option / add is never read; and for the box of a select-replacement
+ * widget (`actionRows`) neither is a row whose text starts with "Add ", "Create ", "Use ", "Not
+ * Listed" or "Other" (scoped there: a company list may hold a firm named "Use…" or "Other…").
  */
-export function readSuggestionsInPage(args: { controlsId: string; fresh: string }): string[] {
+export function readSuggestionsInPage(args: { controlsId: string; fresh: string; actionRows?: boolean }): string[] {
   const out: string[] = [];
   const marked = document.querySelectorAll("[data-al-sugg]");
   for (let i = 0; i < marked.length; i++) marked[i].removeAttribute("data-al-sugg");
@@ -326,7 +453,9 @@ export function readSuggestionsInPage(args: { controlsId: string; fresh: string 
     if (lr.width <= 0 || lr.height <= 0 || ls.visibility === "hidden" || ls.display === "none") continue;
     let rows: Element[] = [];
     if (list === widget) {
-      const cand = widget.querySelectorAll('[role="option"], li');
+      // pdx-address: a select-replacement widget draws its rows as plain divs, each stamped selectable
+      // (data-selectable) or classed "option" — read with the option / li rows, never any div.
+      const cand = widget.querySelectorAll('[role="option"], li, [data-selectable], .option');
       for (let i = 0; i < cand.length; i++) {
         if (!cand[i].hasAttribute("data-al-ta-pre") && !(boxEl && cand[i].contains(boxEl))) rows.push(cand[i]);
       }
@@ -342,6 +471,9 @@ export function readSuggestionsInPage(args: { controlsId: string; fresh: string 
       if (row.getAttribute("aria-disabled") === "true") continue;
       const text = String((row as HTMLElement).innerText || row.textContent || "").replace(/\s+/g, " ").trim();
       if (!text) continue;
+      const rc = row.classList;
+      if (rc && (rc.contains("create") || rc.contains("create-option") || rc.contains("add"))) continue;
+      if (args.actionRows && /^(?:(?:add|create|use)\s|not\s+listed\b|other\b)/i.test(text)) continue;
       row.setAttribute("data-al-sugg", String(out.length));
       out.push(text.slice(0, 300));
       if (out.length >= 50) break;
@@ -696,14 +828,14 @@ async function enterAndReadSelection(
  *  last read, raw (indexes line up with the data-al-sugg marks); [] when nothing real was offered.
  *  While the panel shows it is still loading (suggestionsLoadingInPage) the wait carries on past
  *  its own length, never past the fill's deadline. */
-async function settledSuggestions(page: any, controlsId: string, waitMs: number, deadline: number): Promise<string[]> {
+async function settledSuggestions(page: any, controlsId: string, waitMs: number, deadline: number, actionRows = false): Promise<string[]> {
   const until = Math.min(Date.now() + waitMs, deadline);
   let prev = "";
   let last: string[] = [];
   let loading = false;
   while (Date.now() < until || (loading && Date.now() < deadline)) {
     await page.waitForTimeout?.(250).catch(() => null);
-    const read = await page.evaluate(readSuggestionsInPage, { controlsId, fresh: FRESH_POPUP_SELECTORS }).catch(() => [] as string[]);
+    const read = await page.evaluate(readSuggestionsInPage, { controlsId, fresh: FRESH_POPUP_SELECTORS, actionRows }).catch(() => [] as string[]);
     const rows = Array.isArray(read) ? read.map((t) => String(t ?? "")) : [];
     const sig = JSON.stringify(rows);
     if (rows.some((t) => suggestionText(t)) && sig === prev) return rows;
@@ -932,7 +1064,19 @@ async function fillTypeaheadInner(page: any, loc: any, req: TypeaheadRequest): P
   await doc.evaluate(NAME_SHIM).catch(() => null);
   // #244: mark the box and its own widget, and what that widget shows before anything is typed, for
   // the widget-local list and the selected-value read-back.
-  if (typeof loc.evaluate === "function") await loc.evaluate(typeaheadBoxFactsInPage, true, { timeout: 1500 }).catch(() => null);
+  await doc.evaluate(PORTAL_SAFETY_IN_PAGE_SOURCE).catch(() => null);
+  const facts = typeof loc.evaluate === "function"
+    ? await loc.evaluate(typeaheadBoxFactsInPage, { mark: true, g: PORTAL_SAFETY_GLOBAL }, { timeout: 1500 }).catch(() => null) as TypeaheadBoxFacts | null
+    : null;
+  // pdx-address: A SELECT-REPLACEMENT WIDGET (a hidden <select> the box renders). Its pick empties the
+  // box and writes the select, so the read-back reads the select; and Enter is NEVER pressed in it
+  // (such a widget takes its highlighted first row on Enter — a neighbour's address).
+  const paired = facts?.pairedSelect === true;
+  // pdx-address round 3: every read after the pick goes through the element that was filled (the
+  // caller's locator may find nothing once the widget holds the pick — TYPEAHEAD_PIN_ATTR).
+  const pin = typeof loc.evaluate === "function"
+    ? String(await loc.evaluate(pinTypeaheadBoxInPage, undefined, { timeout: 1500 }).catch(() => "") ?? "")
+    : "";
   await doc.evaluate(stampTypeaheadWidgetInPage).catch(() => null);
   // The widget's hidden inputs AT REST, before the first clear and the first keystroke: the pick is
   // judged against the ones the typing then empties (selectionInputsToWatch).
@@ -958,7 +1102,7 @@ async function fillTypeaheadInner(page: any, loc: any, req: TypeaheadRequest): P
       const before = await readShows(doc);
       typed.push(t.q);
       if (!(await typeInto(page, loc, t.q))) continue;
-      rows = await settledSuggestions(doc, controlsId, waitMs, deadline);
+      rows = await settledSuggestions(doc, controlsId, waitMs, deadline, paired);
       if (rows.length) {
         // A list for the WHOLE address that holds nothing like the job's is not the last word: the
         // core (wider) is still typed — and no Enter here, which could take the list's first row.
@@ -974,7 +1118,7 @@ async function fillTypeaheadInner(page: any, loc: any, req: TypeaheadRequest): P
       const freshSaid = freshNoMatch(before?.notes, afterTyping?.notes, true);
       if (freshSaid) portalSaidFresh = true;
       portalSaid = freshSaid || freshNoMatch(before?.notes, afterTyping?.notes) || portalSaid;
-      if (!t.enter || Date.now() >= deadline) continue;
+      if (!t.enter || paired || Date.now() >= deadline) continue;
       // #161 — A LIST THAT CAME LATE IS STILL THE ANSWER, NEVER ENTER. A type-ahead whose results
       // arrive just after the wait above (a slow geocode) selects by its suggestion: picking a result
       // is what fills the required selection, and Enter would post the form's hidden default instead.
@@ -1058,7 +1202,7 @@ async function fillTypeaheadInner(page: any, loc: any, req: TypeaheadRequest): P
           // A RESULTS LIST: rows the search opened, read and picked like a suggestion list. The
           // selection read above already waited for the page; this is one short settle, not a second
           // full wait (the whole fill's budget is shared).
-          const listed = await settledSuggestions(doc, controlsId, Math.min(waitMs, 1500), deadline);
+          const listed = await settledSuggestions(doc, controlsId, Math.min(waitMs, 1500), deadline, paired);
           if (listed.length) { rows = listed; usedQuery = q; found = true; break; }
         }
         if (found) break;
@@ -1126,6 +1270,7 @@ async function fillTypeaheadInner(page: any, loc: any, req: TypeaheadRequest): P
       await clearBox(doc, loc, controlsId);
       return { outcome: "not_held", why: `"${choice.text}" could not be clicked in the list`, picked: choice.text };
     }
+    const box = await pinnedBox(doc, loc, pin);
     // The box holds the pick (as clicked, or re-worded as the same address / the same value). A GIS
     // widget may write the box only after its own round trip (a geocode, a map zoom), so it is read
     // back for up to 2 s before it is judged: a slow but good pick is not called a miss.
@@ -1136,17 +1281,31 @@ async function fillTypeaheadInner(page: any, loc: any, req: TypeaheadRequest): P
     const readUntil = Date.now() + 2000;
     for (;;) {
       await page.waitForTimeout?.(200).catch(() => null);
-      held = String((await loc.inputValue({ timeout: 1000 }).catch(() => "")) ?? "").replace(/\s+/g, " ").trim();
+      held = paired ? "" : String((await box.inputValue({ timeout: 1000 }).catch(() => "")) ?? "").replace(/\s+/g, " ").trim();
+      // pdx-address: a select-replacement widget's answer is ONLY its hidden <select>'s selected option
+      // (what the form posts; the pick empties the box by design) — words left in its box are a
+      // query, never the value.
+      if (paired) held = await pairedSelectedText(box);
       if (holds(held) || Date.now() >= readUntil) break;
     }
     if (!held) return { outcome: "not_held", why: `picked "${choice.text}" and the box is empty afterwards`, picked: choice.text };
     const same = holds(held);
     if (!same) {
-      await clearBox(doc, loc, controlsId);
+      await clearBox(doc, box, controlsId);
       return { outcome: "not_held", why: `picked "${choice.text}" and the box then showed "${held.slice(0, 120)}" — cleared`, picked: choice.text };
     }
+    // pdx-address round 2: NEVER FREE TEXT THE WIDGET TURNED INTO A NEW OPTION. A select-replacement
+    // widget that creates options (selectize create:true, select2 tags) posts the TYPED words as the
+    // selected option's value — no record of the portal's. Such a pick is never held.
+    if (paired) {
+      const value = loose(await pairedSelectedValue(box));
+      if (value && typed.some((q) => loose(q) === value)) {
+        await clearBox(doc, box, controlsId);
+        return { outcome: "not_held", why: `picked "${choice.text}", but the widget made a NEW option from the typed words (its value is what was typed, not one of the portal's records) — never taken as the address`, picked: choice.text };
+      }
+    }
     // Commit the way every fill commits (a per-field save on blur).
-    if (typeof loc.blur === "function") await loc.blur().catch(() => null);
+    if (typeof box.blur === "function") await box.blur().catch(() => null);
     // ...and only then ask whether the widget's own selection was written again (read for up to 2 s:
     // a change/blur handler, or the widget's own round trip). Not written: the box is cleared, so no
     // unpicked words stay for the portal to take (a per-field autosave saw the pick's words on the
@@ -1160,12 +1319,12 @@ async function fillTypeaheadInner(page: any, loc: any, req: TypeaheadRequest): P
         await page.waitForTimeout?.(200).catch(() => null);
       }
       if (!took) {
-        await clearBox(doc, loc, controlsId);
+        await clearBox(doc, box, controlsId);
         const names = watched.map((h) => h.name).filter(Boolean).slice(0, 3).map((n) => `"${n}"`).join(", ");
         return { outcome: "not_held", why: `picked "${choice.text}" and the box shows it, but the widget's selected value (its hidden input${names ? ` ${names}` : ""}, which the widget emptied when the search was typed) was not written again — the portal did not take the pick; cleared`, picked: choice.text };
       }
     }
-    return { outcome: "picked", picked: choice.text, held, typed: usedQuery, why: choice.why, via: "list" };
+    return { outcome: "picked", picked: choice.text, held, typed: usedQuery, why: choice.why, via: "list", box };
   } finally {
     await clearPopupMarks(doc);
     await doc.evaluate(() => { document.querySelectorAll("[data-al-sugg]").forEach((n) => n.removeAttribute("data-al-sugg")); }).catch(() => null);

@@ -287,6 +287,25 @@ export interface SafeActionResult {
   readbackValue?: string;
 }
 
+/** THE BROWSER WILL REFUSE THIS VALUE (widget corpus, dates): a control that holds text the
+ *  browser's own constraint validation rejects — out of its min/max range, against its pattern, a
+ *  malformed type, too long/short — is not holding the job's value, whatever its text reads: the
+ *  form will not post it. Only the browser's verdict, and only where the browser enforces it (the
+ *  form is not `novalidate`); page-authored marks (aria-invalid, a custom message) are not read
+ *  here, since a page can leave them stale. An empty control is the caller's own miss. One answer
+ *  for the learn's fieldHoldsValue and replay's fillHeld. Unreadable → false (not evidence). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function browserRefusesValue(loc: any): Promise<boolean> {
+  if (!loc || typeof loc.evaluate !== "function") return false;
+  return await loc.evaluate((el: Element) => {
+    const c = el as HTMLInputElement;
+    const v = c && c.validity;
+    if (!v || typeof c.value !== "string" || !c.value) return false;
+    if (c.form && c.form.noValidate) return false;
+    return v.badInput || v.patternMismatch || v.rangeOverflow || v.rangeUnderflow || v.tooLong || v.tooShort || v.typeMismatch;
+  }).catch(() => false) === true;
+}
+
 // Compare a portal read-back against the value we tried to fill. Normalizes both
 // (lowercase, strip non-alphanumerics) so formatting differences ("$1,000" vs "1000",
 // "7.5 kW" vs "7.5") don't register as mismatches. Empty expected = nothing to judge.
