@@ -14,7 +14,8 @@
 //      and the backend's requirementSlots), and a site-plan slot stays a site plan.
 //   4. idCss / usableCss: an id that starts with a digit is addressed as [id="…"], never `#1…`.
 //
-// KILL: drop `\bschematics?\b` from UPLOAD_LABEL_PATTERNS' sld row → check 3 fails; make
+// KILL: drop the schematic alternative from shared SLD_SLOT_LABEL → check 3 fails; put back a bare
+// `\bschematics?\b` there → the MUST-EXCLUDE schematic checks fail; make
 // generatorStatus return "no" on silence → check 1 fails; make idCss return `#${id}` → check 4 fails.
 // Run: npx tsx portal-bot/src/learnPresenceSchematicRequired.test.ts
 import assert from "node:assert/strict";
@@ -84,10 +85,32 @@ check("never the solar system's own generator wording", () => {
 console.log("[3] a schematic slot is the one-line, on both tables");
 const learnerType = (label: string): string | undefined => UPLOAD_LABEL_PATTERNS.find(({ re }) => re.test(label))?.docType;
 check("learner: System Schematic / Wiring Schematic / Line Diagram → sld", () => {
-  for (const l of ["System Schematic", "Schematic", "Wiring Schematic", "Electrical Line Diagram", "Single-Line Diagram", "One Line"]) assert.equal(learnerType(l), "sld", l);
+  for (const l of ["System Schematic", "PV System Schematic", "Electrical Schematic", "Wiring Schematic", "Electrical Line Diagram", "Single-Line Diagram", "One Line"]) assert.equal(learnerType(l), "sld", l);
 });
 check("learner: Site Plan diagram stays the site plan", () => assert.equal(learnerType("Site Plan diagram"), "site_plan"));
 check("backend requirementSlots: System Schematic → sld", () => assert.deepEqual(requirementSlots("System Schematic"), ["sld"]));
+// PR #395 review blocker 2: a bare \bschematics?\b took every schematic. Only electrical wording is
+// the one-line; a schematic that names a site / layout / mount / rack / attachment keeps the row it
+// had on origin/main (or none: left for a person).
+check("MUST-EXCLUDE: a non-electrical schematic keeps its origin/main row (learner)", () => {
+  const want: Record<string, string | undefined> = {
+    "Schematic Site Plan": "site_plan",
+    "Site Plan Schematic": "site_plan",
+    "Mounting Schematic": "structural",
+    "Racking Attachment Schematic": undefined,
+    "Array Layout Schematic": undefined,
+    "Schematic": undefined,
+    "Site Plan diagram": "site_plan",
+  };
+  for (const [l, t] of Object.entries(want)) assert.equal(learnerType(l), t, l);
+});
+check("ONE ANSWER: the learner and the backend agree on whether a label is the one-line", () => {
+  const corpus = ["System Schematic", "PV System Schematic", "Electrical Schematic", "Wiring Schematic", "Schematic Site Plan",
+    "Site Plan Schematic", "Mounting Schematic", "Racking Attachment Schematic", "Array Layout Schematic", "Schematic",
+    "Site Plan diagram", "Single-Line Diagram", "One Line", "Electrical Line Diagram", "Three-line diagram", "SLD", "Riser diagram"];
+  for (const l of corpus) assert.equal(requirementSlots(l).includes("sld"), learnerType(l) === "sld", l);
+  assert.deepEqual(requirementSlots("Site Plan Schematic"), ["site_plan"]);
+});
 
 console.log("[4] an id that is not a CSS identifier is never `#id`");
 check("idCss", () => {
@@ -127,9 +150,9 @@ check("MUST-EXCLUDE: an unbound No on another question is not touched by the gen
 check("MUST-EXCLUDE: the PV system's own 'generator' wording in the plan set is not a stated no", () => {
   assert.equal(generatorStatus({ notes: "Customer generator: 7.2 kW DC photovoltaic generator, roof mounted." }), "unknown");
 });
-check("MUST-EXCLUDE (stated choice): a 'Site Plan' slot is a site plan even with 'diagram' in it; a schematic is the one-line", () => {
+check("MUST-EXCLUDE: a 'Site Plan' slot is a site plan even with 'diagram' or 'schematic' in it", () => {
   assert.equal(learnerType("Site Plan diagram"), "site_plan");
-  assert.equal(learnerType("Site Plan Schematic"), "sld", "the schematic row is ahead of the site-plan row on purpose: a schematic is electrical");
+  assert.equal(learnerType("Site Plan Schematic"), "site_plan", "a schematic that names the site is the site plan, never the one-line");
 });
 
 if (failures > 0) { console.error(`\n${failures} presence / schematic / id check(s) FAILED.`); process.exit(1); }

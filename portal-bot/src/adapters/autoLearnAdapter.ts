@@ -69,6 +69,7 @@ export interface ContinueDraft {
 import { PORTAL_SAFETY_GLOBAL, PORTAL_SAFETY_IN_PAGE_SOURCE, isAutocompleteWidgetClass, isESignatureStep, isFinalSubmitControl, isFormDataStep, isLookupButtonLabel, isSubmitIntent as sharedIsSubmitIntent, isInterstitialForwardLabel as sharedIsInterstitialForwardLabel, isSignatureNameLabel, isSignatureRequestControl, isTypeSignatureToggleLabel, looksLikeReviewUrl, redactSecretValues, reviewSignals as sharedReviewSignals, splitSignerName } from "../../../shared/src/portalSafety";
 import { BATTERY_DECLARATION_QUESTION, bareAnswerPolarity, batteryAttestationAnswer, batteryControlKind, batteryDeclarationAnswer, readsAsNoAnswer, readsAsYesAnswer } from "../../../shared/src/batteryControls";
 import { GENERATOR_PRESENCE_QUESTION } from "../../../shared/src/generatorStatus";
+import { SLD_SLOT_LABEL } from "../../../shared/src/sldSlotLabel";
 import { requiredMarkNearInPage, sweepEmptyRequiredControls } from "../requiredControlSweep";
 import { installFilingBackstop, withAutomationInput, withBackstopWindow, withOwnWriteWindow, describeBackstopAbort, backstopSentLine, backstopFor, isStoppingAbort, drainOwnWrites, unsavedAtReviewWarning, portalOwnCallsBlockedAtReview, reviewBlockedCallsLine } from "../filingBackstop";
 // Types only (erased): the information-page door is reached duck-typed on the installed backstop.
@@ -854,10 +855,12 @@ export const UPLOAD_LABEL_PATTERNS: Array<{ re: RegExp; docType: string }> = [
   // "Electrical LINE Diagram Plans" (live City of Tigard, EnerGov Attachments, 2026-11-14) matched none
   // of these, fell through to the plan set, and the REQUIRED "Plan Set" slot was then refused as a
   // duplicate file name. Any "<qualifier> line / wiring / riser diagram" is the one-line.
-  // A "System Schematic" / "Schematic" / "Wiring Schematic" slot is the one-line too (live, a utility
-  // PowerClerk program's REQUIRED "System Schematic", 2026-11-30): it matched nothing, read optional,
-  // and was left empty while the job held a split one-line.
-  { re: /one[-\s]?line|single[-\s]?line|\bsld\b|\bschematics?\b|electrical\s*(diagram|schematic|one)|\b(electrical\s+)?(line|wiring|riser)\s+diagram|\b(three|3)[-\s]?line\b/i, docType: "sld" },
+  // A "System Schematic" / "Wiring Schematic" slot is the one-line too (live, a utility PowerClerk
+  // program's REQUIRED "System Schematic", 2026-11-30): it matched nothing, read optional, and was
+  // left empty while the job held a split one-line. Electrical wording only (PR #395 review): a
+  // "Schematic Site Plan" / "Mounting Schematic" keeps its own row. The SAME regex as the backend's
+  // requirementSlots sld row (shared sldSlotLabel), so the two tables cannot drift.
+  { re: SLD_SLOT_LABEL, docType: "sld" },
   { re: /site\s*plan|plot\s*plan/i, docType: "site_plan" },
   // The SEALED LETTER before the generic structural pattern. These are different
   // documents: "structural" is the roof-framing/attachment-detail sheet split out of
