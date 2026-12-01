@@ -6,8 +6,8 @@
 // held a split one-line, and reported no required field blank. The page-level proof is the DOM smoke
 // learnRadioHoldSchematic.dom.smoke.ts; this pins the pure pieces it stands on:
 //
-//   1. generatorStatus: yes / no only when the job says so (a flag, a generator on file, the plan
-//      set's own "no generator"); silence is "unknown", never "no".
+//   1. generatorStatus: yes only from an explicit flag or a generator on file; no only from an
+//      explicit flag; free text (plan set, notes, a utility's checklist) is "unknown", never "no".
 //   2. GENERATOR_PRESENCE_QUESTION reads a back-up / standby generator question, never the solar
 //      system's own "customer generator" / "generating facility" wording.
 //   3. A "System Schematic" slot is the one-line on both tables (the learner's UPLOAD_LABEL_PATTERNS
@@ -41,10 +41,21 @@ check("a generator on file (its model / size) reads yes", () => {
   assert.equal(generatorStatus({ generatorModel: "ZZ-STANDBY-22" }), "yes");
   assert.equal(generatorStatus({ generatorKw: "22" }), "yes");
 });
-check("the plan set's own words stating none read no", () => {
-  assert.equal(generatorStatus({ notes: "EXISTING 200A SERVICE. NO BACKUP GENERATOR ON SITE." }), "no");
-  assert.equal(generatorStatus({ notes: "Generator: None" }), "no");
-  assert.equal(generatorStatus({ notes: "installed without a standby generator" }), "no");
+check("FREE TEXT NEVER ANSWERS NO (PR #395 review blocker 1): prose is unknown, wherever it sits", () => {
+  // The reviewer's three: a plan set WITH a standby generator, the PV's own "no backup power", and a
+  // utility checklist's wording. Each read "no" while the free-text scan existed.
+  assert.equal(generatorStatus({ planSetExtractedText: "ELECTRICAL NOTES: (E) 22KW STANDBY GENERATOR WITH ATS ON EXTERIOR WALL. NO GENERATOR CONNECTION TO PV SYSTEM PERMITTED." }), "unknown");
+  assert.equal(generatorStatus({ planSetExtractedText: "GRID-TIED PV SYSTEM WITHOUT STORAGE. THIS SYSTEM PROVIDES NO BACKUP POWER DURING A UTILITY OUTAGE." }), "unknown");
+  assert.equal(generatorStatus({ utilityDownloadChecklistText: "Section 4: Applicants with no backup generator may skip this section." }), "unknown");
+  // Even a sentence that does say "none" is not a structured fact: a person or the intake sets the flag.
+  assert.equal(generatorStatus({ notes: "EXISTING 200A SERVICE. NO BACKUP GENERATOR ON SITE." }), "unknown");
+  assert.equal(generatorStatus({ notes: "Generator: None" }), "unknown");
+  assert.equal(generatorStatus({ sheetNotes: ["PV GENERATOR OUTPUT CIRCUIT", "NO BACKUP GENERATOR"] }), "unknown");
+  // Prose inside a flag key is not a flag either (neither a clean yes nor a clean no).
+  assert.equal(generatorStatus({ generator: "No generator on site" }), "unknown");
+  assert.equal(generatorStatus({ backupGenerator: "see sheet E-1" }), "unknown");
+  // A zero size is no generator on file, not a generator.
+  assert.equal(generatorStatus({ generatorKw: "0.0" }), "unknown");
 });
 check("SILENCE IS UNKNOWN, never no", () => {
   assert.equal(generatorStatus({}), "unknown");
@@ -115,7 +126,6 @@ check("MUST-EXCLUDE: an unbound No on another question is not touched by the gen
 });
 check("MUST-EXCLUDE: the PV system's own 'generator' wording in the plan set is not a stated no", () => {
   assert.equal(generatorStatus({ notes: "Customer generator: 7.2 kW DC photovoltaic generator, roof mounted." }), "unknown");
-  assert.equal(generatorStatus({ sheetNotes: ["PV GENERATOR OUTPUT CIRCUIT", "NO BACKUP GENERATOR"] }), "no", "a stated none inside a list of notes still counts");
 });
 check("MUST-EXCLUDE (stated choice): a 'Site Plan' slot is a site plan even with 'diagram' in it; a schematic is the one-line", () => {
   assert.equal(learnerType("Site Plan diagram"), "site_plan");
