@@ -8,7 +8,9 @@
 //   MUST NOT     — an unknown or blank token reaches any client (404); another client's token
 //                  attaches to this client's job (rule 6); a photo is taken as the plan set; the
 //                  page's answer carries a project id; the model sees another org; the link sends
-//                  past its daily cap (429) or while the door is switched off (404).
+//                  past its daily cap (429), even with sends in flight in parallel, or while the door
+//                  is switched off (404); an unknown link, a closed door, a spent cap or an oversized
+//                  declared body reaches the body parser at all (the gate answers first).
 //
 // Synthetic data only: made-up names, example.test domains, generated PDFs. No network: the model
 // read is the test seam (AUTOPILOT_TEST_SEAMS=1).
@@ -32,7 +34,7 @@ delete process.env.ANTHROPIC_API_KEY;
 const { openDatabase, DEFAULT_ORG_ID } = await import("../src/db");
 const { createClient } = await import("../src/clients");
 const { ensureClientPortalToken } = await import("../src/clientPortal");
-const { submitPortalJob, portalUploadInfo, setPortalUploadExtractorForTests } = await import("../src/clientPortalUpload");
+const { submitPortalJob, portalUploadInfo, setPortalUploadExtractorForTests, portalUploadGate } = await import("../src/clientPortalUpload");
 const { emailIntakeFile, listEmailIntake } = await import("../src/emailIntake");
 const { PDFDocument, StandardFonts } = await import("pdf-lib");
 
@@ -213,10 +215,58 @@ await run("the link stops at its daily cap (429) and nothing past it is read", a
   assert.equal(page.outcome, "attached");
 });
 
+// THE GATE BEFORE THE BODY: the route's own middleware, with a body parser that fails the test if reached.
+function gateCall(token: string, contentLength?: number): { status: number; parsed: boolean; closed: boolean } {
+  let status = 0; let parsed = false; let closed = false;
+  const req = { params: { token }, headers: contentLength === undefined ? {} : { "content-length": String(contentLength) } };
+  const res = {
+    setHeader(name: string, value: string) { if (name.toLowerCase() === "connection" && value === "close") closed = true; return res; },
+    status(code: number) { status = code; return res; },
+    json() { return res; },
+  };
+  portalUploadGate(db, () => () => { parsed = true; })(req as never, res as never, () => { throw new Error("next() without the body parser"); });
+  return { status, parsed, closed };
+}
+
+await run("the gate answers an unknown link, a spent cap and an oversized body WITHOUT reading the body", async () => {
+  for (const token of ["", "no-such-token"]) {
+    const r = gateCall(token, 150 * 1024 * 1024);
+    assert.deepEqual([r.status, r.parsed, r.closed], [404, false, true], `unknown link ${JSON.stringify(token)}`);
+  }
+  // Acme spent its day above.
+  const capped = gateCall(acmeToken, 1000);
+  assert.deepEqual([capped.status, capped.parsed], [429, false]);
+  // Over the 100 MB default, declared.
+  const big = gateCall(otherToken, 101 * 1024 * 1024);
+  assert.deepEqual([big.status, big.parsed], [413, false]);
+  // A good link under the cap reaches the parser, and only then.
+  const ok = gateCall(otherToken, 5 * 1024 * 1024);
+  assert.deepEqual([ok.status, ok.parsed], [0, true]);
+});
+
+await run("two sends in parallel at cap minus one: exactly one is placed, the other is 429 with no model read", async () => {
+  const racer = createClient(db, { companyName: "Racer Synthetic Solar", businessEmail: "office@racer.example.test" });
+  const racerToken = ensureClientPortalToken(db, racer.id);
+  for (let i = 0; i < 5; i++) await submitPortalJob(db, racerToken, [{ filename: "plan.pdf", content: PLAN, slot: "plan_set" }]);
+  const reads = seen.length;
+  const both = await Promise.allSettled([
+    submitPortalJob(db, racerToken, [{ filename: "a.pdf", content: PLAN, slot: "plan_set" }]),
+    submitPortalJob(db, racerToken, [{ filename: "b.pdf", content: PLAN, slot: "plan_set" }]),
+  ]);
+  assert.equal(both.filter((r) => r.status === "fulfilled").length, 1, "exactly one placed");
+  const refused = both.find((r) => r.status === "rejected") as PromiseRejectedResult;
+  assert.equal((refused.reason as { status?: number }).status, 429);
+  assert.equal(seen.length, reads + 1, "one model read, not two");
+  // Once the in-flight send is written it counts as a row: the gate now refuses before any body.
+  assert.equal(gateCall(racerToken, 1000).status, 429);
+});
+
 await run("CLIENT_PORTAL_UPLOADS=off closes the door (404) and the screen says so", async () => {
   process.env.CLIENT_PORTAL_UPLOADS = "off";
   try {
     assert.equal(portalUploadInfo(db, otherToken).enabled, false);
+    const gated = gateCall(otherToken, 1000);
+    assert.deepEqual([gated.status, gated.parsed], [404, false], "the gate refuses before the body while switched off");
     await rejects(() => submitPortalJob(db, otherToken, [{ filename: "plan.pdf", content: PLAN, slot: "plan_set" }]), 404, "switched off");
   } finally {
     delete process.env.CLIENT_PORTAL_UPLOADS;

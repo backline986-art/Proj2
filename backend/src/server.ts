@@ -1820,9 +1820,11 @@ app.get("/api/public/portal/:token/upload", ...portalUploadPublic, asyncHandler(
 app.post(
   "/api/public/portal/:token/jobs",
   ...portalUploadPublic,
+  // BEFORE THE BODY: an unknown link, a closed door, a spent day cap or a declared size over the cap is
+  // answered by the gate, so none of them makes the server buffer an upload; only then the body parser.
   (req, res, next) => {
-    void import("./clientPortalUpload").then(({ portalUploadMaxBytes }) =>
-      express.raw({ type: "multipart/form-data", limit: portalUploadMaxBytes() + 64 * 1024 })(req, res, next)).catch(next);
+    void import("./clientPortalUpload").then(({ portalUploadGate, portalUploadMaxBytes }) =>
+      portalUploadGate(db, () => express.raw({ type: "multipart/form-data", limit: portalUploadMaxBytes() + 64 * 1024 }))(req, res, next)).catch(next);
   },
   asyncHandler(async (req, res) => {
     const { submitPortalJob, clientForPortalToken } = await import("./clientPortalUpload");
@@ -1830,13 +1832,15 @@ app.post(
     const token = String(req.params.token || "");
     // The token first: an unknown link learns nothing about the body it sent.
     if (!clientForPortalToken(db, token)) throw new HttpError(404, "Unknown tracking link.");
-    const body = req.body;
-    if (!Buffer.isBuffer(body) || !body.length) throw new HttpError(400, "Send the files as a multipart form.");
+    if (!Buffer.isBuffer(req.body) || !req.body.length) throw new HttpError(400, "Send the files as a multipart form.");
     let form: FormData;
     try {
-      form = await new globalThis.Response(body as unknown as BodyInit, { headers: { "content-type": String(req.headers["content-type"] || "") } }).formData();
+      form = await new globalThis.Response(req.body as unknown as BodyInit, { headers: { "content-type": String(req.headers["content-type"] || "") } }).formData();
     } catch {
       throw new HttpError(400, "Could not read the uploaded files. Try again.");
+    } finally {
+      // Parsed (or not): the raw body is not needed again, so it is not held beside the parsed copy.
+      req.body = undefined;
     }
     // Each file's form field name is the box it was put in; any other field name is ignored.
     const files: Array<{ filename: string; content: Buffer; slot: import("./emailIntake").IntakeSlot }> = [];

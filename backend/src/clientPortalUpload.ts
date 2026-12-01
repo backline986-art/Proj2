@@ -16,12 +16,15 @@
 //
 // THE TRACKING LINK NEVER ROTATES (clientPortal.ts header), so a forwarded link could send jobs. Each
 // job costs one model read, so a client's link takes at most CLIENT_PORTAL_MAX_JOBS_PER_DAY jobs a
-// day (default 40), and CLIENT_PORTAL_UPLOADS=off closes the door everywhere. Every job, placed or
+// day (default 40, jobs in flight counted), and CLIENT_PORTAL_UPLOADS=off closes the door everywhere.
+// An unknown link, a closed door, a spent cap and an oversized body are refused BEFORE the body is
+// read (portalUploadRefusal, run ahead of the route's body parser). Every job, placed or
 // not, is an intake row staff see in the Email intake lists (emailIntake.recordPortalUpload).
 //
 // WHAT GOES BACK TO THE PAGE: the job's address, each file's box (or why it was refused) and the
 // documents still missing, in words. Never a project id, a parse, a reading or another job.
 // ---------------------------------------------------------------------------
+import type { NextFunction, Request, Response } from "express";
 import type { AppDb } from "./db";
 import { formatProjectAddress } from "./clientNotifier";
 import {
@@ -35,10 +38,10 @@ import { logger } from "./logger";
 /** The most files one job takes (emailIntake MAX_FILES refuses past it anyway). */
 export const PORTAL_UPLOAD_MAX_FILES = 20;
 
-/** The whole request's byte cap, for the route's body parser. */
+/** The whole request's byte cap, for the route's body parser. 100 MB is several plan sets. */
 export function portalUploadMaxBytes(): number {
-  const mb = Number(process.env.CLIENT_PORTAL_UPLOAD_MAX_MB || 200);
-  return (Number.isFinite(mb) && mb > 0 ? mb : 200) * 1024 * 1024;
+  const mb = Number(process.env.CLIENT_PORTAL_UPLOAD_MAX_MB || 100);
+  return (Number.isFinite(mb) && mb > 0 ? mb : 100) * 1024 * 1024;
 }
 
 export function portalUploadsEnabled(): boolean {
@@ -59,6 +62,55 @@ export function clientForPortalToken(db: AppDb, token: string): IntakeClient | n
        FROM clients WHERE portal_share_token = ? AND portal_share_token != ''`,
     [clean],
   ) ?? null;
+}
+
+/** Jobs of each client being placed right now. Counted against the day's cap with the rows already
+ *  written, so parallel sends on one link cannot each see the same count and all pass it. The check
+ *  and the increment run in one synchronous step (submitPortalJob), so no two requests interleave. */
+const inFlight = new Map<string, number>();
+const CAP_TEXT = "This link has sent as many jobs as it can today. Email the rest to us, or try again tomorrow.";
+
+/** This client's jobs in the last 24 hours, the ones being placed now included. */
+function jobsToday(db: AppDb, clientId: string): number {
+  const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const written = Number(db.get<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM email_intake_messages WHERE client_id = ? AND sender = ? AND created_at >= ?",
+    [clientId, PORTAL_UPLOAD_SENDER, since],
+  )?.n ?? 0);
+  return written + (inFlight.get(clientId) ?? 0);
+}
+
+/**
+ * THE GATE BEFORE THE BODY IS READ. The route runs this ahead of its body parser, so an unknown
+ * link, a closed door, a spent day cap or a declared size over the cap is answered without buffering
+ * a byte of the upload. null = go on. (submitPortalJob asks the same questions again after the body,
+ * and its cap check is the authoritative one.)
+ */
+export function portalUploadRefusal(db: AppDb, token: string, contentLength?: number): HttpError | null {
+  const client = clientForPortalToken(db, token);
+  if (!client) return new HttpError(404, "Unknown tracking link.");
+  if (!portalUploadsEnabled()) return new HttpError(404, "Sending jobs from this page is not switched on. Email your files to us instead.");
+  if (jobsToday(db, client.id) >= maxJobsPerDay()) return new HttpError(429, CAP_TEXT);
+  if (contentLength !== undefined && Number.isFinite(contentLength) && contentLength > portalUploadMaxBytes() + 64 * 1024) {
+    return new HttpError(413, `The files are larger than ${Math.round(portalUploadMaxBytes() / 1024 / 1024)} MB together. Send the plan set first, then the rest.`);
+  }
+  return null;
+}
+
+type Middleware = (req: Request, res: Response, next: NextFunction) => void;
+/** The route's middleware: the gate above, then (only when it passes) the body parser `bodyParser()`
+ *  makes. A refusal closes the connection, so the client does not stream the rest of the body. */
+export function portalUploadGate(db: AppDb, bodyParser: () => Middleware): Middleware {
+  return (req, res, next) => {
+    const declared = req.headers["content-length"] === undefined ? undefined : Number(req.headers["content-length"]);
+    const refusal = portalUploadRefusal(db, String(req.params.token || ""), declared);
+    if (refusal) {
+      res.setHeader("Connection", "close");
+      res.status(refusal.status).json({ error: refusal.message });
+      return;
+    }
+    bodyParser()(req, res, next);
+  };
 }
 
 /** The model read, replaceable in tests only (the server runs the real one: modelIntakeExtractor). */
@@ -126,20 +178,24 @@ export async function submitPortalJob(
   if (!portalUploadsEnabled()) throw new HttpError(404, "Sending jobs from this page is not switched on. Email your files to us instead.");
   if (!files.length) throw new HttpError(400, "Add at least one file. The plan set is the one we need most.");
   if (files.length > PORTAL_UPLOAD_MAX_FILES) throw new HttpError(400, `At most ${PORTAL_UPLOAD_MAX_FILES} files in one job.`);
-  const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-  const today = Number(db.get<{ n: number }>(
-    "SELECT COUNT(*) AS n FROM email_intake_messages WHERE client_id = ? AND sender = ? AND created_at >= ?",
-    [client.id, PORTAL_UPLOAD_SENDER, since],
-  )?.n ?? 0);
-  if (today >= maxJobsPerDay()) throw new HttpError(429, "This link has sent as many jobs as it can today. Email the rest to us, or try again tomorrow.");
+  // RESERVE THE SLOT before the (slow) read: the count and the reservation in one synchronous step.
+  if (jobsToday(db, client.id) >= maxJobsPerDay()) throw new HttpError(429, CAP_TEXT);
+  inFlight.set(client.id, (inFlight.get(client.id) ?? 0) + 1);
 
   let placement: IntakeJobPlacement | null = null;
+  let row: ReturnType<typeof recordPortalUpload>;
   try {
-    placement = await placeIntakeJob(db, { client, files, extract: opts.extract ?? extractSeam ?? undefined, uploadedBy: `${client.company_name || "Client"} (portal page)`, source: "client_portal" });
-  } catch (err) {
-    logger.warn("client-portal", `portal upload failed: ${err instanceof Error ? err.message : String(err)}`, { clientId: client.id });
+    try {
+      placement = await placeIntakeJob(db, { client, files, extract: opts.extract ?? extractSeam ?? undefined, uploadedBy: `${client.company_name || "Client"} (portal page)`, source: "client_portal" });
+    } catch (err) {
+      logger.warn("client-portal", `portal upload failed: ${err instanceof Error ? err.message : String(err)}`, { clientId: client.id });
+    }
+    row = recordPortalUpload(db, { client, files, placement });
+  } finally {
+    // The row (when written) now counts in its place.
+    const n = (inFlight.get(client.id) ?? 1) - 1;
+    if (n > 0) inFlight.set(client.id, n); else inFlight.delete(client.id);
   }
-  const row = recordPortalUpload(db, { client, files, placement });
   logger.info("client-portal", "client sent a job from the portal page", { clientId: client.id, intakeId: row.id, status: row.status, reason: row.reason || undefined });
 
   const fileResults: PortalUploadFileResult[] = placement
