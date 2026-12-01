@@ -4439,10 +4439,10 @@ export function parseValuationLadder(b: FeeBracket, siblings: readonly FeeBracke
   if (!step) return null;
   const stepUsd = num(step[1]);
   const ratePerStepUsd = num(step[3]);
-  // The shared clause (OR_PART_THEREOF, below): "portion thereof" rounds up exactly as "fraction
-  // thereof" does. An "or ... thereof" we cannot read refuses rather than flooring.
-  const roundUp = OR_PART_THEREOF.test(step[2]);
-  if (!roundUp && /\bor\b[^|.;]{0,30}\bthereof\b/i.test(step[2])) return null;
+  // The shared clause (readRoundUp, below): "portion thereof" rounds up exactly as "fraction
+  // thereof" does. Rounding words we cannot read ("or fraction" alone) refuse rather than flooring.
+  const roundUp = readRoundUp(step[2]);
+  if (roundUp == null) return null;
 
   if (!Number.isFinite(aboveUsd) || !Number.isFinite(baseUsd) || !Number.isFinite(stepUsd) || !Number.isFinite(ratePerStepUsd)) return null;
   if (stepUsd <= 0 || ratePerStepUsd < 0 || aboveUsd < 0) return null;
@@ -4474,40 +4474,81 @@ export function parseValuationLadder(b: FeeBracket, siblings: readonly FeeBracke
 // not recognised here and price as they did before this reader existed.
 //
 // The second cell's dollar figure is the base; the third is the per-step rate. A third cell that is
-// a percentage ("2.5%") is not a dollar rate and does not make the shape. A third cell that names
-// its OWN step ("$3.05 per $100") must agree with the footnote's step, or the row refuses: a source
-// that disagrees with itself is not quoted.
+// a percentage ("2.5%", "2.5 percent") is not a dollar rate and does not make the shape. A third cell
+// that names its OWN step ("$3.05 per $100") must agree with the footnote's step, or the row refuses:
+// a source that disagrees with itself is not quoted. Any other wording after the rate that could be a
+// unit ("$3.05/100", "(per $100)", "per hundred", a next cell "per $100") is a unit we cannot read,
+// and the row refuses rather than let the footnote's step stand in for it.
 const RATE_COLUMN_ROW =
-  /^\s*\$\s*([\d,]+(?:\.\d+)?)\s*\*{0,3}\s*(?:(?:-|–|—|to|through|thru)\s*\$\s*([\d,]+(?:\.\d+)?)|(?:and\s+(?:up|over|above)|or\s+more|\+))\s*\*{0,3}\s*\|\s*\$\s*\|?\s*([\d,]+(?:\.\d+)?)\s*\|\s*(?:\$\s*\|?\s*)?([\d,]+(?:\.\d+)?)(?![\d,.]*\d)(?!\s*%)(?:\s*(?:per|for\s+each|each|\/)\s*(?:additional\s+|add'?l\.?\s+)?\$\s*([\d,]+(?:\.\d+)?))?/i;
+  /^\s*\$\s*([\d,]+(?:\.\d+)?)\s*(\*{0,3})\s*(?:(?:-|–|—|to|through|thru)\s*\$\s*([\d,]+(?:\.\d+)?)|(?:and\s+(?:up|over|above)|or\s+more|\+))\s*(\*{0,3})\s*\|\s*\$\s*\|?\s*([\d,]+(?:\.\d+)?)\s*\|\s*(?:\$\s*\|?\s*)?([\d,]+(?:\.\d+)?)(?![\d,.]*\d)(?!\s*(?:%|percent\b|pct\b))/i;
+const CELL_STEP = /^\s*(?:per|for\s+each|each|\/)\s*(?:additional\s+|add'?l\.?\s+)?\$\s*([\d,]+(?:\.\d+)?)\s*$/i;
+const CELL_UNIT_WORDS = /\d|\bper\b|\beach\b|\bea\.|\bevery\b|\bhundred\b|\bthousand\b|\//i;
 
-// A part step charged as a whole one. ONE clause for both ladder readers, every synonym schedules
-// print: "or fraction thereof", "or fractional part thereof", "or portion thereof", "or part
-// thereof", "or any portion thereof".
-const OR_PART_THEREOF = /\bor\s+(?:any\s+)?(?:fraction(?:al)?(?:\s+part)?|portion|part)\s+thereof\b/i;
-// Any "or <something> thereof" tail. One that OR_PART_THEREOF does not recognise is a rounding rule
-// we cannot read, and a ladder walked without it would floor where the schedule rounds up: refuse.
-const OR_SOMETHING_THEREOF = /^\s*,?\s*or\b[^|.;]{0,30}\bthereof\b/i;
+// A part step charged as a whole one. ONE clause for both ladder readers, every wording schedules
+// print, wherever it sits after the step: "or fraction thereof", "(or portion thereof)", "of
+// valuation, or any portion thereof", "or fractional part thereof", "or fraction of $1,000".
+const ROUND_UP_CLAUSE =
+  /\bor\s+(?:a\s+|any\s+)?(?:fraction(?:al)?(?:\s+part)?|portion|part)\s+(?:thereof\b|of\s+(?:a\s+|the\s+|each\s+)?\$\s*[\d,]+)/i;
+// Rounding words the clause above does not account for ("or fraction", "or increment thereof"):
+// a rounding rule we cannot read. Walked without it, the ladder would floor where the schedule
+// rounds up, so the reader refuses instead.
+const ROUNDING_WORDS = /\b(?:fraction(?:al)?|portion|part|thereof)\b/i;
 
-// The footnote: "<fee> ... first ... plus ... per/each [additional] $<step> [or ... thereof]".
+/** true = a part step rounds up, false = it does not, null = a rounding rule that cannot be read. */
+function readRoundUp(tail: string): boolean | null {
+  if (ROUND_UP_CLAUSE.test(tail)) return true;
+  return ROUNDING_WORDS.test(tail) ? null : false;
+}
+
+// The footnote: "<fee> ... first ... plus ... per/each [additional] $<step> <rest of the note>".
 // No dollar AMOUNT may sit between "plus" and the step — that is a row's own formula, not the
-// table's rule, and the printed-clause reader above or the refusal owns it.
-const RATE_COLUMN_RULE =
-  /\b(?:fee|amount)\b[^|]{0,40}?\bfirst\b[^|]{0,60}?\bplus\b[^|$]{0,40}?\b(?:per|each)\s+(?:additional\s+)?\$\s*([\d,]+(?:\.\d+)?)([^|]{0,40})/i;
+// table's rule, and the printed-clause reader above or the refusal owns it. The rest of the note runs
+// to the next cell or the next footnote marker, so a rounding clause anywhere in it is read.
+const RATE_COLUMN_RULE_SRC =
+  String.raw`\b(?:fee|amount)\b[^|]{0,40}?\bfirst\b[^|]{0,60}?\bplus\b[^|$]{0,40}?\b(?:per|each)\s+(?:additional\s+)?\$\s*([\d,]+(?:\.\d+)?)([^|*]*)`;
+const RATE_COLUMN_RULE = new RegExp(RATE_COLUMN_RULE_SRC, "i");
+
+interface RateColumnRule { marker: string; stepUsd: number; roundUp: boolean | null; text: string }
+
+/** Every footnote rule printed in one label, each with the asterisk marker printed before it. */
+function rateColumnRulesIn(label: string): RateColumnRule[] {
+  const out: RateColumnRule[] = [];
+  for (const m of label.matchAll(new RegExp(RATE_COLUMN_RULE_SRC, "gi"))) {
+    const marker = /(\*{1,3})\s*$/.exec(label.slice(0, m.index))?.[1] ?? "";
+    out.push({ marker, stepUsd: Number(m[1].replace(/,/g, "")), roundUp: readRoundUp(m[2]), text: m[0] });
+  }
+  return out;
+}
 
 /** The three-column shape of a valuation row, or null. Only the shape: whether it can be walked
- *  depends on the schedule's footnote (parseRateColumnLadder). */
-export function valuationRateColumn(label: string | undefined): { lowerUsd: number; upperUsd: number | null; baseUsd: number; ratePerStepUsd: number; cellStepUsd: number | null } | null {
-  const m = RATE_COLUMN_ROW.exec(String(label ?? ""));
+ *  depends on the schedule's footnote (parseRateColumnLadder). `cellStepUsd` is NaN when the rate
+ *  cell carries unit wording that cannot be read — still the shape (a formula), never walkable. */
+export function valuationRateColumn(label: string | undefined): { lowerUsd: number; upperUsd: number | null; baseUsd: number; ratePerStepUsd: number; cellStepUsd: number | null; marker: string } | null {
+  const text = String(label ?? "");
+  const m = RATE_COLUMN_ROW.exec(text);
   if (!m) return null;
   const num = (s: string): number => Number(s.replace(/,/g, ""));
   const lowerUsd = num(m[1]);
-  const upperUsd = m[2] != null ? num(m[2]) : null;
-  const baseUsd = num(m[3]);
-  const ratePerStepUsd = num(m[4]);
-  const cellStepUsd = m[5] != null ? num(m[5]) : null;
+  const upperUsd = m[3] != null ? num(m[3]) : null;
+  const baseUsd = num(m[5]);
+  const ratePerStepUsd = num(m[6]);
   if (![lowerUsd, baseUsd, ratePerStepUsd].every(Number.isFinite)) return null;
-  if ((upperUsd != null && !Number.isFinite(upperUsd)) || (cellStepUsd != null && !Number.isFinite(cellStepUsd))) return null;
-  return { lowerUsd, upperUsd, baseUsd, ratePerStepUsd, cellStepUsd };
+  if (upperUsd != null && !Number.isFinite(upperUsd)) return null;
+  const marker = m[4] || m[2] || "";
+
+  // What follows the rate: the rest of its cell (to the next "|" or footnote marker, and short of a
+  // footnote appended without one), then the next cell.
+  const rest = text.slice(m.index + m[0].length);
+  let cell = /^[^|*]*/.exec(rest)![0];
+  const inlineRule = RATE_COLUMN_RULE.exec(cell);
+  if (inlineRule) cell = cell.slice(0, inlineRule.index);
+  const nextCell = rest.startsWith("|", cell.length) ? (/^\|([^|]*)/.exec(rest.slice(cell.length))?.[1] ?? "") : "";
+  let cellStepUsd: number | null = null;
+  const step = CELL_STEP.exec(cell);
+  if (step) cellStepUsd = num(step[1]);
+  else if (cell.trim() && CELL_UNIT_WORDS.test(cell)) cellStepUsd = NaN;
+  else if (/^\s*(?:per|each|ea\.|every|\/)/i.test(nextCell)) cellStepUsd = NaN;
+  return { lowerUsd, upperUsd, baseUsd, ratePerStepUsd, cellStepUsd, marker };
 }
 
 /** Trailing zeros of an amount written in cents: $2,000.00 → 5, $1,999.99 → 0, $2,001 → 2. */
@@ -4522,18 +4563,23 @@ function centsRoundness(usd: number): number {
 function parseRateColumnLadder(b: FeeBracket, siblings: readonly FeeBracket[]): ValuationLadder | null {
   const row = valuationRateColumn(b.label);
   if (!row) return null;
-  // The bracket's own label first, then a footnote printed once elsewhere in the SAME schedule.
-  const texts = [String(b.label ?? ""), ...siblings.filter((s) => s !== b).map((s) => String(s.label ?? ""))];
-  let rule: RegExpExecArray | null = null;
-  for (const t of texts) { rule = RATE_COLUMN_RULE.exec(t); if (rule) break; }
-  if (!rule) return null;
-  const stepUsd = Number(rule[1].replace(/,/g, ""));
+  if (row.cellStepUsd != null && !Number.isFinite(row.cellStepUsd)) return null;
+
+  // WHICH FOOTNOTE. The row's own label first; else every footnote printed elsewhere in the SAME
+  // schedule. A row whose range carries a marker ("$2,001 to $25,000**") takes only the footnote
+  // printed with that marker — none, and it refuses. Whatever is left must agree on the step and the
+  // rounding, or the schedule is two readings that disagree and nothing is quoted.
+  const own = rateColumnRulesIn(String(b.label ?? ""));
+  const pool = own.length ? own : siblings.filter((s) => s !== b).flatMap((s) => rateColumnRulesIn(String(s.label ?? "")));
+  const candidates = row.marker ? pool.filter((r) => r.marker === row.marker) : pool;
+  if (!candidates.length) return null;
+  const rule = candidates[0];
+  if (candidates.some((r) => Math.abs(r.stepUsd - rule.stepUsd) > 0.005 || r.roundUp !== rule.roundUp)) return null;
+  const stepUsd = rule.stepUsd;
   if (!Number.isFinite(stepUsd) || stepUsd <= 0 || row.ratePerStepUsd < 0 || row.lowerUsd < 0) return null;
+  if (rule.roundUp == null) return null;
   // The cell names its own step and the footnote names another: the schedule disagrees with itself.
   if (row.cellStepUsd != null && Math.abs(row.cellStepUsd - stepUsd) > 0.005) return null;
-  const tail = rule[2] ?? "";
-  const roundUp = OR_SOMETHING_THEREOF.test(tail) && OR_PART_THEREOF.test(tail);
-  if (OR_SOMETHING_THEREOF.test(tail) && !roundUp) return null;
 
   // THE LADDER AND THE BRACKET MUST BE THE SAME MONEY — the same sub-cent rule as the clause above.
   if (Math.abs(row.baseUsd - b.feeUsd) > 0.005) return null;
@@ -4556,8 +4602,8 @@ function parseRateColumnLadder(b: FeeBracket, siblings: readonly FeeBracket[]): 
     aboveUsd,
     stepUsd,
     ratePerStepUsd: row.ratePerStepUsd,
-    roundUp,
-    quote: `${String(b.label ?? "")}${rule.input === b.label ? "" : ` — ${rule[0]}`}`,
+    roundUp: rule.roundUp,
+    quote: `${String(b.label ?? "")}${own.length ? "" : ` — ${rule.text}`}`,
     reading: "rate column",
   };
 }

@@ -222,6 +222,84 @@ check("X7 a percent third cell is not a dollar-per-step rate", () => {
   assert.equal(FS.valuationRateColumn("$2,001 - $25,000 | $125.00 | 2.5 %"), null);
 });
 
+// ── RE-REVIEW #367: the round-up clause anywhere in the note, any cell unit, the marked footnote ──
+const onEachRow = (ahj: string, note: string, rows = PDF_ROWS): void =>
+  save(ahj, rows.map((label, i) => ({ minValuationUsd: BANDS[i][0], maxValuationUsd: BANDS[i][1], feeUsd: BANDS[i][2], label: `${label} ${note}` })));
+const onASibling = (ahj: string, note: string, rows = HTML_ROWS): void =>
+  save(ahj, [
+    { minValuationUsd: 1, maxValuationUsd: 500, feeUsd: 50, label: `$1 - $500 | Minimum fee | $50.00 ${note}` },
+    ...rows.map((label, i) => ({ minValuationUsd: BANDS[i][0], maxValuationUsd: BANDS[i][1], feeUsd: BANDS[i][2], label })),
+  ]);
+const NOTE = (ending: string) => `* Fee amount for the first value indicated plus additional fee per $1,000${ending}`;
+
+// A round-up clause that does not come straight after the step still rounds up.
+const ROUNDS_UP = [" (or fraction thereof)", " of valuation or fraction thereof", " valuation or fraction thereof",
+  " of valuation, or any portion thereof", " (or portion thereof)", " or fraction of $1,000", " or portion of $1,000", " or any part of $1,000"];
+ROUNDS_UP.forEach((ending, i) => {
+  for (const [ahj, put] of [[`Synthetic Town R${i}a (row)`, onEachRow], [`Synthetic Town R${i}b (sibling)`, onASibling]] as const) {
+    put(ahj, NOTE(ending));
+    check(`P8 "${ending.trim()}" — ${ahj}: $3,001 → $153.00, $9,500 → $237.00`, () => {
+      assert.equal(line(ahj, 3001).feeUsd, 153, line(ahj, 3001).reason);
+      assert.equal(line(ahj, 9500).feeUsd, 237);
+    });
+  }
+});
+// Rounding words that cannot be read refuse, on both layouts, in both readers.
+[" or fraction", " or a fraction", " or increment thereof"].forEach((ending, i) => {
+  for (const [ahj, put] of [[`Synthetic Town U${i}a (row)`, onEachRow], [`Synthetic Town U${i}b (sibling)`, onASibling]] as const) {
+    put(ahj, NOTE(ending));
+    check(`X8 "${ending.trim()}" — ${ahj}: an unread rounding rule refuses, never floors`, () => {
+      assert.equal(line(ahj, 3001).feeUsd, null);
+    });
+  }
+});
+check("X8b the printed-clause reader refuses \"or fraction\" alone and reads \"or fraction of $1,000\" as a round-up", () => {
+  const clause = (tail: string): FeeBracket => ({ feeUsd: 220, label: `$2,001 - $25,000 | Fee for the first $2,000 | $ 220.00 ... For each additional $1,000 ${tail} up to and including $25,000 | $ | 13.00` });
+  assert.equal(FS.parseValuationLadder(clause("or fraction")), null);
+  assert.equal(FS.parseValuationLadder(clause("or fraction of $1,000"))?.roundUp, true);
+  assert.equal(FS.parseValuationLadder(clause(""))?.roundUp, false);
+});
+
+// A rate cell's own unit, in any spelling, is never replaced by the footnote's step.
+const CELL_UNITS = ["$3.05 per 100", "$3.05/100", "$3.05 (per $100)", "$3.05 per each $100", "$3.05 for every $100", "$3.05 ea. $100", "$3.05 per hundred", "$3.05 | per $100"];
+CELL_UNITS.forEach((cell, i) => {
+  for (const [ahj, rowLabel, withNote] of [
+    [`Synthetic Town V${i}a (row)`, `$501 - $2,000 | $10.00 | ${cell}`, true],
+    [`Synthetic Town V${i}b (sibling)`, `$501 to $2,000* | $10.00 | ${cell}`, false],
+  ] as const) {
+    save(ahj, [
+      { minValuationUsd: 1, maxValuationUsd: 500, feeUsd: 5, label: `$1 - $500 | Minimum fee | $5.00${withNote ? "" : ` ${FOOTNOTE}`}` },
+      { minValuationUsd: 501, maxValuationUsd: 2000, feeUsd: 10, label: withNote ? `${rowLabel} ${FOOTNOTE}` : rowLabel },
+    ]);
+    check(`X9 cell "${cell}" — ${ahj}: refuses, never $13.05`, () => {
+      assert.equal(line(ahj, 1500).feeUsd, null, `priced ${line(ahj, 1500).feeUsd}`);
+    });
+  }
+});
+
+// Two footnotes that disagree: the marked row takes its own marker's note; an unmarked row refuses.
+const TWO_NOTES: FeeBracket[] = [
+  { minValuationUsd: 1, maxValuationUsd: 500, feeUsd: 50, label: "$1 - $500 | Minimum fee | $50.00 * Fee amount for the first value indicated plus additional fee per $100 or fraction thereof" },
+  { minValuationUsd: 2001, maxValuationUsd: 25000, feeUsd: 125, label: "$2,001 to $25,000** | $125.00 | $14.00" },
+  { minValuationUsd: 25001, maxValuationUsd: 50000, feeUsd: 447, label: "$25,001 to $50,000** | $447.00 | $10.00 ** Fee amount for the first value indicated plus additional fee per $1,000 or fraction thereof" },
+];
+save("Synthetic Town W (two marked footnotes)", TWO_NOTES);
+check("P9 a row marked ** takes the ** footnote, not the first one in the schedule", () => {
+  assert.equal(line("Synthetic Town W (two marked footnotes)", 3000).feeUsd, 139);
+  assert.equal(line("Synthetic Town W (two marked footnotes)", 9500).feeUsd, 237);
+});
+save("Synthetic Town X (two notes, unmarked rows)", TWO_NOTES.map((b) => ({ ...b, label: String(b.label).replace(/\*\* \|/, " |") })));
+check("X10 an unmarked row under two footnotes that disagree on the step refuses", () => {
+  assert.equal(line("Synthetic Town X (two notes, unmarked rows)", 3000).feeUsd, null);
+});
+save("Synthetic Town Y (marker with no footnote)", [TWO_NOTES[0], { ...TWO_NOTES[1], label: "$2,001 to $25,000*** | $125.00 | $14.00" }]);
+check("X11 a marked row whose marker no footnote carries refuses", () => {
+  assert.equal(line("Synthetic Town Y (marker with no footnote)", 3000).feeUsd, null);
+});
+check("X7b \"2.5 percent\" is not a dollar-per-step rate either", () => {
+  assert.equal(FS.valuationRateColumn("$2,001 - $25,000 | $125.00 | 2.5 percent"), null);
+});
+
 db.close();
 fs.rmSync(tmpDir, { recursive: true, force: true });
 console.log(failures === 0 ? "\nfeeValuationRateColumn: all checks passed." : `\nfeeValuationRateColumn: ${failures} check(s) FAILED.`);
