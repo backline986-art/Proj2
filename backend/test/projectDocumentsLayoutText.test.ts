@@ -17,7 +17,13 @@
 //                — layout_text never reaches a prompt input: the parser snapshot, the plan-set text
 //                  overlay, designDocumentTexts, the design digest, the reviewer report the vision
 //                  prompt is built from, or what the portal planner sends the model.
-//   REVERT CHECK — with the writer in extractDocumentText removed, the MUST-PASS upload checks fail.
+//                — an image-only set stores the no-text marker (never marker-only text), and a mixed
+//                  set's image-only page carries only its marker;
+//   MUST PASS    — an older upload the layout accessor picks behind a newer split page is filled by
+//                  that accessor's background trigger.
+//   REVERT CHECK — with the writer in extractDocumentText removed, the MUST-PASS upload checks fail;
+//                  without the hasText guard the scanned-set checks fail; without the accessor's
+//                  trigger the older-row fill fails.
 // Synthetic data only. No network, no model.
 //   npx tsx backend/test/projectDocumentsLayoutText.test.ts
 import "./_isolate"; // FIRST: temp cwd + temp DB
@@ -246,6 +252,78 @@ for (const id of [planId, sldId]) await waitFor(id, (r) => !!r.extracted_text &&
   check("premise: the planner was called", sent !== null);
   check("MUST-EXCLUDE: not in the planner's field map", !has(projectFields));
   check("MUST-EXCLUDE: not in what the planner sends the model", sent !== null && !has(sent) && !plannerUserMessage(sent as never).includes(SENTINEL));
+}
+
+// ---- MUST EXCLUDE: a scanned page is not text (Helm's review of #371, Medium 1) ------------------
+// An image-only page yields its "--- PAGE n ---" marker and nothing else. A set of such pages must
+// store the no-text marker, never marker-only text a reader would hand on as if it were the sheet.
+async function imagePage(doc: PDFDocument): Promise<void> {
+  const page = doc.addPage([612, 792]);
+  page.drawRectangle({ x: 60, y: 60, width: 480, height: 660, borderWidth: 2 });
+  page.drawRectangle({ x: 100, y: 400, width: 200, height: 120 });
+}
+async function imageOnlySet(): Promise<Buffer> {
+  const doc = await PDFDocument.create();
+  await imagePage(doc); await imagePage(doc);
+  return Buffer.from(await doc.save());
+}
+async function mixedSet(): Promise<Buffer> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([612, 792]);
+  page.drawText(lineOf(MODULE_ROWS[0]), { x: 60, y: 700, size: 10, font });
+  await imagePage(doc);
+  return Buffer.from(await doc.save());
+}
+async function extractInserted(docType: string, name: string, bytes: Buffer, n: number): Promise<{ projectId: string; row: DocRow }> {
+  const projectId = newProject(n);
+  const stored = path.join(fixtureDir, name);
+  fs.writeFileSync(stored, bytes);
+  const id = `layout-${name}`;
+  db.run("INSERT INTO project_documents (id, project_id, doc_type, original_filename, stored_path, content_type, uploaded_at) VALUES (?, ?, ?, ?, ?, 'application/pdf', ?)",
+    [id, projectId, docType, name, stored, new Date().toISOString()]);
+  await PD.extractDocumentText(db, id, stored);
+  return { projectId, row: rowOf(id) };
+}
+{
+  const { projectId, row } = await extractInserted("plan_set", "scanned.pdf", await imageOnlySet(), 21);
+  check("MUST-EXCLUDE: an image-only plan set stores the no-text marker, not page markers", row.layout_text === "[no text layer]", JSON.stringify(row.layout_text));
+  check("MUST-EXCLUDE: readingOrderTextOfRow gives nothing for it", PD.readingOrderTextOfRow(row) === "", JSON.stringify(PD.readingOrderTextOfRow(row)));
+  check("MUST-EXCLUDE: planSetLayoutTextForProject omits it", PD.planSetLayoutTextForProject(db, projectId) === "", JSON.stringify(PD.planSetLayoutTextForProject(db, projectId)));
+  check("MUST-EXCLUDE: designDocumentLayoutTexts omits it", designDocumentLayoutTexts(db, projectId).length === 0);
+}
+{
+  const { row } = await extractInserted("plan_set", "mixed.pdf", await mixedSet(), 22);
+  const pages = row.layout_text.split(/^--- PAGE \d+ ---$/m).slice(1).map((p) => p.trim());
+  check("mixed set: the text page is read", lines(row.layout_text).includes(lineOf(MODULE_ROWS[0])), JSON.stringify(row.layout_text));
+  check("mixed set: the image-only page carries only its marker", /^--- PAGE 2 ---$/m.test(row.layout_text) && pages.length === 2 && pages[1] === "", JSON.stringify(row.layout_text));
+}
+
+// ---- an older row behind a newer split page is filled too (Helm's review of #371, Medium 2) -----
+// designDocumentLayoutTexts skips a split page (and a text-less row), so it can pick an OLDER upload
+// of a type than the newest row — which planSetTextForProject's trigger never visits. Reading it
+// through the layout accessor starts the fill, in the background.
+{
+  const projectId = newProject(23);
+  const stored = path.join(fixtureDir, "older-spec.pdf");
+  fs.writeFileSync(stored, await rotatedSheet());
+  const extracted = (await extractPdfText(stored, 40)).slice(0, 150_000);
+  const older = "layout-older-spec";
+  db.run("INSERT INTO project_documents (id, project_id, doc_type, original_filename, stored_path, content_type, source, uploaded_at, extracted_text, layout_text) VALUES (?, ?, 'module_spec', 'spec.pdf', ?, 'application/pdf', 'upload', '2026-01-01T00:00:00.000Z', ?, '')",
+    [older, projectId, stored, extracted]);
+  db.run("INSERT INTO project_documents (id, project_id, doc_type, original_filename, stored_path, content_type, source, uploaded_at, extracted_text, layout_text) VALUES (?, ?, 'module_spec', 'cut.pdf', ?, 'application/pdf', 'split', '2026-06-01T00:00:00.000Z', 'SPLIT PAGE TEXT', '--- PAGE 1 ---\nSPLIT PAGE TEXT')",
+    ["layout-newer-split", projectId, stored]);
+  const writes: string[] = [];
+  const [run, exec] = [db.run, db.exec];
+  db.run = ((sql: string) => { writes.push(sql.trim().slice(0, 60)); }) as typeof db.run;
+  db.exec = ((sql: string) => { writes.push(sql.trim().slice(0, 60)); }) as typeof db.exec;
+  let picked: ReturnType<typeof designDocumentLayoutTexts> = [];
+  try { picked = designDocumentLayoutTexts(db, projectId); } finally { db.run = run; db.exec = exec; }
+  check("premise: the layout accessor picks the older upload, not the newer split page", picked.length === 1 && picked[0].documentId === older, JSON.stringify(picked.map((p) => p.documentId)));
+  check("older row: read through the accessor, it falls back to extracted_text and writes nothing synchronously", picked[0]?.text === extracted && writes.length === 0, writes.join(" | "));
+  const after = await waitFor(older, (r) => !!r.layout_text, 8_000);
+  check("older row: the accessor's background fill writes its layout_text", lines(after.layout_text).includes(lineOf(MODULE_ROWS[0])), JSON.stringify(after.layout_text));
+  check("older row: extracted_text is unchanged", after.extracted_text === extracted);
 }
 
 // ---- migration v95 replays --------------------------------------------------------------------

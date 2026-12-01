@@ -99,8 +99,11 @@ function recordLayoutText(db: AppDb, docId: string, storedPath: string): Promise
 
 /** THE LAZY TRIGGER, for a plan-set-family row a reader just looked at: a row never extracted gets the
  *  whole extraction (both texts); a row extracted before layout_text existed gets the layout read only,
- *  once — extracted_text is not re-written. Nothing is written synchronously (reads write nothing). */
-function startMissingExtraction(db: AppDb, row: Row): void {
+ *  once — extracted_text is not re-written. Nothing is written synchronously (reads write nothing).
+ *  The row needs id, stored_path, content_type, original_filename, extracted_text and layout_text.
+ *  Exported for designDocumentLayoutTexts, which can pick an OLDER row than the newest of its type
+ *  (it skips split and text-less rows) — a row this module's own readers never visit. */
+export function startMissingExtraction(db: AppDb, row: Row): void {
   if (!isPdfDoc(row) || !fs.existsSync(s(row.stored_path))) return;
   if (!s(row.extracted_text)) void extractDocumentText(db, s(row.id), s(row.stored_path));
   else if (!s(row.layout_text)) void recordLayoutText(db, s(row.id), s(row.stored_path));
@@ -229,9 +232,11 @@ function recordFeeSummaryIfPresent(db: AppDb, docId: string, extracted: string):
  */
 export function planSetTextForProject(db: AppDb, projectId: string): string {
   const parts: string[] = [];
-  for (const row of newestPlanTextRows(db, projectId)) {
+  for (const row of newestPlanTextRows(db, projectId, false)) {
     const extracted = s(row.extracted_text);
     if (extracted && extracted !== "[no text layer]") parts.push(extracted);
+    // Only whether layout_text is filled is selected here (this runs on every project view; the text
+    // itself can be 150k characters a row).
     startMissingExtraction(db, row);
   }
   return parts.join("\n").slice(0, MAX_PLAN_TEXT_CHARS);
@@ -242,7 +247,7 @@ export function planSetTextForProject(db: AppDb, projectId: string): string {
  *  lazy trigger has filled it. For deterministic readers only; never a prompt input. */
 export function planSetLayoutTextForProject(db: AppDb, projectId: string): string {
   const parts: string[] = [];
-  for (const row of newestPlanTextRows(db, projectId)) {
+  for (const row of newestPlanTextRows(db, projectId, true)) {
     const text = readingOrderTextOfRow(row);
     if (text) parts.push(text);
     startMissingExtraction(db, row);
@@ -250,10 +255,12 @@ export function planSetLayoutTextForProject(db: AppDb, projectId: string): strin
   return parts.join("\n").slice(0, MAX_PLAN_TEXT_CHARS);
 }
 
-/** The newest row per plan-set-family doc_type (ties: the later insert). */
-function newestPlanTextRows(db: AppDb, projectId: string): Row[] {
+/** The newest row per plan-set-family doc_type (ties: the later insert). `withLayout`: select the
+ *  layout text itself; otherwise only a stand-in saying whether it is filled (startMissingExtraction). */
+function newestPlanTextRows(db: AppDb, projectId: string, withLayout: boolean): Row[] {
+  const layoutCol = withLayout ? "layout_text" : "CASE WHEN layout_text = '' THEN '' ELSE '1' END AS layout_text";
   const rows = db.query<Row>(
-    "SELECT id, doc_type, stored_path, content_type, original_filename, extracted_text, layout_text FROM project_documents WHERE project_id = ? ORDER BY uploaded_at DESC, rowid DESC",
+    `SELECT id, doc_type, stored_path, content_type, original_filename, extracted_text, ${layoutCol} FROM project_documents WHERE project_id = ? ORDER BY uploaded_at DESC, rowid DESC`,
     [projectId],
   );
   const out: Row[] = [];

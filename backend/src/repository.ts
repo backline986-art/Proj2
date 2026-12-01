@@ -92,7 +92,7 @@ import { installerHandoffNoteBody, sendInstallerHandoff } from "./installerHando
 // detectPlatform moved with the target INSERT into submittalTracks.ts's ensureCheckTarget; the
 // card's Edit (updatePermitCheckTarget) re-detects with the same function when the URL changes.
 import { accelaModulesForNumber, detectPlatform, publicPermitStatusCheck, searchAccelaRecordByNumber } from "./publicPermitStatus";
-import { planSetTextForProject, projectDocsByType, readingOrderTextOfRow, shippedPlanSetOutlinedPages, DOCS_DIR, PLAN_TEXT_DOC_TYPES } from "./projectDocuments";
+import { planSetTextForProject, projectDocsByType, readingOrderTextOfRow, shippedPlanSetOutlinedPages, startMissingExtraction, DOCS_DIR, PLAN_TEXT_DOC_TYPES } from "./projectDocuments";
 import { activeStructuralLetterConfirmation, structuralLetterState } from "./structuralLetter";
 import { statePermitRulesFor } from "./stateRules";
 import type { DesignTextSource } from "./designCriteria";
@@ -407,7 +407,7 @@ const DESIGN_DOC_LABELS: Record<string, string> = {
   module_spec: "Module spec sheet", inverter_spec: "Inverter spec sheet",
 };
 export function designDocumentTexts(db: AppDb, projectId: string): DesignTextSource[] {
-  return designDocumentRows(db, projectId).map(({ docType, row }) => ({ label: DESIGN_DOC_LABELS[docType] ?? docType, text: text(row.extracted_text) }));
+  return designDocumentRows(db, projectId, false).map(({ docType, row }) => ({ label: DESIGN_DOC_LABELS[docType] ?? docType, text: text(row.extracted_text) }));
 }
 
 /** The same documents as designDocumentTexts, each one's READING-ORDER text (#350, layout_text: a
@@ -415,17 +415,23 @@ export function designDocumentTexts(db: AppDb, projectId: string): DesignTextSou
  *  extracted_text until the background extraction has filled it. For deterministic readers only —
  *  never a prompt input, the parser snapshot or the design digest. */
 export function designDocumentLayoutTexts(db: AppDb, projectId: string): Array<DesignTextSource & { docType: string; documentId: string }> {
-  return designDocumentRows(db, projectId).map(({ docType, row }) => ({
-    label: DESIGN_DOC_LABELS[docType] ?? docType, docType, documentId: text(row.id), text: readingOrderTextOfRow(row),
-  }));
+  return designDocumentRows(db, projectId, true).map(({ docType, row }) => {
+    // This rule can pick an OLDER row than the newest of its type (a newer split page or a text-less
+    // row never claims it), which planSetTextForProject's lazy trigger never visits: fill it from here,
+    // in the background — nothing is written while reading.
+    if (!text(row.layout_text)) startMissingExtraction(db, row);
+    return { label: DESIGN_DOC_LABELS[docType] ?? docType, docType, documentId: text(row.id), text: readingOrderTextOfRow(row) };
+  });
 }
 
-/** Newest per doc_type, the rule both accessors above share. */
-function designDocumentRows(db: AppDb, projectId: string): Array<{ docType: string; row: Row }> {
+/** Newest per doc_type, the rule both accessors above share. `withLayout`: also the columns the
+ *  layout accessor reads and fills (left out of designDocumentTexts, a hot path). */
+function designDocumentRows(db: AppDb, projectId: string, withLayout: boolean): Array<{ docType: string; row: Row }> {
   const out: Array<{ docType: string; row: Row }> = [];
   const seen = new Set<string>();
+  const cols = withLayout ? "id, doc_type, source, extracted_text, layout_text, stored_path, content_type, original_filename" : "doc_type, source, extracted_text";
   for (const row of db.query<Row>(
-    "SELECT id, doc_type, source, extracted_text, layout_text FROM project_documents WHERE project_id = ? ORDER BY uploaded_at DESC",
+    `SELECT ${cols} FROM project_documents WHERE project_id = ? ORDER BY uploaded_at DESC`,
     [projectId],
   )) {
     const docType = text(row.doc_type);
