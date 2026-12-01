@@ -263,6 +263,56 @@ check("sweep: the optional slot is not named", !names.some((n) => /Supplemental/
 await sp.setContent(still(`<div data-type="AttachmentElement"><label for="9schInput">System Schematic</label><span class="text-danger" data-test-role="required-indicator"> * </span>${UPLOADED("9schInput", "zz-one-line.pdf")}</div>`));
 const after = await sweepEmptyRequiredControls(sp);
 check("sweep: an attached slot (now a disabled box with its file name) is not named", !after.empty.some((e) => /Schematic/.test(e.name)), JSON.stringify(after.empty));
+
+// [E] PR #395 review, blockers 3 and 4. Each layout both ways: must report / must not report.
+console.log("\n[E] a page legend's '*' is no slot's marker; styled radios and Browse-button file slots are swept");
+const tagged = async (): Promise<UploadSlot[]> => await sp.evaluate(`globalThis.__name = globalThis.__name || function (fn) { return fn; };\n(${tagUploadControls.toString()})(${requiredMarkNearInPage.toString()})`) as UploadSlot[];
+const LEGEND = `<p class="hint"><span class="text-danger">*</span> indicates a required field</p>`;
+// (3) the legend beside an "(optional)" slot, and beside a slot that says neither (no <form>).
+for (const heading of ["Additional Documents (optional)", "Other Documents"]) {
+  await sp.setContent(still(`<main><div class="panel">${LEGEND}<div class="slot"><div><label>${heading}</label></div><div><input type="file" id="f1"></div></div></div></main>`));
+  const t = await tagged();
+  check(`tagger: "${heading}" beside the page legend is NOT required`, t.length === 1 && t[0].required === false, JSON.stringify(t));
+  const s = await sweepEmptyRequiredControls(sp);
+  check(`sweep: "${heading}" beside the page legend is not a required blank`, s.empty.length === 0, JSON.stringify(s.empty));
+}
+// (3) the slot's OWN marker still counts beside a legend.
+await sp.setContent(still(`<main><div class="panel">${LEGEND}<div class="slot"><div><label>Other Documents</label><span class="text-danger"> * </span></div><div><input type="file" id="f1"></div></div></div></main>`));
+check("tagger: a slot with its own '*' beside the page legend IS required", (await tagged())[0]?.required === true, JSON.stringify(await tagged()));
+// (3) "(optional)" in the slot's label wins over a "*" in its block.
+await sp.setContent(still(`<main><div class="slot"><div><label>Extra Photos (optional)</label><span class="text-danger"> * </span></div><div><input type="file" id="f1"></div></div></main>`));
+check("tagger: '(optional)' in the slot's label wins over a '*' in its block", (await tagged())[0]?.required === false, JSON.stringify(await tagged()));
+
+// (4a) a required Yes/No group whose inputs are display:none, answered through sibling <label for> faces.
+const hiddenRadios = (star: boolean, checked: boolean, sectionHidden = false): string => `<form id="frm"><div class="sec"${sectionHidden ? ' style="display:none"' : ""}>
+  <div class="row"><div>Is there a back-up generator?${star ? ' <span class="text-danger">*</span>' : ""}</div>
+    <div><input class="sr" type="radio" id="hg1" name="hgen"${checked ? " checked" : ""}><label for="hg1">Yes</label>
+         <input class="sr" type="radio" id="hg2" name="hgen"><label for="hg2">No</label></div></div></div>
+  <div class="row"><label for="nm">Name *</label><input id="nm" value="filled"></div></form>`;
+const SR = `<style>.sr{display:none}</style>`;
+const sweepNames = async (html: string): Promise<string[]> => { await sp.setContent(still(SR + html)); return (await sweepEmptyRequiredControls(sp)).empty.map((e) => `${e.why}:${e.name}`); };
+let got = await sweepNames(hiddenRadios(true, false));
+check("sweep: a blank required group with display:none inputs and <label for> faces IS reported", got.some((n) => /radio-group:.*back-up generator/i.test(n)), JSON.stringify(got));
+got = await sweepNames(hiddenRadios(true, true));
+check("sweep: the same group answered (a hidden input checked) is NOT reported", !got.some((n) => /generator/i.test(n)), JSON.stringify(got));
+got = await sweepNames(hiddenRadios(false, false));
+check("sweep: the same group with no marker is NOT reported", !got.some((n) => /generator/i.test(n)), JSON.stringify(got));
+got = await sweepNames(hiddenRadios(true, false, true));
+check("sweep: the same group inside a display:none section is NOT reported", !got.some((n) => /generator/i.test(n)), JSON.stringify(got));
+
+// (4b) a required file slot whose input is display:none behind a Browse <button>.
+const hiddenFile = (star: boolean, listing = "", hint = ""): string => `<form id="frm2">
+  <div class="row"><div><label>System Schematic</label>${star ? ' <span class="text-danger">*</span>' : ""}${hint}</div>
+    <div><input class="sr" type="file" id="sch"><button type="button" onclick="document.getElementById('sch').click()">Browse</button>${listing}</div></div>
+  <div class="row"><label for="nm2">Name *</label><input id="nm2" value="filled"></div></form>`;
+got = await sweepNames(hiddenFile(true));
+check("sweep: an empty required file slot behind a Browse button IS reported, by its heading", got.some((n) => /^asterisk:System Schematic$/.test(n)), JSON.stringify(got));
+got = await sweepNames(hiddenFile(true, "", ` <small>(.pdf)</small>`));
+check("sweep: an accept hint '(.pdf)' is not an uploaded file: still reported", got.some((n) => /System Schematic/.test(n)), JSON.stringify(got));
+got = await sweepNames(hiddenFile(true, `<span class="fname">zz-one-line.pdf</span><button type="button">Remove</button>`));
+check("sweep: the same slot listing its uploaded file is NOT reported", !got.some((n) => /Schematic/.test(n)), JSON.stringify(got));
+got = await sweepNames(hiddenFile(false));
+check("sweep: the same slot with no marker is NOT reported", !got.some((n) => /Schematic/.test(n)), JSON.stringify(got));
 await ctx.close();
 
 await browser.close();

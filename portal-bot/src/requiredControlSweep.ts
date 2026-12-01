@@ -93,14 +93,27 @@ export function controlReadsUnanswered(el: Element): boolean {
  * reader that looked at the control, its label or its fieldset legend called both optional: the
  * questions were left unanswered, the schematic slot empty, and the sweep said nothing was blank.
  *
- * So: climb from the control through the ancestors that hold NO other answerable control (for a radio
- * or checkbox, its own group's mates do not count) — the block that is this control's and nobody
- * else's — and in each, look for a VISIBLE required marker: a leaf whose whole text is "*" or
- * "(required)", an element whose data-test-role / class names a required indicator, an
- * <abbr title="required">, a short caption ending in its asterisk ("Back-up generator? *"), or
- * aria-required on the block. The climb stops at the first ancestor that holds another control (that
- * is the form, not this field) and at <form> / <body>. A form's legend ("* means required", "fields
- * marked with an asterisk") is never a marker.
+ * So: climb from the control through its OWN block, and look for a VISIBLE required marker there: a
+ * leaf whose whole text is "*" or "(required)", an element whose data-test-role / class names a
+ * required indicator, an <abbr title="required">, a short caption ending in its asterisk ("Back-up
+ * generator? *"), or aria-required on the block.
+ *
+ * THE BLOCK IS THE SLOT'S HEADING AND NOTHING MORE (PR #395 review, blocker 3). A page legend
+ * "<p><span>*</span> indicates a required field</p>" sat beside an optional "Additional Documents
+ * (optional)" slot with no other control in between, and the first version of this climb read the
+ * legend's "*" as the slot's own marker. So:
+ *   - the control's FACE is not text: its own option labels (a radio's "Yes" / "No"), a picker face
+ *     (a label wrapping it, a "Browse" / "Choose file" label), every button (the Browse button, a "?"
+ *     help glyph), and anything display:none;
+ *   - the first ancestor with any text left fixes the slot's HEADING (its words);
+ *   - the climb stops (false) at the first ancestor that holds another control, or that adds a word
+ *     the heading does not have (a legend, a section title, the next field's caption), and at
+ *     <form> / <body>. Repeating the heading adds no word: a fieldset's visually hidden legend that
+ *     repeats the caption bare stays inside the block;
+ *   - a block whose text says "optional" is not required, whatever marker it carries; a block whose
+ *     text is notation talk ("indicates", "required field(s)", "asterisk", "denotes", "marked with",
+ *     "means required", "all fields") is a legend, never a marker.
+ * When unsure, false: the slot is left as the page's other readings say, for a person.
  *
  * SELF-CONTAINED ON PURPOSE, like controlReadsUnanswered: the sweep embeds its source and the upload
  * tagger is handed it, so it has no outer references, no nested functions and its regexes inline.
@@ -114,6 +127,19 @@ export function requiredMarkNearInPage(el: Element): boolean {
     const mates = (root as Document).querySelectorAll(`input[name="${CSS.escape(nm)}"]`);
     for (let i = 0; i < mates.length; i++) if (own.indexOf(mates[i]) < 0) own.push(mates[i]);
   }
+  // The control's face: an option's own label (radio / checkbox), a label wrapping the control, or a
+  // picker-face label ("Browse", "Choose file"). A file slot's <label for> that names the document is
+  // its heading, not its face.
+  const faces: Element[] = [];
+  for (let i = 0; i < own.length; i++) {
+    const lbls = (own[i] as HTMLInputElement).labels ? Array.from((own[i] as HTMLInputElement).labels as NodeListOf<HTMLLabelElement>) : [];
+    for (let j = 0; j < lbls.length; j++) {
+      const lt = String(lbls[j].textContent || "").replace(/\s+/g, " ").trim();
+      if (type === "radio" || type === "checkbox" || lbls[j].contains(own[i]) || !lt
+        || /^(browse|choose|select|upload|add|attach)\b[\w\s.]{0,24}$/i.test(lt)) faces.push(lbls[j]);
+    }
+  }
+  let heading: string[] | null = null;
   let anc: Element | null = el.parentElement;
   for (let depth = 0; anc && depth < 14; depth++, anc = anc.parentElement) {
     const tag = anc.tagName.toLowerCase();
@@ -122,23 +148,49 @@ export function requiredMarkNearInPage(el: Element): boolean {
     let foreign = false;
     for (let i = 0; i < ctrls.length; i++) if (own.indexOf(ctrls[i]) < 0) { foreign = true; break; }
     if (foreign) return false;
+    // What of this block is NOT the control or its face: elements skipped with every descendant.
+    const all = Array.from(anc.querySelectorAll("*"));
+    const skipped = new Set<Element>();
+    for (let i = 0; i < all.length; i++) {
+      const m = all[i];
+      const tg = m.tagName.toLowerCase();
+      const parentSkipped = !!m.parentElement && m.parentElement !== anc && skipped.has(m.parentElement);
+      if (parentSkipped || own.indexOf(m) >= 0 || faces.indexOf(m) >= 0
+        || /^(script|style|template|noscript|option|select|textarea|button)$/.test(tg)
+        || m.getAttribute("role") === "button"
+        || getComputedStyle(m).display === "none") skipped.add(m);
+    }
+    let text = "";
+    const walker = (anc.ownerDocument || document).createTreeWalker(anc, 4);
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+      const p = t.parentElement;
+      if (p && p !== anc && skipped.has(p)) continue;
+      text += ` ${t.nodeValue || ""}`;
+    }
+    text = text.replace(/\s+/g, " ").trim();
+    const words = text.toLowerCase().match(/[a-z0-9]+/g) || [];
+    if (heading === null) {
+      if (words.length) heading = words;
+    } else {
+      // Anything beyond the slot's own heading is not this slot's block: stop.
+      for (let i = 0; i < words.length; i++) if (heading.indexOf(words[i]) < 0) return false;
+    }
+    if (/\boptional\b/i.test(text)) return false;
+    if (/asterisk|marked with|indicat|denote|all fields|means required|required\s+fields?\b/i.test(text)) return false;
     if (anc.getAttribute("aria-required") === "true") return true;
-    const all = anc.querySelectorAll("*");
     for (let i = 0; i < all.length; i++) {
       const m = all[i] as HTMLElement;
-      if (own.indexOf(m) >= 0) continue;
+      if (skipped.has(m)) continue;
       const tg = m.tagName.toLowerCase();
-      if (tg === "script" || tg === "style" || tg === "template" || tg === "noscript" || tg === "option") continue;
       const hook = `${m.getAttribute("data-test-role") || ""} ${typeof m.className === "string" ? m.className : ""}`;
       const leaf = m.children.length === 0;
-      const text = leaf ? String(m.textContent || "").replace(/\s+/g, " ").trim() : "";
-      const mark = (leaf && (text === "*" || /^\(?required\)?$/i.test(text)))
+      const lt = leaf ? String(m.textContent || "").replace(/\s+/g, " ").trim() : "";
+      const mark = (leaf && (lt === "*" || /^\(?required\)?$/i.test(lt)))
         || /\brequired[-_]?(indicator|marker|mark|asterisk|star)\b/i.test(hook)
         || (tg === "abbr" && /required/i.test(m.getAttribute("title") || ""))
-        || (leaf && text.length <= 200 && /\S\s*\*$/.test(text) && !/asterisk|marked with|indicat|denote|all fields|means required/i.test(text));
+        || (leaf && lt.length <= 200 && /\S\s*\*$/.test(lt));
       if (!mark) continue;
-      const cs = getComputedStyle(m);
-      if (cs.display === "none" || cs.visibility === "hidden") continue;
+      if (getComputedStyle(m).visibility === "hidden") continue;
       return true;
     }
   }
@@ -266,6 +318,41 @@ const sweepInPage = (
       return !!r && (r.width > 0 || r.height > 0);
     };
 
+    // A HIDDEN FILE INPUT'S SLOT (PR #395 review, blocker 4). Many portals render the slot as a heading
+    // and a visible Browse <button> and keep the <input type=file> display:none, the button calling
+    // input.click(). The slot is what a person sees, so it is judged by its block: climb from the
+    // input through ancestors that hold no other control (never past <form> / <body>) to the first one
+    // with text that is not a button's (its heading). `face`: a visible button / label in that block.
+    const slotOf = (el: HTMLElement): { block: HTMLElement; text: string; face: boolean; listed: boolean } | null => {
+      let face = false;
+      let p = el.parentElement;
+      for (let depth = 0; p && depth < 6; depth++, p = p.parentElement) {
+        const tg = p.tagName.toLowerCase();
+        if (tg === "form" || tg === "body" || tg === "html") return null;
+        const others = Array.from(p.querySelectorAll("input:not([type=hidden]), select, textarea")).some((o) => o !== el);
+        if (others) return null;
+        const btns = Array.from(p.querySelectorAll('button, [role="button"], input[type="button"], label')) as HTMLElement[];
+        if (btns.some((b) => visible(b) && getComputedStyle(b).visibility !== "hidden")) face = true;
+        let text = "";
+        const walker = document.createTreeWalker(p, 4);
+        for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+          const host = t.parentElement;
+          if (host && host.closest('button, [role="button"], script, style, template, noscript')) continue;
+          text += ` ${t.nodeValue || ""}`;
+        }
+        text = text.replace(/\s+/g, " ").trim();
+        if (!text) continue;
+        // AN UPLOADED FILE THE PAGE LISTS IN THE SLOT: a file name ("plan-set.pdf", never an accept
+        // hint "(.pdf)"), or the listing's own Remove / Delete button. Never a Download / View button:
+        // a slot offers "Download template" before anything is attached.
+        const listed = /[A-Za-z0-9_)\]-]\.(pdf|docx?|xlsx?|csv|jpe?g|png|gif|tiff?|zip|dwg|dxf)\b/i.test(text)
+          || btns.some((b) => visible(b) && /^\s*(remove|delete)\b/i.test(b.innerText || b.getAttribute("aria-label") || ""));
+        return { block: p, text, face, listed };
+      }
+      return null;
+    };
+    const hiddenSlots = new Map<HTMLElement, { block: HTMLElement; text: string; face: boolean; listed: boolean }>();
+
     // ---- the controls in play -------------------------------------------------------
     const controls = (Array.from(document.querySelectorAll("input, select, textarea")) as HTMLElement[])
       .filter((el) => {
@@ -273,7 +360,15 @@ const sweepInPage = (
         if (["hidden", "submit", "button", "checkbox", "radio", "image", "reset"].includes(t)) return false;
         // A file input hidden behind its own visible Browse face (a styled <label> wrapping it) is a
         // slot a person sees: its face, not its own box, says it is on the page.
-        if (t === "file" && !visible(el)) { const face = el.closest("label"); return !!face && visible(face); }
+        if (t === "file" && !visible(el)) {
+          const face = el.closest("label");
+          if (face) return visible(face);
+          // ...or behind a Browse <button> in its slot block (slotOf, above).
+          const s = slotOf(el);
+          if (!s || !s.face || !visible(s.block)) return false;
+          hiddenSlots.set(el, s);
+          return true;
+        }
         return visible(el);
       });
 
@@ -449,6 +544,10 @@ const sweepInPage = (
     };
     const nameOf = (el: HTMLElement): string => {
       const { labelText, containerText } = captionOf(el);
+      // A hidden file slot behind a Browse button is named by its slot's heading (slotOf), not by the
+      // "Browse" face its own small container reads as.
+      const slot = hiddenSlots.get(el);
+      if (slot && !labelText) return slot.text;
       return labelText
         || (containerText && containerText.length <= 90 ? containerText : "")
         || el.getAttribute("aria-label")
@@ -474,6 +573,7 @@ const sweepInPage = (
       // everything this permit needs actually present — needs the denominator.
       {
         const seenName = (labelText
+          || (hiddenSlots.has(el) ? hiddenSlots.get(el)!.text : "")
           || (containerText && containerText.length <= 90 ? containerText : "")
           || el.getAttribute("aria-label") || el.getAttribute("name") || "").replace(/\s*\*\s*$/, "").replace(/\s+/g, " ").trim().slice(0, 70);
         if (seenName && !requiredSeen.includes(seenName)) requiredSeen.push(seenName);
@@ -481,6 +581,9 @@ const sweepInPage = (
 
       // "Filled" must mean filled — controlReadsUnanswered, the one reading.
       if (!unanswered(el)) continue;
+      // A hidden slot whose block lists an uploaded file is filled: an async-upload portal clears the
+      // input once the file is sent and shows the file name in the slot instead.
+      if (hiddenSlots.get(el)?.listed) continue;
 
       const handed = (handedTo.get(el) ?? []).map((h) => ({ next: h.next ? tidy(nameOf(h.next)) : "", unattributed: h.unattributed }));
       const isFile = el.tagName === "INPUT" && (el.getAttribute("type") || "").toLowerCase() === "file";
@@ -500,8 +603,12 @@ const sweepInPage = (
     // A single unchecked radio is not a blank; a group where nothing is checked is exactly
     // one. PGE's required "disconnect within 10 feet" pair sat unanswered while this sweep
     // reported a clean page.
+    // A STYLED GROUP (PR #395 review, blocker 4): the inputs display:none, each answered through a
+    // sibling <label for> face. The group is judged by its inputs' checked state whatever their own
+    // visibility, when a face a person sees is there. A group in a hidden section has no visible face
+    // and stays out, as before.
     const radios = (Array.from(document.querySelectorAll("input[type=radio]")) as HTMLInputElement[])
-      .filter((el) => visible(el) || !!el.closest("label"));
+      .filter((el) => visible(el) || !!el.closest("label") || Array.from(el.labels ?? []).some((l) => visible(l)));
     const groups = new Map<string, HTMLInputElement[]>();
     for (const r of radios) {
       const key = r.getAttribute("name") || (r.getAttribute("id") || "").replace(/_\d+$/, "");
