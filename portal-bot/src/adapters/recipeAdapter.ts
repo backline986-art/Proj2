@@ -7078,7 +7078,7 @@ export class RecipeAdapter extends BasePortalAdapter {
     }
     if (!answer) return undefined;
     const bound = step.field === "hasGenerator";
-    if (!bound && (step.field || !readsAsGeneratorPresenceQuestion(question, { yesNo: true }))) return undefined;
+    if (!bound && (step.field || !readsAsGeneratorPresenceQuestion(question))) return undefined;
     const has = parseHasGenerator(this.fieldValues.hasGenerator);
     if (has !== undefined && (answer === "yes") === has) return null;
     const shown = (question || "the back-up generator question").replace(/\s+/g, " ").trim().slice(0, 70);

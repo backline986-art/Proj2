@@ -56,14 +56,20 @@ const GENERATOR_DETAIL = new RegExp([
 /** The storage question is the battery predicate's (shared batteryControls), never this one: a
  *  question naming a battery / storage beside a generator is not answered from hasGenerator. */
 const STORAGE_TOO = /\b(?:batter(?:y|ies)|storage|ess)\b/i;
-/** A cue that the text ASKS WHETHER there is one: an "is there" / "do you have" opener, a presence /
- *  place word, a back-up / standby / emergency / portable qualifier, or a "(Y/N)" answer hint. */
-const PRESENCE_CUE = new RegExp([
-  String.raw`\b(?:is|are|will|was)\s+there\b`,
-  String.raw`\b(?:do|does|will)\s+(?:you|the|this|your|they|it)\b`,
-  String.raw`\b(?:have|has|own|owns|include[sd]?|installed|present|exists?|existing|in\s+place|on[-\s]?site|premises|property|at\s+(?:this|the)\s+(?:location|site|address|home|house|residence))\b`,
-  String.raw`\b(?:back-?\s?up|stand-?\s?by|emergency|portable|permanent|whole[-\s]?(?:home|house))\b`,
-  String.raw`\((?:y\s*\/\s*n|yes\s*\/\s*no)\)`,
+/** Words that certify or describe a generator already on the form ("UL 1741 certified", "listed",
+ *  "inverter-based", "anti-islanding") - a question about the generator, not whether there is one. */
+const GENERATOR_QUALITY = /\b(?:ul\s*\d+|certif\w*|listed|inverter[-\s]?based|anti[-\s]?islanding|protection|warranty)\b/i;
+/** THE GENERATOR IS INTRODUCED, NOT PRESUPPOSED. A presence question brings a generator in: "is there
+ *  a / any ... generator", "a / an / any / existing ... generator", a back-up / standby / emergency /
+ *  portable / permanent / whole-home generator, or a bare "Generator on site / present / installed".
+ *  "THE generator" + a predicate ("Will the generator be owned by...", "Is the generator UL 1741
+ *  certified?") and a heading that only names one ("Generator Information") presuppose a generator
+ *  - and on an interconnection form "the generator" is very often the PV system itself. */
+const INTRODUCED = new RegExp([
+  String.raw`\bthere\s+(?:be\s+)?(?:(?:an?|any)\s+)?(?:[\w-]+\s+){0,2}generators?\b`,
+  String.raw`\b(?:an?|any|existing)\s+(?:[\w-]+\s+){0,2}generators?\b`,
+  String.raw`\b(?:back-?\s?up|stand-?\s?by|emergency|portable|permanent|whole[-\s]?(?:home|house))\s+generators?\b`,
+  String.raw`^\W*generators?\s+(?:on[-\s]?site|on\s+(?:the\s+)?(?:premises|property|site)|present|installed|in\s+place|at\s+(?:this|the)\s+\w+)\b`,
 ].join("|"), "i");
 
 /**
@@ -75,22 +81,21 @@ const PRESENCE_CUE = new RegExp([
  *
  * Read on the QUESTION (the text before its first "?": "If yes, give its size" after it is the
  * follow-up), whitespace collapsed, a trailing asterisk / colon / ellipsis (a truncated caption)
- * dropped. It is the presence question when it names a generator, is not the solar system's own
- * "generator" wording, asks no detail of one (size / kW / make / model / fuel / type / connection) and
- * names no battery; and it either carries a presence cue, or `yesNo` says its answers are a bare
- * Yes / No (a radio pair labelled just "Yes" / "No", a Yes/No select), which a question naming a
- * generator and no detail of it can only be asking about its presence.
+ * dropped. It is the presence question when it INTRODUCES a generator (above), is not the solar
+ * system's own "generator" wording, asks no detail of one (size / kW / make / model / fuel / type /
+ * owner / connection / certification) and names no battery. Never widened by the answer shape: a
+ * Yes/No question that presupposes "the generator" is about that generator, and binding it to
+ * hasGenerator would answer it from the wrong fact (PR #395 re-check, Q1 follow-up).
  */
-export function readsAsGeneratorPresenceQuestion(question: unknown, opts: { yesNo?: boolean } = {}): boolean {
+export function readsAsGeneratorPresenceQuestion(question: unknown): boolean {
   const text = String(question ?? "").replace(/\s+/g, " ").replace(/(?:\s|\*|:|\.{3}|\u2026)+$/, "").trim();
   if (!text) return false;
   const q = text.includes("?") ? text.slice(0, text.indexOf("?")) : text;
-  if (!GENERATOR_WORD.test(q) || PV_GENERATOR.test(q) || GENERATOR_DETAIL.test(q) || STORAGE_TOO.test(q)) return false;
-  return PRESENCE_CUE.test(q) || opts.yesNo === true;
+  if (!GENERATOR_WORD.test(q) || PV_GENERATOR.test(q) || GENERATOR_DETAIL.test(q) || GENERATOR_QUALITY.test(q) || STORAGE_TOO.test(q)) return false;
+  return INTRODUCED.test(q);
 }
 
-/** The presence question read with no answer shape known (a caption alone): needs a presence cue.
- *  Kept as a `.test` object so every caller of the old regex reads the one function. */
+/** The presence question as a `.test` object, so every caller of the old regex reads the one function. */
 export const GENERATOR_PRESENCE_QUESTION: Pick<RegExp, "test"> = {
   test: (q: string): boolean => readsAsGeneratorPresenceQuestion(q),
 };

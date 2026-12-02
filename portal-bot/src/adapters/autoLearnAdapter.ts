@@ -15519,26 +15519,21 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     if (field.fieldType === "radio") {
       const question = choiceQuestionOf(field);
       if (!question) return null;
-      // A GENERATOR ANSWER IS NEVER RECORDED UNBOUND (PR #395 re-check, Q1). Its answers are a bare
-      // "Yes" / "No" (choiceQuestionOf only reads a bare-answer option), so a question that names a
-      // generator and no detail of it is the presence question whatever its wording. And it is asked
-      // of the text REPLAY will read as well - the step's recorded section - so a caption the group
-      // prompt missed cannot record a literal the replay's generator rule then never recognises.
+      // A GENERATOR ANSWER IS NEVER RECORDED UNBOUND (PR #395 re-check, Q1). The one shared reading
+      // (readsAsGeneratorPresenceQuestion) is asked of the group's question, and of the text REPLAY
+      // will read as well - the step's recorded section - so a caption the group prompt missed cannot
+      // record a literal the replay's generator rule then recognises only as a person's question. The
+      // section is read only when the group's own question names no generator: a question about
+      // "the generator" under a "Back-up Generator" heading is that question, not the presence one.
+      if (readsAsGeneratorPresenceQuestion(question)) return { key: "hasGenerator", question };
       const section = String(field.fingerprint?.section ?? "").replace(/\s+/g, " ").trim();
-      for (const q of [question, section]) {
-        if (q && readsAsGeneratorPresenceQuestion(q, { yesNo: true })) return { key: "hasGenerator", question: q };
-      }
+      if (section && !/\bgenerators?\b/i.test(question) && readsAsGeneratorPresenceQuestion(section)) return { key: "hasGenerator", question: section };
       if (batteryControlKind(question, { control: "radio", options: ["Yes", "No"] }) === "declaration") return { key: "hasBattery", question };
       return null;
     }
     if (field.fieldType === "select") {
       const question = String(field.label ?? "").replace(/\s+/g, " ").replace(/[\s*]+$/, "").trim();
-      // A Yes/No select (its real options all read as a yes or a no, placeholders aside) is the same
-      // bare-answer question; any other select needs the caption's own presence cue.
-      const opts = (field.options ?? []).map((o) => String(o ?? "").trim()).filter((o) => o && !/^(?:-+|select\b|choose\b|please\b)/i.test(o));
-      const yesNo = opts.length > 0 && opts.some((o) => readsAsYesAnswer(o)) && opts.some((o) => readsAsNoAnswer(o))
-        && opts.every((o) => readsAsYesAnswer(o) || readsAsNoAnswer(o));
-      if (question && readsAsGeneratorPresenceQuestion(question, { yesNo })) return { key: "hasGenerator", question };
+      if (question && readsAsGeneratorPresenceQuestion(question)) return { key: "hasGenerator", question };
     }
     return null;
   }

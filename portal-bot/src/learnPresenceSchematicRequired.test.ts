@@ -93,20 +93,19 @@ const GEN_MUST_EXCLUDE = [
   "Generator fuel type", "Backup generator kW rating", "Is there a generator disconnect within 10 feet?", "Generator type",
   "Generator owner", "Is the generator connected to the PV system?", "Generator interconnection agreement on file?",
   "How many generators are on site?", "PV generator output circuit", "Is there a battery backup system or generator?",
+  // A generator PRESUPPOSED ("the generator" + a predicate) or a heading that only names one - on an
+  // interconnection form "the generator" is often the PV system itself.
+  "Generator Information", "Generator Details", "Generator", "Generator?", "Is the generator UL 1741 certified?",
+  "Is the generator inverter-based?", "Does the generator have anti-islanding protection?",
+  "Will the generator be owned by the customer?", "Is the generator part of this application?",
 ];
-check("MUST-PASS: the presence question in the wordings portals use (caption alone)", () => {
+check("MUST-PASS: the presence question in the wordings portals use", () => {
   for (const q of GEN_MUST_PASS) assert.ok(readsAsGeneratorPresenceQuestion(q), q);
 });
-check("MUST-EXCLUDE: a question about a generator's size / make / model / fuel / type / connection is not presence", () => {
-  for (const q of GEN_MUST_EXCLUDE) {
-    assert.ok(!readsAsGeneratorPresenceQuestion(q), q);
-    assert.ok(!readsAsGeneratorPresenceQuestion(q, { yesNo: true }), `${q} (yes/no answers)`);
-  }
+check("MUST-EXCLUDE: a generator's details, a presupposed 'the generator', a heading naming one - not presence", () => {
+  for (const q of GEN_MUST_EXCLUDE) assert.ok(!readsAsGeneratorPresenceQuestion(q), q);
 });
-check("a bare-Yes/No question that names a generator and no detail is presence; without the answer shape it needs a cue", () => {
-  assert.ok(readsAsGeneratorPresenceQuestion("Generator", { yesNo: true }));
-  assert.ok(readsAsGeneratorPresenceQuestion("Generator?", { yesNo: true }));
-  assert.ok(!readsAsGeneratorPresenceQuestion("Generator"));
+check("a truncated caption still reads", () => {
   // A caption cut short with an ellipsis still reads.
   assert.ok(readsAsGeneratorPresenceQuestion("Is there a back-up generator on the prem\u2026"));
 });
@@ -217,7 +216,8 @@ check("an unbound generator select 'No' is the same answer (left on a silent job
   assert.equal(replayWith({ hasGenerator: "No" }).batteryRadioConflict(sel), null);
 });
 check("MUST-EXCLUDE: an unbound No on a generator DETAIL question is not the presence answer", () => {
-  for (const section of ["Is the generator connected to the PV system?", "Is there a generator disconnect within 10 feet?"]) {
+  for (const section of ["Is the generator connected to the PV system?", "Is there a generator disconnect within 10 feet?",
+    "Generator Information", "Is the generator UL 1741 certified?", "Will the generator be owned by the customer?"]) {
     assert.equal(replayWith({ hasGenerator: "" }).batteryRadioConflict(unboundGen(section)), null, section);
   }
 });
