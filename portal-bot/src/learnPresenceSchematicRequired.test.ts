@@ -16,7 +16,8 @@
 //
 // KILL: drop the schematic alternative from shared SLD_SLOT_LABEL → check 3 fails; put back a bare
 // `\bschematics?\b` there → the MUST-EXCLUDE schematic checks fail; make
-// generatorStatus return "no" on silence → check 1 fails; make idCss return `#${id}` → check 4 fails.
+// generatorStatus return "no" on silence → check 1 fails; make idCss return `#${id}` → check 4 fails;
+// drop the tail allowlist (the `...)*$` line) from SLD_SLOT_LABEL → the trade-AFTER checks fail.
 // Run: npx tsx portal-bot/src/learnPresenceSchematicRequired.test.ts
 import assert from "node:assert/strict";
 import { generatorStatus, GENERATOR_PRESENCE_QUESTION, parseHasGenerator, generatorFieldValue, readsAsGeneratorPresenceQuestion } from "../../shared/src/generatorStatus";
@@ -166,6 +167,32 @@ check("MUST-EXCLUDE: the rows origin/main gave stand (structural / inverter spec
   assert.equal(learnerType("Inverter System Schematic"), "inverter_spec");
   assert.equal(learnerType("Fire Sprinkler System Schematic"), undefined);
   assert.equal(learnerType("Mechanical System Schematic"), undefined);
+});
+// PR #395 re-check 2 (R1): a trade word AFTER the phrase names the slot just as one before it does.
+// The allowlist guards both sides; a label that goes on past the phrase with any other word is not
+// the one-line here, and roof framing keeps origin/main's structural row.
+const SLD_TAIL_MUST_PASS = ["System Schematic *", "System Schematic (PV)", "System Schematic - Solar", "PV Schematic - Required",
+  "System Schematic (required)", "Wiring Schematic:", "System Schematics", "System Schematic (PDF)", "Electrical System Schematic 2"];
+check("MUST-PASS: a schematic followed only by punctuation, an electrical qualifier or filler is the one-line, on both tables", () => {
+  for (const l of SLD_TAIL_MUST_PASS) {
+    assert.equal(learnerType(l), "sld", `learner: ${l}`);
+    assert.ok(requirementSlots(l).includes("sld"), `backend: ${l}`);
+  }
+});
+check("MUST-EXCLUDE: a trade / structural word AFTER 'system / wiring schematic' is never the one-line, on either table", () => {
+  const seps = [" - ", " (", " / ", ", ", " and ", " for "];
+  for (const t of OTHER_TRADES) for (const s of seps) for (const head of ["System Schematic", "Wiring Schematic", "PV Schematic"]) {
+    const l = `${head}${s}${t}${s === " (" ? ")" : ""}`;
+    assert.notEqual(learnerType(l), "sld", `learner: ${l}`);
+    assert.ok(!requirementSlots(l).includes("sld"), `backend: ${l}`);
+  }
+  for (const l of ["Wiring Schematic for EV Charger", "System Schematic (Battery Storage)", "System Schematics for Mechanical"]) {
+    assert.notEqual(learnerType(l), "sld", `learner: ${l}`);
+    assert.ok(!requirementSlots(l).includes("sld"), `backend: ${l}`);
+  }
+});
+check("MUST-EXCLUDE: roof framing after the phrase keeps origin/main's structural row (learner)", () => {
+  for (const l of ["System Schematic / Roof Framing Plan", "System Schematic and Roof Framing", "System Schematic, Roof Framing"]) assert.equal(learnerType(l), "structural", l);
 });
 
 console.log("[4] an id that is not a CSS identifier is never `#id`");

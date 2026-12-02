@@ -21,6 +21,14 @@
 // that is not on the allowlist - "Roof Framing", "Inverter", any trade - makes it NOT the one-line
 // here: the label goes to its own row ("Roof Framing ..." -> structural, "Inverter ..." ->
 // inverter_spec, as on origin/main), or to none, left for a person.
+// THE ALLOWLIST GUARDS BOTH SIDES (PR #395 re-check 2, R1). A trade or structural word AFTER the
+// phrase names the slot just as one before it does: "System Schematic / Roof Framing Plan",
+// "System Schematic - Plumbing", "System Schematic (Fire Sprinkler)", "Wiring Schematic for EV
+// Charger". So the phrase must also END the label: after it only punctuation, a number, the same
+// electrical qualifiers and filler, or "pdf" ("System Schematic *", "System Schematic (PV)",
+// "PV Schematic - Required"). Any other word after it - a trade, "and", "for", "storage" - and this
+// branch does not answer: the label goes to its own row (structural for roof framing, as on
+// origin/main) or to none, for a person.
 // And a label that says "schematic" AND names a site / plot / layout / mount / rack / attach /
 // structure is never the one-line, whatever else it says. A bare "Schematic" matches nothing here.
 //
@@ -28,6 +36,7 @@
 // Pure: no imports.
 
 const ELECTRICAL_QUALIFIER = String.raw`(?:pv|solar|photovoltaic|electrical|electric)`;
+const FILLER = String.raw`(?:upload|the|proposed|new|final|stamped|required)`;
 
 export const SLD_SLOT_LABEL = new RegExp(
   String.raw`^(?!(?=[\s\S]*\bschematics?\b)[\s\S]*\b(?:site|plot|layout|mount|rack|attach|structur))(?:`
@@ -42,8 +51,10 @@ export const SLD_SLOT_LABEL = new RegExp(
     String.raw`\belectrical\s+schematics?\b`,
   ].join("|") + ")"
   // A system / wiring / PV schematic: from the label's start, only allowlisted words before it.
-  + "|" + String.raw`[^a-z0-9]*(?:\d+[.)]?\s+)?(?:(?:upload|the|proposed|new|final|stamped|required)\s+)*`
+  + "|" + String.raw`[^a-z0-9]*(?:\d+[.)]?\s+)?(?:${FILLER}\s+)*`
   + String.raw`(?:(?:${ELECTRICAL_QUALIFIER}\s+)*(?:system|wiring)\s+schematics?\b|(?:${ELECTRICAL_QUALIFIER}\s+)+schematics?\b)`
+  // ...and only allowlisted words after it, to the label's end.
+  + String.raw`(?:[^a-z0-9]+|\d+|(?:${ELECTRICAL_QUALIFIER}|${FILLER}|pdf)\b)*$`
   + ")",
   "i",
 );
