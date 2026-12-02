@@ -138,6 +138,7 @@ await check("W3 a window left open is listed (job, track, why, since, site, leas
   const w = fakeWindow();
   trackOpenAdapter(dir, w.adapter, "proj-aaa|utility:", "review", "run-aaa");
   endPortalSession(dir, release, true);
+  try {
   const list = listOpenPortalWindows();
   assert.equal(list.length, 1, JSON.stringify(list));
   const row = list[0];
@@ -150,14 +151,17 @@ await check("W3 a window left open is listed (job, track, why, since, site, leas
   assert.ok(Number.isFinite(Date.parse(row.since)));
   const json = JSON.stringify(list);
   for (const bad of [tmp, "client-1", USER, USER.toLowerCase()]) assert.ok(!json.includes(bad), `MUST-EXCLUDE ${bad}: ${json}`);
-  await closeStagingBrowsersUnder(dir);
+  } finally {
+    // Always closed, so its login lease never outlives this check (a later check would wait on it).
+    await closeStagingBrowsersUnder(dir);
+  }
   assert.equal(listOpenPortalWindows().length, 0, "closed → off the list");
 });
 
 await check("W4 a run refused on a busy login names the job holding it (another profile's lease)", async () => {
   const dirA = path.join(tmp, "client-2", "utility", "tenant-a.permitsplatform.example");
   const dirB = path.join(tmp, "client-2", "utility", "tenant-b.permitsplatform.example");
-  const release = await beginPortalSession({ userDataDir: dirA, loginUrl: LOGIN, username: USER, owner: "proj-bbb|utility:" });
+  const release = await beginPortalSession({ userDataDir: dirA, loginUrl: LOGIN, username: USER, owner: "proj-bbb|utility:", waitMs: 1000 });
   try {
     const err = await beginPortalSession({ userDataDir: dirB, loginUrl: "https://tenant-b.permitsplatform.example/Account/Login", username: USER, owner: "proj-ccc|utility:", waitMs: 30 }).then(() => null, (e) => e as Error);
     assert.ok(err, "refused");
