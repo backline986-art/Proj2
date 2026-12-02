@@ -89,7 +89,7 @@ export function notCheckedRecord(input: CheckInput & { inputs: string[]; unconfi
   if (unread.length) {
     const what = unread.join("; ");
     parts.push(`${what} could not be read`);
-    actions.push(`Read ${what} off the sheet and enter ${plural(unread.length, "it", "them")}; the reader could not.`);
+    actions.push(`A person reads ${what} from the sheets; the reader could not.`);
   }
   if (absent.length || !parts.length) {
     const what = absent.length ? absent.join("; ") : "an input";
