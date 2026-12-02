@@ -2115,6 +2115,17 @@ app.post("/api/projects/:id/handoff-packet/send", asyncHandler(async (req, res) 
   res.json(result);
 }));
 
+// REMINDER SENT BY HAND (2026-12-01 "finish buttons"): a named person reminded the client about an
+// open ask outside Keelix. Under /api/projects/:id (the org scope guard 404s another org's project),
+// and the ask must be one of THIS project's open asks or it is a 404 too (rule 6). Sends nothing.
+app.post("/api/projects/:id/client-asks/:askId/reminder-by-hand", asyncHandler(async (req, res) => {
+  const projectId = String(req.params.id);
+  getProjectDetail(db, projectId); // 404 if missing
+  const by = await handActPerson(req, "record a reminder sent by hand");
+  const { recordAskReminderByHand } = await import("./clientRequestLinks");
+  res.json({ ok: true, ask: recordAskReminderByHand(db, projectId, String(req.params.askId), by) });
+}));
+
 app.get("/api/projects/:id/communication-drafts", (req, res) => {
   res.json(getProjectCommunicationDrafts(db, req.params.id));
 });

@@ -3583,7 +3583,10 @@ function clientAskLine(a) {
   const what = a.kind === "credentials" ? "Portal-login link" : "Intake link";
   const day = String(a.sentAt || "").slice(0, 10);
   const needs = Array.isArray(a.needs) && a.needs.length ? ` (${a.needs.slice(0, 3).join("; ")}${a.needs.length > 3 ? "; …" : ""})` : "";
-  const reminder = a.reminderAt ? ` Reminder ${a.reminderStatus === "sent" ? "sent" : `not sent (${a.reminderStatus || "unknown"})`} ${String(a.reminderAt).slice(0, 10)}.` : "";
+  // "by_hand": a person recorded sending the reminder outside Keelix — said as theirs, never as an email we sent.
+  const reminder = !a.reminderAt ? ""
+    : a.reminderStatus === "by_hand" ? ` Reminder sent by hand${a.reminderBy ? ` by ${a.reminderBy}` : ""} ${String(a.reminderAt).slice(0, 10)}.`
+    : ` Reminder ${a.reminderStatus === "sent" ? "sent" : `not sent (${a.reminderStatus || "unknown"})`} ${String(a.reminderAt).slice(0, 10)}.`;
   if (a.deliveryStatus === "sent") return `${what} sent to ${a.recipient} on ${day}${needs}.${reminder}`;
   if (a.deliveryStatus === "failed") return `${what} for ${a.recipient} could not be sent on ${day}${needs}: see the project's communications and send it by hand.`;
   return `${what} drafted for ${a.recipient} on ${day}${needs}: email is not set up, so nothing left; send it by hand from the project's communications.`;
@@ -3631,7 +3634,12 @@ function nextStepBannerHtml(step, ctx) {
     // THE LINKS THE SERVER EMAILED THE CLIENT (#488): "Sent to <contact> on <date>", or why it did
     // not leave. esc() on every value.
     + (asks.length
-      ? `<ul class="next-step-whys next-step-client-asks">${asks.map((a) => `<li>${esc(clientAskLine(a))}</li>`).join("")}</ul>`
+      ? `<ul class="next-step-whys next-step-client-asks">${asks.map((a) => `<li>${esc(clientAskLine(a))}${
+        // REMINDER SENT BY HAND (2026-12-01 "finish buttons"): only for an ask that reached the client
+        // and has no reminder on record yet — the same refusals the server applies.
+        a.id && a.deliveryStatus === "sent" && !a.reminderAt
+          ? ` <button type="button" class="linklike" data-ask-reminder-by-hand="${esc(a.id)}" title="Record that you reminded the client yourself (call, your own email). Sends nothing; the automatic reminder will not repeat it.">Reminder sent by hand</button>`
+          : ""}</li>`).join("")}</ul>`
       : "")
     + provisional
     + `</span>`;
@@ -3754,6 +3762,9 @@ function renderNextStep() {
     banner.querySelectorAll("button[data-confirm-record]").forEach((b) => {
       const cand = cands[Number(b.dataset.confirmRecord)];
       if (cand) b.addEventListener("click", () => confirmRecordCandidate(cand, b));
+    });
+    banner.querySelectorAll("button[data-ask-reminder-by-hand]").forEach((b) => {
+      b.addEventListener("click", () => recordAskReminderByHand(b.dataset.askReminderByHand, b));
     });
     return;
   }
@@ -11712,6 +11723,25 @@ async function captureConfirmation(event) {
     }),
   });
   await afterConfirmationCaptured();
+}
+
+// REMINDER SENT BY HAND (2026-12-01 "finish buttons"): a named person reminded the client about an
+// open ask outside Keelix. Sends nothing; the server stamps the ask's one reminder as theirs.
+async function recordAskReminderByHand(askId, button) {
+  if (!state.selectedProjectId || !askId) return;
+  const by = namedPersonConsent(await authForDecision(), "Record that you reminded the client yourself (a call, your own email)? Keelix sends nothing, and its automatic reminder will not repeat it.", "sent the reminder", "a reminder sent by hand is recorded under a person's name");
+  if (by == null) return;
+  if (button) button.disabled = true;
+  try {
+    await api(`/api/projects/${encodeURIComponent(state.selectedProjectId)}/client-asks/${encodeURIComponent(askId)}/reminder-by-hand`, {
+      method: "POST", body: JSON.stringify({ by }),
+    });
+    await selectProject(state.selectedProjectId);
+    showMessage("Reminder recorded as sent by hand. Nothing was sent by Keelix.", "info");
+  } catch (err) {
+    showMessage(err.message || "Could not record the reminder.", "error");
+    if (button) button.disabled = false;
+  }
 }
 
 // A person confirmed a record number read off the portal after their submit (#400, the next-step

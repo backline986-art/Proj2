@@ -66,7 +66,9 @@ import { trackSafeUrl } from "./portalChannel";
 import { WAITING_ON_BILL_ISSUE_TYPE } from "./qc";
 import { getProjectDetail } from "./repository";
 import { getSubmittalTracks, requiredTracks, trackHasFiling } from "./submittalTracks";
-import type { RecipeStageGap } from "../../shared/src/types";
+import type { ClientAskSent, RecipeStageGap } from "../../shared/src/types";
+import { clientAsksForProject, PROJECT_OPEN_ASKS_WHERE } from "./clientAsks";
+import { HttpError } from "./httpError";
 
 const ACTOR = "client-request-links";
 /** Where the chain may have stopped for an ask to go out (see WHEN above). */
@@ -591,4 +593,38 @@ export async function remindClientRequests(db: AppDb, opts: ClientRequestOptions
     logger.warn("client-requests", `client request reminders failed: ${err instanceof Error ? err.message : String(err)}`);
   }
   return result;
+}
+
+/**
+ * REMINDER SENT BY HAND (2026-12-01 "finish buttons"): a named person reminded the client about an
+ * open ask OUTSIDE Keelix (a call, their own email). Stamps the ask's one reminder as theirs
+ * (reminder_at, reminder_status 'by_hand', reminder_by), so the automatic reminder — which picks only
+ * asks with reminder_at = '' — never repeats it. Sends nothing.
+ *
+ * Only this project's own open asks (PROJECT_OPEN_ASKS_WHERE, the banner's read): anything else is a
+ * 404 (rule 6). Refuses (409) an ask whose first email never left (a draft or a failed send is not
+ * a reminder's to follow) and one already reminded.
+ */
+export function recordAskReminderByHand(db: AppDb, projectId: string, askId: string, by: string, now: Date = new Date()): ClientAskSent {
+  const name = String(by ?? "").trim().slice(0, 120);
+  if (!name) throw new HttpError(400, "A reminder sent by hand is recorded under a person's name.");
+  const project = db.get<{ client_id?: string }>("SELECT client_id FROM projects WHERE id = ?", [projectId]);
+  if (!project) throw new HttpError(404, "Project not found.");
+  const ask = db.get<{ id: string; kind: string; delivery_status: string; reminder_at: string }>(
+    `SELECT id, kind, delivery_status, reminder_at FROM client_request_sends WHERE id = ? AND ${PROJECT_OPEN_ASKS_WHERE}`,
+    [askId, projectId, String(project.client_id ?? "")],
+  );
+  if (!ask) throw new HttpError(404, "No open ask of the client with that id on this project.");
+  if (ask.delivery_status !== "sent") {
+    throw new HttpError(409, "This ask never reached the client (it is a draft or its send failed), so there is nothing to remind them of yet: send the ask itself first.");
+  }
+  if (ask.reminder_at) throw new HttpError(409, "A reminder for this ask is already on record.");
+  db.run(
+    "UPDATE client_request_sends SET reminder_at = ?, reminder_status = 'by_hand', reminder_by = ? WHERE id = ?",
+    [now.toISOString(), name, ask.id],
+  );
+  addAuditLog(db, projectId, "human", name, "client.ask_reminder_by_hand", { askId: ask.id, kind: ask.kind });
+  const out = clientAsksForProject(db, projectId).find((a) => a.id === ask.id);
+  if (!out) throw new HttpError(500, "The reminder was recorded but the ask could not be read back.");
+  return out;
 }

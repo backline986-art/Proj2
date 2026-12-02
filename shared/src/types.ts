@@ -1248,6 +1248,9 @@ export interface NextStep {
 }
 /** One automatic ask of the client that is still open (clientRequestLinks.ts, client_request_sends). */
 export interface ClientAskSent {
+  /** The ask's own row (client_request_sends.id) — what "Reminder sent by hand" names. Optional so
+   *  hand-built answers stay valid. */
+  id?: string;
   kind: "intake" | "credentials";
   /** The address it went to (the client's updates inbox, else its business email). */
   recipient: string;
@@ -1258,7 +1261,10 @@ export interface ClientAskSent {
   /** What was asked, as plain labels (never a value). */
   needs: string[];
   reminderAt?: string;
+  /** "sent" | "draft" | "failed" for the automatic reminder; "by_hand" when a person recorded that
+   *  they sent the reminder outside Keelix (reminderBy names them). */
   reminderStatus?: string;
+  reminderBy?: string;
 }
 /** One record number a person may confirm (NextStep.recordCandidates). */
 export interface SubmitCaptureCandidate {
