@@ -218,14 +218,19 @@ function withheldNumber(project: ProjectRecord, key: string): number | null {
  * breaker read and withheld on 6 of 12 jobs, and the 125 % and ampacity checks then never ran while
  * the record blamed the plans. An unconfirmed input is never document-stated, so it only ever warns.
  */
-function readInput(project: ProjectRecord, sheetText: string, key: ElectricalSizingInputKey): ElectricalSizingInput | null {
-  const parsed = snapshotNumber(project, key);
+/** Every value the sheets state for `key` under its label. */
+function statedValues(project: ProjectRecord, sheetText: string, key: ElectricalSizingInputKey): number[] {
   // THE PV OUTPUT OCPD IS STATED BY METHOD (#415): on a supply-side / feeder tap the PV disconnect's
   // fuses are the device the sheets state; "30A/2P PV BREAKER" (the pole count between) is stated too.
-  const stated = [
+  return [
     ...(READERS[key]?.(sheetText) ?? []),
     ...(key === "pvBreaker" ? statedPvOcpdAmps(sheetText, interconnectionKind(`${project.interconnectionMethod ?? ""}\n${String(project.parserSnapshot?.interco ?? "")}`)) : []),
   ];
+}
+
+function readInput(project: ProjectRecord, sheetText: string, key: ElectricalSizingInputKey): ElectricalSizingInput | null {
+  const parsed = snapshotNumber(project, key);
+  const stated = statedValues(project, sheetText, key);
   if (parsed != null) return { key, value: parsed, documentStated: stated.some((v) => same(v, parsed)) };
   const distinct = [...new Set(stated)];
   if (distinct.length === 1) return { key, value: distinct[0], documentStated: true };
@@ -240,7 +245,7 @@ function readInput(project: ProjectRecord, sheetText: string, key: ElectricalSiz
  * ("unconfirmed"), or nothing states it ("not_on_plans").
  */
 function missingWhy(project: ProjectRecord, sheetText: string, key: ElectricalSizingInputKey): NotCheckedReason {
-  if (new Set(READERS[key]?.(sheetText) ?? []).size > 1) return "unreadable";
+  if (new Set(statedValues(project, sheetText, key)).size > 1) return "unreadable";
   if (withheldReading(project.parserSnapshot as Record<string, unknown> | undefined, key) != null) return "unconfirmed";
   return "not_on_plans";
 }
