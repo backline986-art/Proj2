@@ -2396,11 +2396,13 @@ export function resolveRecipeFieldValues(
     // a placeholder model ("N/A") is not a battery, and a real model or a quantity outranks a bare
     // hasBattery "No" — the design evidence is the plan set (operator ruling on #256).
     energySource: batteryStatus(snapshotFlat as Record<string, unknown>) === "yes" ? "Solar PV and Battery" : "Solar PV",
-    // IS THERE A BACK-UP GENERATOR? (shared generatorStatus — the learner's answer to a portal's
-    // "Is there a back-up generator?" and replay's, from the one reading). "Yes" / "No" when the job
-    // says so (a flag, a generator on file, or the plan set's own "no generator"), "" when it does
-    // not — a person answers then, never a guessed No. ALWAYS emitted, so a step bound to it is never
-    // a dead binding. Read from the WHOLE snapshot: the plan set's note texts are past the flat cut.
+    // IS THERE A BACK-UP GENERATOR? (shared generatorStatus - the learner's answer to a portal's
+    // "Is there a back-up generator?" and replay's, from the one reading). "Yes" / "No" only from the
+    // job's STRUCTURED facts (an explicit hasGenerator-style flag, or a generator make / model / size
+    // on file); free text - plan-set notes included - never answers, so "" whenever the job does not
+    // say, and a person answers then, never a guessed No. No intake writes those keys yet, so in
+    // practice this is "" today. ALWAYS emitted, so a step bound to it is never a dead binding. Read
+    // from the WHOLE snapshot, as generatorStatus is written for.
     hasGenerator: generatorFieldValue(generatorStatus(snapshot as Record<string, unknown>)),
     // PER-JOB PORTAL ANSWERS, resolved above. ALWAYS emitted — even empty — so
     // deadFieldBindings sees the keys as resolvable (an empty value for THIS project is

@@ -19,7 +19,7 @@
 // generatorStatus return "no" on silence → check 1 fails; make idCss return `#${id}` → check 4 fails.
 // Run: npx tsx portal-bot/src/learnPresenceSchematicRequired.test.ts
 import assert from "node:assert/strict";
-import { generatorStatus, GENERATOR_PRESENCE_QUESTION, parseHasGenerator, generatorFieldValue } from "../../shared/src/generatorStatus";
+import { generatorStatus, GENERATOR_PRESENCE_QUESTION, parseHasGenerator, generatorFieldValue, readsAsGeneratorPresenceQuestion } from "../../shared/src/generatorStatus";
 import { idCss, usableCss } from "../../shared/src/recipeSelector";
 import { UPLOAD_LABEL_PATTERNS } from "./adapters/autoLearnAdapter";
 import { requirementSlots } from "../../backend/src/requirementSlots";
@@ -80,6 +80,35 @@ check("never the solar system's own generator wording", () => {
   for (const q of ["Customer generator name", "Is the customer-generator facility new?", "Method of Generation", "Generating facility capacity (kW)", "Is there a battery backup system?"]) {
     assert.ok(!GENERATOR_PRESENCE_QUESTION.test(q), q);
   }
+});
+// PR #395 re-check Q1: the common wordings the first regex missed, and the ones it must keep out.
+const GEN_MUST_PASS = [
+  "Do you have a back-up generator?", "Do you have a standby generator on site?", "Back-up generator (Y/N)", "Generator on site?",
+  "Is a generator installed at this location?", "Does the customer have a backup generator?", "Is there an existing generator?",
+  "Is there a stand-by generator?", "Portable generator on the premises? *", "Generator present (Yes/No)",
+  "Is there a back-up generator? If yes, provide its size in kW.", "Do you own a whole-home generator?",
+];
+const GEN_MUST_EXCLUDE = [
+  "Generator size (kW)", "Back-up generator size (kW)", "Standby generator manufacturer", "Generator make", "Generator model",
+  "Generator fuel type", "Backup generator kW rating", "Is there a generator disconnect within 10 feet?", "Generator type",
+  "Generator owner", "Is the generator connected to the PV system?", "Generator interconnection agreement on file?",
+  "How many generators are on site?", "PV generator output circuit", "Is there a battery backup system or generator?",
+];
+check("MUST-PASS: the presence question in the wordings portals use (caption alone)", () => {
+  for (const q of GEN_MUST_PASS) assert.ok(readsAsGeneratorPresenceQuestion(q), q);
+});
+check("MUST-EXCLUDE: a question about a generator's size / make / model / fuel / type / connection is not presence", () => {
+  for (const q of GEN_MUST_EXCLUDE) {
+    assert.ok(!readsAsGeneratorPresenceQuestion(q), q);
+    assert.ok(!readsAsGeneratorPresenceQuestion(q, { yesNo: true }), `${q} (yes/no answers)`);
+  }
+});
+check("a bare-Yes/No question that names a generator and no detail is presence; without the answer shape it needs a cue", () => {
+  assert.ok(readsAsGeneratorPresenceQuestion("Generator", { yesNo: true }));
+  assert.ok(readsAsGeneratorPresenceQuestion("Generator?", { yesNo: true }));
+  assert.ok(!readsAsGeneratorPresenceQuestion("Generator"));
+  // A caption cut short with an ellipsis still reads.
+  assert.ok(readsAsGeneratorPresenceQuestion("Is there a back-up generator on the prem\u2026"));
 });
 
 console.log("[3] a schematic slot is the one-line, on both tables");
@@ -142,6 +171,27 @@ check("a job WITH a generator: the learn job's No is left for a person, named", 
 });
 check("a job silent about one: the recorded answer is NEVER replayed (no guessed No)", () => {
   assert.match(String(replayWith({ hasGenerator: "" }).batteryRadioConflict(genStep("No"))), /does not say whether it has a back-up generator$/);
+});
+// PR #395 re-check Q1: a recipe recorded with the generator answer UNBOUND (before the learner bound
+// it, or a caption its reading missed) is the same answer: ticked only when it is this job's.
+const unboundGen = (section: string, label = "No"): RecipeStep =>
+  ({ action: "check", phase: "fill", note: label, selector: { label }, fingerprint: { section } } as RecipeStep);
+for (const section of ["Is there a back-up generator?", "Do you have a back-up generator? *", "Generator on site?", "Back-up generator (Y/N)", "Do you have a standby generator on the prem\u2026"]) {
+  check(`unbound "${section}" No: never replayed onto a job WITH a generator, or one silent about it`, () => {
+    assert.match(String(replayWith({ hasGenerator: "Yes" }).batteryRadioConflict(unboundGen(section))), /has a back-up generator$/);
+    assert.match(String(replayWith({ hasGenerator: "" }).batteryRadioConflict(unboundGen(section))), /does not say whether it has a back-up generator$/);
+    assert.equal(replayWith({ hasGenerator: "No" }).batteryRadioConflict(unboundGen(section)), null);
+  });
+}
+check("an unbound generator select 'No' is the same answer (left on a silent job)", () => {
+  const sel = { action: "select", phase: "fill", value: "No", note: "Back-up generator?", selector: { label: "Back-up generator?" } } as RecipeStep;
+  assert.match(String(replayWith({ hasGenerator: "" }).batteryRadioConflict(sel)), /does not say whether/);
+  assert.equal(replayWith({ hasGenerator: "No" }).batteryRadioConflict(sel), null);
+});
+check("MUST-EXCLUDE: an unbound No on a generator DETAIL question is not the presence answer", () => {
+  for (const section of ["Is the generator connected to the PV system?", "Is there a generator disconnect within 10 feet?"]) {
+    assert.equal(replayWith({ hasGenerator: "" }).batteryRadioConflict(unboundGen(section)), null, section);
+  }
 });
 check("MUST-EXCLUDE: an unbound No on another question is not touched by the generator rule", () => {
   const other = { action: "check", phase: "fill", note: "No", selector: { label: "No" }, fingerprint: { section: "Have you submitted a pre-application?" } } as RecipeStep;

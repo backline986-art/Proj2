@@ -115,7 +115,7 @@ import { isCompanyIdentityLabel } from "../../../shared/src/companyFacts";
 import { licenceKeyForLabel } from "../../../shared/src/licenceKinds";
 import { completionEvidence, labelWords } from "../../../shared/src/portalSafety";
 import { bareAnswerPolarity, batteryControlKind, batteryControlOfStep, batteryDeclarationAnswer, batteryQuestionTextOfStep, parseHasBattery } from "../../../shared/src/batteryControls";
-import { parseHasGenerator } from "../../../shared/src/generatorStatus";
+import { parseHasGenerator, readsAsGeneratorPresenceQuestion } from "../../../shared/src/generatorStatus";
 import { imageToPdfBytes, shouldConvertToPdf } from "../imageToPdf";
 import { removeUploadStaging, uploadPayloadFor, type PreparedUpload } from "./uploadPayload";
 import { attachmentTypeFor, isDocumentTypeList } from "./attachmentTypes";
@@ -7057,18 +7057,40 @@ export class RecipeAdapter extends BasePortalAdapter {
    *  position — the recipe never recorded that control. A project silent about its battery replays the
    *  recorded tick (and the hand-off lists it as the learn's answer). Returns the reason to leave it,
    *  or null to tick it. */
+  /** A BACK-UP GENERATOR ANSWER IS TICKED ONLY WHEN IT IS THIS JOB'S (the learner binds it: shared
+   *  generatorStatus). The recorded answer replays only when the job's hasGenerator agrees with it; a
+   *  job that does not say whether it has one leaves the question for a person, never the learn job's
+   *  "No". BOUND OR NOT (PR #395 re-check, Q1): a recipe recorded before the learner bound it - or one
+   *  whose caption the learner's reading missed - carries the answer as an UNBOUND literal, a check on
+   *  a radio labelled just "Yes" / "No" whose section is the question, or a select whose value is a
+   *  bare Yes / No; when that question reads as the generator presence question (the one shared
+   *  readsAsGeneratorPresenceQuestion) it is the same answer and is treated the same.
+   *  undefined = not a generator answer; null = tick it; a string = the reason it is left. */
+  private generatorAnswerConflict(step: RecipeStep): string | null | undefined {
+    let answer: "yes" | "no" | null = null;
+    let question = "";
+    if (step.action === "check") {
+      answer = bareAnswerPolarity(step.selector?.label || step.note);
+      question = String(step.fingerprint?.section ?? "");
+    } else if (step.action === "select" && !step.field) {
+      answer = bareAnswerPolarity(step.value);
+      question = String(step.selector?.label || step.note || "");
+    }
+    if (!answer) return undefined;
+    const bound = step.field === "hasGenerator";
+    if (!bound && (step.field || !readsAsGeneratorPresenceQuestion(question, { yesNo: true }))) return undefined;
+    const has = parseHasGenerator(this.fieldValues.hasGenerator);
+    if (has !== undefined && (answer === "yes") === has) return null;
+    const shown = (question || "the back-up generator question").replace(/\s+/g, " ").trim().slice(0, 70);
+    const recorded = String((step.action === "select" ? step.value : step.selector?.label || step.note) ?? "").trim();
+    return `left "${shown}" for a person - the recorded answer "${recorded}" was the learn job's, and this project ${has === undefined ? "does not say whether it has a back-up generator" : has ? "has a back-up generator" : "has no back-up generator"}`;
+  }
+
   private batteryRadioConflict(step: RecipeStep): string | null {
+    const generator = this.generatorAnswerConflict(step);
+    if (generator !== undefined) return generator;
     if (step.action !== "check") return null;
     const answer = bareAnswerPolarity(step.selector?.label || step.note);
-    // A BACK-UP GENERATOR QUESTION BOUND TO THE JOB (the learner binds it: shared generatorStatus). The
-    // recorded option is ticked only when it is THIS job's answer; a job that does not say whether it
-    // has one leaves the question for a person — never the learn job's "No".
-    if (answer && step.field === "hasGenerator") {
-      const has = parseHasGenerator(this.fieldValues.hasGenerator);
-      if (has !== undefined && (answer === "yes") === has) return null;
-      const question = String(step.fingerprint?.section ?? "the back-up generator question").replace(/\s+/g, " ").trim().slice(0, 70);
-      return `left "${question}" for a person — the recorded answer "${String(step.selector?.label || step.note).trim()}" was the learn job's, and this project ${has === undefined ? "does not say whether it has a back-up generator" : has ? "has a back-up generator" : "has no back-up generator"}`;
-    }
     if (!answer || (this.batteryKindOf(step) !== "declaration" && step.field !== "hasBattery")) return null;
     const hasBattery = this.projectHasBattery();
     if (hasBattery === undefined || (answer === "yes") === hasBattery) return null;

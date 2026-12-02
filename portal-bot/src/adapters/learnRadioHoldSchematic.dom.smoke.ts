@@ -79,11 +79,12 @@ const UPLOADED = (id: string, name: string): string => `
 // `withLocked`: the page with the question whose widget keeps no answer (job-says), or without it
 // (job-silent), so that run's ONLY blank is the generator question — and with the sweep extension
 // killed its misses come back EMPTY, the false "none blank" of the live run.
-const FORM = (withLocked: boolean): string => `
+// `genQ`: the generator question's wording ([F] asks it the ways portals do; default GENERATOR_Q).
+const FORM = (withLocked: boolean, genQ = GENERATOR_Q): string => `
   <h2>System Details</h2>
   ${question("Xq", "g_export", EXPORT_Q)}
   ${question("7b", "g_battery", BATTERY_Q)}
-  ${question("4g", "g_generator", GENERATOR_Q)}
+  ${question("4g", "g_generator", genQ)}
   ${withLocked ? question("Lk", "g_locked", LOCKED_Q) : ""}
   ${slot("9schInput", "System Schematic", true)}
   ${slot("SitePlanInput", "Site Plan diagram", true)}
@@ -92,7 +93,7 @@ const FORM = (withLocked: boolean): string => `
 
 const REVIEW = `<h2>Review</h2><p>Please review your application before submitting.</p><button id="submit" type="button">Submit Application</button>`;
 
-const PAGE = (withLocked: boolean): string => `<!doctype html><html><head><title>Edit Project</title><style>
+const PAGE = (withLocked: boolean, genQ = GENERATOR_Q): string => `<!doctype html><html><head><title>Edit Project</title><style>
   body { font: 14px sans-serif; padding: 16px }
   .visually-hidden { position: absolute !important; width: 1px !important; height: 1px !important; overflow: hidden !important; clip: rect(0,0,0,0) !important; white-space: nowrap !important }
   .invisible { visibility: hidden }
@@ -147,12 +148,16 @@ const PAGE = (withLocked: boolean): string => `<!doctype html><html><head><title
       window.__step = 2;
     });
   }
-  document.getElementById('app').innerHTML = ${JSON.stringify(FORM(withLocked))};
+  document.getElementById('app').innerHTML = ${JSON.stringify(FORM(withLocked, genQ))};
   window.__step = 1;
   wire();
 </script></body></html>`;
 
-const server = http.createServer((req, res) => { res.writeHead(200, { "Content-Type": "text/html" }); res.end(PAGE(!String(req.url ?? "").startsWith("/nolock"))); });
+const server = http.createServer((req, res) => {
+  res.writeHead(200, { "Content-Type": "text/html" });
+  const url = new URL(String(req.url ?? "/"), "http://x");
+  res.end(PAGE(!url.pathname.startsWith("/nolock"), url.searchParams.get("gq") ?? GENERATOR_Q));
+});
 await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
 const port = (server.address() as { port: number }).port;
 const base = `http://127.0.0.1:${port}`;
@@ -245,6 +250,36 @@ check("the schematic slot is read as REQUIRED (its asterisk sits beside its head
 console.log("\n[D] the required sweep counts radio groups and file slots; never 'none blank' while one is");
 check("job-silent: its ONE blank, the unanswered generator question, is the whole list of required misses", JSON.stringify(misses(silent.result)) === JSON.stringify([GENERATOR_Q]), JSON.stringify(misses(silent.result)));
 check("job-silent: the run is not reported as free of required blanks", misses(silent.result).length > 0, JSON.stringify(misses(silent.result)));
+
+// [F] PR #395 re-check Q1: the generator question asked the other ways portals ask it. Each wording:
+// a job with no generator records its No BOUND to hasGenerator; a job silent about one ticks nothing,
+// records nothing and names the question as a required miss. MUST-EXCLUDE: a Yes/No question that
+// names a generator but asks how it is CONNECTED is not the presence question - never bound to
+// hasGenerator (the planner's answer stands, as it does for any other question).
+console.log("\n[F] the generator presence question in other wordings; a non-presence generator question is not one");
+const WORDINGS = ["Do you have a back-up generator?", "Do you have a standby generator on site?", "Back-up generator (Y/N)", "Generator on site?"];
+const NOT_PRESENCE = "Is the generator connected to the PV system?";
+const genRuns = await Promise.all([
+  ...WORDINGS.flatMap((q, i) => [
+    learnOn(`w${i}-says`, { hasBattery: false, hasGenerator: false }, `/nolock?gq=${encodeURIComponent(q)}`),
+    learnOn(`w${i}-silent`, { hasBattery: false }, `/nolock?gq=${encodeURIComponent(q)}`),
+  ]),
+  learnOn("np-silent", { hasBattery: false }, `/nolock?gq=${encodeURIComponent(NOT_PRESENCE)}`),
+]);
+WORDINGS.forEach((q, i) => {
+  const says = genRuns[i * 2];
+  const silentRun = genRuns[i * 2 + 1];
+  const g = stepFor(says.result, "4gInput_2");
+  check(`"${q}": a job with no generator records its No bound to hasGenerator`, says.checked.g_generator === "No" && g?.field === "hasGenerator", `left checked: ${JSON.stringify(says.checked)}; step: ${JSON.stringify(g ?? null)}`);
+  check(`"${q}": a job silent about one ticks nothing and records no generator answer`, !silentRun.checked.g_generator && !stepFor(silentRun.result, "4gInput_"), `left checked: ${JSON.stringify(silentRun.checked)}; steps: ${JSON.stringify(checks(silentRun.result).map((s) => s.selector))}`);
+  check(`"${q}": a job silent about one names the question as a required miss`, misses(silentRun.result).some((m) => /generator/i.test(m)), JSON.stringify(misses(silentRun.result)));
+});
+{
+  const np = genRuns[WORDINGS.length * 2];
+  const npSteps = checks(np.result).filter((s) => JSON.stringify(s.selector ?? {}).includes("4gInput_"));
+  check(`MUST-EXCLUDE "${NOT_PRESENCE}": never bound to hasGenerator`, !npSteps.some((s) => s.field === "hasGenerator"), JSON.stringify(npSteps));
+  check(`MUST-EXCLUDE "${NOT_PRESENCE}": the planner's answer stands (not left for a person as a presence question)`, np.checked.g_generator === "No", `left checked: ${JSON.stringify(np.checked)}`);
+}
 
 // The readers, on still pages: the tagger's required reading, and THE sweep (replay's too).
 const ctx = await browser.newContext();

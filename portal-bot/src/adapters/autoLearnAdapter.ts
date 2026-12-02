@@ -68,7 +68,7 @@ export interface ContinueDraft {
 }
 import { PORTAL_SAFETY_GLOBAL, PORTAL_SAFETY_IN_PAGE_SOURCE, isAutocompleteWidgetClass, isESignatureStep, isFinalSubmitControl, isFormDataStep, isLookupButtonLabel, isSubmitIntent as sharedIsSubmitIntent, isInterstitialForwardLabel as sharedIsInterstitialForwardLabel, isSignatureNameLabel, isSignatureRequestControl, isTypeSignatureToggleLabel, looksLikeReviewUrl, redactSecretValues, reviewSignals as sharedReviewSignals, splitSignerName } from "../../../shared/src/portalSafety";
 import { BATTERY_DECLARATION_QUESTION, bareAnswerPolarity, batteryAttestationAnswer, batteryControlKind, batteryDeclarationAnswer, readsAsNoAnswer, readsAsYesAnswer } from "../../../shared/src/batteryControls";
-import { GENERATOR_PRESENCE_QUESTION } from "../../../shared/src/generatorStatus";
+import { readsAsGeneratorPresenceQuestion } from "../../../shared/src/generatorStatus";
 import { SLD_SLOT_LABEL } from "../../../shared/src/sldSlotLabel";
 import { requiredMarkNearInPage, sweepEmptyRequiredControls } from "../requiredControlSweep";
 import { installFilingBackstop, withAutomationInput, withBackstopWindow, withOwnWriteWindow, describeBackstopAbort, backstopSentLine, backstopFor, isStoppingAbort, drainOwnWrites, unsavedAtReviewWarning, portalOwnCallsBlockedAtReview, reviewBlockedCallsLine } from "../filingBackstop";
@@ -13539,7 +13539,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     //   - battery (the one predicate, batteryControlKind → "declaration"): the option that agrees with
     //     the job's hasBattery is ticked and BOUND to hasBattery; the other is never ticked. A job silent
     //     about its battery stays the planner's call, as everywhere else (the standing ruling);
-    //   - back-up generator (shared GENERATOR_PRESENCE_QUESTION): the option that agrees with the job's
+    //   - back-up generator (shared readsAsGeneratorPresenceQuestion): the option that agrees with the job's
     //     hasGenerator, bound to it. A job that does not say is NEVER answered — no option is ticked, so
     //     the required-field sweep names the question for a person (an unknown is not a "No").
     // A generator question asked as a Yes/No select takes the job's answer the same way.
@@ -15504,13 +15504,26 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     if (field.fieldType === "radio") {
       const question = choiceQuestionOf(field);
       if (!question) return null;
-      if (GENERATOR_PRESENCE_QUESTION.test(question)) return { key: "hasGenerator", question };
+      // A GENERATOR ANSWER IS NEVER RECORDED UNBOUND (PR #395 re-check, Q1). Its answers are a bare
+      // "Yes" / "No" (choiceQuestionOf only reads a bare-answer option), so a question that names a
+      // generator and no detail of it is the presence question whatever its wording. And it is asked
+      // of the text REPLAY will read as well - the step's recorded section - so a caption the group
+      // prompt missed cannot record a literal the replay's generator rule then never recognises.
+      const section = String(field.fingerprint?.section ?? "").replace(/\s+/g, " ").trim();
+      for (const q of [question, section]) {
+        if (q && readsAsGeneratorPresenceQuestion(q, { yesNo: true })) return { key: "hasGenerator", question: q };
+      }
       if (batteryControlKind(question, { control: "radio", options: ["Yes", "No"] }) === "declaration") return { key: "hasBattery", question };
       return null;
     }
     if (field.fieldType === "select") {
       const question = String(field.label ?? "").replace(/\s+/g, " ").replace(/[\s*]+$/, "").trim();
-      if (question && GENERATOR_PRESENCE_QUESTION.test(question)) return { key: "hasGenerator", question };
+      // A Yes/No select (its real options all read as a yes or a no, placeholders aside) is the same
+      // bare-answer question; any other select needs the caption's own presence cue.
+      const opts = (field.options ?? []).map((o) => String(o ?? "").trim()).filter((o) => o && !/^(?:-+|select\b|choose\b|please\b)/i.test(o));
+      const yesNo = opts.length > 0 && opts.some((o) => readsAsYesAnswer(o)) && opts.some((o) => readsAsNoAnswer(o))
+        && opts.every((o) => readsAsYesAnswer(o) || readsAsNoAnswer(o));
+      if (question && readsAsGeneratorPresenceQuestion(question, { yesNo })) return { key: "hasGenerator", question };
     }
     return null;
   }

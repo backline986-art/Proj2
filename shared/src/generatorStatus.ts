@@ -37,16 +37,63 @@ const NO = /^(?:no|n|false|0|none)$/i;
 /** An equipment value that names nothing: blank, a placeholder, or a numeric zero ("0", "0.0 kW"). */
 const NOTHING = /^(?:|no|n|false|none|n\/?a|not\s+applicable|-+|0+(?:\.0+)?\s*(?:kw|kva|w)?)$/i;
 
-/** The yes/no question a portal asks about a generator ON THE PREMISES - "Is there a back-up
- *  generator?", "Is a standby generator installed?", "Does the site have a generator?", a bare
- *  "Back-up generator *". Never the solar system itself: a "customer generator" / "generating
- *  facility" / "Method of Generation" is the PV, and "generator" there is the utility's word for it. */
-export const GENERATOR_PRESENCE_QUESTION = new RegExp(String.raw`^(?![^?]*\bcustomer[-\s]?generat)\s*(?:` + [
-  String.raw`(?:is|are|will)\s+there\s+(?:be\s+)?(?:(?:an?|any)\s+)?(?:existing\s+|on-?site\s+)?(?:back-?\s?up|standby|emergency|portable)?\s*generators?\b`,
-  String.raw`(?:is|will)\s+(?:(?:an?|any|the)\s+)?(?:existing\s+)?(?:back-?\s?up|standby|emergency)?\s*generator\s+(?:be\s+)?(?:installed|present|on\s+site|connected|part)`,
-  String.raw`(?:does|do)\s+(?:the|this|your)\s+[\w-]+\s+(?:have|include|use)\s+(?:(?:an?|any)\s+)?(?:back-?\s?up|standby|emergency)?\s*generators?\b`,
-  String.raw`(?:back-?\s?up|standby|emergency)\s+generators?\s*(?:present|installed|on\s+site)?\s*[?*:]*\s*$`,
-].join("|") + String.raw`)`, "i");
+/** A generator named as a noun ("generator", "generators"). "Generation" / "generating" never are. */
+const GENERATOR_WORD = /\bgenerators?\b/i;
+/** The SOLAR SYSTEM called a generator: a "customer generator" / "customer-generator facility", a PV /
+ *  solar / photovoltaic / inverter generator, a "generator output circuit". That is the PV, and
+ *  "generator" there is the utility's word for it. */
+const PV_GENERATOR = /\bcustomer[-\s]?generat|\b(?:pv|solar|photovoltaic|renewable|inverter|wind|net[-\s]?meter\w*)\s+generat|\bgenerators?\s+output\b/i;
+/** A question NAMING a generator that asks something other than whether one is there: its size /
+ *  rating / make / model / fuel / type / owner / location, how many, or how it is connected. Such a
+ *  question is not the presence question, whatever its answer shape. */
+const GENERATOR_DETAIL = new RegExp([
+  String.raw`\b(?:sizes?|sized|kw|kva|kilowatts?|watts?|wattage|ratings?|rated|capacity|output|amps?|amperage|volts?|voltage)\b`,
+  String.raw`\b(?:make|manufacturer|brand|model|serial|nameplate|fuel|propane|diesel|natural\s+gas)\b`,
+  String.raw`\b(?:disconnect\w*|interconnect\w*|connect\w*|tie[-\s]?in|parallel\w*|export\w*|synchron\w*|island\w*|transfer)\b`,
+  String.raw`\bgenerators?(?:'s)?\s+(?:type|owner|location)\b|\b(?:type|owner|location)\s+of\s+(?:the\s+)?generator`,
+  String.raw`\b(?:how\s+many|number\s+of|quantity|where)\b`,
+].join("|"), "i");
+/** The storage question is the battery predicate's (shared batteryControls), never this one: a
+ *  question naming a battery / storage beside a generator is not answered from hasGenerator. */
+const STORAGE_TOO = /\b(?:batter(?:y|ies)|storage|ess)\b/i;
+/** A cue that the text ASKS WHETHER there is one: an "is there" / "do you have" opener, a presence /
+ *  place word, a back-up / standby / emergency / portable qualifier, or a "(Y/N)" answer hint. */
+const PRESENCE_CUE = new RegExp([
+  String.raw`\b(?:is|are|will|was)\s+there\b`,
+  String.raw`\b(?:do|does|will)\s+(?:you|the|this|your|they|it)\b`,
+  String.raw`\b(?:have|has|own|owns|include[sd]?|installed|present|exists?|existing|in\s+place|on[-\s]?site|premises|property|at\s+(?:this|the)\s+(?:location|site|address|home|house|residence))\b`,
+  String.raw`\b(?:back-?\s?up|stand-?\s?by|emergency|portable|permanent|whole[-\s]?(?:home|house))\b`,
+  String.raw`\((?:y\s*\/\s*n|yes\s*\/\s*no)\)`,
+].join("|"), "i");
+
+/**
+ * IS THIS THE YES/NO QUESTION ABOUT A GENERATOR ON THE PREMISES? - the ONE reading the learner (which
+ * binds the answer to hasGenerator, or leaves it for a person) and replay (which ticks a recorded
+ * answer only when it is THIS job's) both ask. "Is there a back-up generator?", "Do you have a
+ * standby generator on site?", "Back-up generator (Y/N)", "Generator on site?", a bare
+ * "Back-up generator *".
+ *
+ * Read on the QUESTION (the text before its first "?": "If yes, give its size" after it is the
+ * follow-up), whitespace collapsed, a trailing asterisk / colon / ellipsis (a truncated caption)
+ * dropped. It is the presence question when it names a generator, is not the solar system's own
+ * "generator" wording, asks no detail of one (size / kW / make / model / fuel / type / connection) and
+ * names no battery; and it either carries a presence cue, or `yesNo` says its answers are a bare
+ * Yes / No (a radio pair labelled just "Yes" / "No", a Yes/No select), which a question naming a
+ * generator and no detail of it can only be asking about its presence.
+ */
+export function readsAsGeneratorPresenceQuestion(question: unknown, opts: { yesNo?: boolean } = {}): boolean {
+  const text = String(question ?? "").replace(/\s+/g, " ").replace(/(?:\s|\*|:|\.{3}|\u2026)+$/, "").trim();
+  if (!text) return false;
+  const q = text.includes("?") ? text.slice(0, text.indexOf("?")) : text;
+  if (!GENERATOR_WORD.test(q) || PV_GENERATOR.test(q) || GENERATOR_DETAIL.test(q) || STORAGE_TOO.test(q)) return false;
+  return PRESENCE_CUE.test(q) || opts.yesNo === true;
+}
+
+/** The presence question read with no answer shape known (a caption alone): needs a presence cue.
+ *  Kept as a `.test` object so every caller of the old regex reads the one function. */
+export const GENERATOR_PRESENCE_QUESTION: Pick<RegExp, "test"> = {
+  test: (q: string): boolean => readsAsGeneratorPresenceQuestion(q),
+};
 
 function str(v: unknown): string {
   return v == null || typeof v === "object" ? "" : String(v).trim();
