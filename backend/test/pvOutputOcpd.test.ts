@@ -166,6 +166,11 @@ check("MUST-PASS: a property or location word is not an owner (Helm's re-review 
   assert.equal(readPvOutputOcpd("UTILITY DISCONNECT 100A FUSES (N) PV AC DISCONNECT 60A, NON-FUSED", "supply-side"), null);
   assert.equal(readPvOutputOcpd("(E) GENERATOR DISCONNECT 100A FUSES", "supply-side"), null);
 });
+check("MUST-EXCLUDE: a PV-named disconnect earlier on the callout does not claim another owner's fuses (or a non-fused switch's)", () => {
+  assert.equal(readPvOutputOcpd("(N) SOLAR AC DISCONNECT 60A NON-FUSIBLE, MAIN SERVICE DISCONNECT 200A FUSES", "supply-side"), null);
+  assert.equal(readPvOutputOcpd("PV AC DISCONNECT 60A NON-FUSED MAIN SERVICE DISCONNECT WITH 200A FUSES", "supply-side"), null);
+  assert.equal(readPvOutputOcpd("PV SYSTEM DISCONNECT LOCATED NEXT TO UTILITY DISCONNECT 100A FUSES", "supply-side"), null);
+});
 check("tap + 40 A fuses + the service's 200 A fuses reads the 40 A (the service's are its own)", () => {
   assert.equal(readPvOutputOcpd(`${TAP_SLD}\nSERVICE DISCONNECT WITH 200A FUSES`, "supply-side")?.amps, 40);
 });

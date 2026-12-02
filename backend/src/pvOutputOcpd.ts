@@ -120,7 +120,15 @@ function readAll(planText: string, device: "fuse" | "breaker"): PvOcpdReading[] 
           // "UTILITY-REQUIRED" describe the PV disconnect or where the tap lands. And a disconnect that
           // names PV / SOLAR as its own, before the rating, is the PV disconnect whatever else it says.
           const ownerWords = callout.replace(PROPERTY_NOT_OWNER, " ");
-          const ownPv = PV_OWN_DISCONNECT.test(t.slice(from, end));
+          // The PV override holds only when the PV-named disconnect is the device NEAREST the rating: no
+          // other owner's word, and no "non-fused" (a non-fused switch has no fuses), between its name and
+          // the rating (Helm's re-review: "SOLAR AC DISCONNECT 60A NON-FUSIBLE, MAIN SERVICE DISCONNECT
+          // 200A FUSES" is the service's 200 A).
+          const head = t.slice(from, at);
+          const pvNames = [...head.matchAll(new RegExp(PV_OWN_DISCONNECT.source, "gi"))];
+          const lastPv = pvNames[pvNames.length - 1];
+          const between = lastPv ? head.slice(lastPv.index! + lastPv[0].length) : "";
+          const ownPv = Boolean(lastPv) && !FUSE_OTHER_OWNER.test(between.replace(PROPERTY_NOT_OWNER, " ")) && !/\bNON-?FUS(?:ED|IBLE)\b|\bUN-?FUSED\b/i.test(between);
           if (device === "fuse" && (!FUSE_CONTEXT.test(callout) || FUSE_NOT_OUTPUT.test(callout) || (!ownPv && FUSE_OTHER_OWNER.test(ownerWords)))) continue;
           if (device === "breaker" && BREAKER_NOT_OUTPUT.test(callout)) continue;
           // A COUNTED RUN OF BREAKERS IS NOT ONE BREAKER: "(3) 20A/2P PV BREAKERS FOR MICROINVERTER
