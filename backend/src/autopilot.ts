@@ -447,7 +447,8 @@ function autopilotStateOnce(db: AppDb, projectId: string): AutopilotState {
 
   // The per-track staging outcome: a required, unfiled track whose newest staging run failed
   // with no draft of it on the portal (nextStep.stagingFailedFor — the same predicate).
-  const stagingFailed = unfinished.filter(stagingFailedFor);
+  // A held track (a person's "do not stage again") is never "staging failed — re-stage".
+  const stagingFailed = unfinished.filter((t) => !t.held).filter(stagingFailedFor);
 
   if (project.status === "awaiting_human_submit") {
     // The DRAFT's review info — not the newest run's, which may be a later failed re-run that
@@ -784,8 +785,11 @@ export async function runAutopilotSegmentA(
   // on one profile directory collide.
   const staged: SubmittalTrackType[] = [];
   const skipped: SubmittalTrackType[] = [];
-  // The held / filed tracks found at entry are this run's per-track blockers from the start.
-  const trackBlockers: AutopilotBlocker[] = [...refusedBlockers];
+  // The held / filed tracks found at entry are SKIPS, said in the outcome's words: a held or filed
+  // track is not a gate a clearing event can open (so it must never veto the resume of the others),
+  // and the tracks beside it still stage. They become the outcome's blockers only when nothing staged.
+  const trackBlockers: AutopilotBlocker[] = [];
+  const refusedSkips: AutopilotBlocker[] = [...refusedBlockers];
   for (const t of pendingTracks) {
     // RE-CHECK AT THE MOMENT OF STAGING, not only at the start. pendingTracks was computed
     // before QC, the package build and every earlier track's live portal run (minutes each),
@@ -814,7 +818,7 @@ export async function runAutopilotSegmentA(
         const refusedDetails = (err.details ?? {}) as { trackHeld?: unknown; submittedAndTracked?: unknown };
         if (refusedDetails.trackHeld || refusedDetails.submittedAndTracked) {
           const blocker: AutopilotBlocker = { code: refusedDetails.trackHeld ? "track_held" : "track_filed", detail: err.message };
-          trackBlockers.push(blocker);
+          refusedSkips.push(blocker);
           addAuditLog(db, projectId, "system", "autopilot", "autopilot.blocked", { track: t, blockers: [blocker] });
           continue;
         }
@@ -872,11 +876,16 @@ export async function runAutopilotSegmentA(
     }
     staged.push(t);
   }
+  const skipNote = refusedSkips.length ? ` Not staged (held or filed): ${refusedSkips.map((b) => b.detail).join(" ")}` : "";
   if (trackBlockers.length) {
     const msg = staged.length
-      ? `Staged ${staged.join(", ")} to portal review. ${trackBlockers.length} track(s) did not: ${trackBlockers.map((b) => b.detail).join("; ")}`
-      : trackBlockers.map((b) => b.detail).join("; ");
+      ? `Staged ${staged.join(", ")} to portal review. ${trackBlockers.length} track(s) did not: ${trackBlockers.map((b) => b.detail).join("; ")}${skipNote}`
+      : `${trackBlockers.map((b) => b.detail).join("; ")}${skipNote}`;
     return { blocked: true, blockers: trackBlockers, message: msg, state: getAutopilotState(db, projectId) };
+  }
+  if (staged.length === 0 && refusedSkips.length) {
+    // Nothing staged and what is left is held or filed: those are the outcome (never relaunched).
+    return { blocked: true, blockers: refusedSkips, message: refusedSkips.map((b) => b.detail).join(" "), state: getAutopilotState(db, projectId) };
   }
   if (staged.length === 0) {
     // Every track this run meant to stage was staged by someone else first. Same answer as
@@ -885,7 +894,7 @@ export async function runAutopilotSegmentA(
     return { blocked: true, blockers: [{ code: "not_pre_stage", detail: msg }], message: msg, state: getAutopilotState(db, projectId) };
   }
   logger.info("autopilot", "Segment A complete — staged to portal review, awaiting human approval", { project: projectId, tracks: staged.join(", "), ms: `${Math.round(performance.now() - t0)}ms` });
-  return { blocked: false, blockers: [], message: `Staged ${staged.join(", ")} to portal review; awaiting human approval.`, state: getAutopilotState(db, projectId) };
+  return { blocked: false, blockers: [], message: `Staged ${staged.join(", ")} to portal review; awaiting human approval.${skipNote}`, state: getAutopilotState(db, projectId) };
 }
 
 // SEGMENT B — the human-approval action. Authorizes and audit-logs WHO approved

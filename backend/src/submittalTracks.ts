@@ -1403,11 +1403,15 @@ export function getSubmittalTracks(db: AppDb, project: ProjectRecord): Submittal
       status,
       // The portal's own words — unless they say "issued" of a track isTrackDone did not accept
       // (one pooled target cannot finish two tracks), where they would contradict the status.
-      statusLabel: payment ? "Payment needed" : secondHolds ? second!.statusLabel : follows ? withPermitStatusLabel(follows.status, follows.permitStatus) : signatureHolds && signatureRequest
+      // A PERSON'S HOLD reads first on an unfiled card: its status and next action are the hold's own
+      // words — never "staged — submit manually" or a stage/sign/submit step a held track may not take.
+      statusLabel: refusal?.kind === "held" && !submittedEvidence && status !== "issued" ? "On hold — do not stage again"
+        : payment ? "Payment needed" : secondHolds ? second!.statusLabel : follows ? withPermitStatusLabel(follows.status, follows.permitStatus) : signatureHolds && signatureRequest
         ? SIGNATURE_STATUS_LABEL[signatureRequest.state] ?? statusLabelFor(status, category)
         : (!state.done && (state.outcome === "issued" || state.outcome === "nem_approved") ? "" : state.statusLabel)
           || statusLabelFor(status, category),
-      nextAction: payment ? payment.sentence : secondHolds ? second!.sentence : follows && withPermit ? withPermitNextAction(follows.status, withPermit, project.utility)
+      nextAction: refusal?.kind === "held" && !submittedEvidence && status !== "issued" ? refusal.sentence
+        : payment ? payment.sentence : secondHolds ? second!.sentence : follows && withPermit ? withPermitNextAction(follows.status, withPermit, project.utility)
         : signatureHolds && signatureRequest && SIGNATURE_NEXT_ACTION[signatureRequest.state]
         ? SIGNATURE_NEXT_ACTION[signatureRequest.state]
         : nextActionFor(status, channel, type, prerequisites, issuerProject.trackView ? issuerProject.ahj : ""),

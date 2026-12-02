@@ -6325,18 +6325,18 @@ function trackCardHtml(t) {
         ? `<button type="button" class="secondary" data-track-approve="${esc(t.type)}" disabled aria-disabled="true" title="${esc(approveHeld)}"><i data-lucide="check-check"></i><span>Approve &amp; auto-submit</span></button>
       <span class="muted" style="font-size:11px" data-track-approve-held>${esc(approveHeld)}</span>`
         : `<button type="button" class="secondary" data-track-approve="${esc(t.type)}" title="Starts its own run from the start of the application. Your approval of THIS run lets the bot click the portal's application submit (needs the server switch PORTAL_ALLOW_FINAL_SUBMIT=1 and a recipe recorded through submit; otherwise it stops at review for you). Never pays fees; stops for CAPTCHA/MFA."><i data-lucide="check-check"></i><span>Approve &amp; auto-submit</span></button>`}
-      ${t.signatureRequest && t.signatureRequest.state === "awaiting_signature_request"
+      ${!t.hold && t.signatureRequest && t.signatureRequest.state === "awaiting_signature_request"
         ? `<button type="button" class="secondary" data-track-request-signatures="${esc(t.type)}" title="The last run stopped in front of the utility portal's Request Signatures. Your approval of THIS run lets the bot click it once: the utility emails the homeowner a DocuSign request. It files nothing; the application is submitted only after the homeowner signs."><i data-lucide="pen-line"></i><span>Approve &amp; request signatures</span></button>`
         : ""}
       ${t.signatureRequest && (t.signatureRequest.state === "awaiting_signature_request" || t.signatureRequest.state === "signature_request_unconfirmed")
         ? `<button type="button" class="ghost" data-track-signature-sent="${esc(t.type)}" title="You clicked Request Signatures on the utility portal yourself. Recorded under your name; the track then waits on the homeowner's signature. Clicks nothing, files nothing."><i data-lucide="mail-check"></i><span>I sent the signature request</span></button>`
         : ""}
-      ${t.signatureRequest && (t.signatureRequest.state === "awaiting_customer_signature" || t.signatureRequest.state === "ready_to_submit")
+      ${!t.hold && t.signatureRequest && (t.signatureRequest.state === "awaiting_customer_signature" || t.signatureRequest.state === "ready_to_submit")
         ? `<button type="button" class="secondary" data-track-check-signature="${esc(t.type)}" title="The bot reopens the draft on the utility portal and reads the homeowner's signature status. Signed: it stages step 5 up to its Submit and stops there for you. Not signed, or unreadable: it stops on the record page and says why. It never re-sends the request and never submits."><i data-lucide="refresh-cw"></i><span>Check signature now</span></button>`
         : ""}
     </div>
     ${stagedReviewBlock}
-    ${t.signatureRequest && t.signatureRequest.state ? `<p class="muted" style="font-size:12px;margin:4px 0" data-track-signature-state="${esc(t.signatureRequest.state)}">Signature step: ${esc(signatureStateText(t.signatureRequest))}</p>` : ""}
+    ${!t.hold && t.signatureRequest && t.signatureRequest.state ? `<p class="muted" style="font-size:12px;margin:4px 0" data-track-signature-state="${esc(t.signatureRequest.state)}">Signature step: ${esc(signatureStateText(t.signatureRequest))}</p>` : ""}
     ${recipeBlock}
     ${trackIssuerEditHtml(t)}
     ${trackHoldControlHtml(t)}

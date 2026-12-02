@@ -183,9 +183,23 @@ await check("(a2) Segment A, trackless, NEM held → NEM skipped (track_held) an
   hold(pid, "nem");
   const before = runnerCalls.length;
   const out = await autopilot.runAutopilotSegmentA(db, pid);
-  assert.ok(out.blockers.some((b) => b.code === "track_held"), JSON.stringify(out.blockers));
   assert.equal(runnerCalls.length, before + 1, `the permit track did not stage beside the held NEM: ${out.message}`);
   assert.equal(count("SELECT COUNT(*) AS n FROM portal_runs WHERE project_id = ? AND permit_type = 'nem'", [pid]), 0, "a NEM run was recorded");
+  // A skip, not a block: the run staged what it could, says what it skipped, and carries no
+  // track_held blocker that would veto a later resume of the other tracks.
+  assert.equal(out.blocked, false, `a held track beside a staged one read as a block: ${JSON.stringify(out.blockers)}`);
+  assert.match(out.message, /Not staged \(held or filed\): The nem track is on hold/);
+});
+
+await check("(a2b) Segment A, trackless, NEM FILED by hand → NEM skipped (said), the permit track stages, not a block", async () => {
+  const pid = fx.newProject();
+  tracksMod.markTrackSubmitted(db, project(pid), "nem", { applicationNumber: "SYN-NEM-2201", submittedBy: PERSON });
+  const before = runnerCalls.length;
+  const out = await autopilot.runAutopilotSegmentA(db, pid);
+  assert.equal(runnerCalls.length, before + 1, `the permit track did not stage beside the filed NEM: ${out.message}`);
+  assert.equal(out.blocked, false, JSON.stringify(out.blockers));
+  assert.match(out.message, /already filed as SYN-NEM-2201/);
+  assert.doesNotMatch(out.message, /explicit Stage action|re-stage is intended/);
 });
 
 await check("(a3) Segment A on a FILED track → track_filed, never 'use the explicit Stage action'", async () => {
@@ -264,6 +278,9 @@ await check("(b2) a filed track's card: Stage refused and filed {confirmed, numb
   const heldNem = tracksMod.getSubmittalTracks(db, project(pid)).find((t) => t.type === "nem")!;
   assert.equal(heldNem.hold?.setBy, PERSON);
   assert.match(String(heldNem.stageBlocked), HELD_RE("nem"));
+  // The held card's status and next action are the hold's own words, never a stage step.
+  assert.equal(heldNem.statusLabel, "On hold — do not stage again");
+  assert.match(heldNem.nextAction, HELD_RE("nem"));
 });
 
 process.env.PORTAL_AUTOMATION = "off"; // belt and braces for the learn door: no browser, whatever happens

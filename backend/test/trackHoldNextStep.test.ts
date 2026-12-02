@@ -164,6 +164,50 @@ await check("(d1) board chip and card line: Filed with its number, Held, 'not co
   assert.equal(lifted.trackHoldControlHtml({ type: "nem", status: "not_started", hold: { track: "nem" } }), "", "the set control shows while a hold stands");
 });
 
+// The SHIPPED track card, lifted with every helper it calls (approveAutoSubmitName.test's list).
+const CARD_NAMES = [
+  "esc", "humanize", "fmtDate", "statusBadge", "httpUrl", "portalHostname",
+  "TRACK_STATUS_CLASS", "TRACK_CHANNEL_BASIS", "linkifyText", "trackChannelHtml", "OFF_TOOL_CHANNEL", "offToolChannelHtml", "trackPrerequisitesHtml", "ESS_STEP_BASIS", "trackEssStepHtml", "trackNextActionText",
+  "TRACK_ISSUER_KEY", "TRACK_ISSUER_SOURCE", "trackIssuerHtml", "trackIssuerEditHtml", "FEE_RESPONSIBILITY_TEXT", "trackPaymentHtml", "trackPaidFormHtml", "trackFeeDueHtml", "trackSecondStageHtml", "STAGE_GAP_LINK", "trackStageGapsHtml", "trackFiledHoldHtml", "trackHoldControlHtml", "signatureStateText", "trackCardHtml",
+];
+const liftAny = (name: string): string => (/^[A-Z_]+$/.test(name) ? cutConst(name) : cut("function", name));
+function cutConst(name: string): string {
+  const m = new RegExp(`^const ${name} = `, "m").exec(dashboard);
+  if (!m) throw new Error(`dashboard.js: could not find const ${name}`);
+  const open = dashboard.slice(m.index, m.index + 200);
+  if (!/^const \w+ = [{[]/.test(open)) return dashboard.slice(m.index, dashboard.indexOf(";\n", m.index) + 1);
+  return cut("const", name);
+}
+const cardCode = `const screenshotMisses = new Set(); const screenshotKey = (a, b, c) => \`\${a}:\${b}:\${c}\`;\n${CARD_NAMES.map(liftAny).join("\n\n")}`;
+// eslint-disable-next-line no-new-func
+const card = new Function("$", "state", "window", `${cardCode}\nreturn { trackCardHtml };`)(() => null, { selectedProjectId: "p1" }, {}) as { trackCardHtml: (t: Record<string, unknown>) => string };
+const nemCard = {
+  type: "nem", label: "Utility interconnection", category: "utility", status: "not_started", statusLabel: "Not started", nextAction: "Stage it.",
+  captureFields: [], applicationNumber: "", permitNumber: "", confirmationNumber: "", trackingUrl: "", submittedAt: null, lastCheckedAt: null,
+  outstanding: true, hasRecipe: true, recipeStatus: "complete", recipeScopeType: "utility",
+};
+const buttonOf = (html: string, attr: string): string => new RegExp(`<button[^>]*${attr}="[^"]*"[^>]*>`).exec(html)?.[0] ?? "";
+const off = (btn: string): boolean => /\sdisabled[\s>]/.test(btn);
+
+await check("(d3) the card: a HELD track's Stage and Approve are off and no signature run is offered; a FILED track's Approve is off; a clean card keeps both", () => {
+  const hold = { track: "nem", reason: "Filed by hand", setBy: "Pat Holder", setAt: "2026-11-30T00:00:00.000Z" };
+  const held = card.trackCardHtml({ ...nemCard, hold, stageBlocked: "The nem track is on hold: do not stage it again.",
+    signatureRequest: { state: "awaiting_signature_request", at: "2026-11-30T00:00:00.000Z" } });
+  assert.ok(off(buttonOf(held, "data-track-stage")), "MUST-EXCLUDE: Stage is live on a held track");
+  assert.ok(off(buttonOf(held, "data-track-approve")), "MUST-EXCLUDE: Approve & auto-submit is live on a held track");
+  assert.equal(buttonOf(held, "data-track-request-signatures"), "", "MUST-EXCLUDE: a signature-request run is offered on a held track");
+  const heldSigned = card.trackCardHtml({ ...nemCard, hold, stageBlocked: "held", signatureRequest: { state: "ready_to_submit", at: "2026-11-30T00:00:00.000Z" } });
+  assert.equal(buttonOf(heldSigned, "data-track-check-signature"), "", "MUST-EXCLUDE: 'Check signature now' (a run) is offered on a held track");
+  assert.doesNotMatch(heldSigned, /data-track-signature-state/, "the signature line ('stage again to reach step 5') shows on a held track");
+  const filed = card.trackCardHtml({ ...nemCard, type: "combo", category: "permit", recipeScopeType: "ahj", status: "submitted", statusLabel: "Submitted to AHJ",
+    filed: { via: "submitted", number: "SYN-BLD-11", at: "2026-11-30T00:00:00.000Z", confirmed: true }, stageBlocked: "The combo track is already filed as SYN-BLD-11." });
+  assert.ok(off(buttonOf(filed, "data-track-approve")), "MUST-EXCLUDE: Approve & auto-submit is live on a filed track");
+  assert.ok(off(buttonOf(filed, "data-track-stage")));
+  const clean = card.trackCardHtml({ ...nemCard });
+  assert.ok(!off(buttonOf(clean, "data-track-approve")) && buttonOf(clean, "data-track-approve"), "MUST PASS: Approve went off on a clean track");
+  assert.ok(!off(buttonOf(clean, "data-track-stage")) && buttonOf(clean, "data-track-stage"), "MUST PASS: Stage went off on a clean track");
+});
+
 await check("(d2) every NextStepKey has a board chip row (track_held included)", () => {
   const types = fs.readFileSync(path.join(here, "..", "..", "shared", "src", "types.ts"), "utf8");
   const union = /export type NextStepKey =([\s\S]*?);/.exec(types)![1];
