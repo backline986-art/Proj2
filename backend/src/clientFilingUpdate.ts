@@ -15,7 +15,7 @@ import type { AppDb } from "./db";
 import type { ProjectRecord } from "../../shared/src/types";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import { addAuditLog } from "./audit";
-import { clientUpdatesSilenced, notifyClientOfStatusChange } from "./clientNotifier";
+import { clientUpdatesUnrecorded, notifyClientOfStatusChange } from "./clientNotifier";
 import { CLIENT_FILED_EVENT } from "./clientUpdates";
 import { text } from "./json";
 import { knowledgeProfileKey } from "./knowledgeBase";
@@ -87,7 +87,10 @@ export function notifyClientOfFiling(
   filing: { track: string; applicationNumber?: string; permitNumber?: string; via: "auto_submit" | "capture" | "mark_submitted" },
 ): Promise<void> {
   try {
-    if (clientUpdatesSilenced(db, project)) return Promise.resolve();
+    // No client or archived: nothing is recorded. With client email OFF the filing is still
+    // announced on the record (note + held email) and the marker is claimed, so the held message is
+    // the announcement: it is never sent later by a re-record once the switch is on.
+    if (clientUpdatesUnrecorded(db, project)) return Promise.resolve();
     const secrets = projectSecretValues(project);
     const track = text(filing.track).trim().toLowerCase() || "permit";
     const already = db.query<{ details?: string }>(

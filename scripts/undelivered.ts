@@ -10,21 +10,31 @@
 // --send is deliberately NOT the default. This script exists because messages went out late;
 // the fix for that is not a tool that mails your clients the moment you run it to look.
 import { openDatabase } from "../backend/src/db";
-import { undeliveredCommunications } from "../backend/src/crm";
+import { heldCommunications, undeliveredCommunications } from "../backend/src/crm";
 import { resendCommunication } from "../backend/src/clientNotifier";
 
 const send = process.argv.includes("--send");
 
 const db = await openDatabase();
 const stranded = undeliveredCommunications(db);
+// HELD messages (written while client email was switched off) are never listed for --send and never
+// re-sent: only a person's release of that one message may send one. They are COUNTED, so an empty
+// backlog never reads as "every client was told".
+const held = heldCommunications(db).length;
+const heldLine = held
+  ? `${held} client message(s) are HELD because client email was switched off when they were written. They are never sent by this script or anything else automatic.\n`
+  : "";
 
 if (!stranded.length) {
-  console.log("\nNothing stranded. Every automated client message is recorded as delivered.\n");
+  console.log(held
+    ? `\nNothing stranded for re-send.\n${heldLine}`
+    : "\nNothing stranded. Every automated client message is recorded as delivered.\n");
   db.close();
   process.exit(0);
 }
 
 console.log(`\n${stranded.length} client message(s) were never delivered\n`);
+if (heldLine) console.log(heldLine);
 for (const c of stranded) {
   const who = c.recipient || "(recipient not recorded — resolved live on re-send)";
   console.log(`  ${c.occurredAt.slice(0, 10)}  ${c.deliveryStatus.toUpperCase().padEnd(6)}  ${c.subject}`);

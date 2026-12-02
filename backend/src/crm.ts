@@ -153,8 +153,9 @@ export interface CommunicationRecord {
   loggedBy: string;
   occurredAt: string;
   createdAt: string;
-  /** "sent" | "draft" | "failed", or "" for a row that is not an outbound email (a note, a call,
-   *  inbound mail) or predates delivery tracking. "" means UNKNOWN, never "fine". */
+  /** "sent" | "draft" | "failed" | "held", or "" for a row that is not an outbound email (a note, a
+   *  call, inbound mail) or predates delivery tracking. "" means UNKNOWN, never "fine". "held" = written
+   *  while client email was switched off: never sent, and never re-sent by the backlog. */
   deliveryStatus: string;
   /** Why it is not sent, in words: which of "SMTP is not configured" and "the send threw". */
   deliveryDetail: string;
@@ -192,6 +193,21 @@ function mapComm(row: Row): CommunicationRecord {
  */
 export function undeliveredCommunications(db: AppDb, orgId?: string | null): CommunicationRecord[] {
   const where = ["direction = 'outbound'", "channel = 'email'", "delivery_status IN ('draft','failed')"];
+  const params: string[] = [];
+  if (orgId !== null && orgId !== undefined) { where.push("org_id = ?"); params.push(orgId); }
+  return db
+    .query<Row>(`SELECT * FROM communications WHERE ${where.join(" AND ")} ORDER BY occurred_at ASC`, params)
+    .map(mapComm);
+}
+
+/**
+ * Client emails HELD by the client-email switch (clientNotifier.HELD_DELIVERY_STATUS). Deliberately
+ * NOT in undeliveredCommunications: that list is what the backlog re-sends, and a held message is
+ * never sent by itself. Counted on their own so "nothing stranded" never reads as "the client was
+ * told" while messages sit held.
+ */
+export function heldCommunications(db: AppDb, orgId?: string | null): CommunicationRecord[] {
+  const where = ["direction = 'outbound'", "channel = 'email'", "delivery_status = 'held'"];
   const params: string[] = [];
   if (orgId !== null && orgId !== undefined) { where.push("org_id = ?"); params.push(orgId); }
   return db

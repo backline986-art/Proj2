@@ -46,7 +46,8 @@
 // like clientNotifier. PUBLIC_BASE_URL unset → draft too: a link to localhost is not a link.
 //
 // SWITCHES. Per client: clients.request_links_auto_send = 'off'. Global: CLIENT_REQUEST_AUTO_SEND
-// =off, and CLIENT_NOTIFICATIONS=off (the client-mail kill switch) silences this too.
+// =off. CLIENT_NOTIFICATIONS=off (the client-mail kill switch) holds the EMAIL only: the ask and the
+// message are still recorded, as `held`, and a held ask is never reminded or re-sent by itself.
 // ---------------------------------------------------------------------------
 import { randomUUID } from "node:crypto";
 import type { AppDb, SqlParam } from "./db";
@@ -54,7 +55,7 @@ import type { ProjectRecord } from "../../shared/src/types";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import { addAuditLog } from "./audit";
 import { BRAND, clientEmailSubject } from "./clientUpdates";
-import { clientEmailsOffFor, formatProjectAddress, sendEmail, smtpConfigured } from "./clientNotifier";
+import { CLIENT_EMAIL_HELD_DETAIL, clientEmailsOffFor, formatProjectAddress, sendEmail, smtpConfigured } from "./clientNotifier";
 import { mapEmailText, renderEmail, type EmailContent } from "./emailLayout";
 import { addCommunication } from "./crm";
 import { clientLinkRefusal } from "./clientLinkGuard";
@@ -352,14 +353,22 @@ async function deliver(
   db: AppDb,
   input: { project: ProjectRecord; orgId: string; to: string; subject: string; body: string; html: string; storedBody: string; kind: string; reminder: boolean },
   opts: ClientRequestOptions,
-): Promise<{ status: "sent" | "draft" | "failed"; detail: string }> {
-  let status: "sent" | "draft" | "failed" = "draft";
+): Promise<{ status: "sent" | "draft" | "failed" | "held"; detail: string }> {
+  let status: "sent" | "draft" | "failed" | "held" = "draft";
   let detail = "";
+  // THE CLIENT-EMAIL SWITCH GOVERNS THE SEND, AND ONLY THE SEND (owner review 2026-12-01, item 3).
+  // Asked here, immediately before any transport (the test seam included), for the project's own
+  // client. Held = recorded with the switch's reason, never sent, and never picked up later: the
+  // reminder only follows a "sent" ask, and the backlog never re-sends a held row.
+  const held = clientEmailsOffFor(input.project.clientId);
   // NO DEAD LINK TO A CLIENT (clientLinkGuard.ts). The unset-base line stays first and word for word;
   // the guard adds the other dead bases (localhost, a private address, a LAN-only name) and a scan
   // of the message's own links.
-  const linkRefusal = publicBase() ? clientLinkRefusal({ body: input.body, html: input.html }) : null;
-  if (!publicBase()) {
+  const linkRefusal = !held && publicBase() ? clientLinkRefusal({ body: input.body, html: input.html }) : null;
+  if (held) {
+    status = "held";
+    detail = CLIENT_EMAIL_HELD_DETAIL;
+  } else if (!publicBase()) {
     detail = "PUBLIC_BASE_URL is not set, so the link would point at this machine; nothing was sent. Set it, then send this by hand.";
   } else if (linkRefusal) {
     detail = linkRefusal;
@@ -379,8 +388,9 @@ async function deliver(
     direction: "outbound",
     channel: "email",
     subject: input.subject,
-    // A person sends a draft by hand, so it keeps the working link; a sent one keeps the masked copy.
-    body: status === "sent" ? input.storedBody : input.body,
+    // A person sends a draft by hand, so it keeps the working link; a sent one keeps the masked copy,
+    // and so does a held one (nothing sends it, so it has no use for a live one-time link).
+    body: status === "sent" || status === "held" ? input.storedBody : input.body,
     loggedBy: `${ACTOR} (automated)`,
     deliveryStatus: status,
     deliveryDetail: detail,
@@ -453,7 +463,9 @@ export async function autoSendClientRequests(db: AppDb, projectId: string, opts:
     );
     if (!row) return { ...out, skipped: "no such project" };
     const clientId = String(row.client_id ?? "");
-    if (!clientRequestAutoSendEnabled(clientId)) return { ...out, skipped: "auto-send is off" };
+    // CLIENT_NOTIFICATIONS=off does NOT stop here: the ask is still made and recorded (the job waits
+    // on the client either way) and deliver() holds the email. CLIENT_REQUEST_AUTO_SEND=off, above,
+    // is the only switch that stops the chain.
     const project = getProjectDetail(db, projectId).project;
     const live = !String(row.archived_at ?? "").trim() && HELD_STATUSES.has(String(row.status ?? ""));
 

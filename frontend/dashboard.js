@@ -2454,6 +2454,7 @@ async function selectProject(projectId) {
   state.feeReceipts = [];
   state.feeSheet = null;
   state.portalQuestions = null;
+  state.clientComms = null;
   $("emptyState").hidden = true;
   $("detailView").hidden = false;
   clearMessage();
@@ -2478,7 +2479,7 @@ async function selectProject(projectId) {
     loadProcessMap(), loadProjectDocuments(),
     loadSubmittalTracks(), loadPaymentQuotes(), loadFeeSheet(), loadPortalQuestions(),
     loadStageResults(), loadCorrectionNotice(),
-    loadStaleReadings(),
+    loadStaleReadings(), loadClientComms(),
     loadNextStep(projectId),
   ]);
   renderDetail();
@@ -3586,6 +3587,9 @@ function clientAskLine(a) {
   const reminder = a.reminderAt ? ` Reminder ${a.reminderStatus === "sent" ? "sent" : `not sent (${a.reminderStatus || "unknown"})`} ${String(a.reminderAt).slice(0, 10)}.` : "";
   if (a.deliveryStatus === "sent") return `${what} sent to ${a.recipient} on ${day}${needs}.${reminder}`;
   if (a.deliveryStatus === "failed") return `${what} for ${a.recipient} could not be sent on ${day}${needs}: see the project's communications and send it by hand.`;
+  // Held by the client-email switch: recorded, NOT sent, and never sent by itself later.
+  if (a.deliveryStatus === "held") return `${what} for ${a.recipient} recorded on ${day}${needs} but NOT sent: client email is switched off on this server. The client has not been asked.`;
+  if (a.deliveryStatus !== "draft") return `${what} for ${a.recipient} on ${day}${needs}: delivery unknown (${a.deliveryStatus || "no status"}); check the project's communications.`;
   return `${what} drafted for ${a.recipient} on ${day}${needs}: email is not set up, so nothing left; send it by hand from the project's communications.`;
 }
 
@@ -4890,6 +4894,7 @@ function renderDetail() {
   safeRender("portalRuns", renderPortalRuns);
   safeRender("timeline", renderProjectTimeline);
   safeRender("audit", renderAudit);
+  safeRender("clientRecord", renderClientRecord);
   safeRender("recordPortal", renderRecordPortal);
   // The stepper state runs LAST and isolated, so completed-stage collapse / current-
   // stage open / button availability is always applied even if a panel above failed.
@@ -10721,6 +10726,65 @@ function renderAudit() {
       : "") : `<p class="muted">No audit entries yet.</p>`;
 }
 
+// WHAT THE CLIENT WAS TOLD, AND WHAT THEY WOULD HAVE BEEN TOLD (owner review 2026-12-01, item 3).
+// The update notes are exactly what the client's tracker shows under "Latest updates". The emails
+// say plainly whether each one left: a HELD email (client email switched off) is shown as NOT sent,
+// with the words the client would have been told. A status we do not know never reads as sent.
+// Pure: returns { count, html }; every server string is esc()'d.
+function clientEmailDeliveryLabel(m) {
+  const to = m.recipient ? ` to ${m.recipient}` : "";
+  if (m.deliveryStatus === "sent") return { cls: "pass", label: `Sent${to}` };
+  if (m.deliveryStatus === "held") return { cls: "warning", label: `NOT sent${to}: held because client email is switched off. This is what the client would have been told; it is never sent by itself.` };
+  if (m.deliveryStatus === "draft") return { cls: "warning", label: `NOT sent${to}: drafted${m.deliveryDetail ? ` (${m.deliveryDetail})` : ""}` };
+  if (m.deliveryStatus === "failed") return { cls: "blocker", label: `NOT sent${to}: the send failed${m.deliveryDetail ? ` (${m.deliveryDetail})` : ""}` };
+  if (m.deliveryStatus === "pending") return { cls: "warning", label: `Sending${to}, not confirmed` };
+  return { cls: "warning", label: `Delivery unknown${to}` };
+}
+
+function clientRecordHtml(notes, comms) {
+  const updates = (Array.isArray(notes) ? notes : []).filter((n) => n && n.noteType === "client_update");
+  const emails = (Array.isArray(comms) ? comms : []).filter((m) => m && m.direction === "outbound" && m.channel === "email");
+  const held = emails.filter((m) => m.deliveryStatus === "held").length;
+  const parts = [];
+  parts.push(`<p class="muted">On the client's tracker (Latest updates): ${updates.length ? updates.length : "none yet"}.${held ? ` ${held} email(s) were held, NOT sent, because client email is switched off.` : ""}</p>`);
+  for (const n of updates) {
+    parts.push(`<article class="item info">
+      <div class="item-title"><span>Tracker update</span><span class="muted">${esc(fmtDate(n.createdAt))}</span></div>
+      <p>${esc(n.body)}</p>
+    </article>`);
+  }
+  for (const m of emails) {
+    const d = clientEmailDeliveryLabel(m);
+    parts.push(`<article class="item ${d.cls}">
+      <div class="item-title"><span>${esc(m.subject || "Email")}</span><span class="muted">${esc(fmtDate(m.occurredAt))}</span></div>
+      <p><strong>${esc(d.label)}</strong></p>
+      ${m.body ? `<div class="comm-body">${esc(m.body)}</div>` : ""}
+    </article>`);
+  }
+  if (!updates.length && !emails.length) parts.push(`<p class="muted">Nothing has been recorded for the client on this project yet.</p>`);
+  return { count: updates.length + emails.length, held, html: parts.join("") };
+}
+
+function renderClientRecord() {
+  const notes = state.detail?.projectNotes || [];
+  // null = the email list could not be read: say so rather than show an empty list as "nothing".
+  const comms = state.clientComms;
+  const out = clientRecordHtml(notes, comms || []);
+  $("clientRecord").innerHTML = out.html + (comms === null ? `<p class="muted">The project's emails could not be loaded, so only the tracker updates are shown.</p>` : "");
+  $("clientRecordCount").textContent = out.held ? `${out.held} held` : String(out.count);
+}
+
+async function loadClientComms() {
+  state.clientComms = null;
+  if (!state.selectedProjectId) return;
+  try {
+    const comms = await api(`/api/projects/${state.selectedProjectId}/communications`);
+    state.clientComms = Array.isArray(comms) ? comms : null;
+  } catch {
+    state.clientComms = null;
+  }
+}
+
 // `explicitValue`: a value the card itself holds rather than a typed box — the inverter item's
 // "Confirm 10 A" posts the looked-up current it shows (#544).
 async function updateReview(reviewItemId, action, explicitValue) {
@@ -11729,6 +11793,7 @@ $("sendHandoffPacketBtn")?.addEventListener("click", async () => {
     const docs = (res.attachments || []).length ? ` with ${res.attachments.join(", ")}` : "";
     if (res.deliveryStatus === "sent") showMessage(`Handoff packet sent to ${res.recipient}${docs}.`);
     else if (res.deliveryStatus === "draft") showMessage(`Handoff packet drafted for ${res.recipient}, not sent: mail is not set up on this server.`, "warning");
+    else if (res.deliveryStatus === "held") showMessage(`Handoff packet recorded for ${res.recipient}, NOT sent: client email is switched off on this server.`, "warning");
     else showMessage(`Sending the handoff packet to ${res.recipient} failed: ${res.detail || "the mail server refused it"}.`, "error");
     await selectProject(p.id);
   } catch (err) {

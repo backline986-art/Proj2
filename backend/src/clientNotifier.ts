@@ -178,6 +178,19 @@ export async function resendCommunication(
   db: AppDb,
   comm: { id: string; projectId: string | null; recipient: string; subject: string; body: string; loggedBy?: string },
 ): Promise<{ delivered: boolean; to: string; detail: string }> {
+  // A HELD MESSAGE IS NEVER RE-SENT BY THE BACKLOG. It was written while client email was switched
+  // off (HELD_DELIVERY_STATUS), and it stays unsent whatever the switch says now: only a person's
+  // release of that one message may send it, and there is no such door yet. Asked FIRST, from the
+  // row itself (never the caller's copy), and the row is left exactly as it was.
+  try {
+    const current = db.get<{ delivery_status?: string }>("SELECT delivery_status FROM communications WHERE id = ?", [comm.id]);
+    if (String(current?.delivery_status ?? "") === HELD_DELIVERY_STATUS) {
+      return { delivered: false, to: comm.recipient.trim() || "(none)", detail: HELD_NOT_RESENT_DETAIL };
+    }
+  } catch {
+    // A row we cannot read is not known to be sendable: refuse rather than guess.
+    return { delivered: false, to: comm.recipient.trim() || "(none)", detail: "The message's delivery status could not be read, so it was not re-sent." };
+  }
   let to = "";
   try {
     const project = comm.projectId
@@ -259,14 +272,44 @@ export function clientEmailsOffFor(clientId: string | null | undefined): boolean
 }
 
 /**
- * Whether this project may talk to its client at all — the ONE answer for every client update
- * (status changes and filings alike). Synchronous, so the filing door can ask it before it
- * claims its once-per-track marker.
+ * THE DELIVERY STATUS OF A MESSAGE THE CLIENT-EMAIL SWITCH HELD (owner review 2026-12-01, item 3:
+ * "keep records while email is off"). The note, the ask and the email are written as always; only
+ * the send obeys the switch, and the email is kept as `held`.
+ *
+ * NOT "draft". A draft is a message we could not send yet (SMTP unset, a dead link), and the
+ * backlog (crm.undeliveredCommunications, scripts/undelivered.ts --send) re-sends drafts. A held
+ * message must NEVER go out by itself — not on a retry, a reminder, a digest or the backlog, and
+ * not when the switch is turned back on. Only a person's release of that one message may send it,
+ * and no such door exists yet, so a held message is unsendable. resendCommunication refuses it.
+ */
+export const HELD_DELIVERY_STATUS = "held";
+export const CLIENT_EMAIL_HELD_DETAIL =
+  "Client email is switched off on this server (CLIENT_NOTIFICATIONS), so this was recorded and not sent. It is never sent automatically, even after the switch is turned on.";
+const HELD_NOT_RESENT_DETAIL =
+  "This message was held while client email was switched off; a held message is never re-sent automatically.";
+
+/**
+ * Whether a client update must not even be RECORDED: no submitting client, or an archived project.
+ * The client-email switch is deliberately NOT a reason here: with email off the note, the ask and
+ * the email are still written and only the send is held (clientEmailsOffFor, asked at the send).
+ * Synchronous, so the filing door can ask it before it claims its once-per-track marker.
+ */
+export function clientUpdatesUnrecorded(db: AppDb, project: Pick<ProjectRecord, "id" | "clientId">): boolean {
+  if (!project.clientId) return true;
+  return projectArchived(db, project.id);
+}
+
+/**
+ * Whether this project's client would be EMAILED nothing: the switch, no client, or an archived
+ * project. Every client update records first (clientUpdatesUnrecorded) and asks the switch at the
+ * send; this stays the one "would anything be sent" answer.
  */
 export function clientUpdatesSilenced(db: AppDb, project: Pick<ProjectRecord, "id" | "clientId">): boolean {
   if (clientEmailsOffFor(project.clientId)) return true;
-  if (!project.clientId) return true;
+  return clientUpdatesUnrecorded(db, project);
+}
 
+function projectArchived(db: AppDb, projectId: string): boolean {
   // AN ARCHIVED PROJECT DOES NOT TALK. Hiding the card was only half the feature: the monitor
   // keeps polling an archived project's permit_check_targets row, and on an outcome change this
   // function emailed the client about a job their tracker says does not exist — and minted a
@@ -276,10 +319,10 @@ export function clientUpdatesSilenced(db: AppDb, project: Pick<ProjectRecord, "i
   // Read fresh from the row, not from the passed record: callers hold a ProjectRecord captured
   // before the archive and it carries no archived_at.
   const archived = db.get<{ archived_at?: string }>(
-    "SELECT archived_at FROM projects WHERE id = ?", [project.id],
+    "SELECT archived_at FROM projects WHERE id = ?", [projectId],
   );
   if (String(archived?.archived_at || "").trim()) {
-    logger.info("notify", "skipped a client update for an archived project", { projectId: project.id });
+    logger.info("notify", "skipped a client update for an archived project", { projectId });
     return true;
   }
   return false;
@@ -311,7 +354,9 @@ export async function notifyClientOfStatusChange(
   },
 ): Promise<void> {
   try {
-    if (clientUpdatesSilenced(db, project)) return;
+    // No client or an archived project: nothing is recorded. The client-email switch is NOT asked
+    // here — with email off the note and the email are still written; only the send is held below.
+    if (clientUpdatesUnrecorded(db, project)) return;
 
     // THE NOTE IS WRITTEN FIRST, BEFORE ANYTHING THAT CAN BAIL OUT.
     //
@@ -375,10 +420,17 @@ export async function notifyClientOfStatusChange(
     // string, and the deployment step went undone for twelve days behind it.
     let deliveryStatus = "draft";
     let deliveryDetail = "SMTP is not configured (SMTP_HOST / SMTP_FROM are unset), so no send was attempted.";
+    // THE SWITCH GOVERNS THE SEND, AND ONLY THE SEND. Asked here, immediately before the transport,
+    // so the note above and the record below are written either way. A held message is stored as
+    // `held`, never `draft`: nothing re-sends it later (HELD_DELIVERY_STATUS).
+    const held = clientEmailsOffFor(project.clientId);
     // NO DEAD LINK TO A CLIENT (clientLinkGuard.ts): the status link must open off this machine.
     // Asked only when a send would happen, so the "never tried" draft above keeps its own reason.
-    const linkRefusal = smtpConfigured() ? clientLinkRefusal({ body, html }) : null;
-    if (linkRefusal) {
+    const linkRefusal = !held && smtpConfigured() ? clientLinkRefusal({ body, html }) : null;
+    if (held) {
+      deliveryStatus = HELD_DELIVERY_STATUS;
+      deliveryDetail = CLIENT_EMAIL_HELD_DETAIL;
+    } else if (linkRefusal) {
       deliveryDetail = linkRefusal;
     } else if (smtpConfigured()) {
       try {
@@ -406,11 +458,15 @@ export async function notifyClientOfStatusChange(
       deliveryDetail,
       recipient: to,
     });
-    addAuditLog(db, project.id, "system", "client-notifier", delivered ? "client.notified" : "client.notification_drafted", {
-      outcome: evt.outcome, targetType: evt.targetType, to: to.replace(/(.).+(@.*)/, "$1***$2"),
-    });
+    addAuditLog(db, project.id, "system", "client-notifier",
+      delivered ? "client.notified" : held ? "client.notification_held" : "client.notification_drafted", {
+        outcome: evt.outcome, targetType: evt.targetType, to: to.replace(/(.).+(@.*)/, "$1***$2"),
+      });
     if (delivered) {
       logger.info("notify", `sent client update (${evt.outcome}) for project ${project.id}`);
+    } else if (held) {
+      // Not "waiting" and no undelivered.ts hint: a held message is never sent by the backlog.
+      logger.info("notify", `client update (${evt.outcome}) recorded and held for project ${project.id}: client email is switched off`);
     } else {
       // WARN, WITH THE RUNNING TOTAL. An INFO line saying "drafted" is what this used to be, and
       // it scrolled past three times without anyone reading it. A number that only goes up is
