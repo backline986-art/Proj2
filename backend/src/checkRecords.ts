@@ -5,12 +5,18 @@
 // "the screen was skipped: no bus rating" read the same on the gate — nothing. An AHJ plan reviewer
 // marks every line of a checklist. Each such rule now also leaves a CHECK RECORD:
 //   - passed:      severity "pass", id "<rule>.pass", the arithmetic that passed in the message;
-//   - not checked: severity "callout", id "<rule>.not-checked", "Not checked: <input> not on the plans."
+//   - not checked: severity "callout", id "<rule>.not-checked", saying WHY (#416), per input:
+//       "<input> is not on the plans"                      searched, absent;
+//       "<input> was read but is waiting for a person"     the parse withheld its reading;
+//       "<input> could not be read"                        the reader found it and could not parse it.
+//     The 12-job intake re-run (2026-12-02) read "not on the plans" on every job for a wire table the
+//     one-line sheet carried and for a breaker rating the parse had read and withheld: the message
+//     blamed the plans for the reader's gap. A record says which of the three it is.
 // Check records are DISPLAY ONLY. They never block, never relax a finding, never go into the
 // correction notice (it lists corrections), never need an acknowledgement on the approval sheet and
 // are never sent to vision (needsVision reads warnings and blockers only). Their ids are the rule's
 // id plus a suffix, so a test or a reader looking for the violation by its id never finds a record.
-// A leaf: types only.
+// A leaf: type imports only.
 
 import type { CodeReference, ReviewerFinding, ReviewerRuleBasis } from "../../shared/src/types";
 
@@ -56,22 +62,75 @@ export function passRecord(input: CheckInput & { arithmetic: string }): Reviewer
   };
 }
 
-/** The rule could not run: `inputs` are what is missing, in words ("the busbar rating"). */
-export function notCheckedRecord(input: CheckInput & { inputs: string[] }): ReviewerFinding {
-  const inputs = [...new Set(input.inputs.map((s) => s.trim()).filter(Boolean))];
-  const what = inputs.length ? inputs.join("; ") : "an input";
+/** Why one input of a not-checked record is missing (#416), most actionable first. */
+export type NotCheckedReason = NonNullable<ReviewerFinding["notCheckedReason"]>;
+
+const plural = (n: number, one: string, many: string): string => (n > 1 ? many : one);
+const words = (list: string[] | undefined): string[] => [...new Set((list ?? []).map((s) => s.trim()).filter(Boolean))];
+
+/**
+ * The rule could not run. Each list names inputs in words ("the busbar rating"):
+ *   - `inputs`      searched for and not on the plans;
+ *   - `unconfirmed` read by the parse but withheld for a person to confirm (parseReview);
+ *   - `unread`      the reader could not read them (a table it found and could not parse, two
+ *                   different values stated); the words say what was found.
+ */
+export function notCheckedRecord(input: CheckInput & { inputs: string[]; unconfirmed?: string[]; unread?: string[] }): ReviewerFinding {
+  const absent = words(input.inputs);
+  const unconfirmed = words(input.unconfirmed).filter((w) => !absent.includes(w));
+  const unread = words(input.unread).filter((w) => !absent.includes(w) && !unconfirmed.includes(w));
+  const parts: string[] = [];
+  const actions: string[] = [];
+  if (unconfirmed.length) {
+    const what = unconfirmed.join("; ");
+    parts.push(`${what} ${plural(unconfirmed.length, "was", "were")} read from the documents but ${plural(unconfirmed.length, "is", "are")} waiting for a person to confirm ${plural(unconfirmed.length, "it", "them")}`);
+    actions.push(`Confirm ${what} in the parser review (read, not yet saved) so this check can run.`);
+  }
+  if (unread.length) {
+    const what = unread.join("; ");
+    parts.push(`${what} could not be read`);
+    actions.push(`A person reads ${what} from the sheets; the reader could not.`);
+  }
+  if (absent.length || !parts.length) {
+    const what = absent.length ? absent.join("; ") : "an input";
+    parts.push(`${what} ${absent.length > 1 ? "are" : "is"} not on the plans`);
+    actions.push(`State ${what} on the plan set so this check can run.`);
+  }
+  const reason: NotCheckedReason = unconfirmed.length ? "unconfirmed" : unread.length ? "unreadable" : "not_on_plans";
   return {
     id: `${input.ruleId}${NOT_CHECKED_SUFFIX}`,
     severity: "callout",
     category: input.category,
     title: input.title,
-    message: `Not checked: ${what} ${inputs.length > 1 ? "are" : "is"} not on the plans.`,
+    message: `Not checked: ${parts.join("; ")}.`,
     cityFeedback: "",
-    designTeamAction: `State ${what} on the plan set so this check can run.`,
-    evidenceNeeded: inputs,
+    designTeamAction: actions.join(" "),
+    evidenceNeeded: [...unconfirmed, ...unread, ...absent],
     codeReferences: input.codeReferences ?? [],
     installerCallout: false,
     checkOutcome: "not_checked",
+    notCheckedReason: reason,
     ...(input.ruleBasis ? { ruleBasis: input.ruleBasis } : {}),
   };
+}
+
+/**
+ * THE READING A PARSE WITHHELD for `field` (#416): the intake doors keep a low-confidence value out
+ * of the project and list it in parserSnapshot.parseReview.uncertain with saved:false (parseReview.ts).
+ * The value is still the reading of the documents; a measured check may run on it, marked
+ * unconfirmed, and a not-checked record says "read, waiting for a person", never "not on the plans".
+ * Returns the reading as text ("" when the record lists the field without a reading, which is how an
+ * account / meter field is always listed, rule 2), or null when the parse did not withhold it.
+ */
+export function withheldReading(snapshot: Record<string, unknown> | null | undefined, field: string): string | null {
+  const review = snapshot?.parseReview;
+  if (!review || typeof review !== "object") return null;
+  const uncertain = (review as { uncertain?: unknown }).uncertain;
+  if (!Array.isArray(uncertain)) return null;
+  for (const entry of uncertain) {
+    if (!entry || typeof entry !== "object") continue;
+    const e = entry as { field?: unknown; value?: unknown; saved?: unknown };
+    if (e.field === field && e.saved !== true) return typeof e.value === "string" || typeof e.value === "number" ? String(e.value).trim() : "";
+  }
+  return null;
 }
