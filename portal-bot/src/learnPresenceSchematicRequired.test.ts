@@ -191,6 +191,16 @@ check("MUST-EXCLUDE: a trade / structural word AFTER 'system / wiring schematic'
     assert.ok(!requirementSlots(l).includes("sld"), `backend: ${l}`);
   }
 });
+check("MUST-EXCLUDE, QUICKLY: a long separator run before a trade word fails in linear time (no catastrophic backtracking)", () => {
+  for (const pad of [" ", ".", " -", "\t\n ", " - pv", "1"]) {
+    const l = `System Schematic${pad.repeat(60)}Plumbing`;
+    const t0 = Date.now();
+    assert.notEqual(learnerType(l), "sld", `learner: ${JSON.stringify(pad)}`);
+    assert.ok(!requirementSlots(l).includes("sld"), `backend: ${JSON.stringify(pad)}`);
+    assert.ok(Date.now() - t0 < 250, `took ${Date.now() - t0} ms on ${JSON.stringify(pad)} x60`);
+  }
+  assert.equal(learnerType(`System Schematic${" -".repeat(60)}`), "sld");
+});
 check("MUST-EXCLUDE: roof framing after the phrase keeps origin/main's structural row (learner)", () => {
   for (const l of ["System Schematic / Roof Framing Plan", "System Schematic and Roof Framing", "System Schematic, Roof Framing"]) assert.equal(learnerType(l), "structural", l);
 });

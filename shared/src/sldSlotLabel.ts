@@ -53,8 +53,10 @@ export const SLD_SLOT_LABEL = new RegExp(
   // A system / wiring / PV schematic: from the label's start, only allowlisted words before it.
   + "|" + String.raw`[^a-z0-9]*(?:\d+[.)]?\s+)?(?:${FILLER}\s+)*`
   + String.raw`(?:(?:${ELECTRICAL_QUALIFIER}\s+)*(?:system|wiring)\s+schematics?\b|(?:${ELECTRICAL_QUALIFIER}\s+)+schematics?\b)`
-  // ...and only allowlisted words after it, to the label's end.
-  + String.raw`(?:[^a-z0-9]+|\d+|(?:${ELECTRICAL_QUALIFIER}|${FILLER}|pdf)\b)*$`
+  // ...and only allowlisted words after it, to the label's end. ONE CHARACTER (or one whole word) PER
+  // ITERATION: a `+` inside this `*` backtracks exponentially on a long run of spaces / dots / " -"
+  // before a word that fails (a label[for] text is not whitespace-collapsed; prose has dot leaders).
+  + String.raw`(?:[^a-z]|(?:${ELECTRICAL_QUALIFIER}|${FILLER}|pdf)\b)*$`
   + ")",
   "i",
 );
