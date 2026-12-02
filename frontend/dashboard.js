@@ -8918,6 +8918,19 @@ function formResearchInFlight() {
   return { since: row.inFlight.since, text: `Checking the AHJ's required official forms…${started}` };
 }
 
+// A CHECKLIST THAT LEFT ROWS UNANSWERED IS NOT A FILLED FORM (process review 2026-12-01: 1 of its
+// rows answered read as a green "filled" form). The server's count (FilledFormResult.checklistRows,
+// bcdChecklistFacts.bcd5952RowsAnswered) gives "N of M rows answered"; a result from before the count
+// that still says "Still needs evidence" is under-filled too, by its own words. "" = not a checklist,
+// or every row answered. Pure; lifted by backend/test/checklistUnderfill.test.ts.
+function checklistUnderfill(f) {
+  const rows = f && f.checklistRows;
+  if (rows && Number.isInteger(rows.total) && rows.total > 0 && Number.isInteger(rows.answered)) {
+    return rows.answered < rows.total ? `${rows.answered} of ${rows.total} rows answered` : "";
+  }
+  return f && typeof f.message === "string" && f.message.includes("Still needs evidence:") ? "checklist rows unanswered" : "";
+}
+
 function renderFilledForms(projectId) {
   const ff = state.filledForms;
   if (!ff) return "";
@@ -8979,7 +8992,8 @@ function renderFilledForms(projectId) {
     const ownersOf = f.requestedFieldOwners || {};
     const operatorBlanks = (f.unmappedRequested || []).filter((l) => ownersOf[l] !== "agency");
     const operatorItems = f.operatorItems || [];
-    const missingDetails = operatorBlanks.length > 0 || operatorItems.length > 0;
+    const underfill = checklistUnderfill(f);
+    const missingDetails = operatorBlanks.length > 0 || operatorItems.length > 0 || !!underfill;
     const extra = [
       f.filledFieldCount != null ? `${f.filledFieldCount} field(s) filled` : "",
       operatorBlanks.length && !f.message?.includes("Still needs:") ? `Needs details: ${operatorBlanks.join(", ")}` : "",
@@ -8989,7 +9003,7 @@ function renderFilledForms(projectId) {
     const cls = skipped ? "info" : !ok || missingDetails || unverified ? "warning" : "pass";
     const badge = skipped ? "not this path" : !ok ? (f.status || "not filled") : missingDetails ? "needs details" : unverified ? "needs verify" : builtIn ? "built-in map" : (isStored ? "verified" : "filled PDF");
     return `<article class="item ${cls}">
-      <div class="item-title"><span>${esc(f.formName || f.formId)}</span>${statusBadge(badge)}</div>
+      <div class="item-title"><span>${esc(f.formName || f.formId)}</span>${ok && underfill ? `<span class="badge badge-warning">${esc(underfill)}</span>` : statusBadge(badge)}</div>
       ${ok ? `<p><a href="/api/projects/${encodeURIComponent(projectId)}/filled-forms/${encodeURIComponent(f.formId)}" target="_blank" rel="noopener"><strong>⬇ Download filled ${esc(f.formName || "AHJ form")} (PDF)</strong></a></p>` : ""}
       ${unverified ? `<p class="muted">AI-mapped — open the PDF, confirm the fields and signature are placed correctly, then verify. A real submit is blocked until you do.</p>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
