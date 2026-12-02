@@ -2894,56 +2894,12 @@ export function tagUploadControls(markedNear?: unknown): UploadSlot[] {
   const STATUS_WORD = /^(pending|required|optional|not\s+(yet\s+)?(submitted|received|uploaded|provided|attached)|missing|outstanding|incomplete|complete[d]?|received|accepted|rejected|submitted|awaiting(\s+\w+)?|in\s+review|n\/?a|status|none)$/i;
   const REQUIRED_STATUS = /^(pending|required|not\s+(yet\s+)?(submitted|received|uploaded|provided|attached)|missing|outstanding|incomplete|awaiting(\s+\w+)?)$/i;
   const NOT_A_NAME = /^(file\s*types?|accepted\s*(file\s*)?(types?|formats?)|max(imum)?\s*(file\s*)?size|\d+[.)]?|[\W_]*)$|^\(.*\)$/i;
-  // A PAGE LEGEND'S "Required" IS NO SLOT'S STATUS (PR #395 re-check, Q3). "<p><span>*</span>
-  // Required</p>" above a flat panel's optional slot gave its "Required" chunk to the slot as a status
-  // word. A chunk inside an element laid out as its own block (display not inline) whose whole text is
-  // an asterisk plus notation words only ("* Required", "* = required", "* indicates a required
-  // field") is the form's notation, never this slot's - the same reading requiredMarkNearInPage skips.
-  const LEGEND_SENTENCE = /^[\s=:\-]*(?:(?:indicates?|denotes?|means|is|are|=)\s+)?(?:an?\s+)?(?:required|mandatory)(?:\s+(?:fields?|items?|information|questions?|documents?|entries))?[\s.:!]*$/i;
-  // ...AND A "Required" IN A SENTENCE THAT TALKS ABOUT A "*" IS THAT LEGEND'S, WHATEVER ITS WORDING (PR
-  // #395 re-check 2, R2): "Fields marked <span>*</span> are <b>required</b>", "(<span>*</span>)
-  // <span>Required</span>". The same POSITION reading requiredMarkNearInPage applies to a mark, on the
-  // chunk's own sentence (the shown text of its nearest block ancestor): a status word beside a "*"
-  // is the slot's own only when the "*" follows caption words and nothing but the status word lies
-  // between them and the block's end ("<span>Site Plan *</span> <span>Required</span>"). A "*" that
-  // opens the sentence, a connector or word between it and the status word ("are", "="), a verb
-  // leading into it ("marked", "denoted"...), a requirement word just before it, a "*" after the
-  // word, or words after the word: notation. A status cell is its own block ("<td>Site Plan *</td>
-  // <td>Required</td>"), so a requirements table's status still counts.
-  function inLegendSentence(p: Element): boolean {
-    let e: Element | null = p;
-    for (let i = 0; e && i < 3; i++, e = e.parentElement) {
-      const t = (e.textContent || "").replace(/\s+/g, " ").trim();
-      if (t.length > 80) return false;
-      if (t.indexOf("*") >= 0 && !/^inline/.test(getComputedStyle(e).display) && LEGEND_SENTENCE.test(t.replace(/\*/g, " "))) return true;
-    }
-    return false;
-  }
-  function statusInNotation(node: Node): boolean {
-    let blk: Element | null = node.parentElement;
-    for (let i = 0; blk && i < 6 && /^(inline|contents)/.test(getComputedStyle(blk).display); i++) blk = blk.parentElement;
-    if (!blk || /^(form|body|html)$/i.test(blk.tagName)) return false;
-    // Text node by text node, spaced ("<span>* Required</span><br>Cut Sheets" is two words, not
-    // "RequiredCut"), without controls, buttons and text the page is not showing.
-    let before = "";
-    let after = "";
-    const tw = document.createTreeWalker(blk, 4 /* SHOW_TEXT */);
-    for (let t = tw.nextNode(); t; t = tw.nextNode()) {
-      if (t === node) continue;
-      const tp = (t as Text).parentElement;
-      if (!tp || tp.closest("input, select, textarea, button, [role=button], script, style, template, noscript") || !tp.getClientRects().length) continue;
-      if (node.compareDocumentPosition(t) & 4 /* FOLLOWING */) after += ` ${t.nodeValue || ""}`;
-      else before += ` ${t.nodeValue || ""}`;
-    }
-    if (!/\*/.test(`${before} ${after}`)) return false;
-    if (/[a-z]/i.test(after)) return true;
-    const s = before.lastIndexOf("*");
-    if (s < 0) return true;
-    const pre = before.slice(0, s);
-    return !/[a-z]/i.test(pre) || /[a-z=]/i.test(before.slice(s + 1))
-      || /\b(?:marked|denoted|flagged|indicated|identified)(?:\s+(?:with|by))?(?:\s+(?:an?|the))?(?:\s+(?:red|asterisk))?\s*[(\[]?\s*$/i.test(pre)
-      || /\b(?:required|mandatory)\b(?:\s+\w+){0,2}\s*[(\[]?\s*$/i.test(pre);
-  }
+  // A LEGEND IS READ ON THE MARK ROUTE ONLY (PR #395 re-check 2). This status-word route is main's,
+  // unchanged: a filter here that drops a "Required" as legend wording also dropped a slot's OWN
+  // "Bid * Required" in a flat block holding several slots, so a slot main reads required read
+  // optional and the trust gate saw nothing missing. The legend reading lives on the one route this
+  // PR added (requiredMarkNearInPage), which can only ADD requiredness: never optional where main
+  // reads required.
   function requirementRow(el: Element): { heading: string; required: boolean } | null {
     const CONTROL = "input, select, textarea, button";
     const UPLOADS = 'input[type="file"], [data-al-upl]';
@@ -2957,12 +2913,9 @@ export function tagUploadControls(markedNear?: unknown): UploadSlot[] {
       const walker = document.createTreeWalker(node, 4 /* SHOW_TEXT */);
       for (let t = walker.nextNode(); t; t = walker.nextNode()) {
         const p = (t as Text).parentElement;
-        if (!p || p.closest(`${CONTROL}, ${UNPAINTED}, th, thead`) || hiddenApartFrom(p, el) || inLegendSentence(p)) continue;
+        if (!p || p.closest(`${CONTROL}, ${UNPAINTED}, th, thead`) || hiddenApartFrom(p, el)) continue;
         if (beforeEl && (t.compareDocumentPosition(el) & FOLLOWING) === 0) break;
         const s = (t.textContent || "").replace(/\s+/g, " ").trim();
-        // A status word inside a notation sentence is the legend's, not this slot's (only a status
-        // word: a flat panel's slot NAME shares that block and must still be read).
-        if (s && STATUS_WORD.test(s) && statusInNotation(t)) continue;
         if (s) out.push(s);
       }
       return out;

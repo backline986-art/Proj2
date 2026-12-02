@@ -22,8 +22,9 @@
 // The job: no battery, no back-up generator (and, in the second run, a job silent about one), with a
 // plan set, a split one-line and a site plan.
 //
-// KILL (3c): put back the pre-R2 requiredControlSweep.ts and autoLearnAdapter.ts -> 494/936 generated
-// legend layouts read required; put back only autoLearnAdapter.ts (the status route) -> 168/936.
+// KILL (3b)/(3c): put back the pre-R2 requiredControlSweep.ts -> the mark route adds requiredness beside
+// generated legend layouts. The status-word route is origin/main's (the tagger run WITHOUT the mark route),
+// so these checks compare the two: a legend main itself misreads is main's, not this PR's.
 // Run: npx tsx portal-bot/src/adapters/learnRadioHoldSchematic.dom.smoke.ts
 import "../smokeArtifactDirs"; // hand-run safe: artifact dirs default to a temp folder, never data/
 import fs from "node:fs";
@@ -304,6 +305,9 @@ check("sweep: an attached slot (now a disabled box with its file name) is not na
 // [E] PR #395 review, blockers 3 and 4. Each layout both ways: must report / must not report.
 console.log("\n[E] a page legend's '*' is no slot's marker; styled radios and Browse-button file slots are swept");
 const tagged = async (): Promise<UploadSlot[]> => await sp.evaluate(`globalThis.__name = globalThis.__name || function (fn) { return fn; };\n(${tagUploadControls.toString()})(${requiredMarkNearInPage.toString()})`) as UploadSlot[];
+// The tagger WITHOUT the mark route: origin/main's reading. The PR's route may only ADD requiredness, and
+// never beside a legend (PR #395 re-check 2).
+const taggedPlain = async (): Promise<UploadSlot[]> => await sp.evaluate(`globalThis.__name = globalThis.__name || function (fn) { return fn; };\n(${tagUploadControls.toString()})()`) as UploadSlot[];
 const LEGEND = `<p class="hint"><span class="text-danger">*</span> indicates a required field</p>`;
 // (3) the legend beside an "(optional)" slot, and beside a slot that says neither (no <form>).
 for (const heading of ["Additional Documents (optional)", "Other Documents"]) {
@@ -333,7 +337,8 @@ for (const legend of FLAT_LEGENDS) {
   const shown = legend.replace(/<[^>]+>/g, "").trim();
   await sp.setContent(still(`<main><div class="panel">${legend}<label>Additional Documents</label> <input type="file" id="f1"></div></main>`));
   const t = await tagged();
-  check(`MUST-EXCLUDE tagger: optional "Additional Documents" in a flat panel with legend "${shown}" is NOT required`, t.length === 1 && t[0].required === false, JSON.stringify(t));
+  const tp = await taggedPlain();
+  check(`MUST-EXCLUDE tagger: the mark route adds nothing to optional "Additional Documents" in a flat panel with legend "${shown}"`, t.length === 1 && tp.length === 1 && t[0].required === tp[0].required, `${JSON.stringify(t)} vs plain ${JSON.stringify(tp)}`);
   const s = await sweepEmptyRequiredControls(sp);
   check(`MUST-EXCLUDE sweep: the same slot is not a required blank ("${shown}")`, s.empty.length === 0, JSON.stringify(s.empty));
   for (const own of [false, true]) {
@@ -374,10 +379,11 @@ check("MUST-PASS sweep: a question with its own '*' beside a '* Required' legend
   for (const lg of legends) for (const w of WRAPS) for (const h of ["", "<h4>Attachments</h4>"]) {
     await sp.setContent(still(`<main><div class="panel">${h}${w(lg)}<label>Cut Sheets</label> <input type="file" id="f1"></div></main>`));
     const t = await tagged();
+    const tp = await taggedPlain();
     n++;
-    if (!(t.length === 1 && t[0].required === false)) bad.push(`${h ? "H " : ""}${w(lg)} -> ${JSON.stringify(t.map((s) => s.required))}`);
+    if (!(t.length === 1 && tp.length === 1 && t[0].required === tp[0].required)) bad.push(`${h ? "H " : ""}${w(lg)} -> ${JSON.stringify(t.map((s) => s.required))}`);
   }
-  check(`MUST-EXCLUDE tagger: an optional flat-panel slot beside ANY of ${n} generated legend layouts is NOT required`, bad.length === 0, `${bad.length}/${n} read required: ${bad.slice(0, 6).join(" | ")}`);
+  check(`MUST-EXCLUDE tagger: the mark route adds no requiredness to an optional flat-panel slot beside ANY of ${n} generated legend layouts`, bad.length === 0, `${bad.length}/${n} read required: ${bad.slice(0, 6).join(" | ")}`);
   // MUST-PASS: the slot's own marker, in the shapes it takes - none of them may be lost to the reading.
   const OWN: Record<string, string> = {
     "its own '*' beside a 'Fields marked * are required' legend": `<div class="panel"><p>Fields marked <span class="text-danger">*</span> are required.</p><label>Site Plan</label><span class="text-danger"> * </span> <input type="file" id="f1"></div>`,
@@ -402,6 +408,19 @@ check("MUST-PASS sweep: a question with its own '*' beside a '* Required' legend
     await sp.setContent(still(`<main>${body}</main>`));
     const t = await tagged();
     check(`MUST-PASS tagger: ${what} IS required`, t.length === 1 && t[0].required === true, JSON.stringify(t));
+  }
+  // MUST-PASS (re-check 2): a flat block holding SEVERAL slots, where a slot's own "* Required" is
+  // followed by the next slot's caption. origin/main reads the first slot required; a legend filter on
+  // the status word read it optional and the learn reported nothing missing.
+  const MULTI: Record<string, string> = {
+    "a fieldset with two slots, each 'Name * Required'": `<fieldset><legend>Documents</legend>Bid <span class="req">*</span> <span>Required</span> <input type="file"><br>Owner Authorization <span class="req">*</span> <span>Required</span> <input type="file"><br></fieldset>`,
+    "one table cell holding two slots": `<table><tr><td>Bid <span>*</span> <span>Required</span><br><input type="file"><br>Other <br><input type="file"></td></tr></table>`,
+    "a flat panel, 'Bid * Required' then an optional slot": `<div class="panel"><span>Bid *</span> <span>Required</span> <input type="file"><br><span>Other Documents</span> <input type="file"><br></div>`,
+  };
+  for (const [what, body] of Object.entries(MULTI)) {
+    await sp.setContent(still(`<main>${body}</main>`));
+    const t = await tagged();
+    check(`MUST-PASS tagger: ${what} - the first slot IS required`, t.length >= 2 && t[0].required === true, JSON.stringify(t));
   }
 }
 
