@@ -47,7 +47,7 @@ import { INSTALLER_HANDOFF_SENDER, installerHandoffAttachments, type HandoffAtta
  * approval, a no-target reading, the other track's family on this target) is refused here for the
  * same reason, and a client is never told what the project was not. Only the finishing family
  * (outcomeTrack != null) is provenance-gated: a correction from an AHJ's own email is still news
- * the client hears ("nothing for you to do yet"), as it always was.
+ * the client hears ("we are reading exactly what they asked for"), as it always was.
  */
 export function shouldNotifyClient(outcome: string, previousOutcome: string | null | undefined, provenance: ReadingProvenance): boolean {
   // Derived from clientUpdates.ts, never a second copy — see CLIENT_FACING_OUTCOMES there.

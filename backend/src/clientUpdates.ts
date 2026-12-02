@@ -14,11 +14,13 @@
 //
 //   · what happened, with the number, so they can look it up themselves
 //   · what it means for them — what they can now do, or not do
-//   · whether anything is needed FROM them
+//   · what happens next, and what is needed FROM them when we know it
 //
 // That third line is the one that matters. "Correction requested" reads as an emergency; "we're
-// reading it now, nothing for you to do yet" is the same fact and a completely different
-// Tuesday. Every update below ends with it, including when the answer is "nothing".
+// reading it now and will come back to you" is the same fact and a completely different Tuesday.
+// It never claims "nothing needed from you": these templates cannot see an open ask, a homeowner
+// signature, a client-paid fee or a revised-plans request (process review 2026-12-01), so an
+// unknown is left unsaid rather than said as reassurance.
 //
 // WHY THESE ARE TEMPLATES AND NOT LLM-WRITTEN. The event set is four outcomes, a filing and three
 // closeout milestones, so a template
@@ -75,7 +77,13 @@ export interface ClientUpdate {
   headline: string;
   /** What it means for them. */
   meaning: string;
-  /** Whether anything is needed from them. NEVER empty — "nothing" is an answer they want. */
+  /**
+   * What happens next, and what is needed from them when that is KNOWN. It never says "Nothing
+   * needed from you": this wording cannot see an open ask, a homeowner signature, a client-paid fee
+   * or a revised-plans request, so that sentence was reassurance we did not have (process review
+   * 2026-12-01; the one "needed from you" answer is a bigger build). Empty when there is nothing
+   * true to add — the note and email then simply leave the line out.
+   */
   action: string;
 }
 
@@ -141,6 +149,16 @@ function applicationPhrase(permitType: string): string {
   const which = permitPhrase(permitType);
   return which === "the permit" ? "the application" : `${which} application`;
 }
+
+/**
+ * "READY FOR ISSUE", IN ONE PLACE (process review 2026-12-01). It was worded three ways — the email
+ * said "Permit ready for issue", the tracker "Permit ready for issue — fees or pickup may be due",
+ * the status page "Permit ready for issue", and the Applications card / timeline "Approved — ready
+ * for issue" / "Approved — fee or pickup due before issue". The client email's subject, the tracker,
+ * the status page and the timeline all read this one line. (A reading that says a FEE is needed keeps
+ * its narrower, known "Approved — fee due before issue".)
+ */
+export const READY_FOR_ISSUE_TEXT = "Approved — fee or pickup due before issue";
 
 /**
  * The outcomes a client hears about. THE ONE LIST — shouldNotifyClient derives its gate from
@@ -262,7 +280,7 @@ export function clientUpdateFor(
           subject: "Permit issued",
           headline: `${ahj} has issued ${which}${refPhrase}.`,
           meaning: `${list.charAt(0).toUpperCase()}${list.slice(1)} ${siblings.length > 1 ? "are" : "is"} still in review, so the installation cannot be scheduled yet.`,
-          action: `Nothing needed from you. We are watching ${list}${hasOther && !otherDone ? ` and the ${utility} interconnection` : ""} and will tell you the day it moves.`,
+          action: `We are watching ${list}${hasOther && !otherDone ? ` and the ${utility} interconnection` : ""} and will tell you the day it moves.`,
         };
       }
     }
@@ -284,17 +302,18 @@ export function clientUpdateFor(
             ? "The building and electrical side is cleared, so the installation can be scheduled."
             : `That clears this permit. We are confirming whether ${ahj} also requires a separate electrical permit before the installation is scheduled.`,
         action: hasOther && !otherDone
-          ? `Nothing needed from you. The ${utility} interconnection is still in review — we are watching it and will tell you the day it moves.`
-          : "Nothing needed from you.",
+          ? `The ${utility} interconnection is still in review — we are watching it and will tell you the day it moves.`
+          : "",
       };
 
     case "ready_for_issue":
       return {
-        subject: "Permit ready for issue",
-        headline: `${ahj} has ${which} ready for issue${refPhrase}.`,
+        // The ONE wording (READY_FOR_ISSUE_TEXT): "Permit approved — fee or pickup due before issue".
+        subject: `Permit ${READY_FOR_ISSUE_TEXT.charAt(0).toLowerCase()}${READY_FOR_ISSUE_TEXT.slice(1)}`,
+        headline: `${ahj} has approved ${which}${refPhrase}, but has not issued it yet.`,
         // The distinction that saves a phone call: approved is not the same as in your hand.
-        meaning: "It is approved but not released yet — most jurisdictions want a fee paid or the permit collected first.",
-        action: "Nothing needed from you yet. We are confirming which applies here and will come straight back to you.",
+        meaning: "Most jurisdictions want a fee paid or the permit collected before it is issued.",
+        action: "We are confirming which applies here and will come straight back to you.",
       };
 
     case "nem_approved":
@@ -303,8 +322,8 @@ export function clientUpdateFor(
         headline: `${utility} has approved the interconnection${refPhrase}.`,
         meaning: "The permission-to-operate path is open.",
         action: hasOther && !otherDone
-          ? `Nothing needed from you. The ${ahj} permit is still in review — we are watching it and will tell you the day it moves.`
-          : "Nothing needed from you.",
+          ? `The ${ahj} permit is still in review — we are watching it and will tell you the day it moves.`
+          : "",
       };
 
     case CLIENT_FILED_EVENT: {
@@ -323,7 +342,7 @@ export function clientUpdateFor(
           ? `We have filed the interconnection application with ${agency}${refPhrase}.`
           : `We have filed ${whichApplication} with ${agency}${refPhrase}.`,
         meaning: `Their review has started.${usual}`,
-        action: "Nothing needed from you. We are watching it and will tell you the day it moves.",
+        action: "We are watching it and will tell you the day it moves.",
       };
     }
 
@@ -346,7 +365,7 @@ export function clientUpdateFor(
           : "That closes out the permit.",
         action: text(project.utility)
           ? `Next for you: send the signed final inspection card to ${utility} to request permission to operate, and let us know when it has gone in.`
-          : "Nothing needed from you.",
+          : "",
       };
 
     case "pto_requested":
@@ -356,7 +375,7 @@ export function clientUpdateFor(
         // The sentence that saves a phone call AND a problem: an installed system is not a
         // system the homeowner may switch on.
         meaning: "The system stays off until they grant it.",
-        action: "Nothing needed from you. We are watching it and will tell you the day it is granted.",
+        action: "We are watching it and will tell you the day it is granted.",
       };
 
     case "pto_granted":
@@ -364,7 +383,7 @@ export function clientUpdateFor(
         subject: "Permission to operate granted",
         headline: `${utility} has granted permission to operate.`,
         meaning: "The system can be turned on.",
-        action: "Nothing needed from you.",
+        action: "",
       };
 
     case "correction_flagged": {
@@ -384,8 +403,9 @@ export function clientUpdateFor(
         // Deliberately does NOT quote the correction. See the header.
         meaning: "The reviewer wants changes before it can go further. This is routine and it is not a rejection.",
         // The single most useful sentence we send. A correction notice with no instruction reads
-        // as an emergency; most of the time there is nothing for them to do at all.
-        action: "Nothing for you to do yet. We are reading exactly what they asked for and will come back to you with it — and tell you if we need anything from your designer.",
+        // as an emergency, so it says what we are doing — and never "nothing for you to do", which
+        // this wording cannot know (an open ask or signature may still be waiting on them).
+        action: "We are reading exactly what they asked for and will come back to you with it — and tell you if we need anything from your designer.",
       };
     }
 
@@ -396,7 +416,7 @@ export function clientUpdateFor(
 
 /** The note as it appears on the client's portal — the three lines, as a PM would write them. */
 export function clientUpdateNoteBody(update: ClientUpdate): string {
-  return [update.headline, update.meaning, update.action].join(" ");
+  return [update.headline, update.meaning, update.action].filter((line) => String(line || "").trim()).join(" ");
 }
 
 /**

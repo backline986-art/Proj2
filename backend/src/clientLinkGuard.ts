@@ -61,6 +61,17 @@ export function publicBaseUrlProblem(env: Record<string, string | undefined> = p
   return why ? `PUBLIC_BASE_URL points at a host a client cannot reach (${why})` : null;
 }
 
+/**
+ * A client link as STAFF receive it from a "create link" button: the link, and why a client could
+ * not open it (or null). Every link type a person copies by hand answers through this — the company
+ * tracker, the one-time login request and the company setup link — so a copied link is never handed
+ * over without the same warning (process review 2026-12-01: two of the three had none). It never
+ * changes the link and never picks an address: setting PUBLIC_BASE_URL is the owner's decision.
+ */
+export function clientLinkForStaff(url: string, env: Record<string, string | undefined> = process.env): { url: string; linkProblem: string | null } {
+  return { url, linkProblem: publicBaseUrlProblem(env) };
+}
+
 /** PUBLIC_BASE_URL reduced to scheme://host[:port] for display: never a path, query or user info. */
 export function publicBaseOrigin(env: Record<string, string | undefined> = process.env): string {
   try { return new URL(String(env.PUBLIC_BASE_URL ?? "").trim()).origin; } catch { return ""; }

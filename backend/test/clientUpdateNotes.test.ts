@@ -52,23 +52,30 @@ const { project } = createProject(db, {
 const token = ensureClientPortalToken(db, client.id);
 
 // ── the voice ────────────────────────────────────────────────────────────────────────────
-await check("THE POINT: every update says whether anything is needed from the client", () => {
+// The action line says what happens next when we know it, and NEVER claims "nothing needed from
+// you": this wording cannot see an open ask, a homeowner signature, a client-paid fee or a
+// revised-plans request (process review 2026-12-01). An empty line is left out of the note.
+await check("THE POINT: no update claims nothing is needed; a line that is there addresses the reader", () => {
   for (const outcome of ["issued", "ready_for_issue", "nem_approved", "correction_flagged"]) {
     // On its OWN track: the wording door refuses the other family (decisions-0926-final —
     // nem_approved on a permit target is a human-review item, not a note).
     const u = clientUpdateFor(db, project, outcome, { targetType: outcome === "nem_approved" ? "nem" : "permit" })!;
     assert.ok(u, `no wording for ${outcome}`);
-    assert.ok(u.action.trim().length > 0, `${outcome} has no action line — that is the line that makes it a note`);
-    assert.match(u.action, /nothing|you|your/i, `${outcome}'s action line does not address the reader: ${u.action}`);
+    assert.doesNotMatch(u.action, /nothing (is )?needed|nothing for you to do/i, `${outcome} claims nothing is needed: ${u.action}`);
+    if (u.action.trim()) assert.match(u.action, /\b(we|you|your)\b/i, `${outcome}'s action line does not address the reader: ${u.action}`);
+  }
+  for (const outcome of ["ready_for_issue", "correction_flagged"]) {
+    assert.ok(clientUpdateFor(db, project, outcome, { targetType: "permit" })!.action.trim(), `${outcome} lost its next-step line`);
   }
 });
 
-await check("a correction says it is routine and asks for nothing yet — not an emergency", () => {
+await check("a correction says it is routine and what we are doing — not an emergency, and not 'nothing for you to do'", () => {
   // The single most useful sentence we send. A correction notice with no instruction reads as a
   // disaster to somebody who has a crew booked.
   const u = clientUpdateFor(db, project, "correction_flagged", { targetType: "permit" })!;
   assert.match(u.meaning, /not a rejection|routine/i, u.meaning);
-  assert.match(u.action, /nothing for you to do yet/i, u.action);
+  assert.match(u.action, /We are reading exactly what they asked for/, u.action);
+  assert.doesNotMatch(u.action, /nothing for you to do/i, u.action);
 });
 
 await check("it names the actual authority, not 'the jurisdiction'", () => {

@@ -478,6 +478,11 @@ interface IntakeRow {
   expires_at: string | null;
 }
 
+/** ONE answer to "has this intake link expired", for the public read AND the reuse door. */
+function intakeRequestExpired(row: Pick<IntakeRow, "expires_at">, now = Date.now()): boolean {
+  return Boolean(row.expires_at) && Date.parse(String(row.expires_at)) < now;
+}
+
 // fields_json is a MIXED array: strings are the fixed submittal fields
 // (legacy rows are all-strings and keep working), objects are portal questions
 // snapshotted at request-creation time.
@@ -528,12 +533,15 @@ export async function createIntakeRequest(
   const requestFields = fields.length ? fields : ALL_FIELDS;
   const questions = await unansweredPortalQuestions(db, project);
 
-  // Reuse an existing pending request so re-clicking doesn't spawn duplicates.
+  // Reuse an existing pending request so re-clicking doesn't spawn duplicates — but never an
+  // EXPIRED one. Its link already answers 410 "This intake link has expired"; handing it out again
+  // sends the client a link that cannot open (process review 2026-12-01). An expired request gets a
+  // fresh link below instead.
   const existing = db.get<IntakeRow>(
     "SELECT * FROM project_intake_requests WHERE project_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1",
     [projectId],
   );
-  if (existing) {
+  if (existing && !intakeRequestExpired(existing)) {
     // REPLACE the stored list (never merge): answered questions drop off and the
     // link always asks exactly what is still unanswered today.
     db.run("UPDATE project_intake_requests SET fields_json = ? WHERE id = ?", [
@@ -566,7 +574,7 @@ export function getIntakeRequestPublic(db: AppDb, token: string): {
 } {
   const row = db.get<IntakeRow>("SELECT * FROM project_intake_requests WHERE token = ?", [token]);
   if (!row) throw new HttpError(404, "This link isn't recognised. Ask your permit coordinator for a new one.");
-  if (row.expires_at && Date.parse(row.expires_at) < Date.now()) {
+  if (intakeRequestExpired(row)) {
     throw new HttpError(410, "This intake link has expired. Ask your permit coordinator for a new one.");
   }
 
@@ -609,7 +617,7 @@ export function submitIntakeRequest(
 ): { ok: true; projectId: string } {
   const row = db.get<IntakeRow>("SELECT * FROM project_intake_requests WHERE token = ?", [token]);
   if (!row) throw new HttpError(404, "This link isn't recognised. Ask your permit coordinator for a new one.");
-  if (row.expires_at && Date.parse(row.expires_at) < Date.now()) {
+  if (intakeRequestExpired(row)) {
     throw new HttpError(410, "This intake link has expired. Ask your permit coordinator for a new one.");
   }
 

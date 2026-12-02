@@ -14715,6 +14715,7 @@ async function createClientLink(kind) {
   if (!clientId) return;
   const status = $("clientLinkStatus");
   $("clientLinkResultWrap").hidden = true;
+  status.className = "muted clients-creds-hint";
   status.textContent = "Creating link…";
   try {
     let result;
@@ -14730,8 +14731,16 @@ async function createClientLink(kind) {
     $("clientLinkResult").value = new URL(result.url, location.origin).href;
     $("clientLinkResultWrap").hidden = false;
     $("clientLinkResult").select();
-    status.textContent = kind === "tracking" ? "Company link: this client follows every job and sends new ones (Send a new job). Copy and share it with this client." : "One-time login request, valid for 72 hours. Copy and share it with this client.";
+    status.className = "muted clients-creds-hint";
+    status.textContent = clientLinkStatusText(kind, result);
+    if (result.linkProblem) status.className += " error";
   } catch (err) { status.textContent = err.message || "Could not create link."; }
+}
+// Every client link a person copies by hand carries the server's own warning when a client could not
+// open it (backend clientLinkGuard.clientLinkForStaff) — the same words the company setup link uses.
+function clientLinkStatusText(kind, result) {
+  if (result && result.linkProblem) return `Do not send this yet: ${result.linkProblem}. Fix PUBLIC_BASE_URL, then create the link again.`;
+  return kind === "tracking" ? "Company link: this client follows every job and sends new ones (Send a new job). Copy and share it with this client." : "One-time login request, valid for 72 hours. Copy and share it with this client.";
 }
 // ---------------------------------------------------------------------------
 // COMPANY SETUP (backend/src/clientOnboarding.ts). Staff mint the client's own setup link, then accept,

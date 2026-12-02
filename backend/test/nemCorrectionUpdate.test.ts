@@ -51,7 +51,8 @@ const project = R.createProject(db, {
 } as never).project;
 
 const ROUTINE = "The reviewer wants changes before it can go further. This is routine and it is not a rejection.";
-const NOTHING_YET = "Nothing for you to do yet. We are reading exactly what they asked for and will come back to you with it — and tell you if we need anything from your designer.";
+// No longer claims "Nothing for you to do yet" — this wording cannot know (process review 2026-12-01).
+const NOTHING_YET = "We are reading exactly what they asked for and will come back to you with it — and tell you if we need anything from your designer.";
 
 await check("MUST-PASS: a NEM correction names the utility and the interconnection application, never the AHJ", () => {
   const u = clientUpdateFor(db, project, "correction_flagged", { targetType: "nem", applicationNumber: "APP-**0001" })!;

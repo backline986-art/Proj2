@@ -29,7 +29,7 @@ import type {
 import { addAuditLog } from "./audit";
 import { usualReviewDays } from "./clientFilingUpdate";
 import { clientUpdatesSilenced, notifyClientOfStatusChange } from "./clientNotifier";
-import { isClientMilestoneEvent } from "./clientUpdates";
+import { isClientMilestoneEvent, READY_FOR_ISSUE_TEXT } from "./clientUpdates";
 import { HttpError } from "./httpError";
 import { text } from "./json";
 import { logger } from "./logger";
@@ -102,7 +102,7 @@ function preparingDetail(tracks: TrackProgress[]): string {
  *  Applications card's (clientPortal.publicCheckLabel), so one job never reads two ways. */
 function reviewDetail(open: TrackProgress[], doneCount: number, total: number, noun: string): string {
   if (open.some((t) => t.status === "correction")) return "Correction requested — we are on it";
-  if (open.some((t) => t.status === "ready_for_issue")) return "Approved — fee or pickup due before issue";
+  if (open.some((t) => t.status === "ready_for_issue")) return READY_FOR_ISSUE_TEXT;
   if (total > 1 && doneCount > 0) return `${doneCount} of ${total} ${noun} issued`;
   return "";
 }

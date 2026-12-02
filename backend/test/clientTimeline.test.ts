@@ -305,9 +305,12 @@ await check("(k) the wording: three closeout updates, each answering 'anything n
   for (const m of ["final_passed", "pto_requested", "pto_granted"]) {
     const u = clientUpdateFor(db, project, m, { targetType: m === "final_passed" ? "permit" : "nem" });
     // final_passed hands the installer the PTO request (they file it for now, owner 2026-11-02);
-    // the other two need nothing from the client.
-    const expected = m === "final_passed" ? /^Next for you: send the signed final inspection card/ : /^Nothing needed from you/;
+    // the other two say what happens next (or nothing) — never "Nothing needed from you", which this
+    // wording cannot know (process review 2026-12-01).
+    const expected = m === "final_passed" ? /^Next for you: send the signed final inspection card/
+      : m === "pto_requested" ? /^We are watching it and will tell you the day it is granted/ : /^$/;
     assert.ok(u && u.headline && u.meaning && expected.test(u.action), `${m}: ${JSON.stringify(u)}`);
+    assert.doesNotMatch(u!.action, /nothing needed/i, `${m} claims nothing is needed from the client`);
     assert.ok(!(CLIENT_FACING_OUTCOMES as readonly string[]).includes(m), `${m} is in the monitor's reading gate`);
   }
   assert.equal(clientUpdateFor(db, project, "installed", { targetType: "permit" }), null);

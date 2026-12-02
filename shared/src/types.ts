@@ -4184,6 +4184,9 @@ export interface PublicStatusTrack {
   reading: ReadingFreshness;
   /** `reading !== "current"` — true for a stale reading AND for one we could not check. */
   needsRecheck: boolean;
+  /** Our newest check of this filing could not read its status (clientPortal targetsInReadGap):
+   *  the page says the status is being confirmed instead of "last checked <date>". */
+  readGap: boolean;
 }
 
 /**
@@ -4247,6 +4250,9 @@ export interface PublicProjectStatusPayload {
     ahj: string;
     utility: string;
     status: string;
+    /** The client wording for `status` (clientPortal.publicStatusText — the ONE map both public
+     *  pages read). "Being confirmed" for a status the map does not know, never "In progress". */
+    statusText: string;
     updatedAt: string;
   };
   /** Filed → issued/approved → installed → final → PTO, one row per step (#497). */
