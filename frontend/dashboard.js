@@ -10581,17 +10581,15 @@ async function loadInfoPagePasses() {
 // A PAUSED RUN SAYS ITS OWN REASON (process review 2026-12-01: every pause read "MFA or CAPTCHA",
 // and told the person to click a Retry button this card does not have). The reason is the server's
 // words (PortalRun.pauseLabel, shared/src/pauseReason.ts); an unknown one is "Paused - needs a
-// person". Only a security-code / CAPTCHA pause staged nothing, so only it points at the control
-// that starts again; any other pause left a draft on the portal. "" for a run that is not paused.
+// person". No pause is told to start again outright: even a security-code / CAPTCHA pause can come
+// after a draft exists, so the person checks the portal first. "" for a run that is not paused.
 // Pure; lifted by backend/test/pauseLabels.test.ts.
 function pausedRunBannerHtml(run) {
   if (!run || (run.status !== "paused_for_human" && run.pauseReason !== "mfa_captcha")) return "";
   const label = run.pauseLabel || "Paused - needs a person";
-  const next = run.pauseReason === "mfa_captcha"
-    ? (run.runType === "correction_reopen"
-      ? "Nothing was staged: complete it in the open browser window, then press Reopen correction form in portal again."
-      : "Nothing was staged: complete it in the open browser window, then press Stage in portal on the track card again.")
-    : "Finish it in the open browser window. A draft may already be on the portal: check it there before staging again.";
+  const next = run.runType === "correction_reopen"
+    ? "Finish it in the open browser window, then check the portal before pressing Reopen correction form in portal again."
+    : "Finish it in the open browser window. Check the portal for a draft before pressing Stage in portal on the track card again.";
   return `<p class="submit-gate-check warning" style="margin-top:6px">Portal paused: ${esc(label)}. ${esc(next)}</p>`;
 }
 

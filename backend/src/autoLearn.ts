@@ -2177,7 +2177,7 @@ async function autoLearnPortalInner(
       ? `at the e-signature step (${learn.pauseReason}): ${String(learn.message || "").slice(0, 300)}`
         + (learn.pauseReason === "signature_drawn" && !resolveHeadless(input.headless) ? " The browser is open at the signature step for you to sign." : "")
       // The pause in words (shared/src/pauseReason.ts), never the raw code as a "challenge".
-      : `(${pauseReasonLabel(learn.pauseReason)}) — a person must complete it in the open browser, then run the learn again.`;
+      : `(${pauseReasonLabel(learn.pauseReason)}) — a person must complete it in the open browser.`;
     if (protectComplete) {
       return preserved("paused", learn.pauseReason, { accurate: false, confidence: "low", matches: [], issues: [] }, `Learning paused ${pauseWhat}`);
     }

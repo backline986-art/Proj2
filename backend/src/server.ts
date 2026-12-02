@@ -4663,8 +4663,8 @@ app.post("/api/projects/:id/prepare-submission", (req, res) => {
         // A FEE STOP (#576): the payment sentence (amount, portal, pay there) — never MFA wording.
         sseBroadcast({ type: "run_paused", projectId, message: run.errorMessage || "Payment needed on the portal. Pay there, then press We paid the portal on the track.", data: { pauseReason: "fee_payment" } });
       } else if (run.pauseReason === "mfa_captcha") {
-        // There is no Resume button: the control that starts again is the track card's Stage in portal.
-        sseBroadcast({ type: "run_paused", projectId, message: `Portal paused: ${pauseReasonLabel(run.pauseReason)}. Nothing was staged: complete it in the open browser, then press Stage in portal again.`, data: { pauseReason: run.pauseReason } });
+        // There is no Resume button. The pause can come after a draft exists, so: check the portal first.
+        sseBroadcast({ type: "run_paused", projectId, message: `Portal paused: ${pauseReasonLabel(run.pauseReason)}. Complete it in the open browser; check the portal for a draft before staging again.`, data: { pauseReason: run.pauseReason } });
       } else if (run.status === "failed") {
         const why = run.errorMessage || "see the run log on the project for details";
         sseBroadcast({ type: "run_failed", projectId, message: `Portal run failed: ${why}` });

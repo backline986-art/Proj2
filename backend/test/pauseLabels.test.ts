@@ -69,14 +69,15 @@ const facts = (latestRun: Record<string, unknown>) => ({
   tracks: [{ track: "nem", filed: false, filedAt: null, done: false, latestRun, onPortal: true, stagedRun: null, gapFillMissing: [], feeDue: false, paymentDue: false }],
 });
 
-await check("(a)(b) the next-step headline names the reason; only a security-code pause says Stage in portal again", () => {
+await check("(a)(b) the next-step headline names the reason; no pause is told to stage again without checking for a draft", () => {
   const mfa = decideNextStep(facts(run({ pauseReason: "mfa_captcha" })) as never);
   assert.equal(mfa.key, "portal_paused");
   assert.match(mfa.headline, /security code or CAPTCHA/i);
-  assert.match(mfa.headline, /Stage in portal/);
+  assert.match(mfa.headline, /check the portal for a draft before staging again/);
+  assert.doesNotMatch(mfa.headline, /nothing was staged/i, "mfa_captcha is also raised after a draft exists");
   const tier = decideNextStep(facts(run({ pauseReason: "fee_tier_undecided" })) as never);
   assert.match(tier.headline, /Fee choice needs a person/);
-  assert.doesNotMatch(tier.headline, /MFA|CAPTCHA|stage again|Stage in portal again/i, "a pause that left a draft is never told to stage again");
+  assert.doesNotMatch(tier.headline, /MFA|CAPTCHA|then stage again/i);
   const unknown = decideNextStep(facts(run({ pauseReason: null })) as never);
   assert.match(unknown.headline, /Paused - needs a person/);
   assert.doesNotMatch(unknown.headline, /MFA|CAPTCHA|human input/i);
@@ -90,15 +91,18 @@ await check("(a)(b) the autopilot panel message names the reason, never a blanke
   assert.doesNotMatch(server, /MFA or CAPTCHA detected\. Complete it in the browser, then resume/, "no Resume button exists");
 });
 
-await check("(a)(b) the run card: the run's own words; Stage in portal only when nothing was staged; no Retry", () => {
+await check("(a)(b) the run card: the run's own words; points at the real Stage in portal control after a draft check; no Retry", () => {
   const banner = liftFn("pausedRunBannerHtml");
   assert.ok(banner, "dashboard.js has pausedRunBannerHtml");
   const mfa = String(banner!({ status: "paused_for_human", pauseReason: "mfa_captcha", pauseLabel: "Security code or CAPTCHA", runType: "prepare_submit" }));
   assert.match(mfa, /Security code or CAPTCHA/);
-  assert.match(mfa, /Stage in portal/);
+  assert.match(mfa, /Check the portal for a draft before pressing Stage in portal/);
+  assert.doesNotMatch(mfa, /Nothing was staged/i);
   const fee = String(banner!({ status: "paused_for_human", pauseReason: "fee_tier_undecided", pauseLabel: "Fee choice needs a person", runType: "prepare_submit" }));
   assert.match(fee, /Fee choice needs a person/);
-  assert.doesNotMatch(fee, /MFA|CAPTCHA|Stage in portal/);
+  assert.doesNotMatch(fee, /MFA|CAPTCHA/);
+  const reopen = String(banner!({ status: "paused_for_human", pauseReason: "mfa_captcha", pauseLabel: "Security code or CAPTCHA", runType: "correction_reopen" }));
+  assert.match(reopen, /Reopen correction form in portal/);
   const unknown = String(banner!({ status: "paused_for_human", runType: "prepare_submit" }));
   assert.match(unknown, /Paused - needs a person/);
   assert.equal(banner!({ status: "running", runType: "prepare_submit" }), "", "a running run carries no pause banner");

@@ -7,10 +7,8 @@
 // The one answer for the autopilot panel (autopilot.ts), the next-step headline (nextStep.ts), the
 // portal run card (PortalRun.pauseLabel, mapped in repository.ts) and the learn verdict (autoLearn.ts).
 
-/** A pause the portal raised before anything was staged: a security code or a CAPTCHA at login or
- *  mid-run. `mfa_captcha` cannot tell the two apart, so the words name both. */
-export const NOTHING_STAGED_PAUSE = "mfa_captcha";
-
+// `mfa_captcha` cannot tell a security code from a CAPTCHA, so its words name both. It is raised at
+// login AND mid-run (even on the review page), so no caller may read it as "nothing was staged".
 const PAUSE_LABELS: Record<string, string> = {
   mfa_captcha: "Security code or CAPTCHA",
   fee_payment: "Fee page: a payment is due",
