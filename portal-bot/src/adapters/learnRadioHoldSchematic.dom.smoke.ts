@@ -398,10 +398,17 @@ got = await sweepNames(authSlot({ face: "a", help: TEMPLATE_HELP }));
 check("MUST-PASS sweep: a heading that offers a template by its file name is not an uploaded file: still reported", got.some((n) => /Signed Authorization Form/.test(n)), JSON.stringify(got));
 got = await sweepNames(hiddenFile(true, "", TEMPLATE_HELP));
 check("MUST-PASS sweep: behind a <button> face too, a template offered by its file name is not an uploaded file", got.some((n) => /System Schematic/.test(n)), JSON.stringify(got));
-got = await sweepNames(authSlot({ face: "a", help: TEMPLATE_HELP, listing: `<div class="uploaded"><a href="/files/zz-signed-auth.pdf">zz-signed-auth.pdf</a></div>` }));
+// The listing sits in the slot's HEADING block (beside the template sentence), so the slot is read as
+// required by its "*" and only `listed` can keep it out: without the listing each one IS reported.
+const listedSlot = async (listing: string, face: "a" | "span" = "a", help = TEMPLATE_HELP): Promise<string[]> => await sweepNames(authSlot({ face, help: `${help}${listing}` }));
+got = await listedSlot("");
+check("(control) the template slot with no listing IS reported", got.some((n) => /Authorization/.test(n)), JSON.stringify(got));
+got = await listedSlot(`<div class="uploaded"><a href="/files/zz-signed-auth.pdf">zz-signed-auth.pdf</a></div>`);
 check("MUST-EXCLUDE sweep: the same slot listing its uploaded file AS A LINK (no Remove button) is NOT reported", !got.some((n) => /Authorization/.test(n)), JSON.stringify(got));
-got = await sweepNames(authSlot({ face: "span", listing: `<div class="uploaded"><span>zz-signed-auth.pdf</span> <a href="#">Download</a></div>` }));
+got = await listedSlot(`<div class="uploaded"><span>zz-signed-auth.pdf</span> <a href="#">Download</a></div>`, "span", "");
 check("MUST-EXCLUDE sweep: an uploaded file beside its own Download link is NOT reported", !got.some((n) => /Authorization/.test(n)), JSON.stringify(got));
+got = await listedSlot(`<div class="uploaded"><a href="/files/zz-sample-layout.pdf">zz-sample-layout.pdf</a></div>`, "a", "");
+check("MUST-EXCLUDE sweep: an uploaded file whose NAME holds an offer word ('sample') is still a held upload", !got.some((n) => /Authorization/.test(n)), JSON.stringify(got));
 got = await sweepNames(authSlot({ face: "a", star: false }));
 check("MUST-EXCLUDE sweep: the <a> Browse slot with no marker is NOT reported", !got.some((n) => /Authorization/.test(n)), JSON.stringify(got));
 got = await sweepNames(authSlot({ face: "a", hidden: true }));

@@ -365,7 +365,10 @@ const sweepInPage = (
       for (const b of Array.from(sentence.querySelectorAll('button, [role="button"], input, a'))) {
         if (b.tagName.toLowerCase() !== "a" || /^\s*(?:download|view|open|preview|remove|delete)\s*$/i.test(b.textContent || "")) b.remove();
       }
-      return OFFER.test(sentence.textContent || "") || (!!a && OFFER.test(a.textContent || ""));
+      // The file names themselves are not the sentence's words: an uploaded "sample-layout.pdf" offers
+      // nothing; "Download authorization-form.pdf" still does.
+      const words = (s: string | null): string => String(s || "").replace(/[\w.()\[\]-]+\.(?:pdf|docx?|xlsx?|csv|jpe?g|png|gif|tiff?|zip|dwg|dxf)\b/gi, " ");
+      return OFFER.test(words(sentence.textContent)) || (!!a && OFFER.test(words(a.textContent)));
     };
     const slotOf = (el: HTMLElement): { block: HTMLElement; text: string; face: boolean; listed: boolean } | null => {
       let face = false;
