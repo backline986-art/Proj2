@@ -75,12 +75,13 @@ await check("FILING: Paid records the filing, closes the wait, and keeps the amo
   assert.ok(db.get<Row>("SELECT id FROM permit_fee_history WHERE project_id = ? AND fee_usd = 412.5", [pid]), "the fee history learns the real fee");
   assert.notEqual(computeNextStep(db, pid).key, "payment_needed");
 });
-await check("REFUSALS: a track with nothing waiting on a payment is a 409, and nothing is written", () => {
-  const before = db.get<Row>("SELECT COUNT(*) AS n FROM track_fee_payments WHERE project_id = ?", [pid])!.n;
-  const err = attempt(() => markTrackPaid(db, project(pid), "combo", { recordNumber: "BLD-26-04120", amountPaidUsd: "10" }));
+await check("REFUSALS: an UNFILED track with nothing waiting on a payment is a 409, and nothing is written", () => {
+  // (2026-12-01 "finish buttons": a FILED track now takes a Paid any time — trackPaidAfterFiling.test.)
+  const unfiled = fx.newProject();
+  const err = attempt(() => markTrackPaid(db, project(unfiled), "combo", { recordNumber: "BLD-26-04120", amountPaidUsd: "10" }));
   assert.equal(status(err), 409, String(err));
   assert.match(String((err as Error).message), /Nothing on the combo track is waiting on a payment/);
-  assert.equal(db.get<Row>("SELECT COUNT(*) AS n FROM track_fee_payments WHERE project_id = ?", [pid])!.n, before);
+  assert.equal(db.get<Row>("SELECT COUNT(*) AS n FROM track_fee_payments WHERE project_id = ?", [unfiled])!.n, 0);
 });
 
 // ── FEE DUE: approved, ready for issue; Paid clears it ──────────────────────────────────────────

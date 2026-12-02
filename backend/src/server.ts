@@ -128,6 +128,7 @@ import {
   recordDesignRevisionsReceived,
   reopenCorrectionOnPortal,
   resolveCorrection,
+  closeCorrectionByHand,
   listOverdueCorrections,
   setCorrectionsSlaDays,
   addProjectNote,
@@ -2416,6 +2417,30 @@ app.post("/api/corrections/:id/resolve", (req, res) => {
   maybeResumeAutopilot(db, correction.projectId, "a correction was resolved"); // closing the last correction makes the project re-stageable
   res.json(correction);
 });
+
+// FINISH BUTTONS (2026-12-01 review): the person behind a hand-recorded act. The signed-in user when
+// sign-in is on (never the body's name); with sign-in off, the name the dashboard asked for (`by`),
+// which must name a person (isConfirmingPerson: not "operator", "system", blank...). 401/400 else.
+async function handActPerson(req: express.Request, what: string): Promise<string> {
+  const user = currentUser(db, req);
+  if (AUTH_ENABLED && !user) throw new HttpError(401, `Sign in to ${what}.`);
+  const name = AUTH_ENABLED ? String(user?.name || user?.email || "").trim() : String(req.body?.by || "").trim();
+  const { isConfirmingPerson } = await import("./feeConfirm");
+  if (!isConfirmingPerson(name)) throw new HttpError(400, `Enter your name to ${what}: it is recorded under a person's name.`);
+  return name.slice(0, 120);
+}
+
+// CLOSE A CORRECTION BY HAND (2026-12-01 review, finish button 1): a named person closes an open
+// correction as handled by hand / answered by reply / not really a correction. Under
+// /api/corrections/:id, so the child scope guard 404s another org's correction (rule 6). Sends
+// nothing; closing the last one moves the project back out of the correction state, as /resolve does.
+app.post("/api/corrections/:id/close-by-hand", asyncHandler(async (req, res) => {
+  const by = await handActPerson(req, "close a correction");
+  const correction = closeCorrectionByHand(db, String(req.params.id), { reason: req.body?.reason, by });
+  maybeResumeAutopilot(db, correction.projectId, "a correction was resolved");
+  const project = getProjectDetail(db, correction.projectId).project;
+  res.json({ correction, projectStatus: project.status });
+}));
 
 // "This was not a real rejection — stop learning from it" (L4). Deletes the failure pattern this
 // correction taught the knowledge base and rebuilds the shared rollup; sticky, so a later triage

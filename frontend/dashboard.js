@@ -5863,8 +5863,10 @@ function trackPaymentHtml(t) {
 // "PAID" (#576 item 4): one form under a payment wait or a fee due — the record / permit number the
 // portal shows and the amount actually paid. Server data esc()'d; the press posts to the track's own
 // project-scoped route.
+// A FILED track with neither (paidAfterFiling, 2026-12-01 "finish buttons") takes the same form,
+// folded away: a fee paid after filing is recorded, nothing about the filing changes.
 function trackPaidFormHtml(t) {
-  if (!t || !(t.payment || t.feeDue)) return "";
+  if (!t || !(t.payment || t.feeDue || t.paidAfterFiling)) return "";
   const type = esc(t.type);
   const numberLabel = t.payment ? "Record / application number" : "Permit / record number";
   return `<div class="track-paid-form" style="display:flex;flex-wrap:wrap;gap:6px;align-items:flex-end;margin:6px 0 2px" data-track-paid-form="${type}">
@@ -5883,6 +5885,12 @@ function trackFeeDueHtml(t) {
         <p style="margin:0 0 4px"><strong>Fee due</strong>${t.feeDue.label ? ` <span class="muted">(${esc(t.feeDue.label)})</span>` : ""}: ${esc(t.feeDue.sentence || "")} Automation never pays.</p>
         ${trackPaidFormHtml(t)}
       </div>`
+    : t && t.paidAfterFiling && !t.payment && !t.feeDue
+    ? `<details style="margin:4px 0 6px;font-size:12px" data-track-paid-after-filing="${esc(t.type)}">
+        <summary style="cursor:pointer">Record a fee we paid on this filing</summary>
+        <p class="muted" style="margin:4px 0 2px">For a fee paid on the portal after filing. It is recorded and audited; it changes nothing about the filing. Automation never pays.</p>
+        ${trackPaidFormHtml(t)}
+      </details>`
     : "";
   const paid = Array.isArray(t && t.paid) && t.paid.length
     ? `<p class="muted" style="margin:0 0 4px;font-size:11px" data-track-paid-list="${esc(t.type)}">Paid: ${t.paid.map((p) => `${esc(money(p.amountUsd))} (${esc(p.kind === "filing" ? "filing fee" : "fee")}, ${esc(p.recordNumber)}, ${esc(String(p.paidAt || "").slice(0, 10))}${p.paidBy ? `, ${esc(p.paidBy)}` : ""})${
@@ -10173,6 +10181,18 @@ function correctionCardHtml(correction, triage, projectStatus) {
         <button class="secondary" data-reopen-correction="${esc(correction.id)}" style="font-size:12px">Reopen correction form in portal</button>
         <span class="muted" style="font-size:11px">Opens the SUSPENDED filing's own correction form (never a new application, never a cancel/withdraw) and stages revised docs — you review and click the portal's resubmit yourself.</span>
       </div>` : ""}
+      ${!correction.closedAt ? `
+      <div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap" data-close-correction-wrap="${esc(correction.id)}">
+        <select data-close-correction-reason="${esc(correction.id)}" aria-label="Why this correction is closed" style="font-size:12px">
+          <option value="">Close because…</option>
+          <option value="handled_by_hand">Handled by hand</option>
+          <option value="answered_by_reply">Answered by reply</option>
+          <option value="not_a_correction">Not really a correction</option>
+        </select>
+        <button class="secondary" data-close-correction="${esc(correction.id)}" style="font-size:12px">Close correction</button>
+        <span class="muted" style="font-size:11px">Recorded under your name. Sends nothing and touches no portal. “Not really a correction” also stops Keelix learning from it.</span>
+      </div>` : correction.closeReason ? `
+      <p class="muted" style="margin:6px 0 0;font-size:12px" data-correction-closed-by="${esc(correction.id)}">Closed ${esc(({ handled_by_hand: "— handled by hand", answered_by_reply: "— answered by reply", not_a_correction: "— not really a correction" })[correction.closeReason] || "")} by ${esc(correction.closedBy || "a person")} on ${esc(fmtDate(correction.closedAt, true))}.</p>` : ""}
     </article>`;
 }
 
@@ -10236,6 +10256,30 @@ function renderCorrections() {
         button.disabled = false;
         button.textContent = originalLabel;
       }
+    });
+  });
+
+  // CLOSE A CORRECTION BY HAND (2026-12-01 "finish buttons"): a reason, then a named person. The
+  // toast reports where the SERVER put the project (still filed / ready to re-stage / unchanged).
+  $("corrections").querySelectorAll("button[data-close-correction]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const cid = button.dataset.closeCorrection;
+      const sel = $("corrections").querySelector(`select[data-close-correction-reason="${CSS.escape(cid)}"]`);
+      const reason = sel ? sel.value : "";
+      if (!reason) { showMessage("Pick why the correction is closed first.", "warning"); return; }
+      const by = namedPersonConsent(await authForDecision(), "Close this correction? It stops counting as open and overdue.", "closed it", "a correction is closed under a person's name");
+      if (by == null) return;
+      button.disabled = true;
+      try {
+        const res = await api(`/api/corrections/${encodeURIComponent(cid)}/close-by-hand`, { method: "POST", body: JSON.stringify({ reason, by }) });
+        await selectProject(state.selectedProjectId);
+        const st = res && res.projectStatus;
+        showMessage(st === "ready_to_resubmit"
+          ? "Correction closed. Nothing else is open, and nothing is on file: the project is READY TO RESUBMIT."
+          : st === "submitted"
+          ? "Correction closed. The filing is still on file with the agency: the project is back to waiting on its review."
+          : "Correction closed. Nothing was sent.");
+      } catch (err) { showMessage(err.message, "error"); button.disabled = false; }
     });
   });
 }

@@ -1480,6 +1480,10 @@ export interface CorrectionRecord {
   noticedAt: string | null;
   createdAt: string;
   closedAt: string | null;
+  /** A person's close by hand (2026-12-01 "finish buttons"): why, and who. '' for every other
+   *  close (a resubmission, a terminal status) and while open. Optional so hand-built rows stay valid. */
+  closeReason?: "" | "handled_by_hand" | "answered_by_reply" | "not_a_correction";
+  closedBy?: string;
   dueAt: string | null;
   slaDays: number;
   daysOpen: number;
