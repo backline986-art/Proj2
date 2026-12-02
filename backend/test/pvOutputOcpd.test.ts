@@ -153,6 +153,19 @@ check("FLATTENED sheet text (a page as one line, as the reviewer's sheet text ar
   assert.equal(readPvOutputOcpd("MAIN SERVICE DISCONNECT WITH 200A FUSES (N) 60A NON-FUSIBLE AC DISCONNECT (N) 40A/2P PV BREAKER IN (N) BREAKER ENCLOSURE", "supply-side")?.amps, 40);
   assert.equal(readPvOutputOcpd("UTILITY DISCONNECT 100A FUSES (N) PV AC DISCONNECT 60A, NON-FUSED", "supply-side"), null);
 });
+check("MUST-PASS: a property or location word is not an owner (Helm's re-review rows read 40 A); real owners still read nothing", () => {
+  for (const line of [
+    "(N) 60A FUSED AC DISCONNECT, SERVICE RATED, WITH (2) 40A FUSES",
+    "(N) 60A FUSIBLE AC DISCONNECT WITH (2) 40A FUSES, SERVICE-RATED, NEMA 3R",
+    "(N) 60A FUSIBLE AC DISCONNECT WITH (2) 40A FUSES, LINE SIDE TAP AHEAD OF MAIN BREAKER",
+    "(N) UTILITY-REQUIRED PV AC DISCONNECT, 60A FUSIBLE, (2) 40A FUSES, LOCKABLE",
+    "(N) 60A FUSIBLE AC DISCONNECT SUITABLE FOR USE AS SERVICE EQUIPMENT WITH (2) 40A FUSES",
+  ]) assert.equal(readPvOutputOcpd(line, "supply-side")?.amps, 40, line);
+  assert.equal(readPvOutputOcpd("MAIN SERVICE DISCONNECT WITH 200A FUSES", "supply-side"), null);
+  assert.equal(readPvOutputOcpd("UTILITY DISCONNECT 100A FUSES", "supply-side"), null);
+  assert.equal(readPvOutputOcpd("UTILITY DISCONNECT 100A FUSES (N) PV AC DISCONNECT 60A, NON-FUSED", "supply-side"), null);
+  assert.equal(readPvOutputOcpd("(E) GENERATOR DISCONNECT 100A FUSES", "supply-side"), null);
+});
 check("tap + 40 A fuses + the service's 200 A fuses reads the 40 A (the service's are its own)", () => {
   assert.equal(readPvOutputOcpd(`${TAP_SLD}\nSERVICE DISCONNECT WITH 200A FUSES`, "supply-side")?.amps, 40);
 });

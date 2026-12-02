@@ -84,6 +84,11 @@ const FUSE_OTHER_OWNER = /\b(?:MAIN|SERVICE|UTILITY|GENERATOR|GEN|BACK-?UP|GATEW
 /** A combiner's branch breakers are never the PV output breaker. */
 const BREAKER_NOT_OUTPUT = /\bCOMBINER\b|\bBRANCH(?:ES)?\b|\bBATTER(?:Y|IES)\b|\bESS\b/i;
 
+/** Words that describe a disconnect or where a tap lands, never who owns it. */
+const PROPERTY_NOT_OWNER = /\bSERVICE[-\s]+(?:ENTRANCE[-\s]+)?RATED\b|\bSUITABLE\s+(?:FOR\s+)?(?:USE\s+)?(?:AS\s+)?SERVICE\s+EQUIPMENT\b|\b(?:AHEAD|(?:ON\s+(?:THE\s+)?)?(?:LINE|SUPPLY)[-\s]+SIDE)\s+OF\s+(?:THE\s+)?(?:\(E\)\s*)?(?:MAIN|SERVICE)(?:\s+(?:SERVICE\s+)?(?:BREAKER|DISCONNECT|OCPD|PANEL|SWITCH))?\b|\bUTILITY[-\s]+(?:REQUIRED|ACCESSIBLE|APPROVED)\b/gi;
+/** A disconnect that names the PV / solar system as its own. */
+const PV_OWN_DISCONNECT = /\b(?:PV|SOLAR|PHOTOVOLTAIC)\s+(?:SYSTEM\s+)?(?:AC\s+)?(?:FUSED\s+|FUSIBLE\s+)?(?:DISCONNECT|SAFETY\s+SWITCH)\b/i;
+
 function readAll(planText: string, device: "fuse" | "breaker"): PvOcpdReading[] {
   const out: PvOcpdReading[] = [];
   for (const page of splitPlanPages(String(planText ?? ""))) {
@@ -106,8 +111,17 @@ function readAll(planText: string, device: "fuse" | "breaker"): PvOcpdReading[] 
           const back = t.slice(Math.max(0, at - 80), at);
           const marks = [...back.matchAll(/\(N\)|\(E\)|\bNEW\b|[,:|]\s*(?=\(N\)|\(E\)|NEW\b)/gi)];
           const from = marks.length ? Math.max(0, at - 80) + marks[marks.length - 1].index! : Math.max(0, at - 80);
-          const callout = t.slice(from, Math.min(t.length, end + 30));
-          if (device === "fuse" && (!FUSE_CONTEXT.test(callout) || FUSE_NOT_OUTPUT.test(callout) || FUSE_OTHER_OWNER.test(callout))) continue;
+          // The tail stops at the next callout's marker: its words are not this device's.
+          const tail = t.slice(end, end + 30);
+          const nextMark = tail.search(/\(N\)|\(E\)|\bNEW\b/i);
+          const callout = t.slice(from, end) + (nextMark >= 0 ? tail.slice(0, nextMark) : tail);
+          // A PROPERTY OR A LOCATION IS NOT AN OWNER (Helm's re-review of #469): "SERVICE RATED",
+          // "SUITABLE FOR USE AS SERVICE EQUIPMENT", "AHEAD OF THE MAIN BREAKER", "LINE SIDE OF MAIN",
+          // "UTILITY-REQUIRED" describe the PV disconnect or where the tap lands. And a disconnect that
+          // names PV / SOLAR as its own, before the rating, is the PV disconnect whatever else it says.
+          const ownerWords = callout.replace(PROPERTY_NOT_OWNER, " ");
+          const ownPv = PV_OWN_DISCONNECT.test(t.slice(from, end));
+          if (device === "fuse" && (!FUSE_CONTEXT.test(callout) || FUSE_NOT_OUTPUT.test(callout) || (!ownPv && FUSE_OTHER_OWNER.test(ownerWords)))) continue;
           if (device === "breaker" && BREAKER_NOT_OUTPUT.test(callout)) continue;
           // A COUNTED RUN OF BREAKERS IS NOT ONE BREAKER: "(3) 20A/2P PV BREAKERS FOR MICROINVERTER
           // CIRCUITS" are branch breakers, and "(2) 30A/2P PV BREAKERS" put 60 A on the bus — one rating
