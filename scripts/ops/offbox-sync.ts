@@ -33,9 +33,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { backupDir } from "../../backend/src/statePaths";
 import {
-  AUTOMATIC_SNAPSHOT_RE, OFFBOX_STATUS_NAME, copyVerified, listAutomaticSnapshots, mirrorTree,
-  pruneAutomaticSnapshots, readChecksumSidecar, sha256File, verifyChecksum,
-  writeStatusFile,
+  AUTOMATIC_SNAPSHOT_RE, OFFBOX_DOCUMENTS_STATUS_NAME, OFFBOX_STATUS_NAME, copyVerified, listAutomaticSnapshots, mirrorTree,
+  offboxDocumentsStatus, pruneAutomaticSnapshots, readChecksumSidecar, sha256File, verifyChecksum,
+  writeStatusFile, type TreeMirrorResult,
 } from "../../backend/src/offboxBackup";
 
 const args = process.argv.slice(2);
@@ -126,10 +126,14 @@ for (const name of snapshots) {
   }
 }
 
-let docs = { copied: 0, total: 0, errors: 0, errorCodes: [] as string[] };
+let docs: TreeMirrorResult = { copied: 0, total: 0, errors: 0, errorCodes: [], skippedLinks: 0, sourceMissing: false };
 if (withDocuments && !dryRun) {
-  docs = mirrorTree(path.join(fromDir, "documents"), path.join(toDir, "documents"));
+  docs = await mirrorTree(path.join(fromDir, "documents"), path.join(toDir, "documents"));
+  if (docs.sourceMissing) problems.push("the document mirror (documents/ in the backup directory) does not exist: no document has been backed up");
   if (docs.errors) problems.push(`${docs.errors} document file(s) could not be copied (${docs.errorCodes.join(", ")})`);
+  // The go-live check reads this record. Written only by a real documents run: a dry run or
+  // --no-documents must never leave a record that reads as "documents copied".
+  writeStatusFile(path.join(fromDir, OFFBOX_DOCUMENTS_STATUS_NAME), { ...offboxDocumentsStatus(docs, toDir, "offbox-sync") });
 }
 const pruned = dryRun ? 0 : pruneAutomaticSnapshots(toDir, keep);
 
@@ -150,7 +154,8 @@ line(`  snapshots copied            ${copied}${dryRun ? " (would copy)" : ""}`);
 line(`  snapshots already off-box   ${alreadyThere}`);
 if (youngSkipped) line(`  still being written         ${youngSkipped} (skipped; the next run takes it)`);
 if (noSourceSidecar) line(`  written without a checksum  ${noSourceSidecar} (a server build older than the sidecar; hashed at copy time)`);
-line(`  documents                   ${withDocuments ? (dryRun ? "skipped in a dry run" : `${docs.total} mirrored off-box (+${docs.copied} new)`) : "skipped (--no-documents)"}`);
+line(`  documents                   ${withDocuments ? (dryRun ? "skipped in a dry run" : `${docs.total} mirrored off-box (+${docs.copied} new)${docs.errors ? `, ${docs.errors} FAILED` : ""}`) : "skipped (--no-documents)"}`);
+if (docs.skippedLinks) line(`  links not followed          ${docs.skippedLinks} (symlinks / junctions inside the document mirror)`);
 line(`  rotated away off-box        ${pruned}`);
 line(`  newest off-box snapshot     ${newestOffbox || "NONE"}`);
 if (problems.length) {

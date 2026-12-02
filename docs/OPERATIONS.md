@@ -311,6 +311,9 @@ There are two parts. The first works with the build production runs today.
   - Rotates old copies away.
   - Refuses to copy a source snapshot that no longer matches its checksum.
 - **The server itself**, after the next re-pin (§7). The newer build writes a `.sha256` next to every snapshot, and copies each new snapshot to `BACKUP_SECOND_DIR` as soon as it is taken. A failed second copy never fails the main backup, and is logged to `backend.log`.
+  - After each snapshot it also copies the document mirror to `BACKUP_SECOND_DIR\documents`, in the background. Only new or changed files are copied (size and modified time), nothing is deleted there, and links/junctions inside the tree are not followed. A file that cannot be copied is counted and the rest still copy.
+  - The outcome goes to `<BACKUP_DIR>\.offbox-documents.json` (counts and error codes only, never a file name). The scheduled sync writes the same record.
+  - The go-live check shows the database and the documents on separate lines. The documents line says "ok" only after a recent copy to this folder with no failed file. Otherwise it says "Documents not backed up" or "N document file(s) failed".
 
 The sync does not copy `portal-profiles\`: those browser sessions only work on this machine and this Windows account. After a restore elsewhere, the portals are signed into again using the saved passwords, which need §5.3.
 
@@ -370,6 +373,24 @@ For reference, the drill run read-only on 2026-09-24 against the newest snapshot
 - **WARN:** no key supplied.
 
 **Once a quarter, run the drill on a different computer.** Copy the repo, run `npm install`, and point `--from` at the synced folder. That is the real test that the box can die.
+
+### 5.5 Restore the documents
+
+The database holds only each document's details and its full path on disk. The files themselves (plan sets, filled forms, issued permits, photos) come back from the `documents` folder next to the snapshots, in `BACKUP_DIR` or the off-machine folder. It has one folder per project, the same layout as the live tree.
+
+1. Stop the server. Restore the database first (§5.4 proves the snapshot).
+2. Copy the documents back **into the same folder path they had before**: `PROJECT_DOCS_DIR`, or `backend\data\project-documents` when that is unset. Each document row stores its full path, so the folder must have the same drive and path as on the old machine.
+   ```powershell
+   robocopy "C:\Users\<you>\OneDrive\SolarBackups\documents" "<PROJECT_DOCS_DIR>" /E /XJ /XF *.partial
+   ```
+   - `/E` copies sub-folders. `/XJ` does not follow junctions. `/XF *.partial` leaves out half-copied files.
+   - There is no `/MIR` and no `/MOVE`: a restore never deletes anything, and never empties the backup.
+3. Start the server. Open two or three projects and download a plan set from each.
+Before step 2, the restore drill (§5.4) run against the folder you copy from tells you whether the copy is complete: its `documents` line must read `PASS`, meaning every document row has its file in that backup.
+
+The backup keeps a copy of every document ever uploaded, including ones deleted since. A restore therefore brings back the deleted files too. They take up space, but no project lists them.
+
+If the old drive or path cannot be recreated, stop and tell Helm before you start the server. The document rows would point at the old location, and every download would fail.
 
 ## 6. Watchdog: someone is told
 
@@ -561,4 +582,4 @@ Logs and state:
 - `data\logs\autostart.log`: the supervisor.
 - `data\ops\watchdog.log`: every poll, alert and delivery.
 - `data\ops\watchdog-state.json`: the watchdog's state.
-- `<BACKUP_DIR>\.last-backup.json` and `.offbox-status.json`: backup and sync status.
+- `<BACKUP_DIR>\.last-backup.json` and `.offbox-status.json`: backup and sync status. `.offbox-documents.json`: the last off-machine document copy (by the server or the sync), read by the go-live check.
