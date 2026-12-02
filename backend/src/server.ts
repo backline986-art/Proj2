@@ -92,6 +92,7 @@ import {
   updateCustomer,
 } from "./crm";
 import { clientPortalPayload, clientPortalUrl, ensureClientPortalToken, publicProjectStatusPayload, trackLabel } from "./clientPortal";
+import { clientLinkForStaff } from "./clientLinkGuard";
 import { buildClientTimeline, clearProjectMilestone, projectMilestones, recordProjectMilestone } from "./clientTimeline";
 import { scanStaleStatusClassifications } from "./permitMonitor";
 import { getKpiReport, requestNoticedAt } from "./kpi";
@@ -110,6 +111,7 @@ import { officialFormDocument, officialFormWords } from "./officialFormDocument"
 import { createSignature, deleteSignature, getSignatureImage, listSignatures, setDefaultSignature } from "./signatures";
 import { addAuditLog } from "./audit";
 import { cancelPortalRun } from "./stageCancel";
+import { pauseReasonLabel } from "../../shared/src/pauseReason";
 import { buildAuthUrl, exchangeCodeForTokens, gmailStatus, pollGmail } from "./gmail";
 import { imapStatus, pollImap, upsertImapSource } from "./emailPoller";
 import { projectFieldHistory } from "./fieldHistory";
@@ -1218,7 +1220,9 @@ app.post("/api/clients/:id/credential-requests", (req, res) => {
     ttlHours: Number(body.ttlHours) || undefined,
   });
   const base = String(process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
-  res.json({ ...made, url: `${base}/credentials?token=${made.token}` });
+  // linkProblem: the same warning the company setup link carries — staff are told before copying
+  // a link a client could not open. The address itself is never chosen here.
+  res.json({ ...made, ...clientLinkForStaff(`${base}/credentials?token=${made.token}`) });
 });
 
 app.get("/api/clients/:id/credential-requests", (req, res) => {
@@ -1861,7 +1865,7 @@ app.post("/api/clients/:id/portal-link", (req, res) => {
   const clientId = String(req.params.id);
   const token = ensureClientPortalToken(db, clientId);
   addAuditLog(db, null, "human", currentUser(db, req)?.email || "operator", "client.portal_link_shared", { clientId });
-  res.json({ url: clientPortalUrl(token) });
+  res.json(clientLinkForStaff(clientPortalUrl(token)));
 });
 
 // Public (no auth): submit answers for an intake request.
@@ -4662,7 +4666,8 @@ app.post("/api/projects/:id/prepare-submission", (req, res) => {
         // A FEE STOP (#576): the payment sentence (amount, portal, pay there) — never MFA wording.
         sseBroadcast({ type: "run_paused", projectId, message: run.errorMessage || "Payment needed on the portal. Pay there, then press We paid the portal on the track.", data: { pauseReason: "fee_payment" } });
       } else if (run.pauseReason === "mfa_captcha") {
-        sseBroadcast({ type: "run_paused", projectId, message: "Portal requires attention — MFA or CAPTCHA detected. Complete it in the browser, then resume.", data: { pauseReason: run.pauseReason } });
+        // There is no Resume button. The pause can come after a draft exists, so: check the portal first.
+        sseBroadcast({ type: "run_paused", projectId, message: `Portal paused: ${pauseReasonLabel(run.pauseReason)}. Complete it in the open browser; check the portal for a draft before staging again.`, data: { pauseReason: run.pauseReason } });
       } else if (run.status === "failed") {
         const why = run.errorMessage || "see the run log on the project for details";
         sseBroadcast({ type: "run_failed", projectId, message: `Portal run failed: ${why}` });

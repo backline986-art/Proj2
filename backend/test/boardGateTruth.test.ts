@@ -56,7 +56,7 @@ const NAMES = [
   "GATE_ANSWER_TTL_MS", "gateStampFor", "boardStepFor", "compactGateAnswer", "rowNeedsGateAnswer", "rememberGateAnswer",
   "scheduleBoardRerender", "hydrateBoardGates",
   "boardAttention", "legacyBoardAttention", "nextStepFor", "NEXT_STEPS", "NEEDS_ME_PILLS", "needsMeCounts",
-  "BOARD_WHO_SHORT", "boardWhoHtml", "boardReviewCountChip", "boardCardHtml",
+  "BOARD_WHO_SHORT", "boardWhoHtml", "boardReviewCountChip", "stepAgeDays", "stepAgeHtml", "boardCardHtml",
   "STATUS_LABELS", "statusLabel", "PRE_STAGE_STATUSES", "statusBoxView", "currentNextStep", "NEXT_STEP_BUTTON_LABELS", "renderStatusBox",
   "qcVerdict", "qcCounts",
 ];

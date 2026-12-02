@@ -1320,7 +1320,7 @@ function renderProjects() {
 
 function renderProjectTable() {
   const body = $("projectsBody");
-  const projects = state.projects;
+  const projects = sortRowsForView(state.projects, projectFilterState.sort);
   const total = state.projectsTotal ?? projects.length;
   if (!projects.length) {
     body.innerHTML = `<tr><td colspan="7" class="muted">No projects saved yet.</td></tr>`;
@@ -1336,7 +1336,7 @@ function renderProjectTable() {
     <tr data-project-id="${project.id}" class="${project.id === state.selectedProjectId ? "active" : ""}">
       <td class="project-cell"><strong>${esc(project.homeownerName || "Unnamed")}</strong><br><span class="muted">${esc(project.projectAddress || "No address")}</span>${project.clientName ? `<br><span class="muted" style="font-size:11px">🏢 ${esc(project.clientName)}</span>` : ""}</td>
       <td data-label="Assignee">${assigneeHtml}</td>
-      <td data-label="Stage">${stagePillHtml(project)}</td>
+      <td data-label="Stage">${stagePillHtml(project)}${stepAgeHtml(boardStepFor(project))}</td>
       <td data-label="Permit" class="lane-cell">${projectLaneStatusCell(project.latestPermitLabel, project.latestPermitOutcome, project.latestPermitCheckedAt, project.readyForIssue, "ready for issue")}</td>
       <td data-label="NEM" class="lane-cell">${projectLaneStatusCell(project.latestNemLabel, project.latestNemOutcome, project.latestNemCheckedAt, project.nemApproved, "NEM approved")}</td>
       <td data-label="QC" class="qc-cell">${project.qcFailCount ? `<strong class="danger">${project.qcFailCount} fail</strong>` : "0 fail"}<br><span class="muted">${project.qcWarningCount ?? 0} warn</span></td>
@@ -1475,6 +1475,8 @@ function compactGateAnswer(step) {
     buttonId: step.button && step.button.id ? step.button.id : (step.buttonId || null),
     gateChecked: step.gateChecked === true, allFiled: step.allFiled === true,
     gateCanOverrule: step.gateCanOverrule === true, hasStagedDraft: step.hasStagedDraft === true,
+    // The step's age rides along, so a card keeps its "N days" once the gate's answer arrives.
+    ...(step.since ? { since: step.since } : {}),
   };
 }
 // Does this row still need the gate's answer? Any list answer the gate could pre-empt (the
@@ -1608,6 +1610,40 @@ function boardWhoHtml(attn) {
   return ` <span class="board-card-who muted" style="margin-left:6px;font-size:12px" title="Who acts next">Next: ${esc(who)}</span>`;
 }
 
+// HOW LONG THE STEP HAS WAITED (process review 2026-12-01: 32 of 33 cards read "today" while the
+// oldest item had waited 98 days). Whole days since the server's `since` for this answer. null when
+// there is no since, it does not parse, or it lies ahead of now (beyond a minute of clock skew): an
+// unknown age prints NOTHING, never "today" or "0 days". Pure; `now` is a parameter.
+// Lifted by backend/test/boardAges.test.ts and boardGateTruth.test.ts.
+function stepAgeDays(since, now) {
+  if (!since) return null;
+  const t = Date.parse(String(since));
+  const at = typeof now === "number" ? now : Date.now();
+  if (!Number.isFinite(t) || t > at + 60000) return null;
+  return Math.max(0, Math.floor((at - t) / 86400000));
+}
+function stepAgeHtml(step, now) {
+  const days = step ? stepAgeDays(step.since, now) : null;
+  if (days == null) return "";
+  const text = `${days} day${days === 1 ? "" : "s"}`;
+  return ` <span class="board-card-age muted" style="margin-left:6px;font-size:12px" data-age-days="${esc(String(days))}" title="${esc(`This step since ${String(step.since).slice(0, 10)}`)}">${esc(text)}</span>`;
+}
+// "OVERDUE FIRST" (the sort select): overdue answers first, then the step that has waited longest,
+// then rows whose age is unknown; ties keep the server's order. Any other sort leaves the rows as the
+// server sent them. The board and the table sort the rows they have loaded (PROJECT_PAGE_SIZE at a
+// time). Pure apart from boardStepFor's cached gate answers; lifted by backend/test/boardAges.test.ts.
+function sortRowsForView(rows, sort, now) {
+  const list = Array.isArray(rows) ? rows.slice() : [];
+  if (sort !== "overdue") return list;
+  const keyed = list.map((p, i) => {
+    const step = boardStepFor(p, now);
+    const days = step ? stepAgeDays(step.since, now) : null;
+    return { p, i, overdue: step && step.urgency === "overdue" ? 0 : 1, known: days == null ? 1 : 0, days: days == null ? 0 : days };
+  });
+  keyed.sort((a, b) => a.overdue - b.overdue || a.known - b.known || b.days - a.days || a.i - b.i);
+  return keyed.map((k) => k.p);
+}
+
 // Stage board: five columns; each project as a compact card in its current stage.
 function boardCardHtml(p, userMap) {
   const assignee = p.assignedUserId ? userMap[p.assignedUserId] : null;
@@ -1623,7 +1659,7 @@ function boardCardHtml(p, userMap) {
   const nemAsOf = p.latestNemCheckedAt ? ` title="as of ${esc(fmtDate(p.latestNemCheckedAt, true))}"` : "";
   return `<button type="button" class="board-card${active}${p.isBlocked ? " is-blocked" : ""}${attnClass}" data-board-pid="${esc(p.id)}" data-attn="${esc(attn ? attn.key : "")}" data-attn-also="${esc(attn && attn.alsoSubmit ? "your_submit" : "")}">
     <span class="board-card-name">${esc(p.homeownerName || "Unnamed")}</span>
-    ${attn && attn.label ? `<span class="board-card-action"><span class="chip ${esc(attn.tone)}${attn.provisional ? " is-provisional" : ""}" title="${esc(attn.title || "")}">${esc(attn.label)}</span>${boardWhoHtml(attn)}</span>` : ""}
+    ${attn && attn.label ? `<span class="board-card-action"><span class="chip ${esc(attn.tone)}${attn.provisional ? " is-provisional" : ""}" title="${esc(attn.title || "")}">${esc(attn.label)}</span>${boardWhoHtml(attn)}${stepAgeHtml(boardStepFor(p))}</span>` : ""}
     <span class="board-card-addr muted" title="${esc(p.projectAddress || "No address")}">${esc(p.projectAddress || "No address")}</span>
     <span class="board-card-meta">
       ${permit ? `<span class="chip"${permitAsOf}>Permit: ${esc(permit)}</span>` : ""}
@@ -1646,7 +1682,7 @@ function renderBoard() {
   el.classList.remove("board-skeleton");
   const userMap = Object.fromEntries((state.users || []).map((u) => [u.id, u]));
   const groups = new Map(PROJECT_STAGES.map((s) => [s.key, []]));
-  for (const p of state.projects) {
+  for (const p of sortRowsForView(state.projects, projectFilterState.sort)) {
     // Unknown/absent stageKey falls to the FIRST stage of the five (QC / Verify),
     // which is also where a legacy row that still says "intake" belongs.
     const key = groups.has(p.stageKey) ? p.stageKey : "qc";
@@ -4671,7 +4707,8 @@ async function autoLearnPortalUI() {
       : res.status === "draft"
         ? `Learned, but needs your verification before it's trusted. ${(v.issues || []).slice(0, 3).join("; ")}`
         : res.status === "paused"
-          ? `Paused on an MFA/CAPTCHA — complete it in the browser, then retry. A draft recipe was saved.`
+          // The server's own words for THIS pause (autoLearn.ts), never a blanket MFA/CAPTCHA.
+          ? (res.message || "Learning paused - needs a person. A draft recipe was saved.")
           : `Could not learn it automatically: ${res.message || ""} — record it manually instead.`;
     stopAutoLearnProgress();
     setAutoLearnBar(100);
@@ -8882,6 +8919,19 @@ function formResearchInFlight() {
   return { since: row.inFlight.since, text: `Checking the AHJ's required official forms…${started}` };
 }
 
+// A CHECKLIST THAT LEFT ROWS UNANSWERED IS NOT A FILLED FORM (process review 2026-12-01: 1 of its
+// rows answered read as a green "filled" form). The server's count (FilledFormResult.checklistRows,
+// bcdChecklistFacts.bcd5952RowsAnswered) gives "N of M rows answered"; a result from before the count
+// that still says "Still needs evidence" is under-filled too, by its own words. "" = not a checklist,
+// or every row answered. Pure; lifted by backend/test/checklistUnderfill.test.ts.
+function checklistUnderfill(f) {
+  const rows = f && f.checklistRows;
+  if (rows && Number.isInteger(rows.total) && rows.total > 0 && Number.isInteger(rows.answered)) {
+    return rows.answered < rows.total ? `${rows.answered} of ${rows.total} rows answered` : "";
+  }
+  return f && typeof f.message === "string" && f.message.includes("Still needs evidence:") ? "checklist rows unanswered" : "";
+}
+
 function renderFilledForms(projectId) {
   const ff = state.filledForms;
   if (!ff) return "";
@@ -8943,7 +8993,8 @@ function renderFilledForms(projectId) {
     const ownersOf = f.requestedFieldOwners || {};
     const operatorBlanks = (f.unmappedRequested || []).filter((l) => ownersOf[l] !== "agency");
     const operatorItems = f.operatorItems || [];
-    const missingDetails = operatorBlanks.length > 0 || operatorItems.length > 0;
+    const underfill = checklistUnderfill(f);
+    const missingDetails = operatorBlanks.length > 0 || operatorItems.length > 0 || !!underfill;
     const extra = [
       f.filledFieldCount != null ? `${f.filledFieldCount} field(s) filled` : "",
       operatorBlanks.length && !f.message?.includes("Still needs:") ? `Needs details: ${operatorBlanks.join(", ")}` : "",
@@ -8953,7 +9004,7 @@ function renderFilledForms(projectId) {
     const cls = skipped ? "info" : !ok || missingDetails || unverified ? "warning" : "pass";
     const badge = skipped ? "not this path" : !ok ? (f.status || "not filled") : missingDetails ? "needs details" : unverified ? "needs verify" : builtIn ? "built-in map" : (isStored ? "verified" : "filled PDF");
     return `<article class="item ${cls}">
-      <div class="item-title"><span>${esc(f.formName || f.formId)}</span>${statusBadge(badge)}</div>
+      <div class="item-title"><span>${esc(f.formName || f.formId)}</span>${ok && underfill ? `<span class="badge badge-warning">${esc(underfill)}</span>` : statusBadge(badge)}</div>
       ${ok ? `<p><a href="/api/projects/${encodeURIComponent(projectId)}/filled-forms/${encodeURIComponent(f.formId)}" target="_blank" rel="noopener"><strong>⬇ Download filled ${esc(f.formName || "AHJ form")} (PDF)</strong></a></p>` : ""}
       ${unverified ? `<p class="muted">AI-mapped — open the PDF, confirm the fields and signature are placed correctly, then verify. A real submit is blocked until you do.</p>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
@@ -10527,6 +10578,21 @@ async function loadInfoPagePasses() {
   });
 }
 
+// A PAUSED RUN SAYS ITS OWN REASON (process review 2026-12-01: every pause read "MFA or CAPTCHA",
+// and told the person to click a Retry button this card does not have). The reason is the server's
+// words (PortalRun.pauseLabel, shared/src/pauseReason.ts); an unknown one is "Paused - needs a
+// person". No pause is told to start again outright: even a security-code / CAPTCHA pause can come
+// after a draft exists, so the person checks the portal first. "" for a run that is not paused.
+// Pure; lifted by backend/test/pauseLabels.test.ts.
+function pausedRunBannerHtml(run) {
+  if (!run || (run.status !== "paused_for_human" && run.pauseReason !== "mfa_captcha")) return "";
+  const label = run.pauseLabel || "Paused - needs a person";
+  const next = run.runType === "correction_reopen"
+    ? "Finish it in the open browser window, then check the portal before pressing Reopen correction form in portal again."
+    : "Finish it in the open browser window. Check the portal for a draft before pressing Stage in portal on the track card again.";
+  return `<p class="submit-gate-check warning" style="margin-top:6px">Portal paused: ${esc(label)}. ${esc(next)}</p>`;
+}
+
 function renderPortalRuns() {
   const runs = state.detail.portalRuns || [];
   const awaiting = runs.find((run) => run.status === "awaiting_human_submit");
@@ -10537,11 +10603,10 @@ function renderPortalRuns() {
   const paused = runs.find((run) => (run.status === "paused_for_human" || run.status === "awaiting_payment") && run.runType !== "correction_reopen");
   const runCard = (run) => {
     const isMfa = run.pauseReason === "mfa_captcha";
-    const cardClass = run.status === "failed" ? "fail" : isMfa || run.status === "awaiting_payment" || run.status === "cancelled" ? "warning" : "info";
+    const isPaused = run.status === "paused_for_human";
+    const cardClass = run.status === "failed" ? "fail" : isMfa || isPaused || run.status === "awaiting_payment" || run.status === "cancelled" ? "warning" : "info";
     const confirmLine = run.confirmationNumber ? `<p class="muted">Confirmation: <strong>${esc(run.confirmationNumber)}</strong></p>` : "";
-    const mfaBanner = isMfa
-      ? `<p class="submit-gate-check warning" style="margin-top:6px">Portal requires your attention — MFA or CAPTCHA detected. Complete it in the browser window, then click Retry to continue.</p>`
-      : "";
+    const mfaBanner = pausedRunBannerHtml(run);
     // THE REOPEN RUN'S OWN ACTION. Automation reopened the suspended filing's correction form,
     // staged the revised documents and STOPPED (hard rule 1 — the portal's resubmit is the
     // operator's click). This button is how that click gets recorded: it closes the
@@ -10558,7 +10623,9 @@ function renderPortalRuns() {
     // #340 — STOP A RUNNING STAGE. Only on a stage that is still filling ('running'); a run at the
     // review screen has no Stop (that window is the person's to submit or close). The server stops the
     // replay at its next step, closes its browser and records the run cancelled — never submitted.
-    const stopAction = run.status === "running" && run.runType === "prepare_submit"
+    // Only where the server says it can stop it (PortalRun.canStop: a replay this server drives). A
+    // learn is a prepare_submit run too, but the cancel route refuses it, so it gets no Stop button.
+    const stopAction = run.status === "running" && run.runType === "prepare_submit" && run.canStop === true
       ? `<div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <button class="secondary" data-stop-staging="${esc(run.id)}" style="font-size:12px">Stop staging</button>
           <span class="muted" style="font-size:11px">Stops at the next step: nothing more is filled or clicked, nothing is submitted.</span>
@@ -11639,7 +11706,16 @@ function checkNowSummary(kind, result) {
     + (notes.length ? ` ${notes.join("; ")}${more > 0 ? `; and ${more} more` : ""}.` : "");
 }
 
+// A SWEEP OF EVERY FILING ASKS FIRST (process review 2026-12-01: "Permit checks" in the ⋯ menu looks
+// like a link and started a live read of every filing's portal with no confirm). The same confirm()
+// the dashboard's other run-starting buttons use (Stop staging, status override): the dashboard has
+// no in-page confirm of its own. Pure text; lifted by backend/test/pauseLabels.test.ts.
+function monitorSweepConfirmText(kind) {
+  return `Run ${kind} now?\n\nThis reads the live portal of EVERY active ${kind === "NEM checks" ? "interconnection" : "permit"} filing, one portal at a time, and can take a while. It never submits, pays a fee or answers MFA.`;
+}
+
 async function runPermitMonitor() {
+  if (!confirm(monitorSweepConfirmText("Permit checks"))) return;
   $("runPermitMonitorBtn").disabled = true;
   showMessage("Checking every permit filing now, one portal at a time…", "info");
   try {
@@ -13768,6 +13844,7 @@ if ($("startBatchScanBtn")) $("startBatchScanBtn").addEventListener("click", sta
 
 // ----- NEM monitor button -----
 async function runNemMonitor() {
+  if (!confirm(monitorSweepConfirmText("NEM checks"))) return;
   $("runNemMonitorBtn").disabled = true;
   showMessage("Checking every NEM filing now, one portal at a time…", "info");
   try {
@@ -14715,6 +14792,7 @@ async function createClientLink(kind) {
   if (!clientId) return;
   const status = $("clientLinkStatus");
   $("clientLinkResultWrap").hidden = true;
+  status.className = "muted clients-creds-hint";
   status.textContent = "Creating link…";
   try {
     let result;
@@ -14730,8 +14808,16 @@ async function createClientLink(kind) {
     $("clientLinkResult").value = new URL(result.url, location.origin).href;
     $("clientLinkResultWrap").hidden = false;
     $("clientLinkResult").select();
-    status.textContent = kind === "tracking" ? "Company link: this client follows every job and sends new ones (Send a new job). Copy and share it with this client." : "One-time login request, valid for 72 hours. Copy and share it with this client.";
+    status.className = "muted clients-creds-hint";
+    status.textContent = clientLinkStatusText(kind, result);
+    if (result.linkProblem) status.className += " error";
   } catch (err) { status.textContent = err.message || "Could not create link."; }
+}
+// Every client link a person copies by hand carries the server's own warning when a client could not
+// open it (backend clientLinkGuard.clientLinkForStaff) — the same words the company setup link uses.
+function clientLinkStatusText(kind, result) {
+  if (result && result.linkProblem) return `Do not send this yet: ${result.linkProblem}. Fix PUBLIC_BASE_URL, then create the link again.`;
+  return kind === "tracking" ? "Company link: this client follows every job and sends new ones (Send a new job). Copy and share it with this client." : "One-time login request, valid for 72 hours. Copy and share it with this client.";
 }
 // ---------------------------------------------------------------------------
 // COMPANY SETUP (backend/src/clientOnboarding.ts). Staff mint the client's own setup link, then accept,

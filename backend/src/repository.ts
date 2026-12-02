@@ -76,7 +76,8 @@ import { correctionFilingStamp, correctionOverdueSql, touchProjectMetrics, type 
 import fs from "node:fs";
 import path from "node:path";
 import { portalProfilesDir } from "./statePaths";
-import { closeStageCancel, openStageCancel } from "./stageCancel";
+import { closeStageCancel, openStageCancel, stageCancelOpen } from "./stageCancel";
+import { pauseReasonLabel } from "../../shared/src/pauseReason";
 import os from "node:os";
 import { checkStatusWithAdapter, runCorrectionReopen, stageWithAccela, stageWithMockPortal, stageWithPowerClerk, stageWithRecipe } from "../../portal-bot/src/index";
 import { readRecordLinkSignedIn } from "../../portal-bot/src/recordLinkRead";
@@ -797,6 +798,13 @@ function mapPortalRun(row: Row): PortalRun {
     screenshotsPath: text(row.screenshots_path),
     logsPath: text(row.logs_path),
     pauseReason: row.pause_reason ? text(row.pause_reason) : undefined,
+    // The pause in words (shared/src/pauseReason.ts): the run card names THIS run's reason, never a
+    // blanket "MFA or CAPTCHA"; an unknown reason reads "Paused - needs a person".
+    ...(text(row.status) === "paused_for_human" || row.pause_reason ? { pauseLabel: pauseReasonLabel(row.pause_reason ? text(row.pause_reason) : null) } : {}),
+    // CAN A PERSON STOP IT FROM HERE? The cancel route's own predicate (stageCancel.ts): a running
+    // replay this process drives. A learn, or a run another process holds, is refused there, so the
+    // card offers no Stop button for it.
+    canStop: text(row.status) === "running" && stageCancelOpen(text(row.id)),
     confirmationNumber: row.confirmation_number ? text(row.confirmation_number) : undefined,
     trackingUrl: row.tracking_url ? text(row.tracking_url) : undefined,
     // The track this run staged. Carried so the project screen can name the portal the operator
@@ -7408,12 +7416,17 @@ function sameNoticeAsPolledCorrection(db: AppDb, targetId: string, emailAt: stri
  *  reschedules — a skip that left next_check_at alone kept an unreadable target permanently due
  *  and re-attempted on every sweep — and audits why. Nothing else on the target moves. The reason
  *  is scrubbed HERE, where it is recorded (rule 2, #173: the card shows it to staff), and the
- *  scrubbed words are returned for the caller's own reply. */
+ *  scrubbed words are returned for the caller's own reply.
+ *
+ *  last_checked_at is NOT advanced (process review 2026-12-01). It is what both public pages print
+ *  as "last checked <date>", and a check that read nothing is not a check of the status: the client
+ *  saw "last checked today" beside a status we had just failed to read. It now moves only when a
+ *  status is actually read (recordPermitStatusCheck's own UPDATE); the attempt is the audit row
+ *  below, which clientPortal reads to say the status is being confirmed. */
 function rescheduleUnreadTarget(db: AppDb, projectId: string, target: Row, track: TrackKind | null, rawWhy: string, ts: string): string {
   const why = scrubUnreadableReason(rawWhy, projectSecretValuesById(db, projectId)) || "no reason was recorded";
   const days = effectiveCheckDays(target.check_frequency_days, text(target.latest_outcome));
-  db.run("UPDATE permit_check_targets SET last_checked_at = ?, next_check_at = ?, updated_at = ? WHERE id = ?", [
-    ts,
+  db.run("UPDATE permit_check_targets SET next_check_at = ?, updated_at = ? WHERE id = ?", [
     nextCheckIso(days, new Date(ts), text(target.id)),
     ts,
     text(target.id),

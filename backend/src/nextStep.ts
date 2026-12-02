@@ -86,6 +86,7 @@ import { visionRelaxedBlockers } from "./reviewerVision";
 import { overriddenBlockers } from "./reviewerOverrides";
 import { startedAtLabel } from "./formAcquisitionPlan";
 import { paymentNeededForRun } from "./feePause";
+import { pauseReasonLabel } from "../../shared/src/pauseReason";
 import { feeDueReadings, feePaidMarks, trackFeeDueFrom } from "./feeDue";
 import { projectClassStatusFor } from "./projectClassHold";
 import {
@@ -797,17 +798,21 @@ export function decideNextStep(facts: NextStepFacts): NextStep {
   const paused = unfinished.filter((t) => t.latestRun?.status === "paused_for_human");
   if (facts.reopenPause) {
     return make("portal_paused", "me", "today",
-      `The correction reopen on the portal is paused for a person (${facts.reopenPause.pauseReason ?? "human input"}) — finish it in the open browser.`,
+      `The correction reopen on the portal is paused (${pauseReasonLabel(facts.reopenPause.pauseReason)}) — finish it in the open browser.`,
       [why(`Paused ${facts.reopenPause.startedAt.slice(0, 16).replace("T", " ")}`, "portalRuns")], null, facts.reopenPause.startedAt);
   }
   if (paused.length) {
     // A replay that stopped BEFORE the review page left a draft on the portal: staging again would
     // start a second one. The person finishes that page, continues to review, and submits there.
     const beforeReview = paused[0].latestRun?.pauseReason === "stopped_before_review";
+    // THE RUN'S OWN REASON (shared/src/pauseReason.ts), never a raw code or a blanket "MFA". No pause
+    // is told to "stage again" outright: even a security-code / CAPTCHA pause can come after a draft
+    // exists (mid-run, on the review page), and a second stage would open a second application.
+    const reason = paused[0].latestRun?.pauseReason;
     return make("portal_paused", "me", "today",
       beforeReview
         ? `The ${trackList(paused)} portal run stopped before the portal's review page — finish that page in the open browser (every attachment listed), continue to review, verify and submit there, then record the confirmation.`
-        : `The ${trackList(paused)} portal run is paused for a person (${paused[0].latestRun?.pauseReason ?? "human input"}) — finish it in the open browser, then stage again.`,
+        : `The ${trackList(paused)} portal run is paused (${pauseReasonLabel(reason)}) — finish it in the open browser; check the portal for a draft before staging again.`,
       paused.map((t) => why(`${TRACK_NAME[t.track]}: paused ${t.latestRun?.startedAt.slice(0, 16).replace("T", " ")}${t.latestRun?.errorMessage ? ` — ${t.latestRun.errorMessage.slice(0, 240)}` : ""}`, "portalRuns")),
       null, paused[0].latestRun?.startedAt);
   }
@@ -1131,6 +1136,10 @@ export function compactNextStep(step: NextStep): NextStepCompact {
   return {
     key: step.key, who: step.who, urgency: step.urgency, headline: step.headline, buttonId: step.button?.id ?? null,
     gateChecked: step.gateChecked, allFiled: step.allFiled, gateCanOverrule: step.gateCanOverrule, hasStagedDraft: step.hasStagedDraft,
+    // HOW LONG THIS STEP HAS WAITED (process review 2026-12-01): the board and the projects table
+    // print "N days" from it. Absent when the rule has no real timestamp: the card then shows no
+    // age, never "today".
+    ...(step.since ? { since: step.since } : {}),
   };
 }
 

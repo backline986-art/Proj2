@@ -284,16 +284,27 @@
     // because a tracker that shows twenty rows all saying "in progress" is a list, not a signal.
     const NEEDS_YOU = new Set(["waiting_on_designer", "ready_for_issue"]);
     const DONE = new Set(["issued", "nem_approved", "handoff_ready", "approved"]);
-    const WARN = new Set(["correction_received", "correction_triaged", "qc_failed", "blocked"]);
+    // qc_failed is NOT here: a job dropped minutes ago sits there while our checks list what the plan
+    // set lacks, and it reads "Received — preparing filings" (clientPortal.RECEIVED_STATUS_TEXT) — our
+    // work, not an alarm for the client.
+    const WARN = new Set(["correction_received", "correction_triaged", "blocked"]);
 
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     const when = (iso) => iso ? new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "—";
     const lastChecked = (iso) => iso ? "last checked " + when(iso) : "not checked yet";
+    // A filing our newest check could NOT read says so, never "last checked <today>" (the server's
+    // readGap, clientPortal.targetsInReadGap — process review 2026-12-01).
+    const checkedLine = (t) => t.readGap === true ? "status being confirmed — our latest check could not read it" : lastChecked(t.lastCheckedAt);
     // Statuses before anything has been filed. Only here is "Tracking starts once the application
     // is filed" true — an Approved or Submitted job with no linked filing used to say it too, which
     // told a client their approved permit had not been filed.
     const BEFORE_FILING = new Set(["pending", "parsed", "qc_failed", "qc_passed", "ready_to_stage", "awaiting_human_submit", "blocked"]);
     const cls = (key) => NEEDS_YOU.has(key) ? "you" : DONE.has(key) ? "good" : WARN.has(key) ? "warn" : "";
+    // THE JOB'S BADGE IS GREEN ONLY WHEN EVERY FILING IS DONE. A job's status moves to nem_approved
+    // (or approved / issued) when ONE track finishes, and the whole card went green while the permit
+    // was still in review. The server answers allTracksDone from the tracks panel's own verdict
+    // (clientPortal.ts); anything but an explicit true — missing, false — is not green.
+    const projectCls = (p) => DONE.has(p.statusKey) ? (p.allTracksDone === true ? "good" : "") : cls(p.statusKey);
 
     // THE TIMELINE (#497). Every value is escaped, the numbers included: the payload is built from
     // fixed templates server-side (backend/src/clientTimeline.ts), and this page still trusts none
@@ -370,7 +381,7 @@
               <div class="what">
                 <div class="name">${esc(t.label)}</div>
                 <div class="muted">${t.submittedAt ? "Filed " + when(t.submittedAt) : "Not filed yet"}${t.applicationNumber ? " · " + esc(t.applicationNumber) : ""}${t.confirmationNumber ? " · receipt " + esc(t.confirmationNumber) : ""}</div>
-                <div class="muted">${t.permitNumber && t.permitNumber !== t.applicationNumber ? "Permit " + esc(t.permitNumber) + " · " : ""}${lastChecked(t.lastCheckedAt)}</div>
+                <div class="muted">${t.permitNumber && t.permitNumber !== t.applicationNumber ? "Permit " + esc(t.permitNumber) + " · " : ""}${esc(checkedLine(t))}</div>
               </div>
               <span class="badge ${cls(t.outcome)}">${esc(t.statusLabel || t.outcome || "Not checked yet")}</span>
               ${readingNote(t, t.statusLabel || t.outcome)}
@@ -392,7 +403,7 @@
                   ${p.homeownerName ? `<div class="addr">${esc(p.address)}</div>` : ""}
                   <div class="muted">${esc(p.ahj || "")}${p.ahj && p.utility ? " · " : ""}${esc(p.utility || "")}</div>
                 </div>
-                <span class="badge ${cls(p.statusKey)}">${esc(p.status)}</span>
+                <span class="badge ${projectCls(p)}">${esc(p.status)}</span>
               </div>
               <div class="card-body">${tracks}</div>
               ${timeline ? `<div class="timeline"><div class="head">Timeline</div>${timeline}</div>` : ""}

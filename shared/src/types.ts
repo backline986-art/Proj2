@@ -1279,6 +1279,9 @@ export interface NextStepCompact {
   allFiled: boolean;
   gateCanOverrule: boolean;
   hasStagedDraft: boolean;
+  /** When the step began (NextStep.since), absent when the rule has no real timestamp. The board
+   *  shows "N days" from it, and nothing at all when it is absent. */
+  since?: string;
 }
 
 /**
@@ -1498,6 +1501,12 @@ export interface PortalRun {
   humanActionRequired: boolean;
   screenshotsPath: string;
   logsPath: string;
+  /** The pause in words (shared/src/pauseReason.ts pauseReasonLabel): set on a paused run or one that
+   *  carries a pause reason; "Paused - needs a person" when the reason is unknown. */
+  pauseLabel?: string;
+  /** A person can stop this run from the dashboard (stageCancel.ts: a running replay this server
+   *  drives). False for a learn or a run another process holds: the cancel route refuses those. */
+  canStop?: boolean;
   // Set when status is paused_for_human (e.g. "mfa_captcha")
   pauseReason?: string;
   // Captured after human completes final submit
@@ -4184,6 +4193,9 @@ export interface PublicStatusTrack {
   reading: ReadingFreshness;
   /** `reading !== "current"` — true for a stale reading AND for one we could not check. */
   needsRecheck: boolean;
+  /** Our newest check of this filing could not read its status (clientPortal targetsInReadGap):
+   *  the page says the status is being confirmed instead of "last checked <date>". */
+  readGap: boolean;
 }
 
 /**
@@ -4247,6 +4259,9 @@ export interface PublicProjectStatusPayload {
     ahj: string;
     utility: string;
     status: string;
+    /** The client wording for `status` (clientPortal.publicStatusText — the ONE map both public
+     *  pages read). "Being confirmed" for a status the map does not know, never "In progress". */
+    statusText: string;
     updatedAt: string;
   };
   /** Filed → issued/approved → installed → final → PTO, one row per step (#497). */
