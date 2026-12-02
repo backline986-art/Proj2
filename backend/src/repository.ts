@@ -173,6 +173,7 @@ import {
   listKnowledgeProfiles,
   importMboxKnowledge,
   importMboxKnowledgeFromFile,
+  type MboxImportOptions,
   classifyMboxMessages,
   emailAsksForInformation,
   redactEmailText,
@@ -5376,6 +5377,9 @@ export async function importKnowledgeFromMbox(
     skippedMessages: result.skippedMessages,
     duplicateMessages: result.duplicateMessages,
     llmReviewRecommended: result.llmReviewRecommended,
+    prefilteredOut: result.prefilteredOut,
+    outsideDateWindow: result.outsideDateWindow,
+    attachmentNoticesRead: result.attachmentNoticesRead,
     bucketCounts: result.bucketCounts,
   });
   return result;
@@ -5384,7 +5388,7 @@ export async function importKnowledgeFromMbox(
 // Stream a large local mbox file from disk (no full-file string load).
 export async function importKnowledgeFromMboxFile(
   db: AppDb,
-  input: { orgId: string; filePath: string; sourceLabel?: string; defaultState?: string; defaultAhj?: string; defaultUtility?: string },
+  input: { orgId: string; filePath: string; sourceLabel?: string; defaultState?: string; defaultAhj?: string; defaultUtility?: string } & MboxImportOptions,
 ): Promise<MboxKnowledgeImportResult> {
   const result = await importMboxKnowledgeFromFile(db, input);
   addAuditLog(db, null, "system", "mbox importer", "knowledge_base.mbox_imported", {
@@ -5395,6 +5399,9 @@ export async function importKnowledgeFromMboxFile(
     skippedMessages: result.skippedMessages,
     duplicateMessages: result.duplicateMessages,
     llmReviewRecommended: result.llmReviewRecommended,
+    prefilteredOut: result.prefilteredOut,
+    outsideDateWindow: result.outsideDateWindow,
+    attachmentNoticesRead: result.attachmentNoticesRead,
     bucketCounts: result.bucketCounts,
   });
   return result;

@@ -11487,9 +11487,13 @@ function mboxResultMessage(result) {
     .map(([bucket, count]) => `${bucket.replaceAll("_", " ")}: ${count}`)
     .join(" | ");
   return [
-    `MBOX import learned ${result.learningEvents} event(s), imported ${result.failureExamplesImported} failure example(s), touched ${result.profilesTouched} profile(s).`,
+    `MBOX import read ${result.messagesScanned} email(s), learned ${result.learningEvents} event(s), imported ${result.failureExamplesImported} failure example(s), touched ${result.profilesTouched} profile(s).`,
     bucketSummary ? `Buckets: ${bucketSummary}.` : "",
     result.duplicateMessages ? `Duplicates skipped: ${result.duplicateMessages}.` : "",
+    result.prefilteredOut ? `Not from an agency, permit portal or utility (not read): ${result.prefilteredOut}.` : "",
+    result.outsideDateWindow ? `Outside the date window: ${result.outsideDateWindow}.` : "",
+    result.attachmentNoticesRead ? `Notices read from their attached PDF: ${result.attachmentNoticesRead}.` : "",
+    result.attachmentNoticesUnreadable ? `Notices whose attached PDF had no readable text: ${result.attachmentNoticesUnreadable}.` : "",
     result.llmReviewRecommended ? `LLM review recommended for ${result.llmReviewRecommended} uncertain message(s).` : "",
   ].filter(Boolean).join("\n");
 }

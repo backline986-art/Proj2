@@ -173,6 +173,67 @@ export function decodeMimeBody(headers: MimeHeaders, body: string): string {
   }
 }
 
+/** One attached file of a message: its name, media type and decoded bytes. */
+export type MimeAttachment = { filename: string; contentType: string; bytes: Buffer };
+
+/**
+ * THE ATTACHED FILES OF A MESSAGE that `keep` accepts (by name and media type, before anything is
+ * decoded), up to `maxCount`, each at most `maxBytes` once decoded (a larger one is skipped, not cut:
+ * half a PDF reads as nothing). Walks nested multiparts the way decodeMimeBody does. base64 and
+ * quoted-printable bodies are decoded; anything else is taken as it came. Pure; never throws.
+ */
+export function mimeAttachments(
+  headers: MimeHeaders,
+  body: string,
+  keep: (a: { filename: string; contentType: string }) => boolean,
+  opts: { maxCount?: number; maxBytes?: number } = {},
+): MimeAttachment[] {
+  const maxCount = opts.maxCount ?? 5;
+  const maxBytes = opts.maxBytes ?? 10 * 1024 * 1024;
+  const out: MimeAttachment[] = [];
+  const walk = (h: MimeHeaders, b: string, depth: number): void => {
+    if (depth > 6 || out.length >= maxCount) return;
+    const contentType = h["content-type"] || "text/plain";
+    const type = contentType.split(";")[0].trim().toLowerCase();
+    if (type.startsWith("multipart/")) {
+      const boundary = headerParam(contentType, "boundary");
+      if (!boundary) return;
+      for (const piece of b.split(`--${boundary}`).slice(1)) {
+        if (piece.startsWith("--")) break;
+        const sub = splitHeaders(piece.replace(/^[ \t]*\r?\n/, ""));
+        walk(sub.headers, sub.body, depth + 1);
+      }
+      return;
+    }
+    if (type === "message/rfc822") {
+      const sub = splitHeaders(b);
+      walk(sub.headers, sub.body, depth + 1);
+      return;
+    }
+    const filename = decodeEncodedWords(headerParam(h["content-disposition"] || "", "filename") || headerParam(contentType, "name"));
+    if (!keep({ filename, contentType: type })) return;
+    const enc = (h["content-transfer-encoding"] || "").trim().toLowerCase();
+    // A base64 body's decoded size is ~3/4 of its text: refuse an oversize file before decoding it.
+    if (enc === "base64" && b.length * 0.75 > maxBytes * 1.05) return;
+    let bytes: Buffer;
+    try {
+      bytes = enc === "base64" ? Buffer.from(b.replace(/[^A-Za-z0-9+/=]/g, ""), "base64")
+        : enc === "quoted-printable" ? quotedPrintableBytes(b)
+          : Buffer.from(b, "latin1");
+    } catch {
+      return;
+    }
+    if (!bytes.length || bytes.length > maxBytes) return;
+    out.push({ filename, contentType: type, bytes });
+  };
+  try {
+    walk(headers, String(body || "").replace(/\r\n/g, "\n"), 0);
+  } catch {
+    /* an undecodable message has no attachments we can read */
+  }
+  return out;
+}
+
 // Where the newest message of a reply chain ends: the quoted history begins.
 const QUOTE_START = [
   /^\s*On\b[^\n]{0,200}\bwrote:\s*$/im,

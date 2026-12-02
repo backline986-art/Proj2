@@ -35,7 +35,8 @@ import { nowIso } from "./time";
 import { logger } from "./logger";
 import { inferPlatform, isRecognizedPlatform, looksLikeBareUrl } from "./portalPlatformRules";
 import { isInformationalPageUrl, isUtilityPlatformUrl, portalHostOf, recipeDisciplineForTrack } from "./portalChannel";
-import { portalRequiredUploadLine, requirementSlots } from "./requirementSlots";
+import { parsePortalRequiredUpload, portalRequiredUploadLine, requirementSlots } from "./requirementSlots";
+import { bodyOnlyPointsToAttachment, buildSenderPrefilter, dateInWindow, messagePassesSenderPrefilter, pdfAttachmentText, windowBound } from "./mboxNotice";
 import { HttpError } from "./httpError";
 import { foreignKnownTenant, knownPowerClerkPortalFor, knownPowerClerkUtility, knownTenantOwner, pacifiCorpBrand, provablyDifferentUtility, sameUtilityEntity, utilityIdentityOf, type UtilityIdentity } from "./utilityIdentity";
 import { SECRET_DIGIT_CLASS, SECRET_SEPARATOR_DASHES, SECRET_SEPARATOR_INVISIBLE } from "../../shared/src/portalSafety";
@@ -1787,7 +1788,7 @@ function classifyMboxBucket(value: string): { bucket: MboxEmailBucket; workflow:
  * requested", "we cannot process", "on hold pending". An ask led by a condition ("if", "should",
  * "may") or a negation ("no documents are missing") never counts. Pure; regex only.
  */
-const INFORMATION_ASK = /\b(?:please\s+(?:re-?upload|upload|submit|resubmit|revise|correct)|(?:additional\s+)?(?:information|documents?|documentation|items?)\s+(?:is\s+|are\s+)?(?:needed|required|requested|missing|outstanding)|(?:cannot|can\s?not|unable\s+to)\s+(?:process|proceed|continue)|on\s+hold\s+(?:pending|until)|placed\s+on\s+hold|(?:application|submittal|submission|package)\s+(?:is|was)\s+incomplete)\b/i;
+const INFORMATION_ASK = /\b(?:please\s+(?:re-?upload|upload|submit|resubmit|revise|correct)|(?:additional\s+)?(?:information|documents?|documentation|items?)\s+(?:is\s+|are\s+)?(?:needed|required|requested|missing|outstanding)|(?:cannot|can\s?not|unable\s+to)\s+(?:process|proceed|continue)|on\s+hold\s+(?:pending|until)|placed\s+on\s+hold|(?:application|submittal|submission|package)\s+(?:is|was)\s+incomplete|(?:missing|outstanding)\s+(?:elements?|items?)\s+(?:from|for|on|in)\s+(?:your|the|this)\s+[\w-]+(?:\s+[\w-]+)?\s+(?:are|is)\s+(?:as\s+follows|listed\s+below))\b/i;
 const CONDITIONAL_OR_NEGATED = /\b(?:if|should|may|might|in\s+case|whether|no|none|nothing)\b/i;
 
 export function emailAsksForInformation(text: string): boolean {
@@ -1847,6 +1848,17 @@ function correctionTaxonomy(askText: string, bucket: MboxEmailBucket): { categor
   return hit ? { category: hit.category, subcategory: hit.subcategory, requiredAction: hit.action, docs: [hit.doc] } : none;
 }
 
+/** An attached letter from the line that holds its first ask or stated correction (the whole text
+ *  when it has none). */
+function fromFirstAsk(text: string): string {
+  const value = String(text || "");
+  const at = [INFORMATION_ASK.exec(value)?.index, MBOX_CORRECTION_STATED.exec(value)?.index]
+    .filter((i): i is number => typeof i === "number")
+    .sort((a, b) => a - b)[0];
+  if (at === undefined) return value;
+  return value.slice(value.lastIndexOf("\n", at) + 1);
+}
+
 function statusLabelForBucket(bucket: MboxEmailBucket): string {
   const map: Record<MboxEmailBucket, string> = {
     permit_approval: "Permit approved/issued",
@@ -1891,9 +1903,7 @@ function splitMboxMessages(mboxText: string): string[] {
  * or watched before decoding is still recognised, so nothing is imported twice and a watched
  * mailbox's old notices are never matched to a job again.
  */
-function parseMessage(message: string): { headers: Record<string, string>; body: string; rawBody: string; subject: string } {
-  const cleaned = message.replace(/^From [^\n]+\n/, "");
-  const [rawHeaders, ...bodyParts] = cleaned.split(/\n\n/);
+function parseHeaderBlock(rawHeaders: string): Record<string, string> {
   const headers: Record<string, string> = {};
   let current = "";
   for (const line of rawHeaders.split("\n")) {
@@ -1907,9 +1917,25 @@ function parseMessage(message: string): { headers: Record<string, string>; body:
       headers[current] = line.slice(index + 1).trim();
     }
   }
-  const rawBody = bodyParts.join("\n\n").replace(/--[a-z0-9_=-]+/gi, "\n");
-  const body = decodeMimeBody(headers, bodyParts.join("\n\n")) || rawBody;
-  return { headers, body, rawBody, subject: decodeEncodedWords(headers.subject || "") };
+  return headers;
+}
+
+/** A message's headers only (what parseMessage reads), without splitting its body: the sender
+ *  prefilter and the date window decide from these before the body is touched. */
+function messageHeaders(message: string): Record<string, string> {
+  const cleaned = message.replace(/^From [^\n]+\n/, "");
+  const end = cleaned.indexOf("\n\n");
+  return parseHeaderBlock(end >= 0 ? cleaned.slice(0, end) : cleaned);
+}
+
+function parseMessage(message: string): { headers: Record<string, string>; body: string; rawBody: string; encodedBody: string; subject: string } {
+  const cleaned = message.replace(/^From [^\n]+\n/, "");
+  const [rawHeaders, ...bodyParts] = cleaned.split(/\n\n/);
+  const headers = parseHeaderBlock(rawHeaders);
+  const encodedBody = bodyParts.join("\n\n");
+  const rawBody = encodedBody.replace(/--[a-z0-9_=-]+/gi, "\n");
+  const body = decodeMimeBody(headers, encodedBody) || rawBody;
+  return { headers, body, rawBody, encodedBody, subject: decodeEncodedWords(headers.subject || "") };
 }
 
 function safeDate(value: string): string {
@@ -1921,6 +1947,8 @@ function buildMboxLearningRecord(input: {
   combined: string;
   /** The decoded body (parseMessage): the newest message of it is what the email asks. */
   body: string;
+  /** The body is the attached notice's text (#428): a letter, not a reply chain. */
+  bodyFromAttachment?: boolean;
   subject: string;
   from: string;
   date: string;
@@ -1932,7 +1960,9 @@ function buildMboxLearningRecord(input: {
   const state = input.defaults.state || inferState(input.combined, jurisdiction, utility);
   const portalName = inferPortal(input.combined, state);
   // What this email asks is read from its newest message only, never the quoted history or footer.
-  const askText = `${input.subject}\n${currentMessageText(input.body)}`;
+  // An attached letter has no reply chain (its signature rule "______" is not a quote marker): it is
+  // read from its first ask on, so the sample is the ask and not the letterhead and addressee.
+  const askText = `${input.subject}\n${input.bodyFromAttachment ? fromFirstAsk(input.body) : currentMessageText(input.body)}`;
   const taxonomy = correctionTaxonomy(askText, bucket.bucket);
   // A readable sample: the subject and the newest message, redacted (was headers and HTML noise).
   const sample = redactSample(askText);
@@ -2058,28 +2088,32 @@ export async function classifyMboxMessages(input: {
 // holding the whole file — or even a >512MB slice — in a single JS string.
 // readline yields one line at a time; we accumulate a message and flush it
 // when the next mbox "From " separator line appears.
-async function* streamMboxMessagesFromFile(filePath: string, maxMessages: number): AsyncGenerator<string> {
+//
+// THE WHOLE MAILBOX (#428). This used to stop at MBOX_MESSAGE_CAP = 10,000 messages; an export is
+// newest first, so a 129,000-message box taught only its newest 8%. There is no message cap now.
+// What bounds memory is one message at a time: a single message is kept to MBOX_MESSAGE_MAX_CHARS
+// (a 40 MB video attachment is not a notice; its lines past the cap are dropped, the message is
+// still read for its headers and text).
+const MBOX_MESSAGE_MAX_CHARS = 32 * 1024 * 1024;
+async function* streamMboxMessagesFromFile(filePath: string): AsyncGenerator<string> {
   const rl = readline.createInterface({
     input: fs.createReadStream(filePath, { encoding: "utf8" }),
     crlfDelay: Infinity,
   });
   let current: string[] = [];
-  let count = 0;
+  let chars = 0;
   for await (const line of rl) {
     if (/^From .+/.test(line) && current.length) {
       const msg = current.join("\n").trim();
       current = [];
-      if (msg) {
-        yield msg;
-        if (++count >= maxMessages) {
-          rl.close();
-          return;
-        }
-      }
+      chars = 0;
+      if (msg) yield msg;
     }
+    if (chars > MBOX_MESSAGE_MAX_CHARS) continue;
     current.push(line);
+    chars += line.length + 1;
   }
-  if (current.length && count < maxMessages) {
+  if (current.length) {
     const msg = current.join("\n").trim();
     if (msg) yield msg;
   }
@@ -2089,19 +2123,70 @@ async function* messagesFromArray(messages: string[]): AsyncGenerator<string> {
   for (const message of messages) yield message;
 }
 
-const MBOX_MESSAGE_CAP = 10000;
+/** Options every mailbox import takes (#428). */
+export type MboxImportOptions = {
+  /** Classify only mail whose sender can send a notice (mboxNotice.messagePassesSenderPrefilter).
+   *  On for the file doors; a pasted mailbox and the email tracker's watched file keep reading all. */
+  senderPrefilter?: boolean;
+  /** More sender domains the operator says send notices (an agency on a .org / .com domain). */
+  senderDomains?: string[];
+  /** Only messages dated inside this window (ISO date or timestamp; either end may be left open). */
+  since?: string;
+  until?: string;
+};
+
+/** Test seam: the model enrichment call (llm.enrichMboxLearningWithLlm). */
+export type MboxImportDeps = { enrich?: typeof enrichMboxLearningWithLlm };
+
+const MBOX_EXTRACTED_RECORDS_KEPT = 100;
+
+/**
+ * THE TEXT A MESSAGE IS CLASSIFIED FROM: its decoded body, or — when the newest message only points
+ * to its attachment ("Please see attached document.") — the attached PDFs' text (mboxNotice.ts),
+ * which then goes through everything a body goes through, redaction included. One answer for the
+ * import and the relearn, so a relearn never reads a notice back down to its pointer line.
+ */
+async function noticeBody(parsed: ReturnType<typeof parseMessage>): Promise<{ body: string; bodyFromAttachment: boolean; attachment: "read" | "unreadable" | null }> {
+  const body = parsed.body.slice(0, 12000);
+  if (!bodyOnlyPointsToAttachment(currentMessageText(parsed.body))) return { body, bodyFromAttachment: false, attachment: null };
+  const attached = await pdfAttachmentText(parsed.headers, parsed.encodedBody);
+  if (attached.text) return { body: attached.text, bodyFromAttachment: true, attachment: "read" };
+  return { body, bodyFromAttachment: false, attachment: attached.pdfs ? "unreadable" : null };
+}
+
+/** The hosts knowledge rows file at: a domain that takes filings sends that filing's notices. */
+function knowledgePortalHosts(db: AppDb): string[] {
+  try {
+    return db.query<{ portal_url: string }>("SELECT DISTINCT portal_url FROM permit_utility_knowledge WHERE portal_url IS NOT NULL AND portal_url != ''")
+      .map((r) => portalHostOf(r.portal_url))
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
 
 // Shared importer: consumes a stream of raw mbox message blocks and learns from
 // each. Both the in-memory (string) and streaming (file path) entry points use
 // this so behavior stays identical regardless of how the messages were read.
+//
+// WHAT IS LEARNED HERE IS NEVER VERIFIED (rule 3's tiers: seeded < official < human-verified): every
+// fact lands as confidence "learned", and a learned row's document list only ever ADVISES
+// (requiredDocuments.kbApplicationDocItems) — a line in the one shape that blocks (a portal-required
+// upload, requirementSlots.parsePortalRequiredUpload) is written only by a portal learn, never from mail.
 async function runMboxImport(
   db: AppDb,
   rawMessages: AsyncIterable<string>,
   // orgId: the importing session's / job's org. Required — the failure rows are org-scoped.
-  input: { orgId: string; sourceLabel?: string; defaultState?: string; defaultAhj?: string; defaultUtility?: string },
+  input: { orgId: string; sourceLabel?: string; defaultState?: string; defaultAhj?: string; defaultUtility?: string } & MboxImportOptions,
+  deps: MboxImportDeps = {},
 ): Promise<MboxKnowledgeImportResult> {
+  const enrich = deps.enrich ?? enrichMboxLearningWithLlm;
   const touched = new Set<string>();
+  // The first records only (the result shows a sample): a whole mailbox is ~100k records.
   const extractedRecords: MboxExtractedLearningRecord[] = [];
+  const keepRecord = (record: MboxExtractedLearningRecord): void => {
+    if (extractedRecords.length < MBOX_EXTRACTED_RECORDS_KEPT) extractedRecords.push(record);
+  };
   const bucketCounts = {
     permit_approval: 0,
     permit_correction: 0,
@@ -2119,26 +2204,51 @@ async function runMboxImport(
   let skippedMessages = 0;
   let duplicateMessages = 0;
   let llmReviewRecommended = 0;
+  let prefilteredOut = 0;
+  let outsideDateWindow = 0;
+  let attachmentNoticesRead = 0;
+  let attachmentNoticesUnreadable = 0;
   const sourceLabel = input.sourceLabel || "Imported MBOX";
+  const prefilter = input.senderPrefilter
+    ? buildSenderPrefilter({ extraDomains: input.senderDomains, knownHosts: knowledgePortalHosts(db) })
+    : null;
+  const since = windowBound(input.since);
+  const until = windowBound(input.until, true);
 
   for await (const raw of rawMessages) {
     messagesScanned += 1;
-    const parsed = parseMessage(raw);
+    // BEFORE ANY CLASSIFICATION: the date window and the sender prefilter, from the headers alone.
+    // A message they drop is never classified, never stored and never sent to a model.
+    const headers = messageHeaders(raw);
+    if (!dateInWindow(headers.date || "", since, until)) {
+      outsideDateWindow += 1;
+      continue;
+    }
+    let parsed: ReturnType<typeof parseMessage> | null = null;
+    if (prefilter && !messagePassesSenderPrefilter(headers, prefilter, () => (parsed ??= parseMessage(raw)).body)) {
+      prefilteredOut += 1;
+      continue;
+    }
+    parsed ??= parseMessage(raw);
     const subject = parsed.subject;
     const from = decodeEncodedWords(parsed.headers.from || "");
     const date = parsed.headers.date || "";
-    const body = parsed.body.slice(0, 12000);
-    const combined = `${subject}\n${from}\n${body}`;
     // The signature is made of the RAW subject and body, frozen (parseMessage): see there.
     const { sourceSignature, legacySourceSignature } = mboxSourceSignatures(sourceLabel, parsed.headers.subject || "", date, parsed.rawBody.slice(0, 12000));
     if (db.get<Row>("SELECT id FROM mbox_learning_records WHERE source_signature IN (?, ?)", [sourceSignature, legacySourceSignature])) {
       duplicateMessages += 1;
       continue;
     }
+    // "Please see attached document.": the notice is the attached PDF (noticeBody).
+    const { body, bodyFromAttachment, attachment } = await noticeBody(parsed);
+    if (attachment === "read") attachmentNoticesRead += 1;
+    else if (attachment === "unreadable") attachmentNoticesUnreadable += 1;
+    const combined = `${subject}\n${from}\n${body}`;
 
     const built = buildMboxLearningRecord({
       combined,
       body,
+      bodyFromAttachment,
       subject,
       from,
       date,
@@ -2146,7 +2256,7 @@ async function runMboxImport(
     });
     let record = built.record;
     if (record.confidence < 0.72 || record.type === "spam_irrelevant") {
-      const llm = await enrichMboxLearningWithLlm({
+      const llm = await enrich({
         redactedEmailText: redactEmailText(combined),
         deterministicRecord: record,
       });
@@ -2157,7 +2267,7 @@ async function runMboxImport(
 
     if (record.type === "spam_irrelevant") {
       skippedMessages += 1;
-      extractedRecords.push(record);
+      keepRecord(record);
       continue;
     }
 
@@ -2170,12 +2280,15 @@ async function runMboxImport(
       ahj,
       utility,
       portalName: record.portalName || built.portalName,
-      requiredDocuments: record.requiredDocuments,
+      // Never the one line shape that blocks a filing (see above): mail only ever advises.
+      requiredDocuments: record.requiredDocuments.filter((line) => !parsePortalRequiredUpload(line)),
       timelineNote: record.timelineSignal ? `${record.statusLabel}: ${record.timelineSignal}` : undefined,
       correction,
       sources: [learnedSource(shouldCreateFailureExample(record) ? "learned_correction" : "learned_permit_status", sourceLabel)],
       confidence: "learned",
-      notes: "Imported from MBOX permitting/NEM message. Raw email was not stored; extracted record is redacted.",
+      notes: bodyFromAttachment
+        ? "Imported from an MBOX permitting/NEM notice whose text was in its attached PDF. Raw email and attachment were not stored; extracted record is redacted."
+        : "Imported from MBOX permitting/NEM message. Raw email was not stored; extracted record is redacted.",
     };
     const profile = upsertKnowledge(db, facts, {
       projectId: null,
@@ -2186,6 +2299,7 @@ async function runMboxImport(
         subject: redactSample(subject),
         fromDomain: (from.match(/@([^>\s]+)/)?.[1] || "").toLowerCase(),
         hasDate: Boolean(date),
+        fromAttachment: bodyFromAttachment,
         correctionCategory: record.correctionCategory,
         correctionSubcategory: record.correctionSubcategory,
         preventable: record.preventable,
@@ -2204,7 +2318,7 @@ async function runMboxImport(
       duplicateMessages += 1;
       continue;
     }
-    extractedRecords.push(record);
+    keepRecord(record);
     learningEvents += 1;
 
     if (facts.correction) {
@@ -2229,27 +2343,32 @@ async function runMboxImport(
     skippedMessages,
     duplicateMessages,
     llmReviewRecommended,
+    prefilteredOut,
+    outsideDateWindow,
+    attachmentNoticesRead,
+    attachmentNoticesUnreadable,
     bucketCounts,
-    extractedRecords: extractedRecords.slice(0, 100),
+    extractedRecords,
   };
 }
 
 export async function importMboxKnowledge(
   db: AppDb,
-  input: { orgId: string; mboxText: string; sourceLabel?: string; defaultState?: string; defaultAhj?: string; defaultUtility?: string },
+  input: { orgId: string; mboxText: string; sourceLabel?: string; defaultState?: string; defaultAhj?: string; defaultUtility?: string } & MboxImportOptions,
+  deps: MboxImportDeps = {},
 ): Promise<MboxKnowledgeImportResult> {
-  const messages = splitMboxMessages(input.mboxText).slice(0, MBOX_MESSAGE_CAP);
-  return runMboxImport(db, messagesFromArray(messages), input);
+  return runMboxImport(db, messagesFromArray(splitMboxMessages(input.mboxText)), input, deps);
 }
 
 // Streaming variant for large local files — never loads the whole mbox into a
 // string, so multi-GB Gmail/Outlook exports import without blowing the heap or
-// Node's ~512MB max-string limit.
+// Node's ~512MB max-string limit. The FILE doors prefilter by sender unless told otherwise (#428).
 export async function importMboxKnowledgeFromFile(
   db: AppDb,
-  input: { orgId: string; filePath: string; sourceLabel?: string; defaultState?: string; defaultAhj?: string; defaultUtility?: string },
+  input: { orgId: string; filePath: string; sourceLabel?: string; defaultState?: string; defaultAhj?: string; defaultUtility?: string } & MboxImportOptions,
+  deps: MboxImportDeps = {},
 ): Promise<MboxKnowledgeImportResult> {
-  return runMboxImport(db, streamMboxMessagesFromFile(input.filePath, MBOX_MESSAGE_CAP), input);
+  return runMboxImport(db, streamMboxMessagesFromFile(input.filePath), { ...input, senderPrefilter: input.senderPrefilter ?? true }, deps);
 }
 
 export type MboxRelearnResult = {
@@ -2311,10 +2430,11 @@ async function relearnMboxMessages(
     result.matched += 1;
     const subject = parsed.subject;
     const from = decodeEncodedWords(parsed.headers.from || "");
-    const body = parsed.body.slice(0, 12000);
+    const { body, bodyFromAttachment } = await noticeBody(parsed);
     const built = buildMboxLearningRecord({
       combined: `${subject}\n${from}\n${body}`,
       body,
+      bodyFromAttachment,
       subject,
       from,
       date,
@@ -2384,14 +2504,14 @@ export async function relearnMboxKnowledgeFromFile(
   db: AppDb,
   input: { orgId: string; filePath: string; dryRun?: boolean },
 ): Promise<MboxRelearnResult> {
-  return relearnMboxMessages(db, streamMboxMessagesFromFile(input.filePath, MBOX_MESSAGE_CAP), input);
+  return relearnMboxMessages(db, streamMboxMessagesFromFile(input.filePath), input);
 }
 
 export async function relearnMboxKnowledge(
   db: AppDb,
   input: { orgId: string; mboxText: string; dryRun?: boolean },
 ): Promise<MboxRelearnResult> {
-  return relearnMboxMessages(db, messagesFromArray(splitMboxMessages(input.mboxText).slice(0, MBOX_MESSAGE_CAP)), input);
+  return relearnMboxMessages(db, messagesFromArray(splitMboxMessages(input.mboxText)), input);
 }
 
 export function learnFromPermitStatus(

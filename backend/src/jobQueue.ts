@@ -234,12 +234,17 @@ async function* streamMboxMessages(
 }
 
 async function runMboxImportJob(db: AppDb, job: JobRecord): Promise<Record<string, unknown>> {
-  const { filePath, sourceLabel, defaultState, defaultAhj, defaultUtility } = job.payload as {
+  const { filePath, sourceLabel, defaultState, defaultAhj, defaultUtility, allSenders, senderDomains, since, until } = job.payload as {
     filePath: string;
     sourceLabel?: string;
     defaultState?: string;
     defaultAhj?: string;
     defaultUtility?: string;
+    /** A file import prefilters by sender (#428) unless this is set. */
+    allSenders?: boolean;
+    senderDomains?: string[];
+    since?: string;
+    until?: string;
   };
 
   // Count lines to estimate message count for progress
@@ -255,6 +260,9 @@ async function runMboxImportJob(db: AppDb, job: JobRecord): Promise<Record<strin
   let learningEvents = 0;
   let duplicateMessages = 0;
   let skippedMessages = 0;
+  let prefilteredOut = 0;
+  let outsideDateWindow = 0;
+  let attachmentNoticesRead = 0;
 
   // First pass: count "From " lines for progress tracking
   await new Promise<void>((resolve) => {
@@ -274,9 +282,16 @@ async function runMboxImportJob(db: AppDb, job: JobRecord): Promise<Record<strin
       defaultState: defaultState || "",
       defaultAhj: defaultAhj || "",
       defaultUtility: defaultUtility || "",
+      senderPrefilter: allSenders !== true,
+      senderDomains: Array.isArray(senderDomains) ? senderDomains.map(String) : undefined,
+      since,
+      until,
     });
 
     processed += chunk.length;
+    prefilteredOut += result.prefilteredOut;
+    outsideDateWindow += result.outsideDateWindow;
+    attachmentNoticesRead += result.attachmentNoticesRead;
     learningEvents += result.learningEvents;
     duplicateMessages += result.duplicateMessages;
     skippedMessages += result.skippedMessages;
@@ -286,7 +301,7 @@ async function runMboxImportJob(db: AppDb, job: JobRecord): Promise<Record<strin
     updateJobProgress(db, job.id, processed, totalMessages);
   }
 
-  return { processed, totalMessages, learningEvents, duplicateMessages, skippedMessages, bucketCounts: totals };
+  return { processed, totalMessages, learningEvents, duplicateMessages, skippedMessages, prefilteredOut, outsideDateWindow, attachmentNoticesRead, bucketCounts: totals };
 }
 
 async function runFolderScanJob(db: AppDb, job: JobRecord): Promise<Record<string, unknown>> {
