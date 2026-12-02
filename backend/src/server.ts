@@ -2464,8 +2464,12 @@ app.post("/api/corrections/:id/resolve", (req, res) => {
 async function handActPerson(req: express.Request, what: string): Promise<string> {
   const user = currentUser(db, req);
   if (AUTH_ENABLED && !user) throw new HttpError(401, `Sign in to ${what}.`);
-  const name = AUTH_ENABLED ? String(user?.name || user?.email || "").trim() : String(req.body?.by || "").trim();
   const { isConfirmingPerson } = await import("./feeConfirm");
+  // A signed-in account whose display name is a role ("Admin") is recorded by its email — the same
+  // rule as the other named-person doors; a typed name must name a person.
+  const name = AUTH_ENABLED
+    ? String((user?.name && isConfirmingPerson(user.name) ? user.name : user?.email) || "").trim()
+    : String(req.body?.by || "").trim();
   if (!isConfirmingPerson(name)) throw new HttpError(400, `Enter your name to ${what}: it is recorded under a person's name.`);
   return name.slice(0, 120);
 }

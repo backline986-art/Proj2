@@ -121,6 +121,22 @@ await check("MUST EXCLUDE: a running clock is never hidden — an overdue correc
   assert.equal(step.parkable, undefined, "and it is not offered for parking");
   assert.equal(status(attempt(() => parkProject(db, other, { until: UNTIL, reason: "Again", by: "Alex Parker" }))), 409);
 });
+await check("MUST EXCLUDE: news after the park shows — a new (not overdue) correction recorded since is not hidden", async () => {
+  const other = newProject("Park News");
+  parkProject(db, other, { until: UNTIL, reason: "Waiting on the homeowner", by: "Alex Parker" });
+  assert.equal(computeNextStep(db, other).key, "parked");
+  await new Promise((r) => setTimeout(r, 5));
+  R.addManualCorrection(db, other, "Add the conductor schedule to sheet E-2.");
+  const step = computeNextStep(db, other);
+  assert.notEqual(step.key, "parked", step.headline);
+  assert.notEqual(listStep(other).key, "parked", "the board shows it too");
+});
+await check("MUST EXCLUDE: an answer with a draft on a portal, or an approved filing to make, is never parkable", async () => {
+  const { stepParkable } = await import("../src/nextStep");
+  assert.equal(stepParkable({ key: "gate_blocked", who: "me", urgency: "today", hasStagedDraft: true }), false);
+  assert.equal(stepParkable({ key: "approved_awaiting_filing", who: "me", urgency: "today", hasStagedDraft: false }), false);
+  assert.equal(stepParkable({ key: "gate_blocked", who: "me", urgency: "today", hasStagedDraft: false }), true, "premise: the same step with no draft is");
+});
 await check("TAKE OFF PARK: the step is back at once, audited; a job not parked is a 409", () => {
   const step = unparkProject(db, pid, { by: "Alex Parker" });
   assert.equal(step.key, before.key);

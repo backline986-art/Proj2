@@ -132,7 +132,9 @@ export function installerHandoffRecords(db: AppDb, projectIds: string[]): Map<st
     const at = text(r.handoff_by_hand_at);
     if (at < (since.get(pid) ?? "")) continue; // an earlier handoff's, not this one
     const email = out.get(pid);
-    if (email && email.at > at) continue; // a newer email on record wins
+    // Only a newer email that WENT (or is going) wins back; a later draft or failed send (a press of
+    // Send with mail not set up) leaves the person's record standing.
+    if (email && email.at > at && (email.deliveryStatus === "sent" || email.deliveryStatus === "pending")) continue;
     out.set(pid, { deliveryStatus: "by_hand", at, recipient: "", detail: text(r.handoff_by_hand_note), by: text(r.handoff_by_hand_by) });
   }
   return out;

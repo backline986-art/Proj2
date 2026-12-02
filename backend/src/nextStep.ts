@@ -731,14 +731,24 @@ function correctionWhy(c: CorrectionRecord): NextStepWhy {
  * team step aside (applyPark) — it never changes the rule table's own answer underneath.
  */
 export function decideNextStep(facts: NextStepFacts, now: number = Date.now()): NextStep {
-  return applyPark(decideNextStepUnparked(facts), facts.parked ?? null, now);
+  const step = decideNextStepUnparked(facts);
+  // A PARK COVERS WHAT WAS THERE WHEN IT WAS SET, never news after it: a correction recorded since,
+  // or a step whose own clock started since (a fee asked for, a reading), is shown as it is.
+  const park = facts.parked ?? null;
+  const newsSincePark = Boolean(park?.at) && (
+    facts.openCorrections.some((c) => String(c.createdAt) > park!.at)
+    || (Boolean(step.since) && String(step.since) > park!.at)
+  );
+  return applyPark(step, newsSincePark ? null : park, now);
 }
 
 /** PARK NEVER HIDES THESE: a clock is running or a live draft / browser waits on a person (a security
- *  code, a fee page, a draft on a portal, an overdue correction), or the answer is not known. A park
- *  set while one of these is the step simply does not apply until it clears. */
+ *  code, a fee page, a draft on a portal, an approved filing to make, an overdue correction), or the
+ *  answer is not known. A park set while one of these is the step simply does not apply until it
+ *  clears. (Any answer with a draft on a portal is refused too: stepParkable reads hasStagedDraft.) */
 export const PARK_NEVER_HIDES: ReadonlySet<NextStepKey> = new Set<NextStepKey>([
-  "portal_paused", "payment_needed", "staged_awaiting_submit", "resubmit_awaiting_me", "correction_overdue", "unknown",
+  "portal_paused", "payment_needed", "staged_awaiting_submit", "resubmit_awaiting_me", "approved_awaiting_filing",
+  "correction_overdue", "unknown",
 ]);
 
 /** Is this park in force now? Until the START of its date (local midnight): on the date it is back. */
@@ -750,8 +760,8 @@ export function parkInForce(park: ParkRecord | null | undefined, now: number = D
 
 /** May a person park this answer? The team's own, not finished, not one PARK_NEVER_HIDES. The banner's
  *  "Park until…" and the park route ask this one question (NextStep.parkable). */
-export function stepParkable(step: Pick<NextStep, "key" | "who" | "urgency">): boolean {
-  return step.who === "me" && step.urgency !== "done" && !PARK_NEVER_HIDES.has(step.key);
+export function stepParkable(step: Pick<NextStep, "key" | "who" | "urgency" | "hasStagedDraft">): boolean {
+  return step.who === "me" && step.urgency !== "done" && !PARK_NEVER_HIDES.has(step.key) && !step.hasStagedDraft;
 }
 
 /**

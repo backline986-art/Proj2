@@ -109,6 +109,26 @@ await check("CURRENT HANDOFF ONLY: a later handoff (a newer handoff note) is the
   assert.equal(step.who, "me", step.headline);
 });
 
+const job2 = makeJob();
+await read(job2.pid, job2.permitTarget, "Permit issued. Download permit card from the portal.");
+await read(job2.pid, job2.nemTarget, "Interconnection application approved. Permission to operate granted.");
+await new Promise((r) => setTimeout(r, 100));
+await check("MUST EXCLUDE: a later DRAFT send (Send pressed, mail not set up) does not reopen a by-hand handoff", async () => {
+  recordHandoffByHand(db, job2.pid, { by: "Lee Handler" });
+  await new Promise((r) => setTimeout(r, 5));
+  delete process.env.CLIENT_NOTIFICATIONS; // client email on, SMTP unset: the press records a draft
+  try {
+    const { sendInstallerHandoff } = await import("../src/installerHandoff");
+    const res = await sendInstallerHandoff(db, R.getProjectDetail(db, job2.pid).project, { trigger: "manual", actor: "Lee Handler" });
+    assert.equal(res.deliveryStatus, "draft", res.detail);
+  } finally {
+    process.env.CLIENT_NOTIFICATIONS = "off";
+  }
+  const step = computeNextStep(db, job2.pid);
+  assert.equal(step.who, "nobody", step.headline);
+  assert.match(step.headline, /^Handed off by hand/);
+});
+
 // ── THE BANNER ──────────────────────────────────────────────────────────────────────────────────
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dashboard = fs.readFileSync(path.join(here, "..", "..", "frontend", "dashboard.js"), "utf8").replace(/\r\n/g, "\n");
