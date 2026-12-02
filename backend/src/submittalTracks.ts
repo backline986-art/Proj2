@@ -694,7 +694,10 @@ export function trackFilingOnRecord(db: AppDb, projectId: string, track: Submitt
  *  (trackFilingOnRecord, the duplicate guard's one answer). It only RECORDS a person's payment —
  *  automation never pays (rule 1). The track card and markTrackPaid ask this one question. A read. */
 export function trackPaidAfterFiling(db: AppDb, projectId: string, track: SubmittalTrackType): boolean {
-  return trackFilingOnRecord(db, projectId, track) != null;
+  const filing = trackFilingOnRecord(db, projectId, track);
+  // A TWO-STAGE application whose plans are still owed (#28) is not filed yet: its doors stay shut,
+  // a second Paid included, until a person marks the upload done.
+  return filing != null && String(filing.via ?? "") !== "awaiting_second_stage";
 }
 
 /** #436 ruling 5 — the filing on record that refuses a Stage of the track, by name. */

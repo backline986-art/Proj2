@@ -10223,14 +10223,14 @@ function correctionCardHtml(correction, triage, projectStatus) {
       </div>` : ""}
       ${!correction.closedAt ? `
       <div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap" data-close-correction-wrap="${esc(correction.id)}">
-        <select data-close-correction-reason="${esc(correction.id)}" aria-label="Why this correction is closed" style="font-size:12px">
+        <select data-close-correction-reason="${esc(correction.id)}" aria-label="Why this correction is closed">
           <option value="">Close because…</option>
           <option value="handled_by_hand">Handled by hand</option>
           <option value="answered_by_reply">Answered by reply</option>
           <option value="not_a_correction">Not really a correction</option>
         </select>
         <button class="secondary" data-close-correction="${esc(correction.id)}" style="font-size:12px">Close correction</button>
-        <span class="muted" style="font-size:11px">Recorded under your name. Sends nothing and touches no portal. “Not really a correction” also stops Keelix learning from it.</span>
+        <span class="muted" style="font-size:11px">Under your name; sends nothing. “Not really” also stops learning from it.</span>
       </div>` : correction.closeReason ? `
       <p class="muted" style="margin:6px 0 0;font-size:12px" data-correction-closed-by="${esc(correction.id)}">Closed ${esc(({ handled_by_hand: "— handled by hand", answered_by_reply: "— answered by reply", not_a_correction: "— not really a correction" })[correction.closeReason] || "")} by ${esc(correction.closedBy || "a person")} on ${esc(fmtDate(correction.closedAt, true))}.</p>` : ""}
     </article>`;
