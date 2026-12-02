@@ -215,14 +215,19 @@ export function requiredMarkNearInPage(el: Element): boolean {
       // R2). "Fields marked <span>*</span> are required", "Items marked * are mandatory", "(*)
       // Required", "Items with * must be completed", "* Required to submit": a list of legend
       // sentences loses to the next portal's wording, so read the mark's POSITION in its own sentence
-      // (the shown text of its nearest block ancestor, at most this block): a slot's own "*" trails
-      // or stands beside its caption, while a legend's "*" is talked about - a requirement word
-      // follows it ("* Required...", "* = required", "(*) Required", "* are mandatory", "* must...")
-      // or "marked / with / by / fields / items" leads into it. A "Required" word in a sentence that
-      // talks about a "*" that way is the same legend's ("Fields marked * are <b>required</b>"). An
-      // inline "* Required" badge AFTER the caption still counts; one with words after it in its block
-      // ("<h4>Attachments</h4><span>* Required</span><br><label>Cut Sheets</label>") stands in front of
-      // the next caption, as a legend does. When unsure, false.
+      // (the shown text of its nearest block ancestor, at most this block). A slot's own "*" follows
+      // its caption's words, with at most a bare requirement word between it and the end of its block
+      // ("Site Plan *", "Site Plan * Required"). A legend's "*" is talked about:
+      //   - it OPENS its sentence and a requirement word follows ("* Required", "(*) Required");
+      //   - a connector and a requirement word follow ("* = required", "* are mandatory", "* is
+      //     required", "* indicates a mandatory item");
+      //   - a requirement word follows and the sentence goes on ("* Required. Max 10 MB", "* Required
+      //     to submit", "* must be completed");
+      //   - a verb leads into it ("marked", "denoted", "flagged", "indicated", "identified", with an
+      //     optional "with / by / an"), or a requirement word just before it ("Required fields (*)").
+      // A requirement word beside a "*" read that way is the same legend's ("Fields marked * are
+      // <b>required</b>"); a "* Required" badge or "Required" word with words AFTER it in its block
+      // stands in front of the next caption, as a legend does. When unsure, false.
       let blk: Element = anc;
       for (let up = m.parentElement; up && up !== anc; up = up.parentElement) {
         if (!/^(inline|contents)/.test(getComputedStyle(up).display)) { blk = up; break; }
@@ -237,12 +242,30 @@ export function requiredMarkNearInPage(el: Element): boolean {
         else before += ` ${t.nodeValue || ""}`;
       }
       const mText = String(m.textContent || "").replace(/\s+/g, " ").trim();
-      const sentence = `${before} ${mText} ${after}`.replace(/\s+/g, " ");
-      if (/^[\s)\]=:\-]*(?:(?:is|are|indicates?|denotes?|means|signifies|=)\s+)?(?:an?\s+|the\s+)?(?:required|mandatory|must|compulsory|needed)\b/i.test(after)
-        || /\b(?:marked|with|by|fields|items)\s*[(\[]?\s*$/i.test(before)
-        || (/\b(?:required|mandatory)\b/i.test(mText) && /[a-z]/i.test(after))
-        || (mText.indexOf("*") < 0 && /\*/.test(`${before} ${after}`)
-          && /\b(?:marked|with|by|fields|items)\s*[(\[]?\s*\*|\*[\s)\]=:\-]*(?:(?:is|are|indicates?|denotes?|means|signifies|=)\s+)?(?:an?\s+|the\s+)?(?:required|mandatory|must|compulsory|needed)\b/i.test(sentence))) continue;
+      const starAt = mText.indexOf("*");
+      let notation = false;
+      if (/\b(?:required|mandatory)\b/i.test(mText) && /[a-z]/i.test(after)) notation = true;
+      else if (starAt >= 0) {
+        // The mark carries the star: what follows it, and what leads into it.
+        const pre = `${before} ${mText.slice(0, starAt)}`;
+        const post = `${mText.slice(starAt + 1)} ${after}`;
+        const lr = post.match(/^[\s)\]:\-]*(?:required|mandatory|must|compulsory|needed)\b([\s\S]*)$/i);
+        notation = /^[\s)\]:\-]*(?:=|(?:is|are|indicates?|denotes?|means|signifies)\s+(?:an?\s+|the\s+)?(?:required|mandatory|must|compulsory|needed)\b)/i.test(post)
+          || (!!lr && (!/[a-z]/i.test(pre) || /[a-z]/i.test(lr[1])))
+          || /\b(?:marked|denoted|flagged|indicated|identified)(?:\s+(?:with|by))?(?:\s+(?:an?|the))?(?:\s+(?:red|asterisk))?\s*[(\[]?\s*$/i.test(pre)
+          || /\b(?:required|mandatory)\b(?:\s+\w+){0,2}\s*[(\[]?\s*$/i.test(pre);
+      } else if (/\*/.test(`${before} ${after}`)) {
+        // A requirement word (or a star-less hook) beside a star in its block: the star's reading.
+        const s = before.lastIndexOf("*");
+        if (s < 0) notation = true;
+        else {
+          const pre = before.slice(0, s);
+          notation = !/[a-z]/i.test(pre) || /[a-z=]/i.test(before.slice(s + 1))
+            || /\b(?:marked|denoted|flagged|indicated|identified)(?:\s+(?:with|by))?(?:\s+(?:an?|the))?(?:\s+(?:red|asterisk))?\s*[(\[]?\s*$/i.test(pre)
+            || /\b(?:required|mandatory)\b(?:\s+\w+){0,2}\s*[(\[]?\s*$/i.test(pre);
+        }
+      }
+      if (notation) continue;
       return true;
     }
   }

@@ -389,6 +389,14 @@ check("MUST-PASS sweep: a question with its own '*' beside a '* Required' legend
     "a requirements table: name * | Required": `<table><tr><td>Site Plan *</td><td>Required</td><td><input type="file" id="f1"></td></tr></table>`,
     "a requirements table: name | Required": `<table><tr><td>Site Plan</td><td>Required</td><td><input type="file" id="f1"></td></tr></table>`,
     "a label with its own '*'": `<div class="form-group"><label>Site Plan *</label><input type="file" id="f1"></div>`,
+    // The slot that says both: its own "*" and then a bare "Required" (origin/main reads the flat rows
+    // required through the status word; the position reading must not lose them).
+    "its own '*' then a <span>Required</span>": `<div><label>Site Plan</label> <span class="text-danger">*</span> <span>Required</span></div><div><input type="file" id="f1"></div>`,
+    "a flat row: <span>Site Plan *</span> <span>Required</span>": `<div class="row"><span>Site Plan *</span> <span>Required</span> <input type="file" id="f1"></div>`,
+    "inline-block cells: Site Plan * | Required": `<div class="row"><span style="display:inline-block">Site Plan *</span> <span style="display:inline-block">Required</span> <input type="file" id="f1"></div>`,
+    // A caption whose last word is one a legend also uses ("Items", "By") keeps its own "*".
+    "'Additional Items' with its own '*'": `<div><label>Additional Items</label> <span class="text-danger">*</span></div><div><input type="file" id="f1"></div>`,
+    "'Plans Stamped By' with its own '*'": `<div><label>Plans Stamped By</label> <span class="text-danger">*</span></div><div><input type="file" id="f1"></div>`,
   };
   for (const [what, body] of Object.entries(OWN)) {
     await sp.setContent(still(`<main>${body}</main>`));
