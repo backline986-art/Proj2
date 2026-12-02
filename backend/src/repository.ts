@@ -176,6 +176,7 @@ import {
   type MboxImportOptions,
   classifyMboxMessages,
   emailAsksForInformation,
+  MBOX_RECEIPT_STATUS_LABEL,
   redactEmailText,
   isVerifiedKnowledge,
   type ClassifiedMboxMessage,
@@ -1347,7 +1348,7 @@ const FEE_REQUESTED_LABEL = "Fee requested";
 
 function outcomeFromEmailBucket(bucket: EmailProjectMatch["emailBucket"]): PermitCheckOutcome {
   if (bucket === "permit_correction" || bucket === "nem_correction" || bucket === "missing_info_request") return "correction_flagged";
-  if (bucket === "fee_request") return "needs_human_review";
+  if (bucket === "fee_request" || bucket === "stop_notice") return "needs_human_review";
   if (bucket === "permit_approval" || bucket === "nem_approval" || bucket === "inspection_final_notice") return "ready_for_issue";
   return "no_change";
 }
@@ -4483,7 +4484,7 @@ function timelineSeverityForPermit(outcome: PermitCheckOutcome): ProjectTimeline
 }
 
 function timelineSeverityForEmail(bucket: EmailProjectMatch["emailBucket"]): ProjectTimelineEvent["severity"] {
-  if (bucket === "permit_correction" || bucket === "nem_correction") return "blocker";
+  if (bucket === "permit_correction" || bucket === "nem_correction" || bucket === "stop_notice") return "blocker";
   if (bucket === "missing_info_request" || bucket === "fee_request") return "warning";
   if (bucket === "permit_approval" || bucket === "nem_approval" || bucket === "inspection_final_notice") return "pass";
   return "info";
@@ -4982,7 +4983,27 @@ function redactEmailSubject(message: ClassifiedMboxMessage): string {
   return redactEmailText(message.subject).slice(0, 240);
 }
 
-function emailStatusText(message: ClassifiedMboxMessage): string {
+export function emailStatusText(message: ClassifiedMboxMessage): string {
+  // A STOP OR A RECEIPT IS READ AS WHAT THE BUCKET FOUND (#427), never re-read from the body or subject, whose
+  // words say other things: a withdrawal letter mentions "associated fees" (read as ready for issue),
+  // a receipt of our corrections upload says "Corrections" (read as a new correction), a receipt of a
+  // filing says it will ask for "intake fees" later. The bucket's stored label is in words the
+  // reading classifier knows (permitMonitor.stopNoticeOf; "received" is in review).
+  const stop = message.record.type === "stop_notice";
+  const receipt = message.record.type === "status_update" && message.record.statusLabel === MBOX_RECEIPT_STATUS_LABEL;
+  if (stop || receipt) {
+    return [
+      `Email bucket: ${message.record.type}`,
+      message.record.workflow ? `Workflow: ${message.record.workflow}` : "",
+      // A stop's label is a NOTICE line, not a "Status:" field: a labelled status is read for a stop
+      // only by its stated value (permitMonitor.stopNoticeOf), which a label sentence is not.
+      receipt ? `Status: ${message.record.statusLabel}` : `Notice: ${message.record.statusLabel}`,
+      // Neither carries the subject: a receipt's subject holds the very word it must not read, and a
+      // stop's subject may quote a "status:" label, which would switch the stop's prose reading off.
+      // The match row keeps the subject for the person who checks it.
+      receipt ? "Agency receipt: what was sent is received and goes on in review." : "",
+    ].filter(Boolean).join("\n").slice(0, 5000);
+  }
   const infoRequest = message.record.type === "missing_info_request";
   const asksForInformation = infoRequest && emailIsCorrectionNotice(message);
   const unaskedInformationRequest = infoRequest && !asksForInformation;

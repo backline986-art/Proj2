@@ -2276,7 +2276,7 @@ IDENTITY / SITE
 - meter: meter number/serial
 SYSTEM / EQUIPMENT
 - dcKw (number), acKw (number): system size kW DC / AC
-- interco: interconnection method (e.g. "Net Metering", "Load-side breaker", "Supply-side tap")
+- interco: interconnection method as the one-line draws it (e.g. "Load-side breaker", "Supply-side tap", "Line-side tap", "Feeder tap"). Say "Feeder tap" for a tap on feeder conductors; a tap is never "backfed breaker"
 - moduleMake, moduleModel, moduleWattage (number), moduleQty (number)
 - invMake, invModel, invQty (number) — for string inverters
 - invOutputW: string-inverter rated output CURRENT in amps (number; from datasheet/SLD)
@@ -2313,7 +2313,7 @@ EXISTING SYSTEM (system ADDITIONS: the plan set shows an existing PV system rema
 ELECTRICAL (read from the SLD / one-line and load calc — critical for plan review)
 - busRating: main service panel (MSP) busbar rating in amps (e.g. "200A")
 - mainBreaker: main breaker / main service rating in amps (e.g. "200A")
-- pvBreaker: PV backfeed breaker / OCPD size in amps (e.g. "40A")
+- pvBreaker: the PV OUTPUT OVERCURRENT DEVICE in amps (e.g. "40A"). Which device depends on interco: on a LOAD-SIDE connection it is the backfed PV breaker in the panel ("(N) 30A/2P PV BREAKER" -> "30A"); on a SUPPLY-SIDE (line-side) tap or a FEEDER tap there is no backfed breaker, and it is the FUSE rating in the PV disconnect ("60A FUSIBLE DISCONNECT W/ (2) 40A FUSES" -> "40A", never the 60A switch rating). A fuse rating printed in the tap's disconnect is STATED, not inferred. A BRANCH breaker inside a combiner (e.g. a micro combiner's 20A branch breakers) is NEVER the PV breaker. Omit when the sheets print neither.
 - acDiscReq: AC/manual disconnect — "yes/required/provided/shown" if a lockable visible load-break disconnect is shown, else note the exception
 - acDiscQty: how many AC disconnects the equipment schedule lists (a number, e.g. "1", "2")
 - acDiscAmps: the AC disconnect's amp rating from the equipment schedule (e.g. "60A")

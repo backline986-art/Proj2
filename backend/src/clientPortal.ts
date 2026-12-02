@@ -33,7 +33,7 @@ import type {
 } from "../../shared/src/types";
 import { formatProjectAddress } from "./clientNotifier";
 import { getProjectDetail } from "./repository";
-import { POWERCLERK_STAGE_LABELS, publishedReadingFreshness, trackKind, UNCONFIRMED_READING_LABEL, type TrackKind } from "./permitMonitor";
+import { POWERCLERK_STAGE_LABELS, publishedReadingFreshness, STOP_NOTICE_LABELS, trackKind, UNCONFIRMED_READING_LABEL, type TrackKind } from "./permitMonitor";
 import { logger } from "./logger";
 import { clientFacingPermitType, clientPermitStructure, READY_FOR_ISSUE_TEXT } from "./clientUpdates";
 import { buildClientTimeline } from "./clientTimeline";
@@ -305,8 +305,17 @@ const PUBLIC_CHECK_LABELS = new Map<string, PublicCheckWording>([
   // A correction (#617): waiting on US — we read the utility's notes and file its correction form.
   [`correction_flagged::${POWERCLERK_STAGE_LABELS.changesNeeded.toLowerCase()}`,
     "Waiting on us — the utility asked for changes before it goes further"],
-  [`needs_human_review::${POWERCLERK_STAGE_LABELS.closed.toLowerCase()}`,
-    "Waiting on us — the utility shows this application closed, and we are checking it"],
+  // The same label is written for a jurisdiction's withdrawn / voided application (#427,
+  // permitMonitor.STOP_NOTICE_LABELS), so it names whoever the track is with.
+  [`needs_human_review::${POWERCLERK_STAGE_LABELS.closed.toLowerCase()}`, {
+    permit: "Waiting on us — the jurisdiction shows this application closed, and we are checking it",
+    nem: "Waiting on us — the utility shows this application closed, and we are checking it",
+  }],
+  // The other stops for a person (#427). Never an instruction to the client: we read it and say what follows.
+  [`needs_human_review::${STOP_NOTICE_LABELS.failed_inspection.toLowerCase()}`,
+    "Waiting on us — an inspection did not pass, and we are reading the inspector's notes"],
+  [`needs_human_review::${STOP_NOTICE_LABELS.expiring.toLowerCase()}`,
+    "Waiting on us — the jurisdiction says the permit is expiring or has expired, and we are checking it"],
   // A reading the writer refused to trust (permitMonitor.readingMayFinishTrack: an email's
   // approval, a no-target reading, the other track's family on this filing) — stored as
   // needs_human_review with the fixed UNCONFIRMED_READING_LABEL. The client is told an update was
