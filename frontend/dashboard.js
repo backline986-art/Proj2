@@ -14730,7 +14730,7 @@ async function createClientLink(kind) {
     $("clientLinkResult").value = new URL(result.url, location.origin).href;
     $("clientLinkResultWrap").hidden = false;
     $("clientLinkResult").select();
-    status.textContent = kind === "tracking" ? "Read-only company tracking link. Copy and share it with this client." : "One-time login request, valid for 72 hours. Copy and share it with this client.";
+    status.textContent = kind === "tracking" ? "Company link: this client follows every job and sends new ones (Send a new job). Copy and share it with this client." : "One-time login request, valid for 72 hours. Copy and share it with this client.";
   } catch (err) { status.textContent = err.message || "Could not create link."; }
 }
 // ---------------------------------------------------------------------------
