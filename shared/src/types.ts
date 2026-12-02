@@ -2877,6 +2877,9 @@ export interface ElectricalSizingInput {
   key: ElectricalSizingInputKey;
   value: number;
   documentStated: boolean;
+  /** The parse READ this value and withheld it for a person to confirm (parseReview, saved:false;
+   *  #416). The check runs on it, never above a warning, and says the input is unconfirmed. */
+  unconfirmed?: boolean;
 }
 
 /** What a classified amendment compares (#145). The numeric fields reuse the design-criteria,
@@ -3202,6 +3205,10 @@ export interface ReviewerFinding {
    *  never in the correction notice, never needs an acknowledgement. Its id is the rule's id plus
    *  ".pass" / ".not-checked" (backend/src/checkRecords.ts). Absent on every other finding. */
   checkOutcome?: "passed" | "not_checked";
+  /** On a "not_checked" record only (#416): why the rule could not run, the most actionable reason
+   *  among its inputs. "not_on_plans" = searched, absent; "unconfirmed" = the parse read the value and
+   *  withheld it for a person; "unreadable" = on the plans, but the reader could not read it. */
+  notCheckedReason?: "not_on_plans" | "unconfirmed" | "unreadable";
   /** The tier of the jurisdiction data (or the model code) this finding measured against, in words
    *  matching #683 (shared/src/ruleBasis). Absent where the finding measured against nothing. */
   ruleBasis?: ReviewerRuleBasis;

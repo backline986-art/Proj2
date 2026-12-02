@@ -1,7 +1,7 @@
 import type { AhjProcessProfile, CodeReference, NecEditionRequirements, ProjectRecord, ReviewerFinding, ReviewerFindingEvidence, StructureTypeFact } from "../../shared/src/types";
 import { batteryStatus, isPlaceholderBatteryModel } from "../../shared/src/batteryControls";
 import { acSizesDisagree, inverterAcFromPlan, inverterAcMissingInputs, threePhaseService } from "./sizesAgree";
-import { notCheckedRecord, passRecord } from "./checkRecords";
+import { notCheckedRecord, passRecord, withheldReading } from "./checkRecords";
 import type { EffectiveCodeContext } from "./codeProfiles";
 import { FIRE_PATHWAY_PATTERNS, packageShowsSld } from "./projectEvidence";
 import { evaluateElectricalSizingFindings } from "./electricalSizing";
@@ -2163,8 +2163,17 @@ export function evaluateDesignCodeFindings(
   // CHECK RECORDS (review-audit draft 07, checkRecords.ts): the DC and AC cross-checks say when they
   // ran and agreed, or what they lacked. Display only. A storage-only scope installs no array.
   const dcCheck = { ruleId: "city.elec.dc-size-mismatch", category: "electrical" as const, title: "DC size against the modules", codeReferences: [electricalRef] };
+  // A value the parse read and withheld for a person says so (#416), not "not on the plans".
+  const gapsOf = (gaps: Array<[missing: boolean, words: string, field: string]>) => {
+    const snapshot = project.parserSnapshot as Record<string, unknown> | undefined;
+    const missing = gaps.filter(([m, words]) => m && words);
+    return {
+      inputs: missing.filter(([, , field]) => withheldReading(snapshot, field) == null).map(([, words]) => words),
+      unconfirmed: missing.filter(([, , field]) => withheldReading(snapshot, field) != null).map(([, words]) => words),
+    };
+  };
   if (newArray && (dcKw == null || moduleQty == null || moduleWattage == null)) {
-    out.push(notCheckedRecord({ ...dcCheck, inputs: [dcKw == null ? "the DC system size" : "", moduleQty == null ? "the module count" : "", moduleWattage == null ? "the module wattage" : ""] }));
+    out.push(notCheckedRecord({ ...dcCheck, ...gapsOf([[dcKw == null, "the DC system size", "dcKw"], [moduleQty == null, "the module count", "moduleQty"], [moduleWattage == null, "the module wattage", "moduleWattage"]]) }));
   }
   if (dcKw != null && moduleQty != null && moduleWattage != null) {
     const calculatedDc = (moduleQty * moduleWattage) / 1000;
@@ -2204,7 +2213,10 @@ export function evaluateDesignCodeFindings(
   if (newArray && !acReading && batteryStatus(project.parserSnapshot as Record<string, unknown> | undefined) !== "yes"
       && !project.existingSystem?.hasExistingSystem && !threePhaseService(acRead)) {
     const missingAc = [acKw == null || !(acKw > 0) ? "the AC system size" : "", ...inverterAcMissingInputs(acRead)].filter(Boolean);
-    if (missingAc.length) out.push(notCheckedRecord({ ...acCheck, inputs: missingAc }));
+    if (missingAc.length) {
+      const acGaps = gapsOf([[acKw == null || !(acKw > 0), "the AC system size", "acKw"]]);
+      out.push(notCheckedRecord({ ...acCheck, inputs: [...acGaps.inputs, ...missingAc.filter((w) => w !== "the AC system size")], unconfirmed: acGaps.unconfirmed }));
+    }
   }
   if (acKw != null && acReading && !acSizesDisagree(acKw, acReading)) {
     out.push(passRecord({ ...acCheck, arithmetic: `The inverters add up to about ${acReading.kw.toFixed(2)} kW AC (${acReading.how}), matching the project's ${acKw.toFixed(2)} kW AC.` }));
