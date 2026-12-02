@@ -518,6 +518,83 @@ function classifyPowerClerkStage(stage: string, track: TrackKind): PermitStatusC
   return powerClerkVocabulary(stage) ?? general;
 }
 
+// ---------------------------------------------------------------------------
+// A STOP FOR A PERSON (#427). Three notices end or stall a filing, and none of them is a correction
+// we can answer or a review in progress: the application was cancelled, withdrawn or voided; an
+// inspection failed; the permit is about to expire (or has). They were read as "Ready for issue" (a
+// withdrawn utility application whose letter mentions "associated fees"), "In review" (a failed final
+// inspection) or dropped (a voided application). Each now reads as needs_human_review with its own
+// stored label, so the review item and the client's line say what happened.
+//
+// MEANING WORDS ONLY, never a sender's name (placeNameGuard). Narrow on purpose: the subject of the
+// cancel/void verb is the application/permit/record itself (an inspection that "has been cancelled"
+// is a rescheduling, not a closed filing), and an expiry is a NOTICE of expiry, never the "permits
+// expire 180 days after issuance" sentence a page or issuance letter carries. "Denied" is not here:
+// it stays a correction (correctionPattern), which a person answers either way.
+// ---------------------------------------------------------------------------
+export type StopNoticeKind = "closed" | "failed_inspection" | "expiring";
+
+export const STOP_NOTICE_LABELS: Record<StopNoticeKind, string> = {
+  closed: POWERCLERK_STAGE_LABELS.closed,
+  failed_inspection: "Inspection failed",
+  expiring: "Permit expiring or expired",
+};
+
+/** An id as agencies print it ("APP-100002", "REP2026-0001", "451-25-000001-STR"): has a digit. */
+const RECORD_ID = String.raw`(?:[A-Z0-9*-]*[0-9][A-Z0-9*-]*\s+)?`;
+const RECORD_NOUN = String.raw`\b(?:application|permit|project|record)(?:\s+(?:number|no\.?|#))?\s*:?\s*`;
+
+const STOP_CLOSED: RegExp[] = [
+  new RegExp(`${RECORD_NOUN}${RECORD_ID}(?:has\\s+been|was)\\s+(?:cancell?ed|withdrawn|voided)\\b`, "i"),
+  /\b(?:we\s+have|has\s+been|have\s+been)\s+withdrawn\s+(?:your|the|this)\s+(?:application|permit|project)\b/i,
+  /\bapplication\s+(?:void(?:ed)?|withdrawn|cancell?ed)\b/i,
+];
+const STOP_FAILED_INSPECTION: RegExp[] = [
+  /\bresult\s*(?:was|is)?\s*:?\s*\**\s*(?:fail(?:ed|ure)?|disapproved|not\s+approved)\b/i,
+  /\binspection\s+(?:has\s+|was\s+)?(?:failed|disapproved|not\s+approved)\b/i,
+  /\bfailed\s+(?:the\s+)?(?:\w+\s+){0,2}inspection\b/i,
+];
+const STOP_EXPIRING: RegExp[] = [
+  /\b(?:upcoming|pending|approaching)\s+(?:permit\s+)?expiration\b/i,
+  /\bexpiration\s+(?:notice|warning)\b/i,
+  /\b(?:permit|application)\s+(?:is\s+)?(?:about|set|scheduled|due)\s+to\s+expire\b/i,
+  new RegExp(String.raw`\b(?:application|permit)(?:\s+(?:number|no\.?|#))?\s*:?\s*` + RECORD_ID + String.raw`(?:has|have)\s+expired\b`, "i"),
+  /\bpermit\s+expir(?:ing|ed)\b/i,
+];
+/** A record page that STATES one of these as its status, bare ("Withdrawn", "Void", "Expired"). */
+const STATED_STOP: Array<[RegExp, StopNoticeKind]> = [
+  [/^(?:withdrawn|void(?:ed)?|cancell?ed|application\s+withdrawn)$/i, "closed"],
+  [/^expired$/i, "expiring"],
+];
+
+/** Which stop this text announces, or null. The one answer for the email bucket and the reading. */
+export function stopNoticeOf(text: string, stated = ""): StopNoticeKind | null {
+  const value = String(text || "");
+  const head = String(stated || "").trim();
+  for (const [re, kind] of STATED_STOP) if (head && re.test(head)) return kind;
+  if (STOP_CLOSED.some((re) => re.test(value))) return "closed";
+  if (STOP_FAILED_INSPECTION.some((re) => re.test(value))) return "failed_inspection";
+  if (STOP_EXPIRING.some((re) => re.test(value))) return "expiring";
+  return null;
+}
+
+function stopReading(kind: StopNoticeKind): PermitStatusClassification {
+  const message: Record<StopNoticeKind, string> = {
+    closed: "The agency shows this application cancelled, withdrawn or void. Confirm whether that was intended before anything else is filed.",
+    failed_inspection: "An inspection failed. Read the inspector's notes and tell the installer what it needs before the re-inspection.",
+    expiring: "The agency says the permit is about to expire (or has). Check what keeps it alive (an inspection or an extension) before it lapses.",
+  };
+  return {
+    outcome: "needs_human_review",
+    statusLabel: STOP_NOTICE_LABELS[kind],
+    confidence: 0.86,
+    reviewedByAhj: false,
+    readyForIssue: false,
+    issueFeeDue: false,
+    message: message[kind],
+  };
+}
+
 function classifyStatusOnly(rawStatusText: string, track: TrackKind): PermitStatusClassification {
   if (track === "nem") {
     const stage = powerClerkStageOf(rawStatusText);
@@ -606,6 +683,12 @@ function classifyScannedText(text: string, stated: string, track: TrackKind): Pe
       message: "Permit appears to be issued. Download/record permit documents and move to inspections/PTO path.",
     };
   }
+
+  // A STOP FOR A PERSON (#427): withdrawn / void, a failed inspection, an expiring permit. After
+  // "issued" (an issued page that lists a past failed inspection is still issued), ahead of the
+  // correction words a withdrawal letter quotes ("we have not received the requested information").
+  const stop = stopNoticeOf(text, stated);
+  if (stop) return stopReading(stop);
 
   if (correctionPattern.test(text)) {
     return {
