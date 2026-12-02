@@ -28,6 +28,7 @@ import { dcDcConverterEvidence, essOutputCurrent, nextStandardOcpd, table6907AFa
 import { batteryStatus } from "./batteryServiceFeeder";
 import { notCheckedRecord, passRecord } from "./checkRecords";
 import { makeRuleBasis } from "../../shared/src/ruleBasis";
+import { interconnectionKind, statedPvOcpdAmps } from "./pvOutputOcpd";
 
 export const SIZING_FINDING_IDS = [
   "city.elec.sizing-busbar-120",
@@ -208,7 +209,12 @@ function snapshotNumber(project: ProjectRecord, key: string): number | null {
  */
 function readInput(project: ProjectRecord, sheetText: string, key: ElectricalSizingInputKey): ElectricalSizingInput | null {
   const parsed = snapshotNumber(project, key);
-  const stated = READERS[key]?.(sheetText) ?? [];
+  // THE PV OUTPUT OCPD IS STATED BY METHOD (#415): on a supply-side / feeder tap the PV disconnect's
+  // fuses are the device the sheets state; "30A/2P PV BREAKER" (the pole count between) is stated too.
+  const stated = [
+    ...(READERS[key]?.(sheetText) ?? []),
+    ...(key === "pvBreaker" ? statedPvOcpdAmps(sheetText, interconnectionKind(`${project.interconnectionMethod ?? ""}\n${String(project.parserSnapshot?.interco ?? "")}`)) : []),
+  ];
   if (parsed != null) return { key, value: parsed, documentStated: stated.some((v) => same(v, parsed)) };
   const distinct = [...new Set(stated)];
   return distinct.length === 1 ? { key, value: distinct[0], documentStated: true } : null;

@@ -3370,6 +3370,9 @@ export type MboxEmailBucket =
   | "missing_info_request"
   | "fee_request"
   | "inspection_final_notice"
+  /** A stop for a person (#427): the application withdrawn / cancelled / void, an inspection
+   *  failed, or the permit expiring. Never a positive reading. */
+  | "stop_notice"
   | "spam_irrelevant";
 
 export interface MboxExtractedLearningRecord {

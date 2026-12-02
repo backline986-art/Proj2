@@ -33,6 +33,7 @@ import { allAhjProcessProfiles, findAhjProcessProfile } from "./processProfiles"
 import { hasMpuScope } from "./serviceScope";
 import { nowIso } from "./time";
 import { logger } from "./logger";
+import { STOP_NOTICE_LABELS, stopNoticeOf, type StopNoticeKind } from "./permitMonitor";
 import { inferPlatform, isRecognizedPlatform, looksLikeBareUrl } from "./portalPlatformRules";
 import { isInformationalPageUrl, isUtilityPlatformUrl, portalHostOf, recipeDisciplineForTrack } from "./portalChannel";
 import { portalRequiredUploadLine, requirementSlots } from "./requirementSlots";
@@ -1748,26 +1749,122 @@ function hasAnyText(value: string, patterns: RegExp[]): boolean {
   return patterns.some((pattern) => pattern.test(value));
 }
 
-function classifyMboxBucket(value: string): { bucket: MboxEmailBucket; workflow: MboxExtractedLearningRecord["workflow"]; confidence: number } {
+// WHAT A NOTICE MEANS, READ BY MEANING WORDS (#427). The 2026-12 mailbox re-review found the bucket
+// misreading the notice templates that make up much of real agency and utility mail: a utility's
+// "Revision Needed" filed as a permit inspection notice, a withdrawn application as a fee request
+// ("including any associated fees"), "Notice of Required Revisions" / "Resubmittal Required" /
+// "Application Void" dropped, a receipt of our corrections upload read as a new correction, a failed
+// final inspection as an inspection notice. The order below is the fix: a stop for a person first,
+// then a receipt of something we sent, then a correction, then a fee, then the rest. Never a sender's
+// name (placeNameGuard): only words that say what the notice means.
+
+/** A receipt of something WE sent, said in the subject ("Corrections Upload Accepted", "Permit
+ *  Request Submission Received"). */
+const MBOX_RECEIPT_SUBJECT = /\b(?:upload|submission|submittal|resubmittal|request|application|documents?)\s+(?:has\s+been\s+|was\s+)?(?:received|accepted)\b/i;
+/** Words in a receipt's BODY that say more than "received": a correction, a denial or return, a
+ *  missing item, a fee to pay (Helm's review of #468). */
+const MBOX_RECEIPT_MORE = /\b(?:corrections?|deficien\w*|rejected|revise|resubmit\w*|revisions?|review\s+comments|plan\s+check\s+comments|check\s?sheets?|denied|disapproved|not\s+approved|returned|failed|incomplete|missing|provide|please\s+(?:upload|submit|resubmit)|required\s+documents?|additional\s+information|more\s+information|cannot\s+process|on\s+hold|hold|fees?|payment|invoice|pay)\b/i;
+/** A missing-item word, for whether a stated approval stands. */
+const MBOX_MISSING_ITEM = /\b(?:missing|incomplete|provide|please\s+upload|please\s+submit|required\s+documents?|additional\s+information|more\s+information|cannot\s+process|hold)\b/i;
+/** A VERDICT or present state: counts whatever leads its sentence ("After review, the application
+ *  was denied"; "When you can, provide the missing licence number"). */
+const MBOX_VERDICT = /\b(?:denied|disapproved|rejected|returned|not\s+approved|failed|on\s+hold|placed\s+on\s+hold|incomplete|missing|cannot\s+process|can\s?not\s+process|void(?:ed)?|deficien\w*)\b/i;
+/** An OBLIGATION: counts whatever leads its sentence ("Once you log in you will see the plan check
+ *  comments that must be addressed"). "Required details" (an adjective) is not one. */
+const MBOX_OBLIGATION = /\b(?:must|needs?\s+to|(?:is|are|be|been)\s+required|requires?|shall|ha(?:ve|s)\s+to)\b/i;
+/** A lead that puts a bare mention or ask LATER or in a maybe. */
+const MBOX_LATER_LEAD = /\b(?:if|should|may|might|whether|when|once|after|will|would)\b/i;
+const SENTENCES = /(?<=[.!?;])\s+|\n+/;
+
+/**
+ * DOES THIS SENTENCE SAY `words` NOW? The one rule for a receipt's body and for a stated approval
+ * (Helm's re-review of #468): a verdict or present state, or an obligation, always counts; only a
+ * bare mention or ask with neither is excused by a later / maybe lead ("A plan reviewer will evaluate
+ * your checksheet responses"; "If we need more information we will send a list"; "Once your system
+ * is installed and inspected, please upload ...").
+ */
+function sentenceSaysNow(sentence: string, words: RegExp): boolean {
+  const m = words.exec(sentence);
+  if (!m) return false;
+  if (MBOX_VERDICT.test(sentence) || MBOX_OBLIGATION.test(sentence)) return true;
+  return !MBOX_LATER_LEAD.test(sentence.slice(0, m.index));
+}
+
+/** Does a receipt's body (its newest message, WITHOUT the subject) say anything but "received"? */
+function receiptSaysMore(newest: string): boolean {
+  return String(newest || "")
+    .split(SENTENCES)
+    .some((sentence) => sentenceSaysNow(sentence, MBOX_RECEIPT_MORE) || Boolean(stopNoticeOf(sentence, "", { proseAlways: true })));
+}
+
+/** Is every missing item in the text only a later / maybe ask? Only then does a stated approval
+ *  outrank it. */
+function missingItemsAllLater(text: string): boolean {
+  return String(text || "")
+    .split(SENTENCES)
+    .every((sentence) => !sentenceSaysNow(sentence, MBOX_MISSING_ITEM));
+}
+/** An approval stated outright ("System Design Approved", "your design is approved"). */
+const MBOX_APPROVAL_STATED = /\b(?:is|are|has\s+been|have\s+been|was|were)\s+(?:now\s+)?approved\b|\b(?:design|application|plans?|permit|interconnection)\s+approved\b/i;
+/** Words that say an email is about a filing at all, for a correction or stop that carries no solar word. */
+const MBOX_FILING_WORDS = /\b(?:application|permit|project|record|plans?|drawings?|submittal|resubmittal|inspection)\b/i;
+/** The stored label a receipt carries (emailStatusText reads it: a receipt is "received", whatever
+ *  else its subject says). */
+export const MBOX_RECEIPT_STATUS_LABEL = "Submission received";
+
+function classifyMboxBucket(value: string, parts: { askText: string; subject: string; newest: string } = { askText: value, subject: "", newest: value }): { bucket: MboxEmailBucket; workflow: MboxExtractedLearningRecord["workflow"]; confidence: number; stop?: StopNoticeKind; receipt?: boolean } {
   const lower = value.toLowerCase();
   const nem = /\b(nem|net meter|net-meter|interconnection|powerclerk|pto|permission to operate|customer generation|utility application|export|meter photo|inverter settings)\b/i.test(value);
   const permit = /\b(permit|building|electrical|inspection|inspector|plans examiner|ahj|jurisdiction|devhub|projectdox|epermitting|accela|energov)\b/i.test(value);
+  // A UTILITY PLATFORM'S EMAIL IS ABOUT THE UTILITY'S APPLICATION, whatever else it says (#427). A
+  // utility's closeout letter asks for "a revised, approved electrical inspection" and its design
+  // approval names the "Inspection" still owed: the words "electrical" / "inspection" made it a
+  // permit email and filed the utility's notice on the PERMIT track. The platform names below are
+  // the ones the two word lists above already carry.
+  const utilityPlatform = /\bpowerclerk\b/i.test(value);
+  const permitPlatform = /\b(devhub|projectdox|epermitting|accela|energov)\b/i.test(value);
   // "Checksheet" is Portland's word for its correction letter ("A checksheet has been issued for your
-  // permit") — without it the letter's "issued" bucketed it as a permit approval (#522).
-  const correction = /\b(correction|required correction|deficien|rejected|revise|resubmit|review comments|not approved|failed review|plan check comments|check ?sheets?)\b/i.test(value);
-  const approval = /\b(approved|approval|accepted|issued|ready to issue|ready for issue|permit issued|interconnection approved|application approved|pto granted|permission to operate)\b/i.test(value);
+  // permit") — without it the letter's "issued" bucketed it as a permit approval (#522). "Corrections",
+  // "resubmittal" and "revision(s) needed / required" are #427's: "Notice of Required Revisions",
+  // "Resubmittal Required", "Ready For Corrections Upload" and a utility's "Revision Needed" were missed.
+  const correction = /\b(corrections?|required correction|deficien|rejected|revise|resubmit|resubmittal|revisions?\s+(?:needed|required|requested)|required\s+revisions?|review comments|not approved|failed review|plan check comments|check ?sheets?)\b/i.test(value);
+  const approval = /\b(approved|approval|accepted|issued|issuance|ready to issue|ready for issue|permit issued|interconnection approved|application approved|pto granted|permission to operate)\b/i.test(value);
   const missingInfo = /\b(missing|incomplete|provide|please upload|please submit|required documents?|additional information|more information|cannot process|hold)\b/i.test(value);
-  const fee = /\b(fee|fees|invoice|payment due|balance due|pay online|payment required|permit fee)\b/i.test(value);
+  const fee = /\b(fee|fees|invoice|payment due|balance due|pay online|payment required|payment request|permit fee)\b/i.test(value);
   const inspection = /\b(inspection|final inspection|inspection scheduled|inspection result|certificate of completion|coc|final notice|passed final)\b/i.test(value);
   const status = /\b(received|submitted|under review|in review|processing|routed|assigned|queued|pending review|status update)\b/i.test(value);
   const solarSignal = /\b(solar|photovoltaic|\bpv\b|battery|powerwall|ess|permit|inspection|interconnection|nem|net meter|customer generation|powerclerk)\b/i.test(value);
+  const stop = stopNoticeOf(parts.askText, "", { proseAlways: true });
+  const askedNow = emailAsksForInformation(parts.askText);
 
-  const workflow: MboxExtractedLearningRecord["workflow"] = nem && permit ? "both" : nem ? "nem" : permit ? "permit" : "unknown";
-  if (!solarSignal) return { bucket: "spam_irrelevant", workflow, confidence: 0.96 };
-  if (fee) return { bucket: "fee_request", workflow: workflow === "unknown" ? "permit" : workflow, confidence: 0.9 };
-  if (inspection) return { bucket: "inspection_final_notice", workflow: "permit", confidence: 0.88 };
+  const workflow: MboxExtractedLearningRecord["workflow"] = utilityPlatform && !permitPlatform ? "nem" : nem && permit ? "both" : nem ? "nem" : permit ? "permit" : "unknown";
+  // A notice with no NEM word is the jurisdiction's — an unknown track is a permit, never guessed
+  // into the utility's queue (permitMonitor.trackKind).
+  const permitOr = (w: MboxExtractedLearningRecord["workflow"]): MboxExtractedLearningRecord["workflow"] => (w === "unknown" ? "permit" : w);
+  // A correction or stop with no solar word ("Project BLD23-00001 requires corrections", "Your
+  // application has been voided") is still about a filing; the project match decides whose.
+  if (!solarSignal && !((stop || correction) && MBOX_FILING_WORDS.test(value))) return { bucket: "spam_irrelevant", workflow, confidence: 0.96 };
+  // 1. A STOP FOR A PERSON: withdrawn / cancelled / void, a failed inspection, an expiring permit.
+  if (stop) return { bucket: "stop_notice", workflow: permitOr(workflow), confidence: 0.88, stop };
+  // 2. A RECEIPT OF WHAT WE SENT, said in the subject, whose body says nothing but "received" (no
+  //    correction, denial, return, missing item or fee to pay now).
+  //    The SUBJECT's own word is excused ("Corrections Upload Accepted"), never the body's.
+  if (MBOX_RECEIPT_SUBJECT.test(parts.subject) && !askedNow && !receiptSaysMore(parts.newest)) {
+    return { bucket: "status_update", workflow: permitOr(workflow), confidence: 0.8, receipt: true };
+  }
+  // 3. A correction outranks a fee or an inspection the same letter mentions.
   if (correction && nem) return { bucket: "nem_correction", workflow: workflow === "permit" ? "both" : "nem", confidence: 0.9 };
-  if (correction && permit) return { bucket: "permit_correction", workflow: workflow === "nem" ? "both" : "permit", confidence: 0.9 };
+  if (correction) return { bucket: "permit_correction", workflow: workflow === "nem" ? "both" : permitOr(workflow), confidence: 0.9 };
+  if (fee) return { bucket: "fee_request", workflow: permitOr(workflow), confidence: 0.9 };
+  // A utility's mention of the jurisdiction's inspection is not an inspection notice.
+  if (inspection && workflow !== "nem") return { bucket: "inspection_final_notice", workflow: "permit", confidence: 0.88 };
+  // An approval stated outright beats an ask that is not a present ask ("Once your system is installed
+  // and inspected, please upload ..."): a design approval is not a request for information. A present
+  // ask ("approved; please upload the signed form") still reads as the request it always did.
+  if (MBOX_APPROVAL_STATED.test(parts.askText) && !emailAsksForInformation(parts.askText, { afterIsConditional: true }) && missingItemsAllLater(parts.askText)) {
+    if (nem) return { bucket: "nem_approval", workflow: workflow === "permit" ? "both" : "nem", confidence: 0.88 };
+    if (permit) return { bucket: "permit_approval", workflow: workflow === "nem" ? "both" : "permit", confidence: 0.88 };
+  }
   if (missingInfo && nem) return { bucket: "nem_correction", workflow: workflow === "permit" ? "both" : "nem", confidence: 0.82 };
   if (missingInfo && permit) return { bucket: "missing_info_request", workflow: workflow === "nem" ? "both" : "permit", confidence: 0.82 };
   if (approval && nem) return { bucket: "nem_approval", workflow: workflow === "permit" ? "both" : "nem", confidence: 0.88 };
@@ -1775,6 +1872,11 @@ function classifyMboxBucket(value: string): { bucket: MboxEmailBucket; workflow:
   if (status) return { bucket: "status_update", workflow, confidence: 0.74 };
   if (lower.trim()) return { bucket: "spam_irrelevant", workflow, confidence: 0.75 };
   return { bucket: "spam_irrelevant", workflow: "unknown", confidence: 0.99 };
+}
+
+/** Test hook: the bucket, workflow and stop kind of one message's text (pure). */
+export function classifyMboxBucketForTest(combined: string, subject: string, newestMessage: string) {
+  return classifyMboxBucket(combined, { askText: `${subject}\n${newestMessage}`, subject, newest: newestMessage });
 }
 
 /**
@@ -1789,8 +1891,12 @@ function classifyMboxBucket(value: string): { bucket: MboxEmailBucket; workflow:
  */
 const INFORMATION_ASK = /\b(?:please\s+(?:re-?upload|upload|submit|resubmit|revise|correct)|(?:additional\s+)?(?:information|documents?|documentation|items?)\s+(?:is\s+|are\s+)?(?:needed|required|requested|missing|outstanding)|(?:cannot|can\s?not|unable\s+to)\s+(?:process|proceed|continue)|on\s+hold\s+(?:pending|until)|placed\s+on\s+hold|(?:application|submittal|submission|package)\s+(?:is|was)\s+incomplete)\b/i;
 const CONDITIONAL_OR_NEGATED = /\b(?:if|should|may|might|in\s+case|whether|no|none|nothing)\b/i;
+// An ask for LATER ("Once your system is installed and inspected, please upload ..."). Counted as
+// conditional only where the caller asks (classifyMboxBucket: does a stated approval stand?); the
+// correction path keeps reading it as the ask it may be.
+const AFTER_SOMETHING = /\b(?:once|after|when)\b/i;
 
-export function emailAsksForInformation(text: string): boolean {
+export function emailAsksForInformation(text: string, opts: { afterIsConditional?: boolean } = {}): boolean {
   return String(text || "")
     .split(/(?<=[.!?])\s+|\n+/)
     .some((sentence) => {
@@ -1798,7 +1904,8 @@ export function emailAsksForInformation(text: string): boolean {
       // Only what LEADS UP TO the ask can make it conditional or negated: "if more information is
       // needed" / "no documents are missing" do not ask; "please upload it no later than Friday"
       // and "please upload it; if you have questions, call" do.
-      return Boolean(ask) && !CONDITIONAL_OR_NEGATED.test(sentence.slice(0, ask!.index));
+      const lead = sentence.slice(0, ask?.index ?? 0);
+      return Boolean(ask) && !CONDITIONAL_OR_NEGATED.test(lead) && !(opts.afterIsConditional && AFTER_SOMETHING.test(lead));
     });
 }
 
@@ -1838,7 +1945,9 @@ const MBOX_CORRECTION_STATED = /\b(?:corrections?\s+(?:are\s+|is\s+)?(?:required
  * Fee and inspection emails keep their own categories (they are not deficiencies).
  */
 function correctionTaxonomy(askText: string, bucket: MboxEmailBucket): { category: string | null; subcategory: string | null; requiredAction: string | null; docs: string[] } {
-  if (bucket === "fee_request") return { category: "Fees", subcategory: "Payment", requiredAction: "Pay required fee or capture fee due before issuance.", docs: [] };
+  // Worded so the reading of the email never hears its own words: "fee due before issuance" read
+  // as "Ready for issue" on every emailed fee request (#427), an intake fee included.
+  if (bucket === "fee_request") return { category: "Fees", subcategory: "Payment", requiredAction: "Record the fee the agency asked for; a person pays it on the portal.", docs: [] };
   if (bucket === "inspection_final_notice") return { category: "Inspection", subcategory: "Final notice", requiredAction: "Record inspection/final status and update project stage.", docs: [] };
   const none = { category: null, subcategory: null, requiredAction: null, docs: [] as string[] };
   if (bucket !== "permit_correction" && bucket !== "nem_correction" && bucket !== "missing_info_request") return none;
@@ -1857,6 +1966,7 @@ function statusLabelForBucket(bucket: MboxEmailBucket): string {
     missing_info_request: "Missing information request",
     fee_request: "Fee request",
     inspection_final_notice: "Inspection/final notice",
+    stop_notice: "Stop: a person checks",
     spam_irrelevant: "Irrelevant",
   };
   return map[bucket];
@@ -1869,6 +1979,7 @@ function timelineSignalForBucket(bucket: MboxEmailBucket): string | null {
   if (bucket === "fee_request") return "fee_due";
   if (bucket === "inspection_final_notice") return "inspection_or_final";
   if (bucket === "status_update") return "review_status";
+  if (bucket === "stop_notice") return "stop_for_person";
   return null;
 }
 
@@ -1926,13 +2037,13 @@ function buildMboxLearningRecord(input: {
   date: string;
   defaults: { state?: string; ahj?: string; utility?: string };
 }): { record: MboxExtractedLearningRecord; state: string; portalName: string } {
-  const bucket = classifyMboxBucket(input.combined);
+  // What this email asks is read from its newest message only, never the quoted history or footer.
+  const askText = `${input.subject}\n${currentMessageText(input.body)}`;
+  const bucket = classifyMboxBucket(input.combined, { askText, subject: input.subject, newest: currentMessageText(input.body) });
   const utility = input.defaults.utility || inferUtility(input.combined);
   const jurisdiction = input.defaults.ahj || inferAhj(input.combined);
   const state = input.defaults.state || inferState(input.combined, jurisdiction, utility);
   const portalName = inferPortal(input.combined, state);
-  // What this email asks is read from its newest message only, never the quoted history or footer.
-  const askText = `${input.subject}\n${currentMessageText(input.body)}`;
   const taxonomy = correctionTaxonomy(askText, bucket.bucket);
   // A readable sample: the subject and the newest message, redacted (was headers and HTML noise).
   const sample = redactSample(askText);
@@ -1951,7 +2062,8 @@ function buildMboxLearningRecord(input: {
     preventable: isPreventableBucket(bucket.bucket),
     requiredDocuments: taxonomy.docs,
     timelineSignal: timelineSignalForBucket(bucket.bucket),
-    statusLabel: statusLabelForBucket(bucket.bucket),
+    // A stop says which stop; a receipt says it is one (emailStatusText reads both).
+    statusLabel: bucket.stop ? STOP_NOTICE_LABELS[bucket.stop] : bucket.receipt ? MBOX_RECEIPT_STATUS_LABEL : statusLabelForBucket(bucket.bucket),
     classifier: "deterministic",
     confidence: bucket.confidence,
     sample,
@@ -2111,6 +2223,7 @@ async function runMboxImport(
     missing_info_request: 0,
     fee_request: 0,
     inspection_final_notice: 0,
+    stop_notice: 0,
     spam_irrelevant: 0,
   } satisfies Record<MboxEmailBucket, number>;
   let messagesScanned = 0;
