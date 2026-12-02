@@ -140,6 +140,34 @@ check("ONE ANSWER: the learner and the backend agree on whether a label is the o
   for (const l of corpus) assert.equal(requirementSlots(l).includes("sld"), learnerType(l) === "sld", l);
   assert.deepEqual(requirementSlots("Site Plan Schematic"), ["site_plan"]);
 });
+// PR #395 re-check Q2: "system schematic" is the one-line only with an ELECTRICAL qualifier (or none).
+// The trades below each have a "System Schematic" of their own; the held-out ones (mechanical,
+// elevator, security, pool) were not in the review's list - an allowlist must catch them too.
+const SLD_MUST_PASS = ["System Schematic", "PV System Schematic", "Solar System Schematic", "Solar PV System Schematic",
+  "Photovoltaic System Schematic", "Electrical System Schematic", "Electric System Schematic", "Wiring Schematic",
+  "PV Wiring Schematic", "Electrical Schematic", "Electric Schematic", "PV Schematic", "1. System Schematic *", "Upload System Schematic"];
+const OTHER_TRADES = ["Fire Sprinkler", "Plumbing", "HVAC", "Fire Alarm", "Solar Thermal", "Drainage", "Roof Drain", "Gas Piping", "Septic",
+  "Irrigation", "Water Heater", "Framing", "Roof", "Structural", "Grounding", "Ventilation", "Mechanical", "Elevator", "Security", "Pool"];
+check("MUST-PASS: an electrical / unqualified system schematic is the one-line, on both tables", () => {
+  for (const l of SLD_MUST_PASS) {
+    assert.equal(learnerType(l), "sld", `learner: ${l}`);
+    assert.ok(requirementSlots(l).includes("sld"), `backend: ${l}`);
+  }
+});
+check("MUST-EXCLUDE: another trade's 'System Schematic' is never the one-line, on either table", () => {
+  for (const t of OTHER_TRADES) {
+    const l = `${t} System Schematic`;
+    assert.notEqual(learnerType(l), "sld", `learner: ${l}`);
+    assert.ok(!requirementSlots(l).includes("sld"), `backend: ${l}`);
+    assert.ok(!requirementSlots(`${t} Wiring Schematic`).includes("sld") && learnerType(`${t} Wiring Schematic`) !== "sld", `${t} Wiring Schematic`);
+  }
+});
+check("MUST-EXCLUDE: the rows origin/main gave stand (structural / inverter spec / none)", () => {
+  assert.equal(learnerType("Roof Framing System Schematic"), "structural");
+  assert.equal(learnerType("Inverter System Schematic"), "inverter_spec");
+  assert.equal(learnerType("Fire Sprinkler System Schematic"), undefined);
+  assert.equal(learnerType("Mechanical System Schematic"), undefined);
+});
 
 console.log("[4] an id that is not a CSS identifier is never `#id`");
 check("idCss", () => {
