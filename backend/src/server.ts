@@ -110,6 +110,7 @@ import { officialFormDocument, officialFormWords } from "./officialFormDocument"
 import { createSignature, deleteSignature, getSignatureImage, listSignatures, setDefaultSignature } from "./signatures";
 import { addAuditLog } from "./audit";
 import { cancelPortalRun } from "./stageCancel";
+import { pauseReasonLabel } from "../../shared/src/pauseReason";
 import { buildAuthUrl, exchangeCodeForTokens, gmailStatus, pollGmail } from "./gmail";
 import { imapStatus, pollImap, upsertImapSource } from "./emailPoller";
 import { projectFieldHistory } from "./fieldHistory";
@@ -4662,7 +4663,8 @@ app.post("/api/projects/:id/prepare-submission", (req, res) => {
         // A FEE STOP (#576): the payment sentence (amount, portal, pay there) — never MFA wording.
         sseBroadcast({ type: "run_paused", projectId, message: run.errorMessage || "Payment needed on the portal. Pay there, then press We paid the portal on the track.", data: { pauseReason: "fee_payment" } });
       } else if (run.pauseReason === "mfa_captcha") {
-        sseBroadcast({ type: "run_paused", projectId, message: "Portal requires attention — MFA or CAPTCHA detected. Complete it in the browser, then resume.", data: { pauseReason: run.pauseReason } });
+        // There is no Resume button: the control that starts again is the track card's Stage in portal.
+        sseBroadcast({ type: "run_paused", projectId, message: `Portal paused: ${pauseReasonLabel(run.pauseReason)}. Nothing was staged: complete it in the open browser, then press Stage in portal again.`, data: { pauseReason: run.pauseReason } });
       } else if (run.status === "failed") {
         const why = run.errorMessage || "see the run log on the project for details";
         sseBroadcast({ type: "run_failed", projectId, message: `Portal run failed: ${why}` });

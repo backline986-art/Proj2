@@ -1501,6 +1501,12 @@ export interface PortalRun {
   humanActionRequired: boolean;
   screenshotsPath: string;
   logsPath: string;
+  /** The pause in words (shared/src/pauseReason.ts pauseReasonLabel): set on a paused run or one that
+   *  carries a pause reason; "Paused - needs a person" when the reason is unknown. */
+  pauseLabel?: string;
+  /** A person can stop this run from the dashboard (stageCancel.ts: a running replay this server
+   *  drives). False for a learn or a run another process holds: the cancel route refuses those. */
+  canStop?: boolean;
   // Set when status is paused_for_human (e.g. "mfa_captcha")
   pauseReason?: string;
   // Captured after human completes final submit

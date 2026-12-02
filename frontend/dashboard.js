@@ -4707,7 +4707,8 @@ async function autoLearnPortalUI() {
       : res.status === "draft"
         ? `Learned, but needs your verification before it's trusted. ${(v.issues || []).slice(0, 3).join("; ")}`
         : res.status === "paused"
-          ? `Paused on an MFA/CAPTCHA — complete it in the browser, then retry. A draft recipe was saved.`
+          // The server's own words for THIS pause (autoLearn.ts), never a blanket MFA/CAPTCHA.
+          ? (res.message || "Learning paused - needs a person. A draft recipe was saved.")
           : `Could not learn it automatically: ${res.message || ""} — record it manually instead.`;
     stopAutoLearnProgress();
     setAutoLearnBar(100);
@@ -10577,6 +10578,23 @@ async function loadInfoPagePasses() {
   });
 }
 
+// A PAUSED RUN SAYS ITS OWN REASON (process review 2026-12-01: every pause read "MFA or CAPTCHA",
+// and told the person to click a Retry button this card does not have). The reason is the server's
+// words (PortalRun.pauseLabel, shared/src/pauseReason.ts); an unknown one is "Paused - needs a
+// person". Only a security-code / CAPTCHA pause staged nothing, so only it points at the control
+// that starts again; any other pause left a draft on the portal. "" for a run that is not paused.
+// Pure; lifted by backend/test/pauseLabels.test.ts.
+function pausedRunBannerHtml(run) {
+  if (!run || (run.status !== "paused_for_human" && run.pauseReason !== "mfa_captcha")) return "";
+  const label = run.pauseLabel || "Paused - needs a person";
+  const next = run.pauseReason === "mfa_captcha"
+    ? (run.runType === "correction_reopen"
+      ? "Nothing was staged: complete it in the open browser window, then press Reopen correction form in portal again."
+      : "Nothing was staged: complete it in the open browser window, then press Stage in portal on the track card again.")
+    : "Finish it in the open browser window. A draft may already be on the portal: check it there before staging again.";
+  return `<p class="submit-gate-check warning" style="margin-top:6px">Portal paused: ${esc(label)}. ${esc(next)}</p>`;
+}
+
 function renderPortalRuns() {
   const runs = state.detail.portalRuns || [];
   const awaiting = runs.find((run) => run.status === "awaiting_human_submit");
@@ -10587,11 +10605,10 @@ function renderPortalRuns() {
   const paused = runs.find((run) => (run.status === "paused_for_human" || run.status === "awaiting_payment") && run.runType !== "correction_reopen");
   const runCard = (run) => {
     const isMfa = run.pauseReason === "mfa_captcha";
-    const cardClass = run.status === "failed" ? "fail" : isMfa || run.status === "awaiting_payment" || run.status === "cancelled" ? "warning" : "info";
+    const isPaused = run.status === "paused_for_human";
+    const cardClass = run.status === "failed" ? "fail" : isMfa || isPaused || run.status === "awaiting_payment" || run.status === "cancelled" ? "warning" : "info";
     const confirmLine = run.confirmationNumber ? `<p class="muted">Confirmation: <strong>${esc(run.confirmationNumber)}</strong></p>` : "";
-    const mfaBanner = isMfa
-      ? `<p class="submit-gate-check warning" style="margin-top:6px">Portal requires your attention — MFA or CAPTCHA detected. Complete it in the browser window, then click Retry to continue.</p>`
-      : "";
+    const mfaBanner = pausedRunBannerHtml(run);
     // THE REOPEN RUN'S OWN ACTION. Automation reopened the suspended filing's correction form,
     // staged the revised documents and STOPPED (hard rule 1 — the portal's resubmit is the
     // operator's click). This button is how that click gets recorded: it closes the
@@ -10608,7 +10625,9 @@ function renderPortalRuns() {
     // #340 — STOP A RUNNING STAGE. Only on a stage that is still filling ('running'); a run at the
     // review screen has no Stop (that window is the person's to submit or close). The server stops the
     // replay at its next step, closes its browser and records the run cancelled — never submitted.
-    const stopAction = run.status === "running" && run.runType === "prepare_submit"
+    // Only where the server says it can stop it (PortalRun.canStop: a replay this server drives). A
+    // learn is a prepare_submit run too, but the cancel route refuses it, so it gets no Stop button.
+    const stopAction = run.status === "running" && run.runType === "prepare_submit" && run.canStop === true
       ? `<div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <button class="secondary" data-stop-staging="${esc(run.id)}" style="font-size:12px">Stop staging</button>
           <span class="muted" style="font-size:11px">Stops at the next step: nothing more is filled or clicked, nothing is submitted.</span>
@@ -11689,7 +11708,16 @@ function checkNowSummary(kind, result) {
     + (notes.length ? ` ${notes.join("; ")}${more > 0 ? `; and ${more} more` : ""}.` : "");
 }
 
+// A SWEEP OF EVERY FILING ASKS FIRST (process review 2026-12-01: "Permit checks" in the ⋯ menu looks
+// like a link and started a live read of every filing's portal with no confirm). The same confirm()
+// the dashboard's other run-starting buttons use (Stop staging, status override): the dashboard has
+// no in-page confirm of its own. Pure text; lifted by backend/test/pauseLabels.test.ts.
+function monitorSweepConfirmText(kind) {
+  return `Run ${kind} now?\n\nThis reads the live portal of EVERY active ${kind === "NEM checks" ? "interconnection" : "permit"} filing, one portal at a time, and can take a while. It never submits, pays a fee or answers MFA.`;
+}
+
 async function runPermitMonitor() {
+  if (!confirm(monitorSweepConfirmText("Permit checks"))) return;
   $("runPermitMonitorBtn").disabled = true;
   showMessage("Checking every permit filing now, one portal at a time…", "info");
   try {
@@ -13818,6 +13846,7 @@ if ($("startBatchScanBtn")) $("startBatchScanBtn").addEventListener("click", sta
 
 // ----- NEM monitor button -----
 async function runNemMonitor() {
+  if (!confirm(monitorSweepConfirmText("NEM checks"))) return;
   $("runNemMonitorBtn").disabled = true;
   showMessage("Checking every NEM filing now, one portal at a time…", "info");
   try {

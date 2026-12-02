@@ -69,6 +69,7 @@ import { feeBracketFieldForLabel } from "./feeBracketFields";
 import { SERVICE_FEEDER_200A_FIELD, SERVICE_FEEDER_400A_FIELD } from "./batteryServiceFeeder";
 import { DESIGN_NOTE_SOURCES, EXPORT_LIMITING_NO_EVIDENCE_KEY } from "../../shared/src/exportLimiting";
 import { FILING_CONTACT_EMAIL_KEY, contactTrackOf, isOwnerEmailSlot, planFilingContactEmails } from "../../shared/src/filingContactEmail";
+import { pauseReasonLabel } from "../../shared/src/pauseReason";
 import { ADDRESS_COMPONENT_FIELD_KEYS } from "../../portal-bot/src/addressParse";
 
 /** The submittal track an AHJ learn files, from the recipe discipline it will be keyed under
@@ -2175,7 +2176,8 @@ async function autoLearnPortalInner(
     const pauseWhat = /^signature_/.test(learn.pauseReason)
       ? `at the e-signature step (${learn.pauseReason}): ${String(learn.message || "").slice(0, 300)}`
         + (learn.pauseReason === "signature_drawn" && !resolveHeadless(input.headless) ? " The browser is open at the signature step for you to sign." : "")
-      : `on a ${learn.pauseReason} challenge — a human must complete it.`;
+      // The pause in words (shared/src/pauseReason.ts), never the raw code as a "challenge".
+      : `(${pauseReasonLabel(learn.pauseReason)}) — a person must complete it in the open browser, then run the learn again.`;
     if (protectComplete) {
       return preserved("paused", learn.pauseReason, { accurate: false, confidence: "low", matches: [], issues: [] }, `Learning paused ${pauseWhat}`);
     }

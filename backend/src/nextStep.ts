@@ -86,6 +86,7 @@ import { visionRelaxedBlockers } from "./reviewerVision";
 import { overriddenBlockers } from "./reviewerOverrides";
 import { startedAtLabel } from "./formAcquisitionPlan";
 import { paymentNeededForRun } from "./feePause";
+import { NOTHING_STAGED_PAUSE, pauseReasonLabel } from "../../shared/src/pauseReason";
 import { feeDueReadings, feePaidMarks, trackFeeDueFrom } from "./feeDue";
 import { projectClassStatusFor } from "./projectClassHold";
 import {
@@ -797,17 +798,23 @@ export function decideNextStep(facts: NextStepFacts): NextStep {
   const paused = unfinished.filter((t) => t.latestRun?.status === "paused_for_human");
   if (facts.reopenPause) {
     return make("portal_paused", "me", "today",
-      `The correction reopen on the portal is paused for a person (${facts.reopenPause.pauseReason ?? "human input"}) — finish it in the open browser.`,
+      `The correction reopen on the portal is paused (${pauseReasonLabel(facts.reopenPause.pauseReason)}) — finish it in the open browser.`,
       [why(`Paused ${facts.reopenPause.startedAt.slice(0, 16).replace("T", " ")}`, "portalRuns")], null, facts.reopenPause.startedAt);
   }
   if (paused.length) {
     // A replay that stopped BEFORE the review page left a draft on the portal: staging again would
     // start a second one. The person finishes that page, continues to review, and submits there.
     const beforeReview = paused[0].latestRun?.pauseReason === "stopped_before_review";
+    // THE RUN'S OWN REASON (shared/src/pauseReason.ts), never a raw code or a blanket "MFA". Only a
+    // security-code / CAPTCHA pause staged nothing, so only it is told to stage again; any other pause
+    // left a draft on the portal, and staging again would open a second application.
+    const reason = paused[0].latestRun?.pauseReason;
     return make("portal_paused", "me", "today",
       beforeReview
         ? `The ${trackList(paused)} portal run stopped before the portal's review page — finish that page in the open browser (every attachment listed), continue to review, verify and submit there, then record the confirmation.`
-        : `The ${trackList(paused)} portal run is paused for a person (${paused[0].latestRun?.pauseReason ?? "human input"}) — finish it in the open browser, then stage again.`,
+        : reason === NOTHING_STAGED_PAUSE
+          ? `The ${trackList(paused)} portal run is paused (${pauseReasonLabel(reason)}) — nothing was staged: complete it in the open browser, then press Stage in portal again.`
+          : `The ${trackList(paused)} portal run is paused (${pauseReasonLabel(reason)}) — finish it in the open browser; check the portal before staging again, a draft may already be there.`,
       paused.map((t) => why(`${TRACK_NAME[t.track]}: paused ${t.latestRun?.startedAt.slice(0, 16).replace("T", " ")}${t.latestRun?.errorMessage ? ` — ${t.latestRun.errorMessage.slice(0, 240)}` : ""}`, "portalRuns")),
       null, paused[0].latestRun?.startedAt);
   }
