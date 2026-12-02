@@ -565,7 +565,8 @@ export async function remindClientRequests(db: AppDb, opts: ClientRequestOptions
           if (!needs || !intakeHeld(needs)) { closeAsk(db, ask.id, now); result.closed++; continue; }
           let link = "";
           if (needs.fields.length || needs.questions.length) {
-            // Reuses the pending request (same token) and refreshes what it asks.
+            // Reuses the pending request (same token) and refreshes what it asks — unless that
+            // link has expired, when createIntakeRequest mints a fresh one (never a dead link).
             const req = await createIntakeRequest(db, ask.project_id, {
               ...(needs.fields.length ? { fields: needs.fields } : {}), createdBy: ACTOR, expiresInDays: INTAKE_LINK_DAYS,
             });
