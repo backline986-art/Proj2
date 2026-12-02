@@ -229,7 +229,11 @@ await check("(h) the usual review time is quoted only from a MEASURED median of 
   assert.match(filedNotes(projectId)[0]?.body ?? "", /about 18 days to be approved/, filedNotes(projectId)[0]?.body);
 });
 
-await check("(i) the kill switch: CLIENT_NOTIFICATIONS=off sends nothing and claims no marker, so the filing is still announced once it is on", async () => {
+// Review 2026-12-01 item 3 (decision 3 assumed yes, pending the owner): with the switch off the
+// filing is still RECORDED (note + a HELD email) and the once-per-track marker is claimed, so the
+// held message IS the announcement. Nothing is sent, then or later: a re-record after the switch
+// is turned on sends nothing (a held message never goes out by itself).
+await check("(i) the kill switch: CLIENT_NOTIFICATIONS=off sends nothing but records the filing (note + held email); turning it on later sends nothing", async () => {
   const projectId = fx.newProject();
   const detail = repo.getProjectDetail(db, projectId);
   process.env.CLIENT_NOTIFICATIONS = "off";
@@ -237,11 +241,13 @@ await check("(i) the kill switch: CLIENT_NOTIFICATIONS=off sends nothing and cla
     tracks.markTrackSubmitted(db, detail.project, "nem", { applicationNumber: NEM_RECORD });
     await settle();
   } finally { delete process.env.CLIENT_NOTIFICATIONS; }
-  assert.equal(filedNotes(projectId).length, 0);
-  assert.equal(markers(projectId).length, 0, "a silenced project claimed the marker");
+  assert.equal(filedNotes(projectId).length, 1, "the filing note was not recorded while email was off");
+  assert.deepEqual(filedEmails(projectId).map((e) => e.delivery_status), ["held"]);
+  assert.equal(markers(projectId).length, 1, "the marker was not claimed with the held announcement");
   tracks.markTrackSubmitted(db, detail.project, "nem", { applicationNumber: NEM_RECORD });
   await settle();
-  assert.equal(filedNotes(projectId).length, 1);
+  assert.equal(filedNotes(projectId).length, 1, "a re-record announced the filing a second time");
+  assert.deepEqual(filedEmails(projectId).map((e) => e.delivery_status), ["held"], "a re-record after the switch came on wrote or sent another email");
 });
 
 finish("client filed update");

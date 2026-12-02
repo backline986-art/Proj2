@@ -1105,6 +1105,8 @@ export function decideNextStep(facts: NextStepFacts): NextStep {
     }
     const whyNot = sending
       ? why(`Sending the packet to ${sent!.recipient} never finished — send it again.`)
+      : sent?.deliveryStatus === "held"
+      ? why(`The packet to ${sent.recipient} was recorded but held, not sent: client email is switched off on this server. It is never sent by itself.`)
       : sent?.deliveryStatus === "draft"
       ? why(`The packet to ${sent.recipient} is drafted but was not sent: mail is not set up on this server.`)
       : sent?.deliveryStatus === "failed"
