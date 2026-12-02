@@ -71,7 +71,7 @@ await check("W2 the sign-in is wired to the park notifier (performLogin gets onP
 
 await check("W2 a parked sign-in says what it waits for, repeats it, tells once, and tells the end", async () => {
   const progress: RecipeProgress[] = [];
-  const told: Array<{ kind: string; waitMs: number }> = [];
+  const told: Array<{ kind: string; since: number; waitMs: number }> = [];
   let ended = 0;
   const prevTick = RecipeAdapter.progressTickMs;
   RecipeAdapter.progressTickMs = 20;
@@ -96,7 +96,8 @@ await check("W2 a parked sign-in says what it waits for, repeats it, tells once,
       assert.match(m, /^Waiting for a security code since \d\d:\d\d \(/, `every line after the park: ${m}`);
       assert.doesNotMatch(m, /Signing in/, `MUST-EXCLUDE: a park never reads as signing in: ${m}`);
     }
-    assert.deepEqual(told, [{ kind: "security_code", since: (told[0] as { since: number }).since, waitMs: 15 * 60_000 }]);
+    assert.deepEqual(told, [{ kind: "security_code", since: told[0]?.since, waitMs: 15 * 60_000 }]);
+    assert.ok(Number.isFinite(told[0].since));
     assert.equal(ended, 1, "the end is told once, only when there was a wait");
   } finally {
     RecipeAdapter.progressTickMs = prevTick;
