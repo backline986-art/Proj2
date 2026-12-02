@@ -455,11 +455,11 @@
         "severity": "callout",
         "category": "electrical",
         "title": "Wire table arithmetic (EGC, ampacity vs OCPD, raceway fill)",
-        "message": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+        "message": "Not checked: the plan-set sheet text (no text was extracted to look for a wire table in) could not be read.",
         "cityFeedback": "",
-        "designTeamAction": "State a wire table (conductor, OCPD, ground and raceway per tag) on the plan set so this check can run.",
+        "designTeamAction": "A person reads the plan-set sheet text (no text was extracted to look for a wire table in) from the sheets; the reader could not.",
         "evidenceNeeded": [
-          "a wire table (conductor, OCPD, ground and raceway per tag)"
+          "the plan-set sheet text (no text was extracted to look for a wire table in)"
         ],
         "codeReferences": [
           {
@@ -481,6 +481,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "unreadable",
         "ruleBasis": {
           "tier": "model_code",
           "source": "NEC 250.122",
@@ -491,9 +492,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input could not be read",
             "source": "Rule engine",
-            "excerpt": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+            "excerpt": "Not checked: the plan-set sheet text (no text was extracted to look for a wire table in) could not be read.",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -621,6 +622,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "evidenceStatus": "missing",
         "evidenceFound": [
           {
@@ -2078,11 +2080,11 @@
         "severity": "callout",
         "category": "electrical",
         "title": "Wire table arithmetic (EGC, ampacity vs OCPD, raceway fill)",
-        "message": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+        "message": "Not checked: the plan-set sheet text (no text was extracted to look for a wire table in) could not be read.",
         "cityFeedback": "",
-        "designTeamAction": "State a wire table (conductor, OCPD, ground and raceway per tag) on the plan set so this check can run.",
+        "designTeamAction": "A person reads the plan-set sheet text (no text was extracted to look for a wire table in) from the sheets; the reader could not.",
         "evidenceNeeded": [
-          "a wire table (conductor, OCPD, ground and raceway per tag)"
+          "the plan-set sheet text (no text was extracted to look for a wire table in)"
         ],
         "codeReferences": [
           {
@@ -2104,6 +2106,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "unreadable",
         "ruleBasis": {
           "tier": "model_code",
           "source": "NEC 250.122",
@@ -2114,9 +2117,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input could not be read",
             "source": "Rule engine",
-            "excerpt": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+            "excerpt": "Not checked: the plan-set sheet text (no text was extracted to look for a wire table in) could not be read.",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -2244,6 +2247,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "evidenceStatus": "missing",
         "evidenceFound": [
           {
@@ -3554,6 +3558,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "ruleBasis": {
           "tier": "model_code",
           "source": "NEC 250.122",
@@ -3694,6 +3699,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "evidenceStatus": "missing",
         "evidenceFound": [
           {
@@ -4524,6 +4530,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "ruleBasis": {
           "tier": "model_code",
           "source": "IRC 2021 R324.6 default",
@@ -5048,6 +5055,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "ruleBasis": {
           "tier": "model_code",
           "source": "NEC 250.122",
@@ -5188,6 +5196,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "evidenceStatus": "missing",
         "evidenceFound": [
           {
@@ -6415,6 +6424,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "ruleBasis": {
           "tier": "model_code",
           "source": "NEC 250.122",
@@ -6555,6 +6565,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "evidenceStatus": "missing",
         "evidenceFound": [
           {
@@ -7954,6 +7965,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "ruleBasis": {
           "tier": "model_code",
           "source": "NEC 250.122",
@@ -8094,6 +8106,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "evidenceStatus": "missing",
         "evidenceFound": [
           {

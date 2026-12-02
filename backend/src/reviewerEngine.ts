@@ -616,6 +616,15 @@ export function borrowedTopicEvidence(
   return { evidenceFound, evidenceStatus: evidenceStatusOut };
 }
 
+// Why a check record could not run, in the evidence label (#416): "not on the plans" only when the
+// input was searched for and is absent, never for a value the parse read and withheld or a table the
+// reader could not parse.
+const NOT_CHECKED_LABEL: Record<NonNullable<ReviewerFinding["notCheckedReason"]>, string> = {
+  not_on_plans: "Input not on the plans",
+  unconfirmed: "Input read, waiting for a person to confirm",
+  unreadable: "Input could not be read",
+};
+
 function attachEvidence(project: ProjectRecord, profile: AhjProcessProfile | null, finding: ReviewerFinding): ReviewerFinding {
   if (finding.evidenceFound?.length) return finding;
   // A CHECK RECORD (review-audit draft 07) is its own evidence: the recompute that passed, or the
@@ -627,7 +636,7 @@ function attachEvidence(project: ProjectRecord, profile: AhjProcessProfile | nul
       evidenceStatus: passed ? "verified" : "missing",
       evidenceFound: [{
         kind: passed ? "field_value" : "absence_check",
-        label: passed ? "Recomputed from the plan's own values" : "Input not on the plans",
+        label: passed ? "Recomputed from the plan's own values" : NOT_CHECKED_LABEL[finding.notCheckedReason ?? "not_on_plans"],
         source: "Rule engine",
         excerpt: finding.message,
         confidence: passed ? "high" : "low",
@@ -771,7 +780,7 @@ export function renderReviewerReportHtml(project: ProjectRecord, report: Reviewe
     ${report.findings.some(isCheckRecord) ? `
     <section class="summary">
       <h2>Checks Run</h2>
-      <p class="meta">What the measured rules checked: passed with the arithmetic, or not checked because an input is not on the plans. Display only; none of these is a correction.</p>
+      <p class="meta">What the measured rules checked: passed with the arithmetic, or not checked and why (an input not on the plans, read but waiting for a person, or found but not readable). Display only; none of these is a correction.</p>
       <ul>${report.findings.filter(isCheckRecord).map((f) => `<li><strong>${f.checkOutcome === "passed" ? "Passed" : "Not checked"} — ${esc(f.title)}:</strong> ${esc(f.message)}${f.ruleBasis ? ` <span>(${esc(f.ruleBasis.label)})</span>` : ""}</li>`).join("")}</ul>
     </section>` : ""}
     ${report.installerCallouts.length ? `

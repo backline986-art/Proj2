@@ -26,7 +26,7 @@ import type { CodeReference, ElectricalSizingInput, ElectricalSizingInputKey, Pr
 import { sheetTextSources, type DesignTextSource } from "./designCriteria";
 import { dcDcConverterEvidence, essOutputCurrent, nextStandardOcpd, table6907AFactor } from "./iowaPvWorksheet";
 import { batteryStatus } from "./batteryServiceFeeder";
-import { notCheckedRecord, passRecord } from "./checkRecords";
+import { notCheckedRecord, passRecord, withheldReading, type NotCheckedReason } from "./checkRecords";
 import { makeRuleBasis } from "../../shared/src/ruleBasis";
 import { interconnectionKind, statedPvOcpdAmps } from "./pvOutputOcpd";
 
@@ -202,33 +202,80 @@ function snapshotNumber(project: ProjectRecord, key: string): number | null {
   return value != null && Number.isFinite(value) ? value : null;
 }
 
+/** A withheld reading as one number, the same way a saved field is read (snapshotNumber). */
+function withheldNumber(project: ProjectRecord, key: string): number | null {
+  const reading = withheldReading(project.parserSnapshot as Record<string, unknown> | undefined, key);
+  if (!reading) return null;
+  const value = snapshotNumber({ parserSnapshot: { [key]: reading } } as unknown as ProjectRecord, key);
+  return value != null && value > 0 ? value : null;
+}
+
 /**
  * One sizing input: the parser's value, confirmed when the sheets state the same value under the
  * input's label. With no parser value, ONE distinct stated value is used (document-stated); two
- * distinct values on the sheets are a conflict for a human, not a pick.
+ * distinct values on the sheets are a conflict for a human, not a pick. With neither, a reading the
+ * parse WITHHELD for a person (#416) is used, marked unconfirmed: the 12-job re-run found the PV
+ * breaker read and withheld on 6 of 12 jobs, and the 125 % and ampacity checks then never ran while
+ * the record blamed the plans. An unconfirmed input is never document-stated, so it only ever warns.
  */
-function readInput(project: ProjectRecord, sheetText: string, key: ElectricalSizingInputKey): ElectricalSizingInput | null {
-  const parsed = snapshotNumber(project, key);
+/** Every value the sheets state for `key` under its label. */
+function statedValues(project: ProjectRecord, sheetText: string, key: ElectricalSizingInputKey): number[] {
   // THE PV OUTPUT OCPD IS STATED BY METHOD (#415): on a supply-side / feeder tap the PV disconnect's
   // fuses are the device the sheets state; "30A/2P PV BREAKER" (the pole count between) is stated too.
-  const stated = [
+  return [
     ...(READERS[key]?.(sheetText) ?? []),
     ...(key === "pvBreaker" ? statedPvOcpdAmps(sheetText, interconnectionKind(`${project.interconnectionMethod ?? ""}\n${String(project.parserSnapshot?.interco ?? "")}`)) : []),
   ];
+}
+
+function readInput(project: ProjectRecord, sheetText: string, key: ElectricalSizingInputKey): ElectricalSizingInput | null {
+  const parsed = snapshotNumber(project, key);
+  const stated = statedValues(project, sheetText, key);
   if (parsed != null) return { key, value: parsed, documentStated: stated.some((v) => same(v, parsed)) };
   const distinct = [...new Set(stated)];
-  return distinct.length === 1 ? { key, value: distinct[0], documentStated: true } : null;
+  if (distinct.length === 1) return { key, value: distinct[0], documentStated: true };
+  if (distinct.length > 1) return null;
+  const withheld = withheldNumber(project, key);
+  return withheld != null ? { key, value: withheld, documentStated: false, unconfirmed: true } : null;
+}
+
+/**
+ * WHY AN INPUT IS MISSING (#416), for the not-checked record: the sheets state two different values
+ * ("unreadable": a conflict for a person), the parse withheld a reading that is not one number
+ * ("unconfirmed"), or nothing states it ("not_on_plans").
+ */
+function missingWhy(project: ProjectRecord, sheetText: string, key: ElectricalSizingInputKey): NotCheckedReason {
+  if (new Set(statedValues(project, sheetText, key)).size > 1) return "unreadable";
+  if (withheldReading(project.parserSnapshot as Record<string, unknown> | undefined, key) != null) return "unconfirmed";
+  return "not_on_plans";
+}
+
+/** Sort the missing inputs of one check into the not-checked record's three lists. */
+function missingInputs(project: ProjectRecord, sheetText: string, gaps: Array<[missing: boolean, words: string, keys?: ElectricalSizingInputKey[]]>): { inputs: string[]; unconfirmed: string[]; unread: string[] } {
+  const out = { inputs: [] as string[], unconfirmed: [] as string[], unread: [] as string[] };
+  for (const [missing, words, keys] of gaps) {
+    if (!missing || !words) continue;
+    // An input read from either of two fields (the output current per unit, or the breaker that
+    // stands in for it) takes the most actionable reason of the two.
+    const whys = (keys ?? []).map((key) => missingWhy(project, sheetText, key));
+    const why = whys.includes("unconfirmed") ? "unconfirmed" : whys.includes("unreadable") ? "unreadable" : "not_on_plans";
+    if (why === "unconfirmed") out.unconfirmed.push(words);
+    else if (why === "unreadable") out.unread.push(`${words} (the sheets state more than one value)`);
+    else out.inputs.push(words);
+  }
+  return out;
 }
 
 const fmt = (n: number, d = 2): string => String(Math.round(n * 10 ** d) / 10 ** d);
-const tag = (i: ElectricalSizingInput): string => (i.documentStated ? "" : " (parser)");
+const tag = (i: ElectricalSizingInput): string => (i.documentStated ? "" : i.unconfirmed ? " (read, unconfirmed)" : " (parser)");
 const severityOf = (inputs: ElectricalSizingInput[]): ReviewerFinding["severity"] =>
   inputs.every((i) => i.documentStated) ? "blocker" : "warning";
 const provenance = (inputs: ElectricalSizingInput[]): string => {
-  const parserOnly = inputs.filter((i) => !i.documentStated).map((i) => i.key);
-  return parserOnly.length
-    ? ` Values marked (parser) were read by the parser but not found stated on the sheets (${parserOnly.join(", ")}); confirm them before treating this as a rejection.`
-    : " Every value above is stated on the plan set's own sheets.";
+  const parserOnly = inputs.filter((i) => !i.documentStated && !i.unconfirmed).map((i) => i.key);
+  const unconfirmed = inputs.filter((i) => i.unconfirmed).map((i) => i.key);
+  if (!parserOnly.length && !unconfirmed.length) return " Every value above is stated on the plan set's own sheets.";
+  return (parserOnly.length ? ` Values marked (parser) were read by the parser but not found stated on the sheets (${parserOnly.join(", ")}); confirm them before treating this as a rejection.` : "")
+    + (unconfirmed.length ? ` Values marked (read, unconfirmed) were read from the documents but withheld for a person to confirm (${unconfirmed.join(", ")}); this result is unconfirmed until a person confirms them.` : "");
 };
 
 function finding(input: Omit<ReviewerFinding, "category" | "installerCallout">): ReviewerFinding {
@@ -294,7 +341,9 @@ function outputCurrent(project: ProjectRecord, sheetText: string, micro: boolean
   if (!unit || !(unit.value > 0) || unit.value > 100) return null;
   const qtyKey = micro ? "pvMicroQty" : "invQty";
   const qtyParsed = snapshotNumber(project, qtyKey);
-  const qty = qtyParsed ?? (micro ? null : 1);
+  // A quantity the parse withheld (#416) is used, marked unconfirmed, like any other sizing input.
+  const qtyWithheld = qtyParsed == null ? withheldNumber(project, qtyKey) : null;
+  const qty = qtyParsed ?? qtyWithheld ?? (micro ? null : 1);
   if (qty == null || !(qty > 0)) return null;
   const amps = unit.value * qty;
   if (amps > 400) return null;
@@ -304,7 +353,7 @@ function outputCurrent(project: ProjectRecord, sheetText: string, micro: boolean
     const model = String(project.parserSnapshot?.[micro ? "pvMicroModel" : "invModel"] ?? "").trim().split(/\s+/)[0] ?? "";
     const escaped = model.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const qtyStated = escaped.length >= 3 && new RegExp(String.raw`(?:\(\s*${qty}\s*\)|\b${qty}\s*(?:X\b|PCS\b)?)\s*(?:NEW\s+)?(?:[A-Z][\w.&-]*\s+){0,2}${escaped}`, "i").test(sheetText);
-    inputs.push({ key: qtyKey, value: qty, documentStated: qtyStated });
+    inputs.push({ key: qtyKey, value: qty, documentStated: qtyStated, ...(qtyWithheld != null && !qtyStated ? { unconfirmed: true } : {}) });
   }
   const calc = qty === 1 ? `${fmt(unit.value)} A${tag(unit)}` : `${qty}${tag(inputs[1])} x ${fmt(unit.value)} A${tag(unit)} = ${fmt(amps)} A`;
   return { amps, inputs, calc };
@@ -377,6 +426,7 @@ export function evaluateElectricalSizingFindings(project: ProjectRecord, opts: E
   const micro = Boolean(snap("pvMicroMake") || snap("pvMicroModel"));
   const stringInverter = !micro && Boolean(snap("invMake") || snap("invModel"));
   const current = outputCurrent(project, sheetText, micro);
+  const unitKey: ElectricalSizingInputKey = micro ? "pvMicroOutputW" : "invOutputW";
 
   // (a) 705.12(B)(3)(2): 125 % of the inverter output current + the main OCPD <= 120 % of the bus.
   //
@@ -420,12 +470,12 @@ export function evaluateElectricalSizingFindings(project: ProjectRecord, opts: E
         : null;
     const busbarCheck = { ruleId: "city.elec.sizing-busbar-120", category: "electrical" as const, title: `Busbar 120 percent screen (${sec})`, codeReferences: [cite("NEC", { ...busbarRef, section: sec })], ruleBasis: necBasis({ ...busbarRef, section: sec }) };
     if (!(source && bus && main && bus.value > 0) || ess?.kind === "unknown") {
-      records.push(notCheckedRecord({ ...busbarCheck, inputs: [
-        !bus || !(bus.value > 0) ? "the busbar rating" : "",
-        !main ? "the main breaker rating" : "",
-        !source ? "the inverter output current (or the PV breaker rating)" : "",
-        ess?.kind === "unknown" ? "the AC-coupled battery inverter's output current" : "",
-      ] }));
+      records.push(notCheckedRecord({ ...busbarCheck, ...missingInputs(project, sheetText, [
+        [!bus || !(bus.value > 0), "the busbar rating", ["busRating"]],
+        [!main, "the main breaker rating", ["mainBreaker"]],
+        [!source, "the inverter output current (or the PV breaker rating)", [unitKey, "pvBreaker"]],
+        [ess?.kind === "unknown", "the AC-coupled battery inverter's output current"],
+      ]) }));
     }
     if (source && bus && main && bus.value > 0) {
       const lhs = source.amps + main.value;
@@ -465,12 +515,22 @@ export function evaluateElectricalSizingFindings(project: ProjectRecord, opts: E
   }
 
   // (b) The inverter output circuit: OCPD >= 1.25 x Imax, and OCPD <= the conductor's ampacity.
-  const conductorRaw = snap("acConductor");
+  // A conductor the parse withheld (#416) is read the same way, marked unconfirmed unless the sheets
+  // state it as the output circuit's own conductor.
+  const conductorWithheld = snap("acConductor") ? "" : withheldReading(project.parserSnapshot as Record<string, unknown> | undefined, "acConductor") ?? "";
+  const conductorRaw = snap("acConductor") || conductorWithheld;
   const conductor = conductorRaw ? parseConductor(conductorRaw) : null;
+  const conductorInput = (c: ParsedConductor): ElectricalSizingInput => {
+    const documentStated = conductorStatedAsOutputCircuit(c, sheetText);
+    return { key: "acConductor", value: 0, documentStated, ...(conductorWithheld && !documentStated ? { unconfirmed: true } : {}) };
+  };
   const pvInverter = micro || stringInverter;
   const ocpdCheck = { ruleId: "city.elec.sizing-ocpd-under-125", category: "electrical" as const, title: "Inverter output OCPD at least 125 percent of the output current (690.9(B))", codeReferences: [cite("NEC", ocpdRef)], ruleBasis: necBasis(ocpdRef) };
   if (pvInverter && !(breaker && current)) {
-    records.push(notCheckedRecord({ ...ocpdCheck, inputs: [!breaker ? "the PV breaker / output circuit OCPD rating" : "", !current ? "the inverter's maximum continuous output current and quantity" : ""] }));
+    records.push(notCheckedRecord({ ...ocpdCheck, ...missingInputs(project, sheetText, [
+      [!breaker, "the PV breaker / output circuit OCPD rating", ["pvBreaker"]],
+      [!current, "the inverter's maximum continuous output current and quantity", [unitKey, micro ? "pvMicroQty" : "invQty"]],
+    ]) }));
   }
   if (breaker && current) {
     const minOcpd = current.amps * 1.25;
@@ -494,7 +554,10 @@ export function evaluateElectricalSizingFindings(project: ProjectRecord, opts: E
   }
   const ampacityCheck = { ruleId: "city.elec.sizing-ocpd-over-ampacity", category: "electrical" as const, title: "Inverter output OCPD within the conductor's corrected ampacity (310.15 / 240.4)", codeReferences: [cite("NEC", ocpdRef)], ruleBasis: necBasis(ocpdRef) };
   if (pvInverter && !(breaker && conductor)) {
-    records.push(notCheckedRecord({ ...ampacityCheck, inputs: [!breaker ? "the PV breaker / output circuit OCPD rating" : "", !conductor ? "the inverter output circuit conductor size, material and insulation" : ""] }));
+    records.push(notCheckedRecord({ ...ampacityCheck, ...missingInputs(project, sheetText, [
+      [!breaker, "the PV breaker / output circuit OCPD rating", ["pvBreaker"]],
+      [!conductor, "the inverter output circuit conductor size, material and insulation", ["acConductor"]],
+    ]) }));
   }
   if (breaker && conductor) {
     const high = input("siteHighTempC");
@@ -511,13 +574,13 @@ export function evaluateElectricalSizingFindings(project: ProjectRecord, opts: E
     const nextUp = nextStandardOcpd(ampacity) ?? Infinity;
     const maxOcpd = Math.min(nextUp, small ?? Infinity);
     if (breaker.value <= maxOcpd + 1e-9) {
-      const used: ElectricalSizingInput[] = [breaker, { key: "acConductor", value: 0, documentStated: conductorStatedAsOutputCircuit(conductor, sheetText) }];
+      const used: ElectricalSizingInput[] = [breaker, conductorInput(conductor)];
       if (high) used.push(high);
       if (count) used.push(count);
       records.push(passRecord({ ...ampacityCheck, arithmetic: `310.15 / 240.4: #${conductor.size} ${conductor.material}${conductor.insulation ? ` ${conductor.insulation}` : " (insulation not stated; 90 C column assumed)"}${tag(used[1])}: ${base} A (Table 310.16, ${column} C) x ${fmt(ambient)} ambient${high ? ` at ${fmt(high.value, 1)} C${tag(high)}` : " (30 C assumed)"} x ${fmt(fill)} fill${count ? ` for ${count.value} current-carrying conductors${tag(count)}` : " (3 or fewer assumed)"} = ${fmt(derated)} A${ampacity < derated ? `, ${fmt(ampacity)} A at the terminations` : ""}; largest permitted OCPD ${fmt(maxOcpd)} A; the PV breaker is ${fmt(breaker.value)} A${tag(breaker)}.${provenance(used)}` }));
     }
     if (breaker.value > maxOcpd + 1e-9) {
-      const used: ElectricalSizingInput[] = [breaker, { key: "acConductor", value: 0, documentStated: conductorStatedAsOutputCircuit(conductor, sheetText) }];
+      const used: ElectricalSizingInput[] = [breaker, conductorInput(conductor)];
       if (high) used.push(high);
       if (count) used.push(count);
       const steps = [
