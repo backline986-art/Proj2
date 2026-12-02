@@ -179,11 +179,13 @@ export async function resendCommunication(
   comm: { id: string; projectId: string | null; recipient: string; subject: string; body: string; loggedBy?: string },
 ): Promise<{ delivered: boolean; to: string; detail: string }> {
   let to = "";
+  let clientId: string | null = null;
   try {
     const project = comm.projectId
       ? db.get<{ client_id?: string }>("SELECT client_id FROM projects WHERE id = ?", [comm.projectId])
       : null;
     if (project?.client_id) {
+      clientId = project.client_id;
       const client = db.get<{ business_email?: string; updates_inbox?: string }>(
         "SELECT business_email, updates_inbox FROM clients WHERE id = ?", [project.client_id],
       );
@@ -191,6 +193,17 @@ export async function resendCommunication(
     }
   } catch { /* fall through to the stored address */ }
   to = to || comm.recipient.trim();
+
+  // THE CLIENT-EMAIL SWITCH GUARDS THE BACKLOG TOO. A re-send is a client email like any other, so
+  // it asks the one answer (clientEmailsOffFor) before anything else. Silenced = the row stays a
+  // draft with the reason, never marked failed (nothing was tried) and never sent. A message with
+  // no project (so no client to name) counts as off while the switch is off.
+  if (clientEmailsOffFor(clientId)) {
+    const detail = "Client email is switched off (CLIENT_NOTIFICATIONS) and this client is not on the allow list, so it was not re-sent.";
+    db.run("UPDATE communications SET delivery_status = 'draft', delivery_detail = ? WHERE id = ?", [detail, comm.id]);
+    logger.warn("notify", `held a stranded client message: ${detail}`);
+    return { delivered: false, to: to || "(none)", detail };
+  }
 
   if (!to) {
     const detail = "No recipient: the project has no client, or the client has neither an updates inbox nor a business email.";
