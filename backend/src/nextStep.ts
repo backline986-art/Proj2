@@ -1131,6 +1131,10 @@ export function compactNextStep(step: NextStep): NextStepCompact {
   return {
     key: step.key, who: step.who, urgency: step.urgency, headline: step.headline, buttonId: step.button?.id ?? null,
     gateChecked: step.gateChecked, allFiled: step.allFiled, gateCanOverrule: step.gateCanOverrule, hasStagedDraft: step.hasStagedDraft,
+    // HOW LONG THIS STEP HAS WAITED (process review 2026-12-01): the board and the projects table
+    // print "N days" from it. Absent when the rule has no real timestamp: the card then shows no
+    // age, never "today".
+    ...(step.since ? { since: step.since } : {}),
   };
 }
 

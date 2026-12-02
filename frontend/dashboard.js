@@ -1320,7 +1320,7 @@ function renderProjects() {
 
 function renderProjectTable() {
   const body = $("projectsBody");
-  const projects = state.projects;
+  const projects = sortRowsForView(state.projects, projectFilterState.sort);
   const total = state.projectsTotal ?? projects.length;
   if (!projects.length) {
     body.innerHTML = `<tr><td colspan="7" class="muted">No projects saved yet.</td></tr>`;
@@ -1336,7 +1336,7 @@ function renderProjectTable() {
     <tr data-project-id="${project.id}" class="${project.id === state.selectedProjectId ? "active" : ""}">
       <td class="project-cell"><strong>${esc(project.homeownerName || "Unnamed")}</strong><br><span class="muted">${esc(project.projectAddress || "No address")}</span>${project.clientName ? `<br><span class="muted" style="font-size:11px">🏢 ${esc(project.clientName)}</span>` : ""}</td>
       <td data-label="Assignee">${assigneeHtml}</td>
-      <td data-label="Stage">${stagePillHtml(project)}</td>
+      <td data-label="Stage">${stagePillHtml(project)}${stepAgeHtml(boardStepFor(project))}</td>
       <td data-label="Permit" class="lane-cell">${projectLaneStatusCell(project.latestPermitLabel, project.latestPermitOutcome, project.latestPermitCheckedAt, project.readyForIssue, "ready for issue")}</td>
       <td data-label="NEM" class="lane-cell">${projectLaneStatusCell(project.latestNemLabel, project.latestNemOutcome, project.latestNemCheckedAt, project.nemApproved, "NEM approved")}</td>
       <td data-label="QC" class="qc-cell">${project.qcFailCount ? `<strong class="danger">${project.qcFailCount} fail</strong>` : "0 fail"}<br><span class="muted">${project.qcWarningCount ?? 0} warn</span></td>
@@ -1475,6 +1475,8 @@ function compactGateAnswer(step) {
     buttonId: step.button && step.button.id ? step.button.id : (step.buttonId || null),
     gateChecked: step.gateChecked === true, allFiled: step.allFiled === true,
     gateCanOverrule: step.gateCanOverrule === true, hasStagedDraft: step.hasStagedDraft === true,
+    // The step's age rides along, so a card keeps its "N days" once the gate's answer arrives.
+    ...(step.since ? { since: step.since } : {}),
   };
 }
 // Does this row still need the gate's answer? Any list answer the gate could pre-empt (the
@@ -1608,6 +1610,40 @@ function boardWhoHtml(attn) {
   return ` <span class="board-card-who muted" style="margin-left:6px;font-size:12px" title="Who acts next">Next: ${esc(who)}</span>`;
 }
 
+// HOW LONG THE STEP HAS WAITED (process review 2026-12-01: 32 of 33 cards read "today" while the
+// oldest item had waited 98 days). Whole days since the server's `since` for this answer. null when
+// there is no since, it does not parse, or it lies ahead of now (beyond a minute of clock skew): an
+// unknown age prints NOTHING, never "today" or "0 days". Pure; `now` is a parameter.
+// Lifted by backend/test/boardAges.test.ts and boardGateTruth.test.ts.
+function stepAgeDays(since, now) {
+  if (!since) return null;
+  const t = Date.parse(String(since));
+  const at = typeof now === "number" ? now : Date.now();
+  if (!Number.isFinite(t) || t > at + 60000) return null;
+  return Math.max(0, Math.floor((at - t) / 86400000));
+}
+function stepAgeHtml(step, now) {
+  const days = step ? stepAgeDays(step.since, now) : null;
+  if (days == null) return "";
+  const text = `${days} day${days === 1 ? "" : "s"}`;
+  return ` <span class="board-card-age muted" style="margin-left:6px;font-size:12px" data-age-days="${esc(String(days))}" title="${esc(`This step since ${String(step.since).slice(0, 10)}`)}">${esc(text)}</span>`;
+}
+// "OVERDUE FIRST" (the sort select): overdue answers first, then the step that has waited longest,
+// then rows whose age is unknown; ties keep the server's order. Any other sort leaves the rows as the
+// server sent them. The board and the table sort the rows they have loaded (PROJECT_PAGE_SIZE at a
+// time). Pure apart from boardStepFor's cached gate answers; lifted by backend/test/boardAges.test.ts.
+function sortRowsForView(rows, sort, now) {
+  const list = Array.isArray(rows) ? rows.slice() : [];
+  if (sort !== "overdue") return list;
+  const keyed = list.map((p, i) => {
+    const step = boardStepFor(p, now);
+    const days = step ? stepAgeDays(step.since, now) : null;
+    return { p, i, overdue: step && step.urgency === "overdue" ? 0 : 1, known: days == null ? 1 : 0, days: days == null ? 0 : days };
+  });
+  keyed.sort((a, b) => a.overdue - b.overdue || a.known - b.known || b.days - a.days || a.i - b.i);
+  return keyed.map((k) => k.p);
+}
+
 // Stage board: five columns; each project as a compact card in its current stage.
 function boardCardHtml(p, userMap) {
   const assignee = p.assignedUserId ? userMap[p.assignedUserId] : null;
@@ -1623,7 +1659,7 @@ function boardCardHtml(p, userMap) {
   const nemAsOf = p.latestNemCheckedAt ? ` title="as of ${esc(fmtDate(p.latestNemCheckedAt, true))}"` : "";
   return `<button type="button" class="board-card${active}${p.isBlocked ? " is-blocked" : ""}${attnClass}" data-board-pid="${esc(p.id)}" data-attn="${esc(attn ? attn.key : "")}" data-attn-also="${esc(attn && attn.alsoSubmit ? "your_submit" : "")}">
     <span class="board-card-name">${esc(p.homeownerName || "Unnamed")}</span>
-    ${attn && attn.label ? `<span class="board-card-action"><span class="chip ${esc(attn.tone)}${attn.provisional ? " is-provisional" : ""}" title="${esc(attn.title || "")}">${esc(attn.label)}</span>${boardWhoHtml(attn)}</span>` : ""}
+    ${attn && attn.label ? `<span class="board-card-action"><span class="chip ${esc(attn.tone)}${attn.provisional ? " is-provisional" : ""}" title="${esc(attn.title || "")}">${esc(attn.label)}</span>${boardWhoHtml(attn)}${stepAgeHtml(boardStepFor(p))}</span>` : ""}
     <span class="board-card-addr muted" title="${esc(p.projectAddress || "No address")}">${esc(p.projectAddress || "No address")}</span>
     <span class="board-card-meta">
       ${permit ? `<span class="chip"${permitAsOf}>Permit: ${esc(permit)}</span>` : ""}
@@ -1646,7 +1682,7 @@ function renderBoard() {
   el.classList.remove("board-skeleton");
   const userMap = Object.fromEntries((state.users || []).map((u) => [u.id, u]));
   const groups = new Map(PROJECT_STAGES.map((s) => [s.key, []]));
-  for (const p of state.projects) {
+  for (const p of sortRowsForView(state.projects, projectFilterState.sort)) {
     // Unknown/absent stageKey falls to the FIRST stage of the five (QC / Verify),
     // which is also where a legacy row that still says "intake" belongs.
     const key = groups.has(p.stageKey) ? p.stageKey : "qc";

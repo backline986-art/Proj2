@@ -474,7 +474,7 @@ check("1k. and the approve button stays available (a later track still needs it)
     "NON_QC_REVIEW_FIELDS", "ADVISORY_REVIEW_ISSUE_TYPES", "reviewItemBuckets", "reopenResultMessage", "showSubmitBlockerNote",
     // The rail's Approve & auto-submit holds where the track card holds it (#423); applyAutopilotState calls these.
     "APPROVE_HELD_BY_STAGED_DRAFT", "RAIL_APPROVE_TITLE", "RAIL_APPROVE_NO_TRACK", "railApproveHold",
-    "applyAutopilotState", "startAutopilot", "fmtDate", "boardReviewCountChip", "boardCardHtml",
+    "applyAutopilotState", "startAutopilot", "fmtDate", "boardReviewCountChip", "stepAgeDays", "stepAgeHtml", "boardCardHtml",
     "resetAutopilotRail", "AUTOPILOT_LOAD_FAILED_TEXT", "refreshAutopilot", "selectProject",
     "permitTargetKindLabel", "portalSaysFor", "renderPermitMonitor", "TRACK_STATE_WORDS", "trackStateWords", "kbConfidenceBadge",
     "permitTargetOptionLabel", "renderPermitStatusTargetPicker", "permitStatusTargetId", "recordPermitStatus", "handleStaleRecheckClick",

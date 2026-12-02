@@ -1279,6 +1279,9 @@ export interface NextStepCompact {
   allFiled: boolean;
   gateCanOverrule: boolean;
   hasStagedDraft: boolean;
+  /** When the step began (NextStep.since), absent when the rule has no real timestamp. The board
+   *  shows "N days" from it, and nothing at all when it is absent. */
+  since?: string;
 }
 
 /**
