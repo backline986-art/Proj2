@@ -36,7 +36,7 @@ import { logger } from "./logger";
 import { inferPlatform, isRecognizedPlatform, looksLikeBareUrl } from "./portalPlatformRules";
 import { isInformationalPageUrl, isUtilityPlatformUrl, portalHostOf, recipeDisciplineForTrack } from "./portalChannel";
 import { parsePortalRequiredUpload, portalRequiredUploadLine, requirementSlots } from "./requirementSlots";
-import { bodyOnlyPointsToAttachment, buildSenderPrefilter, dateInWindow, messagePassesSenderPrefilter, pdfAttachmentText, windowBound } from "./mboxNotice";
+import { addressDomains, bodyOnlyPointsToAttachment, buildSenderPrefilter, dateInWindow, messagePassesSenderPrefilter, pdfAttachmentText, windowBound } from "./mboxNotice";
 import { HttpError } from "./httpError";
 import { foreignKnownTenant, knownPowerClerkPortalFor, knownPowerClerkUtility, knownTenantOwner, pacifiCorpBrand, provablyDifferentUtility, sameUtilityEntity, utilityIdentityOf, type UtilityIdentity } from "./utilityIdentity";
 import { SECRET_DIGIT_CLASS, SECRET_SEPARATOR_DASHES, SECRET_SEPARATOR_INVISIBLE } from "../../shared/src/portalSafety";
@@ -1778,6 +1778,18 @@ function classifyMboxBucket(value: string): { bucket: MboxEmailBucket; workflow:
   return { bucket: "spam_irrelevant", workflow: "unknown", confidence: 0.99 };
 }
 
+// Words that make a message say something of its own: what classifyMboxBucket reads as a solar /
+// permit / interconnection signal, and verdict words a notice states (denied, void, failed ...).
+const NOTICE_SUBSTANCE = /\b(?:solar|photovoltaic|pv|battery|powerwall|ess|permits?|permitting|inspections?|inspector|interconnection|nem|net[\s-]?meter\w*|customer\s+generation|powerclerk|applications?|approv\w*|issued|issuance|deni\w*|reject\w*|void\w*|cancel\w*|withdr[ae]w\w*|fail\w*|pass(?:ed)?|correct\w*|revis\w*|resubmit\w*|missing|incomplete|required|requir\w*|fees?|payment|invoice|expir\w*|hold)\b/i;
+
+/** Does the newest message, read alone, say nothing of its own (no bucket, no notice word)? Only
+ *  then may an attached notice stand in for it (#428). */
+function newestMessageSaysNothing(text: string): boolean {
+  const t = String(text || "").trim();
+  if (!t) return true;
+  return classifyMboxBucket(t).bucket === "spam_irrelevant" && !NOTICE_SUBSTANCE.test(t);
+}
+
 /**
  * DOES THIS EMAIL ASK THE APPLICANT FOR SOMETHING? (#522)
  *
@@ -1928,14 +1940,16 @@ function messageHeaders(message: string): Record<string, string> {
   return parseHeaderBlock(end >= 0 ? cleaned.slice(0, end) : cleaned);
 }
 
-function parseMessage(message: string): { headers: Record<string, string>; body: string; rawBody: string; encodedBody: string; subject: string } {
+function parseMessage(message: string): { headers: Record<string, string>; body: string; rawBody: string; encodedBody: string; decodedBody: string; subject: string } {
   const cleaned = message.replace(/^From [^\n]+\n/, "");
   const [rawHeaders, ...bodyParts] = cleaned.split(/\n\n/);
   const headers = parseHeaderBlock(rawHeaders);
   const encodedBody = bodyParts.join("\n\n");
   const rawBody = encodedBody.replace(/--[a-z0-9_=-]+/gi, "\n");
-  const body = decodeMimeBody(headers, encodedBody) || rawBody;
-  return { headers, body, rawBody, encodedBody, subject: decodeEncodedWords(headers.subject || "") };
+  // decodedBody is "" when the message has no readable text part; body then falls back to the raw text.
+  const decodedBody = decodeMimeBody(headers, encodedBody);
+  const body = decodedBody || rawBody;
+  return { headers, body, rawBody, encodedBody, decodedBody, subject: decodeEncodedWords(headers.subject || "") };
 }
 
 function safeDate(value: string): string {
@@ -2148,7 +2162,11 @@ const MBOX_EXTRACTED_RECORDS_KEPT = 100;
  */
 async function noticeBody(parsed: ReturnType<typeof parseMessage>): Promise<{ body: string; bodyFromAttachment: boolean; attachment: "read" | "unreadable" | null }> {
   const body = parsed.body.slice(0, 12000);
-  if (!bodyOnlyPointsToAttachment(currentMessageText(parsed.body))) return { body, bodyFromAttachment: false, attachment: null };
+  // THE EMAIL'S OWN WORDS ARE NEVER DROPPED (Helm's review of #472): the attachment stands in only
+  // when the newest message, read alone, says nothing — a pointer and a footer, or no text at all.
+  // "Corrections are required ... the marked-up plans are attached" is read as written.
+  const newest = currentMessageText(parsed.decodedBody);
+  if (!bodyOnlyPointsToAttachment(newest) || !newestMessageSaysNothing(newest)) return { body, bodyFromAttachment: false, attachment: null };
   const attached = await pdfAttachmentText(parsed.headers, parsed.encodedBody);
   if (attached.text) return { body: attached.text, bodyFromAttachment: true, attachment: "read" };
   return { body, bodyFromAttachment: false, attachment: attached.pdfs ? "unreadable" : null };
@@ -2208,6 +2226,9 @@ async function runMboxImport(
   let outsideDateWindow = 0;
   let attachmentNoticesRead = 0;
   let attachmentNoticesUnreadable = 0;
+  // Which senders the prefilter dropped (domains only, counted): an agency on a .org / .com domain
+  // that no knowledge row names is found here and added to senderDomains.
+  const droppedDomains = new Map<string, number>();
   const sourceLabel = input.sourceLabel || "Imported MBOX";
   const prefilter = input.senderPrefilter
     ? buildSenderPrefilter({ extraDomains: input.senderDomains, knownHosts: knowledgePortalHosts(db) })
@@ -2227,6 +2248,8 @@ async function runMboxImport(
     let parsed: ReturnType<typeof parseMessage> | null = null;
     if (prefilter && !messagePassesSenderPrefilter(headers, prefilter, () => (parsed ??= parseMessage(raw)).body)) {
       prefilteredOut += 1;
+      const domain = addressDomains(headers.from || "")[0] || "(no sender)";
+      droppedDomains.set(domain, (droppedDomains.get(domain) ?? 0) + 1);
       continue;
     }
     parsed ??= parseMessage(raw);
@@ -2344,6 +2367,7 @@ async function runMboxImport(
     duplicateMessages,
     llmReviewRecommended,
     prefilteredOut,
+    prefilteredSenderDomains: [...droppedDomains].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 20).map(([domain, count]) => ({ domain, count })),
     outsideDateWindow,
     attachmentNoticesRead,
     attachmentNoticesUnreadable,

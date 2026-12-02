@@ -125,6 +125,10 @@ await check("P1 an outside sender is never classified: no learning record, no bu
   assert.equal(db.get<{ c: number }>("SELECT COUNT(*) c FROM mbox_learning_records WHERE sample LIKE '%garden furniture%' OR sample LIKE '%This week only%'")?.c, 0);
   assert.equal(whole.bucketCounts.spam_irrelevant, 0, JSON.stringify(whole.bucketCounts));
 });
+await check("P1b the dropped senders are named by domain and count (no address), so a missed agency can be added", () => {
+  assert.deepEqual(whole.prefilteredSenderDomains, [{ domain: "deals-weekly.example.test", count: OUTSIDERS.size }]);
+  assert.ok(!JSON.stringify(whole.prefilteredSenderDomains).includes("news@"));
+});
 await check("P2 …and never reaches the model", () => {
   assert.ok(!modelSaw.some((t) => /garden furniture|This week only/.test(t)), "an outside sender's mail reached the model stub");
 });

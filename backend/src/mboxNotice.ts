@@ -118,8 +118,10 @@ const isPdf = (a: { filename: string; contentType: string }): boolean =>
   a.contentType === "application/pdf" || a.contentType === "application/x-pdf"
   || ((a.contentType === "application/octet-stream" || a.contentType === "binary/octet-stream" || !a.contentType) && /\.pdf$/i.test(a.filename));
 
-/** Limits on what one notice's attachments may cost to read. */
-export const NOTICE_PDF_LIMITS = { maxCount: 3, maxBytes: 10 * 1024 * 1024, maxPages: 8, maxChars: 12000 } as const;
+/** Limits on what one notice's attachments may cost to read. A notice is a short letter: a PDF
+ *  longer than maxPages (a plan set, an application package) is SKIPPED and counted, never cut to
+ *  its first pages — a title block or a form's printed words must not be read as the notice. */
+export const NOTICE_PDF_LIMITS = { maxCount: 3, maxBytes: 10 * 1024 * 1024, maxPages: 6, maxChars: 12000 } as const;
 
 /**
  * THE TEXT OF A MESSAGE'S ATTACHED PDFs: each PDF's text layer, page by page, line by line (items
@@ -127,19 +129,23 @@ export const NOTICE_PDF_LIMITS = { maxCount: 3, maxBytes: 10 * 1024 * 1024, maxP
  * as "" (no OCR here). Never throws: an unreadable PDF counts as unreadable.
  */
 export async function pdfAttachmentText(headers: MimeHeaders, rawBody: string): Promise<{ text: string; pdfs: number; read: number }> {
-  const pdfs = mimeAttachments(headers, rawBody, isPdf, { maxCount: NOTICE_PDF_LIMITS.maxCount, maxBytes: NOTICE_PDF_LIMITS.maxBytes });
-  if (!pdfs.length) return { text: "", pdfs: 0, read: 0 };
+  let oversize = 0;
+  const pdfs = mimeAttachments(headers, rawBody, isPdf, { maxCount: NOTICE_PDF_LIMITS.maxCount, maxBytes: NOTICE_PDF_LIMITS.maxBytes, onSkip: () => { oversize += 1; } });
+  if (!pdfs.length) return { text: "", pdfs: oversize, read: 0 };
   // pdf.js is loaded only when a pointer notice actually carries a PDF.
   const { extractPdfTextItems, groupItemsIntoRows } = await import("./pdfTables");
   const texts: string[] = [];
   for (const pdf of pdfs) {
     try {
-      const rows = groupItemsIntoRows(await extractPdfTextItems(new Uint8Array(pdf.bytes), { maxPages: NOTICE_PDF_LIMITS.maxPages }));
+      const meta = { pageCount: 0 };
+      const items = await extractPdfTextItems(new Uint8Array(pdf.bytes), { maxPages: NOTICE_PDF_LIMITS.maxPages, meta });
+      if (meta.pageCount > NOTICE_PDF_LIMITS.maxPages) continue; // too long to be a notice: skipped, counted
+      const rows = groupItemsIntoRows(items);
       const text = rows.map((r) => r.cells.join(" ")).join("\n").replace(/[ \t]+/g, " ").trim();
       if (text) texts.push(text);
     } catch {
       /* not a readable PDF: left out */
     }
   }
-  return { text: texts.join("\n\n").slice(0, NOTICE_PDF_LIMITS.maxChars), pdfs: pdfs.length, read: texts.length };
+  return { text: texts.join("\n\n").slice(0, NOTICE_PDF_LIMITS.maxChars), pdfs: pdfs.length + oversize, read: texts.length };
 }

@@ -186,7 +186,7 @@ export function mimeAttachments(
   headers: MimeHeaders,
   body: string,
   keep: (a: { filename: string; contentType: string }) => boolean,
-  opts: { maxCount?: number; maxBytes?: number } = {},
+  opts: { maxCount?: number; maxBytes?: number; onSkip?: (a: { filename: string; contentType: string }) => void } = {},
 ): MimeAttachment[] {
   const maxCount = opts.maxCount ?? 5;
   const maxBytes = opts.maxBytes ?? 10 * 1024 * 1024;
@@ -214,7 +214,7 @@ export function mimeAttachments(
     if (!keep({ filename, contentType: type })) return;
     const enc = (h["content-transfer-encoding"] || "").trim().toLowerCase();
     // A base64 body's decoded size is ~3/4 of its text: refuse an oversize file before decoding it.
-    if (enc === "base64" && b.length * 0.75 > maxBytes * 1.05) return;
+    if (enc === "base64" && b.length * 0.75 > maxBytes * 1.05) { opts.onSkip?.({ filename, contentType: type }); return; }
     let bytes: Buffer;
     try {
       bytes = enc === "base64" ? Buffer.from(b.replace(/[^A-Za-z0-9+/=]/g, ""), "base64")
@@ -223,7 +223,7 @@ export function mimeAttachments(
     } catch {
       return;
     }
-    if (!bytes.length || bytes.length > maxBytes) return;
+    if (!bytes.length || bytes.length > maxBytes) { opts.onSkip?.({ filename, contentType: type }); return; }
     out.push({ filename, contentType: type, bytes });
   };
   try {

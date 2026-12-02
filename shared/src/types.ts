@@ -3404,6 +3404,8 @@ export interface MboxKnowledgeImportResult {
   llmReviewRecommended: number;
   /** Dropped before classification: the sender cannot send a notice (#428 sender prefilter). */
   prefilteredOut: number;
+  /** The senders' domains it dropped most, with counts (top 20; domains only, no address). */
+  prefilteredSenderDomains: Array<{ domain: string; count: number }>;
   /** Dropped before classification: dated outside the import's date window. */
   outsideDateWindow: number;
   /** Notices whose body only pointed to an attached PDF, read from that PDF's text. */

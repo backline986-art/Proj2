@@ -11491,6 +11491,9 @@ function mboxResultMessage(result) {
     bucketSummary ? `Buckets: ${bucketSummary}.` : "",
     result.duplicateMessages ? `Duplicates skipped: ${result.duplicateMessages}.` : "",
     result.prefilteredOut ? `Not from an agency, permit portal or utility (not read): ${result.prefilteredOut}.` : "",
+    (result.prefilteredSenderDomains || []).length
+      ? `Senders not read, most first (add an agency's domain under senderDomains and import again): ${result.prefilteredSenderDomains.map((d) => `${d.domain} (${d.count})`).join(", ")}.`
+      : "",
     result.outsideDateWindow ? `Outside the date window: ${result.outsideDateWindow}.` : "",
     result.attachmentNoticesRead ? `Notices read from their attached PDF: ${result.attachmentNoticesRead}.` : "",
     result.attachmentNoticesUnreadable ? `Notices whose attached PDF had no readable text: ${result.attachmentNoticesUnreadable}.` : "",

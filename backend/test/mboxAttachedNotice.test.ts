@@ -17,8 +17,16 @@
 //       long email that only mentions an attachment is read as written.
 //   (L) a relearn reads the notice from its PDF too, so it never reads it back down to the pointer.
 //
+//   (M) MUST-PASS (Helm's review): an email that says something itself ("corrections are required ...
+//       the marked-up plans are attached", "approved ... the permit card is attached", "additional
+//       information is required ... the form is attached", "denied, see the attached letter") is read
+//       as written, exactly as main reads it, by the import and by the relearn.
+//   (E) an empty text part is read from its PDF. (K) a PDF longer than a notice is skipped and
+//       counted, never read from its first pages.
+//
 // KILL (verified red by hand): skip the attachment read → N1/N2/R1/L1 fail; drop the
-// parsePortalRequiredUpload filter → V2 fails; read the PDF for a long body → U2 fails.
+// parsePortalRequiredUpload filter → V2 fails; read the PDF for a long body → U2 fails; drop the
+// "says nothing itself" condition → M1, M11–M14 and M5 fail; read a long PDF's first pages → K1 fails.
 // REVERT-CHECK: on main (no attachment read) N1, N2, R1, O1, V2, U1 and L1 fail.
 //
 // All mail and PDFs are synthetic (no real agency notice, person, address or number).
@@ -183,6 +191,61 @@ await check("L1 a relearn reads the notice from its PDF and keeps the correction
   assert.equal(r.matched, 1, JSON.stringify(r));
   assert.equal(r.failureExamplesAfter, 1, JSON.stringify(r));
   assert.ok(hfe().some((row) => row.sample.includes(ASK) && row.org_id === ORG), JSON.stringify(hfe()));
+});
+
+// ── (M) an email that says something itself is read AS WRITTEN, exactly as main reads it ───────
+// (Helm's review of #472: each of these was replaced by its attachment and read wrong.) The PDFs carry
+// words that would mislead if they stood in for the email.
+const misleading = await pdfOf(["PV-1 SITE PLAN", "Approved for construction. Permit issued.", "Final inspection passed. Fee paid."]);
+const asWritten = [
+  { n: 11, mail: "Corrections are required on your solar permit. Please revise the site plan to show the fire setbacks and resubmit. The marked-up plans are attached.", bucket: "permit_correction", example: /Site\/Roof Plan/ },
+  { n: 12, mail: "Your solar permit application has been approved and the permit is issued. The permit card is attached.", bucket: "permit_approval", example: null },
+  { n: 13, mail: "Additional information is required for your solar permit application: provide the contractor licence number. The owner authorization form is attached.", bucket: "missing_info_request", example: null },
+  { n: 14, mail: "Your solar permit application has been denied. Please see the attached letter.", bucket: null, example: null },
+];
+const mRows = asWritten.map((r) => notice(r.n, `RE: job M${r.n}`, r.mail, misleading));
+const mResult = await kb.importMboxKnowledge(db, { orgId: ORG, mboxText: mRows.join("\n"), sourceLabel: "as-written.mbox", defaultState: "OR", defaultAhj: "City of Testville" }, { enrich });
+type MRec = { bucket: string; sample: string };
+const mRec = (n: number): MRec | undefined => db.get<MRec>("SELECT bucket, sample FROM mbox_learning_records WHERE sample LIKE ?", [`%job M${n}%`]);
+await check("M1 MUST-PASS: none of the four is read from its attachment", () => {
+  assert.equal(mResult.attachmentNoticesRead, 0, JSON.stringify(mResult));
+});
+for (const r of asWritten) {
+  await check(`M${r.n} MUST-PASS reads as main: ${r.bucket ?? "not learned"}`, () => {
+    const rec = mRec(r.n);
+    if (r.bucket === null) { assert.ok(!rec, `learned ${rec?.bucket}: ${rec?.sample}`); return; }
+    assert.ok(rec, "not learned");
+    assert.equal(rec!.bucket, r.bucket, rec!.sample);
+    assert.ok(!/Approved for construction|Final inspection passed/.test(rec!.sample), rec!.sample);
+    if (r.example) assert.ok(hfe().some((h) => h.sample.includes(`job M${r.n}`) && r.example!.test(h.root_cause)), JSON.stringify(hfe()));
+  });
+}
+await check("M5 MUST-PASS: a relearn reads the four as main does (no bucket change, the correction kept)", async () => {
+  const r = await kb.relearnMboxKnowledge(db, { orgId: ORG, mboxText: mRows.join("\n") });
+  assert.equal(r.matched, 3, JSON.stringify(r));
+  assert.equal(r.bucketChanged, 0, JSON.stringify(r));
+  assert.ok(hfe().some((h) => h.sample.includes("job M11") && /Site\/Roof Plan/.test(h.root_cause)), JSON.stringify(hfe()));
+});
+
+// ── (E) an empty text part is read from its PDF; (K) a long PDF is skipped and counted, never cut ──
+async function longPdf(pages: number, line: string): Promise<string> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (let i = 0; i < pages; i++) doc.addPage([612, 792]).drawText(`${line} (sheet ${i + 1})`, { x: 54, y: 720, size: 10, font });
+  return Buffer.from(await doc.save()).toString("base64").replace(/(.{76})/g, "$1\n");
+}
+await check("E1 an email with an empty text part and the correction letter attached is read from the PDF", async () => {
+  const r = await kb.importMboxKnowledge(db, { orgId: ORG, mboxText: notice(21, "RE: job E21", "", correctionPdf), sourceLabel: "empty.mbox", defaultState: "OR", defaultAhj: "City of Testville" }, { enrich });
+  assert.equal(r.attachmentNoticesRead, 1, JSON.stringify(r));
+  const rec = db.get<{ sample: string }>("SELECT sample FROM mbox_learning_records WHERE sample LIKE '%job E21%'");
+  assert.ok(rec && rec.sample.includes(ASK), rec?.sample);
+});
+await check("K1 a PDF longer than a notice (a plan set) is skipped and counted, not read from its first pages", async () => {
+  const r = await kb.importMboxKnowledge(db, { orgId: ORG, mboxText: notice(22, "RE: job K22", "Thanks. See attached.", await longPdf(10, "Solar permit issued and approved")), sourceLabel: "long.mbox", defaultState: "OR", defaultAhj: "City of Testville" }, { enrich });
+  assert.equal(r.attachmentNoticesRead, 0, JSON.stringify(r));
+  assert.equal(r.attachmentNoticesUnreadable, 1, JSON.stringify(r));
+  const rec = db.get<{ bucket: string }>("SELECT bucket FROM mbox_learning_records WHERE sample LIKE '%job K22%'");
+  assert.ok(!rec || rec.bucket !== "permit_approval", JSON.stringify(rec));
 });
 
 if (failed) { console.log(`FAIL - ${failed} check(s) failed`); process.exit(1); }

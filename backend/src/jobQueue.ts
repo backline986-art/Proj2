@@ -261,6 +261,7 @@ async function runMboxImportJob(db: AppDb, job: JobRecord): Promise<Record<strin
   let duplicateMessages = 0;
   let skippedMessages = 0;
   let prefilteredOut = 0;
+  const droppedDomains = new Map<string, number>();
   let outsideDateWindow = 0;
   let attachmentNoticesRead = 0;
 
@@ -290,6 +291,7 @@ async function runMboxImportJob(db: AppDb, job: JobRecord): Promise<Record<strin
 
     processed += chunk.length;
     prefilteredOut += result.prefilteredOut;
+    for (const d of result.prefilteredSenderDomains) droppedDomains.set(d.domain, (droppedDomains.get(d.domain) ?? 0) + d.count);
     outsideDateWindow += result.outsideDateWindow;
     attachmentNoticesRead += result.attachmentNoticesRead;
     learningEvents += result.learningEvents;
@@ -301,7 +303,9 @@ async function runMboxImportJob(db: AppDb, job: JobRecord): Promise<Record<strin
     updateJobProgress(db, job.id, processed, totalMessages);
   }
 
-  return { processed, totalMessages, learningEvents, duplicateMessages, skippedMessages, prefilteredOut, outsideDateWindow, attachmentNoticesRead, bucketCounts: totals };
+  return { processed, totalMessages, learningEvents, duplicateMessages, skippedMessages, prefilteredOut,
+    prefilteredSenderDomains: [...droppedDomains].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([domain, count]) => ({ domain, count })),
+    outsideDateWindow, attachmentNoticesRead, bucketCounts: totals };
 }
 
 async function runFolderScanJob(db: AppDb, job: JobRecord): Promise<Record<string, unknown>> {
