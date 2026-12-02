@@ -92,6 +92,7 @@ import {
   updateCustomer,
 } from "./crm";
 import { clientPortalPayload, clientPortalUrl, ensureClientPortalToken, publicProjectStatusPayload, trackLabel } from "./clientPortal";
+import { clientLinkForStaff } from "./clientLinkGuard";
 import { buildClientTimeline, clearProjectMilestone, projectMilestones, recordProjectMilestone } from "./clientTimeline";
 import { scanStaleStatusClassifications } from "./permitMonitor";
 import { getKpiReport, requestNoticedAt } from "./kpi";
@@ -1218,7 +1219,9 @@ app.post("/api/clients/:id/credential-requests", (req, res) => {
     ttlHours: Number(body.ttlHours) || undefined,
   });
   const base = String(process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
-  res.json({ ...made, url: `${base}/credentials?token=${made.token}` });
+  // linkProblem: the same warning the company setup link carries — staff are told before copying
+  // a link a client could not open. The address itself is never chosen here.
+  res.json({ ...made, ...clientLinkForStaff(`${base}/credentials?token=${made.token}`) });
 });
 
 app.get("/api/clients/:id/credential-requests", (req, res) => {
@@ -1861,7 +1864,7 @@ app.post("/api/clients/:id/portal-link", (req, res) => {
   const clientId = String(req.params.id);
   const token = ensureClientPortalToken(db, clientId);
   addAuditLog(db, null, "human", currentUser(db, req)?.email || "operator", "client.portal_link_shared", { clientId });
-  res.json({ url: clientPortalUrl(token) });
+  res.json(clientLinkForStaff(clientPortalUrl(token)));
 });
 
 // Public (no auth): submit answers for an intake request.
