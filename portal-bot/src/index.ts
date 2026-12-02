@@ -18,6 +18,9 @@ import { readDraftCreated, type DraftCreatedRead } from "./draftCreated";
 import type { SubmitRecordRead } from "./adapters/submissionLedger";
 import { draftTenantKey } from "./draftSubmitGate";
 import { HUMAN_SUBMIT_OBSERVED_NOTE } from "./humanCapture";
+import { dropOpenWindow, noteOpenWindow, ownerLabel, projectFromOwner, trackFromOwner, type OpenWindowWhy } from "./openWindows";
+import { personWaitKind, type PersonWaitKind } from "../../shared/src/personWait";
+export { listOpenPortalWindows, type OpenPortalWindow } from "./openWindows";
 
 /** A draft-created page observed after a person's submit click, with the control they clicked and
  *  the tenant the page was on (draftSubmitGate.draftTenantKey — what the heal stamps, #330; "" when
@@ -343,6 +346,9 @@ interface StageOptions {
    *  slot a learn opens (backend repository prepareSubmission; never a person's verified page). Absent =
    *  never asked: the terminal-page gate refuses an information page as drift. */
   infoPageAuto?: import("./adapters/recipeAdapter").ReplayInfoPageAuto | null;
+  /** The run's sign-in PARKED for a person at a security code or CAPTCHA, window open (owner process
+   *  review 2026-12-01). Told once per run; the backend raises a staff alert. Recipe replays only. */
+  onPersonWait?: (wait: PersonWaitNotice) => void;
 }
 
 // Headed, guided-manual staging leaves the browser OPEN at the review screen so the human
@@ -359,9 +365,13 @@ const openStagingAdapters = new Map<string, import("./adapter").PortalAdapter>()
 // lost that way, 2026-11-23).
 const openWindowOwners = new Map<string, string>();
 const openWindowLeases = new Map<string, () => void>();
+// The login each profile's newest session signed in with: its site, and whether an account lease
+// was taken (a lease needs a user name and a site). Read by the open-windows list (openWindows.ts).
+const sessionLogins = new Map<string, { site: string; leased: boolean }>();
 
 /** The window on this profile is gone: stop tracking it and let its login go. */
 function forgetOpenWindow(userDataDir: string): void {
+  dropOpenWindow(userDataDir);
   openStagingAdapters.delete(userDataDir);
   openWindowOwners.delete(userDataDir);
   const release = openWindowLeases.get(userDataDir);
@@ -395,20 +405,23 @@ export async function beginPortalSession(opts: { userDataDir?: string; loginUrl?
   const site = accountSiteOf(opts.loginUrl, opts.userDataDir);
   const key = accountLeaseKey(opts.loginUrl, opts.username, opts.userDataDir);
   const waitMs = opts.waitMs ?? ACCOUNT_WAIT_MS;
-  const release = await acquireAccountLease(key, opts.userDataDir, waitMs, site);
+  const release = await acquireAccountLease(key, opts.userDataDir, waitMs, site, ownerLabel(opts.owner ?? ""));
   try {
     const dir = opts.userDataDir;
     if (dir && openStagingAdapters.has(dir) && !sameFiling(openWindowOwners.get(dir) ?? "", opts.owner ?? "")) {
       const deadline = Date.now() + Math.max(0, waitMs);
       while (openStagingAdapters.has(dir) && Date.now() < deadline) await new Promise((r) => setTimeout(r, Math.min(1000, Math.max(1, deadline - Date.now()))));
       if (openStagingAdapters.has(dir)) {
+        // The refusal names the job whose window it is (owner process review 2026-12-01).
+        const holder = ownerLabel(openWindowOwners.get(dir) ?? "");
         throw new AccountLeaseBusy(
-          `Timed out after ${Math.round(waitMs / 1000)}s waiting for the portal login to free up${site ? ` on ${site}` : ""}: a window is still open on this portal for a person to review another filing in, and starting this run would take it over (an unsaved application there would be lost). `
+          `Timed out after ${Math.round(waitMs / 1000)}s waiting for the portal login to free up${site ? ` on ${site}` : ""}: a window is still open on this portal for a person to review another filing in${holder ? ` (${holder})` : ""}, and starting this run would take it over (an unsaved application there would be lost). `
           + "This run was not started; retry it once that window is closed or that filing is marked submitted.",
         );
       }
     }
     await closePriorStagingBrowser(dir);
+    if (dir) sessionLogins.set(dir, { site, leased: Boolean(key) });
   } catch (err) {
     release();
     throw err;
@@ -513,9 +526,16 @@ export async function armSubmitCapture(
   } catch { /* watching is best-effort — a run must never fail because of it */ }
 }
 
-export function trackOpenAdapter(userDataDir: string, adapter: import("./adapter").PortalAdapter, owner = ""): void {
+export function trackOpenAdapter(userDataDir: string, adapter: import("./adapter").PortalAdapter, owner = "", why: OpenWindowWhy = "review", runId: string | null = null, pauseReason: string | null = null): void {
   openStagingAdapters.set(userDataDir, adapter);
   openWindowOwners.set(userDataDir, owner);
+  // THE OPEN-WINDOWS LIST (owner process review 2026-12-01): which job, why, since when, which login.
+  const login = sessionLogins.get(userDataDir);
+  noteOpenWindow(userDataDir, {
+    projectId: projectFromOwner(owner), track: trackFromOwner(owner), why,
+    ...(pauseReason ? { pauseReason } : {}),
+    site: login?.site ?? "", holdsLogin: login?.leased ?? false, runId: runId || null,
+  });
   // ADVERTISE THE REVIEW SESSION ON DISK. In-memory tracking dies with this process; the
   // window it is tracking does not. The marker is what stops the NEXT process reaping the
   // operator mid-filing (see reviewSession.ts).
@@ -634,6 +654,8 @@ async function runAdapter(
   let leaveBrowserOpen = false;
   // ...and whether that is a FAILED recipe step's window kept for the person's fix (no submit watch).
   let leftOpenForFix = false;
+  // The step pause a left-open window is kept for (mfa_captcha, fee_payment…), for the windows list.
+  let windowPause: string | null = null;
   // #281 — hold this run's portal login first (another run, or a person's open window, signed in
   // with the same login on this platform ends this run's session otherwise). Then re-staging the
   // same filing closes its previously left-open window so the profile lock is free to launch.
@@ -751,6 +773,7 @@ async function runAdapter(
     // backstop is already off (fillApplication disposes it before returning), so nothing blocks
     // that person's own clicks.
     if (stepPause && options.headless === false && !!options.userDataDir) leaveBrowserOpen = true;
+    windowPause = stepPause;
     // A RECIPE STEP THAT FAILED (or a replay that ran its steps and still stopped short of the review
     // page) KEEPS ITS WINDOW FOR THE PERSON TO FINISH (owner 2026-11-21: "the fix
     // screen was hit, I approved it, then it was still getting stuck"). Closing it threw away the one
@@ -860,10 +883,10 @@ async function runAdapter(
     if (leftOpenForFix && options.userDataDir) {
       // The person finishes the step the replay could not; their fixes are reported, never merged
       // here. No submit capture: a run that failed is not a staged filing (they mark it submitted).
-      trackOpenAdapter(options.userDataDir, adapter, owner);
+      trackOpenAdapter(options.userDataDir, adapter, owner, "fix", options.runId ?? null);
       try { await adapter.armFixCaptureAfterFailure?.(); } catch { /* best-effort */ }
     } else if (leaveBrowserOpen && options.userDataDir) {
-      trackOpenAdapter(options.userDataDir, adapter, owner);
+      trackOpenAdapter(options.userDataDir, adapter, owner, windowPause ? "paused" : "review", options.runId ?? null, windowPause);
       // WATCH FOR THE OPERATOR'S SUBMIT. This is the window they file in, and the page that
       // comes back after their click carries the record number the whole product keys on —
       // which until now a person read off the screen and typed into a form (~258
@@ -900,21 +923,66 @@ export async function stageWithRecipe(
   files: string[],
   options: StageOptions = {},
 ): Promise<Record<string, unknown>> {
-  return browserLimiter(() => runAdapter(new RecipeAdapter(recipe, fieldValues, docsByType, {
-    autoSubmit: options.autoSubmit, beforeUpload: options.beforeUpload,
-    runApproval: options.runApproval ?? null, runId: options.runId,
-    onProgress: options.onProgress,
-    owedAttachments: options.owedAttachments,
-    siteDraft: options.siteDraft,
-    draftSubmitStamp: options.draftSubmitStamp ?? null,
-    // The review page is handed to a person only when this caller watches for their submit (#333).
-    handOverReview: typeof options.onSubmitCaptured === "function",
-    stagedReview: options.stagedReview ?? null,
-    abortSignal: options.abortSignal ?? null,
-    stallTimeoutMs: options.stallTimeoutMs,
-    onHumanFixStep: options.onHumanFixStep,
-    infoPageAuto: options.infoPageAuto ?? null,
-  }), project, files, options));
+  return browserLimiter(async () => {
+    // A SIGN-IN PARKED AT A SECURITY CODE / CAPTCHA is listed as an open window and told to the caller
+    // (the backend's staff alert) the moment it parks; the entry goes when the sign-in moves on or
+    // the run ends (owner process review 2026-12-01).
+    const loginUrl = options.loginUrl ?? recipe.portalUrl;
+    const wait = personWaitReporter(`wait:${options.runId || `${project.id}:${Date.now()}`}`, {
+      projectId: project.id ?? null,
+      track: trackFromOwner(windowOwnerOf(project.id, { recipe })),
+      site: accountSiteOf(loginUrl, options.userDataDir),
+      holdsLogin: Boolean(accountLeaseKey(loginUrl, options.credential?.username, options.userDataDir)),
+      runId: options.runId ?? null,
+    }, options.onPersonWait);
+    try {
+      return await runAdapter(new RecipeAdapter(recipe, fieldValues, docsByType, {
+        autoSubmit: options.autoSubmit, beforeUpload: options.beforeUpload,
+        runApproval: options.runApproval ?? null, runId: options.runId,
+        onProgress: options.onProgress,
+        owedAttachments: options.owedAttachments,
+        siteDraft: options.siteDraft,
+        draftSubmitStamp: options.draftSubmitStamp ?? null,
+        // The review page is handed to a person only when this caller watches for their submit (#333).
+        handOverReview: typeof options.onSubmitCaptured === "function",
+        stagedReview: options.stagedReview ?? null,
+        abortSignal: options.abortSignal ?? null,
+        stallTimeoutMs: options.stallTimeoutMs,
+        onHumanFixStep: options.onHumanFixStep,
+        infoPageAuto: options.infoPageAuto ?? null,
+        onPersonWait: wait.start,
+        onPersonWaitEnd: wait.end,
+      }), project, files, options);
+    } finally {
+      wait.end();
+    }
+  });
+}
+
+/** What a caller hears when a run parks for a person: what for, since when (ms), how long the window
+ *  is held, and the login's site. Never a credential, never the portal's text. */
+export type PersonWaitNotice = { kind: PersonWaitKind; since: number; waitMs: number; site: string };
+
+/**
+ * A LIVE PARK, LISTED AND TOLD (owner process review 2026-12-01). `start` lists the run as an open
+ * window waiting for a person and tells `tell` once; `end` takes it off the list (idempotent). A
+ * notifier that throws never reaches the run.
+ */
+export function personWaitReporter(
+  key: string,
+  base: { projectId: string | null; track: string; site: string; holdsLogin: boolean; runId: string | null },
+  tell?: (wait: PersonWaitNotice) => void,
+): { start: (w: { kind: PersonWaitKind; since: number; waitMs: number }) => void; end: () => void } {
+  let told = false;
+  return {
+    start: (w) => {
+      noteOpenWindow(key, { ...base, why: "person_wait", waitKind: w.kind, since: new Date(w.since).toISOString() });
+      if (told) return;
+      told = true;
+      try { tell?.({ kind: w.kind, since: w.since, waitMs: w.waitMs, site: base.site }); } catch { /* a notifier never changes the outcome */ }
+    },
+    end: () => dropOpenWindow(key),
+  };
 }
 
 // CORRECTION CONTINUATION: reopen a SUSPENDED filing's correction form on the live portal.
@@ -1002,7 +1070,7 @@ export async function runCorrectionReopen(
       };
     } finally {
       if (leaveBrowserOpen && options.userDataDir) {
-        trackOpenAdapter(options.userDataDir, adapter, owner);
+        trackOpenAdapter(options.userDataDir, adapter, owner, "reopen", options.runId ?? null);
       } else {
         await adapter.close();
       }
@@ -1027,6 +1095,9 @@ export async function learnPortal(input: {
   encryptedStorageStatePath?: string;
   headless?: boolean;
   maxPages?: number;
+  /** The learn PARKED for a person at a security code or CAPTCHA, window open (owner process review
+   *  2026-12-01): told once per learn, the backend raises a staff alert. A signature park is not one. */
+  onPersonWait?: (wait: PersonWaitNotice) => void;
   /** Wall-clock cap for the page walk; the run stops itself rather than being abandoned. */
   budgetMs?: number;
   // docType → upload-ready file path (from the doc-splitting tools). Lets the learner
@@ -1117,14 +1188,35 @@ export async function learnPortal(input: {
   // message (phase "page" — the closed LearnProgress union is read by jobQueue's percent map),
   // so a parked run no longer looks like a hung one. Never a credential, never a name.
   const parkState: { last: { reason: string; waitMs: number } | null } = { last: null };
+  // A PARK AT A SECURITY CODE / CAPTCHA is listed as an open window and told (staff alert) — only a
+  // park holdForPerson named ("mfa_captcha: …"); a signature stop parks too and is not one. The entry
+  // goes at the next progress that is not a park (the walk moved on) and when the learn ends.
+  const learnWait = personWaitReporter(`wait:learn:${input.runId || `${input.project?.id ?? ""}:${Date.now()}`}`, {
+    projectId: input.project?.id ?? null,
+    track: "learn",
+    site: accountSiteOf(input.portalUrl, input.userDataDir),
+    holdsLogin: Boolean(accountLeaseKey(input.portalUrl, input.credential?.username, input.userDataDir)),
+    runId: input.runId ?? null,
+  }, input.onPersonWait);
+  let learnWaiting = false;
+  const onLearnProgress: typeof input.onProgress = input.onProgress || input.onPersonWait
+    ? (p) => {
+      if (learnWaiting && !/^Paused for a person/.test(String(p?.message ?? ""))) { learnWaiting = false; learnWait.end(); }
+      input.onProgress?.(p);
+    }
+    : undefined;
   const onPark = (info: { reason: string; waitMs: number }): void => {
     parkState.last = info;
+    if (/^mfa_captcha\b/.test(String(info?.reason ?? ""))) {
+      learnWaiting = true;
+      learnWait.start({ kind: personWaitKind(info.reason), since: Date.now(), waitMs: Math.max(0, Number(info.waitMs) || 0) });
+    }
     try { adapter.debug?.event({ type: "parked", reason: String(info.reason ?? "").slice(0, 200), waitMs: info.waitMs }); } catch { /* diagnostics are best-effort */ }
     try {
       input.onProgress?.({ phase: "page", pageCount: 0, maxPages: input.maxPages ?? 18, message: `Paused for a person: ${String(info.reason ?? "").slice(0, 200)}` });
     } catch { /* a notifier must never change the outcome */ }
   };
-  const adapter = new AutoLearnAdapter(input.portalName, input.planner, { parkMs: input.parkMs, credentialForUrl: input.credentialForUrl, noProgressBudgetMs: input.noProgressBudgetMs, maxPages: input.maxPages, budgetMs: input.budgetMs, docsByType: input.docsByType, beforeUpload: input.beforeUpload, uploadMode: input.uploadMode, policyProfile: input.policyProfile, bindableFields: input.bindableFields, onProgress: input.onProgress, onPark, equipment: input.equipment, certifiedAliases: input.certifiedAliases, contactIdentity: input.contactIdentity, siteContactIdentity: input.siteContactIdentity, siteIdentity: input.siteIdentity, targetRecordType: input.targetRecordType ?? null, allowFinalSubmit: input.allowFinalSubmit, hasBattery: input.hasBattery, allowConsentAccept: input.allowConsentAccept, continueDraft: input.continueDraft, signatureRequestApproval: input.signatureRequestApproval ?? null, runId: input.runId, infoPagePasses: input.infoPagePasses, infoPagePriorProgress: input.infoPagePriorProgress, infoPagePassUnavailable: input.infoPagePassUnavailable, reserveInfoPagePass: input.reserveInfoPagePass, onInfoPagePassed: input.onInfoPagePassed, infoPageProofValues: input.infoPageProofValues, infoPageAuto: input.infoPageAuto ?? null });
+  const adapter = new AutoLearnAdapter(input.portalName, input.planner, { parkMs: input.parkMs, credentialForUrl: input.credentialForUrl, noProgressBudgetMs: input.noProgressBudgetMs, maxPages: input.maxPages, budgetMs: input.budgetMs, docsByType: input.docsByType, beforeUpload: input.beforeUpload, uploadMode: input.uploadMode, policyProfile: input.policyProfile, bindableFields: input.bindableFields, onProgress: onLearnProgress, onPark, equipment: input.equipment, certifiedAliases: input.certifiedAliases, contactIdentity: input.contactIdentity, siteContactIdentity: input.siteContactIdentity, siteIdentity: input.siteIdentity, targetRecordType: input.targetRecordType ?? null, allowFinalSubmit: input.allowFinalSubmit, hasBattery: input.hasBattery, allowConsentAccept: input.allowConsentAccept, continueDraft: input.continueDraft, signatureRequestApproval: input.signatureRequestApproval ?? null, runId: input.runId, infoPagePasses: input.infoPagePasses, infoPagePriorProgress: input.infoPagePriorProgress, infoPagePassUnavailable: input.infoPagePassUnavailable, reserveInfoPagePass: input.reserveInfoPagePass, onInfoPagePassed: input.onInfoPagePassed, infoPageProofValues: input.infoPageProofValues, infoPageAuto: input.infoPageAuto ?? null });
   let tmpStatePath: string | undefined;
   let leaveOpen = false;
   // Hold the login (#281: the second sign-in of 2026-11-23 was a LEARN on another utility's tenant),
@@ -1243,10 +1335,11 @@ export async function learnPortal(input: {
     // Disarm the ceiling first: a run that finished must never have its browser closed out
     // from under a human who is being handed it at review.
     clearCeiling();
+    learnWait.end();
     // Keep a reached-review headed browser open for the human (tracked for cleanup); every other
     // path (login fail, headless/server, error, never-reached-review) closes to release the lock.
     if (leaveOpen && input.userDataDir) {
-      trackOpenAdapter(input.userDataDir, adapter, learnOwner);
+      trackOpenAdapter(input.userDataDir, adapter, learnOwner, "learn", input.runId ?? null);
     } else {
       await adapter.close();
     }
