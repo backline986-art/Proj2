@@ -6554,6 +6554,27 @@ export async function reopenCorrectionOnPortal(
   const scopeType: "ahj" | "utility" = targetType === "nem" ? "utility" : "ahj";
   const applicationNumber = text(target.application_number);
 
+  // A PERSON'S HOLD STOPS A REOPEN TOO (process review 2026-12-01). A reopen of a FILED track is the
+  // correction path — the one exception to "a filed track is never staged again": it opens THAT
+  // application (bound above by its number), never a new one, and the resubmit click stays human. A
+  // HELD track is different: a person said nothing runs on it, so nothing opens until they clear the
+  // hold. The one predicate's hold half, for the track this filing belongs to (its own tag, else every
+  // required track of its kind — an unknown never clears). Before any browser, run row or review item.
+  {
+    const required = requiredTracks(detail.project);
+    const tag = text(target.permit_type);
+    const candidates: SubmittalTrackType[] = (SUBMITTAL_TRACK_TYPES as string[]).includes(tag) && (targetType === "nem") === (tag === "nem")
+      ? [tag as SubmittalTrackType]
+      : targetType === "nem" ? ["nem"] : required.filter((t) => t !== "nem");
+    for (const t of candidates.length ? candidates : ["permit" as SubmittalTrackType]) {
+      const refused = trackStagingRefusal(db, projectId, t, required);
+      if (refused?.kind === "held") {
+        addAuditLog(db, projectId, "system", "correction reopen", "correction.reopen_refused_track_held", { correctionId, track: t, heldBy: refused.hold.setBy });
+        throw new HttpError(409, refused.sentence, trackStagingRefusalDetails(refused));
+      }
+    }
+  }
+
   // 2) RESOLVE THE PORTAL — the target's own URL first, else the track-scoped recipe's.
   //    WHOSE PORTAL? (resolution skeptic MF3: the same two-way predicate the stage uses.) The
   //    recipe is judged by track AND entity (recipeHostFit) — one that drives the other track's

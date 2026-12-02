@@ -35,7 +35,7 @@ import { auditVisionRelaxedAtStage, getProjectDetail, rerunQc, captureConfirmati
 import { auditOverrideRelaxedAtStage } from "./reviewerOverrides";
 import { parseJson } from "./json";
 import type { NextStep, ProjectRecord, StageDetail, SubmittalTrackType } from "../../shared/src/types";
-import { requiredTracks, SUBMITTAL_TRACK_TYPES, trackPermitTypes } from "./submittalTracks";
+import { requiredTracks, SUBMITTAL_TRACK_TYPES, trackPermitTypes, trackStagingRefusal, trackStagingRefusalDetails, type TrackStagingRefusal } from "./submittalTracks";
 import { nemFiledWithPermit } from "./utilityFilingLookup";
 import { stageForStatus } from "./projectStage";
 import { paymentNeededForRun } from "./feePause";
@@ -192,9 +192,26 @@ export function classHeldOutcome(db: AppDb, projectId: string): AutopilotBlocker
 // #664: a utility a person VERIFIED as filing inside the AHJ permit application has no NEM filing of
 // its own — a track-less run stages the permit track(s) only (an explicit NEM request is refused by
 // prepareSubmission, in words).
+// A HELD OR FILED TRACK IS NEVER ONE TO STAGE (process review 2026-12-01): the one predicate
+// (trackStagingRefusal) takes it out first, so it is never offered as "already staged — use the explicit
+// Stage action if a re-stage is intended". refusedTracksToStage says which, and why.
+export function wantedTracks(db: AppDb, project: ProjectRecord, requested?: SubmittalTrackType): SubmittalTrackType[] {
+  return requested ? [requested] : requiredTracks(project).filter((t) => t !== "nem" || !nemFiledWithPermit(db, project));
+}
+export function refusedTracksToStage(db: AppDb, project: ProjectRecord, requested?: SubmittalTrackType): Array<{ track: SubmittalTrackType; refusal: TrackStagingRefusal }> {
+  const required = requiredTracks(project);
+  return wantedTracks(db, project, requested).flatMap((t) => {
+    const refusal = trackStagingRefusal(db, project.id, t, required);
+    return refusal ? [{ track: t, refusal }] : [];
+  });
+}
+/** The Segment A blocker for a held / filed track: its own code (never relaunched by a resume). */
+export function refusedTrackBlocker(r: { refusal: TrackStagingRefusal }): AutopilotBlocker {
+  return { code: r.refusal.kind === "held" ? "track_held" : "track_filed", detail: r.refusal.sentence };
+}
 export function tracksToStage(db: AppDb, project: ProjectRecord, requested?: SubmittalTrackType): SubmittalTrackType[] {
-  const wanted = requested ? [requested] : requiredTracks(project).filter((t) => t !== "nem" || !nemFiledWithPermit(db, project));
-  return wanted.filter((t) => !trackAlreadyStaged(db, project.id, t));
+  const refused = new Set(refusedTracksToStage(db, project, requested).map((r) => r.track));
+  return wantedTracks(db, project, requested).filter((t) => !refused.has(t) && !trackAlreadyStaged(db, project.id, t));
 }
 
 /**
@@ -371,6 +388,9 @@ function autopilotStateOnce(db: AppDb, projectId: string): AutopilotState {
   const stageGateBlockers = stillToStage.length ? gateBlockersForTracks(db, project, facts.gate, stillToStage) : [];
   const heldTracks = new Set(stageGateBlockers.flatMap((b) => b.tracks));
   const freeTracks = stillToStage.filter((t) => !heldTracks.has(t));
+  // A PERSON'S HOLD on a track (trackStagingRefusal): said in its own words, live — never as "already
+  // staged or filed", and never with "stage again".
+  const personHolds = refusedTracksToStage(db, project).filter((r) => r.refusal.kind === "held");
   // AN ARCHIVED PROJECT FILES NOTHING (gates-proper C1 false-clear c): its next step already says
   // "nothing is asked of anyone", and an enabled Stage / Approve beside that is a contradiction.
   const stageDisabledReason = facts.archived
@@ -383,6 +403,8 @@ function autopilotStateOnce(db: AppDb, projectId: string): AutopilotState {
       ? "A staging / autopilot run is already in flight — wait for it to finish."
       : stageForStatus(project.status).index >= stageForStatus("submitted").index
         ? `The project is past Submit (${project.status.replaceAll("_", " ")}). Stage a remaining track from its track card if one still needs filing.`
+        : stillToStage.length === 0 && personHolds.length
+          ? personHolds.map((r) => r.refusal.sentence).join(" ")
         : stillToStage.length === 0
           ? "Every required track is already staged or filed — re-staging would open a duplicate draft. Submit the staged application(s) in the portal."
           : stageGateBlockers.length
@@ -484,9 +506,13 @@ function autopilotStateOnce(db: AppDb, projectId: string): AutopilotState {
       : [];
     const draftGaps = awaitingRun ? withoutCodeResearch(() => draftDocumentGaps(db, project, awaitingRun, awaitingTrack)) : [];
     const draftWord = awaitingTrack ? `${awaitingTrack} ` : "";
+    // A HELD OR FILED TRACK IS NEVER APPROVED (the one predicate): Approve & auto-submit starts its own
+    // run from the start of the application, so on a filed track it is a duplicate filing.
+    const approveTrackRefusal = awaitingRun && awaitingTrack ? trackStagingRefusal(db, projectId, awaitingTrack, requiredTracks(project)) : null;
     const approveRefusals = [
       facts.archived ? "the project is archived — restore it first" : "",
       !awaitingRun ? "no staged portal run is awaiting a submit" : "",
+      approveTrackRefusal ? approveTrackRefusal.sentence : "",
       blockers.length ? `the reviewer gate lists ${blockers.length} blocker(s)` : "",
       awaitingFacts && stagingFailedFor(awaitingFacts) ? `the ${awaitingFacts.track} staging run failed before the review screen` : "",
       reviewInfo.gapFillMissing.length ? `${reviewInfo.gapFillMissing.length} required portal field(s) have no project data — add them and re-stage` : "",
@@ -535,13 +561,15 @@ function autopilotStateOnce(db: AppDb, projectId: string): AutopilotState {
   // meanwhile") is kept, marked as the last run's, until a newer portal run supersedes it.
   const LIVE_CODES = new Set([
     "qc_fail", "pending_review", "reviewer_blocker", "historical_missing", "missing_document", "permit_path", "needs_client", "needs_ccb",
-    "payment_required", "operator_blocked", "stage_failed", "paused_for_human", "payment_needed", "not_pre_stage", "class_held",
+    "payment_required", "operator_blocked", "stage_failed", "paused_for_human", "payment_needed", "not_pre_stage", "class_held", "track_held", "track_filed",
   ]);
   const jobFinishedAt = job?.finished_at == null ? "" : String(job.finished_at);
   const runSinceJob = Boolean(run && jobFinishedAt && String(run.started_at ?? "") > jobFinishedAt);
   const unreproduced = lastRun?.blocked && !runSinceJob ? lastRun.blockers.filter((b) => !LIVE_CODES.has(String(b.code))) : [];
   const liveBlockers: AutopilotBlocker[] = [
     ...(operatorBlock ? [operatorBlock] : []),
+    // Only when nothing else is left to stage: a hold on one track does not block the others.
+    ...(stillToStage.length ? [] : personHolds.map(refusedTrackBlocker)),
     ...stagingFailed.map((t) => ({ code: "stage_failed", detail: `${t.track}: ${t.latestRun?.errorMessage || "the staging run failed before the review screen — see the run's debug bundle"}` })),
     ...(unpaid.length ? [{ code: "payment_required", detail: `Payment required before staging ${unpaid.map((t) => t.track).join(", ")}: this client bills per submission — collect it on the Payment screen, then mark it paid.` }] : []),
     // A late invoice holding this client's new filings (#199): the staging door's own 402, live.
@@ -645,7 +673,7 @@ export function maybeResumeAutopilot(db: AppDb, projectId: string, trigger = "a 
       // failed job: the operator resumes explicitly. `operator_blocked` likewise: the
       // operator stopped this project on purpose, and lifting the block is not a request
       // to have an unrelated upload relaunch a live portal run.
-      if ((result.blockers ?? []).some((b) => b?.code === "stage_failed" || b?.code === "paused_for_human" || b?.code === "payment_needed" || b?.code === "operator_blocked" || b?.code === "class_held")) return;
+      if ((result.blockers ?? []).some((b) => b?.code === "stage_failed" || b?.code === "paused_for_human" || b?.code === "payment_needed" || b?.code === "operator_blocked" || b?.code === "class_held" || b?.code === "track_held" || b?.code === "track_filed")) return;
       // Carry the original run's track — a resume of an NEM-track run must not
       // restage the default track — and its ORIGIN, so the root's origin rides the chain.
       const payload = parseJson<{ track?: string; origin?: unknown } | null>(job.payload == null ? null : String(job.payload), null);
@@ -705,7 +733,18 @@ export async function runAutopilotSegmentA(
   // electrical one. The check is now "has THIS track already reached the portal", which
   // keeps the anti-duplicate guarantee while letting the other tracks run.
   const currentStatus = String(db.get<Row>("SELECT status FROM projects WHERE id = ?", [projectId])?.status ?? "");
-  const pendingTracks = tracksToStage(db, getProjectDetail(db, projectId).project, track);
+  const entryProject = getProjectDetail(db, projectId).project;
+  // A HELD OR FILED TRACK (trackStagingRefusal) is a per-track skip with its own blocker — never a
+  // project-wide stop (NEM is first in the list; the permits after it still stage), and never "use the
+  // explicit Stage action": that action refuses it too.
+  const refusedBlockers = refusedTracksToStage(db, entryProject, track).map(refusedTrackBlocker);
+  const pendingTracks = tracksToStage(db, entryProject, track);
+  if (pendingTracks.length === 0 && refusedBlockers.length) {
+    const msg = refusedBlockers.map((b) => b.detail).join(" ");
+    logger.info("autopilot", "Segment A skipped — every track left is held or filed", { project: projectId, track: track ?? "all", codes: refusedBlockers.map((b) => b.code).join(",") });
+    addAuditLog(db, projectId, "system", "autopilot", "autopilot.blocked", { track: track ?? null, blockers: refusedBlockers });
+    return { blocked: true, blockers: refusedBlockers, message: msg, state: getAutopilotState(db, projectId) };
+  }
   if (pendingTracks.length === 0) {
     const msg = track
       ? `The ${track} track is already staged to the portal, so autopilot will not re-stage it. Use the explicit Stage action if a re-stage is intended.`
@@ -745,7 +784,8 @@ export async function runAutopilotSegmentA(
   // on one profile directory collide.
   const staged: SubmittalTrackType[] = [];
   const skipped: SubmittalTrackType[] = [];
-  const trackBlockers: AutopilotBlocker[] = [];
+  // The held / filed tracks found at entry are this run's per-track blockers from the start.
+  const trackBlockers: AutopilotBlocker[] = [...refusedBlockers];
   for (const t of pendingTracks) {
     // RE-CHECK AT THE MOMENT OF STAGING, not only at the start. pendingTracks was computed
     // before QC, the package build and every earlier track's live portal run (minutes each),
@@ -769,6 +809,15 @@ export async function runAutopilotSegmentA(
       await prepareSubmission(db, projectId, t, /* autoSubmit */ false);
     } catch (err) {
       if (err instanceof HttpError && err.status === 409) {
+        // HELD OR FILED WHILE THIS RUN WAS UNDER WAY (the one predicate, asked by prepareSubmission): a
+        // per-track skip with its own code, never a project-wide stop and never "stage it again".
+        const refusedDetails = (err.details ?? {}) as { trackHeld?: unknown; submittedAndTracked?: unknown };
+        if (refusedDetails.trackHeld || refusedDetails.submittedAndTracked) {
+          const blocker: AutopilotBlocker = { code: refusedDetails.trackHeld ? "track_held" : "track_filed", detail: err.message };
+          trackBlockers.push(blocker);
+          addAuditLog(db, projectId, "system", "autopilot", "autopilot.blocked", { track: t, blockers: [blocker] });
+          continue;
+        }
         const blockers = blockersFromHttpError(err).map((b) => ({ ...b, detail: `${t}: ${b.detail}` }));
         addAuditLog(db, projectId, "system", "autopilot", "autopilot.blocked", { track: t, blockers });
         // A PER-JOB PORTAL QUESTION HOLDS ONLY THE TRACK WHOSE RECIPE ASKS IT (dryrun-0928 B2). The
@@ -867,6 +916,9 @@ export async function runAutopilotApproval(
   if (!run) {
     throw new HttpError(409, "No staged portal run is awaiting submission for this project/track.");
   }
+  // A HELD OR FILED TRACK IS NEVER APPROVED (the one predicate) — before any approval is recorded.
+  const approvalRefusal = runTrack ? trackStagingRefusal(db, projectId, runTrack, requiredTracks(project)) : null;
+  if (approvalRefusal) throw new HttpError(409, approvalRefusal.sentence, trackStagingRefusalDetails(approvalRefusal));
   const runId = String(run.id);
   const portalProfileId = run.portal_profile_id == null ? null : String(run.portal_profile_id);
 
