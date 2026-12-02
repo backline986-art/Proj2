@@ -2894,6 +2894,21 @@ export function tagUploadControls(markedNear?: unknown): UploadSlot[] {
   const STATUS_WORD = /^(pending|required|optional|not\s+(yet\s+)?(submitted|received|uploaded|provided|attached)|missing|outstanding|incomplete|complete[d]?|received|accepted|rejected|submitted|awaiting(\s+\w+)?|in\s+review|n\/?a|status|none)$/i;
   const REQUIRED_STATUS = /^(pending|required|not\s+(yet\s+)?(submitted|received|uploaded|provided|attached)|missing|outstanding|incomplete|awaiting(\s+\w+)?)$/i;
   const NOT_A_NAME = /^(file\s*types?|accepted\s*(file\s*)?(types?|formats?)|max(imum)?\s*(file\s*)?size|\d+[.)]?|[\W_]*)$|^\(.*\)$/i;
+  // A PAGE LEGEND'S "Required" IS NO SLOT'S STATUS (PR #395 re-check, Q3). "<p><span>*</span>
+  // Required</p>" above a flat panel's optional slot gave its "Required" chunk to the slot as a status
+  // word. A chunk inside an element laid out as its own block (display not inline) whose whole text is
+  // an asterisk plus notation words only ("* Required", "* = required", "* indicates a required
+  // field") is the form's notation, never this slot's - the same reading requiredMarkNearInPage skips.
+  const LEGEND_SENTENCE = /^[\s=:\-]*(?:(?:indicates?|denotes?|means|is|are|=)\s+)?(?:an?\s+)?(?:required|mandatory)(?:\s+(?:fields?|items?|information|questions?|documents?|entries))?[\s.:!]*$/i;
+  function inLegendSentence(p: Element): boolean {
+    let e: Element | null = p;
+    for (let i = 0; e && i < 3; i++, e = e.parentElement) {
+      const t = (e.textContent || "").replace(/\s+/g, " ").trim();
+      if (t.length > 80) return false;
+      if (t.indexOf("*") >= 0 && !/^inline/.test(getComputedStyle(e).display) && LEGEND_SENTENCE.test(t.replace(/\*/g, " "))) return true;
+    }
+    return false;
+  }
   function requirementRow(el: Element): { heading: string; required: boolean } | null {
     const CONTROL = "input, select, textarea, button";
     const UPLOADS = 'input[type="file"], [data-al-upl]';
@@ -2907,7 +2922,7 @@ export function tagUploadControls(markedNear?: unknown): UploadSlot[] {
       const walker = document.createTreeWalker(node, 4 /* SHOW_TEXT */);
       for (let t = walker.nextNode(); t; t = walker.nextNode()) {
         const p = (t as Text).parentElement;
-        if (!p || p.closest(`${CONTROL}, ${UNPAINTED}, th, thead`) || hiddenApartFrom(p, el)) continue;
+        if (!p || p.closest(`${CONTROL}, ${UNPAINTED}, th, thead`) || hiddenApartFrom(p, el) || inLegendSentence(p)) continue;
         if (beforeEl && (t.compareDocumentPosition(el) & FOLLOWING) === 0) break;
         const s = (t.textContent || "").replace(/\s+/g, " ").trim();
         if (s) out.push(s);

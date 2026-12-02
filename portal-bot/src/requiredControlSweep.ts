@@ -112,7 +112,17 @@ export function controlReadsUnanswered(el: Element): boolean {
  *     repeats the caption bare stays inside the block;
  *   - a block whose text says "optional" is not required, whatever marker it carries; a block whose
  *     text is notation talk ("indicates", "required field(s)", "asterisk", "denotes", "marked with",
- *     "means required", "all fields") is a legend, never a marker.
+ *     "means required", "all fields", "= required", or opens with "* Required") is a legend, never a
+ *     marker;
+ *   - A LEGEND SENTENCE IS NOT TEXT EITHER (PR #395 re-check, Q3). In a flat panel - "<p><span>*</span>
+ *     = required</p><label>Additional Documents</label><input type=file>", no wrapper per slot - the
+ *     slot's first block with text is the panel, so the legend sat INSIDE its heading and its "*" read
+ *     as the slot's own marker. So an element laid out as a block of its own (display not inline)
+ *     whose whole text is an asterisk plus notation words only ("* Required", "* = required", "*
+ *     indicates a required field", "* Mandatory") is skipped with everything in it, like a face: it
+ *     gives the heading no words and the slot no marker. An INLINE "* Required" badge beside the
+ *     heading ("<label>Doc</label><span>* Required</span>") is the slot's own marker and still counts,
+ *     as does a star-less "Required" / "(required)" leaf.
  * When unsure, false: the slot is left as the page's other readings say, for a person.
  *
  * SELF-CONTAINED ON PURPOSE, like controlReadsUnanswered: the sweep embeds its source and the upload
@@ -158,7 +168,11 @@ export function requiredMarkNearInPage(el: Element): boolean {
       if (parentSkipped || own.indexOf(m) >= 0 || faces.indexOf(m) >= 0
         || /^(script|style|template|noscript|option|select|textarea|button)$/.test(tg)
         || m.getAttribute("role") === "button"
-        || getComputedStyle(m).display === "none") skipped.add(m);
+        || getComputedStyle(m).display === "none") { skipped.add(m); continue; }
+      // A legend sentence laid out as its own block: an asterisk plus notation words only.
+      const mt = String(m.textContent || "").replace(/\s+/g, " ").trim();
+      if (mt.length <= 80 && mt.indexOf("*") >= 0 && !/^inline/.test(getComputedStyle(m).display)
+        && /^[\s=:\-]*(?:(?:indicates?|denotes?|means|is|are|=)\s+)?(?:an?\s+)?(?:required|mandatory)(?:\s+(?:fields?|items?|information|questions?|documents?|entries))?[\s.:!]*$/i.test(mt.replace(/\*/g, " "))) skipped.add(m);
     }
     let text = "";
     const walker = (anc.ownerDocument || document).createTreeWalker(anc, 4);
@@ -176,7 +190,7 @@ export function requiredMarkNearInPage(el: Element): boolean {
       for (let i = 0; i < words.length; i++) if (heading.indexOf(words[i]) < 0) return false;
     }
     if (/\boptional\b/i.test(text)) return false;
-    if (/asterisk|marked with|indicat|denote|all fields|means required|required\s+fields?\b/i.test(text)) return false;
+    if (/asterisk|marked with|indicat|denote|all fields|means required|required\s+fields?\b|=\s*required\b|^\W*\*\s*[:\-]?\s*required\b/i.test(text)) return false;
     if (anc.getAttribute("aria-required") === "true") return true;
     for (let i = 0; i < all.length; i++) {
       const m = all[i] as HTMLElement;
@@ -185,7 +199,9 @@ export function requiredMarkNearInPage(el: Element): boolean {
       const hook = `${m.getAttribute("data-test-role") || ""} ${typeof m.className === "string" ? m.className : ""}`;
       const leaf = m.children.length === 0;
       const lt = leaf ? String(m.textContent || "").replace(/\s+/g, " ").trim() : "";
-      const mark = (leaf && (lt === "*" || /^\(?required\)?$/i.test(lt)))
+      // "*", "Required", "(required)", or an inline "* Required" badge (a block legend sentence of the
+      // same words was skipped above, so one that reaches here sits beside the heading).
+      const mark = (leaf && (lt === "*" || /^\*?\s*\(?required\)?\s*\*?$/i.test(lt)))
         || /\brequired[-_]?(indicator|marker|mark|asterisk|star)\b/i.test(hook)
         || (tg === "abbr" && /required/i.test(m.getAttribute("title") || ""))
         || (leaf && lt.length <= 200 && /\S\s*\*$/.test(lt));
@@ -520,6 +536,22 @@ const sweepInPage = (
     // How the page captions a control, and the name it is reported under. One reading, shared by
     // the report and by `handed` (a complaint's runner-up must be named as the report names it,
     // or a caller cannot tell it from a held slot).
+    // A BOX'S TEXT WITHOUT THE PAGE'S LEGEND (PR #395 re-check, Q3). In a flat panel the one
+    // container a control sits in may also hold the form's legend - "<p><span>*</span> Required</p>"
+    // or "* = required" - and its "*" read as this control's asterisk. A descendant laid out as its own
+    // block (display not inline) whose whole text is an asterisk plus notation words only is the
+    // form's notation: dropped here, the same reading requiredMarkNearInPage skips. An inline
+    // "* Required" badge beside a caption stays.
+    const LEGEND_SENTENCE = /^[\s=:\-]*(?:(?:indicates?|denotes?|means|is|are|=)\s+)?(?:an?\s+)?(?:required|mandatory)(?:\s+(?:fields?|items?|information|questions?|documents?|entries))?[\s.:!]*$/i;
+    const legendFree = (box: HTMLElement): string => {
+      let t = box.innerText || "";
+      for (const e of Array.from(box.querySelectorAll("*")) as HTMLElement[]) {
+        const et = (e.innerText || "").replace(/\s+/g, " ").trim();
+        if (!et || et.length > 80 || et.indexOf("*") < 0 || /^inline/.test(getComputedStyle(e).display)) continue;
+        if (LEGEND_SENTENCE.test(et.replace(/\*/g, " "))) t = t.replace(e.innerText || "", " ");
+      }
+      return t.replace(/\s+/g, " ").trim();
+    };
     const captionOf = (el: HTMLElement): { labelText: string; containerText: string } => {
       const id = el.getAttribute("id") || "";
       const forLbl = id ? document.querySelector(`label[for="${CSS.escape(id)}"]`) : null;
@@ -539,7 +571,7 @@ const sweepInPage = (
       // whatever element it happens to be written in.
       const container = el.closest('[class*="form-group"], [class*="field"], [class*="row"], li, tr, dd, p, div');
       const ownsOne = !!container && container.querySelectorAll("input, select, textarea").length === 1;
-      const containerText = ownsOne ? ((container as HTMLElement).innerText || "").replace(/\s+/g, " ").trim() : "";
+      const containerText = ownsOne ? legendFree(container as HTMLElement) : "";
       return { labelText, containerText };
     };
     const nameOf = (el: HTMLElement): string => {
@@ -680,7 +712,8 @@ const sweepInPage = (
       let cont: HTMLElement | null = members[0].parentElement;
       while (cont && cont !== document.body && !members.every((r) => cont!.contains(r))) cont = cont.parentElement;
       if (!cont || cont === document.body) continue;
-      const text = (cont.innerText || "").replace(/\s+/g, " ").trim();
+      // Without the page's legend (legendFree): its "*" is no question's asterisk.
+      const text = legendFree(cont);
       // Required by the markup too (#362): a member's own `required` / aria-required, or its
       // radiogroup's. A required "ready to submit?" group with no asterisk read as a clean page,
       // and the stamped draft Submit was clicked past it.

@@ -318,6 +318,38 @@ check("tagger: a slot with its own '*' beside the page legend IS required", (awa
 await sp.setContent(still(`<main><div class="slot"><div><label>Extra Photos (optional)</label><span class="text-danger"> * </span></div><div><input type="file" id="f1"></div></div></main>`));
 check("tagger: '(optional)' in the slot's label wins over a '*' in its block", (await tagged())[0]?.required === false, JSON.stringify(await tagged()));
 
+// (3b) PR #395 re-check Q3: a FLAT panel (no wrapper per slot) whose legend reads "* Required",
+// "* = required", "* required" or "<span>*</span><span>Required</span>": the slot's heading block holds
+// the legend, and the legend's "*" / "Required" must give the optional slot or question nothing.
+const FLAT_LEGENDS = [
+  `<p class="hint"><span class="text-danger">*</span> Required</p>`,
+  `<p class="hint"><span class="text-danger">*</span> = required</p>`,
+  `<div class="hint">* required</div>`,
+  `<p class="hint"><span class="text-danger">*</span><span>Required</span></p>`,
+];
+for (const legend of FLAT_LEGENDS) {
+  const shown = legend.replace(/<[^>]+>/g, "").trim();
+  await sp.setContent(still(`<main><div class="panel">${legend}<label>Additional Documents</label> <input type="file" id="f1"></div></main>`));
+  const t = await tagged();
+  check(`MUST-EXCLUDE tagger: optional "Additional Documents" in a flat panel with legend "${shown}" is NOT required`, t.length === 1 && t[0].required === false, JSON.stringify(t));
+  const s = await sweepEmptyRequiredControls(sp);
+  check(`MUST-EXCLUDE sweep: the same slot is not a required blank ("${shown}")`, s.empty.length === 0, JSON.stringify(s.empty));
+  for (const own of [false, true]) {
+    await sp.setContent(still(`<main><div class="panel">${legend}<div>Would you like a paper copy mailed?</div>${own ? '<div class="opts">' : ""}<input type="radio" name="paper" id="p1"><label for="p1">Yes</label><input type="radio" name="paper" id="p2"><label for="p2">No</label>${own ? "</div>" : ""}</div></main>`));
+    const r = await sweepEmptyRequiredControls(sp);
+    check(`MUST-EXCLUDE sweep: an optional Yes/No question beside legend "${shown}"${own ? " (options in their own div)" : ""} is not a required blank`, r.empty.length === 0, JSON.stringify(r.empty));
+  }
+}
+// MUST-PASS: the slot's OWN marker beside such a legend still counts: its own "*", or an inline
+// "* Required" badge beside its heading (a per-slot badge, not the page's notation).
+await sp.setContent(still(`<main><div class="panel">${FLAT_LEGENDS[1]}<label>Signed Authorization Form</label><span class="text-danger"> * </span> <input type="file" id="f1"></div></main>`));
+check("MUST-PASS tagger: a flat-panel slot with its own '*' beside a '* = required' legend IS required", (await tagged())[0]?.required === true, JSON.stringify(await tagged()));
+await sp.setContent(still(`<main><div class="slot"><div><label>Signed Authorization Form</label> <span class="badge">* Required</span></div><div><input type="file" id="f1"></div></div></main>`));
+check("MUST-PASS tagger: an inline '* Required' badge beside the slot's heading IS its marker", (await tagged())[0]?.required === true, JSON.stringify(await tagged()));
+await sp.setContent(still(`<main><div class="panel">${FLAT_LEGENDS[0]}<div>Is the meter inside a locked area? <span class="text-danger">*</span></div><div class="opts"><input type="radio" name="lk" id="l1"><label for="l1">Yes</label><input type="radio" name="lk" id="l2"><label for="l2">No</label></div></div></main>`));
+const ownQ = await sweepEmptyRequiredControls(sp);
+check("MUST-PASS sweep: a question with its own '*' beside a '* Required' legend IS a required blank", ownQ.empty.some((e) => /locked area/i.test(e.name)), JSON.stringify(ownQ.empty));
+
 // (4a) a required Yes/No group whose inputs are display:none, answered through sibling <label for> faces.
 const hiddenRadios = (star: boolean, checked: boolean, sectionHidden = false): string => `<form id="frm"><div class="sec"${sectionHidden ? ' style="display:none"' : ""}>
   <div class="row"><div>Is there a back-up generator?${star ? ' <span class="text-danger">*</span>' : ""}</div>
