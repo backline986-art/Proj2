@@ -1761,11 +1761,37 @@ function hasAnyText(value: string, patterns: RegExp[]): boolean {
 /** A receipt of something WE sent, said in the subject ("Corrections Upload Accepted", "Permit
  *  Request Submission Received"). */
 const MBOX_RECEIPT_SUBJECT = /\b(?:upload|submission|submittal|resubmittal|request|application|documents?)\s+(?:has\s+been\s+|was\s+)?(?:received|accepted)\b/i;
-/** A receipt that also says a correction is still owed is not only a receipt. */
-const MBOX_RECEIPT_EXCEPT = /\b(?:corrections?|revisions?)\s+(?:are\s+|is\s+)?(?:still\s+)?(?:required|needed|requested|outstanding)\b|\bdeficienc|\bnot\s+approved\b|\b(?:was|has\s+been|is)\s+rejected\b|\bresubmit(?:tal)?\s+(?:is\s+)?required\b/i;
-/** A fee asked for NOW ("Payment request", "Ready for payment", "balance due") — not a fee a
- *  receipt says will be asked for later ("we will email you instructions to pay intake fees"). */
-const MBOX_FEE_DUE_NOW = /\b(?:payment\s+request|ready\s+for\s+payment|payment\s+(?:is\s+)?(?:due|required)|balance\s+due|amount\s+due|invoice|pay\s+online|fees?\s+(?:is\s+|are\s+)?(?:now\s+)?(?:due|owed|outstanding|payable))\b/i;
+/** Words in a receipt's BODY that say more than "received": a correction, a denial or return, a
+ *  missing item, a fee to pay (Helm's review of #468). Read sentence by sentence; a sentence about
+ *  later or a maybe ("If we need more information, we will send a list"; "A plan reviewer will
+ *  evaluate your checksheet responses"; "we will email you instructions to pay intake fees") says
+ *  nothing more. */
+const MBOX_RECEIPT_MORE = /\b(?:corrections?|deficien\w*|rejected|revise|resubmit\w*|revisions?|review\s+comments|plan\s+check\s+comments|check\s?sheets?|denied|disapproved|not\s+approved|returned|failed|incomplete|missing|provide|please\s+(?:upload|submit|resubmit)|required\s+documents?|additional\s+information|more\s+information|cannot\s+process|on\s+hold|hold|fees?|payment|invoice|pay)\b/i;
+const MBOX_RECEIPT_LATER = /\b(?:if|should|may|might|whether|when|once|after|will|would)\b/i;
+const SENTENCES = /(?<=[.!?;])\s+|\n+/;
+
+/** Does a receipt's body (its newest message, WITHOUT the subject) say anything but "received"? */
+function receiptSaysMore(newest: string): boolean {
+  return String(newest || "")
+    .split(SENTENCES)
+    .some((sentence) => {
+      const m = MBOX_RECEIPT_MORE.exec(sentence);
+      return (Boolean(m) && !MBOX_RECEIPT_LATER.test(sentence.slice(0, m!.index))) || Boolean(stopNoticeOf(sentence));
+    });
+}
+
+/** Does every missing-item word sit in a sentence about LATER ("Once your system is installed and
+ *  inspected, please upload ...")? Only then does a stated approval outrank it (Helm's review of #468). */
+const MBOX_MISSING_ITEM = /\b(?:missing|incomplete|provide|please\s+upload|please\s+submit|required\s+documents?|additional\s+information|more\s+information|cannot\s+process|hold)\b/i;
+const MBOX_LATER_LEAD = /\b(?:once|after|when)\b/i;
+function missingItemsAllLater(text: string): boolean {
+  return String(text || "")
+    .split(SENTENCES)
+    .every((sentence) => {
+      const m = MBOX_MISSING_ITEM.exec(sentence);
+      return !m || MBOX_LATER_LEAD.test(sentence.slice(0, m.index));
+    });
+}
 /** An approval stated outright ("System Design Approved", "your design is approved"). */
 const MBOX_APPROVAL_STATED = /\b(?:is|are|has\s+been|have\s+been|was|were)\s+(?:now\s+)?approved\b|\b(?:design|application|plans?|permit|interconnection)\s+approved\b/i;
 /** Words that say an email is about a filing at all, for a correction or stop that carries no solar word. */
@@ -1774,7 +1800,7 @@ const MBOX_FILING_WORDS = /\b(?:application|permit|project|record|plans?|drawing
  *  else its subject says). */
 export const MBOX_RECEIPT_STATUS_LABEL = "Submission received";
 
-function classifyMboxBucket(value: string, parts: { askText: string; subject: string } = { askText: value, subject: "" }): { bucket: MboxEmailBucket; workflow: MboxExtractedLearningRecord["workflow"]; confidence: number; stop?: StopNoticeKind; receipt?: boolean } {
+function classifyMboxBucket(value: string, parts: { askText: string; subject: string; newest: string } = { askText: value, subject: "", newest: value }): { bucket: MboxEmailBucket; workflow: MboxExtractedLearningRecord["workflow"]; confidence: number; stop?: StopNoticeKind; receipt?: boolean } {
   const lower = value.toLowerCase();
   const nem = /\b(nem|net meter|net-meter|interconnection|powerclerk|pto|permission to operate|customer generation|utility application|export|meter photo|inverter settings)\b/i.test(value);
   const permit = /\b(permit|building|electrical|inspection|inspector|plans examiner|ahj|jurisdiction|devhub|projectdox|epermitting|accela|energov)\b/i.test(value);
@@ -1808,9 +1834,10 @@ function classifyMboxBucket(value: string, parts: { askText: string; subject: st
   if (!solarSignal && !((stop || correction) && MBOX_FILING_WORDS.test(value))) return { bucket: "spam_irrelevant", workflow, confidence: 0.96 };
   // 1. A STOP FOR A PERSON: withdrawn / cancelled / void, a failed inspection, an expiring permit.
   if (stop) return { bucket: "stop_notice", workflow: permitOr(workflow), confidence: 0.88, stop };
-  // 2. A RECEIPT OF WHAT WE SENT, said in the subject, that asks for nothing, owes no correction and
-  //    asks for no fee now. Its subject's own "Corrections" is the upload's name, not a new request.
-  if (MBOX_RECEIPT_SUBJECT.test(parts.subject) && !askedNow && !MBOX_RECEIPT_EXCEPT.test(parts.askText) && !MBOX_FEE_DUE_NOW.test(parts.askText)) {
+  // 2. A RECEIPT OF WHAT WE SENT, said in the subject, whose body says nothing but "received" (no
+  //    correction, denial, return, missing item or fee to pay now).
+  //    The SUBJECT's own word is excused ("Corrections Upload Accepted"), never the body's.
+  if (MBOX_RECEIPT_SUBJECT.test(parts.subject) && !askedNow && !receiptSaysMore(parts.newest)) {
     return { bucket: "status_update", workflow: permitOr(workflow), confidence: 0.8, receipt: true };
   }
   // 3. A correction outranks a fee or an inspection the same letter mentions.
@@ -1822,7 +1849,7 @@ function classifyMboxBucket(value: string, parts: { askText: string; subject: st
   // An approval stated outright beats an ask that is not a present ask ("Once your system is installed
   // and inspected, please upload ..."): a design approval is not a request for information. A present
   // ask ("approved; please upload the signed form") still reads as the request it always did.
-  if (MBOX_APPROVAL_STATED.test(parts.askText) && !emailAsksForInformation(parts.askText, { afterIsConditional: true })) {
+  if (MBOX_APPROVAL_STATED.test(parts.askText) && !emailAsksForInformation(parts.askText, { afterIsConditional: true }) && missingItemsAllLater(parts.askText)) {
     if (nem) return { bucket: "nem_approval", workflow: workflow === "permit" ? "both" : "nem", confidence: 0.88 };
     if (permit) return { bucket: "permit_approval", workflow: workflow === "nem" ? "both" : "permit", confidence: 0.88 };
   }
@@ -1837,7 +1864,7 @@ function classifyMboxBucket(value: string, parts: { askText: string; subject: st
 
 /** Test hook: the bucket, workflow and stop kind of one message's text (pure). */
 export function classifyMboxBucketForTest(combined: string, subject: string, newestMessage: string) {
-  return classifyMboxBucket(combined, { askText: `${subject}\n${newestMessage}`, subject });
+  return classifyMboxBucket(combined, { askText: `${subject}\n${newestMessage}`, subject, newest: newestMessage });
 }
 
 /**
@@ -2000,7 +2027,7 @@ function buildMboxLearningRecord(input: {
 }): { record: MboxExtractedLearningRecord; state: string; portalName: string } {
   // What this email asks is read from its newest message only, never the quoted history or footer.
   const askText = `${input.subject}\n${currentMessageText(input.body)}`;
-  const bucket = classifyMboxBucket(input.combined, { askText, subject: input.subject });
+  const bucket = classifyMboxBucket(input.combined, { askText, subject: input.subject, newest: currentMessageText(input.body) });
   const utility = input.defaults.utility || inferUtility(input.combined);
   const jurisdiction = input.defaults.ahj || inferAhj(input.combined);
   const state = input.defaults.state || inferState(input.combined, jurisdiction, utility);

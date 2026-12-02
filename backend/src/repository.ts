@@ -4995,7 +4995,9 @@ export function emailStatusText(message: ClassifiedMboxMessage): string {
     return [
       `Email bucket: ${message.record.type}`,
       message.record.workflow ? `Workflow: ${message.record.workflow}` : "",
-      `Status: ${message.record.statusLabel}`,
+      // A stop's label is a NOTICE line, not a "Status:" field: a labelled status is read for a stop
+      // only by its stated value (permitMonitor.stopNoticeOf), which a label sentence is not.
+      receipt ? `Status: ${message.record.statusLabel}` : `Notice: ${message.record.statusLabel}`,
       receipt ? "Agency receipt: what was sent is received and goes on in review." : `Subject: ${redactEmailSubject(message)}`,
     ].filter(Boolean).join("\n").slice(0, 5000);
   }

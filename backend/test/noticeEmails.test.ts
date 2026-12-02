@@ -193,6 +193,71 @@ await check("the client is told each stop in words, on the track it is on", () =
 });
 
 // ---------------------------------------------------------------------------------------------
+// 3b. Helm's review of #468: each row measured against main, as a MUST-EXCLUDE.
+// ---------------------------------------------------------------------------------------------
+const readEmail = async (subject: string, body: string, from = "permits@agency.example.gov"): Promise<Reading> => {
+  const one = `From x@x Mon Jan 1 00:00:00 2026\nFrom: ${from}\nSubject: ${subject}\nDate: Mon, 1 Jun 2026 10:00:00 -0700\n\n${body}\n`;
+  const { messages: [m] } = await classifyMboxMessages({ mboxText: one, sourceLabel: "probe" });
+  return readingOf(m);
+};
+await check("MUST-EXCLUDE (review 1): a receipt subject never hides a correction, denial or return in the body", async () => {
+  for (const [subject, body] of [
+    ["Permit 25-0042 Corrections Upload Accepted", "Your uploaded documents for permit 25-0042 were accepted. A new checksheet was issued in the second review cycle."],
+    ["Permit 25-0042 Corrections Upload Accepted", "Your uploaded documents for permit 25-0042 were accepted. The reviewer has additional corrections; see the plan check comments."],
+    ["Permit Application Received", "Your solar permit application was received. The application was denied by the plans examiner."],
+    ["Resubmittal Received", "Your resubmittal for solar permit 25-0042 was received. The plans were disapproved."],
+    ["Submittal received", "Your solar permit submittal has been returned to the applicant for changes."],
+  ] as const) {
+    const r = await readEmail(subject, body);
+    assert.ok(!(r.outcome === "waiting" && r.label === "In review"), `${subject} / ${body} -> ${JSON.stringify(r)}`);
+    assert.ok(!POSITIVE.has(r.outcome), `${body} -> ${r.outcome}`);
+  }
+});
+await check("MUST-EXCLUDE (review 1, should-fix): a receipt that asks for a fee before review keeps the fee ask", async () => {
+  for (const body of [
+    "Your solar permit application was received. Payment of the plan review fee of $150 is required before review begins.",
+    "Your solar permit application was received. You must pay the intake fee before we start review.",
+  ]) {
+    const r = await readEmail("Application Received", body);
+    assert.equal(r.bucket, "fee_request", `${body} -> ${JSON.stringify(r)}`);
+    assert.ok(!POSITIVE.has(r.outcome), `${body} -> ${r.outcome}`);
+  }
+});
+await check("MUST-PASS (review 1): the plain receipts still read as received, in review", async () => {
+  assert.deepEqual(readings.get("Portland corrections accepted"), EXPECTED["Portland corrections accepted"]);
+  assert.deepEqual(readings.get("Portland submission received"), EXPECTED["Portland submission received"]);
+});
+await check("MUST-EXCLUDE (review 2): a stated approval never outranks a missing item in the same message", async () => {
+  for (const body of [
+    "Your solar permit plans are approved. Provide the contractor's licence number to complete processing of the permit.",
+    "The electrical plans for the solar permit have been approved. The structural letter is missing and the permit is on hold.",
+  ]) {
+    const r = await readEmail("Permit 25-0042", body);
+    assert.equal(r.bucket, "missing_info_request", `${body} -> ${JSON.stringify(r)}`);
+    assert.ok(!POSITIVE.has(r.outcome), `${body} -> ${r.outcome}`);
+  }
+});
+await check("MUST-EXCLUDE (review 3): on a record page with a stated status, words elsewhere on the page are not a stop", () => {
+  for (const [page, want] of [
+    ["Record 25-0042 Record Status: Approved Inspections Rough Electrical Result: Fail 05/01/2026", null],
+    ["Status: Complete Inspections Final Building inspection failed 04/02/2026; passed 04/09/2026", null],
+    ["Record 25-0042 Status: In Review Related records: BLD19-0007 Permit Expired", null],
+    ["Record 25-0042 Status: Under Review Help: how do I get my application withdrawn?", null],
+  ] as const) {
+    for (const track of ["permit", "nem"] as const) {
+      const r = classifyPermitStatusText(page, track);
+      assert.ok(!Object.values(STOP_NOTICE_LABELS).includes(r.statusLabel), `${track}: ${page} -> ${r.statusLabel}`);
+      void want;
+    }
+  }
+  // The approved page reads as main read it: reviewed / approved, per track.
+  assert.equal(classifyPermitStatusText("Record 25-0042 Record Status: Approved Inspections Rough Electrical Result: Fail 05/01/2026", "permit").outcome, "reviewed_by_ahj");
+});
+await check("MUST-EXCLUDE (review, should-fix): an inspection cancelled for rescheduling is not a closed application", () => {
+  assert.equal(stopNoticeOf("The final inspection for your solar permit has been cancelled and will be rescheduled."), null);
+});
+
+// ---------------------------------------------------------------------------------------------
 // 4. End to end through the real email tracker.
 // ---------------------------------------------------------------------------------------------
 const db = await openDatabase();

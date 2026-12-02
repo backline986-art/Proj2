@@ -561,18 +561,43 @@ const STOP_EXPIRING: RegExp[] = [
   new RegExp(String.raw`\b(?:application|permit)(?:\s+(?:number|no\.?|#))?\s*:?\s*` + RECORD_ID + String.raw`(?:has|have)\s+expired\b`, "i"),
   /\bpermit\s+expir(?:ing|ed)\b/i,
 ];
-/** A record page that STATES one of these as its status, bare ("Withdrawn", "Void", "Expired"). */
+/** A status the text STATES, bare ("Withdrawn", "Void", "Expired"), read as a stop. */
 const STATED_STOP: Array<[RegExp, StopNoticeKind]> = [
-  [/^(?:withdrawn|void(?:ed)?|cancell?ed|application\s+withdrawn)$/i, "closed"],
-  [/^expired$/i, "expiring"],
+  [/^(?:withdrawn|void(?:ed)?|cancell?ed|application\s+(?:withdrawn|void(?:ed)?|cancell?ed))\b/i, "closed"],
+  [/^expired\b/i, "expiring"],
 ];
+/** A labelled status in the text ("Record Status: In Review", "Status: Complete"). */
+const LABELLED_STATUS = /\bstatus\s*:\s*([^|\n]{1,60})/i;
+/** The sentence a match sits in, up to the match: "The final inspection for your permit has been
+ *  cancelled" names the INSPECTION as what was cancelled, not the permit. */
+function leadOf(value: string, index: number): string {
+  const before = value.slice(0, index);
+  const start = Math.max(before.lastIndexOf(". "), before.lastIndexOf("\n"), before.lastIndexOf("! "), before.lastIndexOf("? "));
+  return before.slice(start + 1);
+}
 
-/** Which stop this text announces, or null. The one answer for the email bucket and the reading. */
+/**
+ * Which stop this text announces, or null. The one answer for the email bucket and the reading.
+ *
+ * A TEXT THAT STATES ITS STATUS IS ANSWERED BY THAT STATUS ONLY (Helm's review of #468). A record
+ * page lists every past inspection ("Rough Electrical Result: Fail 05/01"), related records ("BLD19-0007
+ * Permit Expired") and help text ("how do I get my application withdrawn?"); none of that is this
+ * record's state. So where the text carries a stated or labelled status, only that value is read for
+ * a stop (STATED_STOP); the prose patterns are for text with no stated status — an email, a pasted line.
+ */
 export function stopNoticeOf(text: string, stated = ""): StopNoticeKind | null {
   const value = String(text || "");
-  const head = String(stated || "").trim();
-  for (const [re, kind] of STATED_STOP) if (head && re.test(head)) return kind;
-  if (STOP_CLOSED.some((re) => re.test(value))) return "closed";
+  const labelled = LABELLED_STATUS.exec(value)?.[1] ?? "";
+  const head = String(stated || labelled || "").trim();
+  if (head || LABELLED_STATUS.test(value)) {
+    for (const [re, kind] of STATED_STOP) if (re.test(head)) return kind;
+    return null;
+  }
+  const closed = STOP_CLOSED.some((re) => {
+    const m = re.exec(value);
+    return Boolean(m) && !/\binspections?\b/i.test(leadOf(value, m!.index) + m![0]);
+  });
+  if (closed) return "closed";
   if (STOP_FAILED_INSPECTION.some((re) => re.test(value))) return "failed_inspection";
   if (STOP_EXPIRING.some((re) => re.test(value))) return "expiring";
   return null;
