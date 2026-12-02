@@ -389,7 +389,7 @@ export const ahjFormRegistry: AhjFormDefinition[] = [
         // The whole 9pt gap, lift included: height is the row's budget, and the renderer
         // now fits the lift INSIDE it. At the old 12 (plus a 6pt lift added on top) the ink
         // reached 18pt and landed on the "Supervising electrician" label instead of the
-        // rule — visible on Bren Trask's filled application.
+        // rule — visible on Jane Example's filled application.
         height: 9,
         label: "Supervising electrician signature",
         // NO DATE. The supervising-electrician row carries "Print name" and "License no",

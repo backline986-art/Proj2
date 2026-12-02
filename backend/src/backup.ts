@@ -262,7 +262,7 @@ export function listBackups(): BackupInfo[] {
  * `runBackup` is the only thing that ever writes into the automatic series, and it always names
  * the file `autopilot-<ISO stamp>.sqlite` — so an automatic snapshot ALWAYS has a digit (the
  * year) right after the prefix. Anything else under that prefix was named by a human or a
- * migration: `autopilot-manual-…`, `autopilot-pre-connie`, `autopilot-BEFORE-round2`. Those are
+ * migration: `autopilot-manual-…`, `autopilot-pre-example`, `autopilot-BEFORE-round2`. Those are
  * restore points pinned ahead of something risky, and the entire point of pinning one is that a
  * later routine snapshot cannot quietly retire it — which is exactly what rotation did.
  */

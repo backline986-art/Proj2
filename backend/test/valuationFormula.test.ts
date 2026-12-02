@@ -26,13 +26,13 @@ console.log("\n1. THE SHEET'S OWN ROWS COMPUTE TO THE SHEET'S OWN ANSWERS");
   check("1a. $25,232.40 x 0.4 = $10,092.96 — the sheet's D2, to the cent",
     sheetRow.value === 10092.96 && sheetRow.method === "contract", `${sheetRow.value} ${sheetRow.method}`);
 
-  const connie = resolveValuation({ jobValue: "56156.78" } as never, 9.84);
-  check("1b. Connie's real contract $56,156.78 -> valuation $22,462.71",
-    connie.value === 22462.71, String(connie.value));
+  const example = resolveValuation({ jobValue: "56156.78" } as never, 9.84);
+  check("1b. a real contract of $56,156.78 -> valuation $22,462.71",
+    example.value === 22462.71, String(example.value));
   check("1c. and the basis SAYS the formula — an operator reading it can recompute it",
-    /40% of contract \$56,156\.78/.test(connie.basis), connie.basis);
+    /40% of contract \$56,156\.78/.test(example.basis), example.basis);
   check("1d. MUST PASS: contract-derived is method 'contract' — deterministic arithmetic on a real figure is not an estimate",
-    connie.method === "contract");
+    example.method === "contract");
 }
 
 console.log("\n2. BATTERY ADDERS — THE IF() HALF OF THE FORMULA");

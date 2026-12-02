@@ -123,6 +123,63 @@ export const NEC_EDITION_REQUIREMENTS: Readonly<Record<NecEditionYear, NecEditio
     interconnection: { supplySide: "705.11", loadSide: "705.12", busbar120: null },
     unconfirmed: ["rapidShutdown.limits", "rapidShutdown.noExposedWiringOption", "labels.rapidShutdown"],
   },
+  // 2026 (#334). Each non-null cell names its source; a cell no source states is null and the rule
+  // keeps its generic citation. Only the edition's own text and published summaries of it belong
+  // here: a state's amendment or its adoption of a TIA is PROFILE data, never a cell of this table.
+  //   [P] PRIMARY — NFPA, "Tentative Interim Amendment, NFPA 70, National Electrical Code, 2026
+  //       Edition, TIA 26-2 (TIA Log #1835)", issued 2025-08-20, docinfofiles.nfpa.org
+  //       /files/AboutTheCodes/70/TIA_70_26_2.pdf: "Text of the TIA was issued and approved for
+  //       incorporation into the document prior to printing", so its text IS the printed 2026
+  //       edition's. It reads "(C) Initiation Devices. Where circuits identified in 690.12(A) are
+  //       required to meet the requirements in 690.12(B), initiation devices meeting the
+  //       requirements in 690.12(C)(1) through 690.12(C)(3) shall be provided to initiate the rapid
+  //       shutdown function" and "(b) For one- and two-family dwellings, initiation devices, where
+  //       required, shall be located at an outdoor location."
+  //   [S1] secondary — SurgePV, "NEC 2026 Rapid Shutdown Requirements for Solar: What Changed"
+  //       (R. Neumann, 2026-05-05): "conductors outside the 1-foot array boundary must drop to 30V
+  //       or less within 30 seconds"; inside, "80V or less or use a listed PV hazard control
+  //       system"; "Core performance targets are unchanged."; "The inside vs. outside boundary
+  //       distinction is retained exactly as in NEC 2023."; "NEC 2023 moved rapid shutdown placard
+  //       requirements from 690.56(C) to 690.12(D)." … "NEC 2026 retains this location."
+  //   [S2] secondary — electricallicenserenewal.com NEC-Content sectionID=1985, "2026 Code
+  //       Language" for 690.13: "PV system disconnecting means shall be installed in accordance
+  //       with 705.20." … "(C) Marking. Each PV system disconnecting means shall be permanently
+  //       marked "PV SYSTEM DISCONNECT" or equivalent." (2023 had the marking in 690.13(B).)
+  //   [S3] secondary — R. Mayfield, "2026 NEC Updates for Solar and Energy Storage Systems"
+  //       (Mayfield Renewables, 2026-01-26): "section 705.11 Source Connections to a Service" …
+  //       "interconnected to the supply side of any service disconnecting means."
+  //   [S4] secondary — SparkShift, "NEC 2026 Solar and Battery Changes: 690, 705, 706, 702"
+  //       (reviewed 2026-10-12): "The 120% busbar rule in 705.12(B) carries over."
+  // Null, because no source read states the 2026 number or wording: the inside-boundary subsection
+  // (sources say only that 690.12(B) was "reorganized"), the rapid-shutdown label wording (one
+  // summary reports an editorial change to it), 690.53 / 690.54, the 705.10 directory, the
+  // 710.10 plaque, the DC-conductor marking, and the 120% busbar subsection.
+  2026: {
+    edition: 2026,
+    rapidShutdown: {
+      article: "690.12", // [P]
+      limits: "outside the array boundary (1 ft from the array) controlled conductors limited to 30 V within 30 seconds; inside the boundary a listed PV hazard control system or 80 V within 30 seconds", // [S1]
+      insideBoundaryArticle: null,
+      requiresListedEquipment: true, // [S1]
+      noExposedWiringOption: false, // [S1] "retained exactly as in NEC 2023"
+      initiationDeviceArticle: "690.12(C)", // [P]
+    },
+    labels: {
+      rapidShutdown: "690.12(D)", // [S1]
+      rapidShutdownWording: null,
+      disconnect: "690.13(C)", // [S2]
+      dcSource: null,
+      pointOfInterconnection: null,
+      powerSourceDirectory: null,
+      standAloneDirectory: null,
+      dcConductorMarking: null,
+    },
+    interconnection: { supplySide: "705.11" /* [S3] */, loadSide: "705.12" /* [S4] */, busbar120: null },
+    unconfirmed: [
+      "rapidShutdown.limits", "rapidShutdown.requiresListedEquipment", "rapidShutdown.noExposedWiringOption",
+      "labels.rapidShutdown", "labels.disconnect", "interconnection.supplySide", "interconnection.loadSide",
+    ],
+  },
 };
 
 /** The NEC edition year the jurisdiction has adopted for the ELECTRICAL family (a state code such
@@ -137,7 +194,7 @@ export function adoptedNecEdition(adoptedCodes: CodeEdition[] | undefined): numb
 }
 
 /** The table row for an adopted edition, or null when the year is not one the table knows (an
- *  older cycle, a 2026 adoption, or no electrical entry) — the caller keeps its generic rule. */
+ *  older cycle, a newer one not yet tabled, or no electrical entry) — the caller keeps its generic rule. */
 export function necEditionRequirements(edition: number | null): NecEditionRequirements | null {
   return edition != null && Object.prototype.hasOwnProperty.call(NEC_EDITION_REQUIREMENTS, edition)
     ? NEC_EDITION_REQUIREMENTS[edition as NecEditionYear]

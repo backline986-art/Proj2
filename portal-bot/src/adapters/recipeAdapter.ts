@@ -3880,8 +3880,8 @@ export class RecipeAdapter extends BasePortalAdapter {
     // cost seconds so the next fix targets the right one.
     // THE RECORDED ARRAY BLOCK. A learn records one array's worth of steps because that is
     // what the portal renders on a fresh application — but real projects routinely have
-    // several roof planes. Measured: Bren Trask has FOUR arrays (10+3+5+6 = 24 modules) and
-    // the recipe learned on him types "10"; Randal Rowland has two (18+5 = 23) and gets 18.
+    // several roof planes. Measured: Jane Example has FOUR arrays (10+3+5+6 = 24 modules) and
+    // the recipe learned on them types "10"; Morgan Fixture has two (18+5 = 23) and gets 18.
     // A 10.32 kW system was being filed as roughly 4.4 kW.
     // #386 — hand-patched row writes never replay, so they never stretch the block either (a row-2
     // Qty the merge bound to array1ModuleQuantity by value would otherwise become its last step).
@@ -4328,7 +4328,7 @@ export class RecipeAdapter extends BasePortalAdapter {
         // labels (Name, Last, Address, City, State, Zip, Email, Phone), so this guard saw
         // the customer segment "already on the page", skipped the Next, and the homeowner
         // steps overwrote the installer's details. Measured live: Charles Bitton of TML
-        // INTERNATIONAL replaced by the homeowner Randal Rowland, with the homeowner's
+        // INTERNATIONAL replaced by the homeowner Morgan Fixture, with the homeowner's
         // site address, in the PREPARER block of a real interconnection application.
         // Recorded steps carry section="" so there is no heading to disambiguate with —
         // but "we just wrote to this page" is decisive on its own and needs no recording.

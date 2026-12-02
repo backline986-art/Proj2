@@ -1,6 +1,6 @@
 // A REFUSAL HAS TO NAME THE PORTAL IT WANTED.
 //
-// Autopilot stopped on Bren Trask's Portland permit with:
+// Autopilot stopped on Jane Example's Portland permit with:
 //
 //   "City of Portland is showing a login page but no stored credential was found for this
 //    client/portal. Add the portal username + password under the client's logins, then retry."

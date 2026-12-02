@@ -8643,7 +8643,7 @@ function parseReviewPanelHtml(review) {
   const visionLine = !vision.length ? "" : vision.length === 1 ? "1 field was read from picture pages: check it against the sheet" : vision.length + " fields were read from picture pages: check them against the sheet";
   const total = withheld.length + kept.length + conflicts.length + unread.length + missing.length + vision.length;
   if (!total && !flags.length) return "";
-  const door = { parser_page: "the Parser page", email_intake: "email intake", bulk_drop: "a bulk drop" }[review.door] || "intake";
+  const door = { parser_page: "the Parser page", email_intake: "email intake", bulk_drop: "a bulk drop", client_portal: "the client's portal page" }[review.door] || "intake";
   const valueLine = (u) => `<li><strong>${esc(u.field)}</strong>${u.value ? `: ${esc(u.value)}` : ""} <span class="muted">${esc([u.kind, u.sheet, u.reason].filter(Boolean).join(" · "))}</span></li>`;
   const section = (title, rows) => (rows.length ? `<p style="margin:8px 0 2px"><strong>${esc(title)}</strong></p><ul style="margin:0 0 4px 18px;padding:0">${rows.join("")}</ul>` : "");
   const byReason = {};

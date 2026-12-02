@@ -11,7 +11,7 @@
 //
 // Measured on a live PacifiCorp interconnection application: Charles Bitton of TML
 // INTERNATIONAL LLC, 808 SE Chkalov Dr, Vancouver WA — replaced in the PREPARER block by
-// the homeowner Randal Rowland at his own site address. Both the recipe bindings
+// the homeowner Morgan Fixture at their own site address. Both the recipe bindings
 // (installerFirstName vs homeownerFirstName) and the backend resolution were CORRECT. Only
 // replay's page tracking was wrong, which is why nothing upstream could catch it. Recorded
 // steps carry section:"" so there is no heading to disambiguate with — but "we just wrote
@@ -117,7 +117,7 @@ const mkRecipe = (steps: RecipeStep[]) => ({
 // answer would turn each literal into a permanent blank, which is worse than the red here.
 const FIELD_VALUES: Record<string, string> = {
   installerFirstName: "Charles", installerLastName: "Bitton", installerStreet: "808 SE Chkalov Dr",
-  homeownerFirstName: "Randal", homeownerLastName: "Rowland", street: "7625 NW Logan Rd",
+  homeownerFirstName: "Morgan", homeownerLastName: "Fixture", street: "200 NW Example Rd",
 };
 
 const f = (css: string, field: string, note: string): RecipeStep =>
@@ -150,7 +150,7 @@ check("the INSTALLER's details survive in the preparer section", () => {
     `the homeowner overwrote the installer — got ${JSON.stringify(saved["Preparer Information"])}`);
 });
 check("the HOMEOWNER's details land in the customer section", () => {
-  assert.deepEqual(saved["Customer Information"], { name: "Randal", last: "Rowland", addr: "7625 NW Logan Rd" },
+  assert.deepEqual(saved["Customer Information"], { name: "Morgan", last: "Fixture", addr: "200 NW Example Rd" },
     `got ${JSON.stringify(saved["Customer Information"])}`);
 });
 
@@ -216,7 +216,7 @@ check("[3] the homeowner's details are typed on the customer section (the sectio
   // One set of inputs serves every section, so the values alone do not say WHERE they went: the
   // heading showing above them does.
   assert.deepEqual({ section: heading3, name: live3.name, last: live3.last, addr: live3.addr },
-    { section: "Customer Information", name: "Randal", last: "Rowland", addr: "7625 NW Logan Rd" }, story3);
+    { section: "Customer Information", name: "Morgan", last: "Fixture", addr: "200 NW Example Rd" }, story3);
 });
 check("[3] the unrecorded required control is answered on the page the real advance leaves, and on the page the run ends on", () => {
   assert.equal(saved3["Preparer Information"]?.kb, "Yes", story3);

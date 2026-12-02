@@ -16,6 +16,7 @@ process.on("exit", () => { try { fs.rmSync(debugTmpBase, { recursive: true, forc
 process.env.ENTRY_SETTLE_MS = "0";
 
 import type { ProjectRecord } from "../../../shared/src/types";
+import { recipeShapeProblems } from "../../../shared/src/portalSafety";
 import {
   AutoLearnAdapter,
   UPLOAD_LABEL_PATTERNS,
@@ -283,6 +284,12 @@ async function testFinalSubmitRecordedNeverClicked() {
   const finalStep = result.steps.find((s) => s.isFinalSubmit === true);
   assert.ok(finalStep, "a step flagged isFinalSubmit:true must exist");
   assert.equal(finalStep?.action, "click");
+  // #242 (owner ruling 2026-11-30): the learner records the flagged click behind a stopForReview
+  // marker, so a learned recipe has the one shape the final-submit gate accepts. Recording only:
+  // the click below is still never made.
+  assert.equal(result.steps[result.steps.length - 1], finalStep, "the flagged final submit is the last step");
+  assert.equal(result.steps[result.steps.length - 2]?.action, "stopForReview", "a stopForReview marker sits right before the final submit");
+  assert.deepEqual(recipeShapeProblems(result.steps), [], "a newly learned recipe passes recipeShapeProblems");
   // CRITICAL: the final submit button must NEVER have been clicked.
   assert.ok(
     !log.clicks.includes("role:button:Submit Application"),

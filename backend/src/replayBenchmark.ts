@@ -23,6 +23,7 @@
 // ---------------------------------------------------------------------------
 
 import { isHarnessAbort, looksBotBlocked } from "./runAbort";
+import { loginWasRefused } from "../../portal-bot/src/adapters/loginFlow";
 
 /** How well a recorded recipe still replays, worst to best. Index is the score. */
 export const REPLAY_RUNGS = [
@@ -136,7 +137,9 @@ export function scoreReplayOutcome(outcome: ReplayOutcome): ReplayScore {
   if (outcome.pauseReason === "mfa_captcha" || /mfa|captcha|challenge/i.test(msg)) {
     return { rung: "login_failed", index: 1, owner: "portal", reason: "stopped at an MFA/CAPTCHA challenge, which a human must clear" };
   }
-  if (/still on the login form|likely rejected|username\/password/i.test(msg)) {
+  // The shared refusal predicate (loginFlow.ts), never a copy of its wording (#298: the copy
+  // here missed "rejected the stored login" and scored a refused password as the recipe's).
+  if (loginWasRefused(msg)) {
     return { rung: "login_failed", index: 1, owner: "credential", reason: "the stored credential was refused by the portal" };
   }
   if (/no stored credential|no credential was found/i.test(msg)) {

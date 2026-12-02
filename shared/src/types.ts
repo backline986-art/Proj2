@@ -2099,7 +2099,7 @@ export interface CodeEdition {
 }
 
 /** The NEC editions the plan-review rules know article by article (backend/src/necEditions.ts). */
-export type NecEditionYear = 2014 | 2017 | 2020 | 2023;
+export type NecEditionYear = 2014 | 2017 | 2020 | 2023 | 2026;
 
 /** What one NEC edition asks of a PV plan set for rapid shutdown, labels and interconnection.
  *  A `null` article means the table does not state that edition's number with confidence: the
@@ -2122,11 +2122,14 @@ export interface NecEditionRequirements {
   };
   labels: {
     rapidShutdown: string;
-    rapidShutdownWording: string;
+    /** null where no source read states the edition's label wording (2026). */
+    rapidShutdownWording: string | null;
     disconnect: string | null;
     dcSource: string | null;
     pointOfInterconnection: string | null;
-    powerSourceDirectory: string;
+    /** null where no source read states the edition's number: the directory is still asked for,
+     *  under the generic citation. */
+    powerSourceDirectory: string | null;
     standAloneDirectory: string | null;
     dcConductorMarking: string | null;
   };
@@ -4387,7 +4390,7 @@ export interface ParseReviewValue {
  * a fill value or reaches the planner prompt. A parse that read everything cleanly saves none.
  */
 export interface ParseReviewRecord {
-  /** "parser_page" | "email_intake" | "bulk_drop". */
+  /** "parser_page" | "email_intake" | "bulk_drop" | "client_portal". */
   door: string;
   recordedAt: string;
   /** The parse's own review lines (the Parser page's flags; the model's notes at the unattended doors). */
@@ -4419,7 +4422,7 @@ export interface ParserExtractionResolution {
 // client picker can pre-select the company instead of asking a human to.
 //
 // MEASURED ON THE REAL CORPUS (operator drive, 10 plan sets + all 23 pages of
-// Bren Trask's set): the title block prints the COMPANY NAME, ADDRESS, PHONE
+// Jane Example's set): the title block prints the COMPANY NAME, ADDRESS, PHONE
 // and website — and NO CCB number at all. So the CCB leg (the only one allowed
 // to bind without a human) is correct but usually silent, and the phone is the
 // only exact identifier these plan sets actually carry. That is why phone is an

@@ -67,6 +67,8 @@ const UNSCOPED_BY_DESIGN: Record<string, string> = {
   // another company's project reaches the payload. Note this token is STABLE and unrotatable by
   // design, so it is a permanent bearer credential for one company's project list.
   "/api/public/portal/:token": "tokenized per-client tracking page - the token resolves to one client_id and filters on it",
+  "/api/public/portal/:token/upload": "Send a new job screen info - the token resolves to one client_id; returns only whether uploads are open and that client's name",
+  "/api/public/portal/:token/jobs": "Send a new job - token resolves to one client_id; files run through email intake's pipeline under that client and its org, capped per day",
   // The client's own Company setup page (clientOnboarding.ts). Unscoped by session for the same reason
   // as its siblings (the company has no login), but the token resolves to exactly ONE clients.id (only
   // its SHA-256 is stored) and every read and write below it touches only that client's rows: so the

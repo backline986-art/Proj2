@@ -27,6 +27,7 @@
 import "../smokeArtifactDirs"; // hand-run safe: artifact dirs default to a temp folder, never data/
 import http from "node:http";
 import { chromium } from "playwright";
+import { recipeShapeProblems } from "../../../shared/src/portalSafety";
 import {
   AutoLearnAdapter,
   EXTRACT_SEL,
@@ -329,6 +330,8 @@ check("...and records EXACTLY ONE final-submit step",
 check("...flagged isFinalSubmit:true and marked NOT clicked",
   finals.length === 1 && finals[0].isFinalSubmit === true && /NOT clicked/.test(String(finals[0].note ?? "")),
   JSON.stringify(finals[0]?.note));
+check("...behind a stopForReview marker: the learned recipe passes recipeShapeProblems (#242)",
+  recipeShapeProblems(wSingle.res.steps).length === 0, JSON.stringify(recipeShapeProblems(wSingle.res.steps)));
 check("...and finalSubmitRecorded is set, so the backend stages it instead of discarding the run",
   wSingle.res.finalSubmitRecorded === true, String(wSingle.res.finalSubmitRecorded));
 check("THE FORM NEVER SUBMITTED -- the page is still the application page",

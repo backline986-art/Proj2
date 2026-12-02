@@ -272,7 +272,7 @@ export function renderFeeLine(
   ));
   // ONE FILING IS NOT ONE CHARGE, AND THE OPERATOR'S OWN RECEIPT IS THE PROOF.
   //
-  // City of Portland, 3915 N Kiska St, paid 2026-09-18: FOUR BILLS FROM THREE
+  // City of Portland, paid 2026-09-18: FOUR BILLS FROM THREE
   // BUREAUS, $762.93, for a 3.5 kW rooftop system — a $50 fire plan review, a $217
   // land use review, a $99.45 building plan review/processing charge, and two
   // permits at $201 and $153 each carrying a 12% state surcharge. Two of those seven

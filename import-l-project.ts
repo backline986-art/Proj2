@@ -4,7 +4,7 @@
 // than replaying the one project it was learned on.
 //
 //   npx tsx import-l-project.ts --list [pge|pacificorp]
-//   npx tsx import-l-project.ts "Casey Testcase - Happy Valley OR"
+//   npx tsx import-l-project.ts "Jane Example - Anytown OR"
 //
 // Writes to the live DB on purpose (the live portal drivers read it). Delete after use.
 import "dotenv/config";
