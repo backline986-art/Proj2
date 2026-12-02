@@ -165,12 +165,16 @@ export function requiredMarkNearInPage(el: Element): boolean {
       const m = all[i];
       const tg = m.tagName.toLowerCase();
       const parentSkipped = !!m.parentElement && m.parentElement !== anc && skipped.has(m.parentElement);
+      const mt = String(m.textContent || "").replace(/\s+/g, " ").trim();
       if (parentSkipped || own.indexOf(m) >= 0 || faces.indexOf(m) >= 0
         || /^(script|style|template|noscript|option|select|textarea|button)$/.test(tg)
         || m.getAttribute("role") === "button"
-        || getComputedStyle(m).display === "none") { skipped.add(m); continue; }
+        || getComputedStyle(m).display === "none"
+        // A picker face that is no button (PR #395 re-check, Q4): an <a> / onclick / "btn"-classed
+        // element whose words are only "Browse" / "Choose file" / "Upload..." opens the hidden input.
+        || ((tg === "a" || m.hasAttribute("onclick") || /\b(?:btn|button)\b/i.test(typeof (m as HTMLElement).className === "string" ? (m as HTMLElement).className : ""))
+          && /^(?:browse|choose|select|upload|add|attach)\b.{0,24}$/i.test(mt))) { skipped.add(m); continue; }
       // A legend sentence laid out as its own block: an asterisk plus notation words only.
-      const mt = String(m.textContent || "").replace(/\s+/g, " ").trim();
       if (mt.length <= 80 && mt.indexOf("*") >= 0 && !/^inline/.test(getComputedStyle(m).display)
         && /^[\s=:\-]*(?:(?:indicates?|denotes?|means|is|are|=)\s+)?(?:an?\s+)?(?:required|mandatory)(?:\s+(?:fields?|items?|information|questions?|documents?|entries))?[\s.:!]*$/i.test(mt.replace(/\*/g, " "))) skipped.add(m);
     }
@@ -339,6 +343,30 @@ const sweepInPage = (
     // input.click(). The slot is what a person sees, so it is judged by its block: climb from the
     // input through ancestors that hold no other control (never past <form> / <body>) to the first one
     // with text that is not a button's (its heading). `face`: a visible button / label in that block.
+    // A PICKER FACE THAT IS NO BUTTON (PR #395 re-check, Q4): "<a href class=btn>Browse</a>", "<span
+    // class=btn onclick=...>Browse...</span>" - an <a> / onclick / "btn"-classed element whose words
+    // are only "Browse" / "Choose file" / "Upload..." opens the hidden input just as a <button> does.
+    const pickerFace = (b: HTMLElement): boolean => {
+      const tg = b.tagName.toLowerCase();
+      const cls = typeof b.className === "string" ? b.className : "";
+      if (!(tg === "a" || b.hasAttribute("onclick") || /\b(?:btn|button)\b/i.test(cls))) return false;
+      return /^(?:browse|choose|select|upload|add|attach)\b.{0,24}$/i.test((b.textContent || "").replace(/\s+/g, " ").trim());
+    };
+    // A FILE NAME THE SLOT OFFERS IS NOT ONE IT HOLDS (PR #395 re-check, Q4): "Download
+    // authorization-form.pdf, sign it and upload it here" names a template, before anything is
+    // attached. Text in a sentence (or a link whose sentence) offers a download / template / sample /
+    // blank form / instructions is read for the slot's name, never as an uploaded file. A file the
+    // page lists as uploaded - as a link or not - carries no such words.
+    const OFFER = /\b(?:download|template|sample|blank|example|instructions?|print|fill\s+(?:out|in)|sign\s+(?:it|and))\b/i;
+    const offered = (host: Element): boolean => {
+      const a = host.closest("a");
+      const sentence = ((a && a.parentElement) || host).cloneNode(true) as Element;
+      // A listing's own Download / View BUTTON beside an uploaded file is not an offer sentence.
+      for (const b of Array.from(sentence.querySelectorAll('button, [role="button"], input, a'))) {
+        if (b.tagName.toLowerCase() !== "a" || /^\s*(?:download|view|open|preview|remove|delete)\s*$/i.test(b.textContent || "")) b.remove();
+      }
+      return OFFER.test(sentence.textContent || "") || (!!a && OFFER.test(a.textContent || ""));
+    };
     const slotOf = (el: HTMLElement): { block: HTMLElement; text: string; face: boolean; listed: boolean } | null => {
       let face = false;
       let p = el.parentElement;
@@ -348,20 +376,25 @@ const sweepInPage = (
         const others = Array.from(p.querySelectorAll("input:not([type=hidden]), select, textarea")).some((o) => o !== el);
         if (others) return null;
         const btns = Array.from(p.querySelectorAll('button, [role="button"], input[type="button"], label')) as HTMLElement[];
-        if (btns.some((b) => visible(b) && getComputedStyle(b).visibility !== "hidden")) face = true;
+        const faces = (Array.from(p.querySelectorAll("a, [onclick], [class]")) as HTMLElement[]).filter((b) => pickerFace(b));
+        if ([...btns, ...faces].some((b) => visible(b) && getComputedStyle(b).visibility !== "hidden")) face = true;
         let text = "";
+        let held = "";
         const walker = document.createTreeWalker(p, 4);
         for (let t = walker.nextNode(); t; t = walker.nextNode()) {
           const host = t.parentElement;
           if (host && host.closest('button, [role="button"], script, style, template, noscript')) continue;
+          if (host && faces.some((f) => f.contains(host))) continue;
           text += ` ${t.nodeValue || ""}`;
+          if (host && !offered(host)) held += ` ${t.nodeValue || ""}`;
         }
         text = text.replace(/\s+/g, " ").trim();
         if (!text) continue;
         // AN UPLOADED FILE THE PAGE LISTS IN THE SLOT: a file name ("plan-set.pdf", never an accept
-        // hint "(.pdf)"), or the listing's own Remove / Delete button. Never a Download / View button:
-        // a slot offers "Download template" before anything is attached.
-        const listed = /[A-Za-z0-9_)\]-]\.(pdf|docx?|xlsx?|csv|jpe?g|png|gif|tiff?|zip|dwg|dxf)\b/i.test(text)
+        // hint "(.pdf)", never a file the slot offers - `held` leaves those out), or the listing's own
+        // Remove / Delete button. Never a Download / View button: a slot offers "Download template"
+        // before anything is attached.
+        const listed = /[A-Za-z0-9_)\]-]\.(pdf|docx?|xlsx?|csv|jpe?g|png|gif|tiff?|zip|dwg|dxf)\b/i.test(held)
           || btns.some((b) => visible(b) && /^\s*(remove|delete)\b/i.test(b.innerText || b.getAttribute("aria-label") || ""));
         return { block: p, text, face, listed };
       }

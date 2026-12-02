@@ -380,6 +380,32 @@ got = await sweepNames(hiddenFile(true, `<span class="fname">zz-one-line.pdf</sp
 check("sweep: the same slot listing its uploaded file is NOT reported", !got.some((n) => /Schematic/.test(n)), JSON.stringify(got));
 got = await sweepNames(hiddenFile(false));
 check("sweep: the same slot with no marker is NOT reported", !got.some((n) => /Schematic/.test(n)), JSON.stringify(got));
+
+// (4c) PR #395 re-check Q4: the Browse face is an <a> / an onclick "btn" span, not a <button>; and a
+// heading that OFFERS a template by its file name is not an uploaded file.
+const authSlot = (opts: { star?: boolean; face?: "a" | "span"; help?: string; listing?: string; hidden?: boolean }): string => `<form id="frm3"><div class="row"${opts.hidden ? ' style="display:none"' : ""}>
+  <div><label>Signed Authorization Form</label>${opts.star === false ? "" : ' <span class="text-danger">*</span>'}${opts.help ?? ""}</div>
+  <div><input class="sr" type="file" id="a1">${opts.face === "span"
+    ? `<span class="btn" onclick="document.getElementById('a1').click()">Browse...</span>`
+    : `<a href="#" class="btn" onclick="document.getElementById('a1').click();return false">Browse</a>`}${opts.listing ?? ""}</div></div>
+  <div class="row"><label for="nm3">Name *</label><input id="nm3" value="filled"></div></form>`;
+const TEMPLATE_HELP = `<div class="help">Download <a href="/forms/zz-authorization-form.pdf">zz-authorization-form.pdf</a>, sign it and upload it here.</div>`;
+got = await sweepNames(authSlot({ face: "a" }));
+check("MUST-PASS sweep: an empty required slot behind an <a class=btn> Browse face IS reported, by its heading", got.some((n) => /Signed Authorization Form/.test(n)), JSON.stringify(got));
+got = await sweepNames(authSlot({ face: "span" }));
+check("MUST-PASS sweep: an empty required slot behind an onclick <span class=btn> Browse face IS reported", got.some((n) => /Signed Authorization Form/.test(n)), JSON.stringify(got));
+got = await sweepNames(authSlot({ face: "a", help: TEMPLATE_HELP }));
+check("MUST-PASS sweep: a heading that offers a template by its file name is not an uploaded file: still reported", got.some((n) => /Signed Authorization Form/.test(n)), JSON.stringify(got));
+got = await sweepNames(hiddenFile(true, "", TEMPLATE_HELP));
+check("MUST-PASS sweep: behind a <button> face too, a template offered by its file name is not an uploaded file", got.some((n) => /System Schematic/.test(n)), JSON.stringify(got));
+got = await sweepNames(authSlot({ face: "a", help: TEMPLATE_HELP, listing: `<div class="uploaded"><a href="/files/zz-signed-auth.pdf">zz-signed-auth.pdf</a></div>` }));
+check("MUST-EXCLUDE sweep: the same slot listing its uploaded file AS A LINK (no Remove button) is NOT reported", !got.some((n) => /Authorization/.test(n)), JSON.stringify(got));
+got = await sweepNames(authSlot({ face: "span", listing: `<div class="uploaded"><span>zz-signed-auth.pdf</span> <a href="#">Download</a></div>` }));
+check("MUST-EXCLUDE sweep: an uploaded file beside its own Download link is NOT reported", !got.some((n) => /Authorization/.test(n)), JSON.stringify(got));
+got = await sweepNames(authSlot({ face: "a", star: false }));
+check("MUST-EXCLUDE sweep: the <a> Browse slot with no marker is NOT reported", !got.some((n) => /Authorization/.test(n)), JSON.stringify(got));
+got = await sweepNames(authSlot({ face: "a", hidden: true }));
+check("MUST-EXCLUDE sweep: the <a> Browse slot inside a display:none row is NOT reported", !got.some((n) => /Authorization/.test(n)), JSON.stringify(got));
 await ctx.close();
 
 await browser.close();
