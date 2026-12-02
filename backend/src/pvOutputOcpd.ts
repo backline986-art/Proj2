@@ -1,0 +1,186 @@
+import type { ParserLlmExtraction } from "../../shared/src/types";
+import { splitPlanPages } from "./packetApplication";
+
+// THE PV OUTPUT OVERCURRENT DEVICE, BY INTERCONNECTION METHOD (#415).
+//
+// The `pvBreaker` field means "the PV output circuit's overcurrent device", not "a backfed breaker".
+// Which device that is depends on how the system connects:
+//   - LOAD SIDE (705.12, a backfed breaker): the breaker the PV output lands on in the panel
+//     ("(N) 30A/2P PV BREAKER"). The 120% busbar screen measures it.
+//   - SUPPLY-SIDE (line-side) TAP (705.11) or a FEEDER TAP: there is no backfed breaker. The OCPD is
+//     the FUSES in the PV disconnect ("60A FUSIBLE DISCONNECT WITH (2) 40A FUSES"), and the busbar
+//     screen does not apply.
+// 12-job intake re-run, 2026-12-02: the reader saw the fuse on a tap, called it "inferred", it was
+// withheld, and QC then blocked on a missing "backfed PV breaker" citing the 120% rule (8 of 12 jobs
+// blocked; 5 of the 6 withheld were taps).
+//
+// ONE CLASSIFIER, the vocabulary codeReviewRules has always used for supply side (it imports it from
+// here), plus the feeder tap. A FEEDER TAP is a load-side connection in the code's sense, but it lands
+// on feeder conductors, not on a busbar: it is a tap, never busbar backfeed.
+//
+// THE READ IS A STATEMENT, NOT A GUESS. A value is taken only where the sheets print it against its
+// own label, and only when ONE distinct value is printed; two different values are a question for a
+// person (nothing is read). A BRANCH breaker inside a combiner (an Enphase-style combiner's 20 A
+// branches, often labelled "PV BREAKERS" too) is never the PV output breaker: a line that names a
+// combiner or a branch is not read. A module datasheet's "series fuse rating" and DC string fuses are
+// not the AC output OCPD. Nothing here reaches an LLM (it runs on the model's RESPONSE and on QC's own
+// copy of the sheet text) and nothing is logged.
+
+export type InterconnectionKind = "supply-side" | "feeder-tap" | "load-side" | "ambiguous" | "unknown";
+
+/** Supply-side / line-side wording — codeReviewRules' saysSupplySide, shared so the two cannot drift. */
+export const SUPPLY_SIDE_WORDS = /supply.?side|supply breaker|line.?side|705\.11|ahead of (?:the )?main|feed.?thr(?:u|ough) lug|service.entrance tap/i;
+/** A tap on feeder conductors: a tap, not busbar backfeed. */
+export const FEEDER_TAP_WORDS = /\bfeeder[-\s]*tap|\btap(?:ped)?\s+(?:on|onto|into|to|of)\s+(?:the\s+)?(?:[a-z()]+\s+)?feeders?\b/i;
+const LOAD_SIDE_WORDS = /load.?side|back.?fed|back.?feed|705\.12/i;
+
+/** How the recorded interconnection method connects. A feeder tap that also says "load side" is still a
+ *  feeder tap (it is load side in the code's sense); supply side AND load side together is ambiguous. */
+export function interconnectionKind(text: unknown): InterconnectionKind {
+  const t = String(text ?? "");
+  if (!t.trim()) return "unknown";
+  const supply = SUPPLY_SIDE_WORDS.test(t);
+  const feeder = FEEDER_TAP_WORDS.test(t);
+  const load = LOAD_SIDE_WORDS.test(t);
+  if (supply && (load || feeder)) return "ambiguous";
+  if (supply) return "supply-side";
+  if (feeder) return "feeder-tap";
+  if (load || /breaker|bus/i.test(t)) return "load-side";
+  return "unknown";
+}
+
+/** A tap (supply side or feeder): the OCPD is the disconnect's fuses and no busbar screen applies. */
+export const isTapInterconnection = (kind: InterconnectionKind): boolean => kind === "supply-side" || kind === "feeder-tap";
+
+export interface PvOcpdReading {
+  amps: number;
+  device: "fuse" | "breaker";
+  page: number | null;
+  /** The line it was read from, at most 100 characters. */
+  excerpt: string;
+}
+
+const AMPS = String.raw`(\d{2,3})\s*A(?:MPS?)?\b`;
+// "30A/2P", "30A 2P", "30A-2P", "30 A, 2-POLE": the pole count between a breaker's amps and its label.
+const POLES = String.raw`(?:\s*[,/-]?\s*[1-3]\s*-?\s*P(?:OLE)?\b)?`;
+// "(N)", "NEW", "(E)": a callout marker between the rating and the label.
+const MARK = String.raw`(?:\s*(?:\(N\)|\(E\)|NEW|EXISTING))?`;
+const BREAKER_LABEL = String.raw`(?:(?:PV|SOLAR|PHOTOVOLTAIC)\s+(?:BACK\s*-?\s*FE(?:E|)D(?:ING)?\s+)?(?:OUTPUT\s+)?(?:BREAKER|OCPD|CIRCUIT\s+BREAKER)|BACK\s*-?\s*FE(?:E|)D(?:ING)?\s+(?:PV\s+|SOLAR\s+)?(?:BREAKER|OCPD))`;
+// A rating printed right after ANOTHER label ("MAIN BREAKER 200A PV BREAKER 35A") is that label's.
+const NOT_AFTER_LABEL = String.raw`(?<![\d.])(?<!\b(?:BREAKER|OCPD|RATING|BUS|BUSBAR|MAIN|PANEL|SERVICE)\s*[:=]?\s*)`;
+const BREAKER_BEFORE = new RegExp(String.raw`${NOT_AFTER_LABEL}${AMPS}${POLES}${MARK}\s*${BREAKER_LABEL}`, "gi");
+const BREAKER_AFTER = new RegExp(String.raw`${BREAKER_LABEL}\s*(?:\([A-Z]+\))?\s*(?:RATING|SIZE)?\s*[:=]?\s*(?:\(N\)\s*)?${AMPS}`, "gi");
+// "(2) 40A FUSES", "40 A CLASS R FUSES", "FUSED AT 40A", "FUSES: 40A", "FUSE SIZE 40 A".
+const FUSE_BEFORE = new RegExp(String.raw`${NOT_AFTER_LABEL}${AMPS}\s*(?:(?:CLASS\s+[A-Z0-9]{1,3}|RK-?[15]|TIME[-\s]DELAY|DUAL[-\s]ELEMENT|CURRENT[-\s]LIMITING)\s+)*FUSES?\b`, "gi");
+const FUSE_AFTER = new RegExp(String.raw`\bFUSE(?:S|D)?\s*(?:AT|@|RATING|SIZE)?\s*[:=]?\s*${AMPS}`, "gi");
+/** A fuse is the PV output OCPD only where its line names the disconnect (or the PV output / the tap). */
+const FUSE_CONTEXT = /\bDISCONNECT|\bSAFETY\s+SWITCH|\bFUSIBLE\b|\bFUSED\s+DISC|\b(?:PV|SOLAR)\s+(?:AC\s+)?(?:OUTPUT|OCPD)|\bTAP\b/i;
+/** Not the AC output OCPD: a module's series fuse, a DC / string fuse, a battery's, the service's own. */
+const FUSE_NOT_OUTPUT = /\bSERIES\s+FUSE|\bMAX(?:IMUM|\.)?\s+(?:SERIES\s+)?FUSE|\bDC\b|\bSTRINGS?\b|\bBATTER(?:Y|IES)\b|\bESS\b|\b(?:MAIN|SERVICE|UTILITY)\s+(?:SERVICE\s+)?FUSES?\b/i;
+/** A combiner's branch breakers are never the PV output breaker. */
+const BREAKER_NOT_OUTPUT = /\bCOMBINER\b|\bBRANCH(?:ES)?\b|\bBATTER(?:Y|IES)\b|\bESS\b/i;
+
+function readAll(planText: string, device: "fuse" | "breaker"): PvOcpdReading[] {
+  const out: PvOcpdReading[] = [];
+  for (const page of splitPlanPages(String(planText ?? ""))) {
+    // One callout at a time: a line, a schedule cell run, or a sentence (electricalSizing's segments).
+    for (const line of page.raw.split(/[\n;]|\.(?=\s|$)/)) {
+      const t = line.replace(/\s+/g, " ").trim();
+      if (!t) continue;
+      if (device === "fuse" && (!FUSE_CONTEXT.test(t) || FUSE_NOT_OUTPUT.test(t))) continue;
+      if (device === "breaker" && BREAKER_NOT_OUTPUT.test(t)) continue;
+      const patterns = device === "fuse" ? [FUSE_BEFORE, FUSE_AFTER] : [BREAKER_BEFORE, BREAKER_AFTER];
+      for (const re of patterns) {
+        for (const m of t.matchAll(re)) {
+          const amps = Number(m[1]);
+          if (!(amps >= 10 && amps <= 400)) continue;
+          const from = Math.max(0, m.index! - 40);
+          out.push({ amps, device, page: page.page, excerpt: t.slice(from, from + 100) });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** The ONE distinct value among the readings, or null (none, or a disagreement for a person). */
+function single(readings: PvOcpdReading[]): PvOcpdReading | null {
+  return readings.length && new Set(readings.map((r) => r.amps)).size === 1 ? readings[0] : null;
+}
+
+/**
+ * The PV output overcurrent device the plan set STATES, for this interconnection method:
+ *   - a tap (supply side / feeder): the PV disconnect's fuses; a labelled PV breaker only when the set
+ *     prints no fuse rating (a tap may land on a breaker enclosure);
+ *   - load side, ambiguous or unknown: a labelled PV / backfed breaker only. A fuse is never read as a
+ *     load-side backfed breaker.
+ * Null when nothing is stated or two different values are.
+ */
+export function readPvOutputOcpd(planText: string, kind: InterconnectionKind): PvOcpdReading | null {
+  if (!String(planText ?? "").trim()) return null;
+  if (isTapInterconnection(kind)) {
+    const fuses = readAll(planText, "fuse");
+    if (fuses.length) return single(fuses);
+  }
+  return single(readAll(planText, "breaker"));
+}
+
+/** Every amp value the sheets state as the PV output OCPD for this method (electricalSizing's
+ *  "documentStated" test): fuses on a tap, labelled PV / backfed breakers everywhere. */
+export function statedPvOcpdAmps(planText: string, kind: InterconnectionKind): number[] {
+  const breakers = readAll(planText, "breaker").map((r) => r.amps);
+  return isTapInterconnection(kind) ? [...readAll(planText, "fuse").map((r) => r.amps), ...breakers] : breakers;
+}
+
+const ampsOf = (value: unknown): number | null => {
+  const nums = String(value ?? "").match(/\d+(?:\.\d+)?/g);
+  return nums && nums.length === 1 ? Number(nums[0]) : null;
+};
+
+/** What the field is called for this method — the words QC and the intake resolution use. */
+export function pvOcpdDescription(kind: InterconnectionKind): string {
+  if (kind === "supply-side") return "the fuses in the PV disconnect on this supply-side (line-side) tap";
+  if (kind === "feeder-tap") return "the fuses in the PV disconnect on this feeder tap";
+  return "the PV breaker the inverter output backfeeds";
+}
+
+/**
+ * INTAKE: fill pvBreaker from the plan set's own statement when the model read left it empty, or
+ * clear the model's low-confidence flag when the sheets state exactly the value it read (a tap's fuse
+ * rating IS the output OCPD — stated, not inferred). A value the model read confidently is never
+ * touched; a stated value that DIFFERS from a low-confidence read is kept beside it as a structured
+ * conflict for the reviewer, never swapped in.
+ */
+export function supplementPvOutputOcpd(result: ParserLlmExtraction, planText: string): ParserLlmExtraction {
+  const kind = interconnectionKind(result.fields.interco?.value);
+  const read = readPvOutputOcpd(planText, kind);
+  if (!read) return result;
+  const prior = result.fields.pvBreaker;
+  const priorValue = prior?.value != null ? String(prior.value).trim() : "";
+  const low = (result.lowConfidenceFields ?? []).includes("pvBreaker");
+  if (priorValue && !low) return result;
+  const what = read.device === "fuse" ? `${read.amps} A fuses in the PV disconnect` : `${read.amps} A PV breaker`;
+  const sheet = read.page != null ? `Page ${read.page} (PV output OCPD)` : "PV output OCPD";
+  const evidence = { source: "plan_set" as const, sheet, excerpt: read.excerpt };
+  const resolutions = [...(result.resolutions ?? [])];
+  if (priorValue && ampsOf(priorValue) !== read.amps) {
+    const conflicts = [...(result.conflicts ?? []), {
+      field: "pvBreaker",
+      note: `The plan set states the PV output overcurrent device as ${what}; the text read gave a different, low-confidence value.`,
+      readings: [
+        { value: `${read.amps}A`, source: "plan_set" as const, sheet, excerpt: read.excerpt },
+        { value: priorValue, source: prior?.evidence?.source ?? "plan_set", sheet: prior?.evidence?.sheet, excerpt: prior?.evidence?.excerpt },
+      ],
+    }];
+    return { ...result, conflicts };
+  }
+  resolutions.push({ field: "pvBreaker", value: `${read.amps}A`, how: `PV output overcurrent device stated on the plan set: ${what}${isTapInterconnection(kind) ? ` (${kind === "feeder-tap" ? "feeder" : "supply-side"} tap: the disconnect's fuses are the OCPD; there is no backfed breaker)` : ""}` });
+  const out: ParserLlmExtraction = {
+    ...result,
+    fields: { ...result.fields, pvBreaker: { value: `${read.amps}A`, confidence: 0.95, evidence } },
+    lowConfidenceFields: (result.lowConfidenceFields ?? []).filter((f) => f !== "pvBreaker"),
+    resolutions,
+  };
+  if (result.uncertainties) out.uncertainties = result.uncertainties.filter((u) => u.field !== "pvBreaker");
+  return out;
+}

@@ -15,6 +15,7 @@ import { documentInventory, owedMissingDocuments, requiredListCheck, sheetConten
 import { startedAtLabel } from "./formAcquisitionPlan";
 import { planSetTextForProject, shippedPlanSetOutlinedPages } from "./projectDocuments";
 import { capturedDisconnectPart, planTextNamesAcDisconnect } from "./acDisconnectIntake";
+import { interconnectionKind, isTapInterconnection, pvOcpdDescription, readPvOutputOcpd, type InterconnectionKind, type PvOcpdReading } from "./pvOutputOcpd";
 import { planSetImageDisconnectRead } from "./planSetImageReads";
 import { outlinedPagesMissingSheetNote, outlinedPagesReport } from "./outlinedTextPages";
 import { nowIso } from "./time";
@@ -256,6 +257,34 @@ function waitingOnBillMessage(check: Check): string {
     + "Upload the bill (or send the customer an intake request). Only the interconnection (NEM) application needs it; the permit side proceeds meanwhile.";
 }
 
+// THE PV OUTPUT OCPD ROW SPEAKS THE INTERCONNECTION'S LANGUAGE (#415). The field is "the PV output
+// overcurrent device": a backfed breaker on a load-side connection, the PV disconnect's fuses on a
+// supply-side or feeder tap. The 120% busbar rule is a load-side rule, so a tap's message never cites
+// it (12-job re-run, 2026-12-02: taps blocked on "Enter the backfed PV breaker", citing 120%). The
+// method is the job's own recorded one (pvOutputOcpd.interconnectionKind, the classifier the reviewer
+// uses for supply side).
+function pvOcpdMessage(kind: InterconnectionKind): string {
+  if (isTapInterconnection(kind)) {
+    const tap = kind === "feeder-tap" ? "feeder tap" : "supply-side (line-side) tap";
+    return `Enter the PV output overcurrent device in amps (e.g. 40). On this ${tap} there is no backfed breaker: it is the fuse rating in the PV disconnect (e.g. 40 A fuses in a 60 A fusible disconnect), read off the SLD. It must be at least 1.25 × the inverter output current. The 120% busbar rule does not apply to a tap.`;
+  }
+  if (kind === "load-side") return "Enter the backfed PV breaker / OCPD size in amps (e.g. 40). Read it off the SLD — it must be ≥ 1.25 × the inverter output current and pass the 120% rule.";
+  return "Enter the PV output overcurrent device in amps (e.g. 40): the backfed PV breaker on a load-side connection, or the fuse rating in the PV disconnect on a supply-side / feeder tap. It must be at least 1.25 × the inverter output current; a load-side breaker must also pass the 120% busbar rule.";
+}
+
+/** The sheets state the device but the field is empty: confirm it, do not block. */
+function pvOcpdStatedMessage(read: PvOcpdReading, kind: InterconnectionKind): string {
+  const what = read.device === "fuse" ? `${read.amps} A fuses in the PV disconnect` : `a ${read.amps} A PV breaker`;
+  const where = read.page != null ? ` (page ${read.page}: "${read.excerpt}")` : ` ("${read.excerpt}")`;
+  const tap = isTapInterconnection(kind) ? ` On a ${kind === "feeder-tap" ? "feeder" : "supply-side"} tap those fuses are the overcurrent device; there is no backfed breaker and the 120% busbar rule does not apply.` : "";
+  return `The plan set states the PV output overcurrent device as ${what}${where}.${tap} Enter ${read.amps} in PV breaker/OCPD to confirm it.`;
+}
+
+/** The job's recorded interconnection method, classified. */
+function interconnectionKindOf(payload: ParserPayload): InterconnectionKind {
+  return interconnectionKind(parserField(payload, "interconnectionMethod") || clean(payload.interconnectionMethod));
+}
+
 function statusFor(check: Check, ctx: QcContext): QcStatus {
   const { db, ahj, state, payload } = ctx;
   const aliases = check.aliases ?? fieldAliases[check.fieldName] ?? [check.fieldName];
@@ -431,7 +460,19 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
     } catch { /* advisory: a missing column on an old schema never breaks QC (and never drops a track) */ }
 
     for (const check of checksForScope(scope.scope)) {
-      const qcStatus = statusFor(check, ctx);
+      let qcStatus = statusFor(check, ctx);
+      // THE PV OUTPUT OCPD (#415): the row's words follow the interconnection method, and a job parsed
+      // before the intake read (pvOutputOcpd.supplementPvOutputOcpd) whose sheets STATE the device is
+      // not blocked: it asks a person to confirm the stated value (a warning, never a silent pass —
+      // the field itself stays empty until a person enters it).
+      const pvKind = check.ruleId === "critical.pv_breaker" ? interconnectionKindOf(payload) : null;
+      let pvStated: PvOcpdReading | null = null;
+      if (pvKind && qcStatus === "fail") {
+        let sheets = clean(payload.planSetExtractedText);
+        if (!sheets) { try { sheets = planSetTextForProject(db, projectId); } catch { sheets = ""; } }
+        pvStated = readPvOutputOcpd(sheets, pvKind);
+        if (pvStated) qcStatus = "warning";
+      }
       if (qcStatus === "fail") failCount += 1;
       if (qcStatus === "fail" && !BILL_FIELDS.has(check.fieldName) && !priorFails.has(check.ruleId)) newFailsOutsideBill += 1;
       if (qcStatus === "warning") warningCount += 1;
@@ -442,14 +483,17 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
       const message = qcStatus === "pass"
         ? (check.fieldName === "permitPath" && permitPathStandardReview(ctx)
           ? "Permit path: standard structural review — this jurisdiction files one building application, so there is no path choice to confirm."
-          : `${check.ruleName} present.`)
+          : pvKind && isTapInterconnection(pvKind) ? `PV output overcurrent device present (${pvOcpdDescription(pvKind)}).`
+            : `${check.ruleName} present.`)
         : waitingOnBill ? waitingOnBillMessage(check)
           : ahjNearMiss ? ahjNearMissMessage(ctx.ahj, ctx.city, ctx.state, ahjNearMiss)
-            : check.message;
+            : pvStated && pvKind ? pvOcpdStatedMessage(pvStated, pvKind)
+              : pvKind ? pvOcpdMessage(pvKind)
+                : check.message;
       db.run(
         `INSERT INTO qc_results (id, project_id, qc_status, rule_id, rule_name, message, severity, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id(), projectId, qcStatus, check.ruleId, check.ruleName, message, waitingOnBill || ahjNearMiss ? "warning" : check.severity, createdAt],
+        [id(), projectId, qcStatus, check.ruleId, check.ruleName, message, waitingOnBill || ahjNearMiss || pvStated ? "warning" : check.severity, createdAt],
       );
 
       if (BILL_FIELDS.has(check.fieldName) && qcStatus !== "pass") {
