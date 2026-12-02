@@ -5,6 +5,7 @@ import { notCheckedRecord, passRecord, withheldReading } from "./checkRecords";
 import type { EffectiveCodeContext } from "./codeProfiles";
 import { FIRE_PATHWAY_PATTERNS, packageShowsSld } from "./projectEvidence";
 import { evaluateElectricalSizingFindings } from "./electricalSizing";
+import { FEEDER_TAP_WORDS, SUPPLY_SIDE_WORDS } from "./pvOutputOcpd";
 import { evaluateEeroFindings, evaluatePolicyFindings, readFireAccessFacts } from "./fireAccess";
 import { evaluateWireTableFindings } from "./wireTableArithmetic";
 import { evaluateAmendmentFindings } from "./amendmentChecks";
@@ -1971,11 +1972,15 @@ export function evaluateDesignCodeFindings(
   // rule. So supply side gets its own callout naming 705.11, an interconnection naming BOTH
   // is reported as ambiguous rather than guessed, and only a genuine load-side design is
   // measured against 120%.
-  const saysSupplySide = /supply.?side|supply breaker|line.?side|705\.11|ahead of (?:the )?main|feed.?thr(?:u|ough) lug|service.entrance tap/i.test(intercoText);
+  const saysSupplySide = SUPPLY_SIDE_WORDS.test(intercoText);
   const saysLoadSide = /load.?side|back.?fed|back.?feed|705\.12/i.test(intercoText);
+  // A FEEDER TAP (#415) lands on feeder conductors, not on a busbar: it is a tap, never busbar
+  // backfeed, so it is not the load-side branch (no 120 % screen, no busbar calc demanded) even
+  // when it is worded "load-side feeder tap". It gets its own callout below.
+  const feederTap = !saysSupplySide && FEEDER_TAP_WORDS.test(intercoText);
   // The chain's third branch: reached only when nothing says supply side. Named once so the
   // electrical sizing recompute below asks the same question rather than a copy that can drift.
-  const loadSideBranch = !saysSupplySide && /load.side|breaker|back.?feed|bus/i.test(intercoText);
+  const loadSideBranch = !saysSupplySide && !feederTap && /load.side|breaker|back.?feed|bus/i.test(intercoText);
 
   // RECOMPUTE THE SIZING (#144): the busbar screen with the inverter's real output current, the
   // output circuit's OCPD and conductor, the cold-weather string voltage, and voltage drop. The
@@ -2026,6 +2031,18 @@ export function evaluateDesignCodeFindings(
       // The whole content of this finding is that the design has not said WHICH of the two
       // governs, so both are cited — matching the message's own "705.11 versus 705.12".
       codeReferences: [supplySideRef, loadSideRef],
+    }));
+  } else if (feederTap) {
+    out.push(finding({
+      id: "city.elec.feeder-tap",
+      severity: "callout",
+      category: "electrical",
+      title: "Feeder tap interconnection — the 120% busbar screen does not apply",
+      message: `The interconnection is recorded as "${str(project, "interco") || project.interconnectionMethod}", a tap on feeder conductors. The NEC ${busbarArt} 120% busbar calculation governs a backfed breaker on a busbar and is not the applicable test here.`,
+      cityFeedback: "Show the feeder tap detail: the feeder conductor ampacity with the PV source added, the tap conductors and their overcurrent protection (the PV disconnect's fuses), and the labelling at the tap.",
+      designTeamAction: `Confirm the feeder and tap conductors and the PV output overcurrent device are sized per NEC ${loadArt} for a feeder connection, and that the busbar calculation is correctly omitted rather than missing.`,
+      evidenceNeeded: ["Feeder tap detail on the one-line", "Feeder conductor ampacity", "Tap conductor size and the PV disconnect's fuse rating"],
+      codeReferences: [loadSideRef],
     }));
   } else if (loadSideBranch) {
     // THE 120 % ARITHMETIC LIVES IN ONE RULE (#153): city.elec.sizing-busbar-120, evaluated above
