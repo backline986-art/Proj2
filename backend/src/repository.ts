@@ -4983,12 +4983,11 @@ function redactEmailSubject(message: ClassifiedMboxMessage): string {
 }
 
 export function emailStatusText(message: ClassifiedMboxMessage): string {
-  // A STOP OR A RECEIPT IS READ AS WHAT THE BUCKET FOUND (#427), never re-read from the body, whose
+  // A STOP OR A RECEIPT IS READ AS WHAT THE BUCKET FOUND (#427), never re-read from the body or subject, whose
   // words say other things: a withdrawal letter mentions "associated fees" (read as ready for issue),
   // a receipt of our corrections upload says "Corrections" (read as a new correction), a receipt of a
   // filing says it will ask for "intake fees" later. The bucket's stored label is in words the
-  // reading classifier knows (permitMonitor.stopNoticeOf; "received" is in review). A stop keeps
-  // the subject for the person who checks it; a receipt's subject is the very word it must not read.
+  // reading classifier knows (permitMonitor.stopNoticeOf; "received" is in review).
   const stop = message.record.type === "stop_notice";
   const receipt = message.record.type === "status_update" && message.record.statusLabel === MBOX_RECEIPT_STATUS_LABEL;
   if (stop || receipt) {
@@ -4998,7 +4997,10 @@ export function emailStatusText(message: ClassifiedMboxMessage): string {
       // A stop's label is a NOTICE line, not a "Status:" field: a labelled status is read for a stop
       // only by its stated value (permitMonitor.stopNoticeOf), which a label sentence is not.
       receipt ? `Status: ${message.record.statusLabel}` : `Notice: ${message.record.statusLabel}`,
-      receipt ? "Agency receipt: what was sent is received and goes on in review." : `Subject: ${redactEmailSubject(message)}`,
+      // Neither carries the subject: a receipt's subject holds the very word it must not read, and a
+      // stop's subject may quote a "status:" label, which would switch the stop's prose reading off.
+      // The match row keeps the subject for the person who checks it.
+      receipt ? "Agency receipt: what was sent is received and goes on in review." : "",
     ].filter(Boolean).join("\n").slice(0, 5000);
   }
   const infoRequest = message.record.type === "missing_info_request";

@@ -585,13 +585,16 @@ function leadOf(value: string, index: number): string {
  * record's state. So where the text carries a stated or labelled status, only that value is read for
  * a stop (STATED_STOP); the prose patterns are for text with no stated status — an email, a pasted line.
  */
-export function stopNoticeOf(text: string, stated = ""): StopNoticeKind | null {
+export function stopNoticeOf(text: string, stated = "", opts: { proseAlways?: boolean } = {}): StopNoticeKind | null {
   const value = String(text || "");
   const labelled = LABELLED_STATUS.exec(value)?.[1] ?? "";
   const head = String(stated || labelled || "").trim();
   if (head || LABELLED_STATUS.test(value)) {
     for (const [re, kind] of STATED_STOP) if (re.test(head)) return kind;
-    return null;
+    // An EMAIL is prose even when it quotes a status ("... has been voided. Current status: Closed.",
+    // a subject "Permit status: your application has been withdrawn"): the email bucket asks with
+    // proseAlways, so a labelled value that is not itself a stop leaves the prose reading on.
+    if (!opts.proseAlways) return null;
   }
   const closed = STOP_CLOSED.some((re) => {
     const m = re.exec(value);

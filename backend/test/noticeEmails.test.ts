@@ -253,6 +253,34 @@ await check("MUST-EXCLUDE (review 3): on a record page with a stated status, wor
   // The approved page reads as main read it: reviewed / approved, per track.
   assert.equal(classifyPermitStatusText("Record 25-0042 Record Status: Approved Inspections Rough Electrical Result: Fail 05/01/2026", "permit").outcome, "reviewed_by_ahj");
 });
+await check("MUST-EXCLUDE (re-review): a lead word never excuses a verdict or an obligation in a receipt", async () => {
+  for (const [subject, body] of [
+    ["Permit Application Received", "Your solar permit application was received. After review, the application was denied by the plans examiner."],
+    ["Application received", "Your solar permit application was received. When the examiner reviewed it, it was denied."],
+    ["Documents received", "We received your documents for solar permit 25-0042 after the deadline, so the application was rejected."],
+    ["Application received", "Your solar permit application was received. Once you log in you will see the plan check comments that must be addressed."],
+  ] as const) {
+    const r = await readEmail(subject, body);
+    assert.ok(!(r.outcome === "waiting" && r.label === "In review"), `${subject} / ${body} -> ${JSON.stringify(r)}`);
+    assert.ok(!POSITIVE.has(r.outcome), `${body} -> ${r.outcome}`);
+  }
+});
+await check("MUST-EXCLUDE (re-review): a lead word never lets a stated approval outrank a verdict or present missing item", async () => {
+  for (const body of [
+    "The plans have been approved. After our review the permit was placed on hold for a missing structural letter.",
+    "Your plans are approved. When you can, provide the missing contractor licence number so the permit can be issued.",
+  ]) {
+    const r = await readEmail("Solar permit plan review", body);
+    assert.ok(!POSITIVE.has(r.outcome), `${body} -> ${JSON.stringify(r)}`);
+    assert.notEqual(r.bucket, "permit_approval", body);
+  }
+});
+await check("MUST-PASS (re-review, should-fix): an email that quotes a status label is still read as prose for a stop", async () => {
+  const voided = await readEmail("Solar permit 25-0042", "Your application has been voided because the required items were not received. Current status: Closed.");
+  assert.deepEqual([voided.bucket, voided.outcome, voided.label], ["stop_notice", "needs_human_review", CLOSED]);
+  const withdrawn = await readEmail("Permit status: your application has been withdrawn", "Please contact us with any questions.");
+  assert.deepEqual([withdrawn.bucket, withdrawn.outcome, withdrawn.label], ["stop_notice", "needs_human_review", CLOSED]);
+});
 await check("MUST-EXCLUDE (review, should-fix): an inspection cancelled for rescheduling is not a closed application", () => {
   assert.equal(stopNoticeOf("The final inspection for your solar permit has been cancelled and will be rescheduled."), null);
 });

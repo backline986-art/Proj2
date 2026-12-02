@@ -1762,35 +1762,47 @@ function hasAnyText(value: string, patterns: RegExp[]): boolean {
  *  Request Submission Received"). */
 const MBOX_RECEIPT_SUBJECT = /\b(?:upload|submission|submittal|resubmittal|request|application|documents?)\s+(?:has\s+been\s+|was\s+)?(?:received|accepted)\b/i;
 /** Words in a receipt's BODY that say more than "received": a correction, a denial or return, a
- *  missing item, a fee to pay (Helm's review of #468). Read sentence by sentence; a sentence about
- *  later or a maybe ("If we need more information, we will send a list"; "A plan reviewer will
- *  evaluate your checksheet responses"; "we will email you instructions to pay intake fees") says
- *  nothing more. */
+ *  missing item, a fee to pay (Helm's review of #468). */
 const MBOX_RECEIPT_MORE = /\b(?:corrections?|deficien\w*|rejected|revise|resubmit\w*|revisions?|review\s+comments|plan\s+check\s+comments|check\s?sheets?|denied|disapproved|not\s+approved|returned|failed|incomplete|missing|provide|please\s+(?:upload|submit|resubmit)|required\s+documents?|additional\s+information|more\s+information|cannot\s+process|on\s+hold|hold|fees?|payment|invoice|pay)\b/i;
-const MBOX_RECEIPT_LATER = /\b(?:if|should|may|might|whether|when|once|after|will|would)\b/i;
+/** A missing-item word, for whether a stated approval stands. */
+const MBOX_MISSING_ITEM = /\b(?:missing|incomplete|provide|please\s+upload|please\s+submit|required\s+documents?|additional\s+information|more\s+information|cannot\s+process|hold)\b/i;
+/** A VERDICT or present state: counts whatever leads its sentence ("After review, the application
+ *  was denied"; "When you can, provide the missing licence number"). */
+const MBOX_VERDICT = /\b(?:denied|disapproved|rejected|returned|not\s+approved|failed|on\s+hold|placed\s+on\s+hold|incomplete|missing|cannot\s+process|can\s?not\s+process|void(?:ed)?|deficien\w*)\b/i;
+/** An OBLIGATION: counts whatever leads its sentence ("Once you log in you will see the plan check
+ *  comments that must be addressed"). "Required details" (an adjective) is not one. */
+const MBOX_OBLIGATION = /\b(?:must|needs?\s+to|(?:is|are|be|been)\s+required|requires?|shall|ha(?:ve|s)\s+to)\b/i;
+/** A lead that puts a bare mention or ask LATER or in a maybe. */
+const MBOX_LATER_LEAD = /\b(?:if|should|may|might|whether|when|once|after|will|would)\b/i;
 const SENTENCES = /(?<=[.!?;])\s+|\n+/;
+
+/**
+ * DOES THIS SENTENCE SAY `words` NOW? The one rule for a receipt's body and for a stated approval
+ * (Helm's re-review of #468): a verdict or present state, or an obligation, always counts; only a
+ * bare mention or ask with neither is excused by a later / maybe lead ("A plan reviewer will evaluate
+ * your checksheet responses"; "If we need more information we will send a list"; "Once your system
+ * is installed and inspected, please upload ...").
+ */
+function sentenceSaysNow(sentence: string, words: RegExp): boolean {
+  const m = words.exec(sentence);
+  if (!m) return false;
+  if (MBOX_VERDICT.test(sentence) || MBOX_OBLIGATION.test(sentence)) return true;
+  return !MBOX_LATER_LEAD.test(sentence.slice(0, m.index));
+}
 
 /** Does a receipt's body (its newest message, WITHOUT the subject) say anything but "received"? */
 function receiptSaysMore(newest: string): boolean {
   return String(newest || "")
     .split(SENTENCES)
-    .some((sentence) => {
-      const m = MBOX_RECEIPT_MORE.exec(sentence);
-      return (Boolean(m) && !MBOX_RECEIPT_LATER.test(sentence.slice(0, m!.index))) || Boolean(stopNoticeOf(sentence));
-    });
+    .some((sentence) => sentenceSaysNow(sentence, MBOX_RECEIPT_MORE) || Boolean(stopNoticeOf(sentence, "", { proseAlways: true })));
 }
 
-/** Does every missing-item word sit in a sentence about LATER ("Once your system is installed and
- *  inspected, please upload ...")? Only then does a stated approval outrank it (Helm's review of #468). */
-const MBOX_MISSING_ITEM = /\b(?:missing|incomplete|provide|please\s+upload|please\s+submit|required\s+documents?|additional\s+information|more\s+information|cannot\s+process|hold)\b/i;
-const MBOX_LATER_LEAD = /\b(?:once|after|when)\b/i;
+/** Is every missing item in the text only a later / maybe ask? Only then does a stated approval
+ *  outrank it. */
 function missingItemsAllLater(text: string): boolean {
   return String(text || "")
     .split(SENTENCES)
-    .every((sentence) => {
-      const m = MBOX_MISSING_ITEM.exec(sentence);
-      return !m || MBOX_LATER_LEAD.test(sentence.slice(0, m.index));
-    });
+    .every((sentence) => !sentenceSaysNow(sentence, MBOX_MISSING_ITEM));
 }
 /** An approval stated outright ("System Design Approved", "your design is approved"). */
 const MBOX_APPROVAL_STATED = /\b(?:is|are|has\s+been|have\s+been|was|were)\s+(?:now\s+)?approved\b|\b(?:design|application|plans?|permit|interconnection)\s+approved\b/i;
@@ -1822,7 +1834,7 @@ function classifyMboxBucket(value: string, parts: { askText: string; subject: st
   const inspection = /\b(inspection|final inspection|inspection scheduled|inspection result|certificate of completion|coc|final notice|passed final)\b/i.test(value);
   const status = /\b(received|submitted|under review|in review|processing|routed|assigned|queued|pending review|status update)\b/i.test(value);
   const solarSignal = /\b(solar|photovoltaic|\bpv\b|battery|powerwall|ess|permit|inspection|interconnection|nem|net meter|customer generation|powerclerk)\b/i.test(value);
-  const stop = stopNoticeOf(parts.askText);
+  const stop = stopNoticeOf(parts.askText, "", { proseAlways: true });
   const askedNow = emailAsksForInformation(parts.askText);
 
   const workflow: MboxExtractedLearningRecord["workflow"] = utilityPlatform && !permitPlatform ? "nem" : nem && permit ? "both" : nem ? "nem" : permit ? "permit" : "unknown";
