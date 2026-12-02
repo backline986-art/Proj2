@@ -211,6 +211,38 @@ export function requiredMarkNearInPage(el: Element): boolean {
         || (leaf && lt.length <= 200 && /\S\s*\*$/.test(lt));
       if (!mark) continue;
       if (getComputedStyle(m).visibility === "hidden") continue;
+      // A MARK INSIDE A NOTATION SENTENCE IS NO SLOT'S MARK, WHATEVER ITS WORDING (PR #395 re-check 2,
+      // R2). "Fields marked <span>*</span> are required", "Items marked * are mandatory", "(*)
+      // Required", "Items with * must be completed", "* Required to submit": a list of legend
+      // sentences loses to the next portal's wording, so read the mark's POSITION in its own sentence
+      // (the shown text of its nearest block ancestor, at most this block): a slot's own "*" trails
+      // or stands beside its caption, while a legend's "*" is talked about - a requirement word
+      // follows it ("* Required...", "* = required", "(*) Required", "* are mandatory", "* must...")
+      // or "marked / with / by / fields / items" leads into it. A "Required" word in a sentence that
+      // talks about a "*" that way is the same legend's ("Fields marked * are <b>required</b>"). An
+      // inline "* Required" badge AFTER the caption still counts; one with words after it in its block
+      // ("<h4>Attachments</h4><span>* Required</span><br><label>Cut Sheets</label>") stands in front of
+      // the next caption, as a legend does. When unsure, false.
+      let blk: Element = anc;
+      for (let up = m.parentElement; up && up !== anc; up = up.parentElement) {
+        if (!/^(inline|contents)/.test(getComputedStyle(up).display)) { blk = up; break; }
+      }
+      let before = "";
+      let after = "";
+      const tw = (anc.ownerDocument || document).createTreeWalker(blk, 4);
+      for (let t = tw.nextNode(); t; t = tw.nextNode()) {
+        const p = t.parentElement;
+        if (!p || m.contains(p) || (p !== anc && skipped.has(p))) continue;
+        if (m.compareDocumentPosition(t) & 4) after += ` ${t.nodeValue || ""}`;
+        else before += ` ${t.nodeValue || ""}`;
+      }
+      const mText = String(m.textContent || "").replace(/\s+/g, " ").trim();
+      const sentence = `${before} ${mText} ${after}`.replace(/\s+/g, " ");
+      if (/^[\s)\]=:\-]*(?:(?:is|are|indicates?|denotes?|means|signifies|=)\s+)?(?:an?\s+|the\s+)?(?:required|mandatory|must|compulsory|needed)\b/i.test(after)
+        || /\b(?:marked|with|by|fields|items)\s*[(\[]?\s*$/i.test(before)
+        || (/\b(?:required|mandatory)\b/i.test(mText) && /[a-z]/i.test(after))
+        || (mText.indexOf("*") < 0 && /\*/.test(`${before} ${after}`)
+          && /\b(?:marked|with|by|fields|items)\s*[(\[]?\s*\*|\*[\s)\]=:\-]*(?:(?:is|are|indicates?|denotes?|means|signifies|=)\s+)?(?:an?\s+|the\s+)?(?:required|mandatory|must|compulsory|needed)\b/i.test(sentence))) continue;
       return true;
     }
   }

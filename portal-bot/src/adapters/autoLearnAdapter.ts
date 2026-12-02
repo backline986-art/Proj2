@@ -2900,6 +2900,13 @@ export function tagUploadControls(markedNear?: unknown): UploadSlot[] {
   // an asterisk plus notation words only ("* Required", "* = required", "* indicates a required
   // field") is the form's notation, never this slot's - the same reading requiredMarkNearInPage skips.
   const LEGEND_SENTENCE = /^[\s=:\-]*(?:(?:indicates?|denotes?|means|is|are|=)\s+)?(?:an?\s+)?(?:required|mandatory)(?:\s+(?:fields?|items?|information|questions?|documents?|entries))?[\s.:!]*$/i;
+  // ...AND A "Required" IN A SENTENCE THAT TALKS ABOUT A "*" IS THAT LEGEND'S, WHATEVER ITS WORDING (PR
+  // #395 re-check 2, R2): "Fields marked <span>*</span> are <b>required</b>", "(<span>*</span>)
+  // <span>Required</span>". The chunk's own sentence - its nearest block ancestor - holds a "*" that a
+  // requirement word follows, or that "marked / with / by / fields / items" leads into: notation, the
+  // same position reading requiredMarkNearInPage applies to a mark. A status cell is its own block
+  // ("<td>Site Plan *</td><td>Required</td>"), so a requirements table's status still counts.
+  const NOTATION_STAR = /\b(?:marked|with|by|fields|items)\s*[(\[]?\s*\*|\*[\s)\]=:\-]*(?:(?:is|are|indicates?|denotes?|means|signifies|=)\s+)?(?:an?\s+|the\s+)?(?:required|mandatory|must|compulsory|needed)\b/i;
   function inLegendSentence(p: Element): boolean {
     let e: Element | null = p;
     for (let i = 0; e && i < 3; i++, e = e.parentElement) {
@@ -2908,6 +2915,17 @@ export function tagUploadControls(markedNear?: unknown): UploadSlot[] {
       if (t.indexOf("*") >= 0 && !/^inline/.test(getComputedStyle(e).display) && LEGEND_SENTENCE.test(t.replace(/\*/g, " "))) return true;
     }
     return false;
+  }
+  function statusInNotation(p: Element): boolean {
+    let blk: Element | null = p;
+    for (let i = 0; blk && i < 6 && /^(inline|contents)/.test(getComputedStyle(blk).display); i++) blk = blk.parentElement;
+    if (!blk || /^(form|body|html)$/i.test(blk.tagName)) return false;
+    // Text node by text node, spaced: "<span>* Required</span><br>Cut Sheets" is two words, not "RequiredCut".
+    let bt = "";
+    const tw = document.createTreeWalker(blk, 4 /* SHOW_TEXT */);
+    for (let t = tw.nextNode(); t; t = tw.nextNode()) bt += ` ${t.nodeValue || ""}`;
+    bt = bt.replace(/\s+/g, " ").trim();
+    return bt.length <= 160 && NOTATION_STAR.test(bt);
   }
   function requirementRow(el: Element): { heading: string; required: boolean } | null {
     const CONTROL = "input, select, textarea, button";
@@ -2925,6 +2943,9 @@ export function tagUploadControls(markedNear?: unknown): UploadSlot[] {
         if (!p || p.closest(`${CONTROL}, ${UNPAINTED}, th, thead`) || hiddenApartFrom(p, el) || inLegendSentence(p)) continue;
         if (beforeEl && (t.compareDocumentPosition(el) & FOLLOWING) === 0) break;
         const s = (t.textContent || "").replace(/\s+/g, " ").trim();
+        // A status word inside a notation sentence is the legend's, not this slot's (only a status
+        // word: a flat panel's slot NAME shares that block and must still be read).
+        if (s && STATUS_WORD.test(s) && statusInNotation(p)) continue;
         if (s) out.push(s);
       }
       return out;

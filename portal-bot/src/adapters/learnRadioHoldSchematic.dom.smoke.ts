@@ -22,6 +22,8 @@
 // The job: no battery, no back-up generator (and, in the second run, a job silent about one), with a
 // plan set, a split one-line and a site plan.
 //
+// KILL (3c): put back the pre-R2 requiredControlSweep.ts and autoLearnAdapter.ts -> 494/936 generated
+// legend layouts read required; put back only autoLearnAdapter.ts (the status route) -> 168/936.
 // Run: npx tsx portal-bot/src/adapters/learnRadioHoldSchematic.dom.smoke.ts
 import "../smokeArtifactDirs"; // hand-run safe: artifact dirs default to a temp folder, never data/
 import fs from "node:fs";
@@ -349,6 +351,51 @@ check("MUST-PASS tagger: an inline '* Required' badge beside the slot's heading 
 await sp.setContent(still(`<main><div class="panel">${FLAT_LEGENDS[0]}<div>Is the meter inside a locked area? <span class="text-danger">*</span></div><div class="opts"><input type="radio" name="lk" id="l1"><label for="l1">Yes</label><input type="radio" name="lk" id="l2"><label for="l2">No</label></div></div></main>`));
 const ownQ = await sweepEmptyRequiredControls(sp);
 check("MUST-PASS sweep: a question with its own '*' beside a '* Required' legend IS a required blank", ownQ.empty.some((e) => /locked area/i.test(e.name)), JSON.stringify(ownQ.empty));
+
+// (3c) PR #395 re-check 2 (R2): ANY legend wording, read by position, not by a list. Legends are
+// GENERATED from templates (lead words x star form x tail; leading-star forms; held-out wordings the
+// review never named), each in a <p>, a <div>, as bare text in the panel, and in an inline span + <br>,
+// in a flat panel with and without an <h4> heading. The one slot is optional by construction: the
+// tagger must never read it required (a required slot falls through to substitute documents).
+{
+  const STARS = [`<span class="text-danger">*</span>`, `(<span class="text-danger">*</span>)`, `*`];
+  const LEADS = ["Fields marked", "Items marked", "Questions marked with an", "Items with", "Entries denoted by", "Anything flagged with"];
+  const TAILS = ["are required.", "are mandatory", "must be completed", "is <b>required</b>", "are compulsory"];
+  const STANDALONE = ["{S} Required", "{S} Required to submit", "{S} Required. Max 10 MB per file.", "{S} = mandatory", "{S}Required",
+    "{S} <span>Required</span>", "{S} indicates a mandatory item", "{S} signifies a required entry", "Required fields {S}"];
+  const legends: string[] = [];
+  for (const s of STARS) {
+    for (const l of LEADS) for (const t of TAILS) legends.push(`${l} ${s} ${t}`);
+    for (const x of STANDALONE) legends.push(x.replace("{S}", s));
+  }
+  const WRAPS: Array<(l: string) => string> = [(l) => `<p>${l}</p>`, (l) => `<div class="hint">${l}</div>`, (l) => `${l} `, (l) => `<span class="legend">${l}</span><br>`];
+  const bad: string[] = [];
+  let n = 0;
+  for (const lg of legends) for (const w of WRAPS) for (const h of ["", "<h4>Attachments</h4>"]) {
+    await sp.setContent(still(`<main><div class="panel">${h}${w(lg)}<label>Cut Sheets</label> <input type="file" id="f1"></div></main>`));
+    const t = await tagged();
+    n++;
+    if (!(t.length === 1 && t[0].required === false)) bad.push(`${h ? "H " : ""}${w(lg)} -> ${JSON.stringify(t.map((s) => s.required))}`);
+  }
+  check(`MUST-EXCLUDE tagger: an optional flat-panel slot beside ANY of ${n} generated legend layouts is NOT required`, bad.length === 0, `${bad.length}/${n} read required: ${bad.slice(0, 6).join(" | ")}`);
+  // MUST-PASS: the slot's own marker, in the shapes it takes - none of them may be lost to the reading.
+  const OWN: Record<string, string> = {
+    "its own '*' beside a 'Fields marked * are required' legend": `<div class="panel"><p>Fields marked <span class="text-danger">*</span> are required.</p><label>Site Plan</label><span class="text-danger"> * </span> <input type="file" id="f1"></div>`,
+    "its own '*' beside a '(*) Required' legend": `<div class="panel"><p>(<span class="text-danger">*</span>) Required</p><div class="slot"><div><label>Site Plan</label> <span class="text-danger">*</span></div><div><input type="file" id="f1"></div></div></div>`,
+    "a '*' then an accept hint '(.pdf)'": `<div class="slot"><div><label>Site Plan</label> <span class="text-danger">*</span> <small>(.pdf)</small></div><div><input type="file" id="f1"></div></div>`,
+    "a '*' then a hidden 'This field is required'": `<div class="slot"><div><label>Site Plan</label> <span class="text-danger">*</span><span style="display:none">This field is required</span></div><div><input type="file" id="f1"></div></div>`,
+    "a '*' then a shown 'This field is required.'": `<div class="slot"><div><label>Site Plan</label> <span class="text-danger">*</span> <span class="err">This field is required.</span></div><div><input type="file" id="f1"></div></div>`,
+    "a caption that ends in its '*'": `<div class="slot"><div>Site Plan *</div><div><input type="file" id="f1"></div></div>`,
+    "a requirements table: name * | Required": `<table><tr><td>Site Plan *</td><td>Required</td><td><input type="file" id="f1"></td></tr></table>`,
+    "a requirements table: name | Required": `<table><tr><td>Site Plan</td><td>Required</td><td><input type="file" id="f1"></td></tr></table>`,
+    "a label with its own '*'": `<div class="form-group"><label>Site Plan *</label><input type="file" id="f1"></div>`,
+  };
+  for (const [what, body] of Object.entries(OWN)) {
+    await sp.setContent(still(`<main>${body}</main>`));
+    const t = await tagged();
+    check(`MUST-PASS tagger: ${what} IS required`, t.length === 1 && t[0].required === true, JSON.stringify(t));
+  }
+}
 
 // (4a) a required Yes/No group whose inputs are display:none, answered through sibling <label for> faces.
 const hiddenRadios = (star: boolean, checked: boolean, sectionHidden = false): string => `<form id="frm"><div class="sec"${sectionHidden ? ' style="display:none"' : ""}>
