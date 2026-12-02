@@ -49,7 +49,7 @@ const PV_GENERATOR = /\bcustomer[-\s]?generat|\b(?:pv|solar|photovoltaic|renewab
 const GENERATOR_DETAIL = new RegExp([
   String.raw`\b(?:sizes?|sized|kw|kva|kilowatts?|watts?|wattage|ratings?|rated|capacity|output|amps?|amperage|volts?|voltage)\b`,
   String.raw`\b(?:make|manufacturer|brand|model|serial|nameplate|fuel|propane|diesel|natural\s+gas)\b`,
-  String.raw`\b(?:disconnect\w*|interconnect\w*|connect\w*|tie[-\s]?in|parallel\w*|export\w*|synchron\w*|island\w*|transfer)\b`,
+  String.raw`\b(?:disconnect\w*|interconnect\w*|connect\w*|tie[-\s]?in|interlock\w*|parallel\w*|export\w*|synchron\w*|island\w*|transfer)\b`,
   String.raw`\bgenerators?(?:'s)?\s+(?:type|owner|location)\b|\b(?:type|owner|location)\s+of\s+(?:the\s+)?generator`,
   String.raw`\b(?:how\s+many|number\s+of|quantity|where)\b`,
 ].join("|"), "i");
@@ -71,6 +71,15 @@ const INTRODUCED = new RegExp([
   String.raw`\b(?:back-?\s?up|stand-?\s?by|emergency|portable|permanent|whole[-\s]?(?:home|house))\s+generators?\b`,
   String.raw`^\W*generators?\s+(?:on[-\s]?site|on\s+(?:the\s+)?(?:premises|property|site)|present|installed|in\s+place|at\s+(?:this|the)\s+\w+)\b`,
 ].join("|"), "i");
+/** A GENERATOR ALREADY NAMED (PR #395 re-check 2): "the / your / this / that" or a possessive ("the
+ *  customer's") before the generator, with only describing words between ("Will the standby generator
+ *  be interlocked?", "Is the emergency generator required by code?"). That question is about a
+ *  generator the form already has, so it is never the presence question - whatever adjective in
+ *  INTRODUCED would otherwise read as bringing one in. Left to the planner, as on main. */
+const PRESUPPOSED = new RegExp(
+  String.raw`\b(?:the|your|this|that|its|their|our|said|such|[\w-]+'s)\s+(?:(?:back-?\s?up|stand-?\s?by|emergency|portable|permanent|existing|whole[-\s]?(?:home|house)|automatic|on-?\s?site|optional|proposed|new|current|home|house|[\w-]+'s)\s+){0,3}generators?\b`,
+  "i",
+);
 
 /**
  * IS THIS THE YES/NO QUESTION ABOUT A GENERATOR ON THE PREMISES? - the ONE reading the learner (which
@@ -91,7 +100,7 @@ export function readsAsGeneratorPresenceQuestion(question: unknown): boolean {
   const text = String(question ?? "").replace(/\s+/g, " ").replace(/(?:\s|\*|:|\.{3}|\u2026)+$/, "").trim();
   if (!text) return false;
   const q = text.includes("?") ? text.slice(0, text.indexOf("?")) : text;
-  if (!GENERATOR_WORD.test(q) || PV_GENERATOR.test(q) || GENERATOR_DETAIL.test(q) || GENERATOR_QUALITY.test(q) || STORAGE_TOO.test(q)) return false;
+  if (!GENERATOR_WORD.test(q) || PV_GENERATOR.test(q) || GENERATOR_DETAIL.test(q) || GENERATOR_QUALITY.test(q) || STORAGE_TOO.test(q) || PRESUPPOSED.test(q)) return false;
   return INTRODUCED.test(q);
 }
 

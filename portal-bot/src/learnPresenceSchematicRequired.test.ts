@@ -106,6 +106,31 @@ check("MUST-PASS: the presence question in the wordings portals use", () => {
 check("MUST-EXCLUDE: a generator's details, a presupposed 'the generator', a heading naming one - not presence", () => {
   for (const q of GEN_MUST_EXCLUDE) assert.ok(!readsAsGeneratorPresenceQuestion(q), q);
 });
+// PR #395 re-check 2: an adjective that INTRODUCES a generator ("a standby generator") does not when the
+// generator is already named ("the / your / this standby generator", "the customer's back-up generator").
+const GEN_ADJECTIVES = ["back-up", "backup", "standby", "stand-by", "emergency", "portable", "permanent", "existing", "whole-home"];
+const GEN_PRESUPPOSING = [
+  "Will {D} {A} generator be removed?", "Will {D} {A} generator be interlocked?", "Is {D} {A} generator required by code?",
+  "Will {D} {A} generator be owned by the customer?", "Is {D} {A} generator part of this application?",
+];
+check("MUST-EXCLUDE: a generator already named ('the / your / this <adjective> generator', a possessive) - not presence", () => {
+  for (const d of ["the", "your", "this", "that", "the customer's"]) {
+    for (const a of GEN_ADJECTIVES) {
+      for (const t of GEN_PRESUPPOSING) {
+        const q = t.replace("{D}", d).replace("{A}", a);
+        assert.ok(!readsAsGeneratorPresenceQuestion(q), q);
+      }
+    }
+  }
+  assert.ok(!readsAsGeneratorPresenceQuestion("Is a standby generator interlocked with the main panel?"), "interlock is a connection detail");
+});
+check("MUST-PASS: 'the' elsewhere in a presence question does not exclude it", () => {
+  for (const q of ["Does the home have a back-up generator?", "Does your home have a standby generator?",
+    "Is there a standby generator at the customer's home?", "Is there an emergency generator on the property?",
+    "Does the customer have a portable generator on the premises?"]) {
+    assert.ok(readsAsGeneratorPresenceQuestion(q), q);
+  }
+});
 check("a truncated caption still reads", () => {
   // A caption cut short with an ellipsis still reads.
   assert.ok(readsAsGeneratorPresenceQuestion("Is there a back-up generator on the prem\u2026"));
