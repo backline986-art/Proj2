@@ -40,7 +40,7 @@ import { DEFAULT_LISTEN_HOST, isLoopbackListenHost, resolveListenHost } from "./
 import { intakeRequiresAuth } from "./intakeAuth";
 import { modelPayloadScanIsStrict } from "./modelPayloadScan";
 import { filingContactEmailSetting } from "./filingContact";
-import { AUTOMATIC_SNAPSHOT_RE } from "./offboxBackup";
+import { AUTOMATIC_SNAPSHOT_RE, readOffboxDocumentsStatus } from "./offboxBackup";
 import { backupDir } from "./statePaths";
 
 type Env = Record<string, string | undefined>;
@@ -375,6 +375,8 @@ function backupLines(env: Env, now: number): GoLiveLine[] {
   const fresh = ageH !== null && ageH <= Math.max(interval, 1) * 1.5 + 1;
   const second = String(env.BACKUP_SECOND_DIR ?? "").trim();
   const secondAge = second ? newest(path.resolve(second)) : null;
+  const maxAgeH = Math.max(interval, 1) * 1.5 + 1;
+  const secondFresh = secondAge !== null && secondAge <= maxAgeH;
   return [
     {
       id: "backups", area: "backups", label: "Automatic backups",
@@ -384,13 +386,51 @@ function backupLines(env: Env, now: number): GoLiveLine[] {
       settings: settings(env, "BACKUP_DIR", "BACKUP_INTERVAL_HOURS", "BACKUP_KEEP"),
     },
     {
-      id: "offbox-backups", area: "backups", label: "Off-machine copy",
-      state: !second ? "red" : secondAge === null ? "warn" : "ok",
+      id: "offbox-backups", area: "backups", label: "Off-machine copy: database",
+      state: !second ? "red" : secondAge === null ? "warn" : secondFresh ? "ok" : "warn",
       meaning: !second ? "Not set: every backup is on this one machine."
-        : secondAge === null ? "Set, but no snapshot has been copied there (or the folder is not reachable)." : `Newest off-machine copy ${secondAge.toFixed(1)} h old.`,
+        : secondAge === null ? "Set, but no snapshot has been copied there (or the folder is not reachable)."
+        : `Newest off-machine database copy ${secondAge.toFixed(1)} h old${secondFresh ? "" : `, older than the ${interval} h schedule allows`}.`,
       settings: settings(env, "BACKUP_SECOND_DIR", "BACKUP_SECOND_KEEP"),
     },
+    offboxDocumentsLine(env, dir, second, maxAgeH, now),
   ];
+}
+
+/**
+ * THE DOCUMENTS ARE HALF THE BACKUP. A restored database without its plan sets, filled forms and
+ * issued permits 404s on every upload, so the off-machine line for the documents is its own line
+ * and reads "ok" ONLY from a finished copy recorded in BACKUP_DIR/.offbox-documents.json (by the
+ * server or scripts/ops/offbox-sync.ts) that went to THIS off-machine folder, is recent, found the
+ * document mirror, and had no failed file. Anything else — no record, another folder, a stale or
+ * partial copy — says so; a status nobody recorded never reads as fine.
+ */
+function offboxDocumentsLine(env: Env, dir: string, second: string, maxAgeH: number, now: number): GoLiveLine {
+  const base = { id: "offbox-documents", area: "backups" as const, label: "Off-machine copy: documents", settings: settings(env, "BACKUP_SECOND_DIR") };
+  if (!second) return { ...base, state: "red", meaning: "Not set: no job document (plan sets, filled forms, permits) leaves this machine." };
+  const st = readOffboxDocumentsStatus(dir);
+  const atMs = st ? Date.parse(st.at) : NaN;
+  const norm = (p: string): string => path.resolve(p).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  if (!st || !Number.isFinite(atMs)) {
+    return { ...base, state: "red", meaning: "Documents not backed up: no off-machine copy of the job documents has finished yet." };
+  }
+  if (norm(st.destination) !== norm(second)) {
+    return { ...base, state: "red", meaning: "Documents not backed up: the last document copy went to a different folder than the one set now." };
+  }
+  if (st.sourceMissing) {
+    return { ...base, state: "red", meaning: "Documents not backed up: the document mirror in the backup folder was missing at the last copy." };
+  }
+  if (st.failed > 0) {
+    return { ...base, state: "red", meaning: `${st.failed} document file(s) failed to copy off-machine at the last copy${st.errorCodes.length ? ` (${st.errorCodes.join(", ")})` : ""}.` };
+  }
+  if (st.total > 0 && !fs.existsSync(path.join(path.resolve(second), "documents"))) {
+    return { ...base, state: "red", meaning: "Documents not found in the off-machine folder (moved, deleted, or not reachable)." };
+  }
+  const ageH = (now - atMs) / 3_600_000;
+  if (ageH > maxAgeH) {
+    return { ...base, state: "warn", meaning: `Last off-machine document copy ${ageH.toFixed(1)} h old: documents added since are not off this machine.` };
+  }
+  return { ...base, state: "ok", meaning: `${st.total} document file(s) off-machine; last copy ${Math.max(0, ageH).toFixed(1)} h ago, none failed.` };
 }
 
 function testOnlyLines(env: Env): GoLiveLine[] {

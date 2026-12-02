@@ -5,7 +5,8 @@ import type { AppDb } from "./db";
 import { DOCS_DIR } from "./projectDocuments";
 import { logger } from "./logger";
 import {
-  BACKUP_STATUS_NAME, copyVerified, pruneAutomaticSnapshots, sidecarPath, writeChecksumSidecar, writeStatusFile,
+  BACKUP_STATUS_NAME, OFFBOX_DOCUMENTS_STATUS_NAME, copyVerified, mirrorTree, offboxDocumentsStatus, pruneAutomaticSnapshots,
+  readOffboxDocumentsStatus, sidecarPath, writeChecksumSidecar, writeStatusFile, type OffboxDocumentsStatus,
 } from "./offboxBackup";
 
 // Where snapshots go, and how many to keep. Both overridable via env.
@@ -15,9 +16,12 @@ const INTERVAL_HOURS = Number(process.env.BACKUP_INTERVAL_HOURS || 24);
 
 // OFF-BOX COPY (optional, OFF unless set). BACKUP_DIR is still where every snapshot is written
 // first — this adds a SECOND destination (a synced cloud folder or a network share) and changes
-// nothing about the first. Only the snapshot + its checksum are copied from inside the server; the
-// document mirror goes off-box through scripts/ops/offbox-sync.ts, so a slow share can never stall
-// the event loop for a 2 GB tree. A failure here NEVER fails the primary backup.
+// nothing about the first. The snapshot + its checksum are copied synchronously, right after the
+// snapshot; the DOCUMENT MIRROR (BACKUP_DIR/documents) is then copied to SECOND_DIR/documents
+// ASYNCHRONOUSLY and incrementally (startOffboxDocumentsCopy), so a slow share can never stall the
+// event loop for a 2 GB tree. Before this, only the database left the machine from here and the
+// documents depended on a scheduled task being installed (scripts/ops/offbox-sync.ts, which still
+// works and writes the same layout). A failure here NEVER fails the primary backup.
 const SECOND_DIR = process.env.BACKUP_SECOND_DIR ? path.resolve(process.cwd(), process.env.BACKUP_SECOND_DIR) : "";
 const SECOND_KEEP = Number(process.env.BACKUP_SECOND_KEEP || KEEP);
 const STATUS_FILE = path.join(BACKUP_DIR, BACKUP_STATUS_NAME);
@@ -119,6 +123,60 @@ export interface BackupRunInfo extends BackupInfo {
   secondCopy: string | null;
   /** Why the off-box copy failed (the primary snapshot is still good), or null. */
   secondError: string | null;
+  /** The off-box DOCUMENT copy for this run: "started" (runs in the background; its outcome lands
+   *  in BACKUP_DIR/.offbox-documents.json), "already-running" (an earlier copy is still going; the
+   *  next run picks up anything new), "skipped" (the document tree is not this database's), or
+   *  "off" (BACKUP_SECOND_DIR unset). */
+  secondDocuments: "started" | "already-running" | "skipped" | "off";
+  /** The last finished off-box document copy, as recorded — null when none has ever finished. */
+  secondDocumentsLast: OffboxDocumentsStatus | null;
+}
+
+const OFFBOX_DOCUMENTS_STATUS_FILE = path.join(BACKUP_DIR, OFFBOX_DOCUMENTS_STATUS_NAME);
+let offboxDocumentsRun: Promise<OffboxDocumentsStatus | null> | null = null;
+
+/** The off-box document copy in flight, or null. Exposed so a caller (a test, a shutdown hook)
+ *  can wait for it; the scheduler never does. */
+export function offboxDocumentsCopyInFlight(): Promise<OffboxDocumentsStatus | null> | null {
+  return offboxDocumentsRun;
+}
+
+/**
+ * Copy the document mirror to SECOND_DIR/documents in the background — one copy at a time. The
+ * outcome (counts and error codes only, never a file name) is written to
+ * BACKUP_DIR/.offbox-documents.json, which the go-live check reads; a failed file is counted
+ * there and never aborts the rest, and nothing here can fail the snapshot that started it.
+ */
+function startOffboxDocumentsCopy(): "started" | "already-running" {
+  if (offboxDocumentsRun) return "already-running";
+  const run = (async (): Promise<OffboxDocumentsStatus | null> => {
+    try {
+      const result = await mirrorTree(DOCS_MIRROR, path.join(SECOND_DIR, "documents"));
+      const status = offboxDocumentsStatus(result, SECOND_DIR, "server");
+      writeStatusFile(OFFBOX_DOCUMENTS_STATUS_FILE, { ...status });
+      if (status.ok) {
+        logger.info("backup", `off-box document copy done: ${status.total} file(s) (+${status.copied} new)`);
+      } else {
+        const why = status.sourceMissing ? "the document mirror does not exist" : `${status.failed} file(s) failed (${status.errorCodes.join(", ")})`;
+        console.error(`[backup] off-box document copy to ${SECOND_DIR} INCOMPLETE: ${why}`);
+        logger.error("backup", "off-box document copy incomplete", { failed: status.failed, errorCodes: status.errorCodes, sourceMissing: status.sourceMissing });
+      }
+      return status;
+    } catch (err) {
+      // mirrorTree counts its own failures; this is a bug-shaped throw. Record it as a failure so
+      // the go-live check can never read a stale "ok" as this run's outcome.
+      const code = (err as NodeJS.ErrnoException)?.code || "ERROR";
+      writeStatusFile(OFFBOX_DOCUMENTS_STATUS_FILE, {
+        ...offboxDocumentsStatus({ copied: 0, total: 0, errors: 1, errorCodes: [code], skippedLinks: 0, sourceMissing: false }, SECOND_DIR, "server"),
+      });
+      logger.error("backup", "off-box document copy failed", { code });
+      return null;
+    } finally {
+      offboxDocumentsRun = null;
+    }
+  })();
+  offboxDocumentsRun = run;
+  return "started";
 }
 
 /**
@@ -208,7 +266,8 @@ export function runBackup(db: AppDb): BackupRunInfo {
     );
     return false;
   };
-  const docs = owns(DOCS_DIR, DEFAULT_DOCS_DIR, "document") ? mirrorDocuments() : { copied: 0, total: 0 };
+  const docsOwned = owns(DOCS_DIR, DEFAULT_DOCS_DIR, "document");
+  const docs = docsOwned ? mirrorDocuments() : { copied: 0, total: 0 };
   const profiles = owns(PROFILES_DIR, DEFAULT_PROFILES_DIR, "portal-profile") ? mirrorPortalProfiles() : { copied: 0, total: 0 };
   const stat = fs.statSync(file);
   let secondCopy: string | null = null;
@@ -219,6 +278,18 @@ export function runBackup(db: AppDb): BackupRunInfo {
       pruneAutomaticSnapshots(SECOND_DIR, SECOND_KEEP);
     } catch (err) {
       secondError = (err instanceof Error ? err.message : String(err)).slice(0, 300);
+    }
+  }
+  // The documents leave the machine too. A tree that is not this database's is never copied
+  // off-box (and no record is written, so the go-live check keeps saying "not backed up").
+  let secondDocuments: BackupRunInfo["secondDocuments"] = "off";
+  if (SECOND_DIR) {
+    if (!docsOwned) secondDocuments = "skipped";
+    else {
+      // An install with no document yet has no mirror folder; an empty one is a true "0 files",
+      // whereas a missing one is recorded as "not backed up".
+      try { fs.mkdirSync(DOCS_MIRROR, { recursive: true }); } catch { /* recorded by the copy */ }
+      secondDocuments = startOffboxDocumentsCopy();
     }
   }
   const info: BackupRunInfo = {
@@ -234,10 +305,12 @@ export function runBackup(db: AppDb): BackupRunInfo {
     sha256,
     secondCopy,
     secondError,
+    secondDocuments,
+    secondDocumentsLast: SECOND_DIR ? readOffboxDocumentsStatus(BACKUP_DIR) : null,
   };
   writeStatusFile(STATUS_FILE, {
     ok: true, at: info.createdAt, file: path.basename(file), sizeBytes: info.sizeBytes, sha256,
-    second: SECOND_DIR ? { ok: !secondError, error: secondError } : null,
+    second: SECOND_DIR ? { ok: !secondError, error: secondError, documents: secondDocuments } : null,
     documentsMissingOnDisk: info.documentsMissingOnDisk,
     ...(mirrorSkipped.length ? { mirrorSkipped } : {}),
   });
