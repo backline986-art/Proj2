@@ -76,7 +76,8 @@ import { correctionFilingStamp, correctionOverdueSql, touchProjectMetrics, type 
 import fs from "node:fs";
 import path from "node:path";
 import { portalProfilesDir } from "./statePaths";
-import { closeStageCancel, openStageCancel } from "./stageCancel";
+import { closeStageCancel, openStageCancel, stageCancelOpen } from "./stageCancel";
+import { pauseReasonLabel } from "../../shared/src/pauseReason";
 import os from "node:os";
 import { checkStatusWithAdapter, runCorrectionReopen, stageWithAccela, stageWithMockPortal, stageWithPowerClerk, stageWithRecipe } from "../../portal-bot/src/index";
 import { readRecordLinkSignedIn } from "../../portal-bot/src/recordLinkRead";
@@ -797,6 +798,13 @@ function mapPortalRun(row: Row): PortalRun {
     screenshotsPath: text(row.screenshots_path),
     logsPath: text(row.logs_path),
     pauseReason: row.pause_reason ? text(row.pause_reason) : undefined,
+    // The pause in words (shared/src/pauseReason.ts): the run card names THIS run's reason, never a
+    // blanket "MFA or CAPTCHA"; an unknown reason reads "Paused - needs a person".
+    ...(text(row.status) === "paused_for_human" || row.pause_reason ? { pauseLabel: pauseReasonLabel(row.pause_reason ? text(row.pause_reason) : null) } : {}),
+    // CAN A PERSON STOP IT FROM HERE? The cancel route's own predicate (stageCancel.ts): a running
+    // replay this process drives. A learn, or a run another process holds, is refused there, so the
+    // card offers no Stop button for it.
+    canStop: text(row.status) === "running" && stageCancelOpen(text(row.id)),
     confirmationNumber: row.confirmation_number ? text(row.confirmation_number) : undefined,
     trackingUrl: row.tracking_url ? text(row.tracking_url) : undefined,
     // The track this run staged. Carried so the project screen can name the portal the operator

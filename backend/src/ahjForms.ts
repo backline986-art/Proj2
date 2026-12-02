@@ -695,6 +695,31 @@ function prescriptiveComputed(name: string, ctx: FillContext): string {
   return answer;
 }
 
+/** A recognized BCD 5952 prints exactly nine Yes/No rows (recoverBcd5952Checklist refuses any other
+ *  count), so nine is the denominator whatever subset of rows a map or the recovery could place. */
+const BCD_5952_ROW_COUNT = 9;
+const CHECKLIST_ROW_SOURCE = /^computed\.(presc|bcd)([A-Z][A-Za-z0-9]*?)(Yes|No)$/;
+/** The truss/rafter and Method 1/2 squares are parts of the framing and attachment rows, and
+ *  prescAll is an overall verdict: none is a row of its own. */
+const NOT_A_CHECKLIST_ROW = /^(Truss|Rafter|Method1|Method2|All)$/;
+
+/** HOW MANY OF A RECOGNIZED CHECKLIST'S ROWS THE FILL ANSWERS (process review 2026-12-01: a
+ *  checklist answering 1 of its 9 rows read as a green "filled" form). A row is answered when its Yes
+ *  or its No mark resolves (a No is an answer); a row no source places, or whose facts are unknown,
+ *  is not. Same sources and the same context as the marks drawn on the form. */
+export function checklistRowsAnswered(sources: string[], ctx: FillContext): { answered: number; total: number } {
+  const rows = new Set<string>();
+  for (const s of sources) {
+    const m = CHECKLIST_ROW_SOURCE.exec(String(s ?? ""));
+    if (m && !NOT_A_CHECKLIST_ROW.test(m[2])) rows.add(`${m[1]}${m[2]}`);
+  }
+  let answered = 0;
+  for (const row of rows) {
+    if (resolveSource(`computed.${row}Yes`, ctx).trim() || resolveSource(`computed.${row}No`, ctx).trim()) answered++;
+  }
+  return { answered: Math.min(answered, BCD_5952_ROW_COUNT), total: BCD_5952_ROW_COUNT };
+}
+
 function computed(name: string, ctx: FillContext): string {
   if (name.startsWith("bcd")) {
     const m = name.match(/^bcd([A-Z][A-Za-z0-9]*?)(Yes|No)$/);
@@ -1609,6 +1634,10 @@ export interface FilledFormResult {
    *  this job, a value refused as the wrong shape for its box, an attestation never made
    *  automatically. Never left silently blank. */
   operatorItems?: string[];
+  /** A recognized prescriptive checklist (BCD 5952): how many of its rows the fill answers
+   *  (bcdChecklistFacts.bcd5952RowsAnswered; a No is an answer). Fewer than total = the form is not
+   *  done, whatever `status` says: the screen shows "N of M rows answered", never a green filled form. */
+  checklistRows?: { answered: number; total: number };
 }
 
 export async function fillForm(
@@ -1681,6 +1710,15 @@ export async function fillLoadedForm(
   // A ROW THAT PASSED ON A STANDING ASSUMPTION IS SAID AS ONE (bcdChecklistFacts.bcd5952AssumedFacts —
   // the roof layer count, operator ruling 2026-09-28), so a person can see it and answer otherwise.
   const assumedChecklistRows = checklist.recognized ? bcd5952AssumedFacts(ctx.project).map((f) => f.assumed) : [];
+  // HOW MANY ROWS IT ANSWERS, carried on both "filled" results below (the screen's amber "N of M").
+  const checklistRows = checklist.recognized
+    ? { checklistRows: checklistRowsAnswered([
+      ...checklist.overlays.map((f) => f.source),
+      ...(def.overlayFields ?? []).map((f) => f.source),
+      ...Object.values(def.checkboxes ?? {}).map((r) => r.source),
+      ...Object.values(def.textFields ?? {}),
+    ], checklistCtx) }
+    : {};
   const checklistMessage = checklist.recognized
     ? "BCD 5952: filled independently supported answers. Review the completed PDF before filing."
       + (unresolvedChecklistRows.length ? ` Still needs evidence: ${unresolvedChecklistRows.join("; ")}.` : "")
@@ -2086,7 +2124,7 @@ export async function fillLoadedForm(
     return { formId: def.id, formName: resultFormName, status: "filled", outputPath, filledFieldCount: drawn,
       unmappedRequested: [...checklist.omittedTextFields, ...missingRequired.filter((l) => !nonEmail.required.has(l)), ...nonEmail.labels], message: completionMessage,
       ...(Object.keys(requestedFieldOwners).length ? { requestedFieldOwners } : {}),
-      operatorItems: operatorItemLabels(operatorItems) };
+      operatorItems: operatorItemLabels(operatorItems), ...checklistRows };
   }
 
   const form = doc.getForm();
@@ -2345,6 +2383,7 @@ export async function fillLoadedForm(
     message: completionMessage,
     ...(Object.keys(requestedFieldOwners).length ? { requestedFieldOwners } : {}),
     operatorItems: operatorItemLabels(openItems),
+    ...checklistRows,
   };
 }
 

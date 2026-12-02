@@ -43,6 +43,7 @@ import { decideNextStep, gateBlockerHoldsTrack, loadFullNextStepFacts, reviewInf
 import { portalAutomationDisabled } from "../../portal-bot/src/browser";
 import { projectClassHoldReason } from "./projectClassHold";
 import { billingHoldSentence, clientBillingHold } from "./invoiceCollections";
+import { pauseReasonLabel } from "../../shared/src/pauseReason";
 // STATIC, and the synchrony is load-bearing (see maybeResumeAutopilot). No load-time cycle:
 // jobQueue reaches this module only through the worker's dynamic import() in processNextJob,
 // exactly as it reaches autoStageSteps.ts, which imports enqueueJob the same way.
@@ -412,7 +413,8 @@ function autopilotStateOnce(db: AppDb, projectId: string): AutopilotState {
   if (pausedRun) {
     return {
       projectId, phase: "paused_for_human", stage: "Portal paused for human",
-      message: "Portal run paused for MFA/CAPTCHA. A human must complete the challenge.",
+      // The run's OWN reason, never a blanket "MFA/CAPTCHA" (shared/src/pauseReason.ts).
+      message: `Portal run paused: ${pauseReasonLabel(pausedRun.pauseReason)}. A person must finish it in the open browser.`,
       blockers: [], canApprove: false, approveDisabledReason: "A portal run is paused for a person.",
       pauseReason: pausedRun.pauseReason ?? "human input required", portalRunId: pausedRun.id, updatedAt: ts,
       ...noReview, ...stageInfo,

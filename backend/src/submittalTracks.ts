@@ -1009,9 +1009,12 @@ function categoryFor(type: SubmittalTrackType): "utility" | "permit" {
   return type === "nem" ? "utility" : "permit";
 }
 
-// Status wording differs by category — a utility NEM filing is "approved (PTO)",
+// Status wording differs by category — a utility NEM filing is "interconnection approved",
 // an AHJ permit is "issued". Keeps the operator's mental model correct.
-function statusLabelFor(status: SubmittalTrackStatus, category: "utility" | "permit"): string {
+// A done NEM track means the utility APPROVED the interconnection (permitMonitor.NEM_APPROVAL_OUTCOME,
+// nem_approved). Permission to operate is a later, separate fact a person records as a closeout
+// milestone (#497, pto_granted), so the track never says "PTO granted" (process review 2026-12-01).
+export function statusLabelFor(status: SubmittalTrackStatus, category: "utility" | "permit"): string {
   if (category === "utility") {
     const utilityLabels: Record<SubmittalTrackStatus, string> = {
       not_started: "Not started",
@@ -1020,7 +1023,7 @@ function statusLabelFor(status: SubmittalTrackStatus, category: "utility" | "per
       in_review: "Under utility review",
       correction: "Utility correction requested",
       ready_for_issue: "Approved — fee due",
-      issued: "Approved — PTO granted",
+      issued: "Interconnection approved",
     };
     return utilityLabels[status];
   }
