@@ -175,6 +175,19 @@ check("MUST EXCLUDE: a sheet with no table still says \"not on the plans\"", () 
   assert.equal(rec.message, "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.");
   assert.equal(rec.notCheckedReason, "not_on_plans");
 });
+check("MUST EXCLUDE: a panel schedule is not the wire table (its circuits never read as tags)", () => {
+  const panel = "PANEL SCHEDULE CKT | BREAKER | WIRE | GROUND | LOAD | 1 | 20A | #12 THHN | #12 EGC | LIGHTING | 2 | 30A | #10 THHN | #10 EGC | DRYER |";
+  assert.deepEqual(readWireTableRows([{ label: "p", text: panel }], false), []);
+  const loadCalc = "LOAD CALCULATION CKT | WIRE | OCPD | GROUND 1 | #12 THHN | 20A | #12 EGC 2 | #10 THHN | 30A | #10 EGC";
+  assert.deepEqual(readWireTableRows([{ label: "p", text: loadCalc }], false), []);
+  const poles = "CKT | POLES | BREAKER | CONDUCTORS | GROUND 1 | 1 | 20A | #12 THHN | #12 EGC 2 | 2 | 30A | #10 THHN | #10 EGC";
+  assert.deepEqual(readWireTableRows([{ label: "p", text: poles }], false), []);
+});
+check("MUST PASS: a panel schedule and the wire table on one sheet, same tag numbers: the wire table still reads", () => {
+  const sheet = "SHEET NUMBER: E-3 PANEL SCHEDULE CKT | BREAKER | WIRE | GROUND | LOAD | 1 | 20A | #12 THHN | #12 EGC | LIGHTING | 2 | 30A | #10 THHN | #10 EGC | DRYER | "
+    + "WIRE TABLE TAG | CONDUCTORS | OCPD | GROUND | CONDUIT 1 | (2) #10 THWN-2 | 20A | #10 EGC | 3/4 EMT 2 | (3) #8 THWN-2 | 40A | #10 EGC | 3/4 EMT";
+  assert.deepEqual(readWireTableRows([{ label: "p", text: sheet }], false).map((r) => [r.tag, r.phase.size, r.ocpd]), [["1", "10", 20], ["2", "8", 40]]);
+});
 check("numbered notes that mention conductors and breakers are not a table", () => {
   const text = "GENERAL NOTES 1 ALL CONDUCTORS SHALL BE COPPER, #10 MINIMUM. 2 BACKFED BREAKER 40A AT OPPOSITE END OF BUS. 3 EGC #10 CU THROUGHOUT.";
   assert.deepEqual(readWireTableRows([{ label: "p", text }], false), []);

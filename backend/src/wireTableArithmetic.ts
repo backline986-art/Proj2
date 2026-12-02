@@ -241,6 +241,11 @@ const HEADER_WORDS: Array<[Column, RegExp]> = [
   ["tag", /^(?:TAG|ID|CKT|NO\.|WIRE\s+NO)\b|^#(?=\s|\||$)/],
 ];
 
+// A header column only a panel schedule / load table has, and the titles those tables carry. A
+// plain DESCRIPTION column is not one: wire tables print "TAG | DESCRIPTION | CONDUCTORS" too.
+const PANEL_HEADER = /\b(?:LOADS?|POLES?|CIRCUIT\s+DESCRIPTION|LOAD\s+DESCRIPTION|KVA|VA)\b/;
+const PANEL_TITLE = /\b(?:PANEL(?:BOARD)?\s+SCHEDULE|LOAD\s+(?:CALC(?:ULATION)?S?|SCHEDULE|SUMMARY))\b/;
+
 interface Header {
   columns: Column[];
   /** The header's cells, each by the column word it holds (null: none), when "|" separates them. */
@@ -269,6 +274,10 @@ function headerBefore(page: string, at: number): Header | null {
   let from = Math.max(0, at - 240);
   for (const m of page.slice(from, at).matchAll(NOT_HEADER)) from = Math.max(from, Math.max(0, at - 240) + (m.index ?? 0) + m[0].length);
   const region = page.slice(from, at).replace(/¶/g, " ");
+  // A PANEL SCHEDULE or load calculation lists the house's branch circuits (CKT | BREAKER | WIRE |
+  // LOAD), not the PV wire table: its rows are never read, and its circuit numbers never stand in
+  // for wire tags (Helm's review of #471).
+  if (PANEL_HEADER.test(region) || PANEL_TITLE.test(page.slice(Math.max(0, from - 40), at))) return null;
   const columns = columnsIn(region);
   const has = (c: Column) => columns.includes(c);
   // A header names what the conductors are AND at least one other column.
