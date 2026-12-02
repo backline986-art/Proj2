@@ -89,8 +89,10 @@ await check("(n4) a filed permit beside an unstaged NEM: names the NEM only, say
 
 await check("(n5) a held track's staged draft is never offered for Approve", () => {
   const staged = run("awaiting_human_submit");
-  const step = ns.decideNextStep(facts({ status: "awaiting_human_submit", tracks: [track("nem", { held: HELD, stagedRun: staged, latestRun: staged, onPortal: true }), track("combo", { filed: true })], gate, reviewerBlockers: [] }));
-  assert.notEqual(step.key, "staged_awaiting_submit");
+  // The permit still to stage keeps the rule table past 4b (track_held), so the staged-draft rule is asked.
+  const step = ns.decideNextStep(facts({ status: "awaiting_human_submit", tracks: [track("nem", { held: HELD, stagedRun: staged, latestRun: staged, onPortal: true }), track("combo")], gate, reviewerBlockers: [] }));
+  assert.notEqual(step.key, "staged_awaiting_submit", step.headline);
+  assert.equal(step.key, "ready_to_stage", step.headline);
   assert.notEqual(step.button?.id, "approveSubmitBtn");
   assert.equal(step.hasStagedDraft, false);
 });
