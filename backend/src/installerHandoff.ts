@@ -48,6 +48,7 @@ import { isNemApprovalOutcome, trackKind } from "./permitMonitor";
 import { projectSecretValuesById } from "./projectSecrets";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import { text } from "./json";
+import { HttpError } from "./httpError";
 import { logger } from "./logger";
 import { nowIso } from "./time";
 
@@ -89,12 +90,18 @@ export function installerHandoffNoteBody(project: ProjectRecord): string {
  *  is a new handoff, and its packet is news again; a repeat reading on a handed-off project is not
  *  a transition and changes nothing here. */
 export interface InstallerHandoffRecord {
+  /** The email's delivery status — or "by_hand": a named person recorded handing it off outside
+   *  Keelix (recordHandoffByHand), with no email at all. */
   deliveryStatus: string;
   at: string;
   recipient: string;
   detail: string;
+  /** by_hand only: the person who recorded it. */
+  by?: string;
 }
 
+/** HANDED OFF BY HAND (2026-12-01 "finish buttons") counts for the current handoff and is the
+ *  record when it is newer than any handoff email (a later "send again" that went out wins back). */
 export function installerHandoffRecords(db: AppDb, projectIds: string[]): Map<string, InstallerHandoffRecord> {
   const out = new Map<string, InstallerHandoffRecord>();
   if (!projectIds.length) return out;
@@ -116,7 +123,46 @@ export function installerHandoffRecords(db: AppDb, projectIds: string[]): Map<st
     if (text(r.created_at) < (since.get(pid) ?? "")) continue;
     out.set(pid, { deliveryStatus: text(r.delivery_status), at: text(r.occurred_at), recipient: text(r.recipient), detail: text(r.delivery_detail) });
   }
+  const byHand = db.query<Row>(
+    `SELECT id, handoff_by_hand_at, handoff_by_hand_by, handoff_by_hand_note FROM projects WHERE id IN (${ph}) AND handoff_by_hand_at != ''`,
+    projectIds,
+  );
+  for (const r of byHand) {
+    const pid = text(r.id);
+    const at = text(r.handoff_by_hand_at);
+    if (at < (since.get(pid) ?? "")) continue; // an earlier handoff's, not this one
+    const email = out.get(pid);
+    if (email && email.at > at) continue; // a newer email on record wins
+    out.set(pid, { deliveryStatus: "by_hand", at, recipient: "", detail: text(r.handoff_by_hand_note), by: text(r.handoff_by_hand_by) });
+  }
   return out;
+}
+
+/**
+ * HANDED OFF BY HAND (2026-12-01 "finish buttons"): a named person gave the installer the handoff
+ * outside Keelix (while client email is off, or by phone / their own email). Clears the closeout for
+ * the CURRENT handoff (installerHandoffRecords) and SENDS NOTHING. Refuses (409) a project that is not
+ * at handoff_ready, and one whose current handoff is already on record (an emailed packet that went,
+ * or an earlier by-hand record) — recording it twice would move the date.
+ */
+export function recordHandoffByHand(db: AppDb, projectId: string, input: { by: string; note?: unknown }): InstallerHandoffRecord {
+  const by = String(input.by ?? "").trim().slice(0, 120);
+  if (!by) throw new HttpError(400, "A handoff by hand is recorded under a person's name.");
+  const row = db.get<Row>("SELECT status FROM projects WHERE id = ?", [projectId]);
+  if (!row) throw new HttpError(404, "Project not found.");
+  if (text(row.status) !== "handoff_ready") {
+    throw new HttpError(409, "Only a handed-off project (permit issued and interconnection approved) can be recorded as handed off by hand.");
+  }
+  const prior = installerHandoffRecords(db, [projectId]).get(projectId);
+  if (prior && (prior.deliveryStatus === "sent" || prior.deliveryStatus === "by_hand")) {
+    throw new HttpError(409, prior.deliveryStatus === "sent"
+      ? `The handoff packet already went to ${prior.recipient} on ${prior.at.slice(0, 10)}.`
+      : `Already recorded as handed off by hand by ${prior.by || "a person"} on ${prior.at.slice(0, 10)}.`);
+  }
+  const note = String(input.note ?? "").trim().slice(0, 400);
+  db.run("UPDATE projects SET handoff_by_hand_at = ?, handoff_by_hand_by = ?, handoff_by_hand_note = ? WHERE id = ?", [nowIso(), by, note, projectId]);
+  addAuditLog(db, projectId, "human", by, "installer_handoff.by_hand", { ...(note ? { note } : {}) });
+  return installerHandoffRecords(db, [projectId]).get(projectId)!;
 }
 
 /** The client's per-client opt-out (clients.handoff_auto_send = 'off'): staff send it by hand. */

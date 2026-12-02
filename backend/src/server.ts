@@ -2115,6 +2115,17 @@ app.post("/api/projects/:id/handoff-packet/send", asyncHandler(async (req, res) 
   res.json(result);
 }));
 
+// HANDED OFF BY HAND (2026-12-01 "finish buttons"): a named person gave the installer the handoff
+// outside Keelix (client email off, a call, their own email). Clears the closeout and SENDS NOTHING.
+// Under /api/projects/:id, so the org scope guard 404s another org's project (rule 6).
+app.post("/api/projects/:id/handoff-packet/by-hand", asyncHandler(async (req, res) => {
+  const projectId = String(req.params.id);
+  getProjectDetail(db, projectId); // 404 if missing
+  const by = await handActPerson(req, "record a handoff by hand");
+  const { recordHandoffByHand } = await import("./installerHandoff");
+  res.json({ ok: true, handoff: recordHandoffByHand(db, projectId, { by, note: req.body?.note }) });
+}));
+
 // REMINDER SENT BY HAND (2026-12-01 "finish buttons"): a named person reminded the client about an
 // open ask outside Keelix. Under /api/projects/:id (the org scope guard 404s another org's project),
 // and the ask must be one of THIS project's open asks or it is a 404 too (rule 6). Sends nothing.

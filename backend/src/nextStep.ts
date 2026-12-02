@@ -1091,6 +1091,14 @@ export function decideNextStep(facts: NextStepFacts): NextStep {
     // and the step says when and to whom. Drafted, failed, or not sent (the client sends by hand,
     // or no inbox): a person sends it — the button re-sends through the same door.
     const sent = facts.installerHandoff;
+    // HANDED OFF BY HAND (2026-12-01 "finish buttons"): a named person recorded it — said as theirs,
+    // never as a packet that was sent.
+    if (sent && sent.deliveryStatus === "by_hand") {
+      return make("handoff_ready", "nobody", "done",
+        `Handed off by hand — recorded by ${sent.by || "a person"} on ${sent.at.slice(0, 10)}. No packet was emailed.`,
+        [why(sent.detail ? `Their note: ${sent.detail}` : "Permit issued and interconnection approved. Final inspection, then the utility's permission to operate, are the installer's.")],
+        null, sent.at);
+    }
     if (sent && sent.deliveryStatus === "sent") {
       return make("handoff_ready", "nobody", "done",
         `Handed off ${sent.at.slice(0, 10)} — the installer handoff packet went to ${sent.recipient}.`,

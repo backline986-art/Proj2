@@ -3623,6 +3623,11 @@ function nextStepBannerHtml(step, ctx) {
         ? ` <button type="button" class="linklike next-step-fix" data-fix-target="${esc(w.fixTarget)}">Show</button>` : ""}</li>`).join("")}</ul>`
       : "")
     + (button ? `<button type="button" class="secondary next-step-go" data-next-button="${esc(button.id)}">${esc(button.label)} ↓</button>` : "")
+    // HANDED OFF BY HAND (2026-12-01 "finish buttons"): only while the closeout is the team's (no
+    // packet went, none recorded) — the server refuses it otherwise.
+    + (step.key === "handoff_ready" && step.who === "me"
+      ? `<button type="button" class="secondary next-step-by-hand" data-handoff-by-hand="1" title="Record that you gave the installer the handoff yourself. Keelix sends nothing.">Handed off by hand</button>`
+      : "")
     // UNSURE RECORD NUMBERS (#400): read off the portal after a person's submit, not sure enough to
     // save. Each is one click to confirm; nothing is saved until then. esc() on every value.
     + (cands.length
@@ -3765,6 +3770,9 @@ function renderNextStep() {
     });
     banner.querySelectorAll("button[data-ask-reminder-by-hand]").forEach((b) => {
       b.addEventListener("click", () => recordAskReminderByHand(b.dataset.askReminderByHand, b));
+    });
+    banner.querySelectorAll("button[data-handoff-by-hand]").forEach((b) => {
+      b.addEventListener("click", () => recordHandoffByHand(b));
     });
     return;
   }
@@ -11740,6 +11748,26 @@ async function recordAskReminderByHand(askId, button) {
     showMessage("Reminder recorded as sent by hand. Nothing was sent by Keelix.", "info");
   } catch (err) {
     showMessage(err.message || "Could not record the reminder.", "error");
+    if (button) button.disabled = false;
+  }
+}
+
+// HANDED OFF BY HAND (2026-12-01 "finish buttons"): a named person gave the installer the handoff
+// outside Keelix. Sends nothing; the closeout reads as theirs.
+async function recordHandoffByHand(button) {
+  if (!state.selectedProjectId) return;
+  const by = namedPersonConsent(await authForDecision(), "Record that you gave the installer the handoff yourself (a call, your own email)? Keelix sends nothing.", "handed it off", "a handoff by hand is recorded under a person's name");
+  if (by == null) return;
+  const note = String(window.prompt("Optional note (how it was handed off):", "") || "").trim();
+  if (button) button.disabled = true;
+  try {
+    await api(`/api/projects/${encodeURIComponent(state.selectedProjectId)}/handoff-packet/by-hand`, {
+      method: "POST", body: JSON.stringify({ by, note }),
+    });
+    await selectProject(state.selectedProjectId);
+    showMessage("Recorded as handed off by hand. Nothing was sent by Keelix.", "info");
+  } catch (err) {
+    showMessage(err.message || "Could not record the handoff.", "error");
     if (button) button.disabled = false;
   }
 }
