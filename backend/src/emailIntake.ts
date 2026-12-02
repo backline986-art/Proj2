@@ -297,9 +297,28 @@ export interface WorkingFile extends EmailIntakeFile {
   pdfText: string;
 }
 
-/** One file handed to the per-job pipeline: an email's attachment, or a file in one job folder of
- *  a bulk drop (#538). Only its name and bytes: nothing else about where it came from is read. */
-export interface IntakeJobFile { filename?: string; content: Buffer | Uint8Array }
+/** One file handed to the per-job pipeline: an email's attachment, a file in one job folder of
+ *  a bulk drop (#538), or a file a client put in a labelled box on their portal page. Its name and
+ *  bytes, plus, from the portal page only, the box it was put in: nothing else about where it came
+ *  from is read. */
+export interface IntakeJobFile { filename?: string; content: Buffer | Uint8Array; slot?: IntakeSlot }
+
+/** THE BOXES A CLIENT FILLS ON THEIR PORTAL PAGE, each the document type it lands as. A file in a box
+ *  goes to that slot (when its kind fits) instead of being guessed from its name; the guess is still
+ *  what places every file that came without a box. */
+export const INTAKE_SLOTS = ["plan_set", "structural_letter", "utility_bill", "meter_photo"] as const;
+export type IntakeSlot = typeof INTAKE_SLOTS[number];
+export function isIntakeSlot(v: unknown): v is IntakeSlot {
+  return typeof v === "string" && (INTAKE_SLOTS as readonly string[]).includes(v);
+}
+/** Which kinds each box takes. A plan set and structural calcs are submitted as PDFs; a bill or a
+ *  meter shot may be a PDF or a photo. */
+function slotRefusal(slot: IntakeSlot, kind: string): string | undefined {
+  if (slot === "plan_set" || slot === "structural_letter") {
+    return kind === "pdf" ? undefined : `The ${slot === "plan_set" ? "plan set" : "structural calculations"} must be a PDF.`;
+  }
+  return kind === "pdf" || isImageKind(kind as Parameters<typeof isImageKind>[0]) ? undefined : "Send a PDF or a photo.";
+}
 
 function maxFileBytes(): number {
   const mb = Number(process.env.EMAIL_INTAKE_MAX_FILE_MB || 100);
@@ -359,12 +378,16 @@ async function sortAttachments(attachments: IntakeJobFile[]): Promise<WorkingFil
     else if (content.length > maxFileBytes()) f.refused = `Larger than ${Math.round(maxFileBytes() / 1024 / 1024)} MB.`;
     else if (looksLikeCad(name, kind)) f.refused = "A CAD drawing, not a submittable document: export the plan set to PDF and send that.";
     else if (kind !== "pdf" && !isImageKind(kind)) f.refused = `${describeKind(kind, name)}, not a PDF or a photo.`;
+    else if (a.slot && slotRefusal(a.slot, kind)) f.refused = slotRefusal(a.slot, kind);
     else if (kind === "pdf") f.pdfText = await pdfTextOf(content);
+    // The box the client put it in IS its slot: no guess from the name overrides a person's choice.
+    if (!f.refused && a.slot) f.docType = a.slot;
     files.push(f);
   }
   const usable = files.filter((f) => !f.refused);
   const base = (f: WorkingFile) => path.basename(f.name, path.extname(f.name));
   for (const f of usable) {
+    if (f.docType) continue; // placed by its box
     if (/meter/i.test(base(f)) && !/bill|statement/i.test(base(f))) f.docType = "meter_photo";
     else if (f.kind === "pdf" ? classifyDoc(f.name, f.pdfText) === "utility_bill" : /bill|statement|invoice|account/i.test(base(f))) f.docType = "utility_bill";
     else if (f.kind === "pdf" && /struct|engineer|stamp|letter|calc/i.test(base(f))) f.docType = "structural_letter";
@@ -373,7 +396,8 @@ async function sortAttachments(attachments: IntakeJobFile[]): Promise<WorkingFil
   // the largest one). Every other PDF is kept as "other"; an image nobody named stays a "photo" —
   // guessing a photo is the bill would hand a meter shot to the bill reader.
   const pdfs = usable.filter((f) => f.kind === "pdf" && !f.docType);
-  const plan = pdfs.sort((a, b) => b.pdfText.length - a.pdfText.length || b.size - a.size)[0];
+  const plan = usable.some((f) => f.docType === "plan_set") ? undefined // a client named their plan set
+    : pdfs.sort((a, b) => b.pdfText.length - a.pdfText.length || b.size - a.size)[0];
   if (plan) plan.docType = "plan_set";
   for (const f of usable) if (!f.docType) f.docType = f.kind === "pdf" ? "other" : "photo";
   return files;
@@ -625,7 +649,7 @@ function updateRow(db: AppDb, row: {
 }
 
 /** Keep an unplaced message's attachments for the person who will place it. */
-function keepFiles(rowId: string, attachments: Attachment[], working: WorkingFile[] | null): StoredFile[] {
+function keepFiles(rowId: string, attachments: IntakeJobFile[], working: WorkingFile[] | null): StoredFile[] {
   if (!attachments.length) return [];
   const dir = intakeDir(rowId);
   fs.mkdirSync(dir, { recursive: true });
@@ -827,7 +851,7 @@ export async function placeIntakeJob(db: AppDb, input: {
   extract?: IntakeExtractor;
   /** Who the documents and audit name: "email intake", or the person who filed or dropped them. */
   uploadedBy: string;
-  /** project_documents.source: "email_intake" or "bulk_drop". */
+  /** project_documents.source: "email_intake", "bulk_drop" or "client_portal". */
   source: string;
   /** A person already saw "the plan set's licence names another client" and vouched past it (#541). */
   otherLicenceVouched?: boolean;
@@ -1072,6 +1096,33 @@ export async function processIntakeMessages(db: AppDb, raws: Buffer[], opts: Int
     }
   }
   return result;
+}
+
+/** What the intake lists name as the "sender" of a job a client sent from their portal page. */
+export const PORTAL_UPLOAD_SENDER = "client portal";
+
+/**
+ * A JOB A CLIENT SENT FROM THEIR PORTAL PAGE (clientPortalUpload.ts), recorded as an intake row beside
+ * the emailed ones, so staff see it in the same Email intake lists: placed ones under Recent, and an
+ * unplaced one under Unsorted with its files kept and the same staff alert an unsorted email raises.
+ * `placement` null means the pipeline threw (reason "failed"). Nothing is replied: the page itself
+ * shows the client the outcome.
+ */
+export function recordPortalUpload(db: AppDb, input: { client: IntakeClient; files: IntakeJobFile[]; placement: IntakeJobPlacement | null }): EmailIntakeView {
+  const { client, placement } = input;
+  const rowId = id();
+  const orgId = client.org_id || DEFAULT_ORG_ID;
+  const receivedAt = nowIso();
+  const subject = `Sent from the portal page of ${client.company_name || "a client"}`;
+  const base = { id: rowId, key: `client-portal:${rowId}`, orgId, clientId: client.id, sender: PORTAL_UPLOAD_SENDER, tag: "", subject, replyStatus: "", receivedAt };
+  if (placement && placement.outcome !== "unsorted") {
+    const files: StoredFile[] = placement.files.map(({ name, size, docType, refused }) => ({ name, size, ...(refused ? { refused } : { docType }) }));
+    return insertRow(db, { ...base, projectId: placement.projectId, status: placement.outcome, reason: "", files });
+  }
+  const reason: EmailIntakeReason = placement ? placement.reason : "failed";
+  const item = insertRow(db, { ...base, projectId: null, status: "unsorted", reason, files: keepFiles(rowId, input.files, placement?.files ?? null) });
+  void alertStaffOnUnsortedIntake(db, { orgId, intakeId: rowId, from: PORTAL_UPLOAD_SENDER, receivedAt, reason, files: input.files.length });
+  return item;
 }
 
 /** Split an MBOX file's text into raw messages (the "From " separator line removed, the

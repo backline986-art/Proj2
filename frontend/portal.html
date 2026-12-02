@@ -186,6 +186,74 @@
     .empty { padding: 16px 0; color: var(--muted); font-size: 13px; }
     .err { max-width: 760px; margin: 0 auto; text-align: center; padding: 72px 24px; color: var(--muted); font-size: 15px; }
     footer { border-top: 1px solid var(--line); margin-top: 28px; padding-top: 20px; font-size: 12px; color: var(--muted); }
+    /* ---- SEND A NEW JOB (?view=upload; backend/src/clientPortalUpload.ts). Four labelled boxes, each a
+            drop target, then one Send. Same palette, hairlines and radius as the tracker above. ---- */
+    .cta { display: inline-flex; align-items: center; gap: 8px; margin-top: 22px; padding: 10px 18px; border-radius: var(--radius-md); background: var(--ink-primary); color: var(--ink); font-size: 14px; font-weight: 700; text-decoration: none; border: 0; cursor: pointer; font-family: inherit; }
+    .cta:hover { filter: brightness(1.06); }
+    .cta svg { flex: none; }
+    .back { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-muted); font-size: 13px; font-weight: 600; text-decoration: none; margin-bottom: 18px; }
+    .back:hover { color: var(--ink-text); }
+    .band .inner.wide, .topbar .inner.wide { max-width: 960px; }
+    .slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+    .slot { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm); box-shadow: var(--shadow-sm); padding: 16px 16px 14px; display: flex; flex-direction: column; gap: 10px; transition: border-color .15s, box-shadow .15s; }
+    .slot.filled { border-color: color-mix(in oklab, var(--primary) 55%, var(--line)); }
+    .slot-head { display: flex; align-items: center; gap: 11px; }
+    .slot-num { flex: none; width: 26px; height: 26px; border-radius: 999px; display: grid; place-items: center; font-size: 12px; font-weight: 800; background: var(--surface-2); color: var(--muted); border: 1px solid var(--line); }
+    .slot.filled .slot-num { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .slot-title { font-size: 15px; font-weight: 700; letter-spacing: -.01em; line-height: 1.3; }
+    .slot-hint { font-size: 12.5px; color: var(--muted); line-height: 1.45; margin: -2px 0 2px 37px; min-height: 2.9em; }
+    .slot-tag { margin-left: auto; flex: none; font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+    .slot-tag.req { background: color-mix(in oklab, var(--primary) 12%, var(--surface)); border-color: transparent; color: var(--primary); }
+    .drop { flex: 1 1 auto; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 4px; min-height: 118px; padding: 16px; border: 1.5px dashed color-mix(in oklab, var(--muted) 45%, var(--line)); border-radius: var(--radius-sm); background: var(--surface-2); cursor: pointer; transition: background .15s, border-color .15s; }
+    .drop:hover, .drop:focus-visible { border-color: var(--primary); outline: none; }
+    .drop.over { border-color: var(--primary); border-style: solid; border-width: 2px; background: color-mix(in oklab, var(--primary) 16%, var(--surface)); }
+    .drop .now { display: none; font-size: 15px; font-weight: 700; color: var(--primary); }
+    .drop.over .now { display: block; }
+    .drop.over .big, .drop.over .small { display: none; }
+    .drop svg { color: var(--primary); margin-bottom: 4px; }
+    .drop .big { font-size: 14px; font-weight: 600; }
+    .drop .big u { color: var(--primary); text-decoration: none; border-bottom: 1px solid currentColor; }
+    .drop .small { font-size: 12px; color: var(--muted); }
+    .drop input { position: absolute; inset: 0; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+    .files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+    .file { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); font-size: 13px; }
+    .file .ico { flex: none; width: 28px; height: 32px; border-radius: 3px; display: grid; place-items: center; font-size: 9px; font-weight: 800; letter-spacing: .04em; color: #fff; background: oklch(55% .16 27); }
+    .file .ico.img { background: oklch(55% .1 240); }
+    .file .meta { flex: 1 1 auto; min-width: 0; }
+    .file .fname { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .file .fsize { font-size: 11.5px; color: var(--muted); }
+    .file .ok { flex: none; color: var(--success); }
+    .file .rm { flex: none; width: 26px; height: 26px; border-radius: 999px; border: 0; background: transparent; color: var(--muted); font-size: 17px; line-height: 1; cursor: pointer; }
+    .file .rm:hover { background: var(--surface-2); color: var(--text); }
+    .slot-err { font-size: 12px; color: var(--danger); font-weight: 600; }
+    .send { margin-top: 22px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 20px; padding: 16px 18px; }
+    .send .count { font-size: 14px; font-weight: 600; }
+    .send .count .muted { display: block; font-weight: 500; margin-top: 2px; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 11px 22px; border-radius: var(--radius-md); border: 0; background: var(--primary); color: #fff; font-family: inherit; font-size: 14.5px; font-weight: 700; cursor: pointer; text-decoration: none; }
+    .btn:disabled { background: color-mix(in oklab, var(--muted) 35%, var(--surface-2)); color: var(--surface); cursor: not-allowed; }
+    .btn.ghost { background: var(--surface); color: var(--text); border: 1px solid var(--line); }
+    .progress { flex: 1 1 100%; display: none; }
+    .progress.on { display: block; }
+    .progress .bar { height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+    .progress .fill { height: 100%; width: 0; background: var(--primary); border-radius: 999px; transition: width .2s; }
+    .progress .fill.busy { width: 40% !important; animation: slide 1.1s ease-in-out infinite alternate; }
+    @keyframes slide { from { margin-left: 0; } to { margin-left: 60%; } }
+    .progress .label { font-size: 12.5px; color: var(--muted); font-weight: 600; margin-top: 7px; }
+    .send-err { flex: 1 1 100%; font-size: 13px; color: var(--danger); font-weight: 600; }
+    .done-head { display: flex; align-items: flex-start; gap: 14px; padding: 20px 20px 16px; border-bottom: 1px solid var(--line); }
+    .done-check { flex: none; width: 38px; height: 38px; border-radius: 999px; display: grid; place-items: center; background: var(--accent); color: oklch(32% .08 160); }
+    .done-check.wait { background: color-mix(in oklab, var(--warning) 16%, var(--surface)); color: oklch(38% .12 68); }
+    .done-head .addr { font-size: 18px; font-weight: 700; letter-spacing: -.01em; margin: 2px 0 4px; }
+    .done-list { list-style: none; margin: 0; padding: 6px 20px 10px; }
+    .done-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; padding: 9px 0; border-top: 1px solid var(--line); font-size: 13px; }
+    .done-list li:first-child { border-top: 0; }
+    .done-list .k { font-weight: 700; }
+    .done-list .v { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+    .done-list .v.bad { color: var(--danger); }
+    .missing { background: var(--surface-2); border-top: 1px solid var(--line); padding: 4px 20px 16px; font-size: 13px; }
+    .missing .head { font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); padding: 13px 0 4px; }
+    .missing ul { margin: 0; padding-left: 18px; }
+    .done-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
   </style>
 </head>
 <body>
@@ -198,7 +266,7 @@
           <div class="sub">AUTOMATION</div>
         </div>
       </div>
-      <div class="kicker">Project tracker</div>
+      <div class="kicker" id="kicker">Project tracker</div>
     </div>
   </header>
   <main id="app"><div class="err">Loading your projects…</div></main>
@@ -341,6 +409,7 @@
                 ? `${projects.length} project${projects.length === 1 ? "" : "s"} tracked here. Reload this page any time for the latest status.`
                 : "Your projects will appear here as soon as we open one."}</p>
               ${yours ? `<div class="needs-you">${yours} need${yours === 1 ? "s" : ""} something from you</div>` : ""}
+              <div><a class="cta" href="${esc(uploadHref(token))}">${PLUS_ICON} Send a new job</a></div>
             </div>
           </div>
           <div class="band band-paper">
@@ -355,7 +424,219 @@
         app.innerHTML = `<div class="err">This tracking link isn't valid. Please contact your permitting team for a new one.</div>`;
       }
     }
-    load();
+    // ---- SEND A NEW JOB (?view=upload). Four labelled boxes, one multipart POST to
+    // /api/public/portal/<token>/jobs (backend/src/clientPortalUpload.ts), which runs the files
+    // through the same per-job pipeline as an emailed job. The form field name of each file IS its
+    // box; the server checks the kind (a plan set must be a PDF) and refuses past the per-link cap.
+    const PLUS_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`;
+    const UP_ICON = `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>`;
+    const CHECK_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
+    const CLOCK_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>`;
+    const uploadHref = (token) => `/portal?token=${encodeURIComponent(token)}&view=upload`;
+    const trackerHref = (token) => `/portal?token=${encodeURIComponent(token)}`;
+    const SLOTS = [
+      { key: "plan_set", title: "Plan set", tag: "Required", req: true, multi: false, kinds: "PDF",
+        hint: "The full permit plan set. We read the address, homeowner and system details from it." },
+      { key: "structural_letter", title: "Structural calculations", tag: "If the job has them", multi: true, kinds: "PDF",
+        hint: "The engineer's structural letter or calcs, stamped if your jurisdiction asks for it." },
+      { key: "utility_bill", title: "Utility bill", tag: "Recommended", multi: true, kinds: "PDF or photo",
+        hint: "A recent bill showing the homeowner's name, service address and account." },
+      { key: "meter_photo", title: "Meter photo", tag: "Recommended", multi: true, kinds: "Photo or PDF",
+        hint: "A clear, close photo of the electric meter with its number readable." },
+    ];
+    const fmtSize = (n) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+    const isPdf = (f) => /\.pdf$/i.test(f.name) || f.type === "application/pdf";
+
+    // A file dropped beside a box (not on one) must not make the browser open it and leave the page.
+    // (Guarded so the page's script still runs where there is no window, e.g. statusHistoryTransitions' harness.)
+    if (typeof window !== "undefined") for (const ev of ["dragover", "drop"]) window.addEventListener(ev, (e) => { if (!e.target.closest || !e.target.closest(".drop")) e.preventDefault(); });
+
+    async function renderUpload(app, token) {
+      let info;
+      try {
+        const res = await fetch(`/api/public/portal/${encodeURIComponent(token)}/upload`);
+        if (!res.ok) throw new Error("not found");
+        info = await res.json();
+      } catch {
+        app.innerHTML = `<div class="err">This link isn't valid. Please contact your permitting team for a new one.</div>`;
+        return;
+      }
+      document.title = "Send a new job · Keelix Automation";
+      document.getElementById("kicker").textContent = "New job";
+      document.querySelector(".topbar .inner").classList.add("wide");
+      const picked = Object.fromEntries(SLOTS.map((s) => [s.key, []]));
+      const errs = {};
+      const total = () => SLOTS.reduce((n, s) => n + picked[s.key].length, 0);
+
+      app.innerHTML = `
+        <div class="band band-ink">
+          <div class="inner wide">
+            <a class="back" href="${esc(trackerHref(token))}">&larr; ${esc(info.company || "Your projects")}</a>
+            <p class="eyebrow">New job</p>
+            <h1>Send us a new job.</h1>
+            <p class="lede">Add the documents below and press Send. We read the address, homeowner and system from your plan set, so there is nothing to type.</p>
+          </div>
+        </div>
+        <div class="band band-paper">
+          <div class="inner wide" id="uploadInner">
+            ${info.enabled ? `<div class="slots">${SLOTS.map((s, i) => `
+              <section class="slot" data-slot="${s.key}">
+                <div class="slot-head">
+                  <span class="slot-num">${i + 1}</span>
+                  <div class="slot-title">${esc(s.title)}</div>
+                  <span class="slot-tag${s.req ? " req" : ""}">${esc(s.tag)}</span>
+                </div>
+                <div class="slot-hint">${esc(s.hint)}</div>
+                <label class="drop" tabindex="0" aria-label="${esc(s.title)}: drag a file here or browse">
+                  ${UP_ICON}
+                  <span class="now">Drop to add it here</span>
+                  <span class="big">Drag ${s.multi ? "files" : "a file"} here or <u>browse</u></span>
+                  <span class="small">${esc(s.kinds)}</span>
+                  <input type="file" ${s.multi ? "multiple" : ""} accept="${esc((info.accept || {})[s.key] || "")}" />
+                </label>
+                <div class="slot-err" hidden></div>
+                <ul class="files"></ul>
+              </section>`).join("")}
+            </div>
+            <div class="card send">
+              <div class="count" id="sendCount"></div>
+              <button class="btn" id="sendBtn" type="button" disabled>Send job</button>
+              <div class="progress" id="progress"><div class="bar"><div class="fill" id="progressFill"></div></div><div class="label" id="progressLabel"></div></div>
+              <div class="send-err" id="sendErr" hidden></div>
+            </div>` : `<div class="card"><div class="card-body"><div class="empty">Sending jobs from this page is not switched on yet. Email your files to your permitting team instead.</div></div></div>`}
+            <footer>Your files go straight to your permitting team. Nothing is filed with the city or the utility until a person on our team has checked and approved the job.</footer>
+          </div>
+        </div>`;
+      if (!info.enabled) return;
+
+      const sendBtn = app.querySelector("#sendBtn");
+      const paint = () => {
+        for (const s of SLOTS) {
+          const el = app.querySelector(`.slot[data-slot="${s.key}"]`);
+          el.classList.toggle("filled", picked[s.key].length > 0);
+          const err = el.querySelector(".slot-err");
+          err.hidden = !errs[s.key];
+          err.textContent = errs[s.key] || "";
+          el.querySelector(".files").innerHTML = picked[s.key].map((f, i) => `
+            <li class="file">
+              <span class="ico${isPdf(f) ? "" : " img"}">${isPdf(f) ? "PDF" : "IMG"}</span>
+              <span class="meta"><div class="fname">${esc(f.name)}</div><div class="fsize">${esc(fmtSize(f.size))}</div></span>
+              <span class="ok">${CHECK_ICON}</span>
+              <button class="rm" type="button" data-i="${i}" aria-label="Remove ${esc(f.name)}">&times;</button>
+            </li>`).join("");
+        }
+        const n = SLOTS.filter((s) => picked[s.key].length).length;
+        const hasPlan = picked.plan_set.length > 0;
+        app.querySelector("#sendCount").innerHTML = `${n} of 4 documents added<span class="muted">${hasPlan ? "Ready to send. You can add the rest later by sending them again." : "Add the plan set to send the job."}</span>`;
+        sendBtn.disabled = !hasPlan;
+      };
+      const add = (slot, list) => {
+        errs[slot.key] = "";
+        for (const f of list) {
+          if (!f.size) { errs[slot.key] = `${f.name} is empty.`; continue; }
+          if (f.size > info.maxMb * 1048576) { errs[slot.key] = `${f.name} is larger than ${info.maxMb} MB.`; continue; }
+          if (slot.kinds === "PDF" && !isPdf(f)) { errs[slot.key] = `${f.name} is not a PDF. The ${slot.title.toLowerCase()} must be a PDF.`; continue; }
+          if (total() >= info.maxFiles) { errs[slot.key] = `At most ${info.maxFiles} files in one job.`; break; }
+          if (slot.multi) picked[slot.key].push(f); else picked[slot.key] = [f];
+        }
+        paint();
+      };
+      for (const s of SLOTS) {
+        const el = app.querySelector(`.slot[data-slot="${s.key}"]`);
+        const drop = el.querySelector(".drop");
+        const input = drop.querySelector("input");
+        input.addEventListener("change", () => { add(s, Array.from(input.files || [])); input.value = ""; });
+        drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } });
+        drop.addEventListener("dragenter", (e) => { e.preventDefault(); drop.classList.add("over"); });
+        drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+        drop.addEventListener("dragleave", (e) => { if (!drop.contains(e.relatedTarget)) drop.classList.remove("over"); });
+        drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); add(s, Array.from(e.dataTransfer?.files || [])); });
+        el.querySelector(".files").addEventListener("click", (e) => {
+          const b = e.target.closest(".rm");
+          if (!b) return;
+          picked[s.key].splice(Number(b.dataset.i), 1);
+          paint();
+        });
+      }
+      paint();
+
+      sendBtn.addEventListener("click", () => {
+        const form = new FormData();
+        for (const s of SLOTS) for (const f of picked[s.key]) form.append(s.key, f, f.name);
+        const progress = app.querySelector("#progress");
+        const fill = app.querySelector("#progressFill");
+        const label = app.querySelector("#progressLabel");
+        const errEl = app.querySelector("#sendErr");
+        errEl.hidden = true;
+        sendBtn.disabled = true;
+        sendBtn.textContent = "Sending…";
+        app.querySelectorAll(".drop input, .rm").forEach((b) => { b.disabled = true; });
+        progress.classList.add("on");
+        label.textContent = "Uploading…";
+        // XHR, not fetch, for the upload progress a plan set of 30 MB needs to show.
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", `/api/public/portal/${encodeURIComponent(token)}/jobs`);
+        xhr.upload.onprogress = (e) => {
+          if (!e.lengthComputable) return;
+          const pct = Math.round((e.loaded / e.total) * 100);
+          fill.style.width = `${pct}%`;
+          label.textContent = `Uploading ${pct}%`;
+        };
+        xhr.upload.onload = () => { fill.classList.add("busy"); label.textContent = "Reading your plan set. This takes up to a minute…"; };
+        const fail = (msg) => {
+          progress.classList.remove("on");
+          fill.classList.remove("busy");
+          fill.style.width = "0";
+          errEl.hidden = false;
+          errEl.textContent = msg;
+          sendBtn.textContent = "Send job";
+          app.querySelectorAll(".drop input, .rm").forEach((b) => { b.disabled = false; });
+          paint();
+        };
+        xhr.onerror = () => fail("The upload did not go through. Check your connection and press Send again.");
+        xhr.onload = () => {
+          let body = {};
+          try { body = JSON.parse(xhr.responseText || "{}"); } catch { body = {}; }
+          if (xhr.status < 200 || xhr.status >= 300) return fail(body.error || "Something went wrong. Press Send again, or email the files to us.");
+          renderDone(app, token, body);
+        };
+        xhr.send(form);
+      });
+    }
+
+    function renderDone(app, token, r) {
+      const inner = app.querySelector("#uploadInner");
+      const placed = r.outcome === "created" || r.outcome === "attached";
+      const title = r.outcome === "created" ? "Job received." : r.outcome === "attached" ? "Files added to your job." : "Files received.";
+      const files = (r.files || []).map((f) => `
+        <li><span class="k">${esc(f.slotLabel || "Not used")}</span><span class="v${f.refused ? " bad" : ""}">${esc(f.name)}${f.refused ? ": " + esc(f.refused) : ""}</span></li>`).join("");
+      const missing = (r.missing || []).map((m) => `<li>${esc(m)}</li>`).join("");
+      inner.innerHTML = `
+        <p class="eyebrow">${placed ? "Sent" : "With our team"}</p>
+        <h2>${esc(title)}</h2>
+        <div class="card">
+          <div class="done-head">
+            <span class="done-check${placed ? "" : " wait"}">${placed ? CHECK_ICON : CLOCK_ICON}</span>
+            <div>
+              ${r.address ? `<div class="addr">${esc(r.address)}</div>` : ""}
+              <div class="muted">${esc(r.message || "")}</div>
+            </div>
+          </div>
+          ${files ? `<ul class="done-list">${files}</ul>` : ""}
+          ${missing ? `<div class="missing"><div class="head">Still needed</div><ul>${missing}</ul><div class="muted" style="margin-top:8px">Send these the same way any time; they join this job.</div></div>` : ""}
+        </div>
+        <div class="done-actions">
+          <a class="btn" href="${esc(uploadHref(token))}">${PLUS_ICON} Send another job</a>
+          <a class="btn ghost" href="${esc(trackerHref(token))}">Back to your projects</a>
+        </div>`;
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    {
+      const params = new URLSearchParams(location.search);
+      if (params.get("view") === "upload") renderUpload(document.getElementById("app"), params.get("token") || "");
+      else load();
+    }
   </script>
 </body>
 </html>
