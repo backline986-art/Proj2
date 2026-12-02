@@ -244,6 +244,7 @@ const HEADER_WORDS: Array<[Column, RegExp]> = [
 // A header column only a panel schedule / load table has, and the titles those tables carry. A
 // plain DESCRIPTION column is not one: wire tables print "TAG | DESCRIPTION | CONDUCTORS" too.
 const PANEL_HEADER = /\b(?:LOADS?|POLES?|CIRCUIT\s+DESCRIPTION|LOAD\s+DESCRIPTION|KVA|VA)\b/;
+const PANEL_WORDS_TITLE = /\b(?:SUB-?\s?PANEL(?:BOARD)?S?|PANEL(?:BOARD)?S?|LOAD\s*CENTERS?|LOAD\s*CENTRES?|BRANCH\s+CIRCUITS?)\b/g;
 const PANEL_TITLE = /\b(?:PANEL(?:BOARD)?\s+SCHEDULE|LOAD\s+(?:CALC(?:ULATION)?S?|SCHEDULE|SUMMARY))\b/;
 
 interface Header {
@@ -277,7 +278,17 @@ function headerBefore(page: string, at: number): Header | null {
   // A PANEL SCHEDULE or load calculation lists the house's branch circuits (CKT | BREAKER | WIRE |
   // LOAD), not the PV wire table: its rows are never read, and its circuit numbers never stand in
   // for wire tags (Helm's review of #471).
-  if (PANEL_HEADER.test(region) || PANEL_TITLE.test(page.slice(Math.max(0, from - 40), at))) return null;
+  const lead = page.slice(Math.max(0, from - 40), at).replace(/¶/g, " ");
+  if (PANEL_HEADER.test(region) || PANEL_TITLE.test(lead)) return null;
+  // A table whose OWN title names a panel, sub-panel, load center or branch circuits ("MAIN PANEL
+  // CKT | BREAKER | WIRE ..."): the last such words stand with no wire-table title and no TAG column
+  // after them. Text that merely ends in "... MAIN SERVICE PANEL" before a wire table's own title or
+  // TAG column does not.
+  const panelWords = [...lead.matchAll(PANEL_WORDS_TITLE)].at(-1);
+  if (panelWords) {
+    const after = lead.slice((panelWords.index ?? 0) + panelWords[0].length);
+    if (!TABLE_TITLE.test(after) && !/\bTAG\b/.test(after)) return null;
+  }
   const columns = columnsIn(region);
   const has = (c: Column) => columns.includes(c);
   // A header names what the conductors are AND at least one other column.

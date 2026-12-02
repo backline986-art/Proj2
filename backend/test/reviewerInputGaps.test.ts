@@ -183,6 +183,18 @@ check("MUST EXCLUDE: a panel schedule is not the wire table (its circuits never 
   const poles = "CKT | POLES | BREAKER | CONDUCTORS | GROUND 1 | 1 | 20A | #12 THHN | #12 EGC 2 | 2 | 30A | #10 THHN | #10 EGC";
   assert.deepEqual(readWireTableRows([{ label: "p", text: poles }], false), []);
 });
+check("MUST EXCLUDE: a table titled by its panel, sub-panel, load center or branch circuits reads no rows", () => {
+  for (const title of ["MAIN PANEL", "SUBPANEL CIRCUITS", "SUB-PANEL A", "LOAD CENTER LC-1", "BRANCH CIRCUITS"]) {
+    const text = `${title} CKT | BREAKER | WIRE | GROUND | DESCRIPTION | 1 | 20A | #12 THHN | #12 EGC | LIGHTING | 2 | 30A | #10 THHN | #10 EGC | DRYER |`;
+    assert.deepEqual(readWireTableRows([{ label: "p", text }], false), [], title);
+  }
+});
+check("MUST PASS: a wire table after text ending in \"... MAIN SERVICE PANEL\" still reads", () => {
+  for (const head of ["WIRE TABLE TAG | CONDUCTORS | OCPD | GROUND", "TAG | CONDUCTORS | OCPD | GROUND"]) {
+    const text = `INTERCONNECTION AT THE MAIN SERVICE PANEL ${head} 1 | (2) #10 THWN-2 | 20A | #10 EGC 2 | (3) #8 THWN-2 | 40A | #10 EGC`;
+    assert.deepEqual(readWireTableRows([{ label: "p", text }], false).map((r) => [r.tag, r.ocpd]), [["1", 20], ["2", 40]], head);
+  }
+});
 check("MUST PASS: a panel schedule and the wire table on one sheet, same tag numbers: the wire table still reads", () => {
   const sheet = "SHEET NUMBER: E-3 PANEL SCHEDULE CKT | BREAKER | WIRE | GROUND | LOAD | 1 | 20A | #12 THHN | #12 EGC | LIGHTING | 2 | 30A | #10 THHN | #10 EGC | DRYER | "
     + "WIRE TABLE TAG | CONDUCTORS | OCPD | GROUND | CONDUIT 1 | (2) #10 THWN-2 | 20A | #10 EGC | 3/4 EMT 2 | (3) #8 THWN-2 | 40A | #10 EGC | 3/4 EMT";
