@@ -321,7 +321,11 @@ export async function sendInstallerHandoff(
     // The client portal hears it once per handoff — a re-send is the same event.
     if (!prior) {
       try {
-        recordClientUpdateNote(db, project.id, update);
+        // HELD: the tracker must not say the packet "goes to your updates inbox by email" when no
+        // email goes. The held email keeps its own words (what the client would have been told).
+        recordClientUpdateNote(db, project.id, held
+          ? { ...update, meaning: "Our filing work on it is complete. The handoff packet — the approvals with their reference numbers, the issued documents we have on file and the steps to permission to operate — is ready." }
+          : update);
       } catch (err) {
         logger.warn("handoff", `could not record the client note: ${err instanceof Error ? err.message : String(err)}`);
       }

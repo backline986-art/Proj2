@@ -103,7 +103,7 @@ const { notifyClientOfFiling } = await import("../src/clientFilingUpdate");
 const { recordProjectMilestone } = await import("../src/clientTimeline");
 const { sendInstallerHandoff } = await import("../src/installerHandoff");
 const { autoSendClientRequests, remindClientRequests } = await import("../src/clientRequestLinks");
-const { undeliveredCommunications, heldCommunications } = await import("../src/crm");
+const { undeliveredCommunications, heldCommunications, listCommunications } = await import("../src/crm");
 const { clientPortalPayload, ensureClientPortalToken } = await import("../src/clientPortal");
 const { computeNextStep } = await import("../src/nextStep");
 const { setPortalQuestionSource } = await import("../src/intakeRequests");
@@ -223,6 +223,16 @@ try {
   await check("A5. the tracker shows the recorded updates (Latest updates)", () => {
     assert.ok(trackerUpdates(off.clientId, off.pid) >= 4, String(trackerUpdates(off.clientId, off.pid)));
   });
+  await check("A5b. the project page panel's real sources carry it: the detail's notes and the project's communications list", () => {
+    const detailNotes = R.getProjectDetail(db, off.pid).projectNotes.filter((n) => n.noteType === "client_update");
+    assert.ok(detailNotes.length >= 4, String(detailNotes.length));
+    for (const n of detailNotes) assert.ok(n.body && n.createdAt, JSON.stringify(n));
+    const listed = listCommunications(db, { projectId: off.pid }).filter((c) => c.direction === "outbound" && c.channel === "email");
+    assert.ok(listed.length >= 4 && listed.every((c) => c.deliveryStatus === "held"), JSON.stringify(listed.map((c) => c.deliveryStatus)));
+  });
+  await check("A5c. the tracker note never tells the client an email was sent while it was held", () => {
+    for (const n of notes(off.pid)) assert.ok(!/by email|to your updates inbox/i.test(String(n.body)), String(n.body));
+  });
   await check("A6. the Next step says the ask was held, never 'sent'", () => {
     const step = computeNextStep(db, off.askPid);
     const a = step.clientAsks ?? [];
@@ -327,6 +337,17 @@ try {
     assert.equal(notes(arch.pid).length, 0);
     assert.equal(emails(arch.pid).length, 0);
     assert.equal(mailedTo(arch.inbox), 0);
+  });
+  const orphan = R.createProject(db, {
+    owner: "Synthetic Orphan", street: "1 Nowhere Ln", city: "Salem", state: "OR", zip: "97301", ahj: "Salem", utility: "PGE", dcKw: "7", acKw: "5",
+  } as never).project.id;
+  db.run("UPDATE projects SET client_id = NULL WHERE id = ?", [orphan]);
+  await notifier.notifyClientOfStatusChange(db, project(orphan), { outcome: "issued", statusLabel: "Issued", targetType: "permit" });
+  await notifyClientOfFiling(db, project(orphan), { track: "nem", applicationNumber: "APP-2", via: "mark_submitted" });
+  await settle();
+  await check("E2. MUST-EXCLUDE: a project with no client records no note and no email", () => {
+    assert.equal(notes(orphan).length, 0);
+    assert.equal(emails(orphan).length, 0);
   });
   setSwitch(undefined);
 } finally {
