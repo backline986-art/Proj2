@@ -131,6 +131,13 @@ export interface SubmittalTrackView extends SubmittalTrack {
   /** #436 ruling 5 — why Stage (and Approve & auto-submit) is refused on this track: it is already
    *  submitted and tracked (trackSubmittedAndTracked). Absent when Stage may run. */
   stageBlocked?: string;
+  /** A person's "do not stage again" hold on this track (v96, trackHoldOn). Absent when none. Stage
+   *  and Approve are held while it stands; a named person clears it on the card. */
+  hold?: TrackHold;
+  /** THE FILING ON RECORD (trackSubmittedAndTracked), as the card shows it: "Filed" only when a person
+   *  recorded it (via 'submitted'); an automation click nobody confirmed says so. Absent when none. A
+   *  number on the tracking card alone is never this (PowerClerk numbers a draft). */
+  filed?: { via: TrackSubmittedEvidence["via"]; number: string; at: string | null; confirmed: boolean };
   /** #569 — the newest filing of this track that keeps a confirmation screenshot (masked): the card's
    *  "Submitted: <number> · confirmation screenshot". Absent when none was kept. */
   confirmation?: TrackConfirmationView;
@@ -750,6 +757,99 @@ export function trackSubmittedSentence(e: TrackSubmittedEvidence): string {
     + "Withdraw the existing filing first if it needs to be replaced.";
 }
 
+/** A person's "do not stage this track again" (migration v96; set and cleared in trackHold.ts). */
+export interface TrackHold {
+  /** The track the person named when they set it (may be a family sibling of the one asked about). */
+  track: string;
+  reason: string;
+  setBy: string;
+  setAt: string;
+}
+
+/** The kind a track files with: the utility's application, or a permit. */
+const holdKind = (track: string): "nem" | "permit" => (track === "nem" ? "nem" : "permit");
+
+/**
+ * THE HOLD ON THIS TRACK, or null. A read: writes nothing.
+ *  - By FAMILY (trackPermitTypes): a trackless stage records 'permit' while the card says 'combo',
+ *    and building/structural are one trade — a hold on one is a hold on the other.
+ *  - AN ORPHAN HOLD NEVER VANISHES: a hold on a track the project no longer requires (its permit
+ *    structure changed after the hold was set) cannot be told apart from the filing it meant, so it
+ *    holds every track of the same kind (permit or utility). An unknown never reads as "clear".
+ * `required`: the project's required tracks (requiredTracks); omitted, only the family is read.
+ */
+export function trackHoldOn(db: AppDb, projectId: string, track: SubmittalTrackType | string, required?: readonly SubmittalTrackType[]): TrackHold | null {
+  return pickTrackHold(projectTrackHolds(db, projectId), track, required);
+}
+
+/** THE SELECTION trackHoldOn makes, over a project's holds already read (newest first) — pure, so the
+ *  batched next-step facts (nextStep.ts, one query for the board) choose exactly as the doors do. */
+export function pickTrackHold(holds: readonly TrackHold[], track: SubmittalTrackType | string, required?: readonly SubmittalTrackType[]): TrackHold | null {
+  if (!holds.length) return null;
+  const family = new Set(trackPermitTypes(track as SubmittalTrackType));
+  const requiredFamilies = new Set((required ?? []).flatMap((t) => trackPermitTypes(t)));
+  return holds.find((h) => family.has(h.track))
+    ?? (required ? holds.find((h) => !requiredFamilies.has(h.track) && holdKind(h.track) === holdKind(String(track))) : undefined)
+    ?? null;
+}
+
+/** Every hold on the project (a read), newest first — for the trackless stage, which covers them all. */
+export function projectTrackHolds(db: AppDb, projectId: string): TrackHold[] {
+  return db.query<Row>("SELECT track, reason, set_by, set_at FROM track_holds WHERE project_id = ? ORDER BY set_at DESC", [projectId])
+    .map((r) => ({ track: s(r.track), reason: s(r.reason), setBy: s(r.set_by), setAt: s(r.set_at) }));
+}
+
+/** The refusal a held track reads at every door, and on its card. Never "stage it again". */
+export function trackHoldSentence(track: string, h: TrackHold): string {
+  const named = h.track === track ? "" : ` (held as ${h.track})`;
+  return `The ${track} track is on hold${named}: do not stage it again. Held by ${h.setBy} on ${h.setAt.slice(0, 10)} — ${h.reason} `
+    + "Nothing stages, approves, learns or replays this track until a named person clears the hold on the project page.";
+}
+
+export type TrackStagingRefusal =
+  | { kind: "held"; track: SubmittalTrackType; sentence: string; hold: TrackHold }
+  | { kind: "filed"; track: SubmittalTrackType; sentence: string; filed: TrackSubmittedEvidence };
+
+/**
+ * MAY THIS TRACK BE STAGED (or approved, learned, replayed) AGAIN? THE ONE PREDICATE every door asks
+ * (process review 2026-12-01: "a filed or held track is never staged again"): the Stage route, the
+ * prepare_submission job (so every retry and /api/jobs), Approve & auto-submit, autopilot Segment A and
+ * its resume, the learn door, the correction reopen (held only — a correction reopens the filing it
+ * corrects), and the track card. Null = it may.
+ *  - HELD: a person set "do not stage again" on it (trackHoldOn — family, orphan holds included).
+ *  - FILED: a filing is on record for it (trackSubmittedAndTracked — main's duplicate guard).
+ * Held is read first: a held, filed track says who held it and why. A read: writes nothing.
+ */
+export function trackStagingRefusal(db: AppDb, projectId: string, track: SubmittalTrackType, required: readonly SubmittalTrackType[] = [track]): TrackStagingRefusal | null {
+  const hold = trackHoldOn(db, projectId, track, required);
+  if (hold) return { kind: "held", track, sentence: trackHoldSentence(track, hold), hold };
+  const filed = trackSubmittedAndTracked(db, projectId, track, required);
+  if (filed) return { kind: "filed", track, sentence: trackSubmittedSentence(filed), filed };
+  return null;
+}
+
+/** The 409's details for a refusal (route, job, approval, learn): what it is and whose. */
+export function trackStagingRefusalDetails(r: TrackStagingRefusal): Record<string, unknown> {
+  return r.kind === "held"
+    ? { track: r.track, trackHeld: true, heldBy: r.hold.setBy, heldAt: r.hold.setAt, holdReason: r.hold.reason, heldTrack: r.hold.track }
+    : { track: r.track, submittedAndTracked: r.filed.via, number: r.filed.number, tracked: r.filed.tracked, submittedAt: r.filed.at };
+}
+
+/** A TRACKLESS stage (the legacy combined Stage, a trackless autopilot) covers every track, so ANY hold
+ *  on the project refuses it — the hold's own sentence, by the one predicate's words. Null when none. */
+export function trackFootprintHoldRefusal(db: AppDb, projectId: string): TrackStagingRefusal | null {
+  const hold = projectTrackHolds(db, projectId)[0];
+  if (!hold) return null;
+  const track = hold.track as SubmittalTrackType;
+  return { kind: "held", track, sentence: trackHoldSentence(track, hold), hold };
+}
+
+/** Throws the one 409 when the track may not be staged again (trackStagingRefusal). */
+export function assertTrackMayStage(db: AppDb, projectId: string, track: SubmittalTrackType, required: readonly SubmittalTrackType[] = [track]): void {
+  const r = trackStagingRefusal(db, projectId, track, required);
+  if (r) throw new HttpError(409, r.sentence, trackStagingRefusalDetails(r));
+}
+
 /** Does this track have a TRACKED filing — its own tagged target, or pool targets it draws on?
  *  (A required track with none is unknown, not "in review": nobody has told us it was filed.) */
 export function trackHasFiling(db: AppDb, projectId: string, track: SubmittalTrackType, required: readonly SubmittalTrackType[]): boolean {
@@ -1134,9 +1234,11 @@ export function getSubmittalTracks(db: AppDb, project: ProjectRecord): Submittal
     const category = categoryFor(type);
     // #436 RULING 5: the reason the card holds Stage — the same predicate the route and the job refuse on.
     // #664: the NEM track of a with-permit utility has nothing of its own to stage.
-    const submittedEvidence = trackSubmittedAndTracked(db, project.id, type, required);
-    const stageBlocked = submittedEvidence
-      ? trackSubmittedSentence(submittedEvidence)
+    // A person's hold (v96) reads first, through the same one predicate every door refuses on.
+    const refusal = trackStagingRefusal(db, project.id, type, required);
+    const submittedEvidence = refusal?.kind === "filed" ? refusal.filed : trackSubmittedAndTracked(db, project.id, type, required);
+    const stageBlocked = refusal
+      ? refusal.sentence
       : type === "nem" && withPermit ? withPermitStageSentence(withPermit, project.utility)
       : classHold ? classHold : "";
     // A PERMIT CARD IS ITS ISSUER'S (split issuer): channel, recipe and portal on file are the agency
@@ -1301,11 +1403,15 @@ export function getSubmittalTracks(db: AppDb, project: ProjectRecord): Submittal
       status,
       // The portal's own words — unless they say "issued" of a track isTrackDone did not accept
       // (one pooled target cannot finish two tracks), where they would contradict the status.
-      statusLabel: payment ? "Payment needed" : secondHolds ? second!.statusLabel : follows ? withPermitStatusLabel(follows.status, follows.permitStatus) : signatureHolds && signatureRequest
+      // A PERSON'S HOLD reads first on an unfiled card: its status and next action are the hold's own
+      // words — never "staged — submit manually" or a stage/sign/submit step a held track may not take.
+      statusLabel: refusal?.kind === "held" && !submittedEvidence && status !== "issued" ? "On hold — do not stage again"
+        : payment ? "Payment needed" : secondHolds ? second!.statusLabel : follows ? withPermitStatusLabel(follows.status, follows.permitStatus) : signatureHolds && signatureRequest
         ? SIGNATURE_STATUS_LABEL[signatureRequest.state] ?? statusLabelFor(status, category)
         : (!state.done && (state.outcome === "issued" || state.outcome === "nem_approved") ? "" : state.statusLabel)
           || statusLabelFor(status, category),
-      nextAction: payment ? payment.sentence : secondHolds ? second!.sentence : follows && withPermit ? withPermitNextAction(follows.status, withPermit, project.utility)
+      nextAction: refusal?.kind === "held" && !submittedEvidence && status !== "issued" ? refusal.sentence
+        : payment ? payment.sentence : secondHolds ? second!.sentence : follows && withPermit ? withPermitNextAction(follows.status, withPermit, project.utility)
         : signatureHolds && signatureRequest && SIGNATURE_NEXT_ACTION[signatureRequest.state]
         ? SIGNATURE_NEXT_ACTION[signatureRequest.state]
         : nextActionFor(status, channel, type, prerequisites, issuerProject.trackView ? issuerProject.ahj : ""),
@@ -1333,6 +1439,11 @@ export function getSubmittalTracks(db: AppDb, project: ProjectRecord): Submittal
       // #436 PR1: the staged draft's review (NEM, while staged), and ruling 5's Stage block.
       ...(type === "nem" && status === "staged" ? { stagedReview: stagedReviewViewFor(db, project.id) } : {}),
       ...(stageBlocked ? { stageBlocked } : {}),
+      ...(refusal?.kind === "held" ? { hold: refusal.hold } : {}),
+      // A two-stage application (#28) is not filed: its card keeps the second-stage wording.
+      ...(submittedEvidence && submittedEvidence.via !== AWAITING_SECOND_STAGE
+        ? { filed: { via: submittedEvidence.via, number: submittedEvidence.number, at: submittedEvidence.at, confirmed: submittedEvidence.via === "submitted" } }
+        : {}),
       ...(confirmation ? { confirmation } : {}),
       ...(second ? { secondStage: { ...second, ...(secondDocuments.length ? { documents: secondDocuments } : {}) } } : {}),
     };
@@ -1417,13 +1528,18 @@ export function markTrackSubmitted(
     // A track that stopped on a fee (#576) resolves the same way: the person paid and filed on the
     // portal, so its awaiting_payment row becomes the filing, and the run that waited on the fee is
     // closed as submitted (staging is refused while a run waits on payment).
+    // BY FAMILY, not the literal permit_type (process review 2026-12-01): a trackless Stage records its
+    // submission and run as 'permit' while the card files 'combo' (trackPermitTypes). Matched literally,
+    // "I submitted it" on the combo card left the 'permit' draft awaiting — the project stayed
+    // awaiting_human_submit, the page kept saying "submit manually" and Approve stayed enabled on a
+    // filed application.
+    const runFamily = trackPermitTypes(type);
     const awaiting = db.get<Row>(
       `SELECT id FROM submissions
-        WHERE project_id = ? AND permit_type = ? AND status IN ('awaiting_human_submit', 'awaiting_payment', 'awaiting_second_stage')
+        WHERE project_id = ? AND permit_type IN (${runFamily.map(() => "?").join(",")}) AND status IN ('awaiting_human_submit', 'awaiting_payment', 'awaiting_second_stage')
         ORDER BY created_at DESC LIMIT 1`,
-      [project.id, type],
+      [project.id, ...runFamily],
     );
-    const runFamily = trackPermitTypes(type);
     db.run(
       `UPDATE portal_runs SET status = 'submitted', finished_at = COALESCE(finished_at, ?)
         WHERE project_id = ? AND permit_type IN (${runFamily.map(() => "?").join(",")}) AND status = 'awaiting_payment'`,
@@ -1475,8 +1591,8 @@ export function markTrackSubmitted(
     // human already completed in the portal.
     db.run(
       `UPDATE portal_runs SET status = 'submitted', finished_at = ?
-        WHERE project_id = ? AND permit_type = ? AND status = 'awaiting_human_submit'`,
-      [ts, project.id, type],
+        WHERE project_id = ? AND permit_type IN (${runFamily.map(() => "?").join(",")}) AND status = 'awaiting_human_submit'`,
+      [ts, project.id, ...runFamily],
     );
 
     // Advance the project once every staged track is resolved — mirrors

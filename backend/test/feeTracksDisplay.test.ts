@@ -52,7 +52,7 @@ const NAMES = [
   "TRACK_ISSUER_KEY", "TRACK_ISSUER_SOURCE", "trackIssuerHtml", "trackIssuerEditHtml", "saveTrackIssuer",
   // What the recipe will fill that the job has no value for (#445) — trackCardHtml calls it.
   "FEE_RESPONSIBILITY_TEXT", "trackPaymentHtml", "trackPaidFormHtml", "trackFeeDueHtml", "trackSecondStageHtml", "STAGE_GAP_LINK", "trackStageGapsHtml",
-  "trackCardHtml", "utilityGroupTitle",
+  "trackFiledHoldHtml", "trackHoldControlHtml", "trackCardHtml", "utilityGroupTitle",
   // The job's permit-process / utility-filing row above each group (#695); with no window.LookupVerify it draws nothing.
   "trackLookupHtml",
   // What the utility's application asks for, under the utility group's lookup row (utility requirements panel); with no window.UtilityRequirements it draws nothing.

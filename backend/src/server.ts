@@ -79,7 +79,7 @@ import { runStandaloneReview, getReviewSubmission, listReviewSubmissions, review
 import { renderReviewerReportHtml } from "./reviewerEngine";
 import { readCorrectionNotice, renderCorrectionNoticeText } from "./correctionNotice";
 import { REVIEW_PACKS } from "./reviewPacks";
-import { getAutopilotState, maybeResumeAutopilot, runAutopilotApproval } from "./autopilot";
+import { getAutopilotState, maybeResumeAutopilot, refusedTracksToStage, runAutopilotApproval, wantedTracks } from "./autopilot";
 import { computeNextStep } from "./nextStep";
 import {
   addCommunication,
@@ -184,7 +184,7 @@ import {
 } from "./repository";
 import { createSignatureRequestApproval } from "./signatureRequestApproval";
 import { confirmSignatureRequestSent } from "./signatureTrack";
-import { getSubmittalTracks, markSecondStageUploaded, markTrackFirstStage, markTrackSubmitted, requiredTracks, trackSubmittedAndTracked, trackSubmittedSentence, withPermitStageSentence } from "./submittalTracks";
+import { getSubmittalTracks, markSecondStageUploaded, markTrackFirstStage, markTrackSubmitted, requiredTracks, assertTrackMayStage, trackFootprintHoldRefusal, trackStagingRefusal, trackStagingRefusalDetails, withPermitStageSentence } from "./submittalTracks";
 import { confirmSecondStage, removeSecondStage, saveSecondStageScreenshot, secondStageScreenshotFile } from "./secondStage";
 import { getUtilityFilingLookup, nemFiledWithPermit, verifyUtilityFilingLookup } from "./utilityFilingLookup";
 import { runQcForProject } from "./qc";
@@ -2802,7 +2802,7 @@ app.post("/api/projects/:id/launch-record", (req, res) => {
 // as a synchronous request. Returns 202 + jobId; the client polls /api/jobs/:id and
 // reads the learn verdict from job.result. Progress still streams over SSE
 // (autolearn_progress, emitted by the job handler).
-app.post("/api/projects/:id/auto-learn", (req, res) => {
+app.post("/api/projects/:id/auto-learn", asyncHandler(async (req, res) => {
   const b = validate(autoLearnSchema, req.body);
   const scope = b.scope === "utility" || b.scope === "nem" ? "utility" : "ahj";
   const portalUrl = (b.portalUrl || "").trim();
@@ -2816,6 +2816,16 @@ app.post("/api/projects/:id/auto-learn", (req, res) => {
   const learnClassHold = projectClassHoldReason(db, projectId);
   if (learnClassHold) {
     throw new HttpError(409, `${learnClassHold} A held job is never used to learn a portal: its recording would replace the portal's residential recipe.`, { classHeld: true, reason: learnClassHold });
+  }
+  // …and on a held or filed track (the one predicate; autoLearnPortal asks it again at its own door).
+  {
+    const { learnTrackRefusal } = await import("./autoLearn");
+    const learnRefusal = learnTrackRefusal(db, getProjectDetail(db, projectId).project, { scope, permitType: b.permitType as "structural" | "electrical" | undefined });
+    if (learnRefusal) {
+      throw new HttpError(409,
+        `${learnRefusal.sentence} A learn fills a real application with this job's details, so it is never run on a held or filed track — learn the portal on another job.`,
+        trackStagingRefusalDetails(learnRefusal));
+    }
   }
   // RULE 5 BOTH WAYS + THE ENTITY, AT ENQUEUE — a 409 now beats a job that fails later (and
   // autoLearnPortal asks the same question again at its own door). The project's own recipe for
@@ -2846,7 +2856,7 @@ app.post("/api/projects/:id/auto-learn", (req, res) => {
     logger.warn("auto-learn", `learn job error: ${err instanceof Error ? err.message : String(err)}`);
   });
   res.status(202).json({ jobId: job.id });
-});
+}));
 
 app.post("/api/portal-recipes/:id/suggest-bindings", asyncHandler(async (req, res) => {
   const steps = Array.isArray(req.body?.steps) ? req.body.steps : [];
@@ -4561,11 +4571,17 @@ app.post("/api/projects/:id/prepare-submission", (req, res) => {
   // Refused HERE, before an approval is minted or a job enqueued (the card holds Stage with the same
   // reason, and the job asks the same predicate again). A number on the tracking card alone is NOT
   // this (PowerClerk numbers a draft), and neither is a staged draft awaiting approval: both run.
-  // The trackless legacy stage keeps its own refusals in the job.
+  // The trackless legacy stage keeps its own filed/staged refusals in the job.
+  // A HELD OR FILED TRACK IS NEVER STAGED AGAIN (process review 2026-12-01): the one predicate
+  // (trackStagingRefusal — a person's hold first, then a filing on record), asked before an approval is
+  // minted. A trackless Stage covers every track, so any hold on the project refuses it here too.
+  if (!track) {
+    const held = trackFootprintHoldRefusal(db, projectId);
+    if (held) throw new HttpError(409, held.sentence, trackStagingRefusalDetails(held));
+  }
   if (track) {
     const { project } = getProjectDetail(db, projectId);
-    const filed = trackSubmittedAndTracked(db, projectId, track, requiredTracks(project));
-    if (filed) throw new HttpError(409, trackSubmittedSentence(filed), { track, submittedAndTracked: filed.via, number: filed.number, tracked: filed.tracked });
+    assertTrackMayStage(db, projectId, track, requiredTracks(project));
     // #664: a utility a person verified as filing INSIDE the permit application has no NEM filing of
     // its own to stage — refused here, before an approval is minted (the job asks again).
     const withPermit = track === "nem" ? nemFiledWithPermit(db, project) : null;
@@ -4704,6 +4720,17 @@ app.post("/api/projects/:id/autopilot/start", (req, res) => {
   if (pendingAutopilot?.id) {
     res.status(202).json({ jobId: String(pendingAutopilot.id), state: getAutopilotState(db, projectId), deduped: true });
     return;
+  }
+  // A HELD OR FILED TRACK IS NEVER STAGED AGAIN (the one predicate, trackStagingRefusal): refused here
+  // when every track this start would stage is held or filed — nothing is enqueued. (Segment A skips a
+  // held/filed track per track when others remain, and prepareSubmission asks again.)
+  {
+    const { project } = getProjectDetail(db, projectId);
+    const wanted = wantedTracks(db, project, track as SubmittalTrackType | undefined);
+    const refused = refusedTracksToStage(db, project, track as SubmittalTrackType | undefined);
+    if (wanted.length && refused.length === wanted.length) {
+      throw new HttpError(409, refused.map((r) => r.refusal.sentence).join(" "), trackStagingRefusalDetails(refused[0].refusal));
+    }
   }
   // maxRetries 0: staging drives a live portal and is NOT idempotent portal-side
   // (a timer/orphan re-run could create a duplicate application draft). Failures
@@ -5048,6 +5075,33 @@ app.post("/api/projects/:id/submittal-tracks/:type/paid", asyncHandler(async (re
   const jobInvoice = (await import("./feeFloat")).afterFeeRecorded(db, detail.project, paidBy || "operator");
   const billed = jobInvoice ? ` Billed to the client on draft invoice ${jobInvoice.number} (due on receipt once sent).` : "";
   res.json({ ok: true, message: result.message + billed, paid: result.paid, tracks: getSubmittalTracks(db, detail.project) });
+}));
+// "DO NOT STAGE THIS TRACK AGAIN" (process review 2026-12-01; trackHold.ts). A NAMED person sets the
+// hold with a reason, and a named person clears it — the signed-in person, or with sign-in off the
+// `decidedBy` the dashboard sends (a blank, placeholder or automation name is a 400 that writes
+// nothing). Both acts are audited. While it stands every staging door refuses the track through the one
+// predicate (submittalTracks.trackStagingRefusal). Under /api/projects/:id, so the scope guard covers it.
+app.post("/api/projects/:id/submittal-tracks/:type/hold", asyncHandler(async (req, res) => {
+  const { isConfirmingPerson } = await import("./feeConfirm");
+  const by = namedPersonDecider(req, "decidedBy",
+    "Sign in to hold a track.",
+    'Name the person holding this track (type your name; "human", "operator" or a bot\'s name is not a person).',
+    isConfirmingPerson);
+  const { setTrackHold } = await import("./trackHold");
+  const detail = getProjectDetail(db, String(req.params.id));
+  const hold = setTrackHold(db, detail.project, String(req.params.type), { reason: String(req.body?.reason ?? ""), by });
+  res.status(201).json({ ok: true, hold, tracks: getSubmittalTracks(db, detail.project) });
+}));
+app.delete("/api/projects/:id/submittal-tracks/:type/hold", asyncHandler(async (req, res) => {
+  const { isConfirmingPerson } = await import("./feeConfirm");
+  const by = namedPersonDecider(req, "decidedBy",
+    "Sign in to clear a track's hold.",
+    'Name the person clearing this hold (type your name; "human", "operator" or a bot\'s name is not a person).',
+    isConfirmingPerson);
+  const { clearTrackHold } = await import("./trackHold");
+  const detail = getProjectDetail(db, String(req.params.id));
+  const result = clearTrackHold(db, detail.project, String(req.params.type), { by, note: req.body?.note ? String(req.body.note) : undefined });
+  res.json({ ok: true, ...result, tracks: getSubmittalTracks(db, detail.project) });
 }));
 app.post("/api/projects/:id/submittal-tracks/:type/mark-submitted", asyncHandler(async (req, res) => {
   const type = String(req.params.type) as SubmittalTrackType;

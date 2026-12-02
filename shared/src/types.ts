@@ -1181,6 +1181,8 @@ export type NextStepKey =
   | "operator_blocked"
   | "correction_overdue"
   | "class_held"
+  // A person's "do not stage this track again" hold (track_holds, v96) is all that is left to stage.
+  | "track_held"
   | "portal_paused"
   | "payment_needed"
   | "automation_running"
@@ -1244,7 +1246,12 @@ export interface NextStep {
   recordCandidates?: SubmitCaptureCandidate[];
   /** The intake / portal-login links the server emailed the client for this job and that are still
    *  open (#488) — the banner's "Sent to <contact> on <date>". Detail tier only; absent when none. */
-  clientAsks?: ClientAskSent[];
+  clientAsks?: ClientAskSent[];  /** The tracks a PERSON recorded as filed (a submitted filing row), with the number they captured
+   *  ("" when none was). A tracking card's number alone is never here (PowerClerk numbers a draft).
+   *  The board shows each as "Filed"; absent when none. */
+  filedTracks?: Array<{ track: SubmittalTrackType; number: string }>;
+  /** The tracks a person put on hold ("do not stage again"), still unfiled. Absent when none. */
+  heldTracks?: SubmittalTrackType[];
 }
 /** One automatic ask of the client that is still open (clientRequestLinks.ts, client_request_sends). */
 export interface ClientAskSent {
@@ -1279,6 +1286,8 @@ export interface NextStepCompact {
   allFiled: boolean;
   gateCanOverrule: boolean;
   hasStagedDraft: boolean;
+  filedTracks?: Array<{ track: SubmittalTrackType; number: string }>;
+  heldTracks?: SubmittalTrackType[];
 }
 
 /**
