@@ -1392,6 +1392,8 @@ const NEXT_STEP_CHIP = {
   portal_readings: { pill: "to_fix", tone: "warning", label: "Readings to confirm", count: (n) => `${n} reading(s) to confirm` },
   waiting_on_agency: { pill: "waiting", tone: "neutral", label: "Waiting on agency" },
   handoff_ready: { pill: "to_fix", tone: "neutral", label: "Hand off" },
+  // A person set the team's step aside until a date (2026-12-01 "finish buttons"); the chip names the date.
+  parked: { pill: "waiting", tone: "neutral", label: "Parked" },
   done: { pill: "done", tone: "neutral", label: "Done" },
   archived: { pill: "done", tone: "neutral", label: "Archived" },
   unknown: { pill: "to_fix", tone: "warning", label: "Check it" },
@@ -1426,6 +1428,11 @@ function nextStepChip(step) {
   const row = NEXT_STEP_CHIP[step.key] || NEXT_STEP_CHIP.unknown;
   const first = /\b(\d+)\b/.exec(String(step.headline || ""));
   let label = row.count && first ? row.count(Number(first[1])) : row.label;
+  // Parked: the date it comes back, from the server's own headline ("Parked until YYYY-MM-DD …").
+  if (step.key === "parked") {
+    const until = /until (\d{4}-\d{2}-\d{2})/.exec(String(step.headline || ""));
+    if (until) label = `Parked until ${until[1]}`;
+  }
   // Someone else has the ball: say who, never a bare "Correction open".
   if (step.who && WAITING_ON_LABEL[step.who] && step.urgency === "waiting") label = WAITING_ON_LABEL[step.who];
   const tone = step.urgency === "overdue" ? "danger" : row.tone;
@@ -3603,7 +3610,8 @@ function nextStepBannerHtml(step, ctx) {
   const tone = step.urgency === "overdue" ? " is-danger"
     : step.urgency === "done" ? " is-done"
       : NEXT_STEP_PROBLEM_KEYS.includes(step.key) || (step.urgency === "today" && step.who === "me" && step.key !== "ready_to_stage") ? " is-warn" : "";
-  const who = NEXT_STEP_WHO[step.who] || "You";
+  // A parked step is set aside, not finished: never "nothing is asked".
+  const who = step.key === "parked" ? "Parked — back by itself on the date" : NEXT_STEP_WHO[step.who] || "You";
   const since = step.since ? String(step.since).slice(0, 10) : "";
   const whys = Array.isArray(step.why) ? step.why.slice(0, 3) : [];
   const cands = Array.isArray(step.recordCandidates) ? step.recordCandidates.filter((cand) => cand && cand.runId && cand.recordNumber) : [];
@@ -3628,6 +3636,13 @@ function nextStepBannerHtml(step, ctx) {
     + (step.key === "handoff_ready" && step.who === "me"
       ? `<button type="button" class="secondary next-step-by-hand" data-handoff-by-hand="1" title="Record that you gave the installer the handoff yourself. Keelix sends nothing.">Handed off by hand</button>`
       : "")
+    // PARK UNTIL A DATE (2026-12-01 "finish buttons"): offered only where the server says the step may
+    // be parked (step.parkable — never a running clock); a parked step offers taking it off park.
+    + (step.key === "parked"
+      ? `<button type="button" class="secondary next-step-unpark" data-unpark="1">Take off park</button>`
+      : step.parkable === true
+        ? `<button type="button" class="linklike next-step-park" data-park="1" title="Set this step aside until a date, with a reason. It comes back by itself on that date; nothing about the job changes.">Park until…</button>`
+        : "")
     // UNSURE RECORD NUMBERS (#400): read off the portal after a person's submit, not sure enough to
     // save. Each is one click to confirm; nothing is saved until then. esc() on every value.
     + (cands.length
@@ -3773,6 +3788,12 @@ function renderNextStep() {
     });
     banner.querySelectorAll("button[data-handoff-by-hand]").forEach((b) => {
       b.addEventListener("click", () => recordHandoffByHand(b));
+    });
+    banner.querySelectorAll("button[data-park]").forEach((b) => {
+      b.addEventListener("click", () => parkSelectedProject(b));
+    });
+    banner.querySelectorAll("button[data-unpark]").forEach((b) => {
+      b.addEventListener("click", () => unparkSelectedProject(b));
     });
     return;
   }
@@ -11768,6 +11789,41 @@ async function recordHandoffByHand(button) {
     showMessage("Recorded as handed off by hand. Nothing was sent by Keelix.", "info");
   } catch (err) {
     showMessage(err.message || "Could not record the handoff.", "error");
+    if (button) button.disabled = false;
+  }
+}
+
+// PARK UNTIL A DATE (2026-12-01 "finish buttons"): the date it comes back and why, under a person's
+// name. The server re-checks that the step may be parked and that the date is in the future.
+async function parkSelectedProject(button) {
+  if (!state.selectedProjectId) return;
+  const until = String(window.prompt("Park this job's next step until which date? (YYYY-MM-DD — it comes back by itself that day)", "") || "").trim();
+  if (!until) return;
+  const reason = String(window.prompt("Why is it parked? (shown on the job while parked)", "") || "").trim();
+  if (!reason) { showMessage("Nothing was parked: say why the job is parked.", "warning"); return; }
+  const by = namedPersonConsent(await authForDecision(), `Park this job until ${until}?`, "parked it", "a park is recorded under a person's name");
+  if (by == null) return;
+  if (button) button.disabled = true;
+  try {
+    await api(`/api/projects/${encodeURIComponent(state.selectedProjectId)}/park`, { method: "POST", body: JSON.stringify({ until, reason, by }) });
+    await selectProject(state.selectedProjectId);
+    showMessage(`Parked until ${until}. It comes back by itself that day; nothing about the job changed.`, "info");
+  } catch (err) {
+    showMessage(err.message || "Could not park the job.", "error");
+    if (button) button.disabled = false;
+  }
+}
+async function unparkSelectedProject(button) {
+  if (!state.selectedProjectId) return;
+  const by = namedPersonConsent(await authForDecision(), "Take this job off park now?", "took it off park", "taking a job off park is recorded under a person's name");
+  if (by == null) return;
+  if (button) button.disabled = true;
+  try {
+    await api(`/api/projects/${encodeURIComponent(state.selectedProjectId)}/unpark`, { method: "POST", body: JSON.stringify({ by }) });
+    await selectProject(state.selectedProjectId);
+    showMessage("Taken off park.", "info");
+  } catch (err) {
+    showMessage(err.message || "Could not take the job off park.", "error");
     if (button) button.disabled = false;
   }
 }

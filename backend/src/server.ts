@@ -2126,6 +2126,24 @@ app.post("/api/projects/:id/handoff-packet/by-hand", asyncHandler(async (req, re
   res.json({ ok: true, handoff: recordHandoffByHand(db, projectId, { by, note: req.body?.note }) });
 }));
 
+// PARK UNTIL A DATE (2026-12-01 "finish buttons"): a named person sets the job's team step aside until
+// a date, with a reason; it comes back by itself on the date. A view of the step only — no gate,
+// status, run or automation changes. Under /api/projects/:id (org scope guard, rule 6).
+app.post("/api/projects/:id/park", asyncHandler(async (req, res) => {
+  const projectId = String(req.params.id);
+  getProjectDetail(db, projectId); // 404 if missing
+  const by = await handActPerson(req, "park a job");
+  const { parkProject } = await import("./projectPark");
+  res.json({ ok: true, nextStep: parkProject(db, projectId, { until: req.body?.until, reason: req.body?.reason, by }) });
+}));
+app.post("/api/projects/:id/unpark", asyncHandler(async (req, res) => {
+  const projectId = String(req.params.id);
+  getProjectDetail(db, projectId); // 404 if missing
+  const by = await handActPerson(req, "take a job off park");
+  const { unparkProject } = await import("./projectPark");
+  res.json({ ok: true, nextStep: unparkProject(db, projectId, { by }) });
+}));
+
 // REMINDER SENT BY HAND (2026-12-01 "finish buttons"): a named person reminded the client about an
 // open ask outside Keelix. Under /api/projects/:id (the org scope guard 404s another org's project),
 // and the ask must be one of THIS project's open asks or it is a 404 too (rule 6). Sends nothing.
