@@ -526,6 +526,7 @@ async function loadProjects(opts) {
   await loadAhjForms();
   await loadSignatures();
   await loadEmailTracker();
+  loadPortalWindows();
   const selectedStillExists = state.projects.some((project) => project.id === state.selectedProjectId);
   // Don't auto-open a project on load — the landing page is the Dashboard board.
   // Only refresh the open project's detail when the operator is actually on its
@@ -554,6 +555,27 @@ async function refreshProjectListOnly() {
   await fetchProjectPage(false);
   await loadKnowledgeBase();
   await loadEmailTracker();
+  loadPortalWindows();
+}
+
+// OPEN PORTAL WINDOWS (owner process review 2026-12-01): the windows this server holds open for a
+// person and the runs waiting at a security code right now. Its own request: a failure says so in
+// the strip (never "nothing open") and leaves the board standing. Re-read every 30 s while shown.
+let portalWindowsTimer = null;
+async function loadPortalWindows() {
+  const slot = $("portalWindowsStrip");
+  if (!slot || !window.PortalWindows) return;
+  let payload = null;
+  let error = "";
+  try { payload = await api("/api/portal-windows"); } catch (err) { error = err.message || "request failed"; }
+  const view = window.PortalWindows.renderPortalWindows(payload, Date.now(), error);
+  slot.innerHTML = view.html;
+  slot.hidden = view.hidden;
+  slot.onclick = (event) => {
+    const button = event.target instanceof Element ? event.target.closest("button[data-portal-window-open]") : null;
+    if (button) selectProject(button.dataset.portalWindowOpen);
+  };
+  if (!portalWindowsTimer) portalWindowsTimer = setInterval(() => { if (!document.hidden) loadPortalWindows(); }, 30000);
 }
 
 async function loadOpsReport() {
@@ -10540,7 +10562,7 @@ function renderPortalRuns() {
     const cardClass = run.status === "failed" ? "fail" : isMfa || run.status === "awaiting_payment" || run.status === "cancelled" ? "warning" : "info";
     const confirmLine = run.confirmationNumber ? `<p class="muted">Confirmation: <strong>${esc(run.confirmationNumber)}</strong></p>` : "";
     const mfaBanner = isMfa
-      ? `<p class="submit-gate-check warning" style="margin-top:6px">Portal requires your attention — MFA or CAPTCHA detected. Complete it in the browser window, then click Retry to continue.</p>`
+      ? `<p class="submit-gate-check warning" style="margin-top:6px">The portal stopped at a security code or CAPTCHA, and nothing was staged past it. If its window is still open (Open portal windows, on the Dashboard), complete it there; otherwise stage this track again when someone can enter the code.</p>`
       : "";
     // THE REOPEN RUN'S OWN ACTION. Automation reopened the suspended filing's correction form,
     // staged the revised documents and STOPPED (hard rule 1 — the portal's resubmit is the

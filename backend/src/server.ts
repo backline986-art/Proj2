@@ -1884,6 +1884,12 @@ app.get("/api/ops-actions", (req, res) => {
   res.json(getOperationsActionQueue(db, reqOrgFilter(db, req)));
 });
 
+// Open portal windows (owner process review 2026-12-01): read-only, the caller's org's windows only.
+app.get("/api/portal-windows", asyncHandler(async (req, res) => {
+  const { portalWindowsForOrg } = await import("./portalWindows");
+  res.json(portalWindowsForOrg(db, reqOrgFilter(db, req)));
+}));
+
 app.get("/api/ops-report", (req, res) => {
   res.json(getOperationsDailyReport(db, reqOrgFilter(db, req)));
 });
@@ -4662,7 +4668,7 @@ app.post("/api/projects/:id/prepare-submission", (req, res) => {
         // A FEE STOP (#576): the payment sentence (amount, portal, pay there) — never MFA wording.
         sseBroadcast({ type: "run_paused", projectId, message: run.errorMessage || "Payment needed on the portal. Pay there, then press We paid the portal on the track.", data: { pauseReason: "fee_payment" } });
       } else if (run.pauseReason === "mfa_captcha") {
-        sseBroadcast({ type: "run_paused", projectId, message: "Portal requires attention — MFA or CAPTCHA detected. Complete it in the browser, then resume.", data: { pauseReason: run.pauseReason } });
+        sseBroadcast({ type: "run_paused", projectId, message: "The portal stopped at a security code or CAPTCHA; nothing was staged past it. Complete it in its window if that is still open, otherwise stage this track again when someone can enter the code.", data: { pauseReason: run.pauseReason } });
       } else if (run.status === "failed") {
         const why = run.errorMessage || "see the run log on the project for details";
         sseBroadcast({ type: "run_failed", projectId, message: `Portal run failed: ${why}` });

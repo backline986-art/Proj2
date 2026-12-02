@@ -197,6 +197,9 @@ const SCOPED_LIST_ROUTES: Record<string, string> = {
   "/api/ops-actions": "reqOrgFilter",
   "/api/ops-report": "reqOrgFilter",
   "/api/fee-accuracy": "reqOrgFilter",
+  // Open portal windows (owner process review 2026-12-01): a read; only windows whose project is in
+  // the caller's org (a projectless window only to an unscoped caller) — portalWindows.test.ts.
+  "/api/portal-windows": "reqOrgFilter",
   // Destinations to confirm (owner 2026-11-10): the org's open jobs' unverified filing doors; a read.
   "/api/filing-destinations": "reqOrgFilter",
   // Go-live check (owner 2026-11-10): admin-gated; process settings as set/not set, the org's own counts.

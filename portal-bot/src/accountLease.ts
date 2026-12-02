@@ -43,13 +43,15 @@ export function accountLeaseKey(loginUrl: string | undefined, username: string |
   return user && site ? `${site}\u0000${user}` : "";
 }
 
-interface Holder { id: number; dir: string }
+/** `label` names the job holding it ("job <project> (NEM)", openWindows.ownerLabel) for the refusal
+ *  a waiting run gets — never a user name, an application number or a path. "" = not said. */
+interface Holder { id: number; dir: string; label: string }
 const holders = new Map<string, Holder[]>();
 let seq = 0;
 
-/** Is the key held by a run or window on a profile other than `dir`? */
-function heldElsewhere(key: string, dir: string): boolean {
-  return (holders.get(key) ?? []).some((h) => h.dir !== dir);
+/** The run or window on a profile other than `dir` that holds the key, or undefined. */
+function heldElsewhere(key: string, dir: string): Holder | undefined {
+  return (holders.get(key) ?? []).find((h) => h.dir !== dir);
 }
 
 /** Thrown when the wait runs out. The words are the run-abort vocabulary's (backend runAbort.ts):
@@ -61,20 +63,23 @@ export class AccountLeaseBusy extends Error {}
  * release (idempotent). A key of "" holds nothing. Runs on the same profile are left to the
  * profile lock and the prior-window rule (index.ts), which already serialise them.
  */
-export async function acquireAccountLease(key: string, userDataDir: string | undefined, waitMs = ACCOUNT_WAIT_MS, site = ""): Promise<() => void> {
+export async function acquireAccountLease(key: string, userDataDir: string | undefined, waitMs = ACCOUNT_WAIT_MS, site = "", label = ""): Promise<() => void> {
   if (!key) return () => {};
   const dir = String(userDataDir ?? "").toLowerCase();
   const deadline = Date.now() + Math.max(0, waitMs);
-  while (heldElsewhere(key, dir)) {
+  for (let holder = heldElsewhere(key, dir); holder; holder = heldElsewhere(key, dir)) {
     if (Date.now() >= deadline) {
+      // THE REFUSAL NAMES THE HOLDER (owner process review 2026-12-01) when it said who it is, so
+      // staff go to that job's window instead of guessing which of the open ones it is.
+      const by = holder.label ? ` It is held by ${holder.label}.` : "";
       throw new AccountLeaseBusy(
-        `Timed out after ${Math.round(waitMs / 1000)}s waiting for the portal login to free up${site ? ` on ${site}` : ""}: another run, or a window a person is reviewing in, is signed in with the same login on another of this platform's portals. `
+        `Timed out after ${Math.round(waitMs / 1000)}s waiting for the portal login to free up${site ? ` on ${site}` : ""}: another run, or a window a person is reviewing in, is signed in with the same login on another of this platform's portals.${by} `
         + "The platform allows one session per user, so signing in now would end that one. This run was not started; retry it once that run finishes and its window is closed.",
       );
     }
     await new Promise((r) => setTimeout(r, Math.min(POLL_MS, Math.max(1, deadline - Date.now()))));
   }
-  const me: Holder = { id: ++seq, dir };
+  const me: Holder = { id: ++seq, dir, label: String(label ?? "") };
   holders.set(key, [...(holders.get(key) ?? []), me]);
   let done = false;
   return () => {
