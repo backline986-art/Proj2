@@ -272,7 +272,7 @@ function pvOcpdMessage(kind: InterconnectionKind): string {
   return "Enter the PV output overcurrent device in amps (e.g. 40): the backfed PV breaker on a load-side connection, or the fuse rating in the PV disconnect on a supply-side / feeder tap. It must be at least 1.25 × the inverter output current; a load-side breaker must also pass the 120% busbar rule.";
 }
 
-/** The sheets state the device but the field is empty: confirm it, do not block. */
+/** The sheets state the device but the field is empty: still a blocker, naming the value to enter. */
 function pvOcpdStatedMessage(read: PvOcpdReading, kind: InterconnectionKind): string {
   const what = read.device === "fuse" ? `${read.amps} A fuses in the PV disconnect` : `a ${read.amps} A PV breaker`;
   const where = read.page != null ? ` (page ${read.page}: "${read.excerpt}")` : ` ("${read.excerpt}")`;
@@ -460,18 +460,17 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
     } catch { /* advisory: a missing column on an old schema never breaks QC (and never drops a track) */ }
 
     for (const check of checksForScope(scope.scope)) {
-      let qcStatus = statusFor(check, ctx);
-      // THE PV OUTPUT OCPD (#415): the row's words follow the interconnection method, and a job parsed
-      // before the intake read (pvOutputOcpd.supplementPvOutputOcpd) whose sheets STATE the device is
-      // not blocked: it asks a person to confirm the stated value (a warning, never a silent pass —
-      // the field itself stays empty until a person enters it).
+      const qcStatus = statusFor(check, ctx);
+      // THE PV OUTPUT OCPD (#415): the row's words follow the interconnection method. A job parsed
+      // before the intake read (pvOutputOcpd.supplementPvOutputOcpd) whose sheets STATE the device stays
+      // a BLOCKER — the field prints on application documents and AHJ forms, so an empty one must not
+      // pass (Helm's review of #469) — but its message names the stated value, so one entry fills it.
       const pvKind = check.ruleId === "critical.pv_breaker" ? interconnectionKindOf(payload) : null;
       let pvStated: PvOcpdReading | null = null;
       if (pvKind && qcStatus === "fail") {
         let sheets = clean(payload.planSetExtractedText);
         if (!sheets) { try { sheets = planSetTextForProject(db, projectId); } catch { sheets = ""; } }
         pvStated = readPvOutputOcpd(sheets, pvKind);
-        if (pvStated) qcStatus = "warning";
       }
       if (qcStatus === "fail") failCount += 1;
       if (qcStatus === "fail" && !BILL_FIELDS.has(check.fieldName) && !priorFails.has(check.ruleId)) newFailsOutsideBill += 1;
@@ -493,7 +492,7 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
       db.run(
         `INSERT INTO qc_results (id, project_id, qc_status, rule_id, rule_name, message, severity, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id(), projectId, qcStatus, check.ruleId, check.ruleName, message, waitingOnBill || ahjNearMiss || pvStated ? "warning" : check.severity, createdAt],
+        [id(), projectId, qcStatus, check.ruleId, check.ruleName, message, waitingOnBill || ahjNearMiss ? "warning" : check.severity, createdAt],
       );
 
       if (BILL_FIELDS.has(check.fieldName) && qcStatus !== "pass") {

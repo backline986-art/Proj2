@@ -75,8 +75,12 @@ const FUSE_BEFORE = new RegExp(String.raw`${NOT_AFTER_LABEL}${AMPS}\s*(?:(?:CLAS
 const FUSE_AFTER = new RegExp(String.raw`\bFUSE(?:S|D)?\s*(?:AT|@|RATING|SIZE)?\s*[:=]?\s*${AMPS}`, "gi");
 /** A fuse is the PV output OCPD only where its line names the disconnect (or the PV output / the tap). */
 const FUSE_CONTEXT = /\bDISCONNECT|\bSAFETY\s+SWITCH|\bFUSIBLE\b|\bFUSED\s+DISC|\b(?:PV|SOLAR)\s+(?:AC\s+)?(?:OUTPUT|OCPD)|\bTAP\b/i;
-/** Not the AC output OCPD: a module's series fuse, a DC / string fuse, a battery's, the service's own. */
-const FUSE_NOT_OUTPUT = /\bSERIES\s+FUSE|\bMAX(?:IMUM|\.)?\s+(?:SERIES\s+)?FUSE|\bDC\b|\bSTRINGS?\b|\bBATTER(?:Y|IES)\b|\bESS\b|\b(?:MAIN|SERVICE|UTILITY)\s+(?:SERVICE\s+)?FUSES?\b/i;
+/** Not the AC output OCPD: a module's series fuse, a DC / string fuse, a battery's. */
+const FUSE_NOT_OUTPUT = /\bSERIES\s+FUSE|\bMAX(?:IMUM|\.)?\s+(?:SERIES\s+)?FUSE|\bDC\b|\bSTRINGS?\b|\bBATTER(?:Y|IES)\b|\bESS\b/i;
+/** A fused disconnect that names ANOTHER OWNER is that owner's, wherever the words sit on the line
+ *  (Helm's review of #469: "MAIN SERVICE DISCONNECT WITH 200A FUSES", "UTILITY DISCONNECT 100A FUSES",
+ *  "(E) GENERATOR DISCONNECT 100A FUSES" were read as the PV output device). */
+const FUSE_OTHER_OWNER = /\b(?:MAIN|SERVICE|UTILITY|GENERATOR|GEN|BACK-?UP|GATEWAY|LOADS?|SUB-?PANEL|METER|TRANSFER|ATS|HVAC|CONDENSER|PUMP|WELL|EVSE|EV|CHARGER|SPA|HOT\s+TUB|SHOP|BARN|GARAGE|ADU)\b/i;
 /** A combiner's branch breakers are never the PV output breaker. */
 const BREAKER_NOT_OUTPUT = /\bCOMBINER\b|\bBRANCH(?:ES)?\b|\bBATTER(?:Y|IES)\b|\bESS\b/i;
 
@@ -87,15 +91,41 @@ function readAll(planText: string, device: "fuse" | "breaker"): PvOcpdReading[] 
     for (const line of page.raw.split(/[\n;]|\.(?=\s|$)/)) {
       const t = line.replace(/\s+/g, " ").trim();
       if (!t) continue;
-      if (device === "fuse" && (!FUSE_CONTEXT.test(t) || FUSE_NOT_OUTPUT.test(t))) continue;
-      if (device === "breaker" && BREAKER_NOT_OUTPUT.test(t)) continue;
       const patterns = device === "fuse" ? [FUSE_BEFORE, FUSE_AFTER] : [BREAKER_BEFORE, BREAKER_AFTER];
       for (const re of patterns) {
         for (const m of t.matchAll(re)) {
           const amps = Number(m[1]);
           if (!(amps >= 10 && amps <= 400)) continue;
-          const from = Math.max(0, m.index! - 40);
-          out.push({ amps, device, page: page.page, excerpt: t.slice(from, from + 100) });
+          const at = m.index!;
+          const end = at + m[0].length;
+          // WHOSE DEVICE IS IT? Judged on the match's OWN callout, not the whole line: sheet text often
+          // arrives flattened (a page as one line), where "...AHEAD OF MAIN DISCONNECT (N) 60A FUSIBLE AC
+          // DISCONNECT WITH (2) 40A FUSES" must still read the PV disconnect's fuses. The callout runs
+          // from the nearest marker ("(N)", "(E)", "NEW", a sentence or cell break) before the rating, up
+          // to 80 characters, to 30 characters past it.
+          const back = t.slice(Math.max(0, at - 80), at);
+          const marks = [...back.matchAll(/\(N\)|\(E\)|\bNEW\b|[,:|]\s*(?=\(N\)|\(E\)|NEW\b)/gi)];
+          const from = marks.length ? Math.max(0, at - 80) + marks[marks.length - 1].index! : Math.max(0, at - 80);
+          const callout = t.slice(from, Math.min(t.length, end + 30));
+          if (device === "fuse" && (!FUSE_CONTEXT.test(callout) || FUSE_NOT_OUTPUT.test(callout) || FUSE_OTHER_OWNER.test(callout))) continue;
+          if (device === "breaker" && BREAKER_NOT_OUTPUT.test(callout)) continue;
+          // A COUNTED RUN OF BREAKERS IS NOT ONE BREAKER: "(3) 20A/2P PV BREAKERS FOR MICROINVERTER
+          // CIRCUITS" are branch breakers, and "(2) 30A/2P PV BREAKERS" put 60 A on the bus — one rating
+          // read from either is wrong. A quantity above one, or a plural label, reads nothing. ("(2) 40A
+          // FUSES" is one two-pole fuse set, so fuses are exempt.)
+          if (device === "breaker") {
+            const qty = /(?:\(\s*(\d{1,2})\s*\)|\b(\d{1,2})\s*X)\s*(?:\(N\)\s*|NEW\s+)?$/i.exec(t.slice(Math.max(0, at - 12), at));
+            if (qty && Number(qty[1] ?? qty[2]) > 1) continue;
+            if (/^S\b/i.test(t.slice(end))) continue;
+          }
+          // THE EXISTING SYSTEM'S DEVICE IS NOT THE NEW SYSTEM'S: a rating marked (E) / EXISTING, or
+          // "TO REMAIN", belongs to what is already there.
+          const pre = t.slice(Math.max(0, at - 30), at);
+          const lastExisting = Math.max(pre.lastIndexOf("(E)"), pre.search(/\bEXISTING\b(?!.*\bEXISTING\b)/i));
+          const lastNew = Math.max(pre.lastIndexOf("(N)"), pre.search(/\bNEW\b(?!.*\bNEW\b)/i));
+          if (lastExisting > lastNew || /\(E\)|\bEXISTING\b/i.test(m[0]) || /^.{0,40}?(?:TO\s+REMAIN|\bEXISTING\b)/i.test(t.slice(end))) continue;
+          const cut = Math.max(0, at - 40);
+          out.push({ amps, device, page: page.page, excerpt: t.slice(cut, cut + 100) });
         }
       }
     }
@@ -110,19 +140,16 @@ function single(readings: PvOcpdReading[]): PvOcpdReading | null {
 
 /**
  * The PV output overcurrent device the plan set STATES, for this interconnection method:
- *   - a tap (supply side / feeder): the PV disconnect's fuses; a labelled PV breaker only when the set
- *     prints no fuse rating (a tap may land on a breaker enclosure);
+ *   - a tap (supply side / feeder): the PV disconnect's fuses, or a labelled PV breaker (a tap may land
+ *     on a breaker enclosure). A fuse value and a breaker value that differ disagree: nothing is read;
  *   - load side, ambiguous or unknown: a labelled PV / backfed breaker only. A fuse is never read as a
  *     load-side backfed breaker.
  * Null when nothing is stated or two different values are.
  */
 export function readPvOutputOcpd(planText: string, kind: InterconnectionKind): PvOcpdReading | null {
   if (!String(planText ?? "").trim()) return null;
-  if (isTapInterconnection(kind)) {
-    const fuses = readAll(planText, "fuse");
-    if (fuses.length) return single(fuses);
-  }
-  return single(readAll(planText, "breaker"));
+  const breakers = readAll(planText, "breaker");
+  return single(isTapInterconnection(kind) ? [...readAll(planText, "fuse"), ...breakers] : breakers);
 }
 
 /** Every amp value the sheets state as the PV output OCPD for this method (electricalSizing's

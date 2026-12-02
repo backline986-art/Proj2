@@ -125,6 +125,38 @@ check("MUST-EXCLUDE: two different stated values read nothing (a question for a 
   assert.equal(readPvOutputOcpd("(N) 60A FUSIBLE DISCONNECT WITH 40A FUSES\n(N) 60A FUSIBLE DISCONNECT WITH 50A FUSES", "supply-side"), null);
 });
 
+// Helm's review of #469, each row measured on 4bbaac70.
+check("MUST-EXCLUDE: on a tap, a fused disconnect that names another owner (main / service / utility / generator) is never the PV device", () => {
+  const main = "MAIN SERVICE DISCONNECT WITH 200A FUSES\n(N) 60A NON-FUSIBLE AC DISCONNECT\n(N) 40A/2P PV BREAKER IN (N) BREAKER ENCLOSURE";
+  assert.equal(readPvOutputOcpd(main, "supply-side")?.amps, 40, "the labelled PV breaker is the device, not the service's fuses");
+  assert.equal(readPvOutputOcpd("UTILITY DISCONNECT 100A FUSES\n(N) PV AC DISCONNECT 60A, NON-FUSED", "supply-side"), null);
+  assert.equal(readPvOutputOcpd("(E) GENERATOR DISCONNECT 100A FUSES", "supply-side"), null);
+});
+check("MUST-EXCLUDE: on a tap, a fuse and a labelled PV breaker that differ disagree (nothing read), never \"fuse wins\"", () => {
+  assert.equal(readPvOutputOcpd("(N) 60A FUSIBLE AC DISCONNECT WITH (2) 40A FUSES\n(N) 30A/2P PV BREAKER", "supply-side"), null);
+  assert.equal(readPvOutputOcpd("(N) 60A FUSIBLE AC DISCONNECT WITH (2) 40A FUSES\n(N) 40A/2P PV BREAKER", "supply-side")?.amps, 40);
+});
+check("MUST-EXCLUDE: a counted run of breakers is not one breaker (branch circuits, or two inverters' 60 A on the bus)", () => {
+  assert.equal(readPvOutputOcpd("(3) 20A/2P PV BREAKERS FOR MICROINVERTER CIRCUITS 1-3", "load-side"), null);
+  assert.equal(readPvOutputOcpd("(2) 30A/2P PV BREAKERS", "load-side"), null);
+  assert.equal(readPvOutputOcpd("(1) 30A/2P PV BREAKER", "load-side")?.amps, 30);
+});
+check("MUST-EXCLUDE: the existing system's breaker is not the new system's", () => {
+  assert.equal(readPvOutputOcpd("(E) 20A/2P PV BREAKER TO REMAIN (EXISTING SYSTEM)", "load-side"), null);
+  assert.equal(readPvOutputOcpd("(E) 200A MSP WITH (N) 40A/2P PV BREAKER", "load-side")?.amps, 40);
+});
+check("FLATTENED sheet text (a page as one line, as the reviewer's sheet text arrives) reads the same", () => {
+  const flat = (x: string) => x.replace(/\s+/g, " ");
+  assert.equal(readPvOutputOcpd(flat(TAP_SLD), "supply-side")?.amps, 40);
+  assert.equal(readPvOutputOcpd(flat(LOAD_SLD), "load-side")?.amps, 30);
+  assert.equal(readPvOutputOcpd(flat(LOAD_SLD_NO_BREAKER), "load-side"), null);
+  assert.equal(readPvOutputOcpd("MAIN SERVICE DISCONNECT WITH 200A FUSES (N) 60A NON-FUSIBLE AC DISCONNECT (N) 40A/2P PV BREAKER IN (N) BREAKER ENCLOSURE", "supply-side")?.amps, 40);
+  assert.equal(readPvOutputOcpd("UTILITY DISCONNECT 100A FUSES (N) PV AC DISCONNECT 60A, NON-FUSED", "supply-side"), null);
+});
+check("tap + 40 A fuses + the service's 200 A fuses reads the 40 A (the service's are its own)", () => {
+  assert.equal(readPvOutputOcpd(`${TAP_SLD}\nSERVICE DISCONNECT WITH 200A FUSES`, "supply-side")?.amps, 40);
+});
+
 console.log("\nat intake (the model's read, then the sheets)");
 check("MUST-PASS: the tap's fuse the model called \"inferred\" is resolved as stated and SAVED, not withheld", () => {
   const ex = extraction({ interco: "Line side tap", pvBreaker: "40A" }, ["pvBreaker"], [{ field: "pvBreaker", kind: "inferred", reason: "No backfed breaker; read from the disconnect fuses." }]);
@@ -217,12 +249,12 @@ check("MUST-PASS: tap + 40 A fuses (as saved at intake): overcurrent device pres
   assert.doesNotMatch(r.message, /120/);
   assert.match(r.message, /fuses in the PV disconnect/);
 });
-check("MUST-PASS: a tap parsed before this fix (field empty, sheets state the fuse) is a warning to confirm 40 A, never a blocker", () => {
+check("a tap parsed before this fix (field empty, sheets state the fuse) stays a BLOCKER (the field prints on forms) whose message names 40 A to enter", () => {
   const id = project({ interco: "Line side tap" }, TAP_SLD);
   runQcForProject(db, id);
   const r = row(id)!;
-  assert.equal(r.qc_status, "warning");
-  assert.equal(r.severity, "warning");
+  assert.equal(r.qc_status, "fail");
+  assert.equal(r.severity, "blocker");
   assert.match(r.message, /40 A fuses in the PV disconnect/);
   assert.match(r.message, /Enter 40/);
 });
@@ -245,11 +277,11 @@ check("MUST-EXCLUDE: a load-side job with no breaker printed still blocks (and t
   assert.match(r.message, /backfed PV breaker/);
   assert.match(r.message, /120% rule/);
 });
-check("a load-side job whose field is empty but whose SLD prints \"30A/2P PV BREAKER\" asks to confirm 30 A", () => {
+check("a load-side job whose field is empty but whose SLD prints \"30A/2P PV BREAKER\" still blocks, naming 30 A to enter", () => {
   const id = project({ interco: "Load-side breaker" }, LOAD_SLD);
   runQcForProject(db, id);
   const r = row(id)!;
-  assert.equal(r.qc_status, "warning");
+  assert.equal(r.qc_status, "fail");
   assert.match(r.message, /30 A PV breaker/);
 });
 db.close();
