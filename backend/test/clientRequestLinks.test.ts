@@ -305,14 +305,20 @@ await run("content scrub: the email builders never carry the project's account /
   assert.equal(maskCredentialLinks("go: https://x.test/credentials?token=abcDEF123 now"), "go: https://x.test/credentials?token=[hidden — one-time link, already sent] now");
 });
 
-await run("CLIENT_NOTIFICATIONS=off silences it too", async () => {
+// Review 2026-12-01 item 3: the switch holds the EMAIL only. The asks are still made and recorded,
+// as held, and the transport (the injected sender here) is never called.
+await run("CLIENT_NOTIFICATIONS=off sends nothing; the asks are recorded as held", async () => {
   const c = makeClient("Kill Switch Solar LLC", "kill.test");
   const p = makeProject(c.id);
   ensureBillWait(p);
   process.env.CLIENT_NOTIFICATIONS = "off";
+  const sentBefore = outbox.length;
   try {
     const out = await autoSendClientRequests(db, p, { nemPortalUrl: withPortal, send });
-    assert.deepEqual(out.sent, []);
+    assert.ok(out.sent.length >= 1, JSON.stringify(out));
+    assert.deepEqual(out.sent.map((x) => x.status), out.sent.map(() => "held"), JSON.stringify(out));
+    assert.equal(outbox.length, sentBefore, "the injected sender was called while client email was off");
+    for (const a of sendsFor(p)) assert.equal(a.delivery_status, "held");
   } finally { delete process.env.CLIENT_NOTIFICATIONS; }
 });
 
