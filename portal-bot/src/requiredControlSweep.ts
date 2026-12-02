@@ -229,9 +229,9 @@ export function requiredMarkNearInPage(el: Element): boolean {
       }
       let before = "";
       let after = "";
-      const tw = (anc.ownerDocument || document).createTreeWalker(blk, 4);
-      for (let t = tw.nextNode(); t; t = tw.nextNode()) {
-        const p = t.parentElement;
+      const tw: TreeWalker = (anc.ownerDocument || document).createTreeWalker(blk, 4);
+      for (let t: Node | null = tw.nextNode(); t; t = tw.nextNode()) {
+        const p: HTMLElement | null = t.parentElement;
         if (!p || m.contains(p) || (p !== anc && skipped.has(p))) continue;
         if (m.compareDocumentPosition(t) & 4) after += ` ${t.nodeValue || ""}`;
         else before += ` ${t.nodeValue || ""}`;
