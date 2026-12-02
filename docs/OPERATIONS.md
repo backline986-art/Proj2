@@ -582,4 +582,4 @@ Logs and state:
 - `data\logs\autostart.log`: the supervisor.
 - `data\ops\watchdog.log`: every poll, alert and delivery.
 - `data\ops\watchdog-state.json`: the watchdog's state.
-- `<BACKUP_DIR>\.last-backup.json` and `.offbox-status.json`: backup and sync status.
+- `<BACKUP_DIR>\.last-backup.json` and `.offbox-status.json`: backup and sync status. `.offbox-documents.json`: the last off-machine document copy (by the server or the sync), read by the go-live check.

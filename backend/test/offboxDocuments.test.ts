@@ -257,6 +257,21 @@ await check("a real sync copies the documents and records them for the go-live c
   assert.ok(!real.out.includes("Brightwater") && !real.out.includes("Fennimore"), "a document name reached the output");
 });
 
+// ── documents on record, but nothing mirrored: never "0 files, ok" ─────────────────────────────
+console.log("runBackup: document rows with no mirrored file are not backed up");
+const liveDocs = process.env.PROJECT_DOCS_DIR!;
+assert.ok(liveDocs && path.resolve(liveDocs).startsWith(path.resolve(ISOLATED_CWD) + path.sep), "PROJECT_DOCS_DIR must be the isolate's scratch tree");
+fs.rmSync(liveDocs, { recursive: true, force: true });
+fs.rmSync(path.join(backupDir, "documents"), { recursive: true, force: true });
+runBackup(db);
+const done3 = await offboxDocumentsCopyInFlight();
+await check("rows in the database + an empty/missing mirror are recorded as NOT backed up (MUST-EXCLUDE)", async () => {
+  assert.ok(done3 && !done3.ok && done3.sourceMissing, JSON.stringify(done3));
+  const l = await docLine(env);
+  assert.equal(l.state, "red", l.meaning);
+  assert.match(l.meaning, /not backed up/i);
+});
+
 db.close?.();
 console.log(failures ? `\nFAIL - offboxDocuments: ${failures} check(s) failed` : "\noffboxDocuments: all checks passed");
 process.exit(failures ? 1 : 0);

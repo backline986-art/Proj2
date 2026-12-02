@@ -147,11 +147,13 @@ export function offboxDocumentsCopyInFlight(): Promise<OffboxDocumentsStatus | n
  * BACKUP_DIR/.offbox-documents.json, which the go-live check reads; a failed file is counted
  * there and never aborts the rest, and nothing here can fail the snapshot that started it.
  */
-function startOffboxDocumentsCopy(): "started" | "already-running" {
+function startOffboxDocumentsCopy(documentRows: number): "started" | "already-running" {
   if (offboxDocumentsRun) return "already-running";
   const run = (async (): Promise<OffboxDocumentsStatus | null> => {
     try {
       const result = await mirrorTree(DOCS_MIRROR, path.join(SECOND_DIR, "documents"));
+      // Documents on record but none in the mirror: nothing was backed up, whatever the copy says.
+      if (documentRows > 0 && result.total === 0) result.sourceMissing = true;
       const status = offboxDocumentsStatus(result, SECOND_DIR, "server");
       writeStatusFile(OFFBOX_DOCUMENTS_STATUS_FILE, { ...status });
       if (status.ok) {
@@ -286,10 +288,12 @@ export function runBackup(db: AppDb): BackupRunInfo {
   if (SECOND_DIR) {
     if (!docsOwned) secondDocuments = "skipped";
     else {
-      // An install with no document yet has no mirror folder; an empty one is a true "0 files",
-      // whereas a missing one is recorded as "not backed up".
-      try { fs.mkdirSync(DOCS_MIRROR, { recursive: true }); } catch { /* recorded by the copy */ }
-      secondDocuments = startOffboxDocumentsCopy();
+      // An install with no document yet has no mirror folder, and "0 files" is then the truth. But
+      // with document rows in the database, an empty or missing mirror means the documents were
+      // never mirrored (live tree gone or unreachable) — never "0 files, ok".
+      const rows = countDocumentRows(db);
+      if (rows === 0) { try { fs.mkdirSync(DOCS_MIRROR, { recursive: true }); } catch { /* recorded by the copy */ } }
+      secondDocuments = startOffboxDocumentsCopy(rows);
     }
   }
   const info: BackupRunInfo = {
@@ -437,6 +441,18 @@ function walkFiles(root: string, prefix = ""): string[] {
 // Document rows pointing at a file that is no longer on disk. Non-zero means the
 // live tree has already lost data, which is worth shouting about at backup time —
 // it is the only routine moment anything checks.
+/** How many document rows the database holds. When it cannot be read, assume there are some: an
+ *  unknown count must not let an empty mirror pass as "nothing to back up". */
+function countDocumentRows(db: AppDb): number {
+  try {
+    const row = db.get<{ n: unknown }>("SELECT COUNT(*) AS n FROM project_documents");
+    const n = Number(row?.n);
+    return Number.isFinite(n) ? n : 1;
+  } catch {
+    return 1;
+  }
+}
+
 function countMissingDocumentFiles(db: AppDb): number {
   let missing = 0;
   try {
