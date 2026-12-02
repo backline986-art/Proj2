@@ -199,29 +199,11 @@
     // tokenized link — address + status labels only, nothing sensitive.
     const GOOD = new Set(["issued", "nem_approved", "ready_for_issue", "approved"]);
     const WARN = new Set(["correction_flagged", "needs_human_review"]);
-    // Kept in step with PUBLIC_STATUS_TEXT in backend/src/clientPortal.ts (the per-client tracker's
-    // wording), so one project reads the same on both pages. `approved` used to say "Under review",
-    // which told a homeowner an approved job was still waiting.
-    const STATUS_TEXT = {
-      pending: "In preparation",
-      parsed: "Plan set read — running checks",
-      qc_failed: "Checks found a problem — our team is on it",
-      qc_passed: "Checks passed — preparing the application",
-      ready_to_stage: "Ready to file",
-      approved: "Approved by the jurisdiction",
-      awaiting_human_submit: "Prepared — final submission in progress",
-      submitted: "Submitted — awaiting agency review",
-      correction_received: "Correction requested — being addressed",
-      correction_triaged: "Correction being addressed",
-      waiting_on_designer: "Waiting on a revised plan set from your designer",
-      ready_to_resubmit: "Revision ready to re-file",
-      awaiting_human_resubmit: "Revision prepared — waiting on final submission",
-      ready_for_issue: "Permit ready for issue",
-      issued: "Permit issued",
-      nem_approved: "Interconnection approved",
-      handoff_ready: "Approved — ready for installation",
-      blocked: "Paused — our team is resolving something",
-    };
+    // The project's wording comes from the server (d.project.statusText — clientPortal.publicStatusText,
+    // the ONE map the per-client tracker reads too). This page used to keep its own copy, which had
+    // drifted: "Permit ready for issue" here, "…fees or pickup may be due" on the tracker. A payload
+    // without the field (an older server) reads as being confirmed, never "In progress".
+    const statusTextOf = (project) => (project && typeof project.statusText === "string" && project.statusText.trim()) || "Being confirmed";
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     const when = (iso) => iso ? new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "—";
     // "last checked Sep 26, 2026", or — for a filing we have not read yet — "not checked yet".
@@ -229,6 +211,9 @@
     // Statuses before anything has been filed — the same set as portal.html's.
     const BEFORE_FILING = new Set(["pending", "parsed", "qc_failed", "qc_passed", "ready_to_stage", "awaiting_human_submit", "blocked"]);
     const lastChecked = (iso) => iso ? "last checked " + when(iso) : "not checked yet";
+    // A filing our newest check could NOT read says so, never "last checked <today>" (the server's
+    // readGap, clientPortal.targetsInReadGap — process review 2026-12-01). Same words as portal.html.
+    const checkedLine = (t) => t.readGap === true ? "status being confirmed — our latest check could not read it" : lastChecked(t.lastCheckedAt);
     const badge = (outcome, label) => `<span class="badge ${GOOD.has(outcome) ? "good" : WARN.has(outcome) ? "warn" : ""}">${esc(label || outcome || "Not checked yet")}</span>`;
 
     // THE TIMELINE (#497). Every value is escaped, the numbers included: the payload is built from
@@ -303,7 +288,7 @@
           <div class="track">
             <div class="what">
               <div class="name">${esc(t.label)}</div>
-              <div class="muted">${t.applicationNumber ? "Application " + esc(t.applicationNumber) + " · " : ""}${t.permitNumber ? "Permit " + esc(t.permitNumber) + " · " : ""}${lastChecked(t.lastCheckedAt)}</div>
+              <div class="muted">${t.applicationNumber ? "Application " + esc(t.applicationNumber) + " · " : ""}${t.permitNumber ? "Permit " + esc(t.permitNumber) + " · " : ""}${esc(checkedLine(t))}</div>
             </div>
             ${badge(t.outcome, t.statusLabel)}
             ${readingNote(t, t.statusLabel || t.outcome)}
@@ -336,7 +321,7 @@
               <p class="eyebrow">Your solar project</p>
               <h1>${esc(d.project.address || "Solar project")}</h1>
               <p class="lede">${esc(d.project.ahj || "")}${d.project.ahj && d.project.utility ? " · " : ""}${esc(d.project.utility || "")}</p>
-              <div class="hero-status">${esc(STATUS_TEXT[d.project.status] || "In progress")}</div>
+              <div class="hero-status">${esc(statusTextOf(d.project))}</div>
             </div>
           </div>
           <div class="band band-paper">

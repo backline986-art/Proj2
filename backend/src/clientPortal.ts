@@ -35,8 +35,10 @@ import { formatProjectAddress } from "./clientNotifier";
 import { getProjectDetail } from "./repository";
 import { POWERCLERK_STAGE_LABELS, publishedReadingFreshness, trackKind, UNCONFIRMED_READING_LABEL, type TrackKind } from "./permitMonitor";
 import { logger } from "./logger";
-import { clientFacingPermitType, clientPermitStructure } from "./clientUpdates";
+import { clientFacingPermitType, clientPermitStructure, READY_FOR_ISSUE_TEXT } from "./clientUpdates";
 import { buildClientTimeline } from "./clientTimeline";
+import { trackProgress } from "./submittalTracks";
+import { UNREADABLE_AUDIT_ACTION } from "./lastUnreadable";
 
 /**
  * The job's filed → PTO timeline (#497) for a public page. A page a client opened from an email
@@ -76,10 +78,22 @@ function structureFor(db: AppDb, projectId: string, permitType: string, cache: M
  * doing. "waiting_on_designer" is their action, and saying so is the difference between a
  * tracker and a progress bar.
  */
+/**
+ * A NEW JOB IS RECEIVED, NOT A PROBLEM (process review 2026-12-01). A job dropped minutes ago sits at
+ * qc_failed while the checks list what the plan set lacks — normal for nearly every new job — and the
+ * client read "Checks found a problem". Until the filings are prepared, the client is told the job is
+ * received and being prepared; what our checks found is our work, never their alarm.
+ */
+export const RECEIVED_STATUS_TEXT = "Received — preparing filings";
+
+/** A status the map below does not know. The client is told it is being confirmed — never a
+ *  generic "In progress", which reads as a fact about the job we do not have. */
+export const UNRECOGNISED_STATUS_TEXT = "Being confirmed";
+
 export const PUBLIC_STATUS_TEXT: Record<ProjectStatus, string> = {
-  parsed: "Plan set read — running checks",
-  qc_failed: "Checks found a problem — our team is on it",
-  qc_passed: "Checks passed — preparing the application",
+  parsed: RECEIVED_STATUS_TEXT,
+  qc_failed: RECEIVED_STATUS_TEXT,
+  qc_passed: RECEIVED_STATUS_TEXT,
   ready_to_stage: "Ready to file",
   awaiting_human_submit: "Prepared — waiting on final submission",
   submitted: "Submitted — awaiting agency review",
@@ -88,7 +102,7 @@ export const PUBLIC_STATUS_TEXT: Record<ProjectStatus, string> = {
   waiting_on_designer: "Waiting on a revised plan set from your designer",
   ready_to_resubmit: "Revision ready to re-file",
   awaiting_human_resubmit: "Revision prepared — waiting on final submission",
-  ready_for_issue: "Permit ready for issue — fees or pickup may be due",
+  ready_for_issue: READY_FOR_ISSUE_TEXT,
   issued: "Permit issued",
   // Written when a check reads the jurisdiction as done reviewing (outcome reviewed_by_ahj - "approved",
   // "review complete", "passed review"; permitMonitor.ts reviewedPattern) or by an operator. It used to
@@ -98,6 +112,42 @@ export const PUBLIC_STATUS_TEXT: Record<ProjectStatus, string> = {
   handoff_ready: "Approved — ready for installation",
   blocked: "Paused — our team is resolving something",
 };
+
+/** Project statuses that read as "finished" — the ones the tracker would paint green. Kept in step
+ *  with portal.html's DONE set; only allTracksDone may actually paint one green. */
+const PROJECT_DONE_STATUSES: ReadonlySet<string> = new Set(["issued", "nem_approved", "handoff_ready", "approved"]);
+
+/**
+ * How many of the job's required filings are done — the tracks panel's own answer (trackProgress:
+ * a track is done when its status is "issued", isTrackDone's verdict). Null when it could not be
+ * read: unknown, which is never "all done". A page a client opened from an email never 500s here.
+ */
+function filingProgress(db: AppDb, project: () => ProjectRecord): { done: number; total: number } | null {
+  try {
+    const tracks = trackProgress(db, project());
+    return { done: tracks.filter((t) => t.status === "issued").length, total: tracks.length };
+  } catch (err) {
+    logger.warn("portal", `could not read a job's filing progress: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+}
+
+/** A "finished"-sounding status on a job with filings still open says how far it has got —
+ *  "Interconnection approved — 1 of 2 filings done" — so the card never reads as the whole job done. */
+function withFilingProgress(text: string, statusKey: string, progress: { done: number; total: number } | null, allTracksDone: boolean): string {
+  if (allTracksDone || !PROJECT_DONE_STATUSES.has(statusKey) || !progress || progress.total < 2) return text;
+  return `${text} — ${progress.done} of ${progress.total} filings done`;
+}
+
+/** THE ONE LOOKUP both public pages use. The map is exhaustive over ProjectStatus (the compiler
+ *  enforces it); the database can still hold a value the union does not, and that reads as being
+ *  confirmed. An own-property check, so a key like "constructor" is not read off the prototype. */
+export function publicStatusText(statusKey: string): string {
+  const key = String(statusKey || "");
+  return Object.prototype.hasOwnProperty.call(PUBLIC_STATUS_TEXT, key)
+    ? PUBLIC_STATUS_TEXT[key as ProjectStatus]
+    : UNRECOGNISED_STATUS_TEXT;
+}
 
 export interface ClientPortalTrack {
   type: string;
@@ -118,6 +168,9 @@ export interface ClientPortalTrack {
   reading: ReadingFreshness;
   /** `reading !== "current"`. True for a stale reading AND for one our own pass could not check. */
   needsRecheck: boolean;
+  /** Our newest check of this filing could NOT read its status (targetsInReadGap). The page then
+   *  says the status is being confirmed instead of "last checked <date>". */
+  readGap: boolean;
 }
 
 /**
@@ -219,7 +272,7 @@ const PUBLIC_CHECK_LABELS = new Map<string, PublicCheckWording>([
     permit: "Approved by the jurisdiction — with conditions",
     nem: "Approved by the utility — with conditions",
   }],
-  ["ready_for_issue::ready for issue", "Approved — ready for issue"],
+  ["ready_for_issue::ready for issue", READY_FOR_ISSUE_TEXT],
   ["ready_for_issue::ready for issue - fee/payment needed", "Approved — fee due before issue"],
   ["issued::permit issued", "Permit issued"],
   ["nem_approved::nem / interconnection approved", "Interconnection approved"],
@@ -317,6 +370,53 @@ type ReadingFields = { reading: ReadingFreshness; needsRecheck: boolean };
  */
 function readingFields(reading: ReadingFreshness): ReadingFields {
   return { reading, needsRecheck: reading !== "current" };
+}
+
+/**
+ * THE TARGETS WHOSE NEWEST CHECK COULD NOT READ A STATUS (process review 2026-12-01). A check that read
+ * nothing used to advance last_checked_at, so the client saw "last checked today" beside a status we
+ * had just failed to read. It no longer does (repository.rescheduleUnreadTarget), and this says so on
+ * the page: the attempt is its `permit_status.unreadable` audit row (written at BOTH doors, the sweep
+ * and a person's re-check), and a target is in the gap when that row is newer than (or the same
+ * instant as) its last real read. Rows written before the fix — where the failed read stamped
+ * last_checked_at itself, a moment before its audit row — read as in the gap too. The sweep's
+ * read_gap column is deliberately NOT the test: only the sweep clears it, so a status a person
+ * recorded by hand would go on reading "being confirmed" for a filing that cannot be read on its own.
+ *
+ * Only target IDS come out. The reason text is staff-facing and is never selected into a client
+ * payload. Scoped by project ids the caller has already authorized.
+ */
+function targetsInReadGap(
+  db: AppDb,
+  projectIds: string[],
+  targets: Array<{ id: string; lastCheckedAt: string }>,
+): Set<string> {
+  const out = new Set<string>();
+  if (!projectIds.length || !targets.length) return out;
+  const newestUnreadable = new Map<string, string>();
+  try {
+    const rows = db.query<{ details?: string; created_at?: string }>(
+      `SELECT details, created_at FROM audit_logs
+        WHERE action = ? AND project_id IN (${projectIds.map(() => "?").join(",")})
+        ORDER BY created_at DESC, rowid DESC`,
+      [UNREADABLE_AUDIT_ACTION, ...projectIds],
+    );
+    for (const row of rows) {
+      let targetId = "";
+      try { targetId = String((JSON.parse(String(row.details || "{}")) as { targetId?: unknown }).targetId ?? ""); } catch { continue; }
+      if (targetId && !newestUnreadable.has(targetId)) newestUnreadable.set(targetId, String(row.created_at || ""));
+    }
+  } catch (err) {
+    // Could not tell: every target is treated as unconfirmed rather than as freshly read.
+    logger.warn("portal", `could not read unreadable-check history: ${err instanceof Error ? err.message : String(err)}`);
+    for (const t of targets) out.add(t.id);
+    return out;
+  }
+  for (const t of targets) {
+    const failedAt = newestUnreadable.get(t.id);
+    if (failedAt && (!t.lastCheckedAt || failedAt >= t.lastCheckedAt)) out.add(t.id);
+  }
+  return out;
 }
 
 export interface ClientPortalUpdate {
@@ -453,6 +553,12 @@ export interface ClientPortalProject {
   statusKey: string;
   /** The client-facing wording. */
   status: string;
+  /**
+   * EVERY required filing of the job is done (the tracks panel's own verdict, trackProgress). The
+   * tracker paints the job green only on an explicit true: a job whose status moved to nem_approved
+   * because ONE track finished is not done. False when unknown (the progress could not be read).
+   */
+  allTracksDone: boolean;
   updatedAt: string;
   tracks: ClientPortalTrack[];
   /** Filed → issued/approved → installed → final → PTO, one row per step (#497). */
@@ -584,6 +690,8 @@ export function clientPortalPayload(db: AppDb, token: string): ClientPortalPaylo
   // badge below is a stored reading; a stale one must not be published as a fact, and neither must
   // one we could not check — which is why this hands back a verdict per target and not a set.
   const freshnessOf = publishedReadingFreshness(db, ids);
+  // …and a status our newest check could not read is not published as freshly checked either.
+  const inReadGap = targetsInReadGap(db, ids, targets.map((t) => ({ id: String(t.id || ""), lastCheckedAt: String(t.last_checked_at || "") })));
 
   const byProject = new Map<string, ClientPortalTrack[]>();
   const structures = new Map<string, { combo: boolean }>();
@@ -614,7 +722,9 @@ export function clientPortalPayload(db: AppDb, token: string): ClientPortalPaylo
       permitNumber: String(t.permit_number || ""),
       submittedAt: filing?.submittedAt || null,
       confirmationNumber: confirmation,
-      ...readingFields(freshnessOf(String(t.id || ""))),
+      readGap: inReadGap.has(String(t.id || "")),
+      // A read gap is "unverified" — we do not know the status is current — whatever the drift pass says.
+      ...readingFields(inReadGap.has(String(t.id || "")) ? "unverified" : freshnessOf(String(t.id || ""))),
     });
     byProject.set(pid, list);
   }
@@ -623,6 +733,11 @@ export function clientPortalPayload(db: AppDb, token: string): ClientPortalPaylo
     company: String(client.company_name || ""),
     projects: projects.map((p) => {
       const statusKey = String(p.status || "");
+      // One project read per job, shared by the filing progress and the timeline (both lazy-safe).
+      let record: ProjectRecord | null = null;
+      const projectRecord = (): ProjectRecord => (record ??= getProjectDetail(db, String(p.id)).project);
+      const progress = filingProgress(db, projectRecord);
+      const allTracksDone = progress !== null && progress.total > 0 && progress.done === progress.total;
       return {
         id: String(p.id),
         homeownerName: String(p.homeowner_name || "").trim(),
@@ -635,14 +750,14 @@ export function clientPortalPayload(db: AppDb, token: string): ClientPortalPaylo
         utility: String(p.utility || ""),
         statusKey,
         // The MAP is exhaustive and the compiler enforces that; the LOOKUP still tolerates a
-        // value the database holds that the union does not, which is a different risk and is
-        // what the fallback is for.
-        status: PUBLIC_STATUS_TEXT[statusKey as ProjectStatus] || "In progress",
+        // value the database holds that the union does not — "Being confirmed", never "In progress".
+        status: withFilingProgress(publicStatusText(statusKey), statusKey, progress, allTracksDone),
+        allTracksDone,
         updatedAt: String(p.updated_at || ""),
         tracks: byProject.get(String(p.id)) || [],
         // The project record the tracks panel reads (getProjectDetail), one per job like the
         // history below; the ids are this client's own, read above.
-        timeline: timelineFor(db, () => getProjectDetail(db, String(p.id)).project),
+        timeline: timelineFor(db, projectRecord),
         updates: updatesByProject.get(String(p.id)) || [],
         // ONE QUERY PER PROJECT, unlike the batched reads above. Deliberate: the collapse is a
         // per-target running comparison over a window of rows, and a single batched query would
@@ -686,12 +801,14 @@ export function publicProjectStatusPayload(db: AppDb, token: string): PublicProj
   // found a stalled permit reading "In review", so it is the one that has to stop saying it — and
   // the one that must not go back to saying it the day the pass itself fails.
   const freshnessOf = publishedReadingFreshness(db, [String(row.id)]);
+  const inReadGap = targetsInReadGap(db, [String(row.id)], (detail.permitCheckTargets || []).map((t) => ({ id: String(t.id || ""), lastCheckedAt: String(t.lastCheckedAt || "") })));
   return {
     project: {
       address: formatProjectAddress(p),
       ahj: p.ahj,
       utility: p.utility,
       status: p.status,
+      statusText: publicStatusText(p.status),
       updatedAt: p.updatedAt,
     },
     timeline: timelineFor(db, p),
@@ -717,8 +834,10 @@ export function publicProjectStatusPayload(db: AppDb, token: string): PublicProj
       permitNumber: t.permitNumber || "",
       // A reading our current rules would classify differently is not published as a fact, and
       // neither is one we could not check at all. The stored row stays exactly as it was written;
-      // the page stops asserting it, and says WHICH of the two it is.
-      ...readingFields(freshnessOf(String(t.id || ""))),
+      // the page stops asserting it, and says WHICH of the two it is. A filing our newest check could
+      // not read at all is "unverified" and says the status is being confirmed (targetsInReadGap).
+      readGap: inReadGap.has(String(t.id || "")),
+      ...readingFields(inReadGap.has(String(t.id || "")) ? "unverified" : freshnessOf(String(t.id || ""))),
     })),
     history: projectStatusHistory(db, String(row.id)),
     submissions: (detail.submissions || []).slice(0, 6).map((sub) => ({

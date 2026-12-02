@@ -96,7 +96,10 @@ await check("(a) THE POINT: an auto-submit the portal ACCEPTED tells the client 
   assert.equal(notes.length, 1, `expected one "we filed it" note, found ${notes.length}`);
   assert.match(notes[0].body, /Portland/, "the note does not name the agency");
   assert.match(notes[0].body, new RegExp(RECORD), "the note does not carry the record number");
-  assert.match(notes[0].body, /Nothing needed from you/, "the note does not say whether anything is needed");
+  // What happens next — and never "Nothing needed from you", which this note cannot know (an open
+  // ask, a signature or a client-paid fee may still be waiting; process review 2026-12-01).
+  assert.match(notes[0].body, /We are watching it and will tell you the day it moves/, "the note does not say what happens next");
+  assert.doesNotMatch(notes[0].body, /Nothing needed from you/i, "the note claims nothing is needed from the client");
   const emails = filedEmails(projectId);
   assert.equal(emails.length, 1, `expected one filed email, found ${emails.length}`);
   assert.equal(emails[0].delivery_status, "draft", "SMTP unset must record a draft");

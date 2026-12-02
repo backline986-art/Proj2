@@ -7408,12 +7408,17 @@ function sameNoticeAsPolledCorrection(db: AppDb, targetId: string, emailAt: stri
  *  reschedules — a skip that left next_check_at alone kept an unreadable target permanently due
  *  and re-attempted on every sweep — and audits why. Nothing else on the target moves. The reason
  *  is scrubbed HERE, where it is recorded (rule 2, #173: the card shows it to staff), and the
- *  scrubbed words are returned for the caller's own reply. */
+ *  scrubbed words are returned for the caller's own reply.
+ *
+ *  last_checked_at is NOT advanced (process review 2026-12-01). It is what both public pages print
+ *  as "last checked <date>", and a check that read nothing is not a check of the status: the client
+ *  saw "last checked today" beside a status we had just failed to read. It now moves only when a
+ *  status is actually read (recordPermitStatusCheck's own UPDATE); the attempt is the audit row
+ *  below, which clientPortal reads to say the status is being confirmed. */
 function rescheduleUnreadTarget(db: AppDb, projectId: string, target: Row, track: TrackKind | null, rawWhy: string, ts: string): string {
   const why = scrubUnreadableReason(rawWhy, projectSecretValuesById(db, projectId)) || "no reason was recorded";
   const days = effectiveCheckDays(target.check_frequency_days, text(target.latest_outcome));
-  db.run("UPDATE permit_check_targets SET last_checked_at = ?, next_check_at = ?, updated_at = ? WHERE id = ?", [
-    ts,
+  db.run("UPDATE permit_check_targets SET next_check_at = ?, updated_at = ? WHERE id = ?", [
     nextCheckIso(days, new Date(ts), text(target.id)),
     ts,
     text(target.id),
