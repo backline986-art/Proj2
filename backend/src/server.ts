@@ -184,7 +184,7 @@ import {
 } from "./repository";
 import { createSignatureRequestApproval } from "./signatureRequestApproval";
 import { confirmSignatureRequestSent } from "./signatureTrack";
-import { getSubmittalTracks, markSecondStageUploaded, markTrackFirstStage, markTrackSubmitted, requiredTracks, trackSubmittedAndTracked, trackSubmittedSentence, withPermitStageSentence } from "./submittalTracks";
+import { getSubmittalTracks, markSecondStageUploaded, markTrackFirstStage, markTrackSubmitted, requiredTracks, assertTrackMayStage, trackFootprintHoldRefusal, trackStagingRefusal, trackStagingRefusalDetails, withPermitStageSentence } from "./submittalTracks";
 import { confirmSecondStage, removeSecondStage, saveSecondStageScreenshot, secondStageScreenshotFile } from "./secondStage";
 import { getUtilityFilingLookup, nemFiledWithPermit, verifyUtilityFilingLookup } from "./utilityFilingLookup";
 import { runQcForProject } from "./qc";
@@ -4561,11 +4561,17 @@ app.post("/api/projects/:id/prepare-submission", (req, res) => {
   // Refused HERE, before an approval is minted or a job enqueued (the card holds Stage with the same
   // reason, and the job asks the same predicate again). A number on the tracking card alone is NOT
   // this (PowerClerk numbers a draft), and neither is a staged draft awaiting approval: both run.
-  // The trackless legacy stage keeps its own refusals in the job.
+  // The trackless legacy stage keeps its own filed/staged refusals in the job.
+  // A HELD OR FILED TRACK IS NEVER STAGED AGAIN (process review 2026-12-01): the one predicate
+  // (trackStagingRefusal — a person's hold first, then a filing on record), asked before an approval is
+  // minted. A trackless Stage covers every track, so any hold on the project refuses it here too.
+  if (!track) {
+    const held = trackFootprintHoldRefusal(db, projectId);
+    if (held) throw new HttpError(409, held.sentence, trackStagingRefusalDetails(held));
+  }
   if (track) {
     const { project } = getProjectDetail(db, projectId);
-    const filed = trackSubmittedAndTracked(db, projectId, track, requiredTracks(project));
-    if (filed) throw new HttpError(409, trackSubmittedSentence(filed), { track, submittedAndTracked: filed.via, number: filed.number, tracked: filed.tracked });
+    assertTrackMayStage(db, projectId, track, requiredTracks(project));
     // #664: a utility a person verified as filing INSIDE the permit application has no NEM filing of
     // its own to stage — refused here, before an approval is minted (the job asks again).
     const withPermit = track === "nem" ? nemFiledWithPermit(db, project) : null;
