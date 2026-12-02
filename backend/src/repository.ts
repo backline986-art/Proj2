@@ -87,7 +87,8 @@ import { learnRecordNumberFormat, findCompleteRecipeForProject, findAnyRecipeFor
 import { notServedVerdictInResult } from "../../shared/src/portalNotServed";
 import { notifyClientOfStatusChange, shouldNotifyClient } from "./clientNotifier";
 import { notifyClientOfFiling } from "./clientFilingUpdate";
-import { alertStaffOnCorrection, alertStaffOnRunOutcome, alertStaffOnStageHeld, alertStaffOnStatusChange, alertStaffOnUnmatchedCorrectionEmail } from "./staffAlerts";
+import { alertStaffOnCorrection, alertStaffOnPortalWait, alertStaffOnRunOutcome, alertStaffOnStageHeld, alertStaffOnStatusChange, alertStaffOnUnmatchedCorrectionEmail } from "./staffAlerts";
+import type { PersonWaitNotice } from "../../portal-bot/src/index";
 import { installerHandoffNoteBody, sendInstallerHandoff } from "./installerHandoff";
 // detectPlatform moved with the target INSERT into submittalTracks.ts's ensureCheckTarget; the
 // card's Edit (updatePermitCheckTarget) re-detects with the same function when the URL changes.
@@ -10683,6 +10684,11 @@ export async function prepareSubmission(
     loginUrl: credentialUrl || undefined,
     // The replay's existing-draft check (#302): NEM only — the two-part utility portals.
     siteDraft: siteDraftParts,
+    // THE RUN IS WAITING FOR A SECURITY CODE / CAPTCHA (owner process review 2026-12-01): staff hear
+    // it at the park, while the code can still be entered, not when the run ends. Staff only.
+    onPersonWait: (wait: PersonWaitNotice) => {
+      void alertStaffOnPortalWait(db, { projectId, ref: runId, track: track ?? "permit", site: wait.site, kind: wait.kind, sinceMs: wait.since, waitMs: wait.waitMs });
+    },
   };
 
   // UNIVERSAL-FIRST dispatch with SELF-SEED (see selectStagingActor):
