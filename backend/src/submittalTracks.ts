@@ -779,13 +779,18 @@ const holdKind = (track: string): "nem" | "permit" => (track === "nem" ? "nem" :
  * `required`: the project's required tracks (requiredTracks); omitted, only the family is read.
  */
 export function trackHoldOn(db: AppDb, projectId: string, track: SubmittalTrackType | string, required?: readonly SubmittalTrackType[]): TrackHold | null {
-  const rows = db.query<Row>("SELECT track, reason, set_by, set_at FROM track_holds WHERE project_id = ? ORDER BY set_at DESC", [projectId]);
-  if (!rows.length) return null;
+  return pickTrackHold(projectTrackHolds(db, projectId), track, required);
+}
+
+/** THE SELECTION trackHoldOn makes, over a project's holds already read (newest first) — pure, so the
+ *  batched next-step facts (nextStep.ts, one query for the board) choose exactly as the doors do. */
+export function pickTrackHold(holds: readonly TrackHold[], track: SubmittalTrackType | string, required?: readonly SubmittalTrackType[]): TrackHold | null {
+  if (!holds.length) return null;
   const family = new Set(trackPermitTypes(track as SubmittalTrackType));
   const requiredFamilies = new Set((required ?? []).flatMap((t) => trackPermitTypes(t)));
-  const row = rows.find((r) => family.has(s(r.track)))
-    ?? (required ? rows.find((r) => !requiredFamilies.has(s(r.track)) && holdKind(s(r.track)) === holdKind(String(track))) : undefined);
-  return row ? { track: s(row.track), reason: s(row.reason), setBy: s(row.set_by), setAt: s(row.set_at) } : null;
+  return holds.find((h) => family.has(h.track))
+    ?? (required ? holds.find((h) => !requiredFamilies.has(h.track) && holdKind(h.track) === holdKind(String(track))) : undefined)
+    ?? null;
 }
 
 /** Every hold on the project (a read), newest first — for the trackless stage, which covers them all. */
