@@ -144,7 +144,7 @@ async function main(): Promise<void> {
   check("2c. 4,000 W: $80 is below the minimum, so the minimum $120 stands", s4?.lines[0]?.feeUsd === 120, JSON.stringify(s4?.lines[0]));
   const s0 = F.feeForProject(db, bare(STATE, "City of Sampleville", null), "permit");
   check("2d. MUST-EXCLUDE: no system size on file — the line is UNPRICED and says why, never priced at the $120 minimum",
-    s0?.lines[0]?.feeUsd === null && /no system size/i.test(s0?.lines[0]?.reason ?? ""), JSON.stringify({ fee: s0?.lines[0]?.feeUsd, reason: s0?.lines[0]?.reason }));
+    s0?.lines[0]?.feeUsd === null && /no DC system size/i.test(s0?.lines[0]?.reason ?? ""), JSON.stringify({ fee: s0?.lines[0]?.feeUsd, reason: s0?.lines[0]?.reason }));
   // The rate stored as the bracket's fee (a different reading of the same sentence) prices the same.
   await research(STATE, "City of Sampleville Rate", "https://sampleville-rate.example.test/fees.pdf",
     ["p1  City of Sampleville Fees", `p1  ${SAMPLE_LABEL}`].join("\n"),

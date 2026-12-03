@@ -4185,7 +4185,7 @@ export function feeLinesForProject(
     const { valuationUsd, valuationIsEstimate, totalCostUsd, totalCostIsEstimate } = costInputsFor(project, schedule, inputs);
     const evaluated: ReturnType<typeof evaluateSchedule> = hop.unresolved
       ? { feeUsd: null, bracketLabel: "", bracketQuote: "", corroboration: undefined, reason: hop.unresolved }
-      : evaluateSchedule(schedule, { kw, kwSource: which, valuationUsd, valuationIsEstimate, totalCostUsd, totalCostIsEstimate, track, permitPath, electricalReviewRequired: knownElectricalReviewRequired(project.parserSnapshot),
+      : evaluateSchedule(schedule, { kw, kwSource: which, ...ratingsFor(project, inputs), valuationUsd, valuationIsEstimate, totalCostUsd, totalCostIsEstimate, track, permitPath, electricalReviewRequired: knownElectricalReviewRequired(project.parserSnapshot),
         // The FILING is the row asked for (a hopped city row is still the electrical
         // permit), not the collecting authority's row it hops to.
         serviceFeeder: serviceFeederLinesFor(project, track, row.discipline), stateSurcharge: stateSurchargeRuleFor(db, schedule.state),
@@ -4240,6 +4240,20 @@ function systemRatingKw(project: Pick<ProjectRecord, "systemSizeAcKw" | "systemS
   const dc = num(project.systemSizeDcKw);
   if (dc != null && dc > 0) return { kw: dc, which: "DC" };
   return { kw: null, which: "" };
+}
+
+/** BOTH RATINGS, for a per-unit rule that names which one it is taken on (owner, 2026-12-02). A caller
+ *  that brought its own inputs (lookupPublishedFee) brought one rating, named by its source; the other
+ *  is not known there, and a rule needing it is unpriced rather than priced on the wrong one. */
+function ratingsFor(
+  project: Pick<ProjectRecord, "systemSizeAcKw" | "systemSizeDcKw">,
+  inputs: FeeEvalInputs | undefined,
+): { kwAc: number | null; kwDc: number | null } {
+  if (inputs) {
+    return { kwAc: inputs.kwSource === "AC" ? inputs.kw : null, kwDc: inputs.kwSource === "DC" ? inputs.kw : null };
+  }
+  const positive = (v: unknown): number | null => { const n = num(v); return n != null && n > 0 ? n : null; };
+  return { kwAc: positive(project.systemSizeAcKw), kwDc: positive(project.systemSizeDcKw) };
 }
 
 /** First bracket whose bounds contain the value. Bounds are INCLUSIVE at both
@@ -4741,6 +4755,9 @@ export interface KwRateFormula {
   /** Which system rating the rule is taken on: the one it names, AC for a kVA rule, else DC
    *  (owner, 2026-12-02). The fee line says which. */
   rating: "AC" | "DC";
+  /** True when the rule's own words name the rating (AC / DC, or a kVA unit); false when `rating` is
+   *  the default for a rule naming none. */
+  ratingNamed: boolean;
   /** "…or $120, whichever is greater" / "minimum $120": the fee is never below this (#499). */
   minUsd?: number;
   /** "…or $900, whichever is less" / "maximum $900": the fee is never above this. */
@@ -4849,8 +4866,9 @@ export function parseKwRateFormula(b: FeeBracket): KwRateFormula | null {
   const namesDc = /\bdc\b|\bdirect\s+current\b/i.test(label);
   if (namesAc && namesDc) return null;
   const rating: KwRateFormula["rating"] = namesAc || (unit === "kVA" && !namesDc) ? "AC" : "DC";
+  const ratingNamed = namesAc || namesDc || unit === "kVA";
   return {
-    baseUsd, ratePerKwUsd, aboveKw, unit, rating, quote: label,
+    baseUsd, ratePerKwUsd, aboveKw, unit, rating, ratingNamed, quote: label,
     ...(minUsd != null ? { minUsd } : {}), ...(maxUsd != null ? { maxUsd } : {}),
   };
 }
@@ -5905,7 +5923,14 @@ function evaluateSchedule(
       : percentFormula.basis === "valuation" ? { usd: inputs.valuationUsd, estimate: inputs.valuationIsEstimate === true }
       : percentFormula.basis === "total_cost" ? { usd: inputs.totalCostUsd ?? null, estimate: inputs.totalCostIsEstimate === true }
       : { usd: null, estimate: false };
-    const ruleFeeUsd = rule ? evaluateFeeRule(rule, { kw: inputs.kw, valuationUsd: inputs.valuationUsd, totalCostUsd: inputs.totalCostUsd ?? null }) : null;
+    // A PER-UNIT RULE IS TAKEN ON THE RATING IT NAMES, else DC (owner, 2026-12-02) — never the other
+    // one standing in when that one is missing: no DC on file is an unpriced line that says so.
+    // The DC default is the PERMIT ruling; an interconnection (NEM) rule naming no rating keeps the
+    // reading it always had (the AC-first system rating) until a ruling says otherwise.
+    const ruleOnDefaultNem = !!kwFormula && !kwFormula.ratingNamed && (inputs.track ?? "permit") !== "permit";
+    const ruleRating: string = !kwFormula ? "" : ruleOnDefaultNem ? inputs.kwSource : kwFormula.rating;
+    const ruleKw = !kwFormula || ruleOnDefaultNem ? inputs.kw : kwFormula.rating === "AC" ? inputs.kwAc : inputs.kwDc;
+    const ruleFeeUsd = rule ? evaluateFeeRule(rule, { kw: ruleKw, valuationUsd: inputs.valuationUsd, totalCostUsd: inputs.totalCostUsd ?? null }) : null;
     if (percentFormula && percentCost) {
       const computed = ruleFeeUsd;
       if (computed == null) {
@@ -5934,7 +5959,7 @@ function evaluateSchedule(
           reason: `This fee is ${kwFormula.baseUsd ? `$${kwFormula.baseUsd.toFixed(2)} plus ` : ""}${rateWords(kwFormula)}`
             + `${kwFormula.aboveKw ? ` over ${kwFormula.aboveKw} ${kwFormula.unit}` : ""}`
             + `${kwFormula.minUsd != null ? `, at least $${kwFormula.minUsd.toFixed(2)}` : ""}${kwFormula.maxUsd != null ? `, at most $${kwFormula.maxUsd.toFixed(2)}` : ""}`
-            + ` — but this project has no system size yet, so the fee is not known (the stored $${b.feeUsd.toFixed(2)} is only part of the rule and is not quoted). Record it and this resolves itself.`,
+            + ` — but this project has no ${ruleRating ? `${ruleRating} ` : ""}system size yet${ruleOnDefaultNem ? "" : ` (the rule is taken on the ${kwFormula.rating} rating)`}, so the fee is not known (the stored $${b.feeUsd.toFixed(2)} is only part of the rule and is not quoted). Record it and this resolves itself.`,
         };
       }
       ladderFeeUsd = computed;
@@ -6063,7 +6088,7 @@ function evaluateSchedule(
     return { feeUsd: round2(eb.feeUsd + (stateSurchargeUsd ?? 0) + (communitySurchargeUsd ?? 0)), baseFeeUsd: feeIncludesSurcharges(`${b.label ?? ''} ${bracketQuote}`) ? undefined : eb.feeUsd, stateSurchargeUsd, communitySurchargeUsd, charges,
       ...(modeledStateSurcharge ? { modeledStateSurcharge } : {}),
       fromEstimatedValuation: ladderFeeUsd != null && !kwFormula && (percentCost ? percentCost.estimate : inputs.valuationIsEstimate === true),
-      bracketLabel: `${kwFormula ? `${bracketLabel} (computed on ${kwFormula.unit === "W" ? `${round2((inputs.kw ?? 0) * 1000).toLocaleString("en-US")} W` : `${inputs.kw} ${kwFormula.unit}`}${inputs.kwSource ? ` ${inputs.kwSource}` : ""}: $${eb.feeUsd.toFixed(2)})`
+      bracketLabel: `${kwFormula ? `${bracketLabel} (computed on ${kwFormula.unit === "W" ? `${round2((ruleKw ?? 0) * 1000).toLocaleString("en-US")} W` : `${ruleKw} ${kwFormula.unit}`}${ruleRating ? ` ${ruleRating}` : ""}: $${eb.feeUsd.toFixed(2)})`
         : percentFormula && percentCost?.usd != null && ladderFeeUsd != null
           ? `${bracketLabel} (computed on the ${PERCENT_BASIS_NAME[percentFormula.basis]} $${percentCost.usd.toLocaleString("en-US")}: $${ladderFeeUsd.toFixed(2)})`
           : bracketLabel}`
@@ -6246,7 +6271,7 @@ function lineFor(
   const { valuationUsd, valuationIsEstimate, totalCostUsd, totalCostIsEstimate } = costInputsFor(project, schedule, inputs);
   // Same ternary, same reason as feeLinesForProject — see the note there.
   const permitPath: FeePathInput = inputs ? inputs.permitPath : pathForProject(project, track);
-  const evaluated = evaluateSchedule(schedule, { kw, kwSource: which, valuationUsd, valuationIsEstimate, totalCostUsd, totalCostIsEstimate, track, permitPath, electricalReviewRequired: knownElectricalReviewRequired(project.parserSnapshot),
+  const evaluated = evaluateSchedule(schedule, { kw, kwSource: which, ...ratingsFor(project, inputs), valuationUsd, valuationIsEstimate, totalCostUsd, totalCostIsEstimate, track, permitPath, electricalReviewRequired: knownElectricalReviewRequired(project.parserSnapshot),
     serviceFeeder: serviceFeederLinesFor(project, track, filing), stateSurcharge: stateSurchargeRuleFor(db, schedule.state),
     surchargeOnReceipt: receiptShowsSurcharge(db, schedule) });
   return {
