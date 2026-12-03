@@ -1808,8 +1808,8 @@ app.get("/api/public/portal/:token", (req, res) => {
 });
 
 // Public (no auth): "Send a new job" on the company's tracking page (clientPortalUpload.ts). Four
-// labelled boxes, one multipart POST; the files run through email intake's own per-job pipeline
-// under the token's client and ITS org (rule 6). Rate-limited per address on top of the per-link
+// labelled boxes, one multipart POST; the files are stored and answered at once, then run through
+// email intake's own per-job pipeline in a background job under the token's client and ITS org (rule 6). Rate-limited per address on top of the per-link
 // daily cap; never cached.
 const portalUploadLimiter = publicRateLimit({ windowMs: 10 * 60_000, max: 60, maxMisses: 20 });
 const portalUploadPublic = [portalUploadLimiter, (_req: Request, res: Response, next: NextFunction) => {
@@ -1852,10 +1852,9 @@ app.post(
       if (!isIntakeSlot(field) || typeof value === "string") continue;
       files.push({ filename: String(value.name || "").slice(0, 200), content: Buffer.from(await value.arrayBuffer()), slot: field });
     }
-    const { page, projectId } = await submitPortalJob(db, token, files);
-    sseBroadcast({ type: "intake_submitted", ...(projectId ? { projectId } : {}), message: page.outcome === "received"
-      ? "A client sent files from their portal page; they are in Email intake, Unsorted."
-      : `A client sent a new job from their portal page: ${page.address}.` });
+    // Answered once the files are stored and the read is queued: the read (and the dashboard event
+    // when it places the job) runs in the background job (clientPortalUpload.runPortalUploadJob).
+    const { page } = submitPortalJob(db, token, files);
     res.json(page);
   }),
 );
