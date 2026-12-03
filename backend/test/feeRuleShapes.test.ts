@@ -290,6 +290,10 @@ async function main(): Promise<void> {
   check("7b. MUST-EXCLUDE: \"$1 per watt-hour\" is energy, not a rating (was $8,000 on 8 kW)", perUnitRefuses("Storage permit $1 per watt-hour", 1));
   check("7c. MUST-EXCLUDE: \"$1 per watt hour\" and \"$0.50 per kWh\" refuse too",
     perUnitRefuses("Storage permit $1 per watt hour", 1) && perUnitRefuses("Storage permit $0.50 per kWh", 0.5));
+  check("7j. MUST-EXCLUDE: \"$30 per kW per year\" is a yearly charge, not a one-time fee (was $240 on 8 kW)", perUnitRefuses("Solar program fee $30 per kW per year", 30));
+  check("7k. MUST-EXCLUDE: \"$30 per kW per month\" refuses too (was $240 on 8 kW)", perUnitRefuses("Solar program fee $30 per kW per month", 30));
+  check("7l. MUST-EXCLUDE: \"$5 per kW per inverter\" has a second multiplier the reader cannot count (was $40 on 8 kW)", perUnitRefuses("Inverter review $5 per kW per inverter", 5));
+  check("7m. MUST-PASS beside them: \"$12.50 per kW\" alone still reads as a per-kW rule", F.parseKwRateFormula({ feeUsd: 12.5, label: "Solar permit $12.50 per kW" }) !== null);
   check("7d. MUST-EXCLUDE: \"$0.25 per watt up to a maximum of $1,000 for commercial\" never prices a residential job",
     perUnitRefuses("Solar: $0.25 per watt up to a maximum of $1,000 for commercial", 1000)
       && perUnitRefuses("Non-residential solar: $0.25 per watt, maximum $1,000", 1000));

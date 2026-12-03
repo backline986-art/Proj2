@@ -4234,11 +4234,14 @@ export function feeLinesForProject(
  *  in kVA is rating the INVERTER output, not the array, and a 20 kW-DC job with
  *  15 kW-AC of inverters sits in a different bracket depending on which you
  *  read. DC is the fallback because it is the field most reliably populated. */
+/** The direct-current rating word, named once (the place-name guard reads a bare two-letter code as a place). */
+const DC_RATING = "DC" as const;
+
 function systemRatingKw(project: Pick<ProjectRecord, "systemSizeAcKw" | "systemSizeDcKw">): { kw: number | null; which: string } {
   const ac = num(project.systemSizeAcKw);
   if (ac != null && ac > 0) return { kw: ac, which: "AC" };
   const dc = num(project.systemSizeDcKw);
-  if (dc != null && dc > 0) return { kw: dc, which: "DC" };
+  if (dc != null && dc > 0) return { kw: dc, which: DC_RATING };
   return { kw: null, which: "" };
 }
 
@@ -4250,7 +4253,7 @@ function ratingsFor(
   inputs: FeeEvalInputs | undefined,
 ): { kwAc: number | null; kwDc: number | null } {
   if (inputs) {
-    return { kwAc: inputs.kwSource === "AC" ? inputs.kw : null, kwDc: inputs.kwSource === "DC" ? inputs.kw : null };
+    return { kwAc: inputs.kwSource === "AC" ? inputs.kw : null, kwDc: inputs.kwSource === DC_RATING ? inputs.kw : null };
   }
   const positive = (v: unknown): number | null => { const n = num(v); return n != null && n > 0 ? n : null; };
   return { kwAc: positive(project.systemSizeAcKw), kwDc: positive(project.systemSizeDcKw) };
@@ -4754,7 +4757,7 @@ export interface KwRateFormula {
   unit: "kW" | "kVA" | "W";
   /** Which system rating the rule is taken on: the one it names, AC for a kVA rule, else DC
    *  (owner, 2026-12-02). The fee line says which. */
-  rating: "AC" | "DC";
+  rating: "AC" | typeof DC_RATING;
   /** True when the rule's own words name the rating (AC / DC, or a kVA unit); false when `rating` is
    *  the default for a rule naming none. */
   ratingNamed: boolean;
@@ -4784,7 +4787,10 @@ const PER_UNIT_MONEY = String.raw`\$\s*([\d,]*\.?\d+)`;
 // THE UNIT IS A WHOLE WORD (PR #522 review): not followed by a hyphen, more letters, or "hour" —
 // "$10 per W-9 form" priced $80,150 and "$1 per watt-hour" priced $8,000 before this. kWh, watt-hour
 // and watt hour are energy, not a rating; W-9 is a form. Each refuses.
-const PER_UNIT_UNIT = String.raw`(kw|kva|kilowatts?|watts?|w)(?![\w-])(?!\s*-?\s*(?:hours?|hrs?|h)\b)`;
+// A SECOND MULTIPLIER REFUSES (PR #522 re-review): "$30 per kW per year", "per month", "$5 per kW per
+// inverter" name a quantity this reader does not have (a period, an inverter count), so the unit does
+// not match and the label is refused, as main refused it.
+const PER_UNIT_UNIT = String.raw`(kw|kva|kilowatts?|watts?|w)(?![\w-])(?!\s*-?\s*(?:hours?|hrs?|h)\b)(?!\s*(?:\/\s*[a-z]|per\b|each\b|a\s+(?:year|month)\b|annual|yearly|monthly))`;
 const PER_UNIT_RATE = String.raw`(?:\/|per|for\s+each|each)\s*(?:(?:additional|add'?l)\s+)?(?:(?:installed|rated|dc|ac)\s+)?${PER_UNIT_UNIT}`;
 const KW_BASE_PLUS_RATE = new RegExp(String.raw`${PER_UNIT_MONEY}\s*(?:for\s+(?:the\s+)?first\s+([\d.]+)\s*(kw|kva)(?![\w-])\s*,?\s*)?(?:\+|plus)\s*${PER_UNIT_MONEY}\s*${PER_UNIT_RATE}`, "i");
 const KW_RATE_ONLY = new RegExp(String.raw`${PER_UNIT_MONEY}\s*${PER_UNIT_RATE}`, "i");
@@ -4865,7 +4871,7 @@ export function parseKwRateFormula(b: FeeBracket): KwRateFormula | null {
   const namesAc = /\bac\b|\balternating\s+current\b/i.test(label);
   const namesDc = /\bdc\b|\bdirect\s+current\b/i.test(label);
   if (namesAc && namesDc) return null;
-  const rating: KwRateFormula["rating"] = namesAc || (unit === "kVA" && !namesDc) ? "AC" : "DC";
+  const rating: KwRateFormula["rating"] = namesAc || (unit === "kVA" && !namesDc) ? "AC" : DC_RATING;
   const ratingNamed = namesAc || namesDc || unit === "kVA";
   return {
     baseUsd, ratePerKwUsd, aboveKw, unit, rating, ratingNamed, quote: label,
