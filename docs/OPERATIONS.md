@@ -151,7 +151,7 @@ Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
   Where-Object { $_.CommandLine -like "*\SOLAR-Proj\node_modules\*backend/src/server.ts*" } | Select-Object ProcessId, CommandLine
 ```
 
-Make the pattern include the install folder's own `node_modules` path. A bare `*server.ts*` would also match a test server started from a development worktree, and the supervisor would then wait for it instead of starting production.
+Make the pattern include the install folder's own `node_modules` path. A bare `*server.ts*` would also match a test server started from a development worktree, and the supervisor would then wait for it instead of starting production. Even with the full path, a worktree whose `node_modules` is a junction to the install folder can show the same path on its server's command line. Don't leave such a server running on this machine: while production is down, the supervisor would wait on it.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\ops\install-autostart.ps1 `
