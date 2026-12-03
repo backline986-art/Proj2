@@ -1334,7 +1334,7 @@ function renderProjectTable() {
       : `<span class="muted">—</span>`;
     return `
     <tr data-project-id="${project.id}" class="${project.id === state.selectedProjectId ? "active" : ""}">
-      <td class="project-cell"><strong>${esc(project.homeownerName || "Unnamed")}</strong><br><span class="muted">${esc(project.projectAddress || "No address")}</span>${project.clientName ? `<br><span class="muted" style="font-size:11px">🏢 ${esc(project.clientName)}</span>` : ""}</td>
+      <td class="project-cell"><input type="checkbox" class="bulk-pick" data-bulk-pid="${esc(project.id)}" aria-label="Select this job"${bulkPicked.has(project.id) ? " checked" : ""} /><strong>${esc(project.homeownerName || "Unnamed")}</strong><br><span class="muted">${esc(project.projectAddress || "No address")}</span>${project.clientName ? `<br><span class="muted" style="font-size:11px">🏢 ${esc(project.clientName)}</span>` : ""}</td>
       <td data-label="Assignee">${assigneeHtml}</td>
       <td data-label="Stage">${stagePillHtml(project)}${stepAgeHtml(boardStepFor(project))}</td>
       <td data-label="Permit" class="lane-cell">${projectLaneStatusCell(project.latestPermitLabel, project.latestPermitOutcome, project.latestPermitCheckedAt, project.readyForIssue, "ready for issue")}</td>
@@ -1350,9 +1350,75 @@ function renderProjectTable() {
     loadMoreRow.querySelector("#loadMoreBtn").addEventListener("click", loadMoreProjects);
   }
   body.querySelectorAll("tr[data-project-id]").forEach((row) => {
-    row.addEventListener("click", () => selectProject(row.dataset.projectId));
+    row.addEventListener("click", (e) => {
+      if (e.target && e.target.closest && e.target.closest("[data-bulk-pid]")) return; // ticking a box is not opening the job
+      selectProject(row.dataset.projectId);
+    });
   });
+  body.querySelectorAll("[data-bulk-pid]").forEach((box) => {
+    box.addEventListener("click", (e) => e.stopPropagation());
+    box.addEventListener("change", () => {
+      if (box.checked) bulkPicked.add(box.dataset.bulkPid); else bulkPicked.delete(box.dataset.bulkPid);
+      renderBulkAssignBar();
+    });
+  });
+  renderBulkAssignBar();
 }
+
+// ── WHO HOLDS A JOB (#432, #435) ──────────────────────────────────────────────────────────────
+// Bulk assign (the list's ticked rows), "take this job" (a card, or the job page) and the drop
+// screen's "assign to". Taking a colleague's job is never refused (owner, 2026-12-03); the reply
+// names whose it was and the page says so. Names reach the page through esc()/textContent only.
+const bulkPicked = new Set();
+function myUserId() { return state.authMe?.enabled && state.authMe?.user ? state.authMe.user.id : ""; }
+function assigneeOptionsHtml(first) {
+  return first + (state.users || []).filter((u) => u.active !== false)
+    .map((u) => `<option value="${esc(u.id)}">${esc(u.name || u.email || "Team member")}</option>`).join("");
+}
+function renderBulkAssignBar() {
+  const bar = $("bulkAssignBar");
+  if (!bar) return;
+  bar.hidden = bulkPicked.size === 0;
+  const count = $("bulkAssignCount");
+  if (count) count.textContent = `${bulkPicked.size} job${bulkPicked.size === 1 ? "" : "s"} selected`;
+}
+function takeoverNote(change) {
+  if (!change) return "";
+  if (change.kind === "taken_over") return ` It was ${change.previousName || "another person"}'s; the history records the takeover.`;
+  return "";
+}
+async function takeJob(projectId) {
+  try {
+    const out = await api(`/api/projects/${encodeURIComponent(projectId)}/assign`, { method: "POST", body: JSON.stringify({ take: true }) });
+    await loadProjects();
+    if (state.selectedProjectId === projectId && state.detail?.project) {
+      state.detail.project.assignedUserId = myUserId();
+      syncProjectAssignSelect();
+    }
+    showMessage(`This job is yours now.${takeoverNote(out?.change)}`, "info");
+  } catch (err) {
+    showMessage(err.message || "Could not take the job.", "error");
+  }
+}
+async function bulkAssign() {
+  const ids = [...bulkPicked];
+  if (!ids.length) return;
+  const value = $("bulkAssignSelect").value;
+  const body = value === "__me" ? { projectIds: ids, take: true } : { projectIds: ids, userId: value || null };
+  try {
+    const out = await api("/api/projects/bulk-assign", { method: "POST", body: JSON.stringify(body) });
+    const taken = (out?.changes || []).filter((c) => c.kind === "taken_over").length;
+    bulkPicked.clear();
+    await loadProjects();
+    await loadTeamWorkload();
+    showMessage(`${out?.changed ?? 0} of ${ids.length} job${ids.length === 1 ? "" : "s"} changed.${taken ? ` ${taken} taken over from a colleague; the history records each.` : ""}`, "info");
+  } catch (err) {
+    showMessage(err.message || "Could not assign the jobs.", "error");
+  }
+}
+if ($("bulkAssignBtn")) $("bulkAssignBtn").addEventListener("click", bulkAssign);
+if ($("bulkAssignClear")) $("bulkAssignClear").addEventListener("click", () => { bulkPicked.clear(); renderProjectTable(); });
+if ($("takeJobBtn")) $("takeJobBtn").addEventListener("click", () => { if (state.selectedProjectId) takeJob(state.selectedProjectId); });
 
 // WHAT EACH BOARD CARD NEEDS — the SERVER's answer, rendered. Every list row carries
 // `nextStep` (backend/src/nextStep.ts, the same rule table as the project page's banner and
@@ -1647,6 +1713,9 @@ function sortRowsForView(rows, sort, now) {
 // Stage board: five columns; each project as a compact card in its current stage.
 function boardCardHtml(p, userMap) {
   const assignee = p.assignedUserId ? userMap[p.assignedUserId] : null;
+  // "Take this job" (#432): signed in, on any card that is not already mine. Inline (not myUserId())
+  // so this function stays self-contained for the tests that lift it out of the file.
+  const me = state.authMe && state.authMe.enabled && state.authMe.user ? state.authMe.user.id : "";
   const permit = p.readyForIssue ? "ready for issue" : (p.latestPermitLabel || (p.latestPermitOutcome ? p.latestPermitOutcome.replaceAll("_", " ") : ""));
   const nem = p.nemApproved ? "NEM approved" : (p.latestNemLabel || (p.latestNemOutcome ? p.latestNemOutcome.replaceAll("_", " ") : ""));
   const active = p.id === state.selectedProjectId ? " active" : "";
@@ -1668,6 +1737,7 @@ function boardCardHtml(p, userMap) {
       ${boardReviewCountChip(p, attn)}
     </span>
     ${assignee ? `<span class="board-card-assignee" title="${esc(`Assigned to ${assignee.name || "a team member"}`)}"><span class="dot" style="background:${esc(assignee.color)}"></span><span class="board-card-assignee-label">Assigned:</span> ${esc(assignee.name || "—")}</span>` : ""}
+    ${me && p.assignedUserId !== me ? `<span class="board-card-take" role="button" tabindex="0" data-take-pid="${esc(p.id)}" title="${esc(assignee ? `Take this job over from ${assignee.name || "a colleague"}` : "Assign this job to me")}">Take this job</span>` : ""}
   </button>`;
 }
 
@@ -1721,7 +1791,11 @@ function renderBoard() {
     </div>`;
   }).join("");
   el.querySelectorAll("[data-board-pid]").forEach((card) => {
-    card.addEventListener("click", () => selectProject(card.dataset.boardPid));
+    card.addEventListener("click", (e) => {
+      const take = e.target && e.target.closest ? e.target.closest("[data-take-pid]") : null;
+      if (take) { e.preventDefault(); e.stopPropagation(); takeJob(take.dataset.takePid); return; }
+      selectProject(card.dataset.boardPid);
+    });
   });
   renderNeedsMePills();
   if (window.lucide) window.lucide.createIcons();
@@ -9944,6 +10018,22 @@ function renderPermitMonitor() {
       </article>
     `;
   }
+
+  // RECORD NUMBERS SEEN IN MAIL (#477): kept only so later mail finds this job. Never the filed
+  // number (that is on the filing card, typed by a person or read by a portal run) and never used
+  // to fill a form or a portal lookup — so it is worded as what it is: seen in mail, from whom, when.
+  const seenNumbers = state.detail.emailSeenRecordNumbers || [];
+  if (seenNumbers.length) {
+    $("permitChecks").innerHTML += `
+      <article class="item info">
+        <div class="item-title"><span>Numbers seen in mail</span>${statusBadge(seenNumbers.length)}</div>
+        ${seenNumbers.map((n) => `
+          <p><strong>${esc(n.number)}</strong>${n.track ? ` <span class="muted">(${esc(n.track === "nem" ? "utility" : "permit")})</span>` : ""}</p>
+          <p class="muted">Seen in mail from ${esc(n.sender || "unknown sender")}, ${esc(fmtDate(n.seenAt))}. Used only to match later mail; not confirmed as the filed number.</p>
+        `).join("")}
+      </article>
+    `;
+  }
 }
 
 function correctionSlaBadge(correction) {
@@ -12038,7 +12128,7 @@ function renderJobDropPreview(preview, source) {
   start.addEventListener("click", async () => {
     start.disabled = true;
     try {
-      const out = await api("/api/batch-import/job-drop/start", { method: "POST", body: JSON.stringify({ clientId: preview.clientId, ...source }) });
+      const out = await api("/api/batch-import/job-drop/start", { method: "POST", body: JSON.stringify({ clientId: preview.clientId, assignTo: $("jobDropAssign")?.value || "me", ...source }) });
       showMessage(`Queued ${out.queued} job${out.queued === 1 ? "" : "s"}. Each folder is read and checked like an emailed job; the list below fills in as they finish.`);
       box.hidden = true;
       box.replaceChildren();
@@ -12400,6 +12490,8 @@ function syncProjectAssignSelect() {
   if (!select) return;
   renderProjectUserOptions();
   select.value = state.detail?.project?.assignedUserId || "";
+  const take = $("takeJobBtn");
+  if (take) take.hidden = !myUserId() || (state.detail?.project?.assignedUserId || "") === myUserId();
   updateHeadMetaSummary();
 }
 
@@ -13655,6 +13747,22 @@ function renderProjectUserOptions() {
     (state.users || []).map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join("");
   filterSel.value = current;
 
+  const bulkSel = $("bulkAssignSelect");
+  if (bulkSel) {
+    const cur3 = bulkSel.value;
+    bulkSel.innerHTML = assigneeOptionsHtml(`${myUserId() ? `<option value="__me">Me</option>` : ""}<option value="">Nobody</option>`);
+    if (cur3 && [...bulkSel.options].some((o) => o.value === cur3)) bulkSel.value = cur3;
+  }
+  const dropSel = $("jobDropAssign");
+  if (dropSel) {
+    const cur4 = dropSel.value;
+    // Signed out (one desk), "me" is nobody on the server; the first choice says so.
+    const meLabel = myUserId() ? "Assign to me" : "Assign to me (needs sign-in: nobody)";
+    dropSel.innerHTML = `<option value="me">${esc(meLabel)}</option><option value="nobody">Assign to nobody</option>` +
+      (state.users || []).filter((u) => u.active !== false && u.id !== myUserId())
+        .map((u) => `<option value="${esc(u.id)}">Assign to ${esc(u.name || u.email || "a team member")}</option>`).join("");
+    if (cur4 && [...dropSel.options].some((o) => o.value === cur4)) dropSel.value = cur4;
+  }
   const assignSel = $("projectAssignSelect");
   if (assignSel) {
     const cur2 = assignSel.value;
@@ -13668,11 +13776,12 @@ async function assignProjectUser() {
   if (!state.selectedProjectId) return;
   const userId = $("projectAssignSelect").value || null;
   try {
-    await api(`/api/projects/${state.selectedProjectId}/assign`, { method: "POST", body: JSON.stringify({ userId }) });
+    const out = await api(`/api/projects/${state.selectedProjectId}/assign`, { method: "POST", body: JSON.stringify({ userId }) });
+    if (state.detail?.project) state.detail.project.assignedUserId = userId;
     await loadProjects();
     await loadTeamWorkload();
-    updateHeadMetaSummary();
-    showMessage(userId ? "Project assigned." : "Assignment cleared.", "info");
+    syncProjectAssignSelect();
+    showMessage(`${userId ? "Project assigned." : "Assignment cleared."}${takeoverNote(out?.change)}`, "info");
   } catch (err) {
     showMessage(err.message || "Could not assign project.", "error");
   }

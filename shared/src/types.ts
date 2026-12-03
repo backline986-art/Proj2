@@ -3490,6 +3490,19 @@ export interface EmailProjectMatch {
   createdAt: string;
 }
 
+/** A RECORD NUMBER SEEN IN MAIL (#477): named by an email that was solidly matched to the job.
+ *  Used ONLY to match later mail; never a filed number, a form value or a portal lookup key. Shown
+ *  as "seen in mail from <sender>, <date>", distinct from a number a person typed or a portal read. */
+export interface EmailSeenRecordNumber {
+  number: string;
+  /** "permit" | "nem" when the email's sender or number settled its track; "" otherwise. */
+  track: string;
+  /** The sender's address as the email gave it. */
+  sender: string;
+  /** The email's own date. */
+  seenAt: string;
+}
+
 export interface EmailTrackerRunResult {
   sourcesChecked: number;
   messagesScanned: number;
@@ -3498,6 +3511,9 @@ export interface EmailTrackerRunResult {
   correctionsCreated: number;
   skippedDuplicates: number;
   unmatchedMessages: number;
+  /** Of the unmatched: emails two or more jobs matched equally well (#475 / #476) — attached to
+   *  none, each candidate job shown a review item naming the others. Optional: older callers. */
+  ambiguousMessages?: number;
   sourceErrors: string[];
   matches: EmailProjectMatch[];
 }
@@ -3505,8 +3521,9 @@ export interface EmailTrackerRunResult {
 // EMAIL-IN INTAKE (#489): a job emailed to intake+<client tag>@… (emailIntake.ts).
 /** created = a new project; attached = files added to the client's recent project at the same
  *  address; unsorted = waiting on a person (reason says why); ignored = no attachments at all;
- *  dismissed = a person cleared it from the unsorted list. */
-export type EmailIntakeStatus = "created" | "attached" | "unsorted" | "ignored" | "dismissed";
+ *  dismissed = a person cleared it from the unsorted list; reading = a job a client sent from their
+ *  portal page, stored and queued, whose files a background job (client_portal_upload) is reading now. */
+export type EmailIntakeStatus = "created" | "attached" | "unsorted" | "ignored" | "dismissed" | "reading";
 
 export type EmailIntakeReason =
   | "no_tag" | "unknown_tag" | "ambiguous_tag" | "unknown_sender" | "sender_not_authenticated"
@@ -4107,6 +4124,8 @@ export interface ProjectDetail {
   permitCheckTargets: PermitCheckTarget[];
   permitStatusChecks: PermitStatusCheck[];
   emailProjectMatches: EmailProjectMatch[];
+  /** Record numbers seen in this job's mail (#477) — for matching later mail only. */
+  emailSeenRecordNumbers?: EmailSeenRecordNumber[];
   portalRuns: PortalRun[];
   submissions: SubmissionRecord[];
   auditLogs: AuditLog[];

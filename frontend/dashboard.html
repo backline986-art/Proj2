@@ -267,6 +267,13 @@
       <!-- Ships HIDDEN: showPage un-hides it on #/projects. Visible by default, it
            painted under the board for ~2s on every dashboard load. -->
       <div id="projectTableWrap" class="table-wrap" hidden>
+        <!-- #432: bulk assign. Shown once a row's box is ticked; one act, one audit row per job. -->
+        <div id="bulkAssignBar" class="bulk-assign-bar" hidden>
+          <span id="bulkAssignCount" class="muted"></span>
+          <select id="bulkAssignSelect" title="Assign the ticked jobs to"></select>
+          <button type="button" id="bulkAssignBtn">Assign</button>
+          <button type="button" class="secondary" id="bulkAssignClear">Clear</button>
+        </div>
         <table>
           <thead>
             <tr>
@@ -339,6 +346,7 @@
                   <i data-lucide="user"></i>
                   <label for="projectAssignSelect">Assigned to:</label>
                   <select id="projectAssignSelect"><option value="">— unassigned —</option></select>
+                  <button type="button" class="secondary" id="takeJobBtn" style="font-size:12px" hidden><span>Take this job</span></button>
                 </div>
                 <div class="client-assign intake-link-row">
                   <i data-lucide="link"></i>
@@ -1078,6 +1086,11 @@
           <div class="muted" style="font-size:12px">Put each job's files (plan set, utility bill, meter photo) in its own folder, zip the folders together, and drop the zip here. Each folder becomes one project for the client you choose, read and checked like an emailed job. You see the folder count before anything is read.</div>
           <div class="batch-import-form">
             <select id="jobDropClient" style="min-width:180px"></select>
+            <!-- #432: the person who drops the jobs holds them, unless they pick nobody or a colleague. -->
+            <select id="jobDropAssign" title="Who the new jobs are assigned to">
+              <option value="me">Assign to me</option>
+              <option value="nobody">Assign to nobody</option>
+            </select>
             <label class="drop-browse" for="jobDropInput" style="align-self:center">Choose a .zip…</label>
             <input id="jobDropInput" type="file" accept=".zip" hidden />
             <!-- #439: a folder path reads the SERVER's disk — hidden when the server is shared. -->

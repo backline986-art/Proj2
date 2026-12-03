@@ -146,6 +146,9 @@ export function buildReviewerReport(
      *  draft 09, parcelJurisdiction.readParcelJurisdiction — the cache, read only). undefined = not
      *  read here: the profile's callout stands, worded "not checked". */
     parcelJurisdiction?: ParcelJurisdictionReading;
+    /** When the job's permit was FILED (timelineSamples.earliestSubmittedAt, permit track): the code
+     *  basis is judged on that day, not on the day the report is re-read (#512). Absent = not filed. */
+    filedAt?: string | null;
   } = {},
 ): ReviewerReport {
   const profile = findAhjProcessProfile(project);
@@ -162,7 +165,7 @@ export function buildReviewerReport(
   // Valuation, homeowner email/phone and company assignment feed the portal APPLICATION; the
   // standalone gate files nothing and its form has none of those fields.
   if (!standalone) addSubmittalDataFindings(project, findings);
-  findings.push(...evaluateDesignCodeFindings(project, profile, opts.codeContext, opts.uploadedDocTypes ?? [], opts.documentTexts ?? [], opts.structuralCertification ?? null, scope));
+  findings.push(...evaluateDesignCodeFindings(project, profile, opts.codeContext, opts.uploadedDocTypes ?? [], opts.documentTexts ?? [], opts.structuralCertification ?? null, scope, opts.filedAt ?? undefined));
   // The state's own cited rules (#595 PR2): refuse a prescriptive filing the rules send engineered,
   // name the reasons, and cite the state's seal rule on an out-of-state seal.
   if (opts.stateRules?.length) {
