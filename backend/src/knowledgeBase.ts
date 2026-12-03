@@ -33,7 +33,7 @@ import { allAhjProcessProfiles, findAhjProcessProfile } from "./processProfiles"
 import { hasMpuScope } from "./serviceScope";
 import { nowIso } from "./time";
 import { logger } from "./logger";
-import { STOP_NOTICE_LABELS, stopNoticeOf, type StopNoticeKind } from "./permitMonitor";
+import { STOP_NOTICE_LABELS, acknowledgesRequestedInformation, stopNoticeOf, type StopNoticeKind } from "./permitMonitor";
 import { inferPlatform, isRecognizedPlatform, looksLikeBareUrl } from "./portalPlatformRules";
 import { isInformationalPageUrl, isUtilityPlatformUrl, portalHostOf, recipeDisciplineForTrack } from "./portalChannel";
 import { portalRequiredUploadLine, requirementSlots } from "./requirementSlots";
@@ -1905,7 +1905,9 @@ export function emailAsksForInformation(text: string, opts: { afterIsConditional
       // needed" / "no documents are missing" do not ask; "please upload it no later than Friday"
       // and "please upload it; if you have questions, call" do.
       const lead = sentence.slice(0, ask?.index ?? 0);
-      return Boolean(ask) && !CONDITIONAL_OR_NEGATED.test(lead) && !(opts.afterIsConditional && AFTER_SOMETHING.test(lead));
+      // "We have received the information requested" acknowledges an earlier ask; it asks nothing (#497).
+      return Boolean(ask) && !CONDITIONAL_OR_NEGATED.test(lead) && !(opts.afterIsConditional && AFTER_SOMETHING.test(lead))
+        && !acknowledgesRequestedInformation(sentence, ask!.index, ask![0]);
     });
 }
 

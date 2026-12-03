@@ -36,7 +36,7 @@ for (const k of ["SMTP_HOST", "SMTP_FROM", "ANTHROPIC_API_KEY", "STAFF_ALERT_TO"
 const { openDatabase } = await import("../src/db");
 const R = await import("../src/repository");
 const { createClient } = await import("../src/clients");
-const { classifyMboxMessages, MBOX_RECEIPT_STATUS_LABEL } = await import("../src/knowledgeBase");
+const { classifyMboxMessages, emailAsksForInformation, MBOX_RECEIPT_STATUS_LABEL } = await import("../src/knowledgeBase");
 const { classifyPermitStatusText, extractStatedStatus, portalStatedStatus, UNCONFIRMED_READING_LABEL } = await import("../src/permitMonitor");
 
 let failures = 0;
@@ -95,9 +95,64 @@ await check("MUST-PASS: \"Permit issued\" reads as issued (before provenance), n
   assert.deepEqual([r.bucket, r.workflow], ["permit_approval", "permit"], JSON.stringify(r));
   assert.deepEqual([r.outcome, r.statusLabel], ["issued", "Permit issued"], r.text);
 });
+await check("MUST-PASS (NEM workflow): a utility's \"is now in review\" reads as waiting / In review on the NEM track", async () => {
+  const r = readingOf(await messageOf("Interconnection application APP-100010 update", "Your interconnection application is now in review."));
+  assert.deepEqual([r.bucket, r.workflow], ["status_update", "nem"], JSON.stringify(r));
+  assert.doesNotMatch(r.text, /^(?:Email bucket|Workflow|Status):/im, r.text);
+  assert.deepEqual([r.outcome, r.statusLabel], ["waiting", "In review"], r.text);
+});
+
+// An acknowledgement that the agency RECEIVED the information it asked for is not a new request.
+const ACKNOWLEDGEMENTS = [
+  "We received the information requested for your solar permit. It is in review.",
+  "Thank you for the additional information. Your solar permit application is in review.",
+  "The additional information requested has been received. Your solar permit application is in review.",
+  "We have received the additional information for your solar permit. It is now in review.",
+];
+await check("MUST-PASS: an email acknowledging the requested information reads as waiting / In review, never a correction", async () => {
+  for (const body of ACKNOWLEDGEMENTS) {
+    const r = readingOf(await messageOf("Solar permit SOL-25-0007 update", body));
+    assert.notEqual(r.outcome, "correction_flagged", `${body} -> ${JSON.stringify(r)}`);
+    // An acknowledgement the bucket files as an information request (its loose words: "additional
+    // information") asks nothing, so the unasked-request guard sends it to a person — never a correction.
+    if (r.bucket === "missing_info_request") assert.equal(r.outcome, "needs_human_review", `${body} -> ${JSON.stringify(r)}`);
+    else assert.deepEqual([r.outcome, r.statusLabel], ["waiting", "In review"], `${body} -> ${JSON.stringify(r)}`);
+  }
+});
+await check("MUST-PASS: the same acknowledgements, as plain text, read as waiting on either track", () => {
+  for (const body of ACKNOWLEDGEMENTS) {
+    for (const track of ["permit", "nem"] as const) {
+      const r = classifyPermitStatusText(body, track);
+      assert.deepEqual([r.outcome, r.statusLabel], ["waiting", "In review"], `${track}: ${body}`);
+    }
+  }
+});
 
 // ---------------------------------------------------------------------------------------------
 // 2. MUST-EXCLUDE
+// ---------------------------------------------------------------------------------------------
+await check("MUST-EXCLUDE: a real request for information is still a correction (email and plain text)", async () => {
+  for (const body of [
+    "Additional information is requested: please provide the panel schedule for your solar permit.",
+    "We received your plans and additional information is required for your solar permit.",
+    "We received your solar permit application. Additional information requested: the structural letter.",
+    "Information requested: provide the inverter spec sheet for your solar permit.",
+  ]) {
+    const r = readingOf(await messageOf("Solar permit SOL-25-0007", body));
+    assert.equal(r.outcome, "correction_flagged", `${body} -> ${JSON.stringify(r)}`);
+    assert.equal(classifyPermitStatusText(body, "permit").outcome, "correction_flagged", `plain: ${body}`);
+  }
+  // A portal's bare stated status is untouched.
+  assert.equal(classifyPermitStatusText("Additional Information Requested", "permit").outcome, "correction_flagged");
+  assert.equal(classifyPermitStatusText("Record Status: Additional Info Requested Expiration Date: 03/16/2027", "permit").outcome, "correction_flagged");
+  // Only information phrases are excused: received corrections are read as they always were.
+  assert.equal(classifyPermitStatusText("We received your corrections; review comments are attached.", "permit").outcome, "correction_flagged");
+});
+await check("MUST-EXCLUDE: the ask test agrees — an acknowledgement asks nothing, a request still asks", () => {
+  for (const body of ACKNOWLEDGEMENTS) assert.equal(emailAsksForInformation(body), false, body);
+  assert.equal(emailAsksForInformation("Additional information is requested: please provide the panel schedule."), true);
+  assert.equal(emailAsksForInformation("We received your plans. Additional information is required."), true);
+});
 // ---------------------------------------------------------------------------------------------
 await check("MUST-EXCLUDE: no reading text carries our own header lines (bucket, workflow, bucket label as a status)", async () => {
   for (const [s, b] of [
