@@ -103,6 +103,7 @@ import { clientLinkRefusal } from "./clientLinkGuard";
 import { describeKind, isImageKind, looksLikeCad, sniffFileKind } from "./fileTypes";
 import { HttpError } from "./httpError";
 import { intakeAuthRefusal } from "./intakeAuth";
+import { intakeAddressSetting, intakeTagFrom } from "./intakeAddress";
 import { id } from "./ids";
 import { text } from "./json";
 import { logger } from "./logger";
@@ -147,31 +148,13 @@ export interface IntakeOptions {
 // The intake address.
 // ---------------------------------------------------------------------------
 
-export function intakeAddressSetting(): { local: string; domain: string } | null {
-  const m = /^([^@\s+]+)@([^@\s]+)$/.exec(String(process.env.EMAIL_INTAKE_ADDRESS ?? "").trim().toLowerCase());
-  return m ? { local: m[1], domain: m[2] } : null;
-}
+// The address predicate itself lives in the leaf intakeAddress.ts, so goLiveCheck asks the very
+// question the poller routes by (#559) without importing this module.
+export { intakeAddressSetting, intakeTagFrom };
 
 /** Intake is configured (EMAIL_INTAKE_ADDRESS is an address). */
 export function intakeEnabled(): boolean {
   return intakeAddressSetting() !== null;
-}
-
-/** The tag an intake recipient carries: "" for the bare intake address, null when no recipient is
- *  the intake address at all. A tagged recipient wins over a bare one. */
-export function intakeTagFrom(recipients: string[], addr = intakeAddressSetting()): string | null {
-  if (!addr) return null;
-  let found: string | null = null;
-  for (const r of recipients) {
-    const m = /^([^@\s]+)@([^@\s]+)$/.exec(String(r).trim().toLowerCase());
-    if (!m || m[2] !== addr.domain) continue;
-    const [base, ...tagParts] = m[1].split("+");
-    if (base !== addr.local) continue;
-    const tag = tagParts.join("+");
-    if (tag) return tag;
-    found = "";
-  }
-  return found;
 }
 
 /** Where a client's Reply to the intake acknowledgement goes (#540): the intake address with the
