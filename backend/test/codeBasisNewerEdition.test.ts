@@ -35,13 +35,17 @@ const plan = (codes: string): ProjectRecord => ({
   parserSnapshot: { mounting: "Roof mount", planSetExtractedText: `GOVERNING CODES: ${codes}. SYSTEM SIZE: 8 kW DC` },
 } as unknown as ProjectRecord);
 
+// #512: an OLDER edition blocks only once a RECORDED mandatory date has passed. The rows below carry
+// one long past, so "older still blocks" is still what these checks pin (a row with no mandatory date
+// warns instead: codeBasisPhaseInUnknown.test.ts).
+const PAST = { effectiveDate: "2024-01-01", mandatoryDate: "2024-07-01" };
 // The install's verified Oregon row before #596's proposal is approved: OESC and NEC 2023 as separate
 // entries, ORSC 2023 on the 2021 IRC, OSSC 2025.
 const STALE_OR: CodeEdition[] = [
-  { code: "OESC", edition: "2023", title: "Oregon Electrical Specialty Code (based on the 2023 NEC)" },
-  { code: "NEC", edition: "2023", title: "National Electrical Code as adopted via the 2023 OESC" },
-  { code: "ORSC", edition: "2023", title: "Oregon Residential Specialty Code (2023 edition, based on the 2021 IRC)" },
-  { code: "OSSC", edition: "2025", basedOn: "2024 IBC" },
+  { code: "OESC", edition: "2023", title: "Oregon Electrical Specialty Code (based on the 2023 NEC)", ...PAST },
+  { code: "NEC", edition: "2023", title: "National Electrical Code as adopted via the 2023 OESC", ...PAST },
+  { code: "ORSC", edition: "2023", title: "Oregon Residential Specialty Code (2023 edition, based on the 2021 IRC)", ...PAST },
+  { code: "OSSC", edition: "2025", basedOn: "2024 IBC", ...PAST },
 ];
 const profile = (adoptedCodes: CodeEdition[], confidence: "verified" | "seeded" = "verified"): JurisdictionCodeProfile => ({
   key: "or|testington county|unknown", state: "OR", ahj: AHJ, confidence, ...(confidence === "verified" ? { verifiedBy: "operator" } : {}),
@@ -70,7 +74,7 @@ check("AC1 MUST-PASS: a newer edition is a warning whatever the upcoming window 
 });
 
 check("AC2 MUST-EXCLUDE: an OLDER edition outside any phase-in still BLOCKS (profile OESC 2026, plan 2023 OESC)", () => {
-  const f = basis("2023 OESC", [{ code: "OESC", edition: "2026", basedOn: "2026 NEC" }]);
+  const f = basis("2023 OESC", [{ code: "OESC", edition: "2026", basedOn: "2026 NEC", ...PAST }]);
   assert.equal(f?.severity, "blocker", f?.message);
   assert.doesNotMatch(f!.message, /newer than the profile/i);
   assert.equal(f!.installerCallout, true);
@@ -113,15 +117,18 @@ check("AC5 MUST-PASS: a mixed package blocks on the OLDER line only; the newer l
 
 check("AC6 MUST-EXCLUDE: a profile edition that is not a plain year never makes a line 'newer' (fails closed: blocker)", () => {
   for (const edition of ["current", "8th Edition", "2023a", ""]) {
-    const f = basis("2026 OESC", [{ code: "OESC", edition }]);
+    const f = basis("2026 OESC", [{ code: "OESC", edition, ...PAST }]);
     if (!f) continue; // an empty edition may not compare at all; what matters is that nothing softened
-    assert.equal(f.severity, "blocker", `profile edition ${JSON.stringify(edition)}: ${f.message}`);
+    assert.doesNotMatch(f.message, /newer than the profile/i, `profile edition ${JSON.stringify(edition)}: ${f.message}`);
+    // #512: an EMPTY edition is no edition — the row's dates belong to nothing, so it cannot end the
+    // plan's edition: unknown, a warning. Every other non-year edition still blocks past its date.
+    assert.equal(f.severity, edition === "" ? "warning" : "blocker", `profile edition ${JSON.stringify(edition)}: ${f.message}`);
   }
 });
 
 check("AC6 MUST-EXCLUDE: newer than ONE profile row of the code but not all of them is not 'newer'", () => {
   // Two rows of one code (a state row and a city's own), 2023 and 2029: a plan on 2026 is older than one of them.
-  const f = basis("2026 OESC", [{ code: "OESC", edition: "2023" }, { code: "OESC", edition: "2029" }]);
+  const f = basis("2026 OESC", [{ code: "OESC", edition: "2023", ...PAST }, { code: "OESC", edition: "2029", ...PAST }]);
   assert.equal(f?.severity, "blocker", f?.message);
 });
 
