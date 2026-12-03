@@ -41,6 +41,7 @@ import { batchUploadRoot, extractZipToWorkdir, folderScanJobAllowed, folderWithi
 import { HttpError } from "./httpError";
 import { intakeClientInOrg, placeIntakeJob, type IntakeClient, type IntakeExtractor } from "./emailIntake";
 import { enqueueJob, type JobRecord } from "./jobQueue";
+import { assignDroppedJob } from "./jobAssignee";
 import { text } from "./json";
 import { logger } from "./logger";
 
@@ -196,9 +197,12 @@ export function previewFolderDrop(db: AppDb, scope: DropScope, clientId: unknown
 /** Queue one bulk_job_folder job per job folder, each stamped with the CLIENT's org. */
 export function startDrop(
   db: AppDb, scope: DropScope, body: { clientId?: unknown; uploadId?: unknown; folderPath?: unknown }, by: string,
-): { batchId: string; queued: number } {
+  /** Who the drop's jobs go to (#432), asked with the DROP's org (the client's): null = nobody. */
+  assigneeFor: (orgId: string) => string | null = () => null,
+): { batchId: string; queued: number; assignUserId: string | null } {
   const client = dropClient(db, scope, body.clientId);
   const orgId = client.org_id || DEFAULT_ORG_ID;
+  const assignUserId = assigneeFor(orgId);
   const fromUpload = typeof body.uploadId === "string" && body.uploadId.trim() !== "";
   const dir = fromUpload ? uploadFolder(client, body.uploadId) : namedFolder(scope, body.folderPath);
   const { jobs } = jobFolders(dir);
@@ -211,12 +215,12 @@ export function startDrop(
   const startedBy = by || "operator";
   for (const job of jobs) {
     enqueueJob(db, "bulk_job_folder", {
-      batchId, folder: job.folder, folderPath: job.dir, clientId: client.id, scanAs, startedBy,
+      batchId, folder: job.folder, folderPath: job.dir, clientId: client.id, scanAs, startedBy, assignUserId,
     }, { priority: FOLDER_JOB_PRIORITY, maxRetries: 2, orgId });
   }
-  addAuditLog(db, null, "human", startedBy, "bulk_drop.started", { batchId, clientId: client.id, jobs: jobs.length, source: fromUpload ? "zip" : "folder" });
+  addAuditLog(db, null, "human", startedBy, "bulk_drop.started", { batchId, clientId: client.id, jobs: jobs.length, source: fromUpload ? "zip" : "folder", assignUserId });
   logger.info("bulk-drop", `queued ${jobs.length} job folder(s)`, { batchId });
-  return { batchId, queued: jobs.length };
+  return { batchId, queued: jobs.length, assignUserId };
 }
 
 // ---------------------------------------------------------------------------
@@ -250,7 +254,7 @@ export function setBulkDropExtractorForTests(fn: IntakeExtractor | null): void {
 /** Run one job folder through the per-job pipeline. Throws (the queue retries, then fails it) only
  *  when the folder could not be read at all or the pipeline itself broke. */
 export async function runBulkJobFolder(db: AppDb, job: Pick<JobRecord, "id" | "orgId" | "payload">, opts: { extract?: IntakeExtractor } = {}): Promise<FolderJobResult> {
-  const p = job.payload as { batchId?: unknown; folder?: unknown; folderPath?: unknown; clientId?: unknown; startedBy?: unknown };
+  const p = job.payload as { batchId?: unknown; folder?: unknown; folderPath?: unknown; clientId?: unknown; startedBy?: unknown; assignUserId?: unknown };
   const batchId = text(p.batchId);
   const folder = text(p.folder);
   const folderPath = text(p.folderPath);
@@ -273,6 +277,14 @@ export async function runBulkJobFolder(db: AppDb, job: Pick<JobRecord, "id" | "o
     batchId, jobId: job.id, files: fileViews.map((f) => ({ docType: f.docType ?? null, refused: Boolean(f.refused) })),
     unsure: placed.unsure, missing: placed.missing.length,
   });
+  // THE DROPPER'S JOB (#432): the person who started the drop holds what it created, and a job it
+  // attached files to when nobody held it yet. Re-checked here in the JOB's org (assignDroppedJob):
+  // a login that left the org since the drop started assigns nobody. Never stops the folder.
+  try {
+    assignDroppedJob(db, placed.projectId, text(p.assignUserId) || null, job.orgId || DEFAULT_ORG_ID, by);
+  } catch (err) {
+    logger.warn("bulk-drop", `could not assign the dropped job: ${err instanceof Error ? err.message : String(err)}`, { batchId });
+  }
   return { batchId, folder, status: placed.outcome, reason: "", projectId: placed.projectId, files: fileViews, missing: placed.missing };
 }
 
