@@ -15,7 +15,7 @@ import { collectDiagnostics, logErrorBlock, logger, maskPublicTokenPath, request
 import { buildInfo, publicBuildInfo, versionString } from "./buildInfo";
 import { COPYRIGHT_NOTICE, PROVENANCE_ID } from "../../shared/src/provenance";
 import { checkConcurrencyConfig, readConcurrencyConfig } from "./concurrencyConfig";
-import { deleteKnowledgeProfile, findLearnedProfileForProject, retractCorrectionLearning, saveVerifiedAhjProfile, saveVerifiedUtilityProfile } from "./knowledgeBase";
+import { deleteKnowledgeProfile, verifiedFilingFor, retractCorrectionLearning, saveVerifiedAhjProfile, saveVerifiedUtilityProfile } from "./knowledgeBase";
 import {
   listPortalRecipes,
   getPortalRecipe,
@@ -1080,18 +1080,14 @@ app.get("/api/projects/:id/submittal-email", (req, res) => {
       companyName = client.companyName || client.legalBusinessName || client.dba || "";
     } catch { /* no client */ }
   }
-  // Fold in what the form-finder learned about this AHJ (submission method /
-  // platform), so email-submittal AHJs are detected even when the seeded profile
-  // doesn't say "email" — the learned KB profile does.
-  const learned = findLearnedProfileForProject(
-    db,
-    { state: detail.project.state, ahj: detail.project.ahj, utility: detail.project.utility },
-    { requireDocs: false },
-  );
+  // How this AHJ takes filings is ONE answer (#500): a person-verified KB row's method here, else the
+  // per-job lookup's cited record (buildSubmittalEmailDraft reads permitProcess.citedFilingMethodFor).
+  // An unverified row's method / "Email" pseudo-platform is an uncited research guess and is not read.
+  const verified = verifiedFilingFor(db, detail.project);
   res.json(buildSubmittalEmailDraft(detail.project, {
     companyName,
-    learnedMethod: learned?.submissionMethod || "",
-    learnedPlatform: learned?.portalPlatform || "",
+    learnedMethod: verified.submissionMethod || "",
+    learnedPlatform: verified.portalPlatform || "",
   }));
 });
 

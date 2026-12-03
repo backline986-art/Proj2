@@ -26,7 +26,7 @@ import { DEFAULT_ORG_ID } from "./db";
 import { id } from "./ids";
 import { asJson, bool, parseJson, text } from "./json";
 import { FALLBACK_PROFILE_IDS, findApplicationProfile } from "./applicationDocs";
-import { classifyChannelWords, isStatewidePortalUrl, permitProcessKey, savePermitProcessLookup } from "./permitProcess";
+import { citedFilingMethodFor, classifyChannelWords, getPermitProcessLookup, isStatewidePortalUrl, permitProcessKey, savePermitProcessLookup, UNCITED_FILING_METHOD } from "./permitProcess";
 import { usStateCode } from "./permitPath";
 import { enrichMboxLearningWithLlm, stripUrlsFromModelMemory } from "./llm";
 import { allAhjProcessProfiles, findAhjProcessProfile } from "./processProfiles";
@@ -2686,13 +2686,38 @@ export function saveResearchedAhjProfile(
   const scrub = (s: string): string => (provenance.modelMemory ? stripUrlsFromModelMemory(s) : s);
   const formsPageSegment = research.formsPageUrl && /^https?:\/\//i.test(research.formsPageUrl) && !provenance.modelMemory
     ? `Forms page: ${research.formsPageUrl}` : "";
-  const referenceSegment = referenceLinkSegment(research.referenceUrl, provenance.modelMemory);
-  const platform = portalPlatformLabel(research.portalPlatform);
+  // ONE CITED ANSWER TO "HOW DOES THIS AGENCY TAKE FILINGS" (#500). This research cites no agency page
+  // for its method, so it stores none: not in submission_method, not as a "Submission:" note segment,
+  // not as an "Email" / "in person" pseudo-platform or portal name. The method is the per-job lookup's
+  // cited record (permitProcess.citedFilingMethodFor), read by the stage text; this row says "unknown"
+  // only where it has nothing at all, and never fills a person-verified row's blank (rule 3).
+  // A portal URL that differs from the lookup's cited answer is not written beside it as the portal:
+  // it is kept as a reference link (the "retired portal" case). Forms, documents and notes still land.
+  let cited: ReturnType<typeof citedFilingMethodFor> = null;
+  let citedHosts: string[] = [];
+  try {
+    const lk = getPermitProcessLookup(db, input.state, input.ahj);
+    cited = citedFilingMethodFor({ state: input.state, ahj: input.ahj }, null, lk);
+    citedHosts = (lk?.permits ?? []).flatMap((p) => [p.portalUrl?.value, p.channel?.value?.kind === "portal" ? p.channel.value.value : ""])
+      .map((u) => portalHostOf(clean(u))).filter(Boolean);
+  } catch { cited = null; }
+  const researchedUrl = provenance.modelMemory ? "" : clean(research.portalUrl);
+  const urlBesideCited = Boolean(cited) && Boolean(researchedUrl) && !citedHosts.includes(portalHostOf(researchedUrl));
+  const portalUrl = urlBesideCited ? "" : researchedUrl;
+  const referenceSegment = referenceLinkSegment(urlBesideCited ? researchedUrl : research.referenceUrl, provenance.modelMemory);
+  const notAPlatform = (v: string) => /^\s*(?:e-?mail|in[\s-]?person|mail|paper|counter|walk[\s-]?in|fax|drop[\s-]?off|unknown)\b/i.test(v);
+  const rawPlatform = portalPlatformLabel(research.portalPlatform);
+  const platform = notAPlatform(rawPlatform) ? "" : rawPlatform;
+  const rawName = scrub(research.portalName);
+  const portalName = notAPlatform(rawName) || (urlBesideCited && looksLikeBareUrl(rawName)) ? "" : rawName;
+  const existingRow = db.get<Row>("SELECT submission_method, verified_at FROM permit_utility_knowledge WHERE profile_key = ?", [profileKey(input)]);
+  // Only research and a person's verified save write this column on an AHJ row, so an unverified
+  // row's method is an earlier research guess: it is replaced by "unknown", not kept beside.
+  const submissionMethod = existingRow && isVerifiedKnowledge(existingRow) ? undefined : UNCITED_FILING_METHOD;
   const platformSegment = platform ? scrub(`Portal platform: ${platform} (reuse existing ${platform} portal automation; only the entry URL + login differ per AHJ).`) : "";
   const noteParts = [
     "AI-researched AHJ profile — verify against the official site before relying on it.",
     provenance.note,
-    research.submissionMethod ? `Submission: ${research.submissionMethod}.` : "",
     research.submissionSteps.length ? `Steps: ${research.submissionSteps.join(" → ")}` : "",
     research.tips.length ? `Tips: ${research.tips.join(" | ")}` : "",
   ].filter(Boolean).map(scrub).filter(Boolean);
@@ -2700,10 +2725,10 @@ export function saveResearchedAhjProfile(
     state: input.state,
     ahj: input.ahj,
     utility: input.utility,
-    portalName: scrub(research.portalName),
-    portalUrl: provenance.modelMemory ? "" : research.portalUrl,
+    portalName,
+    portalUrl,
     portalPlatform: platform,
-    submissionMethod: research.submissionMethod,
+    submissionMethod,
     requiredDocuments: research.requiredDocuments.map(scrub).filter(Boolean),
     sources: [provenance.source],
     confidence: "seeded",
@@ -3044,6 +3069,20 @@ export function findLearnedProfileForProject(
   const fuzzy = findKnowledgeByName(db, "ahj", input.ahj, input.state);
   if (fuzzy && (!requireDocs || fuzzy.requiredDocuments.length)) return fuzzy;
   return null;
+}
+
+/** A PERSON-VERIFIED filing method / platform for this AHJ (isVerifiedKnowledge — hard rule 3), for
+ *  describePermitType's `learned`. An unverified row's method is an uncited research guess and is
+ *  never returned (#500): the cited answer is permitProcess.citedFilingMethodFor. Empty when none. */
+export function verifiedFilingFor(db: AppDb | null, project: { state?: string; ahj?: string; utility?: string }): { submissionMethod?: string; portalPlatform?: string } {
+  if (!db) return {};
+  try {
+    const learned = findLearnedProfileForProject(db, { state: project.state, ahj: project.ahj, utility: project.utility }, { requireDocs: false });
+    if (!learned || !isVerifiedKnowledge(learned)) return {};
+    return { submissionMethod: learned.submissionMethod || "", portalPlatform: learned.portalPlatform || "" };
+  } catch {
+    return {};
+  }
 }
 
 /** A ROW WRITTEN BEFORE THE WRITE DOOR (portal-truth D2) may still hold an information page as its
