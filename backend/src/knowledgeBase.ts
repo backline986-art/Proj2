@@ -536,6 +536,9 @@ export interface ClassifiedMboxMessage {
   date: string;
   rawSearchText: string;
   redactedText: string;
+  /** The NEWEST message of the body only (mimeText.currentMessageText: no quoted history, no
+   *  signature block), unredacted — read in-process (emailOwesOrWarns), never logged or sent. */
+  newestText: string;
   record: MboxExtractedLearningRecord;
   state: string;
   portalName: string;
@@ -1790,6 +1793,27 @@ function sentenceSaysNow(sentence: string, words: RegExp): boolean {
   return !MBOX_LATER_LEAD.test(sentence.slice(0, m.index));
 }
 
+/** A CONSEQUENCE ON A CLOCK: what happens to the filing if nobody acts ("will be considered withdrawn",
+ *  "will be closed", "will expire"), with or without "if no response". */
+const MBOX_CLOCK = /\bwill\s+(?:be\s+)?(?:(?:considered|deemed)\s+)?(?:withdrawn|closed|cancell?ed|void(?:ed)?|expired?|denied|abandoned)\b/i;
+/** The agency waiting on the applicant, said outright. */
+const MBOX_AWAITING_APPLICANT = /\b(?:awaiting|pending|waiting\s+(?:on|for))\s+(?:the\s+)?applicant\b|\baction\s+(?:is\s+)?(?:required|needed)\b/i;
+
+/**
+ * DOES THIS EMAIL'S NEWEST MESSAGE ASK SOMETHING OF US OR WARN OF A DEADLINE? (#497, Helm's review of
+ * PR #523). A status email is "In review" only when it neither asks nor warns: "Action is required
+ * from you in the portal before review can continue" or "if no response is received within 30 days
+ * the application will be considered withdrawn" goes to a person. The verdict and obligation word
+ * classes are #468's (MBOX_VERDICT, MBOX_OBLIGATION) — the same that decide whether a receipt says
+ * more than "received" — and they count whatever leads their sentence. Newest message only: quoted
+ * history is not what this email says.
+ */
+export function emailOwesOrWarns(newest: string): boolean {
+  return String(newest || "")
+    .split(SENTENCES)
+    .some((sentence) => MBOX_VERDICT.test(sentence) || MBOX_OBLIGATION.test(sentence) || MBOX_CLOCK.test(sentence) || MBOX_AWAITING_APPLICANT.test(sentence));
+}
+
 /** Does a receipt's body (its newest message, WITHOUT the subject) say anything but "received"? */
 function receiptSaysMore(newest: string): boolean {
   return String(newest || "")
@@ -2158,6 +2182,7 @@ export async function classifyMboxMessages(input: {
       date,
       rawSearchText: combined,
       redactedText: redactEmailText(combined),
+      newestText: currentMessageText(body),
       record,
       state: built.state,
       portalName: built.portalName,

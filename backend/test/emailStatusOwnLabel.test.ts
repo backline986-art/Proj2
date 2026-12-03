@@ -95,6 +95,31 @@ await check("MUST-PASS: \"Permit issued\" reads as issued (before provenance), n
   assert.deepEqual([r.bucket, r.workflow], ["permit_approval", "permit"], JSON.stringify(r));
   assert.deepEqual([r.outcome, r.statusLabel], ["issued", "Permit issued"], r.text);
 });
+// A status email that ASKS or WARNS goes to a person, never "In review" (Helm's review of PR #523).
+await check("MUST-PASS (to a person): a status email warning of withdrawal or saying action is required is never \"In review\"", async () => {
+  for (const body of [
+    "Your solar permit is in review. If no response is received within 30 days the application will be considered withdrawn.",
+    "Your solar permit application was routed to plan review. Action is required from you in the portal before review can continue.",
+    "Your solar permit application is in review. A response is required within 14 days.",
+    "Your solar permit application is in review and awaiting applicant.",
+  ]) {
+    const r = readingOf(await messageOf("Solar permit SOL-25-0007 update", body));
+    assert.deepEqual([r.bucket, r.workflow], ["status_update", "permit"], `${body} -> ${JSON.stringify(r)}`);
+    assert.equal(r.outcome, "needs_human_review", `${body} -> ${JSON.stringify(r)}`);
+    assert.notEqual(r.statusLabel, "In review", body);
+  }
+});
+await check("MUST-PASS: \"Your application is under review.\" alone still reads as In review", async () => {
+  const r = readingOf(await messageOf("Solar permit SOL-25-0007 update", "Your application is under review."));
+  assert.deepEqual([r.bucket, r.workflow], ["status_update", "permit"], JSON.stringify(r));
+  assert.deepEqual([r.outcome, r.statusLabel], ["waiting", "In review"], r.text);
+});
+await check("MUST-EXCLUDE: a warning only in quoted history does not hold a plain status email", async () => {
+  const r = readingOf(await messageOf("RE: Solar permit SOL-25-0007 update",
+    "Your application is under review.\n\nOn Mon, Jun 1, 2026 Permits wrote:\n> Action is required from you in the portal.\n"));
+  assert.equal(r.bucket, "status_update", JSON.stringify(r));
+  assert.deepEqual([r.outcome, r.statusLabel], ["waiting", "In review"], r.text);
+});
 await check("MUST-PASS (NEM workflow): a utility's \"is now in review\" reads as waiting / In review on the NEM track", async () => {
   const r = readingOf(await messageOf("Interconnection application APP-100010 update", "Your interconnection application is now in review."));
   assert.deepEqual([r.bucket, r.workflow], ["status_update", "nem"], JSON.stringify(r));

@@ -175,6 +175,7 @@ import {
   importMboxKnowledgeFromFile,
   classifyMboxMessages,
   emailAsksForInformation,
+  emailOwesOrWarns,
   MBOX_RECEIPT_STATUS_LABEL,
   redactEmailText,
   isVerifiedKnowledge,
@@ -5018,6 +5019,14 @@ export function emailStatusText(message: ClassifiedMboxMessage): string {
   const infoRequest = message.record.type === "missing_info_request";
   const correctionNotice = emailIsCorrectionNotice(message);
   const unaskedInformationRequest = infoRequest && !correctionNotice;
+  // A STATUS EMAIL THAT ASKS OR WARNS IS NOT "IN REVIEW" (Helm's review of PR #523). Its body is read
+  // now, and whatever the correction and stop rules do not know fell through to "In review": "Action
+  // is required from you in the portal before review can continue", "if no response is received
+  // within 30 days the application will be considered withdrawn". When the newest message carries an
+  // obligation, a verdict or a consequence on a clock (knowledgeBase.emailOwesOrWarns, #468's word
+  // classes), the guard below reads as the agency waiting on the applicant — a person's check, ahead
+  // of "In review" — while a correction or stop the words state still answers first.
+  const statusOwes = message.record.type === "status_update" && emailOwesOrWarns(message.newestText || "");
   return [
     // THE BUCKET IS THE ONE ANSWER ON A STOP (#427): it read the newest message for one
     // (stopNoticeOf, proseAlways) and found none, or this would be the stop branch above. The body
@@ -5035,6 +5044,7 @@ export function emailStatusText(message: ClassifiedMboxMessage): string {
     // correctionPattern already reads, so the reading takes the ONE correction path every other
     // correction takes. A status the sender's own words STATE ("Record Status: …") still answers first.
     correctionNotice ? (infoRequest ? "Agency request: additional information requested." : "Agency request: corrections requested.") : "",
+    statusOwes ? "Agency notice: pending applicant (the newest message asks something or warns of a deadline)." : "",
     message.record.requiredAction ? `Required action: ${message.record.requiredAction}` : "",
     // AND THE OTHER WAY ROUND: an information-request email that does NOT ask ("if additional
     // information is needed, we will contact you") used to open a correction anyway, because
