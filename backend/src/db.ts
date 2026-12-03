@@ -4134,9 +4134,8 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
     },
   },
   {
-    // v98 (#477). v96 / v97 are held by open PRs (#410, #407); Helm renumbers at merge if the queue
-    // changes — nothing here depends on the number.
-    version: 98,
+    // v96 (#477). The first ready PR takes the next free number (Helm, 2026-12-03); #410 / #407 move up at their merge.
+    version: 96,
     name: "email_seen_record_numbers",
     up: (db) => {
       // A RECORD NUMBER SEEN IN MAIL (#477, owner ruling 2026-12-03 15:51Z): a permit / application

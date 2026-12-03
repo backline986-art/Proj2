@@ -27,7 +27,7 @@ for (const k of ["SMTP_HOST", "SMTP_FROM", "ANTHROPIC_API_KEY", "STAFF_ALERT_TO"
 const { openDatabase } = await import("../src/db");
 const R = await import("../src/repository");
 const { createClient } = await import("../src/clients");
-const { readStreetLine, carriesRecordNumber, labelledRecordNumbers, isDistinctiveNumber, senderTrack } = await import("../src/emailMatch");
+const { readStreetLine, carriesRecordNumber, labelledRecordNumbers, isDistinctiveNumber, senderTrack, mayKeepNumbersFrom } = await import("../src/emailMatch");
 
 let failures = 0;
 let passes = 0;
@@ -212,6 +212,41 @@ await check("must exclude: an invoice or inspection number never counts as the r
   assert.equal(run.projectMatches, 0, JSON.stringify(run));
 });
 
+await check("must pass (Helm on #539): the job's own number under a utility's own labels — Interconnection Request Number, Application Request #, Confirmation #, Order No.", () => {
+  assert.equal(carriesRecordNumber("Interconnection Request Number: NM-12345 is under review.", "NM-12345"), true);
+  assert.equal(carriesRecordNumber("Application Request # INT-0456 received.", "INT-0456"), true);
+  assert.equal(carriesRecordNumber("Confirmation #: APP-112491", "APP-112491"), true);
+  assert.equal(carriesRecordNumber("Order No. PGENM-45406 has been updated.", "PGENM-45406"), true);
+  // …while invoice / inspection / receipt / payment / transaction labels still refuse it (#476).
+  assert.equal(carriesRecordNumber("Inspection Request #NM-12345 scheduled.", "NM-12345"), false);
+  assert.equal(carriesRecordNumber("Receipt No. APP-112491 for your payment.", "APP-112491"), false);
+});
+await check("must pass (Helm on #539): a number written with spaces, dots or slashes matches as the job holds it or as the email splits it; a longer number still does not", () => {
+  assert.equal(carriesRecordNumber("Permit BP 2024 00123 needs corrections.", "BP 2024 00123"), true);
+  assert.equal(carriesRecordNumber("Permit BP-2024-00123 needs corrections.", "BP 2024 00123"), true);
+  assert.equal(carriesRecordNumber("Case 2025.123.456 is open.", "2025.123.456"), true);
+  assert.equal(carriesRecordNumber("Record BLD/2025/123: resubmit.", "BLD/2025/123"), true);
+  assert.equal(carriesRecordNumber("Record BLD/2025/1234: resubmit.", "BLD/2025/123"), false);
+  assert.equal(carriesRecordNumber("Permit BP 2024 001234 needs corrections.", "BP 2024 00123"), false);
+  assert.equal(carriesRecordNumber("Case 12025.123.456 is open.", "2025.123.456"), false);
+  assert.equal(carriesRecordNumber("Record B24-0012345 requires resubmittal.", "B24-001234"), false);
+});
+await check("must exclude (Helm on #539): any platform vendor is not a short number's second fact — only this job's own filing host, agency or utility", async () => {
+  const job = { ahj: "City of Anytown Building Division", utility: "Example Power", state: "OR" };
+  assert.equal(senderTrack("noreply@iworq.net", job, [], { jobSpecificOnly: true }), null);
+  assert.equal(senderTrack("noreply@iworq.net", job, [{ track: "permit", portalUrl: "https://anytown.portal.iworq.net/x" }], { jobSpecificOnly: true }), "permit");
+  const jobV = mkProject("Rowan Vendor", "13 Sample Ct");
+  mkTarget(jobV, { track: "permit", permit: "54321" });
+  let run = await deliver("Permit 54321 update", "Permit 54321: corrections required. Please resubmit.", "Permits <noreply@iworq.net>");
+  assert.equal(run.projectMatches, 0, JSON.stringify(run));
+  // The same sender when it is the job's OWN filing host agrees with the job.
+  const jobV2 = mkProject("Sasha Vendor", "14 Sample Ct");
+  mkTarget(jobV2, { track: "permit", permit: "54322", portalUrl: "https://anytown.portal.iworq.net/portalhome/anytown" });
+  run = await deliver("Permit 54322 update", "Permit 54322: corrections required. Please resubmit.", "Permits <noreply@iworq.net>");
+  assert.equal(run.projectMatches, 1, JSON.stringify(run));
+  assert.equal(matchesOf(jobV2), 1);
+});
+
 // =============================================================================================
 // #477 A NUMBER SEEN IN A SOLIDLY MATCHED EMAIL IS KEPT — FOR MATCHING MAIL ONLY
 // =============================================================================================
@@ -283,6 +318,21 @@ await check("must exclude: a number from a tied match is never kept, nor one fro
   // A number-only placing (jobK's kept number) keeps nothing new.
   await deliver("SOL-25-0007 second update", "SOL-25-0007: see also Record SOL-25-0099. Corrections required.");
   assert.deepEqual(seenOf(jobK), ["SOL-25-0007"]);
+});
+await check("must exclude (Helm on #539): an email that lists other sites' records keeps none of them; a later notice about a neighbour's number does not land on the job", async () => {
+  const job = { projectAddress: "145 Example St, Anytown, OR 97000", city: "Anytown", zip: "97000" };
+  const list = "Permit #B24-001234 at 145 Example St. Also issued this week: Permit #B24-009999 at 200 Other Rd; Permit #B24-008888 at 9 Third Ave";
+  assert.equal(mayKeepNumbersFrom(list, job, []), false);
+  assert.equal(mayKeepNumbersFrom("145 Example St, Anytown: Record SOL-1-0001 and Permit PRM-1-0002.", job, []), true);
+  assert.equal(mayKeepNumbersFrom("145 Example St: Record A-10001, Permit B-10002, Case C-10003.", job, []), false, "more than two numbers");
+  assert.equal(mayKeepNumbersFrom("145 Example St: Record A-10001.\nExample Solar Co, 900 Office Park Dr", job, ["900 Office Park Dr"]), true, "the office signature is not another site");
+  const jobL = mkProject("Tatum List", "800 Example Ct");
+  await deliver("Permits issued this week", "Permit #LST-24-0001 issued for 800 Example Ct, Anytown. Also issued this week: Permit #LST-24-0002 at 200 Other Rd; Permit #LST-24-0003 at 9 Third Ave.");
+  assert.equal(matchesOf(jobL), 1);
+  assert.deepEqual(seenOf(jobL), []);
+  const run = await deliver("LST-24-0002 inspection", "Permit LST-24-0002: final permit inspection correction required.");
+  assert.equal(run.projectMatches, 0, JSON.stringify(run));
+  assert.equal(matchesOf(jobL), 1);
 });
 await check("must exclude: a wrong first match cannot seed — a number another job already holds is not kept", async () => {
   const other = mkProject("Noel Other", "600 Example Pl");

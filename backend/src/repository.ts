@@ -152,7 +152,7 @@ import { classifyCorrection, humanizeBucket, humanizeEnum } from "./corrections"
 import { extractCorrectionFromPage } from "./correctionExtract";
 import { parseCorrectionProposals, attachJurisdictionProposals } from "./correctionAgent";
 import type { AppDb } from "./db";
-import { carriesRecordNumber, isDistinctiveNumber, isOfficeStreetLine, labelledRecordNumbers, readStreetLine, senderTrack } from "./emailMatch";
+import { carriesRecordNumber, isDistinctiveNumber, isOfficeStreetLine, labelledRecordNumbers, mayKeepNumbersFrom, readStreetLine, senderTrack } from "./emailMatch";
 import { DEFAULT_ORG_ID } from "./db";
 import { memoRead, withReadMemo } from "./readMemo";
 import { HttpError } from "./httpError";
@@ -1655,7 +1655,7 @@ export function deleteProject(db: AppDb, projectId: string, deletedBy = "dashboa
 
   db.transaction(() => {
     db.run("DELETE FROM email_project_matches WHERE project_id = ?", [projectId]);
-    // Record numbers seen in this project's mail (migration v98, #477) carry the same FK.
+    // Record numbers seen in this project's mail (migration v96, #477) carry the same FK.
     db.run("DELETE FROM email_seen_record_numbers WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM permit_status_checks WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM permit_check_targets WHERE project_id = ?", [projectId]);
@@ -5089,7 +5089,7 @@ function matchProjectForEmail(
     // agency (it is on every email), never a two-letter state.
     if (number && !distinctive && score < EMAIL_MATCH_BAR) {
       const second = street.hit || owner || account || meter || cityNamed || ahjNamed || utilityNamed
-        || senderTrack(message.from, project, emailFilingHosts(db, project.id)) !== null;
+        || senderTrack(message.from, project, emailFilingHosts(db, project.id), { jobSpecificOnly: true }) !== null;
       if (second) {
         score = EMAIL_MATCH_BAR;
         reasons.push("number and a second fact agree");
@@ -5490,7 +5490,7 @@ export async function runEmailTracker(
         );
         // A NUMBER THIS SOLIDLY MATCHED EMAIL NAMES IS KEPT FOR LATER MAIL (#477) — matching only.
         // Its track is kept only when the sender or the number settled it, never from words alone.
-        const keptNumbers = match.solid
+        const keptNumbers = match.solid && mayKeepNumbersFrom(message.rawSearchText, match.project, officeStreetLines(db, sourceOrgId))
           ? keepEmailSeenRecordNumbers(db, {
             projectId: match.project.id,
             orgId: sourceOrgId,
