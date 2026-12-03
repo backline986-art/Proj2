@@ -3403,6 +3403,12 @@ export type MboxEmailBucket =
   /** A stop for a person (#427): the application withdrawn / cancelled / void, an inspection
    *  failed, or the permit expiring. Never a positive reading. */
   | "stop_notice"
+  /** The agency is waiting on the applicant (#498): "Action Required", "returned to you", "Step
+   *  Blocked". A person checks; never a positive reading. */
+  | "applicant_action"
+  /** An agency, permit-platform or utility notice no rule could sort (#498): a person opens it.
+   *  Never dropped as not relevant, never a positive reading. */
+  | "agency_notice_unsorted"
   | "spam_irrelevant";
 
 export interface MboxExtractedLearningRecord {

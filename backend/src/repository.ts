@@ -175,6 +175,7 @@ import {
   importMboxKnowledgeFromFile,
   type MboxImportOptions,
   classifyMboxMessages,
+  knowledgePortalHosts,
   emailAsksForInformation,
   emailOwesOrWarns,
   MBOX_RECEIPT_STATUS_LABEL,
@@ -1349,7 +1350,7 @@ const FEE_REQUESTED_LABEL = "Fee requested";
 
 function outcomeFromEmailBucket(bucket: EmailProjectMatch["emailBucket"]): PermitCheckOutcome {
   if (bucket === "permit_correction" || bucket === "nem_correction" || bucket === "missing_info_request") return "correction_flagged";
-  if (bucket === "fee_request" || bucket === "stop_notice") return "needs_human_review";
+  if (bucket === "fee_request" || bucket === "stop_notice" || bucket === "applicant_action" || bucket === "agency_notice_unsorted") return "needs_human_review";
   if (bucket === "permit_approval" || bucket === "nem_approval" || bucket === "inspection_final_notice") return "ready_for_issue";
   return "no_change";
 }
@@ -4486,7 +4487,7 @@ function timelineSeverityForPermit(outcome: PermitCheckOutcome): ProjectTimeline
 
 function timelineSeverityForEmail(bucket: EmailProjectMatch["emailBucket"]): ProjectTimelineEvent["severity"] {
   if (bucket === "permit_correction" || bucket === "nem_correction" || bucket === "stop_notice") return "blocker";
-  if (bucket === "missing_info_request" || bucket === "fee_request") return "warning";
+  if (bucket === "missing_info_request" || bucket === "fee_request" || bucket === "applicant_action" || bucket === "agency_notice_unsorted") return "warning";
   if (bucket === "permit_approval" || bucket === "nem_approval" || bucket === "inspection_final_notice") return "pass";
   return "info";
 }
@@ -5007,6 +5008,16 @@ export function emailStatusText(message: ClassifiedMboxMessage): string {
   // classifier knows (permitMonitor.stopNoticeOf); a receipt says "received … in review".
   const stop = message.record.type === "stop_notice";
   const receipt = message.record.type === "status_update" && message.record.statusLabel === MBOX_RECEIPT_STATUS_LABEL;
+  // THE AGENCY WAITS ON THE APPLICANT, OR NO RULE SORTED THE NOTICE (#498): read as the bucket found,
+  // in words the reading classifier knows (actionNeededPattern's "pending applicant"; for an unsorted
+  // notice, words no rule reads, so it lands as needs_human_review). Never re-read from the body: an
+  // "Action Required" notice that quotes "approved" or "returned" must not read as either.
+  if (message.record.type === "applicant_action") {
+    return "Agency notice: pending applicant (the agency waits on the applicant, or set a deadline).";
+  }
+  if (message.record.type === "agency_notice_unsorted") {
+    return "Agency notice that no rule sorted: a person opens it.";
+  }
   if (stop || receipt) {
     return [
       // A stop's label is a NOTICE line, not a "Status:" field: a labelled status is read for a stop
@@ -5140,6 +5151,8 @@ export async function runEmailTracker(
         defaultState: text(source.default_state),
         defaultAhj: text(source.default_ahj),
         defaultUtility: text(source.default_utility),
+        // Mail from a host a knowledge row files at is a notice sender: unsorted, it goes to a person (#498).
+        knownSenderHosts: knowledgePortalHosts(db),
       });
       messageCount = classified.messages.length;
       result.messagesScanned += messageCount;
