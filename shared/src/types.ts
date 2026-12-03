@@ -3403,6 +3403,12 @@ export type MboxEmailBucket =
   /** A stop for a person (#427): the application withdrawn / cancelled / void, an inspection
    *  failed, or the permit expiring. Never a positive reading. */
   | "stop_notice"
+  /** The agency is waiting on the applicant (#498): "Action Required", "returned to you", "Step
+   *  Blocked". A person checks; never a positive reading. */
+  | "applicant_action"
+  /** An agency, permit-platform or utility notice no rule could sort (#498): a person opens it.
+   *  Never dropped as not relevant, never a positive reading. */
+  | "agency_notice_unsorted"
   | "spam_irrelevant";
 
 export interface MboxExtractedLearningRecord {
@@ -3531,6 +3537,33 @@ export interface EmailSeenRecordNumber {
   seenAt: string;
 }
 
+/** MAIL THAT MATCHED NO JOB (#474): a message the tracker read and attached to nothing, waiting on a
+ *  person to attach it to a job or mark it not a job — and retried when a job gains a record number
+ *  or an address. Org-scoped (rule 6). */
+export interface EmailUnmatchedMessage {
+  id: string;
+  sourceLabel: string;
+  sender: string;
+  subject: string;
+  occurredAt: string;
+  emailBucket: string;
+  workflow: string;
+  /** What the status reading would say ("Correction flagged", "In review"…). */
+  reading: string;
+  /** The identifiers the email names: labelled record numbers and street lines. */
+  identifiers: { recordNumbers: string[]; streetLines: string[] };
+  /** Why it matched no job, in a sentence. */
+  reason: string;
+  /** Jobs it matched equally well (a tie), if any. */
+  candidates: Array<{ projectId: string; label: string }>;
+  status: "waiting" | "attached" | "not_a_job";
+  projectId: string | null;
+  resolvedBy: string;
+  resolvedAt: string;
+  lastTriedAt: string;
+  createdAt: string;
+}
+
 export interface EmailTrackerRunResult {
   sourcesChecked: number;
   messagesScanned: number;
@@ -3542,6 +3575,9 @@ export interface EmailTrackerRunResult {
   /** Of the unmatched: emails two or more jobs matched equally well (#475 / #476) — attached to
    *  none, each candidate job shown a review item naming the others. Optional: older callers. */
   ambiguousMessages?: number;
+  /** Waiting unmatched mail (#474) attached on this run's retry because a job gained a number or
+   *  an address. Counted in projectMatches too. Optional: older callers. */
+  retriedAttached?: number;
   sourceErrors: string[];
   matches: EmailProjectMatch[];
 }
@@ -4364,8 +4400,17 @@ export interface PublicProjectStatusPayload {
   /** Filed → issued/approved → installed → final → PTO, one row per step (#497). */
   timeline: ClientTimeline;
   tracks: PublicStatusTrack[];
+  /** Required filings that have not gone in yet and so have no row in `tracks` (clientPortal.
+   *  pendingFilingsFor): the "N of M filings done" count names them, so the page lists them too. */
+  pendingFilings?: PublicPendingFiling[];
   history: PublicStatusHistoryEntry[];
   submissions: Array<{ type: string; status: string; submittedAt: string | null }>;
+}
+
+/** A required filing with nothing filed yet: its name and a fixed client line. */
+export interface PublicPendingFiling {
+  label: string;
+  detail: string;
 }
 
 /** Where an extracted value came from — shown to the PM to verify accuracy. */

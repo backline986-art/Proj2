@@ -225,7 +225,7 @@ export async function verifyFilledForm(
         continue;
       }
       if (!report.provider && typeof raw?.provider === "string") report.provider = raw.provider;
-      if (raw?.provider === "stub") { notChecked("not checked: no vision model is configured on this install (ANTHROPIC_API_KEY)"); continue; }
+      if (raw?.provider === "stub") { notChecked("not checked: no vision model is configured on this install"); continue; }
       report.calls++;
       report.checkedPages.push(page);
       const cmp = compareReadBack(page, want, parseReadEntries(raw));

@@ -41,28 +41,28 @@
     .ff2-top .button { white-space: nowrap; }
     @media (max-width: 560px) { .ff2-top { padding: 10px 16px; } .ff2-brand > span { display: none; } }
 
+    /* TWO DELIBERATE ROWS, not one row that wraps wherever it runs out: the first gets a form in
+       (upload, link, lookup, batch, templates); the second is about the form on screen (how a click
+       places a value on the left, Verify and Download on the right). Under them, the status line,
+       full width and wrapping, so no message is cut off. */
     .ff2-bar {
       position: sticky; top: 0; z-index: 20; background: var(--bg);
-      border-bottom: 1px solid var(--line); padding: 12px 20px;
-      display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+      border-bottom: 1px solid var(--line); padding: 10px 20px 10px;
+      display: flex; flex-direction: column; gap: 8px;
     }
-    .ff2-bar h1 { font-size: var(--text-sm); font-weight: 700; letter-spacing: -.01em; margin-right: 6px; }
-    .ff2-bar .spacer { flex: 1; }
+    .ff2-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .ff2-row .spacer { flex: 1; }
     .ff2-bar .hint { font-size: var(--text-xs); color: var(--muted); }
+    .ff2-bar .mode-label { font-size: var(--text-xs); font-weight: 600; color: var(--muted); }
     .ff2-bar .button, .ff2-bar button { min-height: 34px; font-size: var(--text-xs); }
-    /* setStatus() assigns className outright, so this is styled BY ID. The old
-       120px floor was enough on its own to wrap the toolbar onto a second row at
-       1440, stranding "Download filled PDF" under everything else. */
-    /* Bounded: a long status ("Loaded · auto-fill or click to add values") pushed the bar wider
-       than a phone. The full text is in title=. */
-    #ff2status { font-size: var(--text-xs); color: var(--muted); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    #ff2status.error { color: var(--danger); } #ff2status.ok { color: var(--primary); }
-    /* The instructional hints are the first thing worth losing when the toolbar
-       runs out of room; the controls are not. Measured at 1440 (the laptop this
-       is used on): with the hints up, "Download filled PDF" wrapped to a second
-       row on its own, which is the worst place for the one button that produces
-       the output. The segmented Text / ✓ Check control says what "Placing:" said. */
-    @media (max-width: 1520px) { .ff2-bar .hint { display: none; } }
+    .ff2-bar input#ff2url { width: 200px; min-height: 34px; padding: 7px 9px; border: 1px solid var(--input); border-radius: var(--radius-sm); font: inherit; font-size: var(--text-xs); background: var(--card); color: var(--text); }
+    /* setStatus() assigns className outright, so this is styled BY ID: a chip, like credentials.html's. */
+    #ff2status { font-size: var(--text-xs); color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+    #ff2status:empty { display: none; }
+    #ff2status.error, #ff2status.ok { align-self: flex-start; padding: 5px 10px; border-radius: var(--radius-sm); font-weight: 600; }
+    #ff2status.error { color: oklch(45% .18 27); background: color-mix(in oklab, var(--danger) 10%, var(--card)); }
+    #ff2status.ok { color: var(--primary-strong); background: color-mix(in oklab, var(--accent) 45%, var(--card)); }
+    @media (max-width: 760px) { .ff2-bar .hint { display: none; } .ff2-bar input#ff2url { flex: 1 1 140px; width: auto; } }
 
     .ff2-eyebrow { font-size: 10px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--primary); }
 
@@ -71,28 +71,70 @@
        wider than the stage from being clipped on its left edge. */
     .ff2-stage { padding: 28px 20px 60px; display: flex; flex-direction: column; align-items: safe center; gap: 20px; max-width: 100%; overflow-x: auto; }
     .ff2-page { flex: none; }
-    #ff2lookup { flex-wrap: wrap; }
-    #ff2lookup input, #ff2lookup select { max-width: 100%; }
-    #ff2autoNote { margin-left: 12px; }
-    /* Batch fill: every control the same height, so the labels share one baseline. */
-    #ff2batch label { white-space: nowrap; }
-    #ff2batch .bx-col { min-height: 34px; min-width: 120px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; font: inherit; font-weight: 400; background: var(--card); color: var(--text); }
-    #ff2batch label input { min-height: 34px; box-sizing: border-box; }
+    /* The lookup and batch panels share the data panel's label and input look. */
+    .ff2-panel { background: var(--surface); border-bottom: 1px solid var(--line); padding: 14px 20px; }
+    .ff2-panel[hidden] { display: none; }
+    .ff2-panel .ff2-panel-lede { font-size: var(--text-sm); color: var(--muted); margin: 0 0 10px; }
+    .ff2-panel .controls { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+    .ff2-panel label { display: flex; flex-direction: column; gap: 5px; font-size: var(--text-xs); font-weight: 600; color: var(--muted); }
+    .ff2-panel input, .ff2-panel select, .ff2-panel textarea {
+      min-height: 36px; padding: 7px 10px; border: 1px solid var(--input); border-radius: var(--radius-sm);
+      font: inherit; font-size: var(--text-sm); font-weight: 400; background: var(--card); color: var(--text); max-width: 100%;
+    }
+    .ff2-panel textarea { width: 100%; height: 90px; font-family: var(--font-mono); font-size: 12px; }
+    .ff2-panel input:focus, .ff2-panel select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent); }
+    .ff2-panel .bx-col { min-width: 130px; }
+    .ff2-msg { font-size: var(--text-xs); font-weight: 600; margin-top: 8px; }
+    .ff2-msg:empty { display: none; }
+    .ff2-msg.error { color: oklch(45% .18 27); }
+    .ff2-msg.ok { color: var(--primary-strong); }
+    .ff2-results { list-style: none; margin: 8px 0 0; padding: 0; max-height: 160px; overflow: auto; display: grid; gap: 4px; font-size: var(--text-xs); }
+    .ff2-results li { padding: 4px 8px; border-radius: var(--radius-sm); }
+    .ff2-results li.ok { background: color-mix(in oklab, var(--accent) 40%, var(--card)); color: var(--primary-strong); }
+    .ff2-results li.error { background: color-mix(in oklab, var(--danger) 10%, var(--card)); color: oklch(45% .18 27); }
+    #ff2autoNote { display: block; margin: 8px 0 0; font-size: var(--text-xs); color: var(--muted); }
+    #ff2autoNote[hidden] { display: none; }
     .ff2-page { position: relative; box-shadow: var(--shadow); border: 1px solid var(--border); background: #fff; border-radius: var(--radius-sm); overflow: hidden; }
     .ff2-page canvas { display: block; }
+    /* A placed value sits on an OPAQUE chip, so the form's own underline no longer strikes it
+       through; its size box and remove button show only while it is hovered or being edited. */
     .ff2-field {
       position: absolute; display: flex; align-items: stretch;
-      background: color-mix(in srgb, var(--primary) 7%, transparent);
+      background: color-mix(in srgb, var(--primary) 7%, #fff);
       border: 1px solid var(--primary); border-radius: 3px;
     }
     .ff2-field .grip { cursor: move; padding: 0 4px; display: flex; align-items: center; background: var(--primary); color: var(--primary-foreground); font-size: 10px; user-select: none; }
     .ff2-field input.val { border: 0; background: transparent; padding: 1px 4px; font-family: Helvetica, Arial, sans-serif; color: #111; min-width: 40px; outline: none; }
-    .ff2-field .del { cursor: pointer; padding: 0 4px; color: var(--danger); font-weight: 700; display: flex; align-items: center; }
-    .ff2-field input.size { width: 34px; border: 0; border-left: 1px solid color-mix(in srgb, var(--primary) 30%, transparent); background: transparent; padding: 1px 2px; text-align: center; font-size: 11px; color: #444; outline: none; }
+    .ff2-field .del { cursor: pointer; width: 20px; min-width: 20px; justify-content: center; color: var(--danger); font-weight: 700; display: none; align-items: center; background: #fff; }
+    .ff2-field input.size { display: none; width: 34px; border: 0; border-left: 1px solid color-mix(in srgb, var(--primary) 30%, transparent); background: #fff; padding: 1px 2px; text-align: center; font-size: 11px; color: #444; outline: none; }
+    .ff2-field:hover .del, .ff2-field:focus-within .del { display: flex; }
+    .ff2-field:hover input.size, .ff2-field:focus-within input.size { display: block; }
+    @media (hover: none) { .ff2-field .del { display: flex; } }
 
     .ff2-seg { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
     .ff2-seg button { border: 0; border-radius: 0; min-height: 30px; background: var(--card); color: var(--text); padding: 4px 11px; font: inherit; font-size: var(--text-xs); font-weight: 600; cursor: pointer; }
+    .ff2-seg button:hover { background: var(--surface-2); }
     .ff2-seg button.active { background: var(--primary); color: var(--primary-foreground); }
+    /* The vision read-back report. */
+    #ff2verifyOut { background: var(--surface); border-bottom: 1px solid var(--line); padding: 12px 20px; font-size: var(--text-xs); }
+    #ff2verifyOut[hidden] { display: none; }
+    #ff2verifyOut .tbl { overflow-x: auto; max-width: 100%; }
+    #ff2verifyOut table { border-collapse: collapse; width: 100%; min-width: 520px; }
+    #ff2verifyOut th, #ff2verifyOut td { text-align: left; padding: 6px 8px; border-top: 1px solid var(--line); vertical-align: top; }
+    #ff2verifyOut th { color: var(--muted); font-weight: 600; border-top: 0; }
+    .vbadge { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; white-space: nowrap; border: 1px solid var(--border); background: var(--surface-2); color: var(--muted); }
+    .vbadge.good { background: color-mix(in oklab, var(--accent) 40%, var(--card)); color: var(--primary-strong); border-color: transparent; }
+    .vbadge.warn { background: color-mix(in oklab, var(--warning) 14%, var(--card)); color: oklch(38% .12 68); border-color: transparent; }
+    .vbadge.bad { background: color-mix(in oklab, var(--danger) 10%, var(--card)); color: oklch(45% .18 27); border-color: transparent; }
+    /* The empty stage is the drop target for the first form. */
+    .ff2-drop { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 6px; width: min(560px, 100%); min-height: 220px; margin: 30px auto 0; padding: 24px; border: 1.5px dashed color-mix(in oklab, var(--muted) 45%, var(--line)); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text); cursor: pointer; transition: background .15s, border-color .15s; }
+    .ff2-drop:hover { border-color: var(--primary); }
+    .ff2-drop:focus-visible { outline: none; border-color: var(--primary); box-shadow: var(--focus-ring); }
+    .ff2-drop.over { border-color: var(--primary); border-style: solid; border-width: 2px; background: color-mix(in oklab, var(--primary) 12%, var(--surface)); }
+    .ff2-drop svg { color: var(--primary); margin-bottom: 4px; }
+    .ff2-drop .big { font-size: 15px; font-weight: 600; }
+    .ff2-drop .big u { color: var(--primary); text-decoration: none; border-bottom: 1px solid currentColor; }
+    .ff2-drop .small { font-size: 12px; color: var(--muted); }
 
     .ff2-data { background: var(--card); border-bottom: 1px solid var(--line); padding: 18px 20px; }
     .ff2-data-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px 14px; margin-bottom: 14px; }
@@ -108,8 +150,6 @@
     }
     ::placeholder { color: color-mix(in oklab, var(--muted) 70%, transparent); }
 
-    .ff2-empty { color: var(--muted); font-size: var(--text-sm); line-height: 1.7; padding: 70px 20px; text-align: center; max-width: 460px; }
-    .ff2-empty code { background: var(--surface-2); border: 1px solid var(--border); padding: 1px 6px; border-radius: 4px; font-family: var(--font-mono); font-size: var(--text-xs); }
   </style>
 </head>
 <body>
@@ -124,84 +164,90 @@
     <a class="button ghost" href="/dashboard">&#8592; Dashboard</a>
   </header>
   <div class="ff2-bar">
-    <h1>Form filler</h1>
-    <label class="button primary" style="margin:0"><input type="file" id="ff2file" accept=".pdf,.docx,.doc,application/pdf" hidden />Upload form</label>
-    <input id="ff2url" placeholder="…or paste a form URL" style="width:180px;padding:7px 9px;border:1px solid var(--line);border-radius:6px;font:inherit" />
-    <button class="secondary" id="ff2fetch">Fetch</button>
-    <button class="secondary" id="ff2lookupBtn" title="Look up the form from the AHJ's website">Look up form ▾</button>
-    <button class="secondary" id="ff2batchBtn" title="Fill many forms from pasted rows">Batch ▾</button>
-    <button class="secondary" id="ff2tplSave" disabled>Save field template</button>
-    <label class="button secondary" style="margin:0"><input type="file" id="ff2tplLoad" accept="application/json,.json" hidden />Load template</label>
-    <div class="spacer"></div>
-    <span class="hint">Placing:</span>
-    <div id="ff2mode" class="ff2-seg">
-      <button data-mode="text" class="active">Text</button>
-      <button data-mode="check">✓ Check</button>
+    <div class="ff2-row">
+      <label class="button primary" style="margin:0" tabindex="0" id="ff2fileBtn"><input type="file" id="ff2file" accept=".pdf,.docx,.doc,application/pdf" hidden />Upload form</label>
+      <input id="ff2url" placeholder="…or paste a form link" aria-label="Form link" />
+      <button class="secondary" id="ff2fetch">Fetch</button>
+      <button class="secondary" id="ff2lookupBtn" title="Look up the form on the jurisdiction's website" aria-expanded="false">Look up form ▾</button>
+      <button class="secondary" id="ff2batchBtn" title="Fill many forms from pasted rows" aria-expanded="false">Batch ▾</button>
+      <div class="spacer"></div>
+      <button class="secondary" id="ff2tplSave" disabled>Save field template</button>
+      <label class="button secondary" style="margin:0" tabindex="0" id="ff2tplBtn"><input type="file" id="ff2tplLoad" accept="application/json,.json" hidden />Load template</label>
     </div>
-    <span class="hint">click a page to add · drag ⠿ to move</span>
-    <span id="ff2status">No form loaded</span>
-    <button class="secondary" id="ff2verify" disabled title="Read the filled form back with vision: one call per page, reports only">Verify fill with vision</button>
-    <button class="primary" id="ff2download" disabled>Download filled PDF</button>
+    <div class="ff2-row">
+      <span class="mode-label" id="ff2modeLabel">Click to place:</span>
+      <div id="ff2mode" class="ff2-seg" role="group" aria-labelledby="ff2modeLabel">
+        <button data-mode="text" class="active">Text</button>
+        <button data-mode="check">✓ Check</button>
+      </div>
+      <span class="hint">click the form to add a value · drag ⠿ to move it</span>
+      <div class="spacer"></div>
+      <button class="secondary" id="ff2verify" disabled title="Read the filled form back with vision: one call per page, reports only">Verify fill with vision</button>
+      <button class="primary" id="ff2download" disabled>Download filled PDF</button>
+    </div>
+    <div id="ff2status" role="status"></div>
   </div>
-  <div id="ff2verifyOut" style="display:none;background:var(--surface);border-bottom:1px solid var(--line);padding:12px 18px;font-size:var(--text-xs)"></div>
+  <div id="ff2verifyOut" hidden></div>
 
-  <div id="ff2lookup" style="display:none;background:var(--surface);border-bottom:1px solid var(--line);padding:10px 18px;align-items:center;gap:8px">
-    <span class="hint">Look up the blank form from the AHJ site:</span>
-    <input id="lk_ahj" placeholder="AHJ (e.g. Springfield)" style="padding:7px 9px;border:1px solid var(--line);border-radius:6px;font:inherit" />
-    <input id="lk_state" placeholder="State" maxlength="2" style="width:60px;padding:7px 9px;border:1px solid var(--line);border-radius:6px;font:inherit" />
-    <select id="lk_type" style="padding:7px 9px;border:1px solid var(--line);border-radius:6px;font:inherit">
-      <option value="">Any form</option><option value="refund">Refund request</option>
-      <option value="permit_application">Permit application</option><option value="utility_application">Interconnection</option>
-    </select>
-    <button class="primary" id="ff2lookupGo">Find &amp; load</button>
-    <span class="hint">Searches the AHJ's website</span>
+  <div id="ff2lookup" class="ff2-panel" hidden>
+    <p class="ff2-panel-lede">Look up the blank form on the jurisdiction’s website.</p>
+    <div class="controls">
+      <label>Jurisdiction<input id="lk_ahj" placeholder="e.g. Springfield" /></label>
+      <label>State<input id="lk_state" placeholder="ST" maxlength="2" style="width:64px" /></label>
+      <label>Form<select id="lk_type">
+        <option value="">Any form</option><option value="refund">Refund request</option>
+        <option value="permit_application">Permit application</option><option value="utility_application">Interconnection</option>
+      </select></label>
+      <button class="primary" id="ff2lookupGo">Find &amp; load</button>
+    </div>
+    <div class="ff2-msg" id="lk_msg" role="alert"></div>
   </div>
 
-  <div id="ff2batch" style="display:none;background:var(--surface);border-bottom:1px solid var(--line);padding:14px 18px">
-    <div class="ff2-eyebrow" style="margin-bottom:8px">Batch fill</div><div style="font-size:var(--text-sm);color:var(--muted);margin-bottom:10px">Paste rows from your spreadsheet (tab-separated).</div>
-    <textarea id="bx_rows" placeholder="10001&#9;Jane Example&#9;&#9;123 Example St, Springfield, WA, 98000&#9;…&#9;https://example.gov/forms/request-form.pdf" style="width:100%;height:90px;border:1px solid var(--line);border-radius:6px;padding:8px;font-family:monospace;font-size:12px"></textarea>
-    <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-top:10px">
-      <label style="font-size:11px;font-weight:700;display:flex;flex-direction:column;gap:3px">Requester (all rows)<input id="bx_requester" placeholder="Your company name" style="padding:7px 9px;border:1px solid var(--line);border-radius:6px;font:inherit;font-weight:400" /></label>
-      <label style="font-size:11px;font-weight:700;display:flex;flex-direction:column;gap:3px">Form URL column<select id="bx_url" class="bx-col"></select></label>
-      <label style="font-size:11px;font-weight:700;display:flex;flex-direction:column;gap:3px">Project address column<select id="bx_addr" class="bx-col"></select></label>
-      <label style="font-size:11px;font-weight:700;display:flex;flex-direction:column;gap:3px">Permit # column<select id="bx_permit" class="bx-col"></select></label>
-      <label style="font-size:11px;font-weight:700;display:flex;flex-direction:column;gap:3px">Reason column<select id="bx_reasonCol" class="bx-col"></select></label>
-      <label style="font-size:11px;font-weight:700;display:flex;flex-direction:column;gap:3px">…or reason for all<input id="bx_reason" placeholder="e.g. Permit canceled" style="padding:7px 9px;border:1px solid var(--line);border-radius:6px;font:inherit;font-weight:400" /></label>
+  <div id="ff2batch" class="ff2-panel" hidden>
+    <div class="ff2-eyebrow" style="margin-bottom:8px">Batch fill</div>
+    <p class="ff2-panel-lede">Paste rows from your spreadsheet (tab-separated).</p>
+    <textarea id="bx_rows" aria-label="Rows to fill" placeholder="10001&#9;Jane Example&#9;&#9;123 Example St, Springfield, WA, 98000&#9;…&#9;https://example.gov/forms/request-form.pdf"></textarea>
+    <div class="controls" style="margin-top:10px">
+      <label>Requester (all rows)<input id="bx_requester" placeholder="Your company name" /></label>
+      <label>Form link column<select id="bx_url" class="bx-col"></select></label>
+      <label>Project address column<select id="bx_addr" class="bx-col"></select></label>
+      <label>Permit # column<select id="bx_permit" class="bx-col"></select></label>
+      <label>Reason column<select id="bx_reasonCol" class="bx-col"></select></label>
+      <label>…or one reason for all<input id="bx_reason" placeholder="e.g. Permit canceled" /></label>
       <button class="primary" id="bx_run">Fill all → download ZIP</button>
     </div>
-    <div id="bx_status" style="font-size:12px;margin-top:8px;color:var(--muted,#778)"></div>
-    <div id="bx_results" style="font-size:12px;margin-top:6px;max-height:160px;overflow:auto"></div>
+    <div class="ff2-msg" id="bx_status" role="status"></div>
+    <ul class="ff2-results" id="bx_results"></ul>
   </div>
 
   <div class="ff2-data" id="ff2data">
     <div class="ff2-data-grid">
       <label>Name<input id="d_name" placeholder="Full name" /></label>
-      <label>Permit #<input id="d_permitNumber" placeholder="e.g. permit number" /></label>
+      <label>Permit #<input id="d_permitNumber" placeholder="e.g. B-26-0412" /></label>
       <label>Project address<input id="d_street" placeholder="e.g. 123 Example St" /></label>
       <label>City<input id="d_city" /></label>
       <label>State<input id="d_state" maxlength="2" /></label>
       <label>ZIP<input id="d_zip" /></label>
       <label>Date<input id="d_date" placeholder="MM/DD/YYYY" /></label>
     </div>
-    <div class="ff2-eyebrow" style="margin:4px 0 10px">Company boilerplate — applied to every form</div>
+    <div class="ff2-eyebrow" style="margin:4px 0 10px">Your company details (used on every form)</div>
     <div class="ff2-data-grid">
-      <label>Installer / company<input id="d_installer" placeholder="Your company LLC" /></label>
-      <label>Mailing address<input id="d_mailingAddress" placeholder="Company mailing address" /></label>
+      <label>Installer / company<input id="d_installer" placeholder="Company name" /></label>
+      <label>Mailing address<input id="d_mailingAddress" placeholder="Street, city" /></label>
       <label>Phone<input id="d_phone" placeholder="(555) 555-5555" /></label>
-      <label>Email<input id="d_email" type="email" placeholder="permits@yourcompany.com" /></label>
-      <label>Reason<input id="d_reason" placeholder="e.g. Project cancellation" /></label>
+      <label>Email<input id="d_email" type="email" placeholder="you@company.com" /></label>
+      <label>Reason<input id="d_reason" placeholder="e.g. Cancelled" /></label>
     </div>
     <button class="primary" id="ff2auto" disabled>Auto-fill from my data →</button>
-    <span class="hint" id="ff2autoNote">Upload a form, then auto-fill. Fillable forms fill instantly; flat forms drop draggable values to review.</span>
+    <span id="ff2autoNote">Upload a form, then auto-fill. Fillable forms fill at once; on a flat form the values land as boxes you can drag.</span>
   </div>
 
   <div class="ff2-stage" id="ff2stage">
-    <div class="ff2-empty">
-      Upload a blank AHJ/utility form to begin. PDFs open directly; a <code>.docx</code>
-      (like a county refund request) is converted to PDF automatically. Then click
-      anywhere on the form to drop a value, type it, and drag it into place. Save a
-      field template to reuse the same layout on the next form of that type.
-    </div>
+    <label class="ff2-drop" id="ff2drop" for="ff2file" tabindex="0" aria-label="Upload a blank form: drop it here or browse">
+      <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+      <span class="big">Drop a blank form here or <u>browse</u></span>
+      <span class="small">PDF or Word (.docx). Then click the form to place each value.</span>
+    </label>
   </div>
 
   <!-- pdf.js from /vendor (pinned, see vendor/VERSIONS.json): no internet needed to preview a form. -->
@@ -243,11 +289,33 @@
       document.getElementById("ff2verify").disabled = false;
       document.getElementById("ff2tplSave").disabled = false;
       document.getElementById("ff2auto").disabled = false;
-      setStatus("Loaded · auto-fill or click to add values", "ok");
+      document.getElementById("ff2autoNote").hidden = true;
+      setStatus("Form loaded. Auto-fill it from your details, or click the form to add values.", "ok");
     }
 
-    document.getElementById("ff2file").addEventListener("change", async (e) => {
-      const file = e.target.files[0]; if (!file) return;
+    // The toolbar's file buttons are labels around hidden inputs: Tab reaches them, and Enter or
+    // Space opens the picker, as on the client portal's upload boxes.
+    for (const id of ["ff2fileBtn", "ff2tplBtn", "ff2drop"]) {
+      const lab = document.getElementById(id);
+      lab.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        document.getElementById(id === "ff2tplBtn" ? "ff2tplLoad" : "ff2file").click();
+      });
+    }
+    // The empty stage takes a dropped form.
+    {
+      const drop = document.getElementById("ff2drop");
+      drop.addEventListener("dragenter", (e) => { e.preventDefault(); drop.classList.add("over"); });
+      drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+      drop.addEventListener("dragleave", (e) => { if (!drop.contains(e.relatedTarget)) drop.classList.remove("over"); });
+      drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); openFile(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]); });
+    }
+
+    document.getElementById("ff2file").addEventListener("change", (e) => { openFile(e.target.files[0]); e.target.value = ""; });
+    async function openFile(file) {
+      if (!file) return;
+      if (!/\.(pdf|docx?)$/i.test(file.name) && file.type !== "application/pdf") { setStatus("That isn’t a PDF or Word file. Choose the blank form as a PDF or .docx.", "error"); return; }
       try {
         let bytes = new Uint8Array(await file.arrayBuffer());
         if (/\.docx?$/i.test(file.name) && bytes[0] !== 0x25) { // not already a PDF
@@ -257,36 +325,42 @@
             headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
             body: bytes,
           });
-          if (!res.ok) { const j = await res.json().catch(() => ({})); setStatus(j.error || "Conversion failed — save as PDF and retry.", "error"); return; }
+          if (!res.ok) { setStatus("That Word file couldn’t be turned into a PDF. Save it as a PDF and upload that.", "error"); return; }
           bytes = new Uint8Array(await res.arrayBuffer());
         }
         await loadForm(bytes);
-      } catch (err) { setStatus("Load error: " + err.message, "error"); }
-    });
+      } catch (err) { setStatus("That file couldn’t be opened as a form. Check it is a PDF or .docx and try again.", "error"); }
+    }
 
-    // Fetch a form from a pasted URL (server-side, dodges CORS).
+    // Fetch a form from a pasted URL (server-side, dodges CORS). The server's reason ("No usable
+    // response from …: fetch failed") is for us; the person reads what to do next.
     document.getElementById("ff2fetch").addEventListener("click", async () => {
       const url = document.getElementById("ff2url").value.trim();
-      if (!url) { setStatus("Paste a form URL first.", "error"); return; }
-      setStatus("Fetching form…");
+      if (!url) { setStatus("Paste the form’s link first.", "error"); document.getElementById("ff2url").focus(); return; }
+      setStatus("Fetching the form…");
       try {
         const res = await fetch("/api/tools/form-fill/fetch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) });
-        if (!res.ok) { const j = await res.json().catch(() => ({})); setStatus(j.error || "Fetch failed.", "error"); return; }
+        if (!res.ok) { setStatus("That link didn’t return a PDF. Check the address, or download the form and upload it.", "error"); return; }
         await loadForm(new Uint8Array(await res.arrayBuffer()));
-      } catch (err) { setStatus("Fetch error: " + err.message, "error"); }
+      } catch (err) { setStatus("That link didn’t return a form we could open. Download it and upload the file instead.", "error"); }
     });
 
-    // Toggle the AHJ lookup row.
-    document.getElementById("ff2lookupBtn").addEventListener("click", () => {
-      const el = document.getElementById("ff2lookup");
-      el.style.display = el.style.display === "none" ? "flex" : "none";
-    });
+    // Toggle the lookup and batch panels. Closing one clears what it said.
+    const togglePanel = (btnId, panelId, msgId) => {
+      const btn = document.getElementById(btnId), panel = document.getElementById(panelId);
+      btn.addEventListener("click", () => {
+        panel.hidden = !panel.hidden;
+        btn.setAttribute("aria-expanded", String(!panel.hidden));
+        if (panel.hidden) document.getElementById(msgId).textContent = "";
+        else { const first = panel.querySelector("input, textarea"); if (first) first.focus(); }
+      });
+    };
+    togglePanel("ff2lookupBtn", "ff2lookup", "lk_msg");
+    togglePanel("ff2batchBtn", "ff2batch", "bx_status");
     // ---- Batch fill --------------------------------------------------------
     const bxRowsEl = document.getElementById("bx_rows");
-    document.getElementById("ff2batchBtn").addEventListener("click", () => {
-      const el = document.getElementById("ff2batch");
-      el.style.display = el.style.display === "none" ? "block" : "none";
-    });
+    const bxStatus = (text, kind) => { const s = document.getElementById("bx_status"); s.textContent = text; s.className = "ff2-msg" + (kind ? " " + kind : ""); };
+    bxRowsEl.addEventListener("input", () => bxStatus(""));
     function parseRows() {
       return bxRowsEl.value.split(/\r?\n/).map((l) => l.split("\t")).filter((r) => r.some((c) => c.trim()));
     }
@@ -321,14 +395,14 @@
 
     document.getElementById("bx_run").addEventListener("click", async () => {
       const rows = parseRows();
-      if (!rows.length) { document.getElementById("bx_status").textContent = "Paste some rows first."; return; }
+      if (!rows.length) { bxStatus("Paste some rows first.", "error"); bxRowsEl.focus(); return; }
       const urlCol = +document.getElementById("bx_url").value;
       const addrCol = +document.getElementById("bx_addr").value;
       const permitCol = +document.getElementById("bx_permit").value;
       const reasonCol = +document.getElementById("bx_reasonCol").value;
       const reasonConst = document.getElementById("bx_reason").value.trim();
       const requester = document.getElementById("bx_requester").value.trim();
-      if (urlCol < 0 && !pdfBytes) { document.getElementById("bx_status").textContent = "Pick the Form URL column, or load a form above to use for all rows."; return; }
+      if (urlCol < 0 && !pdfBytes) { bxStatus("Pick the form link column, or load a form above to use for every row.", "error"); return; }
       // Company boilerplate (mailing address, phone, email, installer, reason)
       // from the data panel — applied to every row; per-row columns override.
       const boiler = {};
@@ -344,7 +418,7 @@
         if (reason) data.reason = reason;
         return { url, data, filename: (permitCol >= 0 && r[permitCol] ? r[permitCol].trim() : "") };
       });
-      document.getElementById("bx_status").textContent = `Filling ${payload.length} form(s)…`;
+      bxStatus(`Filling ${payload.length} form${payload.length === 1 ? "" : "s"}…`);
       document.getElementById("bx_results").innerHTML = "";
       // If rows carry no URL, send the currently-loaded form for all of them.
       const body = { rows: payload };
@@ -352,40 +426,46 @@
       try {
         const res = await fetch("/api/tools/form-fill/batch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
         const out = await res.json().catch(() => ({}));
-        if (!res.ok) { document.getElementById("bx_status").textContent = out.error || "Batch failed."; return; }
-        document.getElementById("bx_status").textContent = `Filled ${out.filled}/${out.total}. `;
+        if (!res.ok) { bxStatus(res.status >= 500 ? "The batch failed on our side. Try again in a minute." : (out.error || "The batch failed."), "error"); return; }
+        bxStatus(`Filled ${out.filled} of ${out.total}. `, out.filled ? "ok" : "error");
         if (out.zipBase64) {
           const blob = new Blob([base64ToU8(out.zipBase64)], { type: "application/zip" });
-          const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "filled-forms.zip"; a.textContent = "⬇ Download filled-forms.zip"; a.style.fontWeight = "700";
+          const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "filled-forms.zip"; a.textContent = "Download filled-forms.zip";
+          a.className = "button primary"; a.style.marginLeft = "8px";
           document.getElementById("bx_status").appendChild(a);
         }
-        document.getElementById("bx_results").innerHTML = out.results.map((r) => r.ok
-          ? `<div style="color:var(--success,#1a7f37)">✓ row ${r.index + 1}: ${r.filename} (${r.matched} fields)</div>`
-          : `<div style="color:var(--danger)">✗ row ${r.index + 1}: ${r.error}</div>`).join("");
-      } catch (err) { document.getElementById("bx_status").textContent = "Error: " + err.message; }
+        // Every value from the server is escaped: a file name or an error can carry anything.
+        document.getElementById("bx_results").innerHTML = (out.results || []).map((r) => r.ok
+          ? `<li class="ok">✓ Row ${escHtml(r.index + 1)}: ${escHtml(r.filename)} (${escHtml(r.matched)} fields)</li>`
+          : `<li class="error">✗ Row ${escHtml(r.index + 1)}: ${escHtml(r.error)}</li>`).join("");
+      } catch (err) { bxStatus("Couldn’t reach the server. Check your connection and try again.", "error"); }
     });
 
+    // Lookup messages stay in the lookup panel, beside the field they are about.
+    const lkMsg = (text, kind) => { const m = document.getElementById("lk_msg"); m.textContent = text; m.className = "ff2-msg" + (kind ? " " + kind : ""); };
+    document.getElementById("lk_ahj").addEventListener("input", () => lkMsg(""));
     document.getElementById("ff2lookupGo").addEventListener("click", async () => {
       const ahj = document.getElementById("lk_ahj").value.trim();
-      if (!ahj) { setStatus("Enter the AHJ to look up.", "error"); return; }
-      setStatus("Searching the AHJ site for the form…");
+      if (!ahj) { lkMsg("Enter the jurisdiction to look up.", "error"); document.getElementById("lk_ahj").focus(); return; }
+      lkMsg("Searching the jurisdiction’s website for the form…");
       try {
         const res = await fetch("/api/tools/form-fill/lookup", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ahj, state: document.getElementById("lk_state").value.trim(), formType: document.getElementById("lk_type").value }),
         });
         const out = await res.json().catch(() => ({}));
-        if (!res.ok) { setStatus(out.error || "Lookup failed.", "error"); return; }
+        if (!res.ok) { lkMsg(res.status >= 500 ? "The lookup failed on our side. Try again in a minute." : (out.error || "The lookup failed."), "error"); return; }
         if (out.found) {
           await loadForm(base64ToU8(out.pdfBase64));
+          lkMsg("");
           setStatus(`Loaded “${out.formName || "form"}” from ${out.sourceUrl}`, "ok");
         } else {
           // Couldn't auto-download; surface the links so the operator can grab it.
           const links = (out.candidateUrls || []).concat(out.formsPageUrl ? [out.formsPageUrl] : []);
-          setStatus(links.length ? `Found a page but no direct PDF — open: ${links[0]}` : (out.notes || "No form found."), "error");
+          lkMsg(links.length ? `Found a page but no direct PDF. Its link is in the box above: press Fetch, or open it and download the form.` : (out.notes || "No form was found."), "error");
           if (links[0]) document.getElementById("ff2url").value = links[0];
         }
-      } catch (err) { setStatus("Lookup error: " + err.message, "error"); }
+      } catch (err) { lkMsg("Couldn’t reach the server. Check your connection and try again.", "error"); }
     });
 
     async function renderAll() {
@@ -466,12 +546,12 @@
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ pdfBase64: b64, placements: toPlacements() }),
         });
-        if (!res.ok) { const j = await res.json().catch(() => ({})); setStatus(j.error || "Fill failed.", "error"); return; }
+        if (!res.ok) { const j = await res.json().catch(() => ({})); setStatus(res.status >= 500 ? "The fill failed on our side. Try again in a minute." : (j.error || "The fill failed."), "error"); return; }
         const blob = await res.blob();
         const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "filled-form.pdf"; a.click();
         URL.revokeObjectURL(a.href);
-        setStatus("Downloaded filled PDF", "ok");
-      } catch (err) { setStatus("Error: " + err.message, "error"); }
+        setStatus("Downloaded the filled PDF.", "ok");
+      } catch (err) { setStatus("Couldn’t reach the server. Check your connection and try again.", "error"); }
     });
 
     // "Verify fill with vision" (issue #428): fill exactly what Download would, then read it back —
@@ -480,23 +560,40 @@
     document.getElementById("ff2verify").addEventListener("click", async () => {
       if (!pdfBytes) return;
       const out = document.getElementById("ff2verifyOut");
-      out.style.display = "block"; out.textContent = "Reading the filled form back with vision…";
+      out.hidden = false; out.textContent = "Reading the filled form back with vision…";
       try {
         const filledRes = await fetch("/api/tools/form-fill/fill", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pdfBase64: u8ToBase64(pdfBytes), placements: toPlacements() }) });
-        if (!filledRes.ok) { out.textContent = "Could not build the filled PDF."; return; }
+        if (!filledRes.ok) { out.textContent = "Could not build the filled PDF to check it. Try again."; return; }
         const filled = new Uint8Array(await filledRes.arrayBuffer());
         const placements = fields.filter((f) => f.text.trim()).map((f) => ({ page: f.page, label: f.label || "", text: f.text }));
         const res = await fetch("/api/tools/form-fill/verify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pdfBase64: u8ToBase64(filled), placements }) });
         const r = await res.json().catch(() => ({}));
-        if (!res.ok) { out.textContent = r.error || "Vision check failed."; return; }
-        const rows = (r.rows || []).map((x) => `<tr><td>${escHtml(x.page + 1)}</td><td>${escHtml(x.label || "—")}</td><td>${escHtml(x.intended)}</td><td>${escHtml(x.read || "—")}</td><td>${escHtml(x.readUnder || "—")}</td><td><strong>${escHtml(x.verdict)}</strong></td></tr>`).join("");
-        const extra = (r.unexpected || []).map((u) => `<tr><td>${escHtml(u.page + 1)}</td><td>—</td><td>—</td><td>${escHtml(u.read)}</td><td>${escHtml(u.label || "—")}</td><td><strong>not intended</strong></td></tr>`).join("");
-        const skipped = (r.skippedPages || []).map((p) => `<li>Page ${escHtml(p.page + 1)}: ${escHtml(p.reason)}</li>`).join("");
-        out.innerHTML = `<div class="ff2-eyebrow" style="margin-bottom:6px">Vision read-back · ${escHtml((r.checkedPages || []).length)} page(s), ${escHtml(r.calls || 0)} call(s)</div>`
+        if (!res.ok) { out.textContent = res.status >= 500 ? "The vision check failed on our side. Try again in a minute." : (r.error || "The vision check failed."); return; }
+        const checked = (r.checkedPages || []).length;
+        // No model on this install: one sentence, no table of "not checked" rows, and the button goes.
+        if (!checked && (r.skippedPages || []).some((p) => /no vision model/i.test(String(p.reason || "")))) {
+          out.innerHTML = `<strong>The vision check isn’t available on this install.</strong> Check the filled form by eye before you send it.`;
+          document.getElementById("ff2verify").hidden = true;
+          return;
+        }
+        const verdictBadge = (v) => {
+          const [cls, word] = VERDICT_WORDS[v] || ["", String(v || "")];
+          return `<span class="vbadge ${cls}">${escHtml(word)}</span>`;
+        };
+        const rows = (r.rows || []).map((x) => `<tr><td>${escHtml(x.page + 1)}</td><td>${escHtml(x.label || "—")}</td><td>${escHtml(x.intended)}</td><td>${escHtml(x.read || "—")}</td><td>${escHtml(x.readUnder || "—")}</td><td>${verdictBadge(x.verdict)}</td></tr>`).join("");
+        const extra = (r.unexpected || []).map((u) => `<tr><td>${escHtml(u.page + 1)}</td><td>—</td><td>—</td><td>${escHtml(u.read)}</td><td>${escHtml(u.label || "—")}</td><td><span class="vbadge warn">Not placed by you</span></td></tr>`).join("");
+        const skipped = (r.skippedPages || []).map((p) => `<li>Page ${escHtml(p.page + 1)}: ${escHtml(String(p.reason || "").replace(/^not checked:\s*/i, "not checked, "))}</li>`).join("");
+        out.innerHTML = `<div class="ff2-eyebrow" style="margin-bottom:6px">Vision check · checked ${escHtml(checked)} page${checked === 1 ? "" : "s"}</div>`
           + (skipped ? `<ul style="margin:0 0 6px 18px">${skipped}</ul>` : "")
-          + (rows || extra ? `<table style="border-collapse:collapse;width:100%"><thead><tr><th align="left">Page</th><th align="left">Printed label</th><th align="left">Filled</th><th align="left">Vision read</th><th align="left">Read under</th><th align="left">Verdict</th></tr></thead><tbody>${rows}${extra}</tbody></table>` : "");
-      } catch (err) { out.textContent = "Error: " + err.message; }
+          + (rows || extra ? `<div class="tbl"><table><thead><tr><th>Page</th><th>Printed label</th><th>Filled</th><th>Vision read</th><th>Read under</th><th>Result</th></tr></thead><tbody>${rows}${extra}</tbody></table></div>` : "");
+      } catch (err) { out.textContent = "Couldn’t reach the server for the vision check. Try again."; }
     });
+    // The read-back's verdicts in plain words, coloured like the rest of the tools.
+    const VERDICT_WORDS = {
+      "right": ["good", "Matches"], "wrong box": ["bad", "In the wrong box"], "missing": ["bad", "Not found"],
+      "clipped": ["warn", "Cut off"], "overlapping print": ["warn", "Over printed text"],
+      "read (no intended label)": ["", "Read, no label to compare"], "not checked": ["", "Not checked"],
+    };
 
     // Template = the field layout (page + fractional pos + size + value), reusable
     // across forms of the same type. Values are saved too so recurring text sticks.
@@ -507,12 +604,14 @@
       URL.revokeObjectURL(a.href);
     });
     document.getElementById("ff2tplLoad").addEventListener("change", async (e) => {
-      const file = e.target.files[0]; if (!file || !pdfBytes) { if (!pdfBytes) setStatus("Load a form first.", "error"); return; }
+      const file = e.target.files[0]; e.target.value = "";
+      if (!file || !pdfBytes) { if (!pdfBytes) setStatus("Load a form first, then its template.", "error"); return; }
       try {
         const tpl = JSON.parse(await file.text());
+        if (!Array.isArray(tpl)) throw new Error("not a template");
         for (const f of tpl) if (pageMeta[f.page]) addField(f.page, f.fx, f.fy, f.sizePt || 11, f.text || "");
-        setStatus("Template applied", "ok");
-      } catch (err) { setStatus("Bad template file: " + err.message, "error"); }
+        setStatus("Template applied.", "ok");
+      } catch (err) { setStatus("That isn’t a template file saved from this tool.", "error"); }
     });
 
     // Auto-fill from the data panel. Fillable (AcroForm) forms are filled by field
@@ -527,7 +626,7 @@
     document.getElementById("ff2auto").addEventListener("click", async () => {
       if (!pdfBytes) return;
       const data = collectData();
-      if (!Object.keys(data).length) { setStatus("Enter some data above first.", "error"); return; }
+      if (!Object.keys(data).length) { setStatus("Enter some of your details above first.", "error"); return; }
       setStatus("Auto-filling…");
       try {
         const b64 = u8ToBase64(pdfBytes);
@@ -536,22 +635,24 @@
           body: JSON.stringify({ pdfBase64: b64, data }),
         });
         const out = await res.json().catch(() => ({}));
-        if (!res.ok) { setStatus(out.error || "Auto-fill failed.", "error"); return; }
+        if (!res.ok) { setStatus(res.status >= 500 ? "Auto-fill failed on our side. Try again in a minute." : (out.error || "Auto-fill failed."), "error"); return; }
         if (out.mode === "acroform") {
           // Filled server-side by field name — swap in the filled PDF and re-render.
           pdfBytes = base64ToU8(out.filledBase64);
           await renderAll();
-          const names = out.matched.map((m) => m.key).join(", ");
-          setStatus(`Filled ${out.matched.length} field(s): ${names}. Click Download.`, "ok");
+          // Named the way the data panel names them ("Name, Permit #"), not by their keys.
+          const labelOf = (key) => { const inp = document.getElementById("d_" + key); const lab = inp && inp.closest("label"); return lab ? lab.firstChild.textContent.trim() : key; };
+          const names = out.matched.map((m) => labelOf(m.key)).join(", ");
+          setStatus(`Filled ${out.matched.length} field${out.matched.length === 1 ? "" : "s"}: ${names}. Check the form, then Download.`, "ok");
         } else if (out.mode === "overlay") {
           // Flat form: drop the anchored placements as draggable fields to review.
           const pl = out.placements || [];
           for (const p of pl) { const m = pageMeta[p.page]; if (!m) continue; addField(p.page, p.x / m.widthPt, 1 - (p.y + p.size) / m.heightPt, p.size, p.text, p.label); }
-          setStatus(pl.length ? `Placed ${pl.length} value(s) — drag to fine-tune, then Download.` : "No matching labels found — place values manually.", pl.length ? "ok" : "error");
+          setStatus(pl.length ? `Placed ${pl.length} value${pl.length === 1 ? "" : "s"}. Drag any that sit off their line, then Download.` : "No matching labels were found on this form. Click the form to place values yourself.", pl.length ? "ok" : "error");
         } else {
           setStatus(out.message || "Place values manually.", "error");
         }
-      } catch (err) { setStatus("Error: " + err.message, "error"); }
+      } catch (err) { setStatus("Couldn’t reach the server. Check your connection and try again.", "error"); }
     });
   </script>
 </body>

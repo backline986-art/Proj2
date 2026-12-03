@@ -5,7 +5,7 @@
 // vendor's system. The knowledge base often holds nothing there ("<Place> Portal", "Other"). This
 // module keeps that fact, and only that fact:
 //
-//   WHAT IS STORED (agency_notice_systems, migration v97): state, agency, the vendor (a recognised
+//   WHAT IS STORED (agency_notice_systems, migration v98): state, agency, the vendor (a recognised
 //   platform's name, else the vendor's registrable domain), the vendor HOST (the link host, e.g. the
 //   agency's tenant), the MAIL DOMAIN notices come from, counts and first/last seen dates. Never a
 //   message's words, never a name or address of anyone, never a path (a record number lives there).

@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import express, { type NextFunction, type Request, type Response } from "express";
 import cors from "cors";
+import { notFoundPageHtml } from "./notFoundPage";
 import fs from "node:fs";
 import path from "node:path";
 import { applyStateDirEnvDefaults, dbPath as stateDbPath, learnRunsDir, portalProfilesDir } from "./statePaths";
@@ -179,6 +180,9 @@ import {
   syncOperationsPlan,
   updateOperationStep,
   runEmailTracker,
+  listUnmatchedEmails,
+  attachUnmatchedEmail,
+  dismissUnmatchedEmail,
   runProjectWorkflow,
   runPermitChecksNow,
   createRunApproval,
@@ -1053,7 +1057,7 @@ app.post("/api/projects/:id/find-ahj-form", asyncHandler(async (req, res) => {
       // registry) instead of paying for a second one; the audit says so.
       const { ensureAhjFormsForProject } = await import("./ahjFormAuto");
       const all = await ensureAhjFormsForProject(db, llm, detail.project);
-      ensure = all.results[0] ?? { status: "not_found" as const, message: "No forms needed/found." };
+      ensure = all.results[0] ?? { status: "not_found" as const, message: "No form was found for this jurisdiction, and none is listed as required." };
       additional = all.results.slice(1).map((r) => ({ formType: r.formType, status: r.status, message: r.message }));
       joined = all.joined;
     }
@@ -1962,6 +1966,20 @@ app.get("/api/email-tracker", (req, res) => {
 
 app.post("/api/email-tracker/sources", (req, res) => {
   res.status(201).json(configureEmailTrackingSource(db, { ...(req.body || {}), orgId: requestOrg(db, req).id }));
+});
+
+// MAIL THAT MATCHED NO JOB (#474). Rows carry their own org (stamped from the source row); every
+// handler reads through reqOrgFilter and an id outside it is a 404 (unmatchedRowInScope).
+app.get("/api/email-tracker/unmatched", (req, res) => {
+  res.json(listUnmatchedEmails(db, reqOrgFilter(db, req), { status: String(req.query.status || ""), limit: Number(req.query.limit || 100) }));
+});
+app.post("/api/email-tracker/unmatched/:id/attach", asyncHandler(async (req, res) => {
+  const projectId = String((req.body || {}).projectId || "").trim();
+  if (!projectId) throw new HttpError(400, "Choose the job to attach this message to.");
+  res.json(await attachUnmatchedEmail(db, String(req.params.id), projectId, reqOrgFilter(db, req), currentUser(db, req)?.email || "operator"));
+}));
+app.post("/api/email-tracker/unmatched/:id/not-a-job", (req, res) => {
+  res.json(dismissUnmatchedEmail(db, String(req.params.id), reqOrgFilter(db, req), currentUser(db, req)?.email || "operator"));
 });
 
 app.post("/api/email-tracker/run", asyncHandler(async (req, res) => {
@@ -5260,7 +5278,10 @@ app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
     err instanceof HttpError
       ? err
       : bodyParserStatus === 413 || bodyParserType === "entity.too.large"
-        ? new HttpError(413, `Upload is too large. For a big .zip of project PDFs, raise BATCH_ZIP_LIMIT in your .env (default 2gb) or unzip it locally and use the "Scan Folder" path instead. For a big .mbox file, paste its full local path and click Import Path.`)
+        // A client's page (/api/public/*) gets client words; the .env advice is for the operator.
+        ? new HttpError(413, /^\/api\/public\//i.test(req.path)
+          ? "That file is too large to send here. Send a smaller PDF or photo."
+          : `Upload is too large. For a big .zip of project PDFs, raise BATCH_ZIP_LIMIT in your .env (default 2gb) or unzip it locally and use the "Scan Folder" path instead. For a big .mbox file, paste its full local path and click Import Path.`)
         : new HttpError(bodyParserStatus && bodyParserStatus >= 400 && bodyParserStatus < 600 ? bodyParserStatus : 500, err instanceof Error ? err.message : "Unknown error.");
   // 5xx are real bugs — print a copy-pasteable block. 4xx are client errors — one line.
   // A tokenized public path logs with its token masked; a client's onboarding answer (a refusal can
@@ -5273,6 +5294,13 @@ app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
   // limited", "rejected the API key") reaches the dashboard as written; the generic line stands in
   // only when no safe message exists (an uncaught Error's message may carry a path or a stack).
   const operatorFacing = err instanceof HttpError && httpError.details?.operatorFacing === true;
+  // A link opened IN A BROWSER that leads nowhere (a mistyped page, an old reviewer-report link)
+  // gets a branded page, not raw JSON. API callers keep the JSON body.
+  if (httpError.status === 404 && req.method === "GET" && (!/^\/api\//i.test(req.path) || /^\/api\/public\/review\//i.test(req.path))
+    && req.accepts(["json", "html"]) === "html") {
+    res.status(404).type("html").send(notFoundPageHtml(/^\/api\/public\/review\//i.test(req.path)));
+    return;
+  }
   res.status(httpError.status).json({
     error: httpError.status >= 500 && !operatorFacing ? "Internal error. Details are in the server log." : httpError.message,
     details: httpError.details,

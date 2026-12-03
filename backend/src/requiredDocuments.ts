@@ -115,6 +115,12 @@ export interface RequiredDocItem {
    * refuses the filing without it, so the row blocks staging and says "attach it".
    */
   portalRequired?: { line: string };
+  /**
+   * The AHJ takes this application ONLY as answers typed into its portal (no PDF exists): the staged
+   * portal run enters it. Never a file the client owes, so the plan review says it is entered at
+   * staging instead of "not attached" (#513).
+   */
+  enteredInPortal?: boolean;
 }
 
 /** An application/checklist row, which always names its discipline. */
@@ -776,6 +782,7 @@ export function requiredApplicationDocs(
       // refuses until the operator picks). Blocking here too would only replace
       // a precise message with a vaguer one.
       blocking: separate && path !== "unknown" && !buildingPortalOnly,
+      ...(buildingPortalOnly ? { enteredInPortal: true } : {}),
       discipline: combo ? "combo" : "structural",
       // No split, no kind: on a standard (or stamped) structural review there is ONE building
       // application, so the form finder is not steered at "the structural one, not the
@@ -801,6 +808,7 @@ export function requiredApplicationDocs(
         : `${where}'s process profile records that an electrical permit application is required. Confirm it before filing.`) + (electricalPortalOnly ? rowPortalNote("electrical") : ""),
       lane: "permit",
       blocking: separate && !electricalPortalOnly,
+      ...(electricalPortalOnly ? { enteredInPortal: true } : {}),
       discipline: "electrical",
     });
   }
@@ -1675,7 +1683,47 @@ export function owedMissingDocuments(db: AppDb, project: ProjectRecord, inventor
     if (got) acquiredVia.set(d, got);
   }
   const acquiredAtStaging = rest.filter((d) => acquiredVia.has(d));
-  return { owed: rest.filter((d) => !acquiredVia.has(d)), filledAtStaging, acquiredAtStaging, acquiredVia };
+  const owed = rest.filter((d) => !acquiredVia.has(d));
+  // WHY A FORM KEELIX FILLS IS STILL OWED (#513), said on the same object so the plan review and the
+  // gate read one answer. The gate's blocking is unchanged: every row below stays in `owed`.
+  const formHolds = new Map<DocPresence, FormHold>();
+  for (const d of owed) {
+    if (d.lane !== "permit" || !isApplicationFormRow(d)) continue;
+    acq ??= stageAcquisitionFor(db, project);
+    formHolds.set(d, formHoldFor(db, project, d, acq));
+  }
+  return { owed, filledAtStaging, acquiredAtStaging, acquiredVia, formHolds };
+}
+
+/**
+ * WHY STAGE CANNOT PRODUCE A FORM IT FILLS ITSELF, NAMED BY THE INPUT IT LACKS (#513).
+ *  - path_unknown: nothing is acquired or filled until the permit path is set (prepareOfficialDocuments
+ *    returns before filling), so a person picks it.
+ *  - downloads_off: the form HAS a free, model-free source (a curated seed, the state checklist, the
+ *    issuing agency's seed) and only this process's download switch (DOCUMENT_FETCH /
+ *    AHJ_FORM_DOWNLOADS) stops Stage fetching it: the same acquisition plan, read with downloads on. A
+ *    property of the server, never of the plan set, so the plan review says "filled at staging" while
+ *    the gate and prepareSubmission still hold until the form is on file.
+ *  - no_blank: no fillable blank is held and none is known to fetch (or the known one failed recently,
+ *    or the AHJ's search already ran this cooldown), so a person finds or uploads the blank.
+ */
+export interface FormHold {
+  kind: "path_unknown" | "downloads_off" | "no_blank";
+  /** The input Stage lacks, in words. */
+  input: string;
+  /** downloads_off: where Stage fetches it from once downloads are on. */
+  sourceUrl?: string;
+}
+
+function formHoldFor(db: AppDb, project: ProjectRecord, d: DocPresence, acq: StageAcquisition): FormHold {
+  if (acq.path === "unknown") return { kind: "path_unknown", input: "the permit path (Manual entry → Permit path)" };
+  if (!acq.acquires) {
+    // Free sources only: a cited PDF needs the model to map it and research needs a key, so neither is
+    // counted here; this never credits a form only paid work could produce.
+    const free = stageAcquiresForm(db, project, d.docType, d.applicationKind, { ...acq, acquires: true, research: false, researchOpen: false });
+    if (free?.via === "curated") return { kind: "downloads_off", input: "form downloads on this server (switched off)", sourceUrl: free.sourceUrl };
+  }
+  return { kind: "no_blank", input: `a fillable blank of the ${d.label.replace(/, filled$/, "")} (none is held, and none is known to fetch)` };
 }
 
 export interface OwedDocuments {
@@ -1687,6 +1735,9 @@ export interface OwedDocuments {
    *  post-fill count still refuses if that comes back empty. */
   acquiredAtStaging: DocPresence[];
   acquiredVia: Map<DocPresence, StageAcquiredForm>;
+  /** For each OWED form Keelix fills itself (a permit-lane application-family row): why Stage cannot
+   *  produce it now, naming the input (#513). A row a person supplies has no entry. */
+  formHolds: Map<DocPresence, FormHold>;
 }
 
 /** An application-family row (a form the system acquires and fills), not a file a person supplies. */

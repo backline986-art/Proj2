@@ -334,7 +334,13 @@ export function credentialEmail(
       : `We file the interconnection application for ${address} on ${portal.label} (${host}) under your company's login, and we do not have one on file for that portal.`],
     action: { label: "Enter the login securely", textLabel: "Please enter it on this one-time secure page", url: link },
     note: [
-      `The page works once and expires ${expiresAt.slice(0, 10)}.`,
+      // "December 6, 2026", not the ISO (UTC) date. Read in Pacific time, where the clients are; a
+      // date that cannot be read falls back to the ISO day rather than to nothing.
+      `The page works once and expires ${(() => {
+        const d = new Date(expiresAt);
+        return Number.isNaN(d.getTime()) ? expiresAt.slice(0, 10)
+          : d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "America/Los_Angeles" });
+      })()}.`,
       "Never send a password by email, text or chat — that page is the only place to type it. We will never ask you to reply with it.",
     ],
     signoff: ["Thank you,", BRAND],
