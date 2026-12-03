@@ -3533,8 +3533,9 @@ export interface EmailTrackerRunResult {
 // EMAIL-IN INTAKE (#489): a job emailed to intake+<client tag>@… (emailIntake.ts).
 /** created = a new project; attached = files added to the client's recent project at the same
  *  address; unsorted = waiting on a person (reason says why); ignored = no attachments at all;
- *  dismissed = a person cleared it from the unsorted list. */
-export type EmailIntakeStatus = "created" | "attached" | "unsorted" | "ignored" | "dismissed";
+ *  dismissed = a person cleared it from the unsorted list; reading = a job a client sent from their
+ *  portal page, stored and queued, whose files a background job (client_portal_upload) is reading now. */
+export type EmailIntakeStatus = "created" | "attached" | "unsorted" | "ignored" | "dismissed" | "reading";
 
 export type EmailIntakeReason =
   | "no_tag" | "unknown_tag" | "ambiguous_tag" | "unknown_sender" | "sender_not_authenticated"

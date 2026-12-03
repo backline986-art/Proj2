@@ -1,19 +1,27 @@
-// "SEND A NEW JOB" ON THE CLIENT'S PORTAL PAGE (clientPortalUpload.ts): four labelled boxes, run
-// through email intake's own per-job pipeline (emailIntake.placeIntakeJob).
+// "SEND A NEW JOB" ON THE CLIENT'S PORTAL PAGE (clientPortalUpload.ts): four labelled boxes, stored
+// and answered at once, then read in a background job (client_portal_upload) through email intake's
+// own per-job pipeline (emailIntake.placeIntakeJob).
 //
-//   MUST PASS    — a job sent with the tracking token becomes a project of THAT client in ITS org;
-//                  a file in a box lands in that box's slot whatever its name says; the same address
-//                  sent again attaches; every job is an intake row staff see; a job whose address
-//                  cannot be read, or whose read throws, is kept unsorted with its files on disk.
+//   MUST PASS    — the send answers "reading" with each file in its box BEFORE the model read
+//                  finishes (a 3 s read, an answer well under 1 s); the tracker shows the upload as
+//                  "Reading your plan set" until the read settles, then the job as a project; a job
+//                  sent with the tracking token becomes a project of THAT client in ITS org; a file in
+//                  a box lands in that box's slot whatever its name says; the same address sent again
+//                  attaches (in the background); every job is an intake row staff see; a job whose
+//                  address cannot be read, or whose read throws, is kept unsorted with its files on
+//                  disk and the tracker says "Received: with the Keelix team" (never the reason); the
+//                  read counts against the day's cap exactly once; a re-run of a settled job does nothing.
 //   MUST NOT     — an unknown or blank token reaches any client (404); another client's token
-//                  attaches to this client's job (rule 6); a photo is taken as the plan set; the
+//                  attaches to this client's job, or sees it on its tracker (rule 6); a job payload
+//                  pointing at another client's upload is read; a photo is taken as the plan set; the
 //                  page's answer carries a project id; the model sees another org; the link sends
-//                  past its daily cap (429), even with sends in flight in parallel, or while the door
-//                  is switched off (404); an unknown link, a closed door, a spent cap or an oversized
+//                  past its daily cap (429), even with sends in parallel, or while the door is
+//                  switched off (404); an unknown link, a closed door, a spent cap or an oversized
 //                  declared body reaches the body parser at all (the gate answers first).
 //
 // Synthetic data only: made-up names, example.test domains, generated PDFs. No network: the model
-// read is the test seam (AUTOPILOT_TEST_SEAMS=1).
+// read is the test seam (AUTOPILOT_TEST_SEAMS=1). The reads run on the real job queue (enqueueJob
+// kicks a drain in this process).
 //   npx tsx backend/test/clientPortalUpload.test.ts
 import "./_isolate";
 import assert from "node:assert/strict";
@@ -27,15 +35,18 @@ process.env.AUTOPILOT_AUTO_START = "0";
 process.env.SEED_TEST_INSTALLER = "false";
 process.env.AUTOPILOT_TEST_SEAMS = "1";
 process.env.CLIENT_PORTAL_MAX_JOBS_PER_DAY = "6";
+// Only the portal reads run on the queue here: a created project's local chain is not under test.
+process.env.AUTO_STAGE_STEPS = "off";
 delete process.env.CLIENT_PORTAL_UPLOADS;
 delete process.env.EMAIL_INTAKE_ADDRESS;
 delete process.env.ANTHROPIC_API_KEY;
 
 const { openDatabase, DEFAULT_ORG_ID } = await import("../src/db");
 const { createClient } = await import("../src/clients");
-const { ensureClientPortalToken } = await import("../src/clientPortal");
-const { submitPortalJob, portalUploadInfo, setPortalUploadExtractorForTests, portalUploadGate } = await import("../src/clientPortalUpload");
+const { ensureClientPortalToken, clientPortalPayload } = await import("../src/clientPortal");
+const { submitPortalJob, portalUploadInfo, setPortalUploadExtractorForTests, portalUploadGate, runPortalUploadJob } = await import("../src/clientPortalUpload");
 const { emailIntakeFile, listEmailIntake } = await import("../src/emailIntake");
+const { drainPendingJobs } = await import("../src/jobQueue");
 const { PDFDocument, StandardFonts } = await import("pdf-lib");
 
 let failures = 0;
@@ -64,6 +75,7 @@ async function pdf(lines: string[]): Promise<Buffer> {
   return Buffer.from(await doc.save());
 }
 const PLAN = await pdf(["PV-1 COVER SHEET", "SOLAR PHOTOVOLTAIC SYSTEM", "Address: 101 Synthetic Way, Salem, OR 97301", "Module model Q.PEAK 400"]);
+const PLAN_SLOW = await pdf(["PV-1 COVER SHEET", "SYNTHETIC-SLOW", "Address: 707 Patience Road, Albany, OR 97321"]);
 const PLAN_NO_ADDRESS = await pdf(["PV-1 COVER SHEET", "SOLAR PHOTOVOLTAIC SYSTEM", "Scale 1/8 inch"]);
 const PLAN_THROW = await pdf(["PV-1 COVER SHEET", "SYNTHETIC-THROW", "Address: 303 Fixture Lane, Eugene, OR 97401"]);
 const CALCS = await pdf(["STRUCTURAL CALCULATIONS", "Rafters adequate for 3 psf added dead load"]);
@@ -71,9 +83,11 @@ const BILL = await pdf(["Your bill", "Billing period Oct 2026", "Amount due $12.
 // A real JPEG header is all the sniffer reads.
 const PHOTO = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, 1)]);
 
+const SLOW_MS = 3000;
 const seen: Array<{ input: Record<string, string>; orgId: string }> = [];
 setPortalUploadExtractorForTests(async (t, orgId) => {
   seen.push({ input: { ...t }, orgId });
+  if (t.planText.includes("SYNTHETIC-SLOW")) await new Promise((r) => setTimeout(r, SLOW_MS));
   if (t.planText.includes("SYNTHETIC-THROW")) throw new Error("synthetic: model unavailable");
   const street = /Address: ([^,]+), ([^,]+), ([A-Z]{2}) (\d{5})/.exec(t.planText);
   return {
@@ -92,9 +106,30 @@ setPortalUploadExtractorForTests(async (t, orgId) => {
   } as never;
 });
 
+type IntakeRow = { id: string; status: string; reason: string; project_id: string | null; client_id: string; org_id: string; files_json: string };
+const rowOf = (intakeId: string) => db.get<IntakeRow>("SELECT * FROM email_intake_messages WHERE id = ?", [intakeId])!;
+/** Wait for the background read of one send to settle (the queue runs it; a drain is nudged in case
+ *  the kick landed while another drain was finishing). */
+async function settled(intakeId: string, timeoutMs = 30_000): Promise<IntakeRow> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const row = rowOf(intakeId);
+    if (row.status !== "reading") return row;
+    void drainPendingJobs(db).catch(() => null);
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`the read of ${intakeId} did not settle in ${timeoutMs} ms`);
+}
+/** Send, then wait for the read: the page's answer and the settled row. */
+async function send(token: string, files: Parameters<typeof submitPortalJob>[2]) {
+  const { page, intakeId } = await submitPortalJob(db, token, files);
+  return { page, intakeId, row: await settled(intakeId) };
+}
+
 const docsOf = (projectId: string) => db.query<{ doc_type: string; original_filename: string; source: string }>(
   "SELECT doc_type, original_filename, source FROM project_documents WHERE project_id = ? ORDER BY original_filename", [projectId]);
 const projectsOf = (clientId: string) => db.query<{ id: string; org_id: string }>("SELECT id, org_id FROM projects WHERE client_id = ?", [clientId]);
+const rowsOf = (clientId: string) => Number(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM email_intake_messages WHERE client_id = ?", [clientId])?.n ?? 0);
 
 await run("an unknown or blank token reaches no client: 404 for the screen and for a send", async () => {
   await rejects(() => portalUploadInfo(db, ""), 404, "blank info");
@@ -115,21 +150,23 @@ await run("an empty job is refused before any read", async () => {
 });
 
 let firstProject = "";
-await run("four boxes -> one project of the token's client in ITS org, each file in its box's slot whatever its name", async () => {
-  const { page, projectId } = await submitPortalJob(db, acmeToken, [
+await run("four boxes -> 'reading' at once, then one project of the token's client in ITS org, each file in its box's slot", async () => {
+  const { page, row } = await send(acmeToken, [
     { filename: "PLANSET.pdf", content: PLAN, slot: "plan_set" },
     // Named like a bill: the box says structural, and the box wins.
     { filename: "bill-scan.pdf", content: CALCS, slot: "structural_letter" },
     { filename: "statement.pdf", content: BILL, slot: "utility_bill" },
     { filename: "IMG_0042.jpg", content: PHOTO, slot: "meter_photo" },
   ]);
-  assert.equal(page.outcome, "created");
-  assert.equal(page.address, "101 Synthetic Way, Salem, OR 97301");
-  assert.ok(projectId);
-  firstProject = projectId!;
+  assert.equal(page.outcome, "reading");
+  assert.equal(page.address, "", "no address yet: the plan set is still being read");
+  assert.match(page.message, /^Keelix is reading your plan set now; it will show on your projects page/);
   assert.ok(!("projectId" in page), "the page's answer carries no project id");
   assert.deepEqual(page.files.map((f) => f.slot), ["plan_set", "structural_letter", "utility_bill", "meter_photo"]);
   assert.deepEqual(page.files.map((f) => f.slotLabel), ["Plan set", "Structural calculations", "Utility bill", "Meter photo"]);
+  assert.equal(row.status, "created");
+  firstProject = row.project_id!;
+  assert.ok(firstProject);
   const projects = projectsOf(acme.id);
   assert.equal(projects.length, 1);
   assert.equal(projects[0].org_id, DEFAULT_ORG_ID, "the client's org, never the model's client_id");
@@ -146,73 +183,131 @@ await run("four boxes -> one project of the token's client in ITS org, each file
   assert.match(last.input.planText, /101 Synthetic Way/);
   assert.match(last.input.utilityBillText, /Amount due/);
   assert.match(last.input.structuralLetterText, /STRUCTURAL CALCULATIONS/);
-  // Staff see it in the Email intake list, sent from the portal page.
+  // Staff see it in the Email intake list, sent from the portal page; no server path leaks.
   const recent = listEmailIntake(db, DEFAULT_ORG_ID).recent;
   assert.equal(recent[0].sender, "client portal");
   assert.equal(recent[0].projectId, firstProject);
   assert.equal(recent[0].clientId, acme.id);
+  assert.ok(!JSON.stringify(recent[0]).includes("stored"), "no kept-file path in the staff view");
+  // Placed: the tracker shows the project and no pending upload.
+  const tracker = clientPortalPayload(db, acmeToken)!;
+  assert.equal(tracker.projects.length, 1);
+  assert.equal(tracker.uploads.length, 0);
 });
 
-await run("a photo in the plan set box is refused, not taken as the plan set", async () => {
-  const { page } = await submitPortalJob(db, acmeToken, [
+await run("a SLOW read (3 s): the send answers in < 1 s; the tracker shows 'Reading your plan set' until the job is placed", async () => {
+  const t0 = performance.now();
+  const { page, intakeId } = await submitPortalJob(db, acmeToken, [
+    { filename: "patience-plans.pdf", content: PLAN_SLOW, slot: "plan_set" },
+    { filename: "meter.jpg", content: PHOTO, slot: "meter_photo" },
+  ]);
+  const ms = performance.now() - t0;
+  assert.ok(ms < 1000, `the send took ${Math.round(ms)} ms with a ${SLOW_MS} ms read behind it`);
+  assert.equal(page.outcome, "reading");
+  assert.deepEqual(page.files.map((f) => [f.name, f.slotLabel]), [["patience-plans.pdf", "Plan set"], ["meter.jpg", "Meter photo"]]);
+  // Before the read finishes: the upload, reading, with the client's own files by box.
+  const before = clientPortalPayload(db, acmeToken)!;
+  assert.equal(before.uploads.length, 1);
+  assert.equal(before.uploads[0].state, "reading");
+  assert.equal(before.uploads[0].label, "Reading your plan set");
+  assert.deepEqual(before.uploads[0].files, [{ name: "patience-plans.pdf", box: "Plan set" }, { name: "meter.jpg", box: "Meter photo" }]);
+  assert.equal(before.projects.length, 1, "only the first job so far");
+  // The other client's tracker never shows it (rule 6).
+  assert.equal(clientPortalPayload(db, otherToken)!.uploads.length, 0);
+  const row = await settled(intakeId);
+  assert.equal(row.status, "created");
+  assert.equal(row.client_id, acme.id);
+  assert.equal(row.org_id, DEFAULT_ORG_ID);
+  const after = clientPortalPayload(db, acmeToken)!;
+  assert.equal(after.uploads.length, 0, "placed: the upload gives way to the job");
+  assert.ok(after.projects.some((p) => p.id === row.project_id && /707 Patience Road/.test(p.address)), "the job is on the tracker");
+  assert.equal(projectsOf(acme.id).find((p) => p.id === row.project_id)?.org_id, DEFAULT_ORG_ID);
+});
+
+await run("a photo in the plan set box is refused, not taken as the plan set; the same address attaches in the background", async () => {
+  const { page, row, intakeId } = await send(acmeToken, [
     { filename: "plan.jpg", content: PHOTO, slot: "plan_set" },
     { filename: "plan-for-real.pdf", content: PLAN, slot: "plan_set" },
   ]);
-  const photo = page.files.find((f) => f.name === "plan.jpg")!;
+  assert.equal(page.outcome, "reading");
+  assert.equal(row.status, "attached");
+  assert.equal(row.project_id, firstProject);
+  const view = listEmailIntake(db, DEFAULT_ORG_ID).recent.find((r) => r.id === intakeId)!;
+  const photo = view.files.find((f) => f.name === "plan.jpg")!;
   assert.match(photo.refused || "", /plan set must be a PDF/);
-  assert.equal(photo.slot, "");
-  // The same address for the same client: attached to the first job.
-  assert.equal(page.outcome, "attached");
-  assert.equal(projectsOf(acme.id).length, 1);
+  assert.equal(projectsOf(acme.id).length, 2, "attached, not a third job");
+  assert.ok(docsOf(firstProject).some((d) => d.original_filename === "plan-for-real.pdf"));
 });
 
 await run("another client's token at the same address opens ITS OWN job (rule 6)", async () => {
-  const { page, projectId } = await submitPortalJob(db, otherToken, [{ filename: "plan.pdf", content: PLAN, slot: "plan_set" }]);
-  assert.equal(page.outcome, "created");
-  assert.notEqual(projectId, firstProject);
+  const { row } = await send(otherToken, [{ filename: "plan.pdf", content: PLAN, slot: "plan_set" }]);
+  assert.equal(row.status, "created");
+  assert.notEqual(row.project_id, firstProject);
   const theirs = projectsOf(other.id);
   assert.equal(theirs.length, 1);
   assert.equal(theirs[0].org_id, ORG_B);
+  assert.equal(row.org_id, ORG_B);
   assert.equal(seen.at(-1)!.orgId, ORG_B);
   assert.equal(docsOf(firstProject).filter((d) => d.original_filename === "plan.pdf").length, 0, "nothing attached to Acme's job");
+  // Each tracker carries its own jobs only.
+  assert.ok(!clientPortalPayload(db, acmeToken)!.projects.some((p) => p.id === row.project_id));
+  assert.ok(!clientPortalPayload(db, otherToken)!.projects.some((p) => p.id === firstProject));
 });
 
-await run("no readable address -> received, kept unsorted with its files on disk for a person", async () => {
-  const { page, projectId } = await submitPortalJob(db, acmeToken, [
+await run("a job payload pointing at another client's upload reads nothing (rule 6)", async () => {
+  const { intakeId } = submitPortalJob(db, otherToken, [{ filename: "plan.pdf", content: PLAN_SLOW, slot: "plan_set" }]);
+  const reads = seen.length;
+  // Acme's client id, Acme's org, the other client's upload.
+  await assert.rejects(() => runPortalUploadJob(db, { id: "forged", orgId: DEFAULT_ORG_ID, payload: { intakeId, clientId: acme.id } }), /not this client's/);
+  // The right client but the wrong org.
+  await assert.rejects(() => runPortalUploadJob(db, { id: "forged-2", orgId: DEFAULT_ORG_ID, payload: { intakeId, clientId: other.id } }), /not this client's/);
+  assert.equal(seen.length, reads, "no model read for a forged job");
+  const row = await settled(intakeId);
+  assert.equal(row.client_id, other.id);
+  assert.equal(projectsOf(acme.id).length, 2, "nothing of Acme's was created or attached");
+});
+
+await run("no readable address -> kept unsorted with its files on disk; the tracker says 'Received: with the Keelix team', never why", async () => {
+  const { row, intakeId } = await send(acmeToken, [
     { filename: "scan.pdf", content: PLAN_NO_ADDRESS, slot: "plan_set" },
     { filename: "meter.jpg", content: PHOTO, slot: "meter_photo" },
   ]);
-  assert.equal(page.outcome, "received");
-  assert.equal(projectId, null);
-  assert.match(page.message, /could not read the job's address/);
-  const row = listEmailIntake(db, DEFAULT_ORG_ID).unsorted.find((r) => r.reason === "address_unreadable" && r.clientId === acme.id)!;
-  assert.ok(row, "an unsorted intake row for staff");
-  assert.equal(row.files.length, 2);
-  const kept = emailIntakeFile(db, row.id, 0, DEFAULT_ORG_ID);
+  assert.equal(row.status, "unsorted");
+  assert.equal(row.reason, "address_unreadable");
+  assert.equal(row.project_id, null);
+  const staff = listEmailIntake(db, DEFAULT_ORG_ID).unsorted.find((r) => r.id === intakeId)!;
+  assert.ok(staff, "an unsorted intake row for staff");
+  assert.equal(staff.files.length, 2);
+  const kept = emailIntakeFile(db, staff.id, 0, DEFAULT_ORG_ID);
   assert.ok(fs.existsSync(kept.path), "the file is kept");
   assert.deepEqual(fs.readFileSync(kept.path), PLAN_NO_ADDRESS);
   // Outside its org it is a 404, never a 403 (rule 6).
-  await rejects(() => emailIntakeFile(db, row.id, 0, ORG_B), 404, "cross-org kept file");
+  await rejects(() => emailIntakeFile(db, staff.id, 0, ORG_B), 404, "cross-org kept file");
+  const uploads = clientPortalPayload(db, acmeToken)!.uploads;
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0].state, "received");
+  assert.equal(uploads[0].label, "Received: with the Keelix team");
+  const json = JSON.stringify(uploads);
+  for (const leak of ["address_unreadable", "reason", intakeId, "stored", "email-intake", "projectId"]) {
+    assert.ok(!json.includes(leak), `the tracker carries no ${leak}`);
+  }
 });
 
-await run("a read that throws -> received, kept unsorted as failed; the page never 500s", async () => {
-  const { page } = await submitPortalJob(db, acmeToken, [{ filename: "plan.pdf", content: PLAN_THROW, slot: "plan_set" }]);
-  assert.equal(page.outcome, "received");
-  assert.match(page.message, /safely with us/);
-  const row = listEmailIntake(db, DEFAULT_ORG_ID).unsorted.find((r) => r.reason === "failed" && r.clientId === acme.id);
-  assert.ok(row && row.files.length === 1);
-});
-
-await run("the link stops at its daily cap (429) and nothing past it is read", async () => {
-  // Acme has sent 4 so far; the cap is 6.
-  await submitPortalJob(db, acmeToken, [{ filename: "plan.pdf", content: PLAN, slot: "plan_set" }]);
-  await submitPortalJob(db, acmeToken, [{ filename: "plan.pdf", content: PLAN, slot: "plan_set" }]);
+await run("a read that throws -> unsorted 'failed', counted against the cap exactly once, nothing left in flight", async () => {
+  const rowsBefore = rowsOf(acme.id);
+  const { page, row, intakeId } = await send(acmeToken, [{ filename: "plan.pdf", content: PLAN_THROW, slot: "plan_set" }]);
+  assert.equal(page.outcome, "reading", "the page never 500s");
+  assert.equal(row.status, "unsorted");
+  assert.equal(row.reason, "failed");
+  assert.equal(rowsOf(acme.id), rowsBefore + 1, "one row: the reservation became the outcome");
+  const staff = listEmailIntake(db, DEFAULT_ORG_ID).unsorted.find((r) => r.id === intakeId);
+  assert.ok(staff && staff.files.length === 1);
+  // A re-run (the queue after a restart) of a settled job does nothing and reads nothing.
   const reads = seen.length;
-  await rejects(() => submitPortalJob(db, acmeToken, [{ filename: "plan.pdf", content: PLAN, slot: "plan_set" }]), 429, "over the cap");
-  assert.equal(seen.length, reads, "no model read past the cap");
-  // The cap is per link: the other client still sends.
-  const { page } = await submitPortalJob(db, otherToken, [{ filename: "plan.pdf", content: PLAN, slot: "plan_set" }]);
-  assert.equal(page.outcome, "attached");
+  const again = await runPortalUploadJob(db, { id: "rerun", orgId: DEFAULT_ORG_ID, payload: { intakeId, clientId: acme.id } });
+  assert.equal(again.alreadySettled, true);
+  assert.equal(seen.length, reads);
+  assert.equal(rowOf(intakeId).reason, "failed");
 });
 
 // THE GATE BEFORE THE BODY: the route's own middleware, with a body parser that fails the test if reached.
@@ -228,14 +323,28 @@ function gateCall(token: string, contentLength?: number): { status: number; pars
   return { status, parsed, closed };
 }
 
+await run("the link stops at its daily cap (429) and nothing past it is read; a job still being read counts, once", async () => {
+  const capper = createClient(db, { companyName: "Capper Synthetic Solar", businessEmail: "office@capper.example.test" });
+  const capperToken = ensureClientPortalToken(db, capper.id);
+  // Five placed, the sixth still being read (the slow plan set): the cap is 6.
+  for (let i = 0; i < 5; i++) await send(capperToken, [{ filename: "plan.pdf", content: PLAN, slot: "plan_set" }]);
+  const sixth = submitPortalJob(db, capperToken, [{ filename: "slow.pdf", content: PLAN_SLOW, slot: "plan_set" }]);
+  assert.equal(rowOf(sixth.intakeId).status, "reading");
+  await rejects(() => submitPortalJob(db, capperToken, [{ filename: "plan.pdf", content: PLAN, slot: "plan_set" }]), 429, "over the cap while one is being read");
+  assert.equal(gateCall(capperToken, 1000).status, 429, "the gate counts the job being read too");
+  await settled(sixth.intakeId);
+  assert.equal(gateCall(capperToken, 1000).status, 429, "and still counts it once it settles");
+  assert.equal(rowsOf(capper.id), 6, "six rows for six jobs: none counted twice, none refused past the cap written");
+  // The cap is per link: the other client still sends.
+  const { row } = await send(otherToken, [{ filename: "plan.pdf", content: PLAN, slot: "plan_set" }]);
+  assert.equal(row.status, "attached");
+});
+
 await run("the gate answers an unknown link, a spent cap and an oversized body WITHOUT reading the body", async () => {
   for (const token of ["", "no-such-token"]) {
     const r = gateCall(token, 150 * 1024 * 1024);
     assert.deepEqual([r.status, r.parsed, r.closed], [404, false, true], `unknown link ${JSON.stringify(token)}`);
   }
-  // Acme spent its day above.
-  const capped = gateCall(acmeToken, 1000);
-  assert.deepEqual([capped.status, capped.parsed], [429, false]);
   // Over the 100 MB default, declared.
   const big = gateCall(otherToken, 101 * 1024 * 1024);
   assert.deepEqual([big.status, big.parsed], [413, false]);
@@ -244,20 +353,21 @@ await run("the gate answers an unknown link, a spent cap and an oversized body W
   assert.deepEqual([ok.status, ok.parsed], [0, true]);
 });
 
-await run("two sends in parallel at cap minus one: exactly one is placed, the other is 429 with no model read", async () => {
+await run("two sends in parallel at cap minus one: exactly one is taken, the other is 429 with no model read", async () => {
   const racer = createClient(db, { companyName: "Racer Synthetic Solar", businessEmail: "office@racer.example.test" });
   const racerToken = ensureClientPortalToken(db, racer.id);
-  for (let i = 0; i < 5; i++) await submitPortalJob(db, racerToken, [{ filename: "plan.pdf", content: PLAN, slot: "plan_set" }]);
+  for (let i = 0; i < 5; i++) await send(racerToken, [{ filename: "plan.pdf", content: PLAN, slot: "plan_set" }]);
   const reads = seen.length;
   const both = await Promise.allSettled([
-    submitPortalJob(db, racerToken, [{ filename: "a.pdf", content: PLAN, slot: "plan_set" }]),
-    submitPortalJob(db, racerToken, [{ filename: "b.pdf", content: PLAN, slot: "plan_set" }]),
+    (async () => submitPortalJob(db, racerToken, [{ filename: "a.pdf", content: PLAN, slot: "plan_set" }]))(),
+    (async () => submitPortalJob(db, racerToken, [{ filename: "b.pdf", content: PLAN, slot: "plan_set" }]))(),
   ]);
-  assert.equal(both.filter((r) => r.status === "fulfilled").length, 1, "exactly one placed");
+  const taken = both.filter((r) => r.status === "fulfilled") as Array<PromiseFulfilledResult<ReturnType<typeof submitPortalJob>>>;
+  assert.equal(taken.length, 1, "exactly one taken");
   const refused = both.find((r) => r.status === "rejected") as PromiseRejectedResult;
   assert.equal((refused.reason as { status?: number }).status, 429);
+  await settled((await taken[0].value).intakeId);
   assert.equal(seen.length, reads + 1, "one model read, not two");
-  // Once the in-flight send is written it counts as a row: the gate now refuses before any body.
   assert.equal(gateCall(racerToken, 1000).status, 429);
 });
 
@@ -271,6 +381,13 @@ await run("CLIENT_PORTAL_UPLOADS=off closes the door (404) and the screen says s
   } finally {
     delete process.env.CLIENT_PORTAL_UPLOADS;
   }
+});
+
+await run("nothing is left 'reading' and every portal read finished on the queue", async () => {
+  const left = db.query<{ id: string }>("SELECT id FROM email_intake_messages WHERE status = 'reading'");
+  for (const r of left) await settled(r.id);
+  const jobs = db.query<{ status: string; n: number }>("SELECT status, COUNT(*) AS n FROM job_queue WHERE job_type = 'client_portal_upload' GROUP BY status");
+  assert.deepEqual(jobs.map((j) => j.status), ["done"], JSON.stringify(jobs));
 });
 
 setPortalUploadExtractorForTests(null);
