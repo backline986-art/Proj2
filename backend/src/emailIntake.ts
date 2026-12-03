@@ -112,6 +112,7 @@ import { isPlannerSecretKey, projectSecretValuesById } from "./projectSecrets";
 import { createProject, getProjectDetail } from "./repository";
 import { INTAKE_FIELD_LABELS, createIntakeRequest, missingIntakeFields } from "./intakeRequests";
 import { alertStaffOnUnsortedIntake } from "./staffAlerts";
+import { PORTAL_UPLOAD_SENDER } from "./portalUploadRows";
 import { backendDataDir } from "./statePaths";
 import { nowIso } from "./time";
 
@@ -593,7 +594,9 @@ function safeName(name: string): string {
   return name.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 120) || "file";
 }
 
-interface StoredFile extends EmailIntakeFile { stored?: string }
+/** `stored`: where the kept copy is on disk. `slot`: the box a client put it in on their portal
+ *  page (the background read places it there). Neither ever leaves the server (mapRow). */
+interface StoredFile extends EmailIntakeFile { stored?: string; slot?: IntakeSlot }
 
 function mapRow(row: Row): EmailIntakeView {
   let files: StoredFile[] = [];
@@ -610,7 +613,7 @@ function mapRow(row: Row): EmailIntakeView {
     subject: text(row.subject),
     clientId: text(row.client_id) || null,
     projectId: text(row.project_id) || null,
-    files: files.map(({ stored: _stored, ...f }) => f),
+    files: files.map(({ stored: _stored, slot: _slot, ...f }) => f),
     replyStatus: text(row.reply_status),
     receivedAt: text(row.received_at),
     createdAt: text(row.created_at),
@@ -657,7 +660,10 @@ function keepFiles(rowId: string, attachments: IntakeJobFile[], working: Working
     const w = working?.[i];
     const name = w?.name ?? (a.filename || `attachment-${i + 1}`).slice(0, 200);
     const content = Buffer.isBuffer(a.content) ? a.content : Buffer.from(a.content ?? []);
-    const out: StoredFile = { name, size: content.length, ...(w?.docType ? { docType: w.docType } : {}), ...(w?.refused ? { refused: w.refused } : {}) };
+    const out: StoredFile = {
+      name, size: content.length, ...(a.slot ? { slot: a.slot } : {}),
+      ...(w?.docType ? { docType: w.docType } : {}), ...(w?.refused ? { refused: w.refused } : {}),
+    };
     if (content.length && content.length <= maxFileBytes()) {
       const stored = path.join(dir, `${i + 1}-${safeName(name)}`);
       fs.writeFileSync(stored, content);
@@ -1098,31 +1104,104 @@ export async function processIntakeMessages(db: AppDb, raws: Buffer[], opts: Int
   return result;
 }
 
-/** What the intake lists name as the "sender" of a job a client sent from their portal page. */
-export const PORTAL_UPLOAD_SENDER = "client portal";
+// ---------------------------------------------------------------------------
+// A JOB A CLIENT SENT FROM THEIR PORTAL PAGE (clientPortalUpload.ts), in two steps so the client is
+// answered as soon as the files are safe (owner 2026-12-02: "can we make the client upload faster?").
+//
+//   receivePortalUpload  — synchronous: the files are written under email-intake/<row id>/ (the
+//                          same place an unsorted email's files are kept) and the intake row is
+//                          written with status 'reading'. That row IS the job's place in the
+//                          per-link daily cap from this moment on, so it is counted exactly once.
+//   settlePortalUpload   — after the background read (placeIntakeJob): the SAME row becomes
+//                          created/attached (its kept copies go: the files are on the project now)
+//                          or unsorted with its reason, its files kept and the staff alert an
+//                          unsorted email raises. Only a row still 'reading' is settled, so a job
+//                          the queue re-runs after a restart never settles one twice.
+//
+// Staff see a placed one under Recent and an unplaced one under Unsorted, as for email. Nothing is
+// replied: the client's page and tracker show the client the outcome.
+// ---------------------------------------------------------------------------
+export { PORTAL_UPLOAD_SENDER };
 
-/**
- * A JOB A CLIENT SENT FROM THEIR PORTAL PAGE (clientPortalUpload.ts), recorded as an intake row beside
- * the emailed ones, so staff see it in the same Email intake lists: placed ones under Recent, and an
- * unplaced one under Unsorted with its files kept and the same staff alert an unsorted email raises.
- * `placement` null means the pipeline threw (reason "failed"). Nothing is replied: the page itself
- * shows the client the outcome.
- */
-export function recordPortalUpload(db: AppDb, input: { client: IntakeClient; files: IntakeJobFile[]; placement: IntakeJobPlacement | null }): EmailIntakeView {
-  const { client, placement } = input;
+/** Store a portal job's files and write its 'reading' row. Synchronous by design (see above). On a
+ *  write that fails, nothing is left behind and the error is the caller's. */
+export function receivePortalUpload(db: AppDb, input: { client: IntakeClient; files: IntakeJobFile[] }): EmailIntakeView {
+  const { client } = input;
   const rowId = id();
   const orgId = client.org_id || DEFAULT_ORG_ID;
   const receivedAt = nowIso();
   const subject = `Sent from the portal page of ${client.company_name || "a client"}`;
-  const base = { id: rowId, key: `client-portal:${rowId}`, orgId, clientId: client.id, sender: PORTAL_UPLOAD_SENDER, tag: "", subject, replyStatus: "", receivedAt };
-  if (placement && placement.outcome !== "unsorted") {
-    const files: StoredFile[] = placement.files.map(({ name, size, docType, refused }) => ({ name, size, ...(refused ? { refused } : { docType }) }));
-    return insertRow(db, { ...base, projectId: placement.projectId, status: placement.outcome, reason: "", files });
+  try {
+    const files = keepFiles(rowId, input.files, null);
+    return insertRow(db, {
+      id: rowId, key: `client-portal:${rowId}`, orgId, clientId: client.id, projectId: null, status: "reading", reason: "",
+      sender: PORTAL_UPLOAD_SENDER, tag: "", subject, replyStatus: "", receivedAt, files,
+    });
+  } catch (err) {
+    fs.rmSync(intakeDir(rowId), { recursive: true, force: true });
+    throw err;
   }
-  const reason: EmailIntakeReason = placement ? placement.reason : "failed";
-  const item = insertRow(db, { ...base, projectId: null, status: "unsorted", reason, files: keepFiles(rowId, input.files, placement?.files ?? null) });
-  void alertStaffOnUnsortedIntake(db, { orgId, intakeId: rowId, from: PORTAL_UPLOAD_SENDER, receivedAt, reason, files: input.files.length });
-  return item;
+}
+
+/** The kept files of a portal job's row, as the pipeline takes them (each in its box). `index[j]` is
+ *  the kept-list position of `files[j]`; a file that was not kept (empty, or over the per-file size)
+ *  is not read here, and settlePortalUpload names why. */
+export function keptPortalUploadFiles(db: AppDb, rowId: string): { files: IntakeJobFile[]; index: number[] } {
+  const row = db.get<Row>("SELECT files_json FROM email_intake_messages WHERE id = ?", [rowId]);
+  let stored: StoredFile[] = [];
+  try { stored = JSON.parse(text(row?.files_json) || "[]"); } catch { stored = []; }
+  const dir = path.resolve(intakeDir(rowId));
+  const files: IntakeJobFile[] = [];
+  const index: number[] = [];
+  stored.forEach((f, i) => {
+    // Only a copy inside this row's own folder is ever read back.
+    if (!f.stored || !path.resolve(f.stored).startsWith(dir + path.sep)) return;
+    files.push({ filename: f.name, content: fs.readFileSync(f.stored), ...(f.slot ? { slot: f.slot } : {}) });
+    index.push(i);
+  });
+  return { files, index };
+}
+
+/**
+ * Write the background read's outcome onto the portal job's row. `placement` null = the read threw
+ * (reason "failed"). `index` maps each placement file back to its kept file (keptPortalUploadFiles).
+ * Returns null when the row is no longer 'reading' (already settled: nothing is written twice).
+ */
+export function settlePortalUpload(db: AppDb, rowId: string, placement: IntakeJobPlacement | null, index: number[] = []): EmailIntakeView | null {
+  const row = db.get<Row>("SELECT * FROM email_intake_messages WHERE id = ? AND status = 'reading'", [rowId]);
+  if (!row) return null;
+  let kept: StoredFile[] = [];
+  try { kept = JSON.parse(text(row.files_json) || "[]"); } catch { kept = []; }
+  // What the read said of each file, laid back onto the kept list; a file that was never kept
+  // (empty, or over the per-file size) says so instead of vanishing.
+  const merged: StoredFile[] = kept.map((f) => ({ ...f }));
+  placement?.files.forEach((w, j) => {
+    const at = index[j];
+    if (at === undefined || !merged[at]) return;
+    merged[at] = { ...merged[at], ...(w.refused ? { refused: w.refused } : {}), ...(!w.refused && w.docType ? { docType: w.docType } : {}) };
+  });
+  for (const f of merged) {
+    if (f.stored || f.refused) continue;
+    f.refused = f.size ? `Larger than ${Math.round(maxFileBytes() / 1024 / 1024)} MB.` : "The file is empty.";
+  }
+  const placedProject = placement && placement.outcome !== "unsorted" ? placement : null;
+  const status: EmailIntakeStatus = placedProject ? placedProject.outcome : "unsorted";
+  const reason: EmailIntakeReason | "" = placedProject ? "" : placement && placement.outcome === "unsorted" ? placement.reason : "failed";
+  const files: StoredFile[] = placedProject ? merged.map(({ stored: _s, slot: _slot, ...f }) => f) : merged;
+  db.run(
+    `UPDATE email_intake_messages SET project_id = ?, status = ?, reason = ?, files_json = ?, resolved_at = ?
+     WHERE id = ? AND status = 'reading'`,
+    [placedProject ? placedProject.projectId : null, status, reason, JSON.stringify(files), placedProject ? nowIso() : "", rowId],
+  );
+  // Placed: the files are on the project now, so the kept copies go.
+  if (placedProject) fs.rmSync(intakeDir(rowId), { recursive: true, force: true });
+  else {
+    void alertStaffOnUnsortedIntake(db, {
+      orgId: text(row.org_id) || DEFAULT_ORG_ID, intakeId: rowId, from: PORTAL_UPLOAD_SENDER, receivedAt: text(row.received_at),
+      reason: reason as EmailIntakeReason, files: kept.length,
+    });
+  }
+  return mapRow(db.get<Row>("SELECT * FROM email_intake_messages WHERE id = ?", [rowId])!);
 }
 
 /** Split an MBOX file's text into raw messages (the "From " separator line removed, the

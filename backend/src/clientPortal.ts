@@ -38,6 +38,7 @@ import { logger } from "./logger";
 import { clientFacingPermitType, clientPermitStructure, READY_FOR_ISSUE_TEXT } from "./clientUpdates";
 import { buildClientTimeline } from "./clientTimeline";
 import { trackProgress } from "./submittalTracks";
+import { clientPortalUploads, type ClientPortalUpload } from "./portalUploadRows";
 import { UNREADABLE_AUDIT_ACTION } from "./lastUnreadable";
 
 /**
@@ -584,6 +585,10 @@ export interface ClientPortalProject {
 export interface ClientPortalPayload {
   company: string;
   projects: ClientPortalProject[];
+  /** Jobs this company sent from the page that are not on a project yet: "Reading your plan set"
+   *  while the background read runs, "Received: with the Keelix team" when a person places it.
+   *  State, time and the client's own file names only (portalUploadRows.ts says what is left out). */
+  uploads: ClientPortalUpload[];
 }
 
 /**
@@ -632,7 +637,9 @@ export function clientPortalPayload(db: AppDb, token: string): ClientPortalPaylo
        FROM projects WHERE client_id = ? AND archived_at = '' ORDER BY updated_at DESC`,
     [clientId],
   );
-  if (!projects.length) return { company: String(client.company_name || ""), projects: [] };
+  // This client's own portal uploads not placed yet (client_id filtered, like everything here).
+  const uploads = clientPortalUploads(db, clientId);
+  if (!projects.length) return { company: String(client.company_name || ""), projects: [], uploads };
 
   // One query for every track rather than one per project. Scoped by the project ids we just
   // read, which are already client-filtered — the tenancy guarantee is that filter and nothing
@@ -740,6 +747,7 @@ export function clientPortalPayload(db: AppDb, token: string): ClientPortalPaylo
 
   return {
     company: String(client.company_name || ""),
+    uploads,
     projects: projects.map((p) => {
       const statusKey = String(p.status || "");
       // One project read per job, shared by the filing progress and the timeline (both lazy-safe).
