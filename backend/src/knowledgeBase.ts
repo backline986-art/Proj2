@@ -2380,6 +2380,8 @@ async function runMboxImport(
   // folded into the notice-system table once the import is done (noticeSystems.ts). Never wording.
   const noticeEvidence: import("./noticeSystems").NoticeEvidence[] = [];
   const noticeSystems = await import("./noticeSystems");
+  // The importer's and its clients' own domains: their systems' mail is never an agency's (rule 6).
+  const ownSites = noticeSystems.ownSitesOf(db);
 
   for await (const raw of rawMessages) {
     messagesScanned += 1;
@@ -2488,7 +2490,8 @@ async function runMboxImport(
     }
     keepRecord(record);
     learningEvents += 1;
-    const evidence = noticeSystems.noticeEvidenceOf({ state, agency: ahj, workflow: record.workflow, from, body: parsed.decodedBody || parsed.rawBody, date });
+    const recipients = [parsed.headers.to, parsed.headers.cc, parsed.headers["delivered-to"], parsed.headers["x-original-to"]].filter(Boolean).join(", ");
+    const evidence = noticeSystems.noticeEvidenceOf({ state, agency: ahj, workflow: record.workflow, from, to: recipients, body: parsed.decodedBody || parsed.rawBody, date }, ownSites);
     if (evidence) noticeEvidence.push(evidence);
 
     if (facts.correction) {

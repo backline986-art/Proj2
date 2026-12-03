@@ -12,6 +12,7 @@
 //     - a verified row is unchanged and gets a conflict item instead (a person's notice row, and a
 //       person-verified knowledge row whose portal is on another site);
 //     - a payment processor's domain is not stored as the portal;
+//     - the importer's own, a client's, or the mailbox's own domain is never an agency's system;
 //     - a utility's interconnection host never lands on an agency row;
 //     - the seeded host is refused as a launch target by the existing channel predicate, and no filing
 //       code reads the notice-system table at all;
@@ -48,6 +49,7 @@ const KB = await import("../src/knowledgeBase");
 const NS = await import("../src/noticeSystems");
 const repo = await import("../src/repository");
 const { hostFitsTrackAndEntity } = await import("../src/portalChannel");
+const { createClient } = await import("../src/clients");
 
 const db = await openDatabase();
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -142,10 +144,10 @@ await check("EXCLUDE: wording-only evidence (\"ePlan\", \"portal\", from the age
 
 await check("KILL CHECK: the same wording-only fixture with the evidence rule OFF would have seeded", () => {
   const msgs = Array.from({ length: 8 }, (_, i) => ({ state: "OR", agency: "City of Wordtown Kill", workflow: "permit", from: "Plans Examiner <examiner@wordtown.gov>", body: wordingBody(), date: `2026-03-${String(1 + i).padStart(2, "0")}T10:00:00Z` }));
-  assert.equal(msgs.map(NS.noticeEvidenceOf).filter(Boolean).length, 0, "rule on: nothing");
+  assert.equal(msgs.map((m) => NS.noticeEvidenceOf(m)).filter(Boolean).length, 0, "rule on: nothing");
   NS._setNoticeEvidenceRuleForTests(false);
   try {
-    const ev = msgs.map(NS.noticeEvidenceOf).filter((e): e is NonNullable<typeof e> => !!e);
+    const ev = msgs.map((m) => NS.noticeEvidenceOf(m)).filter((e): e is NonNullable<typeof e> => !!e);
     assert.equal(ev.length, 8, "rule off: every wording-only notice becomes evidence");
     NS.recordNoticeEvidence(db, ev);
     assert.equal(rowsOf("City of Wordtown Kill").length, 1, "rule off: it would have seeded");
@@ -168,6 +170,24 @@ await check("EXCLUDE: a utility's interconnection host never lands on an agency 
   const ev = NS.noticeEvidenceOf({ state: "OR", agency: "City of Gridtown", workflow: "permit", from: "noreply@powerclerk.com", body: "https://examplepower.powerclerk.com/x", date: "2026-01-01T00:00:00Z" });
   assert.equal(ev, null);
   assert.match(NS.excludedHostReason("examplepower.powerclerk.com"), /rule 5/);
+});
+
+// ── MUST EXCLUDE: the importer's or a client's own system is never an agency's (Helm's review, rule 6) ──
+await check("EXCLUDE: a client's own system (notifications@ + app. link), a client's design firm, and the mailbox's own domain never seed an agency row", async () => {
+  createClient(db, { companyName: "Acme Solar Test Co", contactEmail: "office@acmesolar.example" });
+  createClient(db, { companyName: "Design Partner Test Co", contactEmail: "plans@designfirm.example" });
+  assert.ok(NS.ownSitesOf(db).has("acmesolar.example") && NS.ownSitesOf(db).has("designfirm.example"));
+  await importMail(mboxOf(8, "Acme Updates <notifications@acmesolar.example>", () => "Job board: https://app.acmesolar.example/jobs/77", [2026]), "City of Owntown");
+  await importMail(mboxOf(8, "Design Firm <noreply@designfirm.example>", () => "Plans ready https://portal.designfirm.example/p/1", [2026], 50), "City of Owntown");
+  // The imported mailbox's own domain (To: permits@installer.example): its own system's mail.
+  await importMail(mboxOf(8, "Installer CRM <noreply@installer.example>", () => "https://crm.installer.example/x", [2026], 80), "City of Owntown");
+  assert.equal(rowsOf("City of Owntown").length, 0, JSON.stringify(rowsOf("City of Owntown")));
+  // A client's link inside an agency vendor's notice is dropped; the vendor still seeds.
+  const ev = NS.noticeEvidenceOf({ state: "OR", agency: "City of Owntown", workflow: "permit", from: "noreply@vendorportal.example", to: "permits@installer.example", body: "https://app.acmesolar.example/x https://owntown.vendorportal.example/r", date: "2026-01-01T00:00:00Z" }, NS.ownSitesOf(db));
+  assert.equal(ev?.host, "owntown.vendorportal.example");
+  // Without the own-site rule the client's system WOULD have been evidence (the guard bites).
+  assert.ok(NS.noticeEvidenceOf({ state: "OR", agency: "City of Owntown", workflow: "permit", from: "notifications@acmesolar.example", body: "https://app.acmesolar.example/jobs", date: "2026-01-01T00:00:00Z" }));
+  assert.equal(NS.noticeEvidenceOf({ state: "OR", agency: "City of Owntown", workflow: "permit", from: "notifications@acmesolar.example", body: "https://app.acmesolar.example/jobs", date: "2026-01-01T00:00:00Z" }, NS.ownSitesOf(db)), null);
 });
 
 // ── MUST EXCLUDE: a person's row is never written; a differing read is a conflict ───────────────────

@@ -4134,9 +4134,9 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
     },
   },
   {
-    // v100 (#502; Helm's number: v96..v99 are held by open PRs, which merge first).
+    // v97 (#502; Helm's number: #539 holds v96 and merges first).
     // Helm renumbers at merge if the queue changes — nothing here depends on the number.
-    version: 100,
+    version: 97,
     name: "agency_notice_systems",
     up: (db) => {
       // WHICH SYSTEM AN AGENCY'S NOTICES COME FROM (noticeSystems.ts): vendor, vendor host and the

@@ -5,7 +5,7 @@
 // vendor's system. The knowledge base often holds nothing there ("<Place> Portal", "Other"). This
 // module keeps that fact, and only that fact:
 //
-//   WHAT IS STORED (agency_notice_systems, migration v100): state, agency, the vendor (a recognised
+//   WHAT IS STORED (agency_notice_systems, migration v97): state, agency, the vendor (a recognised
 //   platform's name, else the vendor's registrable domain), the vendor HOST (the link host, e.g. the
 //   agency's tenant), the MAIL DOMAIN notices come from, counts and first/last seen dates. Never a
 //   message's words, never a name or address of anyone, never a path (a record number lives there).
@@ -132,6 +132,9 @@ export interface NoticeEvidence {
 export interface NoticeMessage {
   state: string;
   agency: string;
+  /** The message's recipients (To / Cc / Delivered-To): the imported mailbox's own domain is never a
+   *  vendor's (Helm's review of #541, rule 6). */
+  to?: string;
   /** The track the classifier read: a NEM notice is a utility's, never an agency system. */
   workflow?: string;
   from: string;
@@ -166,8 +169,41 @@ export function _setNoticeEvidenceRuleForTests(on: boolean): void { evidenceRule
 
 const WORDING_VENDOR = /\b(e-?plans?|projectdox|accela|energov|citizenserve|etrakit|viewpoint|opengov|smartgov|portal)\b/i;
 
-/** What one notice shows about its agency's system, or null. Sender domain and link hosts only. */
-export function noticeEvidenceOf(msg: NoticeMessage): NoticeEvidence | null {
+// ── The importer's own domains (Helm's review of #541, rule 6) ──────────────────────────────────
+// A filer's or client's own system mails the shared inbox too: notifications@<installer> linking
+// app.<installer>, a design firm's noreply. Five such notices about one agency would put a solar
+// company's domain into the SHARED table, on every tenant's card, as that agency's notice system. So
+// evidence whose sender or link site is one of OURS is dropped before it is counted: every user's and
+// client's email addresses and web addresses (any org: dropping more is the safe direction; nothing of
+// them is stored), the filing service's own mail settings, and each message's own recipients.
+const EMAILISH = /[A-Z0-9._%+-]+@([A-Z0-9-]+(?:\.[A-Z0-9-]+)+)/gi;
+const AT_DOMAIN = /(?:^|[\s,;])@([A-Z0-9-]+(?:\.[A-Z0-9-]+)+)/gi;
+/** The registrable sites named in a text: email domains, "@domain" entries and http(s) hosts. */
+export function sitesNamedIn(text: unknown): string[] {
+  const t = str(text);
+  const out = new Set<string>();
+  for (const m of t.matchAll(EMAILISH)) out.add(registrableDomain(m[1].toLowerCase()));
+  for (const m of t.matchAll(AT_DOMAIN)) out.add(registrableDomain(m[1].toLowerCase()));
+  for (const m of t.matchAll(URL_RE)) { const h = sourceHostOf(m[0]); if (h) out.add(registrableDomain(h)); }
+  for (const m of t.matchAll(/\b(?:www\.)([a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi)) out.add(registrableDomain(m[1].toLowerCase()));
+  return [...out].filter((d) => d.includes("."));
+}
+
+/** Every site that is the importer's own or a client's (see above). Read once per import. */
+export function ownSitesOf(db: AppDb): Set<string> {
+  const out = new Set<string>();
+  const add = (v: unknown) => { for (const d of sitesNamedIn(v)) out.add(d); };
+  try { for (const r of db.query<Row>("SELECT email FROM users")) add(r.email); } catch { /* no users table in a bare test DB */ }
+  // Every text column of every client: contact, business and billing emails, intake senders,
+  // partner contacts, any web address on file.
+  try { for (const r of db.query<Row>("SELECT * FROM clients")) for (const v of Object.values(r)) if (typeof v === "string" && v) add(v); } catch { /* none */ }
+  for (const k of ["SMTP_FROM", "FILING_CONTACT_EMAIL", "EMAIL_IMAP_USER", "GMAIL_ADDRESS"]) add(process.env[k]);
+  return out;
+}
+
+/** What one notice shows about its agency's system, or null. Sender domain and link hosts only.
+ *  `ownSites`: the importer's and its clients' own sites (ownSitesOf); evidence on one is dropped. */
+export function noticeEvidenceOf(msg: NoticeMessage, ownSites: ReadonlySet<string> = new Set()): NoticeEvidence | null {
   const state = str(msg.state).toUpperCase();
   const agency = cleanAgency(msg.agency);
   if (!/^[A-Z]{2}$/.test(state) || !agency) return null;
@@ -178,8 +214,11 @@ export function noticeEvidenceOf(msg: NoticeMessage): NoticeEvidence | null {
   const m = EMAIL.exec(str(msg.from));
   const local = m ? m[1].toLowerCase() : "";
   const senderDomain = m ? m[2].toLowerCase().replace(/\.$/, "") : "";
-  const links = linkHostsIn(msg.body).filter((h) => !excludedHostReason(h));
+  // Ours (a user's, a client's, the filing service's, or this mailbox's own recipients'): never a vendor.
+  const own = new Set([...ownSites, ...sitesNamedIn(msg.to)]);
+  const links = linkHostsIn(msg.body).filter((h) => !excludedHostReason(h) && !own.has(registrableDomain(h)));
   // A system's own sender: the local part says so, or the domain is a known permit platform's.
+  if (senderDomain && own.has(registrableDomain(senderDomain))) return null;
   const senderOk = !!senderDomain && !excludedHostReason(senderDomain)
     && (SYSTEM_SENDER.test(local) || isPermitPlatformUrl(`https://${senderDomain}/`));
   if (senderOk) {
