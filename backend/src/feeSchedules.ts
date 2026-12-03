@@ -59,7 +59,7 @@ import { knowledgeNameMatchScore, knowledgeProfileKey, knowledgeResearchHint } f
 // and the copies disagreed" has bitten this codebase before.
 import { recipeDisciplineForTrack } from "./portalChannel";
 // THE LINE-KIND CATALOGUE AND ITS DETERMINISTIC READER (#661). A leaf module — see its header.
-import { FEE_LINE_KINDS, feeLineKindOutsideTotal, feeLineKindSpec, itemiseFeeDocuments } from "./feeLineKinds";
+import { ADMINISTRATIVE_WORD_RE, FEE_LINE_KINDS, classifyFeeLine, feeLineKindOutsideTotal, feeLineKindSpec, itemiseFeeDocuments } from "./feeLineKinds";
 import type { FeeLineKind, FeeLineSighting } from "./feeLineKinds";
 // THE PERMIT PATH IS AN INPUT TO THE FEE, NOT JUST TO THE DOCUMENTS. permitPath.ts
 // imports nothing but the shared types, so there is no cycle — and it is the only
@@ -565,6 +565,10 @@ export interface ProjectFeeResolution {
   pricedSubtotalUsd?: number | null;
   /** What the floor leaves out, by name — the unresolved permits and the unpriced charges. */
   unpricedItems?: string[];
+  /** True when EVERY item the floor leaves out is a presumed line (FeeChargeBreakdown.presumed):
+   *  every permit priced and every printed charge priced, only the strict default's expectations
+   *  open. The quote then shows the floor as AT LEAST even below the valuation guess (#499). */
+  floorOpenItemsPresumed?: boolean;
   /** EVERY permit this project owes, itemised. One entry for an ordinary
    *  jurisdiction; two where the city takes the structural permit and the county
    *  takes the electrical one. feeUsd above is their TOTAL, which is what the
@@ -2922,12 +2926,67 @@ function attachUnpricedLines(finding: FeeScheduleFinding, ledger: FeeDocumentLed
     ]);
     return;
   }
+  holdPrintedFixedCharges(finding, ledger);
   const { lines } = deriveUnpricedLines(finding, ledger);
   for (const b of finding.brackets) {
     if (lines.length) b.unpricedLines = lines.map((u) => ({ ...u }));
     else delete b.unpricedLines;
   }
   finding.notes = mergeNotes(finding.notes, unpricedLineNotes(lines, ledger));
+}
+
+/** The add-on kinds levied as a FIXED amount on every filing: an administrative / processing fee, a
+ *  technology fee. A plan review, a zoning or fire review, a minimum or a surcharge is not one of
+ *  these — each has its own rule, and a fixed figure beside one is not proof it is owed as printed. */
+const FIXED_ADDON_KINDS: ReadonlySet<FeeLineKind> = new Set<FeeLineKind>(["processing", "technology"]);
+/** Words that make a printed fixed line a condition, a rate, or a later event rather than a fee every
+ *  filing owes. Any of them leaves the line where it was (named unpriced, for a person to read). */
+const ADDON_NOT_FIXED_RE = /\b(?:if|when|where|whenever|unless|applicable|applies|required|requested|optional|may|might|upon|after|late|expedit\w*|refund\w*|hour|hourly|hr|each\s+additional|per\s+(?:sheet|page|inspection|visit|trip|hour|day|month|year)|annual(?:ly)?|renewal|commercial|non-?residential|multi-?family)\b/i;
+/** "per permit", "each permit", "/permit", "per application" — the one unit a fixed add-on may name. */
+const PER_FILING_RE = /\b(?:per|each|every|\/)\s*(?:permit|application|filing)s?\b/gi;
+
+/** A FIXED PER-PERMIT ADD-ON THE DOCUMENT PRINTS IS A CHARGE, NOT AN OPEN LINE (#499).
+ *
+ *  "Administration fee | $20.00 per permit", printed in the schedule research retrieved and simply
+ *  not reported, used to be named unpriced — and an unpriced line holds the whole total open, so a
+ *  fully-published $119 filing quoted as a $150 estimate. A line of a fixed add-on kind that prints
+ *  exactly one dollar amount, no percentage, and no condition or rate words is a fee every filing
+ *  owes, and it is held here exactly as a reported, corroborated charge is: its matchedLine is the
+ *  printed line THIS RUN retrieved and its sourceUrl that document, so it reaches storage through the
+ *  same normaliser and the same trusted-path rule. Never one research already holds (same kind and
+ *  amount, or the same printed line), and never the permit line itself (its own amount). */
+function holdPrintedFixedCharges(finding: FeeScheduleFinding, ledger: FeeDocumentLedger): void {
+  const brackets = finding.brackets || [];
+  if (!brackets.length) return;
+  const docs = ledger.corpus.map((t, i) => ({ url: clean(ledger.evidence[i]?.url), text: String(t ?? "") }));
+  const sightings = itemiseFeeDocuments(docs, { skip: (line) => lineIsAnotherTradeOrScope(line) });
+  const held = brackets.flatMap((b) => b.ancillaryCharges ?? []);
+  const heldLines = held.map((c) => matchKey(c.matchedLine)).filter((k) => k.length >= 10);
+  const permitAmounts = brackets.map((b) => round2(b.feeUsd));
+  const candidates: Record<string, unknown>[] = [];
+  for (const s of sightings) {
+    if (!FIXED_ADDON_KINDS.has(s.kind) || s.amountUsd == null || s.percent != null || !s.sourceUrl) continue;
+    const line = s.printedLine;
+    if (/%|\bpercent\b/i.test(line) || (line.match(/\$\s*\d/g) ?? []).length !== 1) continue;
+    if (ADDON_NOT_FIXED_RE.test(line.replace(PER_FILING_RE, " ")) || lineIsAnotherTradeOrScope(line)) continue;
+    const amount = round2(s.amountUsd);
+    if (amount <= 0 || permitAmounts.includes(amount)) continue;
+    if (held.some((c) => c.kind === s.kind && c.amountUsd != null && round2(c.amountUsd) === amount)) continue;
+    const folded = matchKey(line);
+    if (heldLines.some((k) => folded.includes(k) || k.includes(folded))) continue;
+    const label = clean(line.split(/\s*\|\s*|\s+[—–-]\s+|\s*\$/)[0]).slice(0, 200) || (feeLineKindSpec(s.kind)?.name ?? s.kind);
+    candidates.push({
+      label, kind: s.kind, amountUsd: amount, percentOf: "", conditional: false, condition: "", appliesTo: "",
+      quote: line, sourceUrl: s.sourceUrl, matchedLine: line,
+    });
+  }
+  const promoted = normalizeAncillaryCharges(candidates);
+  if (!promoted.length) return;
+  for (const b of brackets) b.ancillaryCharges = [...(b.ancillaryCharges ?? []), ...promoted.map((c) => ({ ...c }))];
+  finding.notes = mergeNotes(finding.notes, [
+    `FIXED ADD-ON HELD FROM THE PRINTED LINE (#499): ${promoted.map((c) => `${noPipe(c.label)} $${(c.amountUsd ?? 0).toFixed(2)} ("${noPipe(c.matchedLine).slice(0, 120)}", ${c.sourceUrl})`).join("; ")}`
+    + " — printed as a fixed amount on every filing and not reported by research, so it is charged rather than left open.",
+  ]);
 }
 
 const FEE_RESEARCH_SYSTEM = `You research PUBLISHED FEE SCHEDULES for residential solar work and return them as structured data.
@@ -4071,7 +4130,9 @@ function costInputsFor(
     };
   }
   const percent = schedule.brackets.some((b) => bracketDescribesPercentOfCost(b.label));
-  const valuation = schedule.basis !== "valuation" && !percent ? null : resolveValuation(project.parserSnapshot, project.systemSizeDcKw);
+  // A ladder printed on a row filed under another basis (#499) walks the valuation too.
+  const ladder = schedule.basis !== "valuation" && schedule.brackets.some((b) => bracketRuleNeedsValuation(b, schedule));
+  const valuation = schedule.basis !== "valuation" && !percent && !ladder ? null : resolveValuation(project.parserSnapshot, project.systemSizeDcKw);
   const cost = percent ? resolveContractCost(project.parserSnapshot, project.systemSizeDcKw) : null;
   return {
     valuationUsd: valuation ? valuation.value : null,
@@ -4120,7 +4181,8 @@ export function feeLinesForProject(
       : evaluateSchedule(schedule, { kw, kwSource: which, valuationUsd, valuationIsEstimate, totalCostUsd, totalCostIsEstimate, track, permitPath, electricalReviewRequired: knownElectricalReviewRequired(project.parserSnapshot),
         // The FILING is the row asked for (a hopped city row is still the electrical
         // permit), not the collecting authority's row it hops to.
-        serviceFeeder: serviceFeederLinesFor(project, track, row.discipline), stateSurcharge: stateSurchargeRuleFor(db, schedule.state) });
+        serviceFeeder: serviceFeederLinesFor(project, track, row.discipline), stateSurcharge: stateSurchargeRuleFor(db, schedule.state),
+        surchargeOnReceipt: receiptShowsSurcharge(db, schedule) });
     lines.push({
       discipline: row.discipline,
       authority: (track === "nem" ? schedule.utility : schedule.ahj) || (track === "nem" ? row.utility : row.ahj),
@@ -4228,8 +4290,15 @@ function matchBracket(brackets: FeeBracket[], value: number, kind: "kw" | "valua
 //   perfectly correct on screen. A literal is what the next person can read and check.
 const FORMULA_LABEL =
   /\bper\s+(add|addl|additional|each)|\beach\s+(add|addl|additional|kva|kw|kilowatt|\$)|\bfor\s+each\b|\bplus\s*\$|\+\s*\$[\d.,]+\s*(for|per)|\bper\s+(kva|kw|kilowatt)\b|\bper\s+\$\s*1,?000|\brate\s+plus\b/i;
+// #499: three more ways a schedule prints a rule rather than a fee — a rate per WATT ("$0.02 per
+// watt", "$.02/W"), a "whichever is greater/less" choice between two figures, and a step counted on
+// each FURTHER unit ("each further $1,000"). Each read as a flat fee under-quoted the job; now each is
+// either evaluated (parseFeeRule) or refused, never priced at the one number that looks like a fee.
+const FORMULA_LABEL_MORE =
+  /\bper\s+watts?\b|\$\s*[\d,]*\.?\d+\s*\/\s*w(?:att)?\b|\bwhichever\s+is\s+(?:the\s+)?(?:greater|higher|more|larger|less|lesser|lower|smaller)\b|\b(?:each|every|per)\s+further\b/i;
 
 export function bracketDescribesFormula(label: string | undefined): boolean {
+  if (FORMULA_LABEL_MORE.test(String(label ?? ""))) return true;
   return FORMULA_LABEL.test(String(label ?? "")) || /\bno\s*[-–]?\s*additional charge\b/i.test(String(label ?? ""))
     || bracketDescribesPercentOfCost(label);
 }
@@ -4430,7 +4499,7 @@ export function parseValuationLadder(b: FeeBracket, siblings: readonly FeeBracke
 
   // "Fee for the first $25,000 | $ 540.78"  ·  "Fee for the first $500 | $ 167.00"
   const base = /Fee\s+for\s+the\s+first\s*\$\s*([\d,]+(?:\.\d+)?)\s*\|?\s*\$\s*([\d,]+(?:\.\d+)?)/i.exec(label);
-  if (!base) return parseRateColumnLadder(b, siblings);
+  if (!base) return parseLadderSentence(b) ?? parseRateColumnLadder(b, siblings);
   const aboveUsd = num(base[1]);
   const baseUsd = num(base[2]);
 
@@ -4450,6 +4519,45 @@ export function parseValuationLadder(b: FeeBracket, siblings: readonly FeeBracke
   // THE LADDER AND THE BRACKET MUST BE THE SAME MONEY. Sub-cent tolerance only.
   if (Math.abs(baseUsd - b.feeUsd) > 0.005) return null;
 
+  return { baseUsd, aboveUsd, stepUsd, ratePerStepUsd, roundUp, quote: label, reading: "printed clause" };
+}
+
+// THE SAME LADDER, PRINTED AS A SENTENCE (#499). Schedules that are not tables say it in prose, in
+// one of two orders, and research stores the sentence as the bracket's label:
+//   "first $1,000 of valuation = $50.00, each further $1,000 or fraction thereof = $10.00"
+//   "$50.00 for the first $1,000, plus $10.00 for each additional $1,000 or fraction thereof"
+// Read on the same terms as the table clause above: every part printed, the rounding words read by
+// the shared readRoundUp (unreadable rounding refuses), and the base the bracket's own fee.
+const LADDER_MONEY = String.raw`\$\s*([\d,]+(?:\.\d+)?)`;
+const LADDER_SEP = String.raw`(?:=|:|\bis\b|-|–|—|,)?`;
+const LADDER_FURTHER = String.raw`(?:each|every|per)\s+(?:further|additional|add'?l\.?)`;
+const LADDER_BASE_AFTER = new RegExp(String.raw`\bfirst\s*${LADDER_MONEY}(?:\s+of\s+(?:the\s+)?(?:total\s+)?(?:valuation|value))?\s*${LADDER_SEP}\s*${LADDER_MONEY}`, "i");
+const LADDER_STEP_AFTER = new RegExp(String.raw`\b${LADDER_FURTHER}\s*${LADDER_MONEY}([^$|;]*?)${LADDER_SEP}\s*${LADDER_MONEY}`, "i");
+const LADDER_BASE_BEFORE = new RegExp(String.raw`${LADDER_MONEY}\s+for\s+the\s+first\s*${LADDER_MONEY}`, "i");
+const LADDER_STEP_BEFORE = new RegExp(String.raw`${LADDER_MONEY}\s+(?:for\s+)?${LADDER_FURTHER}\s*${LADDER_MONEY}([^$|;]*)`, "i");
+
+function parseLadderSentence(b: FeeBracket): ValuationLadder | null {
+  const label = String(b.label ?? "");
+  const num = (s: string): number => Number(s.replace(/,/g, ""));
+  let aboveUsd: number, baseUsd: number, stepUsd: number, ratePerStepUsd: number, tail: string;
+  const after = LADDER_BASE_AFTER.exec(label);
+  const before = after ? null : LADDER_BASE_BEFORE.exec(label);
+  if (after) {
+    const step = LADDER_STEP_AFTER.exec(label.slice(after.index + after[0].length));
+    if (!step) return null;
+    [aboveUsd, baseUsd, stepUsd, ratePerStepUsd, tail] = [num(after[1]), num(after[2]), num(step[1]), num(step[3]), step[2]];
+  } else if (before) {
+    const step = LADDER_STEP_BEFORE.exec(label.slice(before.index + before[0].length));
+    if (!step) return null;
+    [baseUsd, aboveUsd, ratePerStepUsd, stepUsd, tail] = [num(before[1]), num(before[2]), num(step[1]), num(step[2]), step[3]];
+  } else {
+    return null;
+  }
+  const roundUp = readRoundUp(tail);
+  if (roundUp == null) return null;
+  if (![aboveUsd, baseUsd, stepUsd, ratePerStepUsd].every(Number.isFinite)) return null;
+  if (stepUsd <= 0 || ratePerStepUsd < 0 || aboveUsd < 0) return null;
+  if (Math.abs(baseUsd - b.feeUsd) > 0.005) return null;
   return { baseUsd, aboveUsd, stepUsd, ratePerStepUsd, roundUp, quote: label, reading: "printed clause" };
 }
 
@@ -4611,10 +4719,15 @@ function parseRateColumnLadder(b: FeeBracket, siblings: readonly FeeBracket[]): 
 /** A per-kW RATE formula read out of a bracket's own printed wording. */
 export interface KwRateFormula {
   baseUsd: number;
+  /** Dollars per ONE `unit` — per kW / kVA, or per watt when unit is "W". */
   ratePerKwUsd: number;
-  /** The rate is charged on the kW ABOVE this (0 = on every kW). */
+  /** The rate is charged on the units ABOVE this (0 = on every unit), in `unit`. */
   aboveKw: number;
-  unit: "kW" | "kVA";
+  unit: "kW" | "kVA" | "W";
+  /** "…or $120, whichever is greater" / "minimum $120": the fee is never below this (#499). */
+  minUsd?: number;
+  /** "…or $900, whichever is less" / "maximum $900": the fee is never above this. */
+  maxUsd?: number;
   quote: string;
 }
 
@@ -4629,27 +4742,105 @@ export interface KwRateFormula {
  * not in the label), or when the printed base is not the bracket's own feeUsd (two readings of one
  * schedule disagree — the ladder's rule).
  */
+// THE PER-UNIT SHAPES (#499). A unit is a kW, a kVA or a WATT — "$0.02 per watt" is the same arithmetic
+// as "$20 per kW", on the job's own rating. A floor or a ceiling printed beside the rate is part of the
+// rule, not a second fee: "$0.02 per watt or $120, whichever is greater" is max($0.02 x W, $120), and
+// pricing it at the $120 (the one number that looks like a fee) under-quotes every job above 6 kW.
+const PER_UNIT_MONEY = String.raw`\$\s*([\d,]*\.?\d+)`;
+const PER_UNIT_UNIT = String.raw`(kw|kva|kilowatts?|watts?|w)\b`;
+const PER_UNIT_RATE = String.raw`(?:\/|per|for\s+each|each)\s*(?:(?:additional|add'?l)\s+)?(?:(?:installed|rated|dc|ac)\s+)?${PER_UNIT_UNIT}`;
+const KW_BASE_PLUS_RATE = new RegExp(String.raw`${PER_UNIT_MONEY}\s*(?:for\s+(?:the\s+)?first\s+([\d.]+)\s*(kw|kva)\s*,?\s*)?(?:\+|plus)\s*${PER_UNIT_MONEY}\s*${PER_UNIT_RATE}`, "i");
+const KW_RATE_ONLY = new RegExp(String.raw`${PER_UNIT_MONEY}\s*${PER_UNIT_RATE}`, "i");
+const WHICHEVER_GREATER = /\bwhichever\s+is\s+(?:the\s+)?(?:greater|higher|more|larger)\b/i;
+const WHICHEVER_LESS = /\bwhichever\s+is\s+(?:the\s+)?(?:less|lesser|lower|smaller)\b/i;
+const MINIMUM_FIGURE = new RegExp(String.raw`\b(?:minimum|min\.?)\s*(?:fee|charge)?\s*(?:of\s*)?(?::\s*)?${PER_UNIT_MONEY}|${PER_UNIT_MONEY}\s*(?:minimum|min\.?)(?!\w)`, "i");
+const MAXIMUM_FIGURE = new RegExp(String.raw`\b(?:maximum|max\.?)\s*(?:fee|charge)?\s*(?:of\s*)?(?::\s*)?${PER_UNIT_MONEY}|${PER_UNIT_MONEY}\s*(?:maximum|max\.?)(?!\w)`, "i");
+
+function unitOf(word: string): KwRateFormula["unit"] {
+  if (/kva/i.test(word)) return "kVA";
+  if (/^k/i.test(word)) return "kW";
+  return "W";
+}
+
 export function parseKwRateFormula(b: FeeBracket): KwRateFormula | null {
   const label = String(b.label ?? "");
   if (!label) return null;
-  const re = /\$\s*([\d,]+(?:\.\d+)?)\s*(?:for\s+(?:the\s+)?first\s+([\d.]+)\s*(kw|kva)\s*,?\s*)?(?:\+|plus)\s*\$\s*([\d,]+(?:\.\d+)?)\s*(?:\/|per|for\s+each|each)\s*(?:(?:additional|add'?l)\s+)?(kw|kva|kilowatts?)\b/i;
-  const m = re.exec(label);
-  if (!m) return null;
   const num = (s: string) => Number(String(s).replace(/,/g, ""));
-  const baseUsd = num(m[1]);
-  const aboveKw = m[2] ? num(m[2]) : 0;
-  const ratePerKwUsd = num(m[4]);
+  const same = (a: number | undefined) => a != null && Math.abs(a - b.feeUsd) <= 0.005;
+  let baseUsd = 0, aboveKw = 0, ratePerKwUsd: number, unit: KwRateFormula["unit"], thresholdPrinted = false;
+  const plus = KW_BASE_PLUS_RATE.exec(label);
+  const rateOnly = plus ? null : KW_RATE_ONLY.exec(label);
+  if (plus) {
+    baseUsd = num(plus[1]);
+    aboveKw = plus[2] ? num(plus[2]) : 0;
+    thresholdPrinted = !!plus[2];
+    ratePerKwUsd = num(plus[4]);
+    unit = unitOf(plus[5]);
+    // A threshold printed in kVA and a rate per watt are two units; this reader does not convert.
+    if (plus[3] && unit !== unitOf(plus[3])) return null;
+  } else if (rateOnly) {
+    ratePerKwUsd = num(rateOnly[1]);
+    unit = unitOf(rateOnly[2]);
+  } else {
+    return null;
+  }
   if (![baseUsd, aboveKw, ratePerKwUsd].every(Number.isFinite) || ratePerKwUsd < 0 || aboveKw < 0) return null;
   // "Additional" / "over" / "excess" units with no printed threshold: above what is not stated.
-  if (!m[2] && /\b(?:additional|add'?l|over|above|excess|in\s+excess)\b/i.test(label)) return null;
-  if (Math.abs(baseUsd - b.feeUsd) > 0.005) return null;
-  const unit = /kva/i.test(m[5]) ? "kVA" : "kW";
-  return { baseUsd, ratePerKwUsd, aboveKw, unit, quote: label };
+  if (!thresholdPrinted && /\b(?:additional|add'?l|over|above|excess|in\s+excess)\b/i.test(label)) return null;
+
+  // THE FLOOR AND THE CEILING. Every other dollar figure the label prints must be one of them — a
+  // figure this reader cannot place is a rule it does not understand, and it refuses.
+  const rateMatch = (plus ?? rateOnly)!;
+  // The base sits at the start of the base-plus-rate match; the rate is its last "$".
+  const figures = [...label.matchAll(new RegExp(PER_UNIT_MONEY, "gi"))];
+  const ratePos = rateMatch.index + rateMatch[0].lastIndexOf("$");
+  const others = figures.filter((f) => f.index !== ratePos && !(plus && f.index === plus.index));
+  let minUsd: number | undefined, maxUsd: number | undefined;
+  const greater = WHICHEVER_GREATER.test(label), less = WHICHEVER_LESS.test(label);
+  if (greater && less) return null;
+  if (greater || less) {
+    // "rate or $M, whichever is greater" — exactly one other figure, and it is the floor (ceiling).
+    if (others.length !== 1) return null;
+    const v = num(others[0][1]);
+    if (greater) minUsd = v; else maxUsd = v;
+  } else {
+    const mn = MINIMUM_FIGURE.exec(label);
+    const mx = MAXIMUM_FIGURE.exec(label);
+    if (mn) minUsd = num(mn[1] ?? mn[2]);
+    if (mx) maxUsd = num(mx[1] ?? mx[2]);
+    const accounted = [minUsd, maxUsd].filter((v): v is number => v != null);
+    // A base-plus-rate label (the shape this reader has always priced) keeps its old reading when it
+    // names no floor or ceiling; a bare rate must account for every other figure it prints.
+    if ((!plus || accounted.length) && others.some((f) => !accounted.some((v) => Math.abs(v - num(f[1])) <= 0.005))) return null;
+  }
+  if ((minUsd != null && !Number.isFinite(minUsd)) || (maxUsd != null && !Number.isFinite(maxUsd))) return null;
+  if (minUsd != null && maxUsd != null && minUsd > maxUsd) return null;
+
+  // THE BRACKET'S OWN FEE IS ONE OF THE PRINTED FIGURES (the ladder's rule): the base, the floor,
+  // the ceiling, or — with no base printed — the rate itself. Anything else is two readings of one
+  // schedule that disagree.
+  if (!(same(plus ? baseUsd : undefined) || same(minUsd) || same(maxUsd) || (!plus && same(ratePerKwUsd)))) return null;
+  return {
+    baseUsd, ratePerKwUsd, aboveKw, unit, quote: label,
+    ...(minUsd != null ? { minUsd } : {}), ...(maxUsd != null ? { maxUsd } : {}),
+  };
 }
 
+/** The per-unit rule on the job's rating in kW (converted to watts for a per-watt rule). Null when
+ *  the rating is not known: a missing quantity is unpriced, never priced at the floor. */
 export function evaluateKwRateFormula(f: KwRateFormula, kw: number | null): number | null {
   if (kw == null || !Number.isFinite(kw) || kw < 0) return null;
-  return round2(f.baseUsd + f.ratePerKwUsd * Math.max(0, kw - f.aboveKw));
+  const qty = f.unit === "W" ? kw * 1000 : kw;
+  let fee = f.baseUsd + f.ratePerKwUsd * Math.max(0, qty - f.aboveKw);
+  if (f.minUsd != null) fee = Math.max(fee, f.minUsd);
+  if (f.maxUsd != null) fee = Math.min(fee, f.maxUsd);
+  return round2(fee);
+}
+
+/** The rate as printed, to the cent where it is cents and to the fraction where it is a per-watt rate. */
+function rateWords(f: KwRateFormula): string {
+  const rate = f.ratePerKwUsd >= 0.1 ? f.ratePerKwUsd.toFixed(2) : String(f.ratePerKwUsd);
+  return `$${rate} per ${f.unit === "W" ? "watt" : f.unit}`;
 }
 
 /** Walk one ladder for a valuation. Returns null when the valuation is not known. */
@@ -4664,6 +4855,67 @@ export function evaluateValuationLadder(ladder: ValuationLadder, valuationUsd: n
   // from the wording and not assumed.
   const steps = ladder.roundUp ? Math.ceil(rawSteps) : Math.floor(rawSteps);
   return round2(ladder.baseUsd + steps * ladder.ratePerStepUsd);
+}
+
+// ---------------------------------------------------------------------------
+// THE RULE A BRACKET PRINTS, AS DATA (#499).
+//
+// A bracket's fee is one of a handful of SHAPES, every one read off the bracket's own printed wording
+// (never a new stored column, so no untrusted writer gets a new place to put a number — the readers'
+// header notes) and priced on THIS job's own quantities:
+//   flat            no rule: the bracket's fee                                   (no FeeRule)
+//   per_unit        base + rate per kW / kVA / WATT over a threshold, with an optional floor or
+//                   ceiling ("$0.02 per watt or $120, whichever is greater")      kW / watts
+//   ladder          base for the first band + a rate per further step           valuation
+//   percent_of_cost base + a percentage of the valuation / contract             valuation / cost
+// The filing's add-ons (a fixed per-permit fee, a percentage OF a fee) ride the bracket as held
+// ancillary charges and are priced by ancillaryCharges(); a minimum charge is a floor (minimumFeeFor).
+// ONE answer for "what does this bracket's wording charge": hit() asks this and nothing else, so a
+// shape added here is priced everywhere a bracket is, and a shape nobody can read stays a refusal.
+// ---------------------------------------------------------------------------
+export type FeeRule =
+  | { shape: "per_unit"; formula: KwRateFormula }
+  | { shape: "ladder"; ladder: ValuationLadder }
+  | { shape: "percent_of_cost"; formula: PercentOfCostFormula };
+
+/** The rule this bracket's wording states, or null for a flat fee (or a formula nobody can read —
+ *  bracketDescribesFormula tells those apart, and the evaluator refuses the second). */
+export function parseFeeRule(b: FeeBracket, schedule: Pick<FeeScheduleRecord, "basis" | "brackets">): FeeRule | null {
+  if (bracketDescribesPercentOfCost(b.label)) {
+    const formula = parsePercentOfCostFormula(b);
+    if (formula) return { shape: "percent_of_cost", formula };
+  }
+  const formulaWords = bracketDescribesFormula(b.label);
+  // A valuation table's per-kW reading is not attempted: its rows are dollar bands.
+  if (formulaWords && schedule.basis !== "valuation") {
+    const formula = parseKwRateFormula(b);
+    if (formula) return { shape: "per_unit", formula };
+  }
+  if (formulaWords || (schedule.basis === "valuation" && valuationRateColumn(b.label) != null)) {
+    // A valuation table lends its siblings (a footnote printed once); any other basis reads the
+    // bracket's own sentence — "first $1,000 = $50, each further $1,000 = $10" is a ladder on the
+    // job valuation whatever basis the row was filed under.
+    const ladder = parseValuationLadder(b, schedule.basis === "valuation" ? schedule.brackets : []);
+    if (ladder) return { shape: "ladder", ladder };
+  }
+  return null;
+}
+
+/** Price one rule on the job's own quantities. Null when the quantity it needs is not known — the
+ *  caller says which, and never falls back to a part of the rule (a base, a floor, a rate). */
+export function evaluateFeeRule(rule: FeeRule, q: { kw: number | null; valuationUsd: number | null; totalCostUsd: number | null }): number | null {
+  switch (rule.shape) {
+    case "per_unit": return evaluateKwRateFormula(rule.formula, q.kw);
+    case "ladder": return evaluateValuationLadder(rule.ladder, q.valuationUsd);
+    case "percent_of_cost": return evaluatePercentOfCostFormula(rule.formula,
+      rule.formula.basis === "valuation" ? q.valuationUsd : rule.formula.basis === "total_cost" ? q.totalCostUsd : null);
+  }
+}
+
+/** Does this bracket's rule need the job valuation? (costInputsFor resolves it only when one does.) */
+function bracketRuleNeedsValuation(b: FeeBracket, schedule: Pick<FeeScheduleRecord, "basis" | "brackets">): boolean {
+  const rule = parseFeeRule(b, schedule);
+  return rule?.shape === "ladder" || (rule?.shape === "percent_of_cost" && rule.formula.basis === "valuation");
 }
 
 function feeIncludesSurcharges(label: string): boolean {
@@ -5214,12 +5466,25 @@ function unpricedLineCharges(
   b: FeeBracket,
   priced: FeeChargeBreakdown[],
   lineHasStateSurcharge: boolean,
+  /** What says a surcharge exists where no document we read prints one (#499): the state's cited
+   *  record, and whether a paid receipt for this jurisdiction printed a surcharge line. */
+  surchargeEvidence: { stateRule: StateSurchargeAnswer; receiptShowsSurcharge: boolean },
 ): FeeChargeBreakdown[] {
   const out: FeeChargeBreakdown[] = [];
   for (const u of b.unpricedLines ?? []) {
     if (u.appliesTo && u.appliesTo !== schedule.discipline) continue;
     if (priced.some((c) => c.kind === u.kind)) continue;
     if (u.kind === "surcharge" && (lineHasStateSurcharge || priced.some((c) => /surcharge/.test(c.kind)))) continue;
+    // A SURCHARGE NOTHING SHOWS IS NOT PRESUMED (#499). The strict default used to name a "state /
+    // local surcharge" on every permit filing whatever the state's own record said — so a state
+    // researched "none found" still carried an open line, and every total there read "at least".
+    // A presumed surcharge stands only where something shows one: a cited state record this quote
+    // cannot apply ("unmodeled"), or a paid receipt for this jurisdiction that printed a surcharge.
+    // A state with NO record keeps saying so in the quote's own surcharge notice (not researched),
+    // rather than as a line here. A surcharge a document PRINTS (printed_unpriced / reported) is a
+    // sighting, not a presumption, and is untouched.
+    if (u.kind === "surcharge" && u.why === "not_found"
+      && surchargeEvidence.stateRule.status !== "unmodeled" && !surchargeEvidence.receiptShowsSurcharge) continue;
     if (u.kind === "minimum" && (b.ancillaryCharges ?? []).some((c) => c.kind === "minimum")) continue;
     const outside = feeLineKindOutsideTotal(u.kind);
     const name = feeLineKindSpec(u.kind)?.name ?? u.kind;
@@ -5227,7 +5492,11 @@ function unpricedLineCharges(
       ? `the published schedule prints "${noPipe(u.printedLine).slice(0, 120)}" and no price for this filing was read from it`
       : u.why === "reported"
         ? "research named it and could not cite its price"
-        : "every residential permit filing is presumed to carry it and no document read names it";
+        : u.kind === "surcharge"
+          ? (surchargeEvidence.receiptShowsSurcharge
+            ? "a paid receipt for this jurisdiction printed a surcharge line and no document read prices it"
+            : "the state's surcharge record is on file but this quote cannot apply it, and no document read prices it")
+          : "every residential permit filing is presumed to carry it and no document read names it";
     out.push({
       label: u.why === "not_found" ? name : u.label,
       kind: u.kind,
@@ -5235,6 +5504,9 @@ function unpricedLineCharges(
       partOfLineFee: false,
       conditional: outside,
       ...(outside ? { futureContingent: true } : {}),
+      // PRESUMED, NOT PRINTED: the strict default expects it and nothing read names it. The quote
+      // shows the priced lines as AT LEAST beside it rather than set them aside for a guess (#499).
+      ...(u.why === "not_found" ? { presumed: true } : {}),
       reason: outside
         ? `NOT PART OF THIS QUOTE — ${name} is charged only if it happens later or by how the fee is paid; ${where}.`
         : `UNPRICED LINE — ${name}: ${where}. Nothing is quoted for it, so the total reads "at least" until it is priced from the published schedule or the portal's own figure.`,
@@ -5267,15 +5539,27 @@ function ancillaryCharges(
   const planReviewUsd = (b.ancillaryCharges ?? [])
     .filter((c) => c.kind === "plan_review" && !c.conditional && ridesThisFiling(c))
     .reduce((sum, c) => sum + (c.percent != null ? round2(b.feeUsd * c.percent / 100) : round2(c.amountUsd ?? 0)), 0);
+  // THE FILING'S OTHER FIXED FEES (#499): an unconditional flat charge on this filing that is a fee
+  // of its own — an administrative or processing fee — never a floor, a surcharge, an overage or a
+  // services line (those have their own rules above and below). "5% of total fees" is taken on them
+  // too: the whole base the schedule names, not only the part of it this code used to know about.
+  const flatFeesUsd = (self: FeeAncillaryCharge): number => (b.ancillaryCharges ?? [])
+    .filter((o) => o !== self && o.amountUsd != null && o.percent == null && !o.conditional && ridesThisFiling(o)
+      && o.kind !== "minimum" && o.kind !== "surcharge" && o.kind !== "plan_review" && !feeLineKindOutsideTotal(o.kind)
+      && !isServiceFeeder200Label(o.label) && !isServiceFeeder400Label(o.label))
+    .reduce((sum, o) => sum + round2(o.amountUsd ?? 0), 0);
   const percentBase = (c: FeeAncillaryCharge): { usd: number; of: string } => {
     // Only a technology or administrative fee: a "processing" charge is as often plan review under
     // another name (Portland's "Bldg Plan Rvw/Processing", 65% of the building permit fee).
     const localPercentFee = c.kind === "technology"
-      || (c.kind === "processing" && /\b(?:technology|administrative|admin)\b/i.test(c.label) && !/\bplan\s*r(?:e)?v/i.test(c.label));
+      || (c.kind === "processing" && (/\btechnology\b/i.test(c.label) || ADMINISTRATIVE_WORD_RE.test(c.label)) && !/\bplan\s*r(?:e)?v/i.test(c.label));
     if (!localPercentFee) return { usd: b.feeUsd, of: clean(c.percentOf) || "the permit fee" };
-    const withReview = planReviewUsd > 0 && /\bplan\s+review\b|\btotal\b|\ball\s+fees\b/i.test(clean(c.percentOf));
-    const usd = round2(b.feeUsd + servicesUsd + (withReview ? planReviewUsd : 0));
-    const parts = ["the permit fee", ...(servicesUsd > 0 ? ["the services/feeders fees"] : []), ...(withReview ? ["plan review"] : [])];
+    const ofEverything = /\btotal\b|\ball\s+fees\b/i.test(clean(c.percentOf));
+    const withReview = planReviewUsd > 0 && (ofEverything || /\bplan\s+review\b/i.test(clean(c.percentOf)));
+    const otherFlatUsd = ofEverything ? flatFeesUsd(c) : 0;
+    const usd = round2(b.feeUsd + servicesUsd + (withReview ? planReviewUsd : 0) + otherFlatUsd);
+    const parts = ["the permit fee", ...(servicesUsd > 0 ? ["the services/feeders fees"] : []), ...(withReview ? ["plan review"] : []),
+      ...(otherFlatUsd > 0 ? ["the filing's other fixed fees"] : [])];
     return { usd, of: parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : clean(c.percentOf) || parts[0] };
   };
   for (const c of b.ancillaryCharges ?? []) {
@@ -5548,7 +5832,10 @@ function evaluateSchedule(
     totalCostUsd?: number | null; totalCostIsEstimate?: boolean; track?: FeeTrack; permitPath?: FeePathInput; electricalReviewRequired?: boolean; serviceFeeder?: ServiceLineCounts | null;
     /** The schedule's state's surcharge record (stateFeeRules, #663) — read by the caller, which has
      *  the db, so this evaluator stays pure. Required: forgetting it must not price a state at zero. */
-    stateSurcharge: StateSurchargeAnswer },
+    stateSurcharge: StateSurchargeAnswer;
+    /** Did a paid receipt for this jurisdiction print a surcharge line (receiptShowsSurcharge)? Read
+     *  by the caller for the same reason; required so a presumed surcharge is never decided blind. */
+    surchargeOnReceipt: boolean },
 ): { feeUsd: number | null; baseFeeUsd?: number; stateSurchargeUsd?: number; communitySurchargeUsd?: number; bracketLabel: string; bracketQuote: string; corroboration?: FeeBracketCorroboration; reason: string; charges?: FeeChargeBreakdown[]; fromEstimatedValuation?: boolean; modeledStateSurcharge?: ModeledStateSurcharge } {
   const miss = (reason: string) => ({ feeUsd: null, bracketLabel: "", bracketQuote: "", reason });
   const hit = (b: FeeBracket) => {
@@ -5576,14 +5863,18 @@ function evaluateSchedule(
     // kW"): computed on the system rating, then every rule below runs on it like a ladder's answer.
     // A PERCENTAGE OF THE JOB'S COST (#692), computed on the cost its label names — and only on
     // that cost. A job that does not carry it gets a question, never the base: the strict default.
-    const percentFormula = bracketDescribesPercentOfCost(b.label) ? parsePercentOfCostFormula(b) : null;
+    // ONE READING OF THE RULE (#499): parseFeeRule names its shape, evaluateFeeRule prices it on the
+    // job's own quantities, and each shape's refusal below says which quantity is missing.
+    const rule = parseFeeRule(b, schedule);
+    const percentFormula = rule?.shape === "percent_of_cost" ? rule.formula : null;
+    const kwFormula = rule?.shape === "per_unit" ? rule.formula : null;
     const percentCost = !percentFormula ? null
       : percentFormula.basis === "valuation" ? { usd: inputs.valuationUsd, estimate: inputs.valuationIsEstimate === true }
       : percentFormula.basis === "total_cost" ? { usd: inputs.totalCostUsd ?? null, estimate: inputs.totalCostIsEstimate === true }
       : { usd: null, estimate: false };
-    const kwFormula = !percentFormula && bracketDescribesFormula(b.label) && schedule.basis !== "valuation" ? parseKwRateFormula(b) : null;
+    const ruleFeeUsd = rule ? evaluateFeeRule(rule, { kw: inputs.kw, valuationUsd: inputs.valuationUsd, totalCostUsd: inputs.totalCostUsd ?? null }) : null;
     if (percentFormula && percentCost) {
-      const computed = evaluatePercentOfCostFormula(percentFormula, percentCost.usd);
+      const computed = ruleFeeUsd;
       if (computed == null) {
         const f = percentFormula;
         const named = PERCENT_BASIS_NAME[f.basis];
@@ -5601,20 +5892,24 @@ function evaluateSchedule(
       }
       ladderFeeUsd = computed;
     } else if (kwFormula) {
-      const computed = evaluateKwRateFormula(kwFormula, inputs.kw);
+      const computed = ruleFeeUsd;
       if (computed == null) {
+        // A MISSING QUANTITY IS UNPRICED, NEVER THE FLOOR (#499): a per-watt rule with a $120
+        // minimum and no system size on file is not a $120 fee.
         return {
           feeUsd: null, bracketLabel, bracketQuote, corroboration,
-          reason: `This fee is $${kwFormula.baseUsd.toFixed(2)} plus $${kwFormula.ratePerKwUsd.toFixed(2)} per ${kwFormula.unit}`
-            + `${kwFormula.aboveKw ? ` over ${kwFormula.aboveKw} ${kwFormula.unit}` : ""} — but this project has no system size yet. Record it and this resolves itself.`,
+          reason: `This fee is ${kwFormula.baseUsd ? `$${kwFormula.baseUsd.toFixed(2)} plus ` : ""}${rateWords(kwFormula)}`
+            + `${kwFormula.aboveKw ? ` over ${kwFormula.aboveKw} ${kwFormula.unit}` : ""}`
+            + `${kwFormula.minUsd != null ? `, at least $${kwFormula.minUsd.toFixed(2)}` : ""}${kwFormula.maxUsd != null ? `, at most $${kwFormula.maxUsd.toFixed(2)}` : ""}`
+            + ` — but this project has no system size yet, so the fee is not known (the stored $${b.feeUsd.toFixed(2)} is only part of the rule and is not quoted). Record it and this resolves itself.`,
         };
       }
       ladderFeeUsd = computed;
-    } else if (bracketDescribesFormula(b.label) || (schedule.basis === "valuation" && valuationRateColumn(b.label) != null)) {
+    } else if (rule?.shape === "ladder" || bracketDescribesFormula(b.label) || (schedule.basis === "valuation" && valuationRateColumn(b.label) != null)) {
       // A valuation row printing a per-step RATE COLUMN is a formula whatever its label says
       // (#316): "$25,001 to $50,000* | $447.00 | $10.00" names no "per" at all, and priced flat it
       // drops every step. Walked when the schedule's own footnote states the step; refused otherwise.
-      const ladder = schedule.basis === "valuation" ? parseValuationLadder(b, schedule.brackets) : null;
+      const ladder = rule?.shape === "ladder" ? rule.ladder : null;
       if (!ladder) {
         return {
           feeUsd: null,
@@ -5627,7 +5922,7 @@ function evaluateSchedule(
             + `figure once you have it.`,
         };
       }
-      const computed = evaluateValuationLadder(ladder, inputs.valuationUsd);
+      const computed = ruleFeeUsd;
       if (computed == null) {
         // The formula is known and the valuation is not. THIS is the case an "enter the job
         // valuation" affordance actually resolves — say so, instead of the generic refusal.
@@ -5718,7 +6013,8 @@ function evaluateSchedule(
       ...ancillaryCharges(schedule, eb, inputs, serviceCharges),
       ...serviceCharges,
     ];
-    const charges = [...pricedCharges, ...unpricedLineCharges(schedule, eb, pricedCharges, lineSurcharge != null)];
+    const charges = [...pricedCharges, ...unpricedLineCharges(schedule, eb, pricedCharges, lineSurcharge != null,
+      { stateRule: inputs.stateSurcharge, receiptShowsSurcharge: inputs.surchargeOnReceipt })];
     const modeledStateSurcharge: ModeledStateSurcharge | undefined = lineSurcharge?.held === "modeled"
       ? {
         percent: lineSurcharge.percent,
@@ -5734,7 +6030,7 @@ function evaluateSchedule(
     return { feeUsd: round2(eb.feeUsd + (stateSurchargeUsd ?? 0) + (communitySurchargeUsd ?? 0)), baseFeeUsd: feeIncludesSurcharges(`${b.label ?? ''} ${bracketQuote}`) ? undefined : eb.feeUsd, stateSurchargeUsd, communitySurchargeUsd, charges,
       ...(modeledStateSurcharge ? { modeledStateSurcharge } : {}),
       fromEstimatedValuation: ladderFeeUsd != null && !kwFormula && (percentCost ? percentCost.estimate : inputs.valuationIsEstimate === true),
-      bracketLabel: `${kwFormula ? `${bracketLabel} (computed on ${inputs.kw} ${kwFormula.unit}${inputs.kwSource ? ` ${inputs.kwSource}` : ""}: $${eb.feeUsd.toFixed(2)})`
+      bracketLabel: `${kwFormula ? `${bracketLabel} (computed on ${kwFormula.unit === "W" ? `${round2((inputs.kw ?? 0) * 1000).toLocaleString("en-US")} W` : `${inputs.kw} ${kwFormula.unit}`}${inputs.kwSource ? ` ${inputs.kwSource}` : ""}: $${eb.feeUsd.toFixed(2)})`
         : percentFormula && percentCost?.usd != null && ladderFeeUsd != null
           ? `${bracketLabel} (computed on the ${PERCENT_BASIS_NAME[percentFormula.basis]} $${percentCost.usd.toLocaleString("en-US")}: $${ladderFeeUsd.toFixed(2)})`
           : bracketLabel}`
@@ -5918,7 +6214,8 @@ function lineFor(
   // Same ternary, same reason as feeLinesForProject — see the note there.
   const permitPath: FeePathInput = inputs ? inputs.permitPath : pathForProject(project, track);
   const evaluated = evaluateSchedule(schedule, { kw, kwSource: which, valuationUsd, valuationIsEstimate, totalCostUsd, totalCostIsEstimate, track, permitPath, electricalReviewRequired: knownElectricalReviewRequired(project.parserSnapshot),
-    serviceFeeder: serviceFeederLinesFor(project, track, filing), stateSurcharge: stateSurchargeRuleFor(db, schedule.state) });
+    serviceFeeder: serviceFeederLinesFor(project, track, filing), stateSurcharge: stateSurchargeRuleFor(db, schedule.state),
+    surchargeOnReceipt: receiptShowsSurcharge(db, schedule) });
   return {
     discipline: schedule.discipline,
     authority: track === "nem" ? schedule.utility : schedule.ahj,
@@ -6029,6 +6326,10 @@ function resolutionFrom(lines: FeeScheduleLine[], track: FeeTrack): Omit<Project
       ...unpricedCharges.map((c) => `"${c.label}"`),
     ]
     : [];
+  // ONLY PRESUMED LINES OPEN (#499): every permit priced, every printed charge priced, and what holds
+  // the total is the strict default's expectation alone. A guess knows nothing about such a line.
+  const floorOpenItemsPresumed = pricedSubtotalUsd != null && !unresolved.length
+    && unpricedCharges.length > 0 && unpricedCharges.every((c) => c.presumed === true);
   const label = lines.length === 1 && !extra.length
     ? primary.bracketLabel
     : [
@@ -6039,6 +6340,7 @@ function resolutionFrom(lines: FeeScheduleLine[], track: FeeTrack): Omit<Project
     feeUsd: total,
     pricedSubtotalUsd,
     unpricedItems,
+    ...(floorOpenItemsPresumed ? { floorOpenItemsPresumed: true } : {}),
     charges,
     bracketLabel: label,
     // A mixed-basis total is not any one basis. "other" is the existing value
@@ -6189,6 +6491,7 @@ export interface PublishedFeeLookupResult {
   /** The floor and what it leaves out, when feeUsd is null — see ProjectFeeResolution. */
   pricedSubtotalUsd: number | null;
   unpricedItems: string[];
+  floorOpenItemsPresumed?: boolean;
 }
 
 /** Look up the published schedule for a project and evaluate it. Returns null
@@ -6256,6 +6559,7 @@ export function lookupPublishedFee(db: AppDb, input: PublishedFeeLookupArgs): Pu
       charges: rolled.charges,
       pricedSubtotalUsd: rolled.pricedSubtotalUsd ?? null,
       unpricedItems: rolled.unpricedItems ?? [],
+      ...(rolled.floorOpenItemsPresumed ? { floorOpenItemsPresumed: true } : {}),
     };
   } catch (err) {
     logger.warn("fees", "lookupPublishedFee failed — falling through the quote ladder", { err: err instanceof Error ? err.message : String(err) });
@@ -6355,6 +6659,27 @@ function receiptsFromHistory(db: AppDb): ReceiptRow[] {
       return [{ receipt, state: clean(row.state).toUpperCase(), projectId: row.project_id ? text(row.project_id) : null }];
     } catch { return []; }
   });
+}
+
+/** DID A PAID RECEIPT FOR THIS JURISDICTION PRINT A SURCHARGE LINE? (#499) — the "observed receipt"
+ *  half of "a surcharge is presumed only where something shows one". Same jurisdiction test as the
+ *  reconcile (same state where both carry one, never a county for a city, name score >= 60); a line
+ *  counts when the line-kind catalogue reads it as a surcharge. Permit track only. READ-ONLY, and
+ *  never throws: a history it cannot read shows nothing. */
+export function receiptShowsSurcharge(db: AppDb, schedule: Pick<FeeScheduleRecord, "track" | "state" | "ahj">): boolean {
+  if (schedule.track !== "permit" || !clean(schedule.ahj)) return false;
+  try {
+    const rowState = clean(schedule.state).toUpperCase();
+    return receiptsFromHistory(db).some((r) => {
+      if (r.state && rowState && r.state !== rowState) return false;
+      const a = jurisdictionKind(r.receipt.jurisdiction), b = jurisdictionKind(schedule.ahj);
+      if (a && b && a !== b) return false;
+      if (knowledgeNameMatchScore(r.receipt.jurisdiction, schedule.ahj) < 60) return false;
+      return (r.receipt.lines ?? []).some((l) => classifyFeeLine(clean(l.label))?.kind === "surcharge");
+    });
+  } catch {
+    return false;
+  }
 }
 
 /** One permit line a schedule can charge, with what the schedule itself adds to it. */

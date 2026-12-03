@@ -359,6 +359,9 @@ interface ScheduleFee {
   pricedSubtotalUsd: number | null;
   /** What the floor leaves out, by name. */
   unpricedItems: string[];
+  /** Every item the floor leaves out is a PRESUMED line nothing read prints (#499): the floor is
+   *  then the amount shown even below the valuation guess, which knows nothing about such a line. */
+  floorOpenItemsPresumed: boolean;
   /** THE STATE SURCHARGE THE SCHEDULE DOES NOT HOLD (#421), one itemised charge per priced permit
    *  line that owes it (feeSchedules.stateSurchargeFor "modeled" → line.modeledStateSurcharge).
    *  NOT inside feeUsd / pricedSubtotalUsd, which are the schedule's own; the quote adds
@@ -503,6 +506,7 @@ function normalizeScheduleResult(raw: unknown): ScheduleFee | null {
     unpricedItems: !usable && Array.isArray(r.unpricedItems)
       ? (r.unpricedItems as unknown[]).map((s) => text(s).trim().slice(0, 160)).filter(Boolean).slice(0, 8)
       : [],
+    floorOpenItemsPresumed: !usable && r.floorOpenItemsPresumed === true,
     ...modeledSurchargesOf(r),
   };
 }
@@ -901,6 +905,12 @@ function computePaymentQuote(
     const estimate = (): { fee: number | null; basis: string } => (estimateMemo ??= estimatedFee(db, project, track));
     const floorWins = (): boolean => {
       if (floorUsd == null) return false;
+      // ONLY PRESUMED LINES OPEN (#499): the schedule priced every line it prints and every permit,
+      // and what holds the total is a line the strict default expects that nothing read names. The
+      // 1.5%-of-valuation guess knows nothing about that line either, so it never stands in for the
+      // priced lines: AT LEAST the floor, the open line named. A printed charge left open (a
+      // conditional review, an unresolved permit) keeps the larger-of rule below.
+      if (schedule?.floorOpenItemsPresumed) return true;
       const guess = estimate().fee;
       return guess == null || floorUsd >= guess;
     };

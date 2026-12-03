@@ -150,8 +150,11 @@ async function main(): Promise<void> {
   const fee1 = feeForProject(db, project(AHJ1), "permit");
   check("2. the total is null — a filing missing a line is not a smaller filing", fee1?.feeUsd === null, JSON.stringify(fee1?.feeUsd));
   check("2. the floor is every line that priced: permit $100 + 65% plan review = $165", fee1?.pricedSubtotalUsd === 165, JSON.stringify(fee1?.pricedSubtotalUsd));
-  check("2. the floor names each unpriced line",
-    !!fee1?.unpricedItems?.some((i) => /Technology Fee/.test(i)) && !!fee1?.unpricedItems?.includes('"State / local surcharge"'),
+  // #499: the stored row still NAMES the presumed surcharge (above), but the quote presumes one only
+  // where something shows it — a cited state record it cannot apply, or a paid receipt. UT has no
+  // surcharge record, so the floor names the printed technology fee and not a surcharge.
+  check("2. the floor names each unpriced line (the printed technology fee; no surcharge presumed in a state with no record)",
+    !!fee1?.unpricedItems?.some((i) => /Technology Fee/.test(i)) && !fee1?.unpricedItems?.includes('"State / local surcharge"'),
     JSON.stringify(fee1?.unpricedItems));
   check("2. the reinspection line is listed but never part of the floor or the unknowns",
     !!fee1?.charges.some((c) => c.kind === "reinspection" && c.futureContingent === true)
@@ -162,8 +165,9 @@ async function main(): Promise<void> {
     ahj: AHJ1, utility: "", account: "1", meter: "1", dcKw: "7", acKw: "7",
   } as never);
   const quote1 = buildPaymentQuote(db, getProjectDetail(db, p1.project.id).project, "permit");
-  check("2. the quote reads AT LEAST $165.00 and names the unpriced lines",
-    /AT LEAST \$165\.00/.test(quote1.permitFeeBasis) && /Technology Fee/.test(quote1.permitFeeBasis) && /State \/ local surcharge/.test(quote1.permitFeeBasis),
+  check("2. the quote reads AT LEAST $165.00, names the unpriced line, and says the state surcharge is not researched",
+    /AT LEAST \$165\.00/.test(quote1.permitFeeBasis) && /Technology Fee/.test(quote1.permitFeeBasis)
+      && !/"State \/ local surcharge"/.test(quote1.permitFeeBasis) && /State surcharge: not researched/.test(quote1.permitFeeBasis),
     quote1.permitFeeBasis.slice(0, 500));
 
   // 3. A DOCUMENT THAT PRICES EVERY EXPECTED LINE gives a TOTAL. Permit $100, plan review 65%,

@@ -817,6 +817,10 @@ export interface FeeChargeBreakdown {
    *  `conditional`, which is an open question about THIS filing (is a plan review required at
    *  this size?) and does still hold the total. */
   futureContingent?: boolean;
+  /** AN UNPRICED LINE NOTHING WE READ PRINTS (#499): the strict default expects it on a residential
+   *  permit filing and no document names it. It still holds the total open (amountUsd null), but it
+   *  never sets the priced lines aside for a guess: the quote shows them as AT LEAST beside it. */
+  presumed?: boolean;
   /** Populated when amountUsd is null: why, and what would resolve it. */
   reason: string;
   /** The printed row this charge was matched on, verbatim. "" when there is none. */
