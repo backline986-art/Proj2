@@ -20,6 +20,7 @@
 // reads wrongly: this change is not allowed to move them either way.
 //   npx tsx backend/test/accelaRecordChrome.test.ts            (the checks)
 //   npx tsx backend/test/accelaRecordChrome.test.ts --print    (what this checkout reads, per case)
+import "./_isolate"; // FIRST: this suite now imports ../src/repository (the real emailStatusText)
 import assert from "node:assert/strict";
 import { classifyPermitStatusText, type TrackKind } from "../src/permitMonitor";
 import { emailStatusText } from "../src/repository";

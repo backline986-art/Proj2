@@ -37,7 +37,7 @@ const { openDatabase } = await import("../src/db");
 const R = await import("../src/repository");
 const { createClient } = await import("../src/clients");
 const { classifyMboxMessages, MBOX_RECEIPT_STATUS_LABEL } = await import("../src/knowledgeBase");
-const { classifyPermitStatusText, extractStatedStatus, UNCONFIRMED_READING_LABEL } = await import("../src/permitMonitor");
+const { classifyPermitStatusText, extractStatedStatus, portalStatedStatus, UNCONFIRMED_READING_LABEL } = await import("../src/permitMonitor");
 
 let failures = 0;
 let passes = 0;
@@ -82,6 +82,13 @@ await check("MUST-PASS: \"is now in review\" reads as waiting / In review", asyn
   assert.deepEqual([r.bucket, r.workflow], ["status_update", "permit"], JSON.stringify(r));
   assert.notEqual(r.label, MBOX_RECEIPT_STATUS_LABEL, "must not take the receipt branch");
   assert.deepEqual([r.outcome, r.statusLabel], ["waiting", "In review"], r.text);
+});
+await check("MUST-PASS: none of our own lines (guard sentences included) is ever shown as the portal's stated status", async () => {
+  for (const n of [RECEIVED, IN_REVIEW, ISSUED]) {
+    const text = R.emailStatusText(await messageOf(n.subject, n.body));
+    assert.equal(extractStatedStatus(text), "", text);
+    assert.equal(portalStatedStatus(text), "", text);
+  }
 });
 await check("MUST-PASS: \"Permit issued\" reads as issued (before provenance), not \"Reviewed by AHJ\"", async () => {
   const r = readingOf(await messageOf(ISSUED.subject, ISSUED.body));
@@ -185,7 +192,8 @@ await check("e2e: an emailed \"Permit issued\" is held unconfirmed — no issued
   assert.equal(classifyPermitStatusText(rows[0].raw_status_text, "permit").outcome, "issued", rows[0].raw_status_text);
   assert.deepEqual([targetRow(tid).latest_outcome, targetRow(tid).latest_status_label], ["needs_human_review", UNCONFIRMED_READING_LABEL]);
   assert.equal(projectStatus(pid), "submitted");
-  assert.deepEqual(clientNotes(pid).filter((b) => /issued|approved/i.test(b)), []);
+  // Nothing at all is drafted to the client for an unconfirmed reading.
+  assert.deepEqual(clientNotes(pid), []);
 });
 await check("e2e: an emailed \"we have received your application\" is recorded as waiting / In review on the permit target", async () => {
   const pid = mkProject("Received Probe", "22 Example Ln");
