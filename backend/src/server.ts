@@ -130,6 +130,7 @@ import {
   recordDesignRevisionsReceived,
   reopenCorrectionOnPortal,
   resolveCorrection,
+  closeCorrectionByHand,
   listOverdueCorrections,
   setCorrectionsSlaDays,
   addProjectNote,
@@ -2128,6 +2129,46 @@ app.post("/api/projects/:id/handoff-packet/send", asyncHandler(async (req, res) 
   res.json(result);
 }));
 
+// HANDED OFF BY HAND (2026-12-01 "finish buttons"): a named person gave the installer the handoff
+// outside Keelix (client email off, a call, their own email). Clears the closeout and SENDS NOTHING.
+// Under /api/projects/:id, so the org scope guard 404s another org's project (rule 6).
+app.post("/api/projects/:id/handoff-packet/by-hand", asyncHandler(async (req, res) => {
+  const projectId = String(req.params.id);
+  getProjectDetail(db, projectId); // 404 if missing
+  const by = await handActPerson(req, "record a handoff by hand");
+  const { recordHandoffByHand } = await import("./installerHandoff");
+  res.json({ ok: true, handoff: recordHandoffByHand(db, projectId, { by, note: req.body?.note }) });
+}));
+
+// PARK UNTIL A DATE (2026-12-01 "finish buttons"): a named person sets the job's team step aside until
+// a date, with a reason; it comes back by itself on the date. A view of the step only — no gate,
+// status, run or automation changes. Under /api/projects/:id (org scope guard, rule 6).
+app.post("/api/projects/:id/park", asyncHandler(async (req, res) => {
+  const projectId = String(req.params.id);
+  getProjectDetail(db, projectId); // 404 if missing
+  const by = await handActPerson(req, "park a job");
+  const { parkProject } = await import("./projectPark");
+  res.json({ ok: true, nextStep: parkProject(db, projectId, { until: req.body?.until, reason: req.body?.reason, by }) });
+}));
+app.post("/api/projects/:id/unpark", asyncHandler(async (req, res) => {
+  const projectId = String(req.params.id);
+  getProjectDetail(db, projectId); // 404 if missing
+  const by = await handActPerson(req, "take a job off park");
+  const { unparkProject } = await import("./projectPark");
+  res.json({ ok: true, nextStep: unparkProject(db, projectId, { by }) });
+}));
+
+// REMINDER SENT BY HAND (2026-12-01 "finish buttons"): a named person reminded the client about an
+// open ask outside Keelix. Under /api/projects/:id (the org scope guard 404s another org's project),
+// and the ask must be one of THIS project's open asks or it is a 404 too (rule 6). Sends nothing.
+app.post("/api/projects/:id/client-asks/:askId/reminder-by-hand", asyncHandler(async (req, res) => {
+  const projectId = String(req.params.id);
+  getProjectDetail(db, projectId); // 404 if missing
+  const by = await handActPerson(req, "record a reminder sent by hand");
+  const { recordAskReminderByHand } = await import("./clientRequestLinks");
+  res.json({ ok: true, ask: recordAskReminderByHand(db, projectId, String(req.params.askId), by) });
+}));
+
 app.get("/api/projects/:id/communication-drafts", (req, res) => {
   res.json(getProjectCommunicationDrafts(db, req.params.id));
 });
@@ -2430,6 +2471,34 @@ app.post("/api/corrections/:id/resolve", (req, res) => {
   maybeResumeAutopilot(db, correction.projectId, "a correction was resolved"); // closing the last correction makes the project re-stageable
   res.json(correction);
 });
+
+// FINISH BUTTONS (2026-12-01 review): the person behind a hand-recorded act. The signed-in user when
+// sign-in is on (never the body's name); with sign-in off, the name the dashboard asked for (`by`),
+// which must name a person (isConfirmingPerson: not "operator", "system", blank...). 401/400 else.
+async function handActPerson(req: express.Request, what: string): Promise<string> {
+  const user = currentUser(db, req);
+  if (AUTH_ENABLED && !user) throw new HttpError(401, `Sign in to ${what}.`);
+  const { isConfirmingPerson } = await import("./feeConfirm");
+  // A signed-in account whose display name is a role ("Admin") is recorded by its email — the same
+  // rule as the other named-person doors; a typed name must name a person.
+  const name = AUTH_ENABLED
+    ? String((user?.name && isConfirmingPerson(user.name) ? user.name : user?.email) || "").trim()
+    : String(req.body?.by || "").trim();
+  if (!isConfirmingPerson(name)) throw new HttpError(400, `Enter your name to ${what}: it is recorded under a person's name.`);
+  return name.slice(0, 120);
+}
+
+// CLOSE A CORRECTION BY HAND (2026-12-01 review, finish button 1): a named person closes an open
+// correction as handled by hand / answered by reply / not really a correction. Under
+// /api/corrections/:id, so the child scope guard 404s another org's correction (rule 6). Sends
+// nothing; closing the last one moves the project back out of the correction state, as /resolve does.
+app.post("/api/corrections/:id/close-by-hand", asyncHandler(async (req, res) => {
+  const by = await handActPerson(req, "close a correction");
+  const correction = closeCorrectionByHand(db, String(req.params.id), { reason: req.body?.reason, by });
+  maybeResumeAutopilot(db, correction.projectId, "a correction was resolved");
+  const project = getProjectDetail(db, correction.projectId).project;
+  res.json({ correction, projectStatus: project.status });
+}));
 
 // "This was not a real rejection — stop learning from it" (L4). Deletes the failure pattern this
 // correction taught the knowledge base and rebuilds the shared rollup; sticky, so a later triage

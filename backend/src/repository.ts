@@ -165,6 +165,7 @@ import {
   learnFromSubmissionConfirmation,
   rebuildKnowledgeRollup,
   relearnCorrection,
+  retractCorrectionLearning,
   findLearnedProfileForProject,
   findKnowledgeForLearn,
   knowledgeResearchHint,
@@ -631,6 +632,9 @@ export function mapCorrection(row: Row): CorrectionRecord {
     newRuleRecommended: bool(row.new_rule_recommended),
     createdAt,
     closedAt,
+    // A person's close by hand (closeCorrectionByHand): why and who. '' for every other close.
+    closeReason: text(row.close_reason) as CorrectionRecord["closeReason"],
+    closedBy: text(row.closed_by),
     dueAt,
     slaDays,
     daysOpen,
@@ -6345,6 +6349,45 @@ export function resolveCorrection(
   }
   touchProjectMetrics(db, projectId);
   return mapCorrection(db.get<Row>("SELECT * FROM corrections WHERE id = ?", [correctionId])!);
+}
+
+/** The reasons a PERSON closes a correction by hand (2026-12-01 review, "finish buttons"). */
+export const CORRECTION_CLOSE_REASONS = ["handled_by_hand", "answered_by_reply", "not_a_correction"] as const;
+export type CorrectionCloseReason = (typeof CORRECTION_CLOSE_REASONS)[number];
+export const CORRECTION_CLOSE_REASON_TEXT: Record<CorrectionCloseReason, string> = {
+  handled_by_hand: "handled by hand",
+  answered_by_reply: "answered by reply",
+  not_a_correction: "not really a correction",
+};
+
+/**
+ * A named person closes an OPEN correction by hand, with one of three reasons. The same close as
+ * resolveCorrection (closed_at, the review items, the project's way back out of the correction
+ * state), plus who and why on the row. "Not really a correction" also stops the knowledge base
+ * learning from it (retractCorrectionLearning — the existing sticky "not a real rejection" path).
+ * Refuses (409) a correction that is already closed: closing it again would re-stamp its date.
+ * Sends nothing and touches no portal.
+ */
+export function closeCorrectionByHand(
+  db: AppDb,
+  correctionId: string,
+  input: { reason: unknown; by: string },
+): CorrectionRecord {
+  const reason = String(input.reason ?? "") as CorrectionCloseReason;
+  if (!CORRECTION_CLOSE_REASONS.includes(reason)) {
+    throw new HttpError(400, `Pick why it is closed: ${CORRECTION_CLOSE_REASONS.map((r) => CORRECTION_CLOSE_REASON_TEXT[r]).join(" / ")}.`);
+  }
+  const by = String(input.by ?? "").trim().slice(0, 120);
+  if (!by) throw new HttpError(400, "A correction is closed by hand under a person's name.");
+  const row = db.get<Row>("SELECT project_id, closed_at FROM corrections WHERE id = ?", [correctionId]);
+  if (!row) throw new HttpError(404, "Correction not found.");
+  if (text(row.closed_at)) throw new HttpError(409, "This correction is already closed.");
+  if (reason === "not_a_correction") {
+    const removed = retractCorrectionLearning(db, correctionId);
+    addAuditLog(db, text(row.project_id), "human", by, "correction.learning_retracted", { correctionId, removedRows: removed, via: "close_by_hand" });
+  }
+  db.run("UPDATE corrections SET close_reason = ?, closed_by = ? WHERE id = ?", [reason, by, correctionId]);
+  return resolveCorrection(db, correctionId, { actor: { type: "human", name: by }, reason });
 }
 
 /**

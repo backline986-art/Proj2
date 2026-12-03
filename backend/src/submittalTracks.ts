@@ -122,6 +122,9 @@ export interface SubmittalTrackView extends SubmittalTrack {
   /** A fee is due on this track (#576 item 4, feeDue.ts): the agency approved it (ready for issue)
    *  or asked for a fee, and no person has pressed Paid since. Absent otherwise. */
   feeDue?: { label: string; since: string; approved: boolean; sentence: string };
+  /** 2026-12-01 "finish buttons": no fee stop and no fee due, but a filing is on record for this
+   *  track, so a person may still record a fee they paid on it (trackPaidAfterFiling). Absent otherwise. */
+  paidAfterFiling?: boolean;
   /** Every Paid a person recorded on this track, newest first (track_fee_payments). */
   paid?: Array<{ kind: string; amountUsd: number; recordNumber: string; paidBy: string; paidAt: string; confirmationUrl?: string }>;
   /** #436 PR1 — NEM only, while the track is staged: the newest staged review the server holds (the
@@ -684,6 +687,17 @@ export function trackFilingOnRecord(db: AppDb, projectId: string, track: Submitt
       ORDER BY created_at DESC LIMIT 1`,
     [projectId, ...family],
   );
+}
+
+/** PAID ON ANY FILED TRACK (2026-12-01 "finish buttons"): may a person record a fee they paid on this
+ *  track although nothing waits on a payment? Yes once a filing is on record for it
+ *  (trackFilingOnRecord, the duplicate guard's one answer). It only RECORDS a person's payment —
+ *  automation never pays (rule 1). The track card and markTrackPaid ask this one question. A read. */
+export function trackPaidAfterFiling(db: AppDb, projectId: string, track: SubmittalTrackType): boolean {
+  const filing = trackFilingOnRecord(db, projectId, track);
+  // A TWO-STAGE application whose plans are still owed (#28) is not filed yet: its doors stay shut,
+  // a second Paid included, until a person marks the upload done.
+  return filing != null && String(filing.via ?? "") !== "awaiting_second_stage";
 }
 
 /** #436 ruling 5 — the filing on record that refuses a Stage of the track, by name. */
@@ -1278,6 +1292,10 @@ export function getSubmittalTracks(db: AppDb, project: ProjectRecord): Submittal
     const second = category === "permit" ? secondStageView(db, project, type) : null;
     const secondHolds = Boolean(second?.pending) && status === "staged" && !payment;
     const secondDocuments = second?.pending ? secondStageDocuments(db, project, type) : [];
+    // PAID ON ANY FILED TRACK (2026-12-01 "finish buttons"): with no fee stop and no fee due, a track
+    // with a filing on record still takes a person's Paid (a fee paid after filing). The same
+    // question markTrackPaid asks (trackPaidAfterFiling), so the form shows only where the press works.
+    const paidAfterFiling = !payment && !feeDue && trackPaidAfterFiling(db, project.id, type);
     const paid = db.query<Row>(
       "SELECT kind, amount_usd, record_number, paid_by, paid_at, confirmation_shot_path FROM track_fee_payments WHERE project_id = ? AND track = ? ORDER BY paid_at DESC, rowid DESC",
       [project.id, type],
@@ -1332,6 +1350,7 @@ export function getSubmittalTracks(db: AppDb, project: ProjectRecord): Submittal
       ...(issuer ? { issuer } : {}),
       ...(payment ? { payment } : {}),
       ...(feeDue ? { feeDue } : {}),
+      ...(paidAfterFiling ? { paidAfterFiling } : {}),
       ...(paid.length ? { paid } : {}),
       // #436 PR1: the staged draft's review (NEM, while staged), and ruling 5's Stage block.
       ...(type === "nem" && status === "staged" ? { stagedReview: stagedReviewViewFor(db, project.id) } : {}),
