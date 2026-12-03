@@ -194,6 +194,7 @@ import { readParcelJurisdiction, type ParcelJurisdictionReading } from "./parcel
 import { planSetImageDisconnectRead as planSetImageDisconnectReadOf } from "./planSetImageReads";
 import { jobInverterUl1741Sb } from "./cecEquipment";
 import { customerBillOnFile, runQcForProject, WAITING_ON_BILL_ISSUE_TYPE, type QcRunOptions } from "./qc";
+import { billFieldStanding } from "./billFields";
 import { resolveJobScope } from "./jobScope";
 import { loadStoredTemplates, formAllowedForPath } from "./ahjForms";
 import { acknowledgementItems, acknowledgementProblems, planSetBinding, readAcknowledgements, unverifiedFormMappings } from "./approvalReviewItems";
@@ -305,7 +306,11 @@ export function buildReviewerReportFor(db: AppDb, project: ProjectRecord): Revie
   // uses too). A failed read is no answer, which checks the package text exactly as before.
   let inverterUl1741Sb: ReturnType<typeof jobInverterUl1741Sb> = null;
   try { inverterUl1741Sb = jobInverterUl1741Sb(db, project.parserSnapshot as Record<string, unknown>); } catch { inverterUl1741Sb = null; }
-  return buildReviewerReport(project, { planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction });
+  // Whether the customer's bill / meter photo is on file (#511): the account / meter number missing
+  // with none on file is a wait for the utility filing, not a blocker — the one reader QC and the gate use.
+  let billOnFile: boolean | undefined;
+  try { billOnFile = customerBillOnFile(db, project.id); } catch { billOnFile = undefined; }
+  return buildReviewerReport(project, { billOnFile, planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction });
 }
 
 // WHAT HOLDS THIS FILING: ONE ANSWER (#214). The text report with the cached vision verdicts folded
@@ -3945,7 +3950,11 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
   // ACCOUNT / METER WITH NO BILL ON FILE IS A NAMED WAIT (qc.ts WAITING_ON_BILL_ISSUE_TYPE): the
   // customer's bill carries them and nothing else does. The wait is shown, laned NEM, and does not
   // block the permit side; with a bill on file a missing value blocks again.
-  const waitingOnBill: string[] = customerBillOnFile(db, projectId) ? [] : missingCriticalAll.filter((label) => label === "Account" || label === "Meter");
+  // The one standing predicate (billFields.billFieldStanding, #511) — QC and the reviewer ask it too.
+  const gateBillOnFile = customerBillOnFile(db, projectId);
+  const gateBillField: Record<string, "accountNumber" | "meterNumber"> = { Account: "accountNumber", Meter: "meterNumber" };
+  const waitingOnBill: string[] = missingCriticalAll.filter((label) => gateBillField[label]
+    && billFieldStanding({ value: project[gateBillField[label]], billOnFile: gateBillOnFile }).state === "waiting_on_bill");
   const missingCritical = missingCriticalAll.filter((label) => !waitingOnBill.includes(label));
   // Safe client lookup (no throw) for the submitting-client gate.
   const submittingClientRow = project.clientId ? clientLicenceRow(db, project.clientId) : null;
@@ -10120,6 +10129,22 @@ export async function prepareSubmission(
       historicalMissingCount: learnedHistoricalMissing.length,
       historicalMissing: learnedHistoricalMissing.slice(0, 8).map((item) => item.title),
     });
+  }
+  // THE UTILITY'S OWN FIELDS STILL HOLD THE UTILITY FILING WHILE THEY WAIT ON THE BILL (#511). With no
+  // bill or meter photo on file, a missing account / meter number is a note on the reviewer report
+  // (billFields.billFieldStanding), no longer a blocker — so it no longer refuses through the reviewer
+  // gate above. The filing that asks for it (the NEM track, or a trackless stage, which every finding
+  // used to hold) is refused here instead, BEFORE the email door below, in the portal field gate's
+  // own words. The permit tracks are not held, exactly as before (gateScope: account / meter -> nem).
+  if (track === "nem" || !track) {
+    const billOnFileNow = customerBillOnFile(db, detail.project.id);
+    const waiting = ([["Utility account number", detail.project.accountNumber], ["Meter number", detail.project.meterNumber]] as const)
+      .filter(([, value]) => billFieldStanding({ value, billOnFile: billOnFileNow }).state === "waiting_on_bill")
+      .map(([label]) => label as string);
+    if (waiting.length) {
+      const refusal = portalFieldRefusal(waiting, billOnFileNow);
+      throw new HttpError(409, refusal.message, { missingPortalFields: waiting, ...(refusal.waitingOnBill ? { waitingOnBill: true } : {}) });
+    }
   }
   // THE APPROVER SAW THE GATE AS IT WAS AT THE CLICK (#226). A stage_step running beside this job can
   // cache a verdict after the Approve & auto-submit click. Read the gate again with only the verdicts

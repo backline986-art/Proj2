@@ -23,6 +23,7 @@ import type { ParcelJurisdictionReading } from "./parcelJurisdiction";
 import { inverterSettingsByStandingAnswer, type CecUl1741SbAnswer } from "./cecEquipment";
 import type { JobScope } from "../../shared/src/types";
 import { deriveJobScope, jobScopeLabel, scopeHasNewPv, storageFactGaps } from "./jobScope";
+import { billFieldReadOnPlan, billFieldStanding, waitingOnBillMessage, waitingOnBillTitle, type BillFieldName } from "./billFields";
 
 function payload(project: ProjectRecord, key: string): string {
   return fieldValue(project, key);
@@ -146,6 +147,11 @@ export function buildReviewerReport(
      *  draft 09, parcelJurisdiction.readParcelJurisdiction — the cache, read only). undefined = not
      *  read here: the profile's callout stands, worded "not checked". */
     parcelJurisdiction?: ParcelJurisdictionReading;
+    /** A utility bill or meter photo is on file (billFields.customerBillOnFile, the reader QC and the
+     *  gate use, #511). false = none: a missing account / meter number is a wait for the utility
+     *  filing (a note), not a blocker. undefined = not read here: an unknown is not reassurance, so a
+     *  missing one stays today's blocker (held on the utility filing only, gateScope). */
+    billOnFile?: boolean;
   } = {},
 ): ReviewerReport {
   const profile = findAhjProcessProfile(project);
@@ -158,7 +164,7 @@ export function buildReviewerReport(
   const newArray = scopeHasNewPv(scope);
 
   const standalone = isStandaloneReviewSubject(project);
-  addCoreProjectFindings(project, findings, scope);
+  addCoreProjectFindings(project, findings, scope, opts.billOnFile);
   // Valuation, homeowner email/phone and company assignment feed the portal APPLICATION; the
   // standalone gate files nothing and its form has none of those fields.
   if (!standalone) addSubmittalDataFindings(project, findings);
@@ -829,7 +835,40 @@ function addStandaloneCoreFindings(project: ProjectRecord, findings: ReviewerFin
   }
 }
 
-function addCoreProjectFindings(project: ProjectRecord, findings: ReviewerFinding[], scope: JobScope = "pv"): void {
+// THE ACCOUNT AND METER NUMBERS ARE THE UTILITY'S (#511). No agency holds a permit for either; only
+// the interconnection application asks. With no bill or meter photo on file a missing one is a NOTE
+// worded as the wait ("waiting on the bill", or "read on the plan, waiting on the bill to confirm"
+// when the parse read one and withheld it under rule 2) — the same standing QC's critical.account /
+// critical.meter rows and the gate's single-project-record check take, through the one predicate
+// (billFields.billFieldStanding). With a bill on file and the value still missing, the blocker stands,
+// held on the utility filing only (gateScope.criticalFieldHoldScope). No value is read or moved here.
+function billFieldFinding(project: ProjectRecord, id: "account" | "meter", field: BillFieldName, value: string | null, message: string, billOnFile: boolean | undefined): ReviewerFinding | null {
+  const readOnPlan = billFieldReadOnPlan(project.parserSnapshot as Record<string, unknown> | undefined, field);
+  const standing = billFieldStanding({ value, billOnFile, readOnPlan });
+  if (standing.state === "present") return null;
+  if (standing.state === "missing") return finding(`reviewer.core.${id}`, "blocker", "project_data", "Critical project field missing", message, true);
+  const label = field === "accountNumber" ? "Utility account" : "Meter number";
+  return finding(`reviewer.core.${id}`, "callout", "utility_nem", waitingOnBillTitle(field, standing.readOnPlan), waitingOnBillMessage(field, standing.readOnPlan), true, {
+    designTeamAction: "Nothing on the plan set. Upload the customer's utility bill (or a meter photo), or send the customer an intake request.",
+    evidenceNeeded: [field === "accountNumber" ? "Customer's utility bill" : "Customer's utility bill or a meter photo"],
+    evidenceStatus: "missing",
+    evidenceFound: [{
+      kind: "absence_check",
+      label: standing.readOnPlan ? `${label} — read on the plan and withheld; no bill on file` : `${label} — no bill or meter photo on file`,
+      source: "Project documents",
+      excerpt: standing.readOnPlan
+        ? "The parse read this number on the plan set and withheld it (rule 2): a plan's reading is never saved. It is taken from the customer's bill or a meter photo."
+        : "No utility bill or meter photo is on file for this job.",
+      confidence: "low",
+      pageHint: "",
+      screenshotPath: "",
+      verifier: "rule_engine",
+      note: "A wait for the interconnection (NEM) application only; the permit side is not held by it.",
+    }],
+  });
+}
+
+function addCoreProjectFindings(project: ProjectRecord, findings: ReviewerFinding[], scope: JobScope = "pv", billOnFile?: boolean): void {
   if (isStandaloneReviewSubject(project)) { addStandaloneCoreFindings(project, findings); return; }
   const newArray = scopeHasNewPv(scope);
   const batteryKw = Number.parseFloat(payload(project, "batteryOutputKw").replace(/[^0-9.-]/g, ""));
@@ -847,6 +886,11 @@ function addCoreProjectFindings(project: ProjectRecord, findings: ReviewerFindin
     ["interconnection", project.interconnectionMethod, "Interconnection method missing."],
   ];
   for (const [id, value, message] of required) {
+    if (id === "account" || id === "meter") {
+      const bill = billFieldFinding(project, id, id === "account" ? "accountNumber" : "meterNumber", value == null ? null : String(value), message, billOnFile);
+      if (bill) findings.push(bill);
+      continue;
+    }
     if (value == null || value === "") findings.push(finding(`reviewer.core.${id}`, "blocker", "project_data", "Critical project field missing", message, true));
   }
   // THE STORAGE FACTS, REQUIRED (#673's list, jobScope.storageFactGaps — the same facts QC's storage
