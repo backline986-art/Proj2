@@ -187,7 +187,7 @@ export function buildReviewerReport(
   if (newArray) addPlacementRuleFindings(project, opts.codeContext, findings, opts.documentTexts ?? []);
   const utilityAliases = addUtilityFindings(project, findings,
     opts.utilityRequirements === undefined ? resolveUtilityRequirements(null, project.state, project.utility) : opts.utilityRequirements,
-    opts.planSetImageDisconnectRead ?? null, opts.inverterUl1741Sb ?? null);
+    opts.planSetImageDisconnectRead ?? null, opts.inverterUl1741Sb ?? null, opts.billOnFile);
   addProfileFindings(project, profile, findings, opts.uploadedDocTypes ?? []);
   addParcelJurisdictionFindings(project, profile, opts.parcelJurisdiction, findings);
   addPermitPathFindings(project, findings);
@@ -1259,7 +1259,13 @@ export function requirementFindingId(item: Pick<UtilityApplicationRequirement, "
  * bar). No list on file = one callout that the utility side was not reviewed, never silence. A storage
  * item is asked only on a job with a battery. Returns each finding's dedupe family (id -> alias).
  */
-function addUtilityFindings(project: ProjectRecord, findings: ReviewerFinding[], list: UtilityRequirementList | null, imageDisconnectRead: PlanSetImageDisconnectRead | null = null, inverterUl1741Sb: CecUl1741SbAnswer | null = null): Map<string, string> {
+// The utility item that asks for the same bill field the core finding does (its dedupe twin, #511).
+const BILL_ITEM_FIELD: Partial<Record<UtilityRequirementKey, BillFieldName>> = {
+  account_verification: "accountNumber",
+  meter_photo: "meterNumber",
+};
+
+function addUtilityFindings(project: ProjectRecord, findings: ReviewerFinding[], list: UtilityRequirementList | null, imageDisconnectRead: PlanSetImageDisconnectRead | null = null, inverterUl1741Sb: CecUl1741SbAnswer | null = null, billOnFile?: boolean): Map<string, string> {
   const aliases = new Map<string, string>();
   const utilityName = String(project.utility ?? "").trim();
   if (list && list.requirements.length) {
@@ -1275,6 +1281,12 @@ function addUtilityFindings(project: ProjectRecord, findings: ReviewerFinding[],
       // The settings item: the operator's standing answer that installs are commissioned with the
       // utility's settings, on an inverter the list certifies (owner, 2026-11-13). Both, or it asks.
       if (item.key === "inverter_settings" && inverterSettingsByStandingAnswer(inverterUl1741Sb)) continue;
+      // WAITING ON THE CUSTOMER'S BILL (#511): the utility's account-verification / meter-photo item is
+      // the same fact as the core field's wait (no bill or meter photo on file). The core note says it,
+      // and the gate holds the utility filing on it (billWaitFields) — the twin does not restate it as a
+      // warning or blocker on every job. Once a bill or photo is on file, the item is checked as before.
+      const billField = BILL_ITEM_FIELD[item.key];
+      if (billField && billFieldStanding({ value: project[billField], billOnFile }).state === "waiting_on_bill") continue;
       const textCheck = evidenceForTopic(project, topic);
       if (textCheck.confidence === "high") continue;
       // AN IMAGE-ONLY PLAN SET (#135): the package text names no AC disconnect because the plan set

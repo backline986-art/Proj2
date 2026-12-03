@@ -3950,11 +3950,10 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
   // ACCOUNT / METER WITH NO BILL ON FILE IS A NAMED WAIT (qc.ts WAITING_ON_BILL_ISSUE_TYPE): the
   // customer's bill carries them and nothing else does. The wait is shown, laned NEM, and does not
   // block the permit side; with a bill on file a missing value blocks again.
-  // The one standing predicate (billFields.billFieldStanding, #511) — QC and the reviewer ask it too.
-  const gateBillOnFile = customerBillOnFile(db, projectId);
-  const gateBillField: Record<string, "accountNumber" | "meterNumber"> = { Account: "accountNumber", Meter: "meterNumber" };
-  const waitingOnBill: string[] = missingCriticalAll.filter((label) => gateBillField[label]
-    && billFieldStanding({ value: project[gateBillField[label]], billOnFile: gateBillOnFile }).state === "waiting_on_bill");
+  // The one standing predicate (billFields.billFieldStanding, #511) — QC, the reviewer and
+  // prepareSubmission ask it too (billWaitFields).
+  const gateBillWait = billWaitFields(db, project);
+  const waitingOnBill: string[] = missingCriticalAll.filter((label) => gateBillWait.some((w) => w.gateLabel === label));
   const missingCritical = missingCriticalAll.filter((label) => !waitingOnBill.includes(label));
   // Safe client lookup (no throw) for the submitting-client gate.
   const submittingClientRow = project.clientId ? clientLicenceRow(db, project.clientId) : null;
@@ -4055,7 +4054,10 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
       id: "single-project-record",
       title: "Single project record",
       lane: "intake",
-      status: missingCritical.length ? "blocker" : waitingOnBill.length ? "warning" : "pass",
+      // The wait HOLDS THE UTILITY FILING ONLY (#511): a blocker whose holds name nem alone, so the
+      // gate, Stage and Approve read the same answer prepareSubmission gives (it refuses the NEM stage on
+      // the wait), while every permit filing proceeds. The reviewer report carries it as a note.
+      status: missingCritical.length || waitingOnBill.length ? "blocker" : "pass",
       ownerRole: "Intake Coordinator",
       requirement: "Homeowner, service address, AHJ, utility, account, meter, system size, and interconnection method must be captured before PermitFlow or NEMflow staging.",
       evidence: [
@@ -4072,7 +4074,10 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
       // Each missing field holds only the filings that ask for it — the scope prepareSubmission's
       // own field gate uses (gateScope.criticalFieldHoldScope): an account number never holds the
       // AHJ permit, the AHJ never holds the utility's application.
-      ...(missingCritical.length ? { holds: missingCritical.map((label) => ({ label: `Missing: ${label}`, tracks: tracksHeld(criticalFieldHoldScope(label)) })) } : {}),
+      ...(missingCritical.length || waitingOnBill.length ? { holds: [
+        ...waitingOnBill.map((label) => ({ label: `Waiting on the customer's utility bill: ${label}`, tracks: tracksHeld(criticalFieldHoldScope(label)) })),
+        ...missingCritical.map((label) => ({ label: `Missing: ${label}`, tracks: tracksHeld(criticalFieldHoldScope(label)) })),
+      ] } : {}),
     }),
     submitGateCheck({
       id: "submitting-client",
@@ -9182,6 +9187,22 @@ export function portalFieldRefusal(missing: string[], billOnFile: boolean): { me
   };
 }
 
+/**
+ * THE BILL FIELDS THAT ARE WAITING ON THE CUSTOMER'S BILL (#511) — the one answer the submit gate's
+ * single-project-record check (a blocker holding the NEM filing only) and prepareSubmission's NEM /
+ * trackless refusal both read, through billFields.billFieldStanding (the predicate QC and the reviewer
+ * use). Empty when a bill or meter photo is on file (a missing value is then an ordinary missing field).
+ */
+export function billWaitFields(db: AppDb, project: Pick<ProjectRecord, "id" | "accountNumber" | "meterNumber">): Array<{ field: "accountNumber" | "meterNumber"; gateLabel: string; portalLabel: string }> {
+  const fields = [
+    { field: "accountNumber" as const, gateLabel: "Account", portalLabel: "Utility account number" },
+    { field: "meterNumber" as const, gateLabel: "Meter", portalLabel: "Meter number" },
+  ];
+  if (fields.every((f) => hasValue(project[f.field]))) return [];
+  const billOnFile = customerBillOnFile(db, project.id);
+  return fields.filter((f) => billFieldStanding({ value: project[f.field], billOnFile }).state === "waiting_on_bill");
+}
+
 function validatePortalFields(
   project: ProjectRecord,
   track: SubmittalTrackType | undefined,
@@ -10136,13 +10157,11 @@ export async function prepareSubmission(
   // gate above. The filing that asks for it (the NEM track, or a trackless stage, which every finding
   // used to hold) is refused here instead, BEFORE the email door below, in the portal field gate's
   // own words. The permit tracks are not held, exactly as before (gateScope: account / meter -> nem).
+  // The same answer the gate's single-project-record check gives (billWaitFields).
   if (track === "nem" || !track) {
-    const billOnFileNow = customerBillOnFile(db, detail.project.id);
-    const waiting = ([["Utility account number", detail.project.accountNumber], ["Meter number", detail.project.meterNumber]] as const)
-      .filter(([, value]) => billFieldStanding({ value, billOnFile: billOnFileNow }).state === "waiting_on_bill")
-      .map(([label]) => label as string);
+    const waiting = billWaitFields(db, detail.project).map((w) => w.portalLabel);
     if (waiting.length) {
-      const refusal = portalFieldRefusal(waiting, billOnFileNow);
+      const refusal = portalFieldRefusal(waiting, false);
       throw new HttpError(409, refusal.message, { missingPortalFields: waiting, ...(refusal.waitingOnBill ? { waitingOnBill: true } : {}) });
     }
   }

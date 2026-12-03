@@ -129,7 +129,24 @@ await check("2b MUST-PASS: no account/meter finding of blocker severity on the r
     assert.equal(held.length, 0, `${track} held by a bill field`);
   }
   const rec = getSubmitGateReport(db, pid).checks.find((c) => c.id === "single-project-record")!;
-  assert.notEqual(rec.status, "blocker", JSON.stringify(rec));
+  for (const h of rec.holds ?? []) assert.deepEqual(h.tracks, ["nem"], `the gate's bill wait holds a permit filing: ${JSON.stringify(h)}`);
+});
+
+await check("2d MUST-PASS: the gate and the door give ONE answer — the bill wait holds the NEM filing and no permit filing", () => {
+  const pid = mk();
+  runQcForProject(db, pid);
+  const gate = getSubmitGateReport(db, pid);
+  const rec = gate.checks.find((c) => c.id === "single-project-record")!;
+  assert.equal(rec.status, "blocker", JSON.stringify(rec));
+  assert.deepEqual((rec.holds ?? []).map((h) => [h.label, h.tracks]), [
+    ["Waiting on the customer's utility bill: Account", ["nem"]],
+    ["Waiting on the customer's utility bill: Meter", ["nem"]],
+  ]);
+  const blockers = gate.checks.filter((c) => c.status === "blocker").map((c) => ({ id: c.id, title: c.title, nextAction: c.nextAction, ...(c.holds ? { holds: c.holds } : {}) }));
+  const holdsTrack = (t: string) => blockers.filter((b) => b.id === "single-project-record" && (b.holds ?? []).some((h) => h.tracks.includes(t as never)));
+  assert.equal(holdsTrack("nem").length, 1, "NEM not held by the bill wait");
+  for (const t of ["building", "electrical", "combo", "permit", "mpu"]) assert.equal(holdsTrack(t).length, 0, `${t} held by the bill wait`);
+  assert.match(rec.nextAction, /permit side can proceed/i);
 });
 
 await check("2c MUST-PASS: the plan printed a meter number intake withheld -> 'read on the plan, waiting on the bill/photo to confirm'", () => {
@@ -143,6 +160,27 @@ await check("2c MUST-PASS: the plan printed a meter number intake withheld -> 'r
   const account = core(pid).find((f) => f.id === "reviewer.core.account")!;
   assert.doesNotMatch(`${account.title} ${account.message}`, /read on the plan/i, "the account was not read on the plan");
   assert.match(qcRow(pid, "critical.meter")!.message, /Read on the plan, waiting on/, "QC's twin says the same");
+});
+
+await check("2e MUST-PASS: a utility WITH a requirement list on file (PGE, Pacific Power) — the twin item neither evicts the wait nor blocks", () => {
+  for (const [city, ahj, utility] of [["Salem", "City of Salem", "PGE"], ["Medford", "City of Medford", "Pacific Power"]]) {
+    const pid = mk({ state: "OR", zip: "97301", city, ahj, utility, parseReview: WITHHELD_REVIEW });
+    runQcForProject(db, pid);
+    const report = buildReviewerReportFor(db, project(pid));
+    const billish = report.findings.filter((f) => /account|meter/i.test(`${f.id} ${f.title}`));
+    assert.deepEqual(billish.filter((f) => f.severity === "blocker" || f.severity === "warning").map((f) => `${f.severity} ${f.id}`), [], `${utility}: a bill field still warns or blocks`);
+    assert.deepEqual(billish.map((f) => f.id).sort(), ["reviewer.core.account", "reviewer.core.meter"], `${utility}: the wait notes were evicted: ${billish.map((f) => f.id).join(", ")}`);
+  }
+});
+
+await check("2f MUST-EXCLUDE: with the bill on file, Pacific Power's cited meter-photo item is checked again (still NEM only)", () => {
+  const pid = mk({ state: "OR", zip: "97501", city: "Medford", ahj: "City of Medford", utility: "Pacific Power" });
+  addBill(pid);
+  runQcForProject(db, pid);
+  const report = buildReviewerReportFor(db, project(pid));
+  const meter = report.findings.filter((f) => /meter/i.test(`${f.id} ${f.title}`) && f.severity === "blocker");
+  assert.ok(meter.length >= 1, `no meter blocker with a bill on file: ${JSON.stringify(report.findings.filter((f) => /meter/i.test(f.id)).map((f) => [f.id, f.severity]))}`);
+  for (const f of meter) assert.equal(scopeHoldsTrack(findingHoldScope(f), "building"), false, `${f.id} holds the building permit`);
 });
 
 // ── 3. MUST-PASS: a NEM job with no bill still asks for the bill ─────────────────────────
