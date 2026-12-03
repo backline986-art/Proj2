@@ -198,6 +198,9 @@ export function ownSitesOf(db: AppDb): Set<string> {
   // partner contacts, any web address on file.
   try { for (const r of db.query<Row>("SELECT * FROM clients")) for (const v of Object.values(r)) if (typeof v === "string" && v) add(v); } catch { /* none */ }
   for (const k of ["SMTP_FROM", "FILING_CONTACT_EMAIL", "EMAIL_IMAP_USER", "GMAIL_ADDRESS"]) add(process.env[k]);
+  // A recognised permit or interconnection platform is never one of OUR sites, whatever a client's
+  // note names (Helm, #541): marking it ours would drop that vendor's evidence for every agency.
+  for (const d of [...out]) if (isPermitPlatformUrl(`https://${d}/`) || isUtilityPlatformUrl(`https://${d}/`)) out.delete(d);
   return out;
 }
 

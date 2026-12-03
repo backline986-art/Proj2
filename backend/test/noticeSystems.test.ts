@@ -176,6 +176,8 @@ await check("EXCLUDE: a utility's interconnection host never lands on an agency 
 await check("EXCLUDE: a client's own system (notifications@ + app. link), a client's design firm, and the mailbox's own domain never seed an agency row", async () => {
   createClient(db, { companyName: "Acme Solar Test Co", contactEmail: "office@acmesolar.example" });
   createClient(db, { companyName: "Design Partner Test Co", contactEmail: "plans@designfirm.example" });
+  createClient(db, { companyName: "Platform Note Test Co", contactEmail: "ops@notetown.example", notes: "We file at https://aca-prod.accela.com/NOTETOWN and https://examplepower.powerclerk.com" });
+  assert.ok(!NS.ownSitesOf(db).has("accela.com") && !NS.ownSitesOf(db).has("powerclerk.com"), "a recognised platform named in a client's note is never one of our sites");
   assert.ok(NS.ownSitesOf(db).has("acmesolar.example") && NS.ownSitesOf(db).has("designfirm.example"));
   await importMail(mboxOf(8, "Acme Updates <notifications@acmesolar.example>", () => "Job board: https://app.acmesolar.example/jobs/77", [2026]), "City of Owntown");
   await importMail(mboxOf(8, "Design Firm <noreply@designfirm.example>", () => "Plans ready https://portal.designfirm.example/p/1", [2026], 50), "City of Owntown");
