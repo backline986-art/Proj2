@@ -152,6 +152,15 @@ export const NOT_HANDED_OVER_NOTE = "THE RUN COULD NOT HAND THE REVIEW PAGE OVER
 /** #381: the review read-back was skipped — a native dialog waits for the person on the handed-over
  *  window (automation never answers one, and an open dialog stalls every page read). Appended to the
  *  run's "stopped at review." sentence. */
+/** IS THIS RECORDED STEP'S NAME THIS SWEPT REQUIRED BLANK? The one rule the re-assert matches a blank
+ *  to its recorded step by, and #277 matches a withheld literal to a required blank by: the same
+ *  words (case and punctuation aside — "*Name:" is "Name"), or one containing the other when the
+ *  shorter has more than six characters. */
+export function sameSweptName(a: string, b: string): boolean {
+  const norm = (t: string): string => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const na = norm(a); const nb = norm(b);
+  return !!na && !!nb && (na === nb || (nb.length > 6 && na.includes(nb)) || (na.length > 6 && nb.includes(na)));
+}
 export const REVIEW_READ_SKIPPED_SUMMARY = " The review screen was not read back: a dialog the portal opened is waiting in the window for your answer (automation never answers one), so verify every field yourself.";
 /** #381: what the capture says when a native dialog waits for the person on the window. */
 export const DIALOG_WAITING_CAPTURE = "A dialog the portal opened is waiting in the window for your answer (automation never answers one): the page was not read and nothing was recorded.";
@@ -3729,8 +3738,11 @@ export class RecipeAdapter extends BasePortalAdapter {
       if (!mismatches.length) {
         // SAY WHAT WAS CONFIRMED, NOT JUST THAT NOTHING COMPLAINED. Zero mismatches on a page
         // where nothing could be compared is not a verified filing.
+        // #277 — NOR IS IT ONE BESIDE A REQUIRED BOX THE REPLAY LEFT EMPTY ON PURPOSE: "no mismatch" is
+        // never said then (the caller appends requiredLeftTell, naming the box).
+        const clean = this.requiredLeftByReplay.length ? " — NOT complete:" : ", no mismatch.";
         return {
-          summary: ` Review screen checked against the project: ${fields.length} field(s) read, ${confirmed} project value(s) confirmed present, no mismatch.`,
+          summary: ` Review screen checked against the project: ${fields.length} field(s) read, ${confirmed} project value(s) confirmed present${clean}`,
           fieldsSeen: fields.length, confirmed, mismatches,
         };
       }
@@ -4463,6 +4475,7 @@ export class RecipeAdapter extends BasePortalAdapter {
             const named = where ? `${label} [${where}]` : label;
             if (!this.requiredStillEmpty.includes(named)) this.requiredStillEmpty.push(named);
           }
+          this.noteWithheldRequired(blanks, where);
         }
         // PHOTOGRAPH THE FINISHED PAGE. Same moment as the sweep above: everything the
         // recipe will put on this page is on it, and the next click leaves it for good.
@@ -5038,10 +5051,12 @@ export class RecipeAdapter extends BasePortalAdapter {
     }
     {
       const where = await this.pageLabelNow();
-      for (const label of await this.emptyRequiredControls()) {
+      const finalBlanks = await this.emptyRequiredControls();
+      for (const label of finalBlanks) {
         const named = where ? `${label} [${where}]` : label;
         if (!this.requiredStillEmpty.includes(named)) this.requiredStillEmpty.push(named);
       }
+      this.noteWithheldRequired(finalBlanks, where);
     }
     // ONLY NOW. The sweep directly above is the last thing that can add a blank, and a
     // discharge that ran before it would be deciding on evidence that had not finished
@@ -5155,7 +5170,10 @@ export class RecipeAdapter extends BasePortalAdapter {
       reviewFieldsSeen: review.fieldsSeen, reviewFieldsConfirmed: review.confirmed, reviewMismatches: review.mismatches,
       ...(review.skipped ? { reviewReadSkipped: "a dialog waits for the person in the window" } : {}),
       attachmentLedger: this.attachmentLedger, unrecordedAnswered: this.unrecordedAnswered,
+      requiredLeftEmptyByReplay: [...this.requiredLeftByReplay],
     };
+    // #277 — a required box the replay left empty on purpose is named in the run's own message.
+    const leftTell = this.requiredLeftTell();
     // HONEST STATUS (runs-finish item 3). Live run 191e45c8 said "stopped at review" on Accela's
     // attachments page with 0 of 5 project values found, and was recorded ready-to-submit. A run
     // that ends on a page the shared reading says is NOT the review page, showing none of the
@@ -5201,9 +5219,9 @@ export class RecipeAdapter extends BasePortalAdapter {
         : ` The page it ended on is not the review screen, so it was not checked as one (${review.fieldsSeen} field(s) read there).`;
       // THE PICKS FIRST (#362): the run card and the stage line read this message's first line (the
       // backend's pausedRunSentence), so what automation picked leads it, before the where-it-stopped.
-      return { ...ok(`${this.draftPickTell ? `${this.draftPickTell} ` : ""}Replayed ${executed} recorded step(s); ${stop.message}${summary}`, { ...data, stoppedBeforeReview: stop.where, ...(stop.ranOut ? { reachedReview: false } : {}) }), pauseReason: "stopped_before_review" };
+      return { ...ok(`${this.draftPickTell ? `${this.draftPickTell} ` : ""}Replayed ${executed} recorded step(s); ${stop.message}${summary}${leftTell}`, { ...data, stoppedBeforeReview: stop.where, ...(stop.ranOut ? { reachedReview: false } : {}) }), pauseReason: "stopped_before_review" };
     }
-    return ok(`${this.draftPickTell ? `${this.draftPickTell} ` : ""}Replayed ${executed} recorded step(s); stopped at review.${review.summary}`, data);
+    return ok(`${this.draftPickTell ? `${this.draftPickTell} ` : ""}Replayed ${executed} recorded step(s); stopped at review.${review.summary}${leftTell}`, data);
   }
 
   /** WHERE DID THE RUN STOP, IF NOT AT REVIEW? (runs-finish item 3, the part that needs no wizard-
@@ -5344,6 +5362,45 @@ export class RecipeAdapter extends BasePortalAdapter {
   /** Binding keys the planner invented that the dictionary does not define — reported once
    *  each, not once per resolveValue call (it runs in several loops). */
   private readonly inventedBindings = new Set<string>();
+
+  /** #277 — THE LABELS OF RECORDED FILLS THIS REPLAY CHOSE NOT TO TYPE: a free-text literal that
+   *  looks like the learn job's own data (its homeowner, its contact, its address), left BLANK by
+   *  resolveValue. Labels only (the step's note and selector label), never the recorded value: that
+   *  value is another job's — often another client's person — in a shared recipe. Joined with the
+   *  required-blank sweeps (noteWithheldRequired) so a required box left empty on purpose is named
+   *  where a person reads it, and the review check never reads "no mismatch" beside it. */
+  private readonly withheldLiteralLabels: string[] = [];
+  /** The required boxes the replay left empty on purpose, as `label [page]` (data:
+   *  requiredLeftEmptyByReplay). A subset of requiredStillEmpty, which is left as it is. */
+  private readonly requiredLeftByReplay: string[] = [];
+  private noteWithheldLiteral(step: RecipeStep): void {
+    for (const raw of [step.note, step.selector?.label]) {
+      const label = String(raw ?? "").replace(/\s+/g, " ").trim();
+      if (label && !this.withheldLiteralLabels.includes(label)) this.withheldLiteralLabels.push(label);
+    }
+  }
+  /** A REQUIRED BOX THE SWEEP FOUND EMPTY THAT THE REPLAY LEFT EMPTY ON PURPOSE (#277). `blanks` are
+   *  the sweep's names (emptyRequiredControls / reassertBlanksOnce); matched to a withheld step by the
+   *  re-assert's own name rule (sameSweptName). A required box with no recorded step (a CAPTCHA's
+   *  "type the characters you see") was never withheld and is never named here. */
+  private noteWithheldRequired(blanks: string[], where: string): void {
+    if (!this.withheldLiteralLabels.length) return;
+    for (const raw of blanks) {
+      const label = raw.replace(/ — the portal flagged this field$/, "").replace(/\s+/g, " ").trim();
+      if (!this.withheldLiteralLabels.some((w) => sameSweptName(w, label))) continue;
+      const named = where ? `${label} [${where}]` : label;
+      if (this.requiredLeftByReplay.includes(named)) continue;
+      this.requiredLeftByReplay.push(named);
+      this.noteLeftForPersonWhy(`the REQUIRED box "${label.slice(0, 70)}"${where ? ` on "${where.slice(0, 50)}"` : ""} was left EMPTY — its recorded answer was the learn job's own, never typed onto this job; enter it by hand before submitting`);
+    }
+  }
+  /** The fill message's sentence for requiredLeftByReplay ("" when none). */
+  private requiredLeftTell(): string {
+    const left = this.requiredLeftByReplay;
+    if (!left.length) return "";
+    const names = left.slice(0, 4).map((n) => `"${n.slice(0, 140)}"`).join("; ");
+    return ` ${left.length} REQUIRED box(es) left EMPTY by the replay: ${names}${left.length > 4 ? ", …" : ""} — the recorded answer was the learn job's own and is not typed onto this job; enter by hand before submitting.`;
+  }
 
   /** REFUSING THE LEARN ROOF'S NUMBER IS HALF A FIX; THE OTHER HALF IS FILING THIS ROOF'S.
    *
@@ -5508,6 +5565,7 @@ export class RecipeAdapter extends BasePortalAdapter {
               `"${String(step.note ?? key).slice(0, 40)}" is bound to "${key}", which the value dictionary does not define, and its recorded answer looks like the learn project's own data — left BLANK rather than replaying another project's value`,
             );
           }
+          this.noteWithheldLiteral(step);
           return "";
         }
         if (!this.inventedBindings.has(key)) {
@@ -5542,6 +5600,7 @@ export class RecipeAdapter extends BasePortalAdapter {
             `"${labelText.trim().slice(0, 40)}" carries a recorded literal that looks like the learn project's own data and is bound to nothing — left BLANK rather than replaying it onto this project`,
           );
         }
+        this.noteWithheldLiteral(step);
         return "";
       }
     }
@@ -7141,7 +7200,10 @@ export class RecipeAdapter extends BasePortalAdapter {
    *  reviewHandoffNotes, rewritten in place like the learn-answer line, at most four reasons shown. */
   private readonly leftForPersonListed: string[] = [];
   private noteLeftForPerson(step: RecipeStep): void {
-    const why = String(step.operatorItem ?? "").replace(/\s+/g, " ").trim();
+    this.noteLeftForPersonWhy(String(step.operatorItem ?? ""));
+  }
+  private noteLeftForPersonWhy(reason: string): void {
+    const why = reason.replace(/\s+/g, " ").trim();
     if (!why || this.leftForPersonListed.includes(why)) return;
     this.leftForPersonListed.push(why);
     const n = this.leftForPersonListed.length;
@@ -13936,10 +13998,7 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (blanks.length && !this.inPolicyRetry) {
       const norm = (t: string): string => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
       const bare = (b: string): string => b.replace(/ — the portal flagged this field$/, "");
-      const sameName = (a: string, b: string): boolean => {
-        const na = norm(a); const nb = norm(b);
-        return !!na && !!nb && (na === nb || (nb.length > 6 && na.includes(nb)) || (na.length > 6 && nb.includes(na)));
-      };
+      const sameName = sameSweptName;
       // A RADIO-GROUP OR CHECKBOX BLANK IS NEVER RE-RUN (#362): a radio group's "name" is the row's
       // whole text, and another page's select matched it and waited out its timeout, again and
       // again; another page's select re-run against a required agreement checkbox toggled it five
