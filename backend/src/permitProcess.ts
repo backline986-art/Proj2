@@ -39,7 +39,7 @@ import { sameAgencyName } from "./agencyName";
 import { trackIssuersFromSnapshot } from "./normalize";
 import { namedKnownUtility, UTILITY_IDENTITY_LABEL } from "./utilityIdentity";
 import { hostAliasesOf } from "./portalCredentials";
-import { isApplicationPortalShapedUrl } from "./portalChannel";
+import { isApplicationPortalShapedUrl, isInformationalPageUrl, trackSafeUrl } from "./portalChannel";
 import { structureType } from "./codeReviewRules";
 import { classifyPrerequisites } from "./permitProcessPrerequisites";
 import { findAhjProcessProfile } from "./processProfiles";
@@ -769,6 +769,87 @@ export function channelPhrase(c: PermitFilingChannel): string {
     case "portal": return c.value ? `online at ${c.value}` : "online";
   }
 }
+/** A stored method that says nothing ("unknown", "Unknown — verify on the AHJ site", blank). The one
+ *  test every reader uses, so a stored "unknown" never reads as an answer (it is a truthy string). */
+export function isUnknownFilingMethod(method: string | null | undefined): boolean {
+  const m = String(method ?? "").trim();
+  return !m || /^unknown\b/i.test(m);
+}
+
+/** What a research path that cites no agency page stores as the method (#500): never a guess. */
+export const UNCITED_FILING_METHOD = "unknown";
+
+/** One cited answer to "how does this agency take this permit": its words, and the page that says it. */
+export interface CitedFilingMethod { method: string; sourceUrl: string; quote: string; kind: PermitFilingChannel["kind"] }
+
+function citedHttp(u: unknown): boolean { return /^https?:\/\//i.test(String(u ?? "").trim()); }
+
+/** The method words for one cited channel, as the callout prints them after "submitted via". */
+function filingMethodWords(c: PermitFilingChannel, state: string, ahj: string): string {
+  switch (c.kind) {
+    case "portal": {
+      const url = citedHttp(c.value) ? String(c.value).trim() : "";
+      return url ? `${permitChannelLabel(state, ahj, url) ?? "Online portal"} (${url})` : "Online portal";
+    }
+    case "email": return c.value ? `Email to ${c.value}` : "Email (no address stated)";
+    case "in_person": return c.value ? `In person at ${c.value}` : "In person";
+    case "mail": return c.value ? `Mail to ${c.value}` : "Mail";
+    case "with_other_permit": return `With the ${c.value || "other"} permit`;
+  }
+}
+
+/** One permit's cited filing method: its cited channel, else its cited portal (through the same
+ *  track-fit and information-page tests the track card's lookedUpPermitPortal uses). null when the
+ *  permit's answer carries no citation. */
+function citedMethodOfPermit(p: PermitProcessPermitAnswer, state: string, ahj: string): CitedFilingMethod | null {
+  const ch = p.channel;
+  if (ch?.value && citedHttp(ch.sourceUrl)) {
+    return { method: filingMethodWords(ch.value, state, ahj), sourceUrl: String(ch.sourceUrl).trim(), quote: String(ch.quote ?? ""), kind: ch.value.kind };
+  }
+  const url = typeof p.portalUrl?.value === "string" ? p.portalUrl.value.trim() : "";
+  if (url && citedHttp(p.portalUrl.sourceUrl) && trackSafeUrl("building", url) && !isInformationalPageUrl(url)) {
+    return { method: filingMethodWords({ kind: "portal", value: url }, state, ahj), sourceUrl: String(p.portalUrl.sourceUrl).trim(), quote: String(p.portalUrl.quote ?? ""), kind: "portal" };
+  }
+  return null;
+}
+
+/**
+ * HOW THIS AGENCY TAKES FILINGS — THE ONE CITED ANSWER (#500). Read from the per-job lookup's cited
+ * record (each permit's cited channel, else its cited portal), never from a research path that cites
+ * no agency page: the form search's "AI AHJ research" row once said "Email" / "in person" / a retired
+ * portal for agencies whose own pages (and the lookup in the same run) said otherwise, and the stage
+ * text repeated it. With a track, that track's permit (permitAnswerForTrack); without one, the AHJ's
+ * permits — one method when they agree, each permit named when they differ (never silently the
+ * first). null when nothing cited is on file: the caller says "unknown", it does not guess.
+ * `lookup` lets a caller holding a fresh db read pass it (the registry is otherwise the source).
+ */
+export function citedFilingMethodFor(
+  project: Pick<ProjectRecord, "state" | "ahj"> & Partial<Pick<ProjectRecord, "trackView">>,
+  track?: string | null,
+  lookup?: PermitProcessLookup | null,
+): CitedFilingMethod | null {
+  const state = String(project.state ?? "");
+  const ahj = String(project.ahj ?? "");
+  if (track) {
+    const p = permitAnswerForTrack(project, track);
+    return p ? citedMethodOfPermit(p, state, ahj) : null;
+  }
+  const lk = lookup === undefined ? permitProcessFor(project) : lookup;
+  const found = (lk?.permits ?? [])
+    .map((p) => ({ p, c: citedMethodOfPermit(p, state, ahj) }))
+    .filter((x): x is { p: PermitProcessPermitAnswer; c: CitedFilingMethod } => Boolean(x.c));
+  if (!found.length) return null;
+  const distinct = [...new Set(found.map((x) => x.c.method))];
+  if (distinct.length === 1) return found[0].c;
+  const label = (d: string) => (d === "structural" ? "building" : d);
+  return {
+    method: found.map((x) => `${label(x.p.discipline)}: ${x.c.method}`).join("; "),
+    sourceUrl: found[0].c.sourceUrl,
+    quote: found[0].c.quote,
+    kind: found[0].c.kind,
+  };
+}
+
 /** THIS TRACK'S PERMIT IS FILED SOME WAY OTHER THAN A PORTAL, as the per-job lookup's cited page says
  *  (email, in person, by mail, with another permit) — or null (a portal, or no channel on file). The
  *  lookup's portal is then never launched for the track (repository's stage), and the stop says where

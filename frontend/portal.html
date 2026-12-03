@@ -339,6 +339,26 @@
         const d = await res.json();
         const projects = d.projects || [];
         const yours = projects.filter((p) => NEEDS_YOU.has(p.statusKey)).length;
+        // JOBS SENT FROM THIS PAGE THAT ARE NOT A PROJECT YET (backend/src/portalUploadRows.ts): the
+        // plan set is still being read, or a person at Keelix is placing it. State, time and the
+        // client's own file names only; every value escaped.
+        const uploads = d.uploads || [];
+        const stillReading = uploads.some((u) => u.state === "reading");
+        const uploadCards = uploads.map((u) => {
+          const files = (u.files || []).map((f) => `
+            <li><span class="k">${esc(f.box || "File")}</span><span class="v">${esc(f.name)}</span></li>`).join("");
+          return `
+            <div class="card">
+              <div class="card-head">
+                <div class="what">
+                  <h3>${u.state === "reading" ? "New job" : "Files you sent"}</h3>
+                  <div class="muted">Sent ${esc(when(u.receivedAt))}${u.state === "reading" ? " · it will show below as a project in about a minute" : " · Keelix will set the job up and it will show below"}</div>
+                </div>
+                <span class="badge${u.state === "reading" ? " warn" : ""}">${esc(u.label)}</span>
+              </div>
+              ${files ? `<ul class="done-list">${files}</ul>` : ""}
+            </div>`;
+        }).join("");
 
         // A badge is a stored READING, and a reading is one of THREE things — never two.
         //
@@ -418,21 +438,29 @@
               <h1>${esc(d.company || "Your projects")}</h1>
               <p class="lede">${projects.length
                 ? `${projects.length} project${projects.length === 1 ? "" : "s"} tracked here. Reload this page any time for the latest status.`
-                : "Your projects will appear here as soon as we open one."}</p>
+                : uploads.length ? "Keelix has your files. The job will appear here as soon as it is set up."
+                : "Your projects will appear here as soon as Keelix opens one."}</p>
               ${yours ? `<div class="needs-you">${yours} need${yours === 1 ? "s" : ""} something from you</div>` : ""}
               <div><a class="cta" href="${esc(uploadHref(token))}">${PLUS_ICON} Send a new job</a></div>
             </div>
           </div>
           <div class="band band-paper">
             <div class="inner">
+              ${uploadCards ? `<p class="eyebrow">Just sent</p>
+              <h2>Jobs you sent from this page.</h2>
+              ${uploadCards}${projects.length ? `<div style="height:28px"></div>` : ""}` : ""}
               ${projects.length ? `<p class="eyebrow">Your projects</p>
               <h2>Every filing we are running for you, in one place.</h2>
-              ${cards}` : `<div class="card"><div class="card-body"><div class="empty">No projects yet — nothing is waiting on you.</div></div></div>`}
+              ${cards}` : uploadCards ? "" : `<div class="card"><div class="card-body"><div class="empty">No projects yet — nothing is waiting on you.</div></div></div>`}
               <footer>We update each status as your permits and interconnections move — reload for the latest.<br>Bookmark this page — the link does not expire.</footer>
             </div>
           </div>`;
+        // While a plan set is being read, look again shortly, so the job takes its place without a reload.
+        // (Timers only touched when one is needed: the page's test harnesses run this without them.)
+        if (load.again) clearTimeout(load.again);
+        load.again = stillReading ? setTimeout(load, 15000) : null;
       } catch {
-        app.innerHTML = `<div class="err">This tracking link isn't valid. Please contact your permitting team for a new one.</div>`;
+        app.innerHTML = `<div class="err">This tracking link isn't valid. Please contact Keelix for a new one.</div>`;
       }
     }
     // ---- SEND A NEW JOB (?view=upload). Four labelled boxes, one multipart POST to
@@ -469,7 +497,7 @@
         if (!res.ok) throw new Error("not found");
         info = await res.json();
       } catch {
-        app.innerHTML = `<div class="err">This link isn't valid. Please contact your permitting team for a new one.</div>`;
+        app.innerHTML = `<div class="err">This link isn't valid. Please contact Keelix for a new one.</div>`;
         return;
       }
       document.title = "Send a new job · Keelix Automation";
@@ -514,8 +542,8 @@
               <button class="btn" id="sendBtn" type="button" disabled>Send job</button>
               <div class="progress" id="progress"><div class="bar"><div class="fill" id="progressFill"></div></div><div class="label" id="progressLabel"></div></div>
               <div class="send-err" id="sendErr" hidden></div>
-            </div>` : `<div class="card"><div class="card-body"><div class="empty">Sending jobs from this page is not switched on yet. Email your files to your permitting team instead.</div></div></div>`}
-            <footer>Your files go straight to your permitting team. Nothing is filed with the city or the utility until a person on our team has checked and approved the job.</footer>
+            </div>` : `<div class="card"><div class="card-body"><div class="empty">Sending jobs from this page is not switched on yet. Email your files to Keelix instead.</div></div></div>`}
+            <footer>Your files go straight to Keelix. Nothing is filed with the city or the utility until a person at Keelix has checked and approved the job.</footer>
           </div>
         </div>`;
       if (!info.enabled) return;
@@ -593,7 +621,7 @@
           fill.style.width = `${pct}%`;
           label.textContent = `Uploading ${pct}%`;
         };
-        xhr.upload.onload = () => { fill.classList.add("busy"); label.textContent = "Reading your plan set. This takes up to a minute…"; };
+        xhr.upload.onload = () => { fill.classList.add("busy"); label.textContent = "Saving your files…"; };
         const fail = (msg) => {
           progress.classList.remove("on");
           fill.classList.remove("busy");
@@ -617,13 +645,18 @@
 
     function renderDone(app, token, r) {
       const inner = app.querySelector("#uploadInner");
-      const placed = r.outcome === "created" || r.outcome === "attached";
-      const title = r.outcome === "created" ? "Job received." : r.outcome === "attached" ? "Files added to your job." : "Files received.";
+      // "reading": stored and being read in the background (no address yet); a file that cannot be
+      // used says why beside its name. "received": not one file could be used, so nothing is read
+      // (each file's reason is listed). created / attached are what a server from before 2026-12-02
+      // answers; still shown right.
+      const reading = r.outcome === "reading";
+      const placed = reading || r.outcome === "created" || r.outcome === "attached";
+      const title = reading || r.outcome === "created" ? "Job received." : r.outcome === "attached" ? "Files added to your job." : "Files received.";
       const files = (r.files || []).map((f) => `
         <li><span class="k">${esc(f.slotLabel || "Not used")}</span><span class="v${f.refused ? " bad" : ""}">${esc(f.name)}${f.refused ? ": " + esc(f.refused) : ""}</span></li>`).join("");
       const missing = (r.missing || []).map((m) => `<li>${esc(m)}</li>`).join("");
       inner.innerHTML = `
-        <p class="eyebrow">${placed ? "Sent" : "With our team"}</p>
+        <p class="eyebrow">${placed ? "Sent" : "With Keelix"}</p>
         <h2>${esc(title)}</h2>
         <div class="card">
           <div class="done-head">

@@ -144,7 +144,7 @@ import { recordStagedReview, supersedeStagedReviews, takeStagedReviewCapture } f
 import { saveSubmissionConfirmation } from "./submissionConfirmation";
 import { projectSecretValues, projectSecretValuesById } from "./projectSecrets";
 import { lastUnreadableByTarget, scrubUnreadableReason, UNREADABLE_AUDIT_ACTION } from "./lastUnreadable";
-import { recordTimelineSample, trackForTarget } from "./timelineSamples";
+import { earliestSubmittedAt, recordTimelineSample, trackForTarget } from "./timelineSamples";
 import { buildApplicationDocumentPackage, findApplicationProfile } from "./applicationDocs";
 import { ensurePlanSetSplit } from "./docSplitter";
 import { classifyCorrection, humanizeBucket, humanizeEnum } from "./corrections";
@@ -176,6 +176,7 @@ import {
   type MboxImportOptions,
   classifyMboxMessages,
   emailAsksForInformation,
+  emailOwesOrWarns,
   MBOX_RECEIPT_STATUS_LABEL,
   redactEmailText,
   isVerifiedKnowledge,
@@ -305,7 +306,12 @@ export function buildReviewerReportFor(db: AppDb, project: ProjectRecord): Revie
   // uses too). A failed read is no answer, which checks the package text exactly as before.
   let inverterUl1741Sb: ReturnType<typeof jobInverterUl1741Sb> = null;
   try { inverterUl1741Sb = jobInverterUl1741Sb(db, project.parserSnapshot as Record<string, unknown>); } catch { inverterUl1741Sb = null; }
-  return buildReviewerReport(project, { planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction });
+  // WHEN THE PERMIT WAS FILED (#512): a filed job's code basis is judged on the day it was filed —
+  // the earliest permit submission a person sent, never the NEM one. A failed read is "not filed",
+  // which judges on today as before.
+  let filedAt: string | null = null;
+  try { filedAt = earliestSubmittedAt(db, project.id, "permit"); } catch { filedAt = null; }
+  return buildReviewerReport(project, { planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction, filedAt });
 }
 
 // WHAT HOLDS THIS FILING: ONE ANSWER (#214). The text report with the cached vision verdicts folded
@@ -4983,39 +4989,68 @@ function redactEmailSubject(message: ClassifiedMboxMessage): string {
   return redactEmailText(message.subject).slice(0, 240);
 }
 
+/**
+ * THE TEXT AN EMAIL'S READING IS TAKEN FROM: the sender's words, plus guard sentences in words the
+ * reading classifier already knows — never our own labels as header lines (#497).
+ *
+ * It used to open with "Email bucket: …", "Workflow: permit" and "Status: <bucket label>". Whitespace
+ * is collapsed before reading, so "permit Status: <label>" was taken as the portal's OWN stated status
+ * line (permitMonitor STATUS_LINE) and the label decided the reading: "Status update" cut at "date"
+ * to "Status up" (no rule: needs human review), "Permit approved/issued" read "approved" (Reviewed by
+ * AHJ) whatever the email said. The bucket and workflow travel as fields instead — the caller picks
+ * the target and track from the workflow (emailTrackTargetId) and passes the fee bucket as
+ * feeRequested; the match row and the audit log keep both. What the bucket FOUND that a reading must
+ * keep is said as a guard sentence that can never form a status line: a stop's notice (or that there
+ * is none), a receipt, a correction or information request ("Agency request: …"), the required action.
+ * An emailed positive reading is still refused on provenance by recordPermitStatusCheck, whatever the text says.
+ */
 export function emailStatusText(message: ClassifiedMboxMessage): string {
   // A STOP OR A RECEIPT IS READ AS WHAT THE BUCKET FOUND (#427), never re-read from the body or subject, whose
   // words say other things: a withdrawal letter mentions "associated fees" (read as ready for issue),
   // a receipt of our corrections upload says "Corrections" (read as a new correction), a receipt of a
-  // filing says it will ask for "intake fees" later. The bucket's stored label is in words the
-  // reading classifier knows (permitMonitor.stopNoticeOf; "received" is in review).
+  // filing says it will ask for "intake fees" later. The stop's stored label is in words the reading
+  // classifier knows (permitMonitor.stopNoticeOf); a receipt says "received … in review".
   const stop = message.record.type === "stop_notice";
   const receipt = message.record.type === "status_update" && message.record.statusLabel === MBOX_RECEIPT_STATUS_LABEL;
   if (stop || receipt) {
     return [
-      `Email bucket: ${message.record.type}`,
-      message.record.workflow ? `Workflow: ${message.record.workflow}` : "",
       // A stop's label is a NOTICE line, not a "Status:" field: a labelled status is read for a stop
       // only by its stated value (permitMonitor.stopNoticeOf), which a label sentence is not.
-      receipt ? `Status: ${message.record.statusLabel}` : `Notice: ${message.record.statusLabel}`,
       // Neither carries the subject: a receipt's subject holds the very word it must not read, and a
       // stop's subject may quote a "status:" label, which would switch the stop's prose reading off.
       // The match row keeps the subject for the person who checks it.
-      receipt ? "Agency receipt: what was sent is received and goes on in review." : "",
-    ].filter(Boolean).join("\n").slice(0, 5000);
+      receipt ? "Agency receipt: what was sent is received and goes on in review." : `Notice: ${message.record.statusLabel}`,
+    ].join("\n").slice(0, 5000);
   }
   const infoRequest = message.record.type === "missing_info_request";
-  const asksForInformation = infoRequest && emailIsCorrectionNotice(message);
-  const unaskedInformationRequest = infoRequest && !asksForInformation;
+  const correctionNotice = emailIsCorrectionNotice(message);
+  const unaskedInformationRequest = infoRequest && !correctionNotice;
+  // A STATUS EMAIL THAT ASKS OR WARNS IS NOT "IN REVIEW" (Helm's review of PR #523). Its body is read
+  // now, and whatever the correction and stop rules do not know fell through to "In review": "Action
+  // is required from you in the portal before review can continue", "if no response is received
+  // within 30 days the application will be considered withdrawn". When the newest message carries an
+  // obligation, a verdict or a consequence on a clock (knowledgeBase.emailOwesOrWarns, #468's word
+  // classes), the guard below reads as the agency waiting on the applicant — a person's check, ahead
+  // of "In review" — while a correction or stop the words state still answers first.
+  const statusOwes = message.record.type === "status_update" && emailOwesOrWarns(message.newestText || "");
   return [
-    `Email bucket: ${message.record.type}`,
-    message.record.workflow ? `Workflow: ${message.record.workflow}` : "",
-    message.record.statusLabel ? `Status: ${message.record.statusLabel}` : "",
-    // An information request that never says "correction" ("please upload the signed owner form")
-    // read as needs_human_review: no correction, no due date, no client update (#522). Said here in
-    // words classifyPermitStatusText's correctionPattern already reads, so the reading takes the
-    // ONE correction path every other correction takes.
-    asksForInformation ? "Agency request: additional information requested." : "",
+    // THE BUCKET IS THE ONE ANSWER ON A STOP (#427): it read the newest message for one
+    // (stopNoticeOf, proseAlways) and found none, or this would be the stop branch above. The body
+    // below still carries quoted history ("> Your application has been withdrawn"), which the
+    // reading's stop prose would otherwise take — a correction or a receipt reported to the client as
+    // a cancelled application. A labelled value that is not itself a stop switches that prose off
+    // (permitMonitor.stopNoticeOf); it is never a stated status (STATUS_LINE wants a record, permit
+    // or application status), so the sender's own "Record Status: …" still answers first. This is
+    // what the old "Status: <bucket label>" line did for every email, kept on purpose.
+    "Stop notice status: none (read by the email bucket).",
+    // A CORRECTION OR INFORMATION REQUEST READS AS ONE, whatever its wording. An information request
+    // that never says "correction" ("please upload the signed owner form") read as needs_human_review
+    // (#522); a correction worded "Revision Needed" was a correction only because the bucket's own
+    // label ("Permit correction") sat in the text (#497). Said here in words classifyPermitStatusText's
+    // correctionPattern already reads, so the reading takes the ONE correction path every other
+    // correction takes. A status the sender's own words STATE ("Record Status: …") still answers first.
+    correctionNotice ? (infoRequest ? "Agency request: additional information requested." : "Agency request: corrections requested.") : "",
+    statusOwes ? "Agency notice: pending applicant (the newest message asks something or warns of a deadline)." : "",
     message.record.requiredAction ? `Required action: ${message.record.requiredAction}` : "",
     // AND THE OTHER WAY ROUND: an information-request email that does NOT ask ("if additional
     // information is needed, we will contact you") used to open a correction anyway, because

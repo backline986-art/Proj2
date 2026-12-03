@@ -817,6 +817,10 @@ export interface FeeChargeBreakdown {
    *  `conditional`, which is an open question about THIS filing (is a plan review required at
    *  this size?) and does still hold the total. */
   futureContingent?: boolean;
+  /** AN UNPRICED LINE NOTHING WE READ PRINTS (#499): the strict default expects it on a residential
+   *  permit filing and no document names it. It still holds the total open (amountUsd null), but it
+   *  never sets the priced lines aside for a guess: the quote shows them as AT LEAST beside it. */
+  presumed?: boolean;
   /** Populated when amountUsd is null: why, and what would resolve it. */
   reason: string;
   /** The printed row this charge was matched on, verbatim. "" when there is none. */
@@ -3495,8 +3499,9 @@ export interface EmailTrackerRunResult {
 // EMAIL-IN INTAKE (#489): a job emailed to intake+<client tag>@… (emailIntake.ts).
 /** created = a new project; attached = files added to the client's recent project at the same
  *  address; unsorted = waiting on a person (reason says why); ignored = no attachments at all;
- *  dismissed = a person cleared it from the unsorted list. */
-export type EmailIntakeStatus = "created" | "attached" | "unsorted" | "ignored" | "dismissed";
+ *  dismissed = a person cleared it from the unsorted list; reading = a job a client sent from their
+ *  portal page, stored and queued, whose files a background job (client_portal_upload) is reading now. */
+export type EmailIntakeStatus = "created" | "attached" | "unsorted" | "ignored" | "dismissed" | "reading";
 
 export type EmailIntakeReason =
   | "no_tag" | "unknown_tag" | "ambiguous_tag" | "unknown_sender" | "sender_not_authenticated"

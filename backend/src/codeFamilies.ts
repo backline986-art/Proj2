@@ -167,6 +167,18 @@ export interface EditionsInEffect {
   status: "in_effect" | "phase_in" | "previous_in_effect" | "undated" | "unknown";
   allowed: Array<{ code: string; edition: string; role: "current" | "previous" }>;
   note: string;
+  /**
+   * THE RECORDED END OF THE PREVIOUS EDITION on the date (#512). Only a recorded mandatory date
+   * ends the previous edition: a row with none says nothing about how long the replaced edition
+   * was still accepted, and that is never read as "it has ended".
+   *  passed       — the current edition's mandatoryDate is recorded and the date is on or after it.
+   *  pending      — a mandatoryDate is recorded and not reached yet (a phase-in).
+   *  not_recorded — an edition applies on the date, and no mandatoryDate is on file for it.
+   *  none         — no edition of the family applies on the date (unknown / not effective yet).
+   */
+  sunset: "passed" | "pending" | "not_recorded" | "none";
+  /** The recorded mandatory date `sunset` was read from (passed / pending only). */
+  mandatoryDate?: string;
 }
 
 const isoDay = (v: string | undefined): string => (/^\d{4}-\d{2}-\d{2}/.test(String(v || "")) ? String(v).slice(0, 10) : "");
@@ -179,7 +191,7 @@ const isoDay = (v: string | undefined): string => (/^\d{4}-\d{2}-\d{2}/.test(Str
 export function editionsInEffect(entries: CodeEdition[], family: CodeFamily, date: string): EditionsInEffect {
   const d = isoDay(date) || new Date().toISOString().slice(0, 10);
   const mine = entries.filter((e) => codeFamilyOf(e) === family && String(e.edition || "").trim());
-  if (!mine.length) return { family, status: "unknown", allowed: [], note: `No ${family} edition on file.` };
+  if (!mine.length) return { family, status: "unknown", allowed: [], note: `No ${family} edition on file.`, sunset: "none" };
   // The newest-effective entry that has taken effect on D; else the earliest future one.
   const dated = mine.filter((e) => isoDay(e.effectiveDate));
   const effective = dated.filter((e) => isoDay(e.effectiveDate) <= d).sort((a, b) => isoDay(b.effectiveDate).localeCompare(isoDay(a.effectiveDate)));
@@ -204,6 +216,7 @@ export function editionsInEffect(entries: CodeEdition[], family: CodeFamily, dat
           family, status: "phase_in",
           allowed: [{ code: current.code, edition: current.edition, role: "current" }, { code: prev.code, edition: prev.edition, role: "previous" }],
           note: `${current.code} ${current.edition} took effect ${isoDay(current.effectiveDate)}; ${prev.code} ${prev.edition} is still allowed until ${mandatory}.`,
+          sunset: "pending", mandatoryDate: mandatory,
         }
         // A concurrency window whose previous edition is not on file: still a phase-in — never read
         // as "one edition applies" (a plan to the previous edition may be valid until the date).
@@ -211,19 +224,32 @@ export function editionsInEffect(entries: CodeEdition[], family: CodeFamily, dat
           family, status: "phase_in",
           allowed: [{ code: current.code, edition: current.edition, role: "current" }],
           note: `${current.code} ${current.edition} took effect ${isoDay(current.effectiveDate)}; the previous edition is still allowed until ${mandatory}, but which edition that is is not on file.`,
+          sunset: "pending", mandatoryDate: mandatory,
         };
     }
-    return { family, status: "in_effect", allowed: [{ code: current.code, edition: current.edition, role: "current" }], note: `${current.code} ${current.edition} in effect since ${isoDay(current.effectiveDate)}.` };
+    return {
+      family, status: "in_effect", allowed: [{ code: current.code, edition: current.edition, role: "current" }],
+      note: mandatory
+        ? `${current.code} ${current.edition} in effect since ${isoDay(current.effectiveDate)}; mandatory since ${mandatory}.`
+        : `${current.code} ${current.edition} in effect since ${isoDay(current.effectiveDate)}; no mandatory date is on file.`,
+      ...(mandatory ? { sunset: "passed" as const, mandatoryDate: mandatory } : { sunset: "not_recorded" as const }),
+    };
   }
   const future = dated.sort((a, b) => isoDay(a.effectiveDate).localeCompare(isoDay(b.effectiveDate)))[0];
   if (future) {
     const prev = previousOf(future);
     return prev
-      ? { family, status: "previous_in_effect", allowed: [{ code: prev.code, edition: prev.edition, role: "previous" }], note: `${future.code} ${future.edition} takes effect ${isoDay(future.effectiveDate)}; ${prev.code} ${prev.edition} applies until then.` }
-      : { family, status: "unknown", allowed: [], note: `${future.code} ${future.edition} takes effect ${isoDay(future.effectiveDate)}; the edition in effect before it is not on file.` };
+      ? { family, status: "previous_in_effect", allowed: [{ code: prev.code, edition: prev.edition, role: "previous" }], note: `${future.code} ${future.edition} takes effect ${isoDay(future.effectiveDate)}; ${prev.code} ${prev.edition} applies until then.`, sunset: "none" }
+      : { family, status: "unknown", allowed: [], note: `${future.code} ${future.edition} takes effect ${isoDay(future.effectiveDate)}; the edition in effect before it is not on file.`, sunset: "none" };
   }
   const undated = mine[0];
-  return { family, status: "undated", allowed: [{ code: undated.code, edition: undated.edition, role: "current" }], note: `${undated.code} ${undated.edition} is on file with no effective date.` };
+  // No effective date, but a recorded mandatory date still ends the previous edition on that day.
+  const undatedMandatory = isoDay(undated.mandatoryDate);
+  return {
+    family, status: "undated", allowed: [{ code: undated.code, edition: undated.edition, role: "current" }],
+    note: `${undated.code} ${undated.edition} is on file with no effective date${undatedMandatory ? `; mandatory ${d >= undatedMandatory ? "since" : "from"} ${undatedMandatory}` : ""}.`,
+    ...(undatedMandatory ? { sunset: d >= undatedMandatory ? "passed" as const : "pending" as const, mandatoryDate: undatedMandatory } : { sunset: "not_recorded" as const }),
+  };
 }
 
 /** Announced editions whose anticipated date has passed on `asOf` AND after the row was last
