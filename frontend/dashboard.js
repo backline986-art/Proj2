@@ -3036,6 +3036,11 @@ function renderFeeSheetLine(line) {
   const officialNote = line.confidence === "official" && line.officialSource && line.officialSource.host
     ? `<p class="fee-face-official" data-fee-official style="margin:2px 0;font-size:12px">${esc(officialSourceWords(line.officialSource.host, line.officialSource.fetchedAt))}. Keelix read it on the authority's own page.</p>`
     : "";
+  // WHAT AGENCY MAIL SHOWS WAS PAID (#505): an observation beside the amount, never the amount and
+  // never verified. The sentence is the server's own ("... An observation, not a rule.").
+  const mailObservationNote = line.mailObservation && line.mailObservation.text
+    ? `<p class="fee-face-mail-observation muted" data-fee-mail-observation style="margin:2px 0;font-size:12px">${esc(line.mailObservation.text)}</p>`
+    : "";
   const confirmControl = line.confirmable === true
     ? `<p class="fee-confirm" style="margin:4px 0"><button class="secondary" style="font-size:12px" data-fee-confirm="${esc(line.track)}" title="Mark the brackets and amounts on this card as verified by you — only those. Automation never changes a schedule a person has verified.">Confirm fee — I checked it against the published schedule</button></p>`
     : "";
@@ -3070,6 +3075,7 @@ function renderFeeSheetLine(line) {
         ? ""
         : `<p style="margin:2px 0;font-size:12px">${esc(FEE_PAYMENT_METHOD[line.paymentMethod] || line.paymentMethod || "")}</p>`}
       ${feeFaceSourceHtml(line)}
+      ${mailObservationNote}
       ${matchEvidence}
       ${portalProvenance}
       ${verifiedNote}
