@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Keeps the pinned production server running: starts it when nothing is serving the port,
+  Keeps the production server running: starts it when nothing is serving the port,
   restarts it when it exits, and never starts a second copy.
 
 .DESCRIPTION
@@ -15,8 +15,12 @@
       * otherwise                                  -> run -StartScript and wait for it to exit,
                                                       then loop (= restart after a crash)
 
-  NO 'pause' DEPENDENCY. .probe\start-prod-pinned.cmd ends with 'pause' so a human can read the
-  last lines. Under a scheduled task nobody presses a key, so the script is run with its input
+  -StartScript defaults to the pinned launcher <repo>\.probe\start-prod-pinned.cmd and
+  -ProcessPattern to its server's command line; a machine that runs another launcher (for example
+  `npm start` from the install folder) passes both - install-autostart.ps1 does (docs/OPERATIONS.md,
+  section 3).
+
+  NO 'pause' DEPENDENCY. A launcher may end with 'pause' so a human can read the last lines. Under a scheduled task nobody presses a key, so the script is run with its input
   redirected from NUL: 'pause' reads end-of-input and returns at once, the window closes, and this
   loop sees the exit and restarts the server.
 
@@ -33,17 +37,27 @@
 #>
 [CmdletBinding()]
 param(
-  [string]$StartScript = (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) ".probe\start-prod-pinned.cmd"),
+  [string]$StartScript = "",
   [int]$Port = 4173,
   [string]$ProcessPattern = "*prod-pinned*server.ts*",
   [int]$PollSeconds = 30,
-  [string]$LogFile = (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) "data\logs\autostart.log"),
+  [string]$LogFile = "",
   [switch]$DryRun,
   [int]$MaxCycles = 0,
   [int]$MaxStarts = 0
 )
 
 $ErrorActionPreference = "Stop"
+
+# Defaults are resolved HERE, not in param(): under Windows PowerShell 5.1 (`powershell -File`, which
+# is what the scheduled task runs) $PSScriptRoot is EMPTY inside param() default expressions, so a
+# default built from it threw "Cannot bind argument to parameter 'Path' because it is an empty
+# string" and the task exited 1 before logging a line (#557). $MyInvocation is the fallback.
+$scriptDir = $PSScriptRoot
+if (-not $scriptDir) { $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
+$repoRoot = Split-Path (Split-Path $scriptDir -Parent) -Parent
+if (-not $StartScript) { $StartScript = Join-Path $repoRoot ".probe\start-prod-pinned.cmd" }
+if (-not $LogFile) { $LogFile = Join-Path $repoRoot "data\logs\autostart.log" }
 
 function Write-Log([string]$Message) {
   $line = "{0} [autostart:{1}] {2}" -f (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"), $Port, $Message
