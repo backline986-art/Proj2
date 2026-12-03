@@ -582,6 +582,7 @@ async function loadKnowledgeBase() {
   try {
     const data = await api("/api/knowledge-base");
     state.knowledgeProfiles = data.profiles || [];
+    state.noticeSystems = data.noticeSystems || [];
     // The jurisdictions' code profiles, for the design criteria each KB card shows. Optional: a
     // failure (or no review entitlement) leaves the cards as they were.
     try {
@@ -1992,6 +1993,18 @@ function kbConfidenceBadge(profile) {
   return statusBadge(profile ? profile.confidence : "unknown");
 }
 
+// WHICH SYSTEM THIS AGENCY'S NOTICES COME FROM (#502): plain text, never a link. It is the notice
+// system, not where to file: nothing here opens or fills a portal. The standing words come from the
+// server ("Verified from <host>, <date>" only when the agency's own official page and its mail agree).
+function kbNoticeSystemHtml(profile) {
+  if (!profile || profile.utility || !profile.ahj) return "";
+  const want = String(profile.ahj).trim().toLowerCase();
+  const ns = (state.noticeSystems || []).find((n) => n.state === profile.state && String(n.agency || "").trim().toLowerCase() === want);
+  if (!ns) return "";
+  const where = [ns.host || "", ns.mailDomain && ns.mailDomain !== ns.host ? `mail from ${ns.mailDomain}` : ""].filter(Boolean).join(", ");
+  return `<p style="margin:2px 0;font-size:12px"><strong>Notices come from:</strong> ${esc(ns.vendor)}${where ? ` (${esc(where)})` : ""} <span class="muted">· ${esc(ns.words)}</span></p>`;
+}
+
 function renderKnowledgeProfile(profile) {
   const title = [profile.state, profile.ahj || "Any AHJ", profile.utility || "Any utility"].filter(Boolean).join(" / ");
   const timeline = profile.averageTimelineDays == null
@@ -2023,6 +2036,7 @@ function renderKnowledgeProfile(profile) {
         ${sourceSummary ? `<span class="muted">Sources: ${esc(sourceSummary)}</span>` : ""}
       </div>
       ${profile.portalName ? `<p style="margin:2px 0;font-size:12px"><strong>Portal:</strong> ${esc(profile.portalName)}${profile.portalUrl ? ` — <a href="${esc(profile.portalUrl)}" target="_blank" rel="noopener">${esc((() => { try { return new URL(profile.portalUrl).hostname.replace(/^www[.]/i, ""); } catch { return profile.portalUrl; } })())}</a>` : ""}</p>` : ""}
+      ${kbNoticeSystemHtml(profile)}
       ${docs.length ? `<p style="margin:4px 0;font-size:12px"><strong>Required docs (${docs.length}):</strong> ${esc(docs.join(" · "))}</p>` : `<p style="margin:4px 0;font-size:12px;color:var(--muted)">No required documents learned yet.</p>`}
       ${corrections.length ? `<div style="margin-top:4px;font-size:12px"><strong>Common corrections:</strong> <ul style="margin:2px 0 0 16px;padding:0">${corrections.map((c) => `<li>${esc(c.rootCause)}${c.count > 1 ? ` (×${c.count})` : ""}</li>`).join("")}</ul></div>` : ""}
       ${profile.notes ? kbNotesHtml(profile.notes) : ""}

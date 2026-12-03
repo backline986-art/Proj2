@@ -118,6 +118,17 @@ export function startMonitorScheduler(db: AppDb): void {
         logger.warn("monitor", `client request reminders failed: ${err instanceof Error ? err.message : String(err)}`);
       }
 
+      // AN AGENCY'S NOTICE SYSTEM, SECOND SIGNAL (#502): re-read up to two agencies' own official
+      // pages per tick for a vendor host their mail already shows (noticeSystems.recheckNoticeSystems).
+      // Public pages only, through the shared host throttle; never a vendor's host, never a door.
+      try {
+        const { recheckNoticeSystems } = await import("./noticeSystems");
+        const r = await recheckNoticeSystems(db, { limit: 2 });
+        if (r.checked > 0) logger.info("monitor", `notice systems: ${r.checked} official page check(s), ${r.confirmed} confirmed.`);
+      } catch (err) {
+        logger.warn("monitor", `notice system checks failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+
       if (permit.checked > 0 || emailMatches > 0 || imapMatches > 0 || gmailMatches > 0) {
         logger.info("monitor", `auto-run: ${permit.checked} permit/NEM check(s), ${emailMatches + imapMatches + gmailMatches} email match(es) across ${sources.length} mbox source(s).`);
       }
