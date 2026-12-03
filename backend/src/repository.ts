@@ -4068,7 +4068,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
       nextAction: missingCritical.length
         ? `Resolve missing source-of-truth fields: ${missingCritical.join(", ")}.`
         : waitingOnBill.length
-          ? `Waiting on the customer's utility bill for the ${waitingOnBill.join(" and ").toLowerCase()} number — upload it or send an intake request. The permit side can proceed.`
+          ? `Waiting on the customer's utility bill for the ${waitingOnBill.join(" and ").toLowerCase()} number — upload it or send an intake request. It holds the interconnection (NEM) application only.`
           : "Use this record as the source for every form, portal, and tracker.",
       source: "project.fields",
       // Each missing field holds only the filings that ask for it — the scope prepareSubmission's
@@ -4434,7 +4434,14 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
         : "ready_to_stage";
   const canPrepareSubmission = decision === "ready_to_stage";
   const canHumanSubmit = decision === "staged_awaiting_human";
-  const nextAction = checks.find((check) => check.status === "blocker")?.nextAction
+  // THE BILL WAIT LEADS ONLY WHEN NOTHING ELSE HOLDS THE JOB (#511). It holds the NEM filing alone, so
+  // when another blocker stands (a permit requirement, a missing plan-set field) that blocker is the
+  // next action; a single-project-record check carrying a real missing field (missingCritical) is
+  // not a wait and keeps its place.
+  const billWaitOnly = (check: SubmitGateCheck) => check.id === "single-project-record" && waitingOnBill.length > 0 && missingCritical.length === 0;
+  const leadBlocker = checks.find((check) => check.status === "blocker" && !billWaitOnly(check))
+    ?? checks.find((check) => check.status === "blocker");
+  const nextAction = leadBlocker?.nextAction
     || (stagedRun ? "Human review required. Verify all fields and click submit manually." : "")
     || checks.find((check) => check.status === "warning")?.nextAction
     || (submittedOrBeyond ? "Keep AHJ/NEM approval tracking live until install-ready release." : "Prepare Submittal, verify the final portal preview, and keep final submit manual.");
@@ -9176,12 +9183,17 @@ export { selectAdapterActor, selectStagingActor, seedOutcomeToStageResult, resol
  * with no bill on file and nothing else missing, the NEM application is WAITING on it (qc.ts
  * WAITING_ON_BILL_ISSUE_TYPE) — said as the wait, not as a record someone forgot to complete.
  */
-export function portalFieldRefusal(missing: string[], billOnFile: boolean): { message: string; waitingOnBill: boolean } {
+export function portalFieldRefusal(missing: string[], billOnFile: boolean, opts: { trackless?: boolean } = {}): { message: string; waitingOnBill: boolean } {
   const billFields = missing.filter((f) => /account number|meter number/i.test(f));
   const waitingOnBill = billFields.length > 0 && billFields.length === missing.length && !billOnFile;
   return {
     waitingOnBill,
-    message: waitingOnBill
+    message: waitingOnBill && opts.trackless
+      // A stage with NO track is held by every open item (gateScope: a null track is held by
+      // everything), the utility's own fields among them — so this refusal never says the permit is
+      // not held; it names the per-track stage that is not.
+      ? `Staging with no track is held by everything still open, including the customer's utility bill — the ${billFields.map((f) => f.toLowerCase()).join(" and ")} are read from it for the interconnection (NEM) application. Upload the bill or send an intake request, or stage a permit track by name: no permit track is held by the bill.`
+      : waitingOnBill
       ? `Interconnection (NEM) staging is waiting on the customer's utility bill — the ${billFields.map((f) => f.toLowerCase()).join(" and ")} are read from it. Upload the bill or send an intake request; the permit side is not held by this.`
       : `Submission staging blocked: required portal field(s) missing — ${missing.join("; ")}. Complete the project record before staging.`,
   };
@@ -10157,11 +10169,13 @@ export async function prepareSubmission(
   // gate above. The filing that asks for it (the NEM track, or a trackless stage, which every finding
   // used to hold) is refused here instead, BEFORE the email door below, in the portal field gate's
   // own words. The permit tracks are not held, exactly as before (gateScope: account / meter -> nem).
+  // A trackless stage stays held (a null track is held by everything) and is told so in words that
+  // never claim the permit is not held: it names the per-track stage that is not.
   // The same answer the gate's single-project-record check gives (billWaitFields).
   if (track === "nem" || !track) {
     const waiting = billWaitFields(db, detail.project).map((w) => w.portalLabel);
     if (waiting.length) {
-      const refusal = portalFieldRefusal(waiting, false);
+      const refusal = portalFieldRefusal(waiting, false, { trackless: !track });
       throw new HttpError(409, refusal.message, { missingPortalFields: waiting, ...(refusal.waitingOnBill ? { waitingOnBill: true } : {}) });
     }
   }

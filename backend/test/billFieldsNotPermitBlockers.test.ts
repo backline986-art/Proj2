@@ -146,7 +146,19 @@ await check("2d MUST-PASS: the gate and the door give ONE answer — the bill wa
   const holdsTrack = (t: string) => blockers.filter((b) => b.id === "single-project-record" && (b.holds ?? []).some((h) => h.tracks.includes(t as never)));
   assert.equal(holdsTrack("nem").length, 1, "NEM not held by the bill wait");
   for (const t of ["building", "electrical", "combo", "permit", "mpu"]) assert.equal(holdsTrack(t).length, 0, `${t} held by the bill wait`);
-  assert.match(rec.nextAction, /permit side can proceed/i);
+  assert.match(rec.nextAction, /holds the interconnection \(NEM\) application only/i);
+  assert.doesNotMatch(rec.nextAction, /permit side can proceed/i, "the check row sits beside permit blockers; it must not say the permit proceeds");
+});
+
+await check("2g MUST-PASS: another blocker on the job leads the gate's Next action — never the bill wait's NEM-only words", () => {
+  const pid = mk();
+  runQcForProject(db, pid);
+  const gate = getSubmitGateReport(db, pid);
+  const others = gate.checks.filter((c) => c.status === "blocker" && c.id !== "single-project-record");
+  assert.ok(others.length > 0, "fixture: the Corry job should carry other blockers");
+  assert.equal(gate.decision, "blocked");
+  assert.doesNotMatch(gate.nextAction, /utility bill|permit side can proceed/i, `gate next action: ${gate.nextAction}`);
+  assert.equal(gate.nextAction, others[0].nextAction, "the first other blocker leads");
 });
 
 await check("2c MUST-PASS: the plan printed a meter number intake withheld -> 'read on the plan, waiting on the bill/photo to confirm'", () => {
