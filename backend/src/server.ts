@@ -16,7 +16,7 @@ import { collectDiagnostics, logErrorBlock, logger, maskPublicTokenPath, request
 import { buildInfo, publicBuildInfo, versionString } from "./buildInfo";
 import { COPYRIGHT_NOTICE, PROVENANCE_ID } from "../../shared/src/provenance";
 import { checkConcurrencyConfig, readConcurrencyConfig } from "./concurrencyConfig";
-import { deleteKnowledgeProfile, findLearnedProfileForProject, retractCorrectionLearning, saveVerifiedAhjProfile, saveVerifiedUtilityProfile } from "./knowledgeBase";
+import { deleteKnowledgeProfile, verifiedFilingFor, retractCorrectionLearning, saveVerifiedAhjProfile, saveVerifiedUtilityProfile } from "./knowledgeBase";
 import {
   listPortalRecipes,
   getPortalRecipe,
@@ -1081,18 +1081,14 @@ app.get("/api/projects/:id/submittal-email", (req, res) => {
       companyName = client.companyName || client.legalBusinessName || client.dba || "";
     } catch { /* no client */ }
   }
-  // Fold in what the form-finder learned about this AHJ (submission method /
-  // platform), so email-submittal AHJs are detected even when the seeded profile
-  // doesn't say "email" — the learned KB profile does.
-  const learned = findLearnedProfileForProject(
-    db,
-    { state: detail.project.state, ahj: detail.project.ahj, utility: detail.project.utility },
-    { requireDocs: false },
-  );
+  // How this AHJ takes filings is ONE answer (#500): a person-verified KB row's method here, else the
+  // per-job lookup's cited record (buildSubmittalEmailDraft reads permitProcess.citedFilingMethodFor).
+  // An unverified row's method / "Email" pseudo-platform is an uncited research guess and is not read.
+  const verified = verifiedFilingFor(db, detail.project);
   res.json(buildSubmittalEmailDraft(detail.project, {
     companyName,
-    learnedMethod: learned?.submissionMethod || "",
-    learnedPlatform: learned?.portalPlatform || "",
+    learnedMethod: verified.submissionMethod || "",
+    learnedPlatform: verified.portalPlatform || "",
   }));
 });
 
@@ -1809,8 +1805,8 @@ app.get("/api/public/portal/:token", (req, res) => {
 });
 
 // Public (no auth): "Send a new job" on the company's tracking page (clientPortalUpload.ts). Four
-// labelled boxes, one multipart POST; the files run through email intake's own per-job pipeline
-// under the token's client and ITS org (rule 6). Rate-limited per address on top of the per-link
+// labelled boxes, one multipart POST; the files are stored and answered at once, then run through
+// email intake's own per-job pipeline in a background job under the token's client and ITS org (rule 6). Rate-limited per address on top of the per-link
 // daily cap; never cached.
 const portalUploadLimiter = publicRateLimit({ windowMs: 10 * 60_000, max: 60, maxMisses: 20 });
 const portalUploadPublic = [portalUploadLimiter, (_req: Request, res: Response, next: NextFunction) => {
@@ -1853,10 +1849,9 @@ app.post(
       if (!isIntakeSlot(field) || typeof value === "string") continue;
       files.push({ filename: String(value.name || "").slice(0, 200), content: Buffer.from(await value.arrayBuffer()), slot: field });
     }
-    const { page, projectId } = await submitPortalJob(db, token, files);
-    sseBroadcast({ type: "intake_submitted", ...(projectId ? { projectId } : {}), message: page.outcome === "received"
-      ? "A client sent files from their portal page; they are in Email intake, Unsorted."
-      : `A client sent a new job from their portal page: ${page.address}.` });
+    // Answered once the files are stored and the read is queued: the read (and the dashboard event
+    // when it places the job) runs in the background job (clientPortalUpload.runPortalUploadJob).
+    const { page } = submitPortalJob(db, token, files);
     res.json(page);
   }),
 );
@@ -1984,6 +1979,19 @@ app.post("/api/knowledge-base/import-mbox", express.json({ limit: process.env.MB
   );
 }));
 
+// The file doors' mailbox options (#428): the sender prefilter is on unless `allSenders` is set;
+// `senderDomains` adds domains that send notices (comma-separated or a list); `since` / `until` bound
+// the messages' dates. Read from the JSON body or the upload's query string.
+function mboxImportOptionsFrom(src: Record<string, unknown>): { senderPrefilter: boolean; senderDomains?: string[]; since?: string; until?: string } {
+  const flag = (v: unknown): boolean => v === true || /^(?:1|true|yes)$/i.test(String(v ?? ""));
+  const list = (v: unknown): string[] | undefined => {
+    const items = (Array.isArray(v) ? v : String(v ?? "").split(",")).map((x) => String(x).trim()).filter(Boolean);
+    return items.length ? items.slice(0, 200) : undefined;
+  };
+  const date = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim().slice(0, 40) : undefined);
+  return { senderPrefilter: !flag(src.allSenders), senderDomains: list(src.senderDomains), since: date(src.since), until: date(src.until) };
+}
+
 app.post("/api/knowledge-base/import-mbox-file", asyncHandler(async (req, res) => {
   // Stream the upload straight to a temp file, then import via the same on-disk
   // streaming path that the "Import Path" button uses. We deliberately do NOT
@@ -2024,6 +2032,7 @@ app.post("/api/knowledge-base/import-mbox-file", asyncHandler(async (req, res) =
         defaultState: req.query.defaultState ? String(req.query.defaultState) : undefined,
         defaultAhj: req.query.defaultAhj ? String(req.query.defaultAhj) : undefined,
         defaultUtility: req.query.defaultUtility ? String(req.query.defaultUtility) : undefined,
+        ...mboxImportOptionsFrom(req.query),
       }),
     );
   } finally {
@@ -2059,6 +2068,7 @@ app.post("/api/knowledge-base/import-mbox-path", asyncHandler(async (req, res) =
       defaultState: req.body?.defaultState,
       defaultAhj: req.body?.defaultAhj,
       defaultUtility: req.body?.defaultUtility,
+      ...mboxImportOptionsFrom(req.body ?? {}),
     }),
   );
 }));

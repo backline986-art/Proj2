@@ -817,6 +817,10 @@ export interface FeeChargeBreakdown {
    *  `conditional`, which is an open question about THIS filing (is a plan review required at
    *  this size?) and does still hold the total. */
   futureContingent?: boolean;
+  /** AN UNPRICED LINE NOTHING WE READ PRINTS (#499): the strict default expects it on a residential
+   *  permit filing and no document names it. It still holds the total open (amountUsd null), but it
+   *  never sets the priced lines aside for a guess: the quote shows them as AT LEAST beside it. */
+  presumed?: boolean;
   /** Populated when amountUsd is null: why, and what would resolve it. */
   reason: string;
   /** The printed row this charge was matched on, verbatim. "" when there is none. */
@@ -887,6 +891,25 @@ export interface ProjectFeeSheetLine {
    *  the bill is a fact about the jurisdiction, not about where the number came
    *  from. Empty on the jurisdictions that publish one line, which is most. */
   charges: FeeChargeBreakdown[];
+  /** AMOUNTS SEEN IN AGENCY MAIL for this AHJ (#505): "Paid N times, typically $X". An observation
+   *  shown beside the line, NEVER the line's amount and never verified. Permit line only; absent
+   *  when no observation matches (same state, learnedFee's fuzzy name bar). */
+  mailObservation?: MailFeeObservationNote;
+}
+
+/** What agency mail shows was paid to one agency (backend/src/mailFeeObservations.ts). */
+export interface MailFeeObservationNote {
+  /** The agency name the observation was recorded under (shown so a wrong fuzzy match is visible). */
+  agency: string;
+  /** The most-often-paid amount, and how many times it was paid. */
+  typicalUsd: number;
+  times: number;
+  years: string[];
+  /** "unknown" when the mail does not say which permit the money was for. */
+  permitType: string;
+  otherAmounts: Array<{ amountUsd: number; times: number }>;
+  /** The staff-facing sentence, ending "An observation, not a rule." */
+  text: string;
 }
 
 /** One answer to "what will this project cost": both tracks, what is known,
@@ -3412,7 +3435,18 @@ export interface MboxKnowledgeImportResult {
   skippedMessages: number;
   duplicateMessages: number;
   llmReviewRecommended: number;
+  /** Dropped before classification: the sender cannot send a notice (#428 sender prefilter). */
+  prefilteredOut: number;
+  /** The senders' domains it dropped most, with counts (top 20; domains only, no address). */
+  prefilteredSenderDomains: Array<{ domain: string; count: number }>;
+  /** Dropped before classification: dated outside the import's date window. */
+  outsideDateWindow: number;
+  /** Notices whose body only pointed to an attached PDF, read from that PDF's text. */
+  attachmentNoticesRead: number;
+  /** Such notices whose PDF had no readable text layer (a scan): classified from the email alone. */
+  attachmentNoticesUnreadable: number;
   bucketCounts: Record<MboxEmailBucket, number>;
+  /** The first 100 records only (a sample): a whole mailbox is tens of thousands. */
   extractedRecords: MboxExtractedLearningRecord[];
 }
 
@@ -3465,8 +3499,9 @@ export interface EmailTrackerRunResult {
 // EMAIL-IN INTAKE (#489): a job emailed to intake+<client tag>@… (emailIntake.ts).
 /** created = a new project; attached = files added to the client's recent project at the same
  *  address; unsorted = waiting on a person (reason says why); ignored = no attachments at all;
- *  dismissed = a person cleared it from the unsorted list. */
-export type EmailIntakeStatus = "created" | "attached" | "unsorted" | "ignored" | "dismissed";
+ *  dismissed = a person cleared it from the unsorted list; reading = a job a client sent from their
+ *  portal page, stored and queued, whose files a background job (client_portal_upload) is reading now. */
+export type EmailIntakeStatus = "created" | "attached" | "unsorted" | "ignored" | "dismissed" | "reading";
 
 export type EmailIntakeReason =
   | "no_tag" | "unknown_tag" | "ambiguous_tag" | "unknown_sender" | "sender_not_authenticated"

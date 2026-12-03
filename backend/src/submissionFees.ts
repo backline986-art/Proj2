@@ -58,6 +58,7 @@ import { officialFeeWords, officialSourceOfFeeResolution } from "./feeOfficial";
 import type { ProjectFeeResolution } from "./feeSchedules";
 import { resolveProjectCap, resolveServicePrice, underCap, type PriceBasis } from "./servicePrices";
 import { onboardingCredit } from "./onboardingCredit";
+import { isQuoteSampleSource, mailFeeObservationFor } from "./mailFeeObservations";
 import { addAuditLog } from "./audit";
 
 /** The portal's own total for the filing — typed by a person ("actual") or read off the record
@@ -177,7 +178,7 @@ function learnedFee(
   if (!wanted) return null;
   const rows = db.query<Row>(
     `SELECT state, ahj, utility, fee_usd, source FROM permit_fee_history
-      WHERE track = ? AND source NOT LIKE 'receipt_component:%'
+      WHERE track = ?
         AND NOT (COALESCE(project_id, '') = ? AND source IN ('operator', 'portal_review', 'portal_record'))`,
     [track, project.id],
   );
@@ -186,6 +187,9 @@ function learnedFee(
   let machineSamples = 0;
   let matchedName = "";
   for (const row of rows) {
+    // A receipt component (a line of a receipt) and a mail observation (an amount of unknown kind,
+    // #505) are not fees for a filing: the one predicate says which sources may be quote samples.
+    if (!isQuoteSampleSource(row.source)) continue;
     const rowState = text(row.state).trim().toUpperCase();
     if (state && rowState && rowState !== state) continue;
     const name = track === "nem" ? text(row.utility) : text(row.ahj);
@@ -359,6 +363,9 @@ interface ScheduleFee {
   pricedSubtotalUsd: number | null;
   /** What the floor leaves out, by name. */
   unpricedItems: string[];
+  /** Every item the floor leaves out is a PRESUMED line nothing read prints (#499): the floor is
+   *  then the amount shown even below the valuation guess, which knows nothing about such a line. */
+  floorOpenItemsPresumed: boolean;
   /** THE STATE SURCHARGE THE SCHEDULE DOES NOT HOLD (#421), one itemised charge per priced permit
    *  line that owes it (feeSchedules.stateSurchargeFor "modeled" → line.modeledStateSurcharge).
    *  NOT inside feeUsd / pricedSubtotalUsd, which are the schedule's own; the quote adds
@@ -503,6 +510,7 @@ function normalizeScheduleResult(raw: unknown): ScheduleFee | null {
     unpricedItems: !usable && Array.isArray(r.unpricedItems)
       ? (r.unpricedItems as unknown[]).map((s) => text(s).trim().slice(0, 160)).filter(Boolean).slice(0, 8)
       : [],
+    floorOpenItemsPresumed: !usable && r.floorOpenItemsPresumed === true,
     ...modeledSurchargesOf(r),
   };
 }
@@ -901,6 +909,12 @@ function computePaymentQuote(
     const estimate = (): { fee: number | null; basis: string } => (estimateMemo ??= estimatedFee(db, project, track));
     const floorWins = (): boolean => {
       if (floorUsd == null) return false;
+      // ONLY PRESUMED LINES OPEN (#499): the schedule priced every line it prints and every permit,
+      // and what holds the total is a line the strict default expects that nothing read names. The
+      // 1.5%-of-valuation guess knows nothing about that line either, so it never stands in for the
+      // priced lines: AT LEAST the floor, the open line named. A printed charge left open (a
+      // conditional review, an unresolved permit) keeps the larger-of rule below.
+      if (schedule?.floorOpenItemsPresumed) return true;
       const guess = estimate().fee;
       return guess == null || floorUsd >= guess;
     };
@@ -1443,6 +1457,14 @@ export function buildProjectFeeSheet(db: AppDb, project: ProjectRecord): Project
     known: quote.permitFeeUsd != null && quote.permitFeeConfidence !== "estimated",
     charges: quote.permitFeeCharges,
   }));
+  // WHAT AGENCY MAIL SHOWS WAS PAID (#505), beside the permit line and never in its amount: the
+  // quote ladder above never reads these rows (isQuoteSampleSource). Same AHJ and state learnedFee
+  // matches on.
+  {
+    const permitLine = lines.find((l) => l.track === "permit");
+    const observed = permitLine ? mailFeeObservationFor(db, project.state || "", project.ahj || "") : null;
+    if (permitLine && observed) permitLine.mailObservation = observed;
+  }
 
   // THE AHJ'S OWN CHARGE WHERE A STATE AGENCY ISSUES THE PERMITS (issue #56): its zoning /
   // site-development review, a line of its own, summed into the total like any other line.

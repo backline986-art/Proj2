@@ -788,7 +788,7 @@ await check("MUST EXCLUDE: a permit-typed target whose 'jurisdiction' is the pro
   assert.equal(itemPayload(pid, cid)!.jurisdictionProposals.length, 0);
   const pe = mkProject("City of Emailtown");
   const te = mkTarget(pe, "City of Emailtown");
-  await R.recordPermitStatusCheck(db, pe, { targetId: te, source: "email", rawStatusText: "Email bucket: permit\nStatus: Addl Info Needed\nCorrections required." + COMMENT });
+  await R.recordPermitStatusCheck(db, pe, { targetId: te, source: "email", rawStatusText: "Corrections required." + COMMENT });
   const ce = String(db.get<{ id: string }>("SELECT id FROM corrections WHERE project_id = ?", [pe])?.id ?? "");
   assert.ok(ce, "fixture precondition: the email raised a correction");
   assert.equal(itemPayload(pe, ce)!.jurisdictionProposals.length, 0, "an email's tracker-assigned target was trusted");

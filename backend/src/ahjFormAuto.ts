@@ -13,7 +13,7 @@ import { describePermitType, findApplicationProfile, permitStructureAnswer } fro
 import { ensureUtilityFilingLookedUp } from "./utilityFilingLookup";
 import { fetchPublicDocument, type FetchPublicDocumentOptions } from "./documentFetch";
 import { logger } from "./logger";
-import { saveResearchedAhjProfile, knowledgeResearchHint, findKnowledgeForLearn } from "./knowledgeBase";
+import { saveResearchedAhjProfile, knowledgeResearchHint, findKnowledgeForLearn, verifiedFilingFor } from "./knowledgeBase";
 import { researchedUrlRefusal } from "./researchedPortalUrl";
 import { findAhjProcessProfile } from "./processProfiles";
 import { applicationDocContext, requiredApplicationDocs } from "./requiredDocuments";
@@ -47,7 +47,7 @@ export { applicationKindForProject, hasStoredTemplateOfType, type EnsureFormResu
 import { clearFormSearchTimeout, noteFormSearchTimeout, recentFormSearchTimeout, type FormSearchTimeout } from "./formAcquisitionPlan";
 import { formatBudget, webResearchBudgetMs } from "./llm";
 import { deadLinkSentence } from "./formAcquisitionPlan";
-import { getPermitProcessLookup, lookupPortalOnlyFor, portalOnlyCardSentence } from "./permitProcess";
+import { citedFilingMethodFor, getPermitProcessLookup, lookupPortalOnlyFor, portalOnlyCardSentence } from "./permitProcess";
 import { isRefusal, PAGE_READ_MIN_GAP_MS, type PageReader } from "./agencyPageReader";
 // Its own line (not beside the applicationDocs import above): forms-fill rewrites the ahjForms import next to it.
 import { permitStructureForProject } from "./applicationDocs";
@@ -798,7 +798,9 @@ export function learnAhjPortalFromResearch(db: AppDb, project: ProjectRecord, re
   // carrying nothing else writes no row at all (forms-find skeptic F1). It steers the next search
   // through knowledgeResearchHint.
   const formsPageUrl = research.formsPageUrl && isAhjFormsSite(portalHostOf(research.formsPageUrl), [project.ahj], project.state) ? research.formsPageUrl : "";
-  if (!platform && !method && !portalUrl && !formsPageUrl) return;
+  // A method alone ("Email", "in person") cites no agency page, so it writes no row (#500): the
+  // method is the per-job lookup's cited record; this row would only have carried the guess.
+  if ((!platform || platform === "Email") && !portalUrl && !formsPageUrl) return;
   const notes = [
     research.submittalRequirements ? `Submittal requirements: ${research.submittalRequirements}` : "",
     research.notes || "",
@@ -1435,7 +1437,7 @@ export async function ensureAhjFormTemplate(
   if (ahjProfile.requiresPortalEntryOnly) {
     // The structure every other surface resolved (tracks, packet) — never the bare profile's
     // "not yet confirmed" when a cited answer exists.
-    const pt = describePermitType(ahjProfile, { answer: permitStructureAnswer(project) });
+    const pt = describePermitType(ahjProfile, { ...verifiedFilingFor(db, project), cited: citedFilingMethodFor(project), answer: permitStructureAnswer(project) });
     return {
       status: "not_found",
       permitType: pt.callout,
@@ -1502,8 +1504,13 @@ export async function ensureAhjFormTemplate(
   // uncited model output: it printed "Separate building (BLD) + electrical (ELE) permits — both
   // must be filed" for Iowa City and Venus (each files ONE solar permit) while the first result in
   // the same response said "not yet confirmed". It is carried only as an unconfirmed lead.
+  // HOW IT IS FILED IS THE ONE CITED ANSWER TOO (#500): a person-verified KB row's method, else the
+  // per-job lookup's cited record (citedFilingMethodFor). This search's own method / platform cite no
+  // agency page ("Email" and "in person" for portal agencies, a retired portal) — a lead only.
   const permitType = describePermitType(ahjProfile, {
-    submissionMethod: research.submissionMethod, portalPlatform: research.portalPlatform,
+    ...verifiedFilingFor(db, project),
+    cited: citedFilingMethodFor(project),
+    lead: [research.submissionMethod, research.portalPlatform].map((s) => String(s || "").trim()).filter(Boolean).join(" / "),
     answer: permitStructureAnswer(project, { researched: research.permitStructure, researchedFrom: "the form search (uncited)" }),
   });
 
