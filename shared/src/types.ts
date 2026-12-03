@@ -3334,6 +3334,10 @@ export interface PermitUtilityKnowledgeProfile {
   requiredDocuments: string[];
   averageTimelineDays: number | null;
   timelineSampleCount: number;
+  /** Staff view (#507): this row's turnaround with its basis, filled by the knowledge-base route. */
+  turnaround?: AgencyTurnaround;
+  /** Staff view (#507): the same, in fixed words. */
+  turnaroundLine?: string;
   timelineNotes: string[];
   commonCorrections: CommonCorrectionPattern[];
   projectCount: number;
@@ -4313,13 +4317,47 @@ export interface ClientTimelineStep {
   tookDays: number | null;
   /** Current steps: whole days since the step started, when its start date is known. */
   daysSoFar: number | null;
-  /** Current steps: the MEASURED usual days for this agency (median of at least 3 real filings),
-   *  else null — never a seeded or one-off figure, because a client plans a crew around it. */
+  /** Current steps: the MEASURED usual days for this agency (median of at least 5 of Keelix's own
+   *  timed records, #507), else null — never a seeded, pooled or one-off figure, because a client
+   *  plans a crew around it. */
   typicalDays: number | null;
+  /** Current agency steps with typicalDays: 9 in 10 of those records finished within this many days. */
+  typicalNineInTenDays?: number | null;
+  /** Current agency steps with typicalDays: how many records the figure is from. */
+  typicalRecordCount?: number | null;
+  /** Current agency review steps with no figure: true, so the page says "no estimate yet". */
+  noEstimateYet?: boolean;
 }
 
 export interface ClientTimeline {
   steps: ClientTimelineStep[];
+}
+
+/** One agency turnaround figure from Keelix's own timed records (#507). */
+export interface TurnaroundFigure {
+  count: number;
+  medianDays: number;
+  /** 9 in 10 records finished within this many days. */
+  nineInTenDays: number;
+  /** Share (0..1) finished the same day: an over-the-counter agency reads apart from a reviewed one. */
+  sameDayShare: number;
+}
+
+/** How long an agency usually takes, with its basis (#507, owner ruling 2026-12-03). */
+export interface AgencyTurnaround {
+  /** own = this agency's records, enough to quote a client; own_too_few = its records, too few to
+   *  quote; prior = too few, with a pooled prior from OTHER agencies (staff only, always labelled);
+   *  none = nothing timed anywhere. */
+  basis: "own" | "own_too_few" | "prior" | "none";
+  /** Filed to issued (permit) / approved (utility), this agency only. */
+  firstReview: TurnaroundFigure | null;
+  /** Filed to the first correction, this agency only: never blended into firstReview. */
+  correctionRound: TurnaroundFigure | null;
+  /** Pooled from other agencies with enough records each, one median apiece. Never a client figure. */
+  prior: { agencies: number; typicalDays: number; nineInTenDays: number } | null;
+  /** True only on basis "own": the client may be shown firstReview. */
+  clientMayQuote: boolean;
+  minRecords: number;
 }
 
 export interface PublicProjectStatusPayload {

@@ -146,6 +146,7 @@ import { saveSubmissionConfirmation } from "./submissionConfirmation";
 import { projectSecretValues, projectSecretValuesById } from "./projectSecrets";
 import { lastUnreadableByTarget, scrubUnreadableReason, UNREADABLE_AUDIT_ACTION } from "./lastUnreadable";
 import { earliestSubmittedAt, recordTimelineSample, trackForTarget } from "./timelineSamples";
+import { turnaroundForProfiles, turnaroundStaffLine } from "./agencyEstimate";
 import { buildApplicationDocumentPackage, findApplicationProfile } from "./applicationDocs";
 import { ensurePlanSetSplit } from "./docSplitter";
 import { classifyCorrection, humanizeBucket, humanizeEnum } from "./corrections";
@@ -1767,7 +1768,15 @@ export function isCriticalReviewItem(item: { status: string; fieldName: string; 
 }
 
 export function getKnowledgeBase(db: AppDb): { profiles: PermitUtilityKnowledgeProfile[] } {
-  return { profiles: listKnowledgeProfiles(db) };
+  const profiles = listKnowledgeProfiles(db);
+  // Staff see each row's turnaround with its basis (#507): own records, too few, or a labelled prior.
+  const turnaround = turnaroundForProfiles(db, profiles);
+  return {
+    profiles: profiles.map((p) => {
+      const t = turnaround.get(p.profileKey);
+      return t ? { ...p, turnaround: t, turnaroundLine: turnaroundStaffLine(t) } : p;
+    }),
+  };
 }
 
 interface OperationStepDraft {
@@ -7646,7 +7655,7 @@ export async function recordPermitStatusCheck(
     );
     // Turnaround is a MILESTONE, not a look: at most one sample per (project, track, milestone),
     // measured from that track's own submitted_at. See timelineSamples.ts.
-    recordTimelineSample(db, detail.project, target, { outcome: classification.outcome, createdAt: ts });
+    recordTimelineSample(db, detail.project, target, { outcome: classification.outcome, createdAt: ts, source, noticedAt });
   });
 
   // CLIENT UPDATE — after the transaction committed. Fire-and-forget: sends (or drafts,
