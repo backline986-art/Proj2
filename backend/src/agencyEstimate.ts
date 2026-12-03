@@ -20,9 +20,12 @@
 // Pure reads; nothing is written.
 // ---------------------------------------------------------------------------
 import type { AppDb } from "./db";
-import type { AgencyTurnaround, TurnaroundFigure } from "../../shared/src/types";
+import type { AgencyStatedReviewTime, AgencyTurnaround, CitedFact, TurnaroundFigure } from "../../shared/src/types";
 import { text } from "./json";
-import { knowledgeProfileKey } from "./knowledgeBase";
+import { knowledgeProfileKey, mboxAddressHash } from "./knowledgeBase";
+import { getPermitProcessLookup } from "./permitProcess";
+import { getUtilityFilingLookup } from "./utilityFilingLookup";
+import { isOfficialSourceHost, sourceHostOf } from "../../shared/src/officialSource";
 
 /** Own timed records an agency needs before a client is shown its expected range (owner ruling). */
 export const CLIENT_ESTIMATE_MIN_RECORDS = 5;
@@ -60,59 +63,161 @@ export function agencySampleKey(input: { nem: boolean; state: string; agency: st
     : knowledgeProfileKey({ state: input.state, ahj: input.agency, utility: input.utility });
 }
 
-/** "First review" milestone of a track kind: issued for a permit (or reviewed when that is all a
- *  permit agency's samples carry), approved (stored as issued) for a utility. */
+/** The first-review milestone: issued for a permit, approved (stored as issued) for a utility. */
 const FIRST_REVIEW = "issued";
 
-function samplesByKey(db: AppDb, nem: boolean): Map<string, { issued: number[]; correction: number[] }> {
+type Durations = { issued: number[]; correction: number[]; pastIssued: number; pastCorrection: number };
+const emptyDurations = (): Durations => ({ issued: [], correction: [], pastIssued: 0, pastCorrection: 0 });
+
+/** THE AGENCY a record belongs to, by its normalized name and state: the permit agency (state|ahj)
+ *  or the utility (state|utility). Exact names only, never a fuzzy match, never a state alone. */
+function agencyIdOfKey(profileKey: string, nem: boolean): string {
+  const [state = "", ahj = "", utility = ""] = profileKey.split("|");
+  const name = nem ? utility : ahj;
+  return name ? `${nem ? "n" : "p"}:${state}|${name}` : "";
+}
+export function agencyIdOf(input: { nem: boolean; state: string; agency: string; utility: string }): string {
+  const key = agencySampleKey(input);
+  return key ? agencyIdOfKey(key, input.nem) : "";
+}
+
+/** Keelix's own samples (permit_timeline_samples), by agency. */
+function addKeelixSamples(db: AppDb, nem: boolean, out: Map<string, Durations>): void {
   const rows = db.query<Row>(
     `SELECT profile_key, milestone, days FROM permit_timeline_samples
       WHERE ${nem ? "track = 'nem'" : "track <> 'nem'"} AND milestone IN ('issued', 'correction_flagged')`,
   );
-  const out = new Map<string, { issued: number[]; correction: number[] }>();
   for (const r of rows) {
-    const key = text(r.profile_key);
-    const entry = out.get(key) ?? { issued: [], correction: [] };
+    const id = agencyIdOfKey(text(r.profile_key), nem);
+    if (!id) continue;
+    const entry = out.get(id) ?? emptyDurations();
     (text(r.milestone) === FIRST_REVIEW ? entry.issued : entry.correction).push(Number(r.days));
-    out.set(key, entry);
+    out.set(id, entry);
   }
+}
+
+// ---------------------------------------------------------------------------
+// PAST FILINGS FROM THE IMPORTED MAILBOX (#507 follow-up; Seamus 2026-12-03: "we can use historical
+// data too"). Every agency notice the mailbox import learned is a row in mbox_learning_records with
+// its own date, its bucket, its agency and a hash of the job's street address (never the address).
+// For one agency and one address: the FIRST receipt or status notice is when the filing was in; the
+// first approval after it ends first review; the first correction after it ends a correction round.
+// A filing whose mail has no start (an approval with no receipt before it) gives no duration, a fee
+// notice is never an approval, and an address Keelix itself filed for is left to Keelix's own sample
+// (counted once). These count toward the agency's records, labelled as past filings.
+// ---------------------------------------------------------------------------
+const PAST_START = new Set(["status_update"]);
+const PAST_APPROVAL = { permit: new Set(["permit_approval"]), nem: new Set(["nem_approval"]) };
+const PAST_CORRECTION = { permit: new Set(["permit_correction", "missing_info_request"]), nem: new Set(["nem_correction"]) };
+/** A past filing longer than this is two filings at one address, not one review. */
+const PAST_MAX_DAYS = 365;
+
+function addPastFilings(db: AppDb, nem: boolean, out: Map<string, Durations>, keelixAddressHashes: ReadonlySet<string>): void {
+  let rows: Row[] = [];
+  try {
+    rows = db.query<Row>(
+      `SELECT state, jurisdiction, utility, workflow, bucket, project_address_hash, occurred_at FROM mbox_learning_records
+        WHERE project_address_hash <> '' AND occurred_at <> '' ORDER BY occurred_at ASC`,
+    );
+  } catch { return; }
+  const kind = nem ? "nem" : "permit";
+  type Thread = { start: number | null; issuedAt: number | null; correctionAt: number | null };
+  const threads = new Map<string, Thread>();
+  for (const r of rows) {
+    const bucket = text(r.bucket);
+    const workflow = text(r.workflow);
+    const isStart = PAST_START.has(bucket) && (nem ? workflow === "nem" || workflow === "both" : workflow !== "nem");
+    const isApproval = PAST_APPROVAL[kind].has(bucket);
+    const isCorrection = PAST_CORRECTION[kind].has(bucket);
+    if (!isStart && !isApproval && !isCorrection) continue;
+    const hash = text(r.project_address_hash);
+    if (keelixAddressHashes.has(hash)) continue;
+    const id = agencyIdOf({ nem, state: text(r.state), agency: text(r.jurisdiction), utility: text(r.utility) });
+    if (!id) continue;
+    const at = Date.parse(text(r.occurred_at));
+    if (!Number.isFinite(at)) continue;
+    const threadKey = `${id}\u0000${hash}`;
+    const t = threads.get(threadKey) ?? { start: null, issuedAt: null, correctionAt: null };
+    if (isStart && t.start == null) t.start = at;
+    else if (isApproval && t.start != null && t.issuedAt == null) t.issuedAt = at;
+    else if (isCorrection && t.start != null && t.correctionAt == null && t.issuedAt == null) t.correctionAt = at;
+    threads.set(threadKey, t);
+  }
+  for (const [threadKey, t] of threads) {
+    if (t.start == null) continue;
+    const id = threadKey.split("\u0000")[0];
+    const entry = out.get(id) ?? emptyDurations();
+    const days = (end: number) => round1((end - t.start!) / 86_400_000);
+    if (t.issuedAt != null && days(t.issuedAt) <= PAST_MAX_DAYS) { entry.issued.push(days(t.issuedAt)); entry.pastIssued += 1; }
+    if (t.correctionAt != null && days(t.correctionAt) <= PAST_MAX_DAYS) { entry.correction.push(days(t.correctionAt)); entry.pastCorrection += 1; }
+    out.set(id, entry);
+  }
+}
+
+/** Hashes of the street addresses Keelix's own jobs carry, in the mailbox import's own hashing, so a
+ *  job Keelix timed is not counted again from its mail. */
+function keelixAddressHashes(db: AppDb): Set<string> {
+  const out = new Set<string>();
+  try {
+    for (const r of db.query<Row>("SELECT DISTINCT p.project_address, p.city FROM projects p JOIN permit_timeline_samples s ON s.project_id = p.id")) {
+      const address = text(r.project_address);
+      const street = address.split(",")[0].trim();
+      // The mail names the job as "12 Elm St" or "12 Elm St, Town": hash each form the import may have seen.
+      for (const form of [address, street, `${street}, ${text(r.city)}`, `${street} ${text(r.city)}`]) {
+        const h = mboxAddressHash(form);
+        if (h) out.add(h);
+      }
+    }
+  } catch (err) {
+    // Never silent: a missed exclusion would count a job twice.
+    console.warn(`[agency-estimate] could not read Keelix job addresses: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return out;
+}
+
+function durationsByAgency(db: AppDb, nem: boolean): Map<string, Durations> {
+  const out = new Map<string, Durations>();
+  addKeelixSamples(db, nem, out);
+  addPastFilings(db, nem, out, keelixAddressHashes(db));
   return out;
 }
 
 /**
  * THE ESTIMATE FOR ONE AGENCY, with its basis. `clientMayQuote` is true only on the agency's own
- * first-review figure with CLIENT_ESTIMATE_MIN_RECORDS or more records.
+ * first-review figure (Keelix's filings and past filings from the mailbox) with
+ * CLIENT_ESTIMATE_MIN_RECORDS or more records.
  */
 export function agencyTurnaround(db: AppDb, input: { nem: boolean; state: string; agency: string; utility: string }): AgencyTurnaround {
-  const key = agencySampleKey(input);
-  if (!key) return estimateFrom(new Map(), "");
-  return estimateFrom(samplesByKey(db, input.nem), key);
+  const id = agencyIdOf(input);
+  if (!id) return estimateFrom(new Map(), "");
+  return estimateFrom(durationsByAgency(db, input.nem), id);
 }
 
 /** Staff view of every knowledge row at once (one read per track kind): the row's own estimate. */
 export function turnaroundForProfiles(db: AppDb, profiles: Array<{ profileKey: string; ahj: string; utility: string }>): Map<string, AgencyTurnaround> {
-  const permit = samplesByKey(db, false);
-  const nem = samplesByKey(db, true);
+  const permit = durationsByAgency(db, false);
+  const nem = durationsByAgency(db, true);
   const out = new Map<string, AgencyTurnaround>();
   for (const p of profiles) {
     // A utility's row has no AHJ (state|—|utility, the key NEM samples are written under).
     const isNem = !text(p.ahj).trim() && Boolean(text(p.utility).trim());
-    out.set(p.profileKey, estimateFrom(isNem ? nem : permit, p.profileKey));
+    out.set(p.profileKey, estimateFrom(isNem ? nem : permit, agencyIdOfKey(p.profileKey, isNem)));
   }
   return out;
 }
 
-function estimateFrom(all: Map<string, { issued: number[]; correction: number[] }>, key: string): AgencyTurnaround {
-  const own = key ? all.get(key) : undefined;
+function estimateFrom(all: Map<string, Durations>, id: string): AgencyTurnaround {
+  const own = id ? all.get(id) : undefined;
   const firstReview = turnaroundFigure(own?.issued ?? []);
   const correctionRound = turnaroundFigure(own?.correction ?? []);
+  const pastFilings = { firstReview: own?.pastIssued ?? 0, correctionRound: own?.pastCorrection ?? 0 };
   if (firstReview && firstReview.count >= CLIENT_ESTIMATE_MIN_RECORDS) {
-    return { basis: "own", firstReview, correctionRound, prior: null, clientMayQuote: true, minRecords: CLIENT_ESTIMATE_MIN_RECORDS };
+    return { basis: "own", firstReview, correctionRound, pastFilings, prior: null, clientMayQuote: true, minRecords: CLIENT_ESTIMATE_MIN_RECORDS };
   }
   // THE PRIOR: other agencies of the same kind with enough records each, one median apiece.
   const medians: number[] = [];
-  for (const [otherKey, entry] of all) {
-    if (otherKey === key || entry.issued.length < CLIENT_ESTIMATE_MIN_RECORDS) continue;
+  for (const [otherId, entry] of all) {
+    if (otherId === id || entry.issued.length < CLIENT_ESTIMATE_MIN_RECORDS) continue;
     const fig = turnaroundFigure(entry.issued);
     if (fig) medians.push(fig.medianDays);
   }
@@ -121,6 +226,7 @@ function estimateFrom(all: Map<string, { issued: number[]; correction: number[] 
     basis: pooled ? "prior" : firstReview || correctionRound ? "own_too_few" : "none",
     firstReview,
     correctionRound,
+    pastFilings,
     prior: pooled ? { agencies: pooled.count, typicalDays: pooled.medianDays, nineInTenDays: pooled.nineInTenDays } : null,
     clientMayQuote: false,
     minRecords: CLIENT_ESTIMATE_MIN_RECORDS,
@@ -128,12 +234,61 @@ function estimateFrom(all: Map<string, { issued: number[]; correction: number[] 
 }
 
 /** Staff line for one estimate, in fixed words. */
-export function turnaroundStaffLine(t: AgencyTurnaround): string {
-  const fig = (f: TurnaroundFigure) => `median ${f.medianDays} days, 9 in 10 within ${f.nineInTenDays} (${f.count} record${f.count === 1 ? "" : "s"}${f.sameDayShare > 0 ? `, ${Math.round(f.sameDayShare * 100)}% same day` : ""})`;
+export function turnaroundStaffLine(t: AgencyTurnaround, stated: AgencyStatedReviewTime | null = null): string {
+  const past = (n: number) => (n > 0 ? `, ${n} from past filings in the mailbox` : "");
+  const fig = (f: TurnaroundFigure, pastN = 0) => `median ${f.medianDays} days, 9 in 10 within ${f.nineInTenDays} (${f.count} record${f.count === 1 ? "" : "s"}${past(pastN)}${f.sameDayShare > 0 ? `, ${Math.round(f.sameDayShare * 100)}% same day` : ""})`;
   const parts: string[] = [];
-  if (t.basis === "own" && t.firstReview) parts.push(`First review: ${fig(t.firstReview)}`);
-  else if (t.firstReview) parts.push(`Own records too few for clients (${t.firstReview.count} of ${t.minRecords}): ${fig(t.firstReview)}`);
-  if (t.correctionRound) parts.push(`To a correction: ${fig(t.correctionRound)}`);
+  if (t.basis === "own" && t.firstReview) parts.push(`First review: ${fig(t.firstReview, t.pastFilings.firstReview)}`);
+  else if (t.firstReview) parts.push(`Own records too few for clients (${t.firstReview.count} of ${t.minRecords}): ${fig(t.firstReview, t.pastFilings.firstReview)}`);
+  if (t.correctionRound) parts.push(`To a correction: ${fig(t.correctionRound, t.pastFilings.correctionRound)}`);
+  if (stated) parts.push(`Agency says: "${stated.text}" (${stated.host}${stated.basis === "verified" ? ", checked by a person" : ", official page"})`);
   if (t.prior) parts.push(`Prior, not this agency's own: agencies we have timed usually take about ${t.prior.typicalDays} days, 9 in 10 of them within ${t.prior.nineInTenDays} (${t.prior.agencies} agencies)`);
   return parts.join(" · ") || "No timed records yet";
+}
+
+// ---------------------------------------------------------------------------
+// WHAT THE AGENCY ITSELF SAYS (#507 follow-up; Seamus 2026-12-03: "find some way to get estimated
+// times prior"). The permit-process and utility lookups already read an agency's stated review time
+// ("Allow 10 business days for review") with its page and verbatim quote (citedReviewTime). It is
+// shown as the agency's words, never as Keelix's measurement, and only when it is trustworthy:
+//   · a person verified the lookup row, or
+//   · the fact is OFFICIAL: its page is on a government host and the quote was confirmed in the bytes
+//     Keelix read (lookupFactTiers stamps tier "official" on the permit lookup; the host is re-checked
+//     here against the government predicate alone).
+// A seeded or model-only answer is never shown. It is display only: never a filing door, never a
+// deadline anything acts on.
+// ---------------------------------------------------------------------------
+export function agencyStatedReviewTime(db: AppDb, input: { nem: boolean; state: string; agency: string; utility: string }): AgencyStatedReviewTime | null {
+  try {
+    if (input.nem) {
+      if (!text(input.utility).trim()) return null;
+      const lk = getUtilityFilingLookup(db, input.state, input.utility);
+      const rt = lk?.reviewTime;
+      if (!lk || !rt?.value || !/^https?:\/\//i.test(text(rt.sourceUrl))) return null;
+      const verified = lk.confidence === "verified";
+      if (!verified && !isOfficialSourceHost(text(rt.sourceUrl))) return null;
+      return statedOf(rt, verified ? "verified" : "official", text((rt as { fetchedAt?: string }).fetchedAt) || text(lk.lookedUpAt));
+    }
+    if (!text(input.agency).trim()) return null;
+    const lk = getPermitProcessLookup(db, input.state, input.agency);
+    const rt = lk?.reviewTime as (CitedFact<string> & { tier?: string; fetchedAt?: string }) | undefined;
+    if (!lk || !rt?.value || !/^https?:\/\//i.test(text(rt.sourceUrl))) return null;
+    const verified = lk.confidence === "verified";
+    const official = rt.tier === "official" && isOfficialSourceHost(text(rt.sourceUrl));
+    if (!verified && !official) return null;
+    return statedOf(rt, verified ? "verified" : "official", text(rt.fetchedAt));
+  } catch {
+    return null;
+  }
+}
+
+function statedOf(rt: { value?: string | null; sourceUrl?: string; quote?: string }, basis: "official" | "verified", readAt: string): AgencyStatedReviewTime {
+  return {
+    text: text(rt.value).slice(0, 120),
+    sourceUrl: text(rt.sourceUrl),
+    host: sourceHostOf(text(rt.sourceUrl)),
+    quote: text(rt.quote).slice(0, 300),
+    basis,
+    readAt: readAt || null,
+  };
 }

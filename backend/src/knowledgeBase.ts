@@ -577,6 +577,12 @@ function hashValue(value: string): string {
   return value ? crypto.createHash("sha256").update(clean(value).toLowerCase()).digest("hex").slice(0, 24) : "";
 }
 
+/** The mailbox import's address hash of a text (agencyEstimate: a job Keelix timed is not counted
+ *  again from its mail). */
+export function mboxAddressHash(value: string): string {
+  return extractAddressHash(value);
+}
+
 function extractAddressHash(value: string): string {
   const match = value.match(/\b\d{2,6}\s+[A-Z0-9 .'-]{3,60}\s+(?:ST|STREET|AVE|AVENUE|RD|ROAD|DR|DRIVE|LN|LANE|CT|COURT|PL|PLACE|WAY|BLVD|CIR|CIRCLE)\b(?:[, ]+[A-Z .'-]{2,40})?/i);
   return match ? hashValue(match[0]) : "";

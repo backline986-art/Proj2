@@ -147,7 +147,7 @@ import { saveSubmissionConfirmation } from "./submissionConfirmation";
 import { projectSecretValues, projectSecretValuesById } from "./projectSecrets";
 import { lastUnreadableByTarget, scrubUnreadableReason, UNREADABLE_AUDIT_ACTION } from "./lastUnreadable";
 import { earliestSubmittedAt, recordTimelineSample, trackForTarget } from "./timelineSamples";
-import { turnaroundForProfiles, turnaroundStaffLine } from "./agencyEstimate";
+import { agencyStatedReviewTime, turnaroundForProfiles, turnaroundStaffLine } from "./agencyEstimate";
 import { buildApplicationDocumentPackage, findApplicationProfile } from "./applicationDocs";
 import { ensurePlanSetSplit } from "./docSplitter";
 import { classifyCorrection, humanizeBucket, humanizeEnum } from "./corrections";
@@ -1777,7 +1777,11 @@ export function getKnowledgeBase(db: AppDb): { profiles: PermitUtilityKnowledgeP
   return {
     profiles: profiles.map((p) => {
       const t = turnaround.get(p.profileKey);
-      return t ? { ...p, turnaround: t, turnaroundLine: turnaroundStaffLine(t) } : p;
+      if (!t) return p;
+      // The agency's own stated time: a utility's row has no AHJ (state|—|utility).
+      const nem = !p.ahj.trim() && Boolean(p.utility.trim());
+      const stated = agencyStatedReviewTime(db, { nem, state: p.state, agency: p.ahj, utility: p.utility });
+      return { ...p, turnaround: t, turnaroundLine: turnaroundStaffLine(t, stated), agencyStatedReviewTime: stated };
     }),
   };
 }
