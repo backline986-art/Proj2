@@ -255,7 +255,7 @@ async function main(): Promise<void> {
     rv?.feeUsd === null && rv?.pricedSubtotalUsd === 119 && !!rv?.unpricedItems?.includes('"State / local surcharge"') && rv?.floorOpenItemsPresumed === true,
     JSON.stringify({ fee: rv?.feeUsd, sub: rv?.pricedSubtotalUsd, open: rv?.unpricedItems, presumed: rv?.floorOpenItemsPresumed }));
   // (b) a paid receipt for the jurisdiction that printed a surcharge line. Receipts are recorded
-  // through the real writer (recordPaidFeeReceipt, which stamps OR); this scratch DB sets the OR record
+  // through the real writer (recordPaidFeeReceipt: no project, so no state; it matches by name); this scratch DB sets the OR record
   // to a cited "none", so the receipt is the only thing showing a surcharge.
   const { recordPaidFeeReceipt } = await import("../src/feeReceipts");
   db.run("DELETE FROM state_permit_rules WHERE state = 'OR' AND family = 'fee' AND rule_key = 'surcharge'");
