@@ -122,6 +122,10 @@ check("MUST EXCLUDE: a lease job whose package names the lessor, a customer-owne
   assert.equal(find(job({ ownershipModel: "Customer-Owned" }), TPO), undefined);
   assert.equal(find(job({ ownershipModel: "" }), TPO), undefined);
 });
+check("MUST EXCLUDE: a job with no utility application (no utility named) says none of these", () => {
+  const noUtility = job({ utility: "", ownershipModel: "Lease" }, { ubAccountNumber: "5550009999", ubMeterNumber: "M0000001", ubServiceAddress: "77 Elsewhere Rd" });
+  for (const id of [ACC, MET, ADR, TPO]) assert.equal(find(noUtility, id), undefined, id);
+});
 check("MUST EXCLUDE: the standalone review gate (no application filed) says none of these", () => {
   const standalone = job({ status: "review_only", ownershipModel: "Lease" } as Partial<ProjectRecord>, { ubAccountNumber: "5550009999", ubServiceAddress: "77 Elsewhere Rd" });
   for (const id of [ACC, ADR, TPO]) assert.equal(find(standalone, id), undefined, id);

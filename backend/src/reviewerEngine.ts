@@ -24,6 +24,7 @@ import { inverterSettingsByStandingAnswer, type CecUl1741SbAnswer } from "./cecE
 import type { JobScope } from "../../shared/src/types";
 import { deriveJobScope, jobScopeLabel, scopeHasNewPv, storageFactGaps } from "./jobScope";
 import { billCrossCheckFindings } from "./billCrossChecks";
+import { interconnectionRuleFindings } from "./utilityInterconnectionRules";
 
 function payload(project: ProjectRecord, key: string): string {
   return fieldValue(project, key);
@@ -183,12 +184,16 @@ export function buildReviewerReport(
   addPlanSetFindings(project, findings, newArray);
   // The AHJ's array-placement rules (roof pathways, setbacks) are about an array; a storage scope has none.
   if (newArray) addPlacementRuleFindings(project, opts.codeContext, findings, opts.documentTexts ?? []);
-  const utilityAliases = addUtilityFindings(project, findings,
-    opts.utilityRequirements === undefined ? resolveUtilityRequirements(null, project.state, project.utility) : opts.utilityRequirements,
+  const utilityList = opts.utilityRequirements === undefined ? resolveUtilityRequirements(null, project.state, project.utility) : opts.utilityRequirements;
+  const utilityAliases = addUtilityFindings(project, findings, utilityList,
     opts.planSetImageDisconnectRead ?? null, opts.inverterUl1741Sb ?? null);
   // The application against the customer's bill (account, meter, service address) and a third-party
-  // owner's details: the comparisons the approval sheet makes, said on the review too (billCrossChecks).
-  if (!standalone) findings.push(...billCrossCheckFindings(project, [String(project.parserSnapshot?.planSetExtractedText ?? ""), ...(opts.documentTexts ?? []).map((d) => d.text)].join("\n")));
+  // owner's details: the comparisons the approval sheet makes, said on the review too (billCrossChecks);
+  // then the utility's own interconnection rules (meter collar, line-side tap, disconnect distance, meter
+  // base, transformer, clearance, site photos, email verification), from its requirement record.
+  const packageText = [String(project.parserSnapshot?.planSetExtractedText ?? ""), ...(opts.documentTexts ?? []).map((d) => d.text)].join("\n");
+  if (!standalone) findings.push(...billCrossCheckFindings(project, packageText));
+  if (!standalone) findings.push(...interconnectionRuleFindings(project, utilityList, packageText, opts.uploadedDocTypes ?? []));
   addProfileFindings(project, profile, findings, opts.uploadedDocTypes ?? []);
   addParcelJurisdictionFindings(project, profile, opts.parcelJurisdiction, findings);
   addPermitPathFindings(project, findings);
@@ -1186,6 +1191,16 @@ const REQUIREMENT_WORDS: Record<UtilityRequirementKey, RequirementWords> = {
   owner_signature: genericWords("owner signature"),
   module_spec: genericWords("module spec sheet"),
   inverter_spec: genericWords("inverter spec sheet"),
+  // Not read by this list (no evidence topic): site photos and the interconnection rules are checked by
+  // utilityInterconnectionRules.ts. Worded here for the record's completeness.
+  site_photos: genericWords("site / equipment photos"),
+  meter_collar: genericWords("meter collar rule"),
+  line_side_tap: genericWords("line-side tap rule"),
+  ringless_meter_base: genericWords("ringless meter base rule"),
+  disconnect_distance_ft: genericWords("disconnect distance rule"),
+  transformer_review_kw: genericWords("transformer review rule"),
+  meter_clearance_in: genericWords("meter clearance rule"),
+  homeowner_email_verification: genericWords("homeowner email verification"),
 };
 
 /** The item's citation as the finding shows it — only when its row quotes the source (an uncited item
