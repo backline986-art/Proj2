@@ -4166,6 +4166,53 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
       `);
     },
   },
+  {
+    // v97 (#474). Helm renumbers at merge if the queue changes — nothing here depends on the number.
+    version: 97,
+    name: "email_unmatched_messages",
+    up: (db) => {
+      // MAIL THAT MATCHED NO JOB (#474): every message the email tracker read (not one it dropped as
+      // irrelevant) and attached to nothing, kept so a person can see it, attach it to a job (the
+      // normal status update runs) or mark it not a job, and so it is tried again when a job of the
+      // org gains a record number or an address. ORG-SCOPED BY ITS OWN org_id (rule 6): most rows
+      // have no project, so the org is stamped at write from the source row, never a request body;
+      // read only through reqOrgFilter, another org's id is a 404. client_id: the source's own
+      // narrowing scope, reused when the row is retried. message_json: the message as the classifier
+      // read it — what a retry or an attach re-files; it never leaves this org's rows.
+      // status: waiting | attached | not_a_job. source_signature is the dedupe (a re-read inbox
+      // never adds a second row); legacy_signature is the pre-#277 one, checked alongside.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS email_unmatched_messages (
+          id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          client_id TEXT,
+          source_id TEXT,
+          source_label TEXT NOT NULL DEFAULT '',
+          source_signature TEXT NOT NULL UNIQUE,
+          legacy_signature TEXT NOT NULL DEFAULT '',
+          sender TEXT NOT NULL DEFAULT '',
+          subject TEXT NOT NULL DEFAULT '',
+          occurred_at TEXT NOT NULL DEFAULT '',
+          email_bucket TEXT NOT NULL DEFAULT '',
+          workflow TEXT NOT NULL DEFAULT '',
+          reading TEXT NOT NULL DEFAULT '',
+          identifiers_json TEXT NOT NULL DEFAULT '{}',
+          reason TEXT NOT NULL DEFAULT '',
+          candidates_json TEXT NOT NULL DEFAULT '[]',
+          message_json TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'waiting',
+          project_id TEXT,
+          resolved_by TEXT NOT NULL DEFAULT '',
+          resolved_at TEXT NOT NULL DEFAULT '',
+          last_tried_at TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_email_unmatched_org_status ON email_unmatched_messages (org_id, status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_email_unmatched_legacy_sig ON email_unmatched_messages (legacy_signature);
+      `);
+    },
+  },
 ];
 
 /** v47 was edited in place while #218 was open (Helm's review at 0116f98a): a DB that ran an earlier
