@@ -19,6 +19,7 @@
 import type { ProjectRecord, ReviewerFinding } from "../../shared/src/types";
 import { parseStreetName, parseStreetNumber } from "../../portal-bot/src/addressParse";
 import { compactAlnum } from "./normalize";
+import { nemTrackDropFor } from "./utilityStorageModes";
 
 const str = (v: unknown): string => (v == null ? "" : String(v).trim());
 
@@ -109,6 +110,9 @@ function warning(id: string, title: string, message: string, action: string, evi
  */
 export function billCrossCheckFindings(project: ProjectRecord, packageText = ""): ReviewerFinding[] {
   const out: ReviewerFinding[] = [];
+  // No interconnection application on this job (no utility named, or a person-recorded storage-mode drop
+  // took the utility track off): nothing is filed against the bill, so nothing is said about it.
+  if (!str(project.utility) || nemTrackDropFor(project)) return out;
   const snap = (project.parserSnapshot || {}) as Record<string, unknown>;
 
   const billAccount = str(snap.ubAccountNumber);

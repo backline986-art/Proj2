@@ -1336,10 +1336,32 @@ export type UtilityRequirementKey =
   | "storage_mode_declaration"
   | "owner_signature"
   | "module_spec"
-  | "inverter_spec";
+  | "inverter_spec"
+  // The package item a utility may ask for besides the plan sheets: photos of the site / equipment.
+  | "site_photos"
+  // THE UTILITY'S INTERCONNECTION RULES (common rejections, owner's list 2026-12-03): facts about what
+  // the utility ACCEPTS, each with a value. Read by the reviewer gate only (utilityInterconnectionRules.ts),
+  // never a QC package item. `accepted` (false = not accepted): meter_collar, line_side_tap,
+  // ringless_meter_base. `limit`: disconnect_distance_ft (feet from the meter), transformer_review_kw (AC
+  // kW above which the utility studies the transformer), meter_clearance_in (inches clear at the meter).
+  // homeowner_email_verification: the utility emails the homeowner to verify after filing.
+  | "meter_collar"
+  | "line_side_tap"
+  | "ringless_meter_base"
+  | "disconnect_distance_ft"
+  | "transformer_review_kw"
+  | "meter_clearance_in"
+  | "homeowner_email_verification";
 export const UTILITY_REQUIREMENT_KEYS: readonly UtilityRequirementKey[] = [
   "account_verification", "meter_photo", "inverter_settings", "inverter_listing_ul1741sb", "one_line",
   "site_plan", "ac_disconnect", "storage_mode_declaration", "owner_signature", "module_spec", "inverter_spec",
+  "site_photos", "meter_collar", "line_side_tap", "ringless_meter_base", "disconnect_distance_ft",
+  "transformer_review_kw", "meter_clearance_in", "homeowner_email_verification",
+];
+/** The interconnection-rule kinds: a value the utility states, never a package item (reviewer gate only). */
+export const UTILITY_INTERCONNECTION_RULE_KEYS: readonly UtilityRequirementKey[] = [
+  "meter_collar", "line_side_tap", "ringless_meter_base", "disconnect_distance_ft",
+  "transformer_review_kw", "meter_clearance_in", "homeowner_email_verification",
 ];
 /** Which gate reads an item: the reviewer gate (reviewerEngine), the QC baseline (baselineRules), or both. */
 export type UtilityRequirementGate = "reviewer" | "qc";
@@ -1376,6 +1398,12 @@ export interface UtilityApplicationRequirement {
   findingId?: string;
   /** Which gates read it. Absent = both. */
   gates?: UtilityRequirementGate[];
+  /** An interconnection rule's number (UTILITY_INTERCONNECTION_RULE_KEYS with a limit): feet, kW or inches.
+   *  Kept only when the quote states that number. */
+  limit?: number;
+  /** An interconnection rule's yes/no: false = the utility does not accept it. Kept as false only when the
+   *  quote negates it ("not accepted", "not permitted", "prohibited"…). */
+  accepted?: boolean;
   /** How the QC baseline reports it when missing. Absent = the generic per-kind wording. */
   qc?: UtilityRequirementQc;
   verifiedBy?: string;
