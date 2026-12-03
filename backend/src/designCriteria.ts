@@ -2650,10 +2650,34 @@ function graceWindowFor(ctx: EffectiveCodeContext, asOf: string | undefined): (s
     for (const family of families) {
       if (!family) continue;
       const window = editionsInEffect(sameCode, family, date);
-      if (window.status !== "phase_in") continue;
+      // A phase-in (#216), or the recorded edition not in effect yet on the date (#512: a job filed
+      // before the new code took effect): the previous edition, on file, is what applies.
+      if (window.status !== "phase_in" && window.status !== "previous_in_effect") continue;
       if (window.allowed.some((a) => a.role === "previous" && normCodeToken(a.code) === code && String(a.edition).trim() === stated.edition)) return window;
     }
     return null;
+  };
+}
+
+/** WHETHER A RECORDED MANDATORY DATE HAS ENDED every other edition of the compared code on `asOf`
+ *  (#512). `editionsInEffect` is the one reader of those dates. "passed" only when a mandatory date
+ *  is on file and the day is on or after it; a row with none is "not_recorded" — how long the
+ *  previous edition was still accepted is unknown, never read as "ended". Asked like
+ *  `graceWindowFor`: the entries of the compared CODE, per family; any family past its date wins. */
+function sunsetFor(ctx: EffectiveCodeContext, asOf: string | undefined): (stated: { code: string; edition: string }) => { state: EditionsInEffect["sunset"]; window: EditionsInEffect | null } {
+  const date = String(asOf || new Date().toISOString()).slice(0, 10);
+  const entries = ctx.adoptedCodes ?? [];
+  return (stated) => {
+    const code = normCodeToken(stated.code);
+    const sameCode = entries.filter((e) => normCodeToken(e.code) === code);
+    let best: { state: EditionsInEffect["sunset"]; window: EditionsInEffect | null } = { state: "none", window: null };
+    const rank: Record<EditionsInEffect["sunset"], number> = { none: 0, not_recorded: 1, pending: 2, passed: 3 };
+    for (const family of new Set(sameCode.map((e) => codeFamilyOf(e)))) {
+      if (!family) continue;
+      const window = editionsInEffect(sameCode, family, date);
+      if (rank[window.sunset] > rank[best.state]) best = { state: window.sunset, window };
+    }
+    return best;
   };
 }
 
@@ -3178,8 +3202,12 @@ export function evaluateDesignCriteriaFindings(
     /** The project's permit path as its wording scopes it (permitPath.pathWordingScope): "" = not
      *  decided. Picks which state minimum ground snow load applies. */
     permitPath?: "prescriptive" | "engineered" | "";
-    /** The day "within 90 days of an upcoming edition" is measured from (ISO); defaults to today. */
+    /** The day the code basis is judged on (ISO): which edition is in effect, whether a phase-in has
+     *  ended, and "within 90 days of an upcoming edition". Defaults to `filedAt`, then today. */
     asOf?: string;
+    /** When the job's permit was FILED (the earliest sent permit submission, #512): a filed job is
+     *  judged on the day it was filed, not on the day it is re-read. Absent = not filed: today. */
+    filedAt?: string;
   },
 ): ReviewerFinding[] {
   const sources = readSources(project, opts.extraTexts ?? []);
@@ -3650,8 +3678,24 @@ export function evaluateDesignCriteriaFindings(
     // not mismatches yet, and say the mandatory date.
     const inGrace = new Set<string>();
     const seen = new Set<string>();
-    const upcomingFor = upcomingWithin(ctx, opts.asOf, UPCOMING_SOFTEN_DAYS_BEFORE, UPCOMING_SOFTEN_DAYS_AFTER);
-    const graceFor = graceWindowFor(ctx, opts.asOf);
+    // THE JUDGING DAY (#512): the filing date for a filed job, else today. Every date test below
+    // (upcoming window, phase-in, recorded mandatory date) reads this one day.
+    const filedDay = /^\d{4}-\d{2}-\d{2}/.test(String(opts.filedAt ?? "")) ? String(opts.filedAt).slice(0, 10) : "";
+    const judgedOn = opts.asOf ? String(opts.asOf).slice(0, 10) : filedDay || new Date().toISOString().slice(0, 10);
+    const judgedNote = !opts.asOf && filedDay ? ` Judged on the filing date, ${filedDay}.` : "";
+    const upcomingFor = upcomingWithin(ctx, judgedOn, UPCOMING_SOFTEN_DAYS_BEFORE, UPCOMING_SOFTEN_DAYS_AFTER);
+    const graceFor = graceWindowFor(ctx, judgedOn);
+    const sunsetOf = sunsetFor(ctx, judgedOn);
+    // ONLY A RECORDED MANDATORY DATE ENDS THE PLAN'S EDITION (#512; owner ruling 2026-12-02, "just
+    // above" agency strictness). A line no other answer explains blocks only when the compared
+    // code's mandatory date is on file and has passed on the judging day. With no mandatory date on
+    // file, whether the plan's edition is still accepted is UNKNOWN: a warning that says so — never
+    // a blocker, and never the phase-in's reassurance.
+    const sunsetPassed = new Set<string>();
+    const endUnknown = new Set<string>();
+    // Lines whose plan edition is the one still in effect because the recorded edition had not
+    // taken effect on the judging day (a job filed before the new code's effective date).
+    const beforeEffective = new Set<string>();
     // `graceVia`: the state-code pair a BASE line belongs to. The profile records only the new
     // edition's base, so a plan's base on the previous state edition is in grace exactly when its
     // state-code pair is.
@@ -3672,15 +3716,30 @@ export function evaluateDesignCriteriaFindings(
       // The upcoming-edition (#124) and phase-in (#216) answers keep their own wording; only a line
       // neither of them explains is read for "newer than the profile". A seeded profile already
       // only warns, so the note is for a verified one.
-      const isNewer = !due && !grace && ctx.verified && newerThanEvery(compared.edition, against);
+      const planNewer = newerThanEvery(compared.edition, against);
+      const isNewer = !due && !grace && ctx.verified && planNewer;
+      // Neither upcoming, nor allowed by a window, nor newer: did a recorded mandatory date end it?
+      const sunset = due || grace || planNewer ? null : (() => {
+        const own = sunsetOf(compared);
+        if (own.state !== "none" || !graceVia) return own;
+        return sunsetOf(graceVia);
+      })();
+      const passed = sunset?.state === "passed";
+      const before = grace?.status === "previous_in_effect";
       const base = weakWhy ? `${line} — ${weakWhy}` : line;
       const text = due
         ? `${base} — the plan's edition is the upcoming ${due.code} ${due.edition}, anticipated effective ${due.anticipatedDate}`
+        : before ? `${base} — the plan's edition is the one in effect on ${judgedOn}: ${grace!.note.replace(/\.$/, "")}`
         : grace ? `${base} — still allowed during the phase-in: ${grace.note.replace(/\.$/, "")}`
           : isNewer ? `${base} — newer than the profile on file: if ${who} has adopted ${compared.code} ${compared.edition}, the profile is out of date (check the profile)`
-            : base;
+            : passed ? `${base} — the recorded edition has been mandatory since ${sunset!.window!.mandatoryDate} (judged on ${judgedOn})`
+              : `${base} — ${sunset?.state === "not_recorded"
+                ? "no mandatory date is on file for the recorded edition"
+                : sunset?.window ? sunset.window.note.replace(/.$/, "") : "the profile records no effective or mandatory date for this code"}, so whether ${who} still accepts ${compared.code} ${compared.edition} on ${judgedOn} is unknown`;
       if (due) softened.add(text);
-      if (grace) inGrace.add(text);
+      if (grace && !before) inGrace.add(text);
+      if (before) beforeEffective.add(text);
+      if (sunset) (passed ? sunsetPassed : endUnknown).add(text);
       if (isNewer) newer.add(text);
       if (weakWhy) weakLines.add(text);
       lines.push(text);
@@ -3735,30 +3794,46 @@ export function evaluateDesignCriteriaFindings(
       // softened, or in grace) the finding is a callout naming the weak reading.
       // Softening only ever lowers severity (rule 3): one line outside all four still blocks — a mixed
       // package (one line newer, one older) blocks on the older line, and says the newer one is not it.
-      const blocks = ctx.verified && lines.some((l) => !softened.has(l) && !inGrace.has(l) && !weakLines.has(l) && !newer.has(l));
-      const graceOnly = inGrace.size === lines.length;
-      const weakOnly = !graceOnly && weakLines.size > 0 && lines.every((l) => weakLines.has(l) || inGrace.has(l) || softened.has(l));
+      // #512: a line blocks only past a RECORDED mandatory date (sunsetPassed); a line whose end
+      // date is not on file warns (endUnknown).
+      const blocks = ctx.verified && lines.some((l) => sunsetPassed.has(l) && !weakLines.has(l));
+      const allowedNow = (l: string): boolean => inGrace.has(l) || beforeEffective.has(l);
+      const beforeOnly = beforeEffective.size === lines.length;
+      const graceOnly = !beforeOnly && lines.every(allowedNow);
+      const weakOnly = !graceOnly && !beforeOnly && weakLines.size > 0 && lines.every((l) => weakLines.has(l) || allowedNow(l) || softened.has(l));
       // Nothing blocks and at least one line is newer than the verified profile: the ask is to check
       // the profile, not to change the plan (#597).
-      const newerOnly = !blocks && !graceOnly && !weakOnly && newer.size > 0;
+      const newerOnly = !blocks && !graceOnly && !beforeOnly && !weakOnly && newer.size > 0 && ![...endUnknown].some((l) => !weakLines.has(l));
+      // Nothing blocks, and what is left is a line whose end date is not on file (#512): the ask is
+      // to confirm the edition with the jurisdiction, not to change the plan.
+      // A seeded row already only warns and asks to confirm: its closing sentence stays its own.
+      const unknownLed = ctx.verified && !blocks && !graceOnly && !beforeOnly && !weakOnly && !newerOnly && [...endUnknown].some((l) => !weakLines.has(l));
       out.push({
         ruleBasis: fieldRuleBasis(ctx, "adoptedCodes"),
         id: "city.code.basis-mismatch",
-        severity: blocks ? "blocker" : graceOnly || weakOnly ? "callout" : "warning",
+        severity: blocks ? "blocker" : graceOnly || beforeOnly || weakOnly ? "callout" : "warning",
         category: "plan_set",
-        title: graceOnly
+        title: beforeOnly
+          ? "Plan's code basis is the edition still in effect — the recorded edition takes effect later"
+          : graceOnly
           ? "Plan's code basis is the previous edition — still allowed during the phase-in"
           : newerOnly
             ? "Plan cites a newer code edition than the profile on file — check the profile"
-            : "Plan's code basis differs from the jurisdiction's adopted codes",
-        message: `${lines.join("; ")}. Profile: ${codeEditionsProvenance(ctx, [...comparedRows])}. ${blocks
-          ? `The adopted editions are verified — the plan's governing-codes block must state them.${newer.size ? " A line marked newer than the profile is not what blocks — check the profile for it." : ""}`
+            : unknownLed
+              ? "Plan's code basis differs from the adopted codes — whether its edition is still accepted is unknown"
+              : "Plan's code basis differs from the jurisdiction's adopted codes",
+        message: `${lines.join("; ")}. Profile: ${codeEditionsProvenance(ctx, [...comparedRows])}.${judgedNote} ${blocks
+          ? `The adopted editions are verified and their mandatory date has passed — the plan's governing-codes block must state them.${lines.length > sunsetPassed.size ? " Only a line past its recorded mandatory date blocks." : ""}${newer.size ? " A line marked newer than the profile is not what blocks — check the profile for it." : ""}`
+          : beforeOnly
+            ? "The recorded edition had not taken effect on the judging date — the plan's edition is the one that applied. A submittal on or after the effective date must state the new edition."
           : graceOnly
             ? "The jurisdiction still accepts the previous edition until the mandatory date — a submittal on or after that date must state the new edition."
             : weakOnly
               ? "A reading the extractor could not anchor surely, or one that another sheet of the package contradicts, never blocks — verify the named document before asking for a change."
             : newerOnly
               ? "The plan cites a newer edition than the verified profile records — usually the profile lagging an adoption. Check the profile; if the jurisdiction has adopted it, a person updates the profile through the research/verify flow. The plan needs no change for this."
+            : unknownLed
+              ? `No mandatory date is on file for the recorded edition, so whether ${who} still accepts the plan's edition is unknown — this does not hold the job. Confirm the edition with ${who}, and record the mandatory date on the profile if it has one.`
             : softened.size === lines.length
               ? "The plan anticipates the upcoming edition — confirm which edition the jurisdiction will review under on the submittal date."
               : softened.size + inGrace.size === lines.length
@@ -3768,10 +3843,14 @@ export function evaluateDesignCriteriaFindings(
         // 2026-09-26): a seeded state edition (NEC 2026) against a plan that correctly said 2020 —
         // and the installer was told to "update" it. Only a human-verified profile may ask for the
         // change; otherwise the ask is to confirm with the AHJ, and it is not an installer callout.
-        cityFeedback: graceOnly
+        cityFeedback: beforeOnly
+          ? `The plan's governing-codes block states the edition ${who} applied on the judging date; a submittal on or after the new edition's effective date must state the new edition.`
+          : graceOnly
           ? `The plan's governing-codes block states the previous edition, which ${who} still accepts during its phase-in — submit before the mandatory date or update the block to the new edition.`
           : newerOnly
           ? `The plan's governing-codes block cites a newer edition than the code profile on file for ${who} — no change to the plan is asked while the profile is checked.`
+          : unknownLed
+          ? `Confirm with ${who} whether the plan's code editions are still accepted before changing the plan's governing-codes block — no mandatory date for the new edition is on file.`
           : ctx.verified
           ? `Update the plan's governing-codes block to the code editions currently adopted by ${who}.`
           : `Confirm with ${who} which code editions are currently adopted before changing the plan's governing-codes block — the editions on file are unverified.`,
@@ -3783,7 +3862,7 @@ export function evaluateDesignCriteriaFindings(
           .filter((code) => profileEntries.some((a) => a.code === normCodeToken(code)))
           .slice(0, 4)
           .map((code) => ctx.citationFor(code, "Adopted edition", `${code} as adopted by ${who}`)),
-        installerCallout: ctx.verified && !graceOnly && !weakOnly && !newerOnly,
+        installerCallout: ctx.verified && !graceOnly && !beforeOnly && !weakOnly && !newerOnly && !unknownLed,
         evidenceStatus: "verified",
         evidenceFound: stated.codeBasis.slice(0, 12).map((b) => ({
           kind: "source_excerpt" as const,
