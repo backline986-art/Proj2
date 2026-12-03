@@ -124,6 +124,40 @@ export const UNCONFIRMED_READING_LABEL = "Reported, unconfirmed";
 // signal we get — it has to be read as the correction it is.
 const correctionPattern =
   /\b(correction|corrections|deficien(?:cy|cies)|rejected|returned|revision required|resubmit|resubmittal|required revisions|additional information|add(?:'?l|itional)\.?\s+info(?:rmation)?\.?\s+(?:needed|required|requested)|info(?:rmation)?\s+requested|incomplete|review comments|not approved|denied|failed review|revise and resubmit)\b/i;
+const correctionPatternAll = new RegExp(correctionPattern.source, "gi");
+
+// AN ACKNOWLEDGEMENT OF REQUESTED INFORMATION IS NOT A NEW REQUEST (#497). "We received the
+// information requested. It is in review." read as a correction on "information requested" — a
+// false "Correction requested" to the client. The requested-information phrase is excused only
+// where it is the OBJECT of a received / thank-you-for verb ("we have received the additional
+// information", "thank you for the information requested") or its subject is said to have been
+// received ("the additional information requested has been received"). Only determiners may sit
+// between the verb and the phrase, so "we received your plans and additional information is
+// required" still asks. Information phrases only: "corrections received" is not touched. THE ONE
+// ANSWER for the reading (statesCorrection) and the email ask test (knowledgeBase
+// emailAsksForInformation).
+const ACK_BEFORE_INFO =
+  /\b(?:received|receipt\s+of|thank(?:s|\s+you)\s+for(?:\s+(?:sending|submitting|providing|uploading))?|(?:we|i)\s+(?:have\s+)?(?:got|accepted))\s+(?:(?:the|your|all|of|our|this|that|any)\s+){0,3}$/i;
+const ACK_AFTER_INFO =
+  /^\s*(?:(?:you|we)\s+)?(?:requested\s+)?(?:has|have|was|were|is|are)\s+(?:now\s+)?(?:been\s+)?(?:received|accepted)\b/i;
+const INFO_WORD = /\binfo(?:rmation)?\b/i;
+
+export function acknowledgesRequestedInformation(text: string, index: number, phrase: string): boolean {
+  if (!INFO_WORD.test(phrase)) return false;
+  const before = text.slice(0, index);
+  const start = Math.max(before.lastIndexOf(". "), before.lastIndexOf("\n"), before.lastIndexOf("! "), before.lastIndexOf("? "), before.lastIndexOf("; "));
+  const lead = before.slice(start + 1);
+  const tail = text.slice(index + phrase.length, index + phrase.length + 80);
+  return ACK_BEFORE_INFO.test(lead) || ACK_AFTER_INFO.test(tail);
+}
+
+/** Correction language, less any requested-information phrase the text only acknowledges. */
+function statesCorrection(text: string): boolean {
+  for (const m of text.matchAll(correctionPatternAll)) {
+    if (!acknowledgesRequestedInformation(text, m.index ?? 0, m[0])) return true;
+  }
+  return false;
+}
 
 // A BARE STATED STATUS. Accela states "Record Status: Issued" or "Record Status: Finaled" with no
 // other words, and issuedPattern wants a phrase ("permit issued", "status: issued") — the stated
@@ -718,7 +752,7 @@ function classifyScannedText(text: string, stated: string, track: TrackKind): Pe
   const stop = stopNoticeOf(text, stated);
   if (stop) return stopReading(stop);
 
-  if (correctionPattern.test(text)) {
+  if (statesCorrection(text)) {
     return {
       outcome: "correction_flagged",
       statusLabel: "Correction flagged",

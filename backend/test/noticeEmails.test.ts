@@ -80,8 +80,11 @@ const EXPECTED: Record<string, Reading> = {
   "PacifiCorp aggregation denied": { bucket: "nem_correction", track: "nem", outcome: "correction_flagged", label: "Correction flagged" },
   "Bend incomplete": { bucket: "missing_info_request", track: "permit", outcome: "correction_flagged", label: "Correction flagged" },
   "Bend required revisions": { bucket: "permit_correction", track: "permit", outcome: "correction_flagged", label: "Correction flagged" },
-  // An issuance notice is an approval-family reading (and, from email, only "Reported, unconfirmed").
-  "Bend permit issuance": { bucket: "permit_approval", track: "permit", outcome: "reviewed_by_ahj", label: "Reviewed by AHJ" },
+  // An issuance notice whose words ("General Permit Issuance", "Please see attached document") state no
+  // status a rule knows: a person reads it. It read "Reviewed by AHJ" only because our own bucket label
+  // "Permit approved/issued" sat in the text as a stated status (#497). (From email, a positive reading
+  // is only ever "Reported, unconfirmed" in any case.)
+  "Bend permit issuance": { bucket: "permit_approval", track: "permit", outcome: "needs_human_review", label: "Needs human review" },
   "Bend upcoming expiration": { bucket: "stop_notice", track: "permit", outcome: "needs_human_review", label: STOP_NOTICE_LABELS.expiring },
   "Portland ready for corrections": { bucket: "permit_correction", track: "permit", outcome: "correction_flagged", label: "Correction flagged" },
   // Receipts of what we sent: a status, never a correction or an issuance.

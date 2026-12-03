@@ -109,7 +109,7 @@ await check("FEE DUE: a newer reading asking for a fee is due again, and a secon
   await new Promise((r) => setTimeout(r, 5));
   await repo.recordPermitStatusCheck(db, pid2, {
     targetId: target2, source: "email", feeRequested: true,
-    rawStatusText: "Email bucket: fee_request\nPlease remit the outstanding re-inspection fee for this record.",
+    rawStatusText: "Please remit the outstanding re-inspection fee for this record.",
   });
   assert.equal(computeNextStep(db, pid2).key, "fee_due");
   markTrackPaid(db, project(pid2), "combo", { recordNumber: "BLD-26-07001", amountPaidUsd: "50.25" });
@@ -118,7 +118,7 @@ await check("FEE DUE: a newer reading asking for a fee is due again, and a secon
 });
 
 // ── EMAIL: a fee request is fee_due, not a generic review ───────────────────────────────────────
-const FEE_EMAIL = "Email bucket: fee_request\nPlease remit the outstanding plan review fee for this record.";
+const FEE_EMAIL = "Please remit the outstanding plan review fee for this record.";
 const pid3 = fx.newProject();
 markTrackSubmitted(db, project(pid3), "combo", { applicationNumber: "BLD-26-08002", submittedBy: "fee test" });
 const target3 = String(db.get<Row>("SELECT id FROM permit_check_targets WHERE project_id = ? AND application_number = 'BLD-26-08002'", [pid3])!.id);
