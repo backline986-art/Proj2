@@ -3484,8 +3484,42 @@ export interface MboxKnowledgeImportResult {
   /** Such notices whose PDF had no readable text layer (a scan): classified from the email alone. */
   attachmentNoticesUnreadable: number;
   bucketCounts: Record<MboxEmailBucket, number>;
+  /** Agencies' notice systems read from sender domains and link hosts (#502). */
+  noticeSystems?: { evidence: number; rowsWritten: number; items: number };
   /** The first 100 records only (a sample): a whole mailbox is tens of thousands. */
   extractedRecords: MboxExtractedLearningRecord[];
+}
+
+/** An agency's notice system read from imported mail (#502; backend/src/noticeSystems.ts). The NOTICE
+ *  system only: never where to file, never a filing door. */
+export interface AgencyNoticeSystem {
+  state: string;
+  agency: string;
+  vendor: string;
+  /** The vendor host (a host, never a URL). */
+  host: string;
+  mailDomain: string;
+  noticeCount: number;
+  firstSeen: string;
+  lastSeen: string;
+  source: "mail";
+  /** seeded = mail alone; official = mail AND the agency's own official page agree; verified = a person. */
+  tier: "seeded" | "official" | "verified";
+  /** "Verified from <host>, <date>", "Verified by <person>, <date>" or "Seeded from agency mail ...". */
+  words: string;
+  officialPage?: string;
+  checkedAt?: string;
+}
+
+/** Something about an agency's notice system a person should look at (#502). */
+export interface NoticeSystemItem {
+  kind: "conflict" | "may_have_changed";
+  state: string;
+  agency: string;
+  site: string;
+  host: string;
+  detail: string;
+  createdAt: string;
 }
 
 export interface EmailTrackingSource {

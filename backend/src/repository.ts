@@ -38,6 +38,8 @@ import type {
   PermitCheckTarget,
   PermitStatusCheck,
   PermitUtilityKnowledgeProfile,
+  AgencyNoticeSystem,
+  NoticeSystemItem,
   PortalRecipe,
   PortalRun,
   ProjectCommunicationDraft,
@@ -125,6 +127,7 @@ import { clientHasLoginOnHost, getDecryptedCredential, getDecryptedCredentialByU
 import { feeStopOf, paymentNeededForRun, AWAITING_PAYMENT } from "./feePause";
 import { annotateDraft, buildDraftTouch, recordDraftTouch } from "./draftLedger";
 import { logger } from "./logger";
+import { listNoticeSystemItems, listNoticeSystems } from "./noticeSystems";
 import { disarmDraftCreatingSubmit, draftContinuationGaps, draftSubmitStampForReplay, openPortalDraftFor, recordPortalDraft, DRAFT_SUBMIT_UNEXPECTED_ACTION, type ObservedDraft } from "./portalDraft";
 import { claimSignatureRequestApproval, runningJobSignatureRequestApprovalId } from "./signatureRequestApproval";
 import { deleteProjectInfoPages, infoPageAutoPassPriorProgress, infoPageAutoPassHeldKeys, infoPageProofValuesFor, recordInfoPagePassIncidents, reserveInfoPageAutoPass, switchInfoPageAutoPassOffInProcess } from "./infoPages";
@@ -1770,7 +1773,7 @@ export function isCriticalReviewItem(item: { status: string; fieldName: string; 
   return item.status === "pending" && !NON_QC_REVIEW_FIELDS.has(item.fieldName) && !ADVISORY_REVIEW_ISSUE_TYPES.has(item.issueType || "") && item.issueType !== WAITING_ON_BILL_ISSUE_TYPE;
 }
 
-export function getKnowledgeBase(db: AppDb): { profiles: PermitUtilityKnowledgeProfile[] } {
+export function getKnowledgeBase(db: AppDb): { profiles: PermitUtilityKnowledgeProfile[]; noticeSystems: AgencyNoticeSystem[]; noticeSystemItems: NoticeSystemItem[] } {
   const profiles = listKnowledgeProfiles(db);
   // Staff see each row's turnaround with its basis (#507): own records, too few, or a labelled prior.
   const turnaround = turnaroundForProfiles(db, profiles);
@@ -1779,6 +1782,8 @@ export function getKnowledgeBase(db: AppDb): { profiles: PermitUtilityKnowledgeP
       const t = turnaround.get(p.profileKey);
       return t ? { ...p, turnaround: t, turnaroundLine: turnaroundStaffLine(t) } : p;
     }),
+    // Each agency's notice system (#502): read-only here, shown beside its card. Never a filing door.
+    noticeSystems: listNoticeSystems(db), noticeSystemItems: listNoticeSystemItems(db),
   };
 }
 
