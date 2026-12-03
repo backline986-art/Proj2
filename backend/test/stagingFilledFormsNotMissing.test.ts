@@ -7,9 +7,12 @@
 //     because THIS server's download switch was off — a property of the process, not of the plan set;
 //   - an application the AHJ takes only as portal answers, said as "not attached".
 // Owner ruling 2026-12-02: never hold a job for something an agency would not hold it for. Must-pass:
-// those rows become "filled / entered at staging" pass rows. Must-exclude: a form Stage truly cannot
-// produce (the permit path unknown, no blank anywhere) still asks a person and names the input; a
-// file the client supplies still shows as missing; the submit gate's own hold is unchanged.
+// an application the portal run enters, and a form Stage can fetch now (downloads on), are pass rows.
+// Must-exclude (Helm review on PR #534): with form downloads switched OFF on the server Stage cannot
+// fetch the form and staging will stop on it, so QC still says it as an error row on the day the plan
+// set lands (turn downloads on or attach it); a form Stage cannot produce (the permit path unknown,
+// no blank anywhere) still asks a person and names the input; a file the client supplies still shows
+// as missing; the submit gate's own hold is unchanged.
 //
 //   npx tsx backend/test/stagingFilledFormsNotMissing.test.ts
 import "./_isolate"; // FIRST: temp cwd so filled/ docs/ never land in the repo's backend/data
@@ -97,21 +100,26 @@ const gateOf = (pid: string) => {
 // A city that uses the Oregon state checklist and no shipped profile (made-up name).
 const CITY = "Brookfield";
 
-console.log("MUST-PASS — a form with a known free source is filled at staging, whatever this server's download switch");
+console.log("MUST-EXCLUDE — downloads switched off: a form with a known free source is still an error row someone acts on");
 process.env.DOCUMENT_FETCH = "off";
 const pidChecklist = await planSetOnlyJob(CITY, true);
 await check("the job resolved the PRESCRIPTIVE path (the checklist is that path's form)", () => {
   assert.equal(resolvePermitPath(repo.getProjectDetail(db, pidChecklist).project).path, "prescriptive");
 });
-await check("plan set only, downloads off: the state checklist is a pass row 'filled at staging', not an error", () => {
+await check("plan set only, downloads off: the state checklist is a warning/error row naming the switch and its source", () => {
   const r = rowOf(qcDocRows(pidChecklist), "docs.solar_checklist");
-  assert.equal(r.qc_status, "pass", r.message);
-  assert.equal(r.severity, "info");
-  assert.match(r.message, /filled at staging/);
+  assert.equal(r.qc_status, "warning", r.message);
+  assert.equal(r.severity, "error");
+  assert.match(r.message, /form downloads are switched off on this server: turn them on or attach it/);
   assert.match(r.message, /oregon\.gov\/bcd\/Formslibrary\/5952\.pdf/);
-  assert.doesNotMatch(r.message, /not attached|Staging will refuse/);
+  assert.match(r.message, /Staging will refuse without it/);
+  assert.doesNotMatch(r.message, /filled at staging/);
 });
-await check("the gate still holds it while downloads are off (owed, hold = downloads_off): only the plan review changed", () => {
+await check("downloads off: the checklist still counts as owed (no 'every document is attached' pass row)", () => {
+  const rows = qcDocRows(pidChecklist);
+  assert.equal(rows.filter((x) => x.rule_id === "docs.complete" && x.qc_status === "pass").length, 0, JSON.stringify(rows));
+});
+await check("the gate still holds it while downloads are off (owed, hold = downloads_off): gate and plan review agree", () => {
   const { g } = gateOf(pidChecklist);
   const row = g.owed.find((d) => d.docType === "solar_checklist");
   assert.ok(row, "still owed to the gate");
@@ -137,12 +145,20 @@ await check("building and electrical applications: pass rows, nothing to attach"
   }
 });
 
-console.log("MUST-PASS — an AHJ's own curated application with downloads off (Coos Bay electrical seed)");
+console.log("MUST-EXCLUDE — an AHJ's own curated application with downloads off (Coos Bay electrical seed)");
 const pidCoos = await planSetOnlyJob("Coos Bay", true);
-await check("electrical application: pass row 'filled at staging' naming its source", () => {
+await check("electrical application: an error row naming the switch and its source", () => {
   const r = rowOf(qcDocRows(pidCoos), "docs.electrical_application");
-  assert.equal(r.qc_status, "pass", r.message);
-  assert.match(r.message, /filled at staging.*Stage downloads it from https:\/\//);
+  assert.equal(r.qc_status, "warning", r.message);
+  assert.equal(r.severity, "error");
+  assert.match(r.message, /switched off on this server: turn them on or attach it \(Stage downloads it from https:\/\//);
+});
+await check("downloads on: the same electrical application is a pass row, not an error", () => {
+  delete process.env.DOCUMENT_FETCH;
+  try {
+    const r = rowOf(qcDocRows(pidCoos), "docs.electrical_application");
+    assert.equal(r.qc_status, "pass", r.message);
+  } finally { process.env.DOCUMENT_FETCH = "off"; }
 });
 
 console.log("MUST-EXCLUDE — a form Stage cannot produce still asks a person, naming the input");

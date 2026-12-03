@@ -610,25 +610,20 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
           [id(), projectId, `${outlinedPagesReport(unreadPlanPages)} Read ${unreadPlanPages.length === 1 ? "that sheet" : "those sheets"} and check ${unreadPlanPages.length === 1 ? "its" : "their"} values by hand.`, createdAt],
         );
       }
-      // A FORM KEELIX FILLS ITSELF IS A STAGING STEP, NOT A PLAN FINDING (#513; owner ruling
-      // 2026-12-02: never hold a job for something an agency would not hold it for). The checklist and
-      // the applications are not drawn by the designer: when the only thing between Stage and the form
-      // is this server's download switch, it is said as a pass row ("filled at staging"), never
-      // "not attached". When Stage truly cannot produce it, the row still asks, and names the input it
-      // lacks (the permit path, a blank). The gate's own hold is unchanged (owedMissingDocuments).
-      const stagingStepForms = new Set<(typeof gateDocs.owed)[number]>();
+      // A FORM KEELIX FILLS ITSELF, SAID BY WHAT STAGE LACKS (#513; owner ruling 2026-12-02). A form
+      // Stage can produce now is not owed at all (filled/acquired at staging, said as a pass row
+      // below). A form still owed is a row someone must act on, said at QC on the day the plan set
+      // lands, naming the input: form downloads switched off on this server (Stage cannot fetch it, so
+      // staging will stop on it: turn them on or attach it), the permit path, or a blank. It counts
+      // in clientOwed like any owed file. The gate's own hold is unchanged (owedMissingDocuments).
       for (const d of gateDocs.owed) {
         const hold = gateDocs.formHolds.get(d);
+        warningCount += 1;
         if (hold?.kind === "downloads_off") {
-          stagingStepForms.add(d);
-          db.run(
-            `INSERT INTO qc_results (id, project_id, qc_status, rule_id, rule_name, message, severity, created_at)
-             VALUES (?, ?, 'pass', ?, 'Required document', ?, 'info', ?)`,
-            [id(), projectId, `docs.${d.docType}`, `${d.label}: filled at staging${where}, not a plan-set item: Stage downloads it from ${hold.sourceUrl || "its published source"} and fills it. Form downloads are switched off on this server, so Stage stops and names it until they are on.`, createdAt],
-          );
+          say("warning", "error", d.docType, d.label,
+            `Keelix fills this at staging, but form downloads are switched off on this server: turn them on or attach it${hold.sourceUrl ? ` (Stage downloads it from ${hold.sourceUrl})` : ""}. ${String(d.why || "")} Staging will refuse without it.`.replace(/\s+/g, " "));
           continue;
         }
-        warningCount += 1;
         if (hold) {
           say("warning", "error", d.docType, d.label,
             `Keelix fills this form at staging, but cannot yet. Missing: ${hold.input}. ${String(d.why || "")} Staging will refuse without it.`.trim());
@@ -690,7 +685,7 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
       const list = requiredListCheck(db, qcProject, inv);
       // What is left for a person once staging's own steps are taken out (#513).
       const portalEntered = inv.missingAdvisory.filter((d) => d.enteredInPortal);
-      const clientOwed = gateDocs.owed.filter((d) => !stagingStepForms.has(d));
+      const clientOwed = gateDocs.owed;
       const clientAdvisory = inv.missingAdvisory.filter((d) => !d.enteredInPortal);
       const filledNote = gateDocs.filledAtStaging.length
         ? ` Filled at staging from a stored template: ${gateDocs.filledAtStaging.map((d) => d.label).join("; ")}.`
@@ -710,7 +705,7 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
       // and fills) is not missing: QC already says so in its own pass row, so it is not counted again
       // here. Everything else stays as it was: an item no document slot can hold is still a warning
       // (a workers' comp affidavit is a real requirement Keelix cannot see, not a verified one).
-      const madeAtStaging = new Set([...gateDocs.filledAtStaging, ...gateDocs.acquiredAtStaging, ...stagingStepForms, ...portalEntered].map((d) => d.docType));
+      const madeAtStaging = new Set([...gateDocs.filledAtStaging, ...gateDocs.acquiredAtStaging, ...portalEntered].map((d) => d.docType));
       const listMissing = list.source === "unknown" ? [] : list.missing;
       const stagingMakes = listMissing.filter((m) => m.docTypes.some((t) => madeAtStaging.has(t)));
       const stillMissing = listMissing.filter((m) => !stagingMakes.includes(m));
