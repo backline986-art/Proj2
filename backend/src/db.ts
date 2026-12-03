@@ -4134,6 +4134,39 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
     },
   },
   {
+    // v96 (#477). The first ready PR takes the next free number (Helm, 2026-12-03); #410 / #407 move up at their merge.
+    version: 96,
+    name: "email_seen_record_numbers",
+    up: (db) => {
+      // A RECORD NUMBER SEEN IN MAIL (#477, owner ruling 2026-12-03 15:51Z): a permit / application
+      // number an email named after it was SOLIDLY matched to the job (the street line plus a second
+      // detail, never a tie). Read ONLY by the email matcher (emailMatchNumbers in repository.ts), so
+      // later mail that shows only the number finds the job. It never fills a form, a portal lookup,
+      // a status poll or a filing, never replaces a number a person typed or a portal run read
+      // (those live on permit_check_targets / submissions, untouched), and staff see it as "seen in
+      // mail from <sender>, <date>". number_key: the number without separators, lower-case — the
+      // matcher's comparison. track: the track the email was filed on when its sender or number
+      // settled it ('' when only the classifier's words did). Child of a project: reaches its org
+      // through it (no org_id, per the tenancy model).
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS email_seen_record_numbers (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          number TEXT NOT NULL,
+          number_key TEXT NOT NULL,
+          track TEXT NOT NULL DEFAULT '',
+          sender TEXT NOT NULL DEFAULT '',
+          seen_at TEXT NOT NULL DEFAULT '',
+          source_signature TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          UNIQUE (project_id, number_key),
+          FOREIGN KEY (project_id) REFERENCES projects(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_email_seen_record_numbers_key ON email_seen_record_numbers (number_key);
+      `);
+    },
+  },
+  {
     // v97 (#502; Helm's number: #539 holds v96 and merges first).
     // Helm renumbers at merge if the queue changes — nothing here depends on the number.
     version: 97,
