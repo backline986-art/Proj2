@@ -38,6 +38,8 @@ import { CLIENT_LINK_REFUSAL_PREFIX, publicBaseOrigin, publicBaseUrlProblem } fr
 import { DEFAULT_STAFF_ORG_ID, staffAlertChannels, staffAlertsOn } from "./staffAlertConfig";
 import { DEFAULT_LISTEN_HOST, isLoopbackListenHost, resolveListenHost } from "./listenHost";
 import { intakeRequiresAuth } from "./intakeAuth";
+import { intakeAddressSetting, intakeTagFrom } from "./intakeAddress";
+import { looksLikeEmail } from "../../shared/src/emailAddress";
 import { modelPayloadScanIsStrict } from "./modelPayloadScan";
 import { filingContactEmailSetting } from "./filingContact";
 import { AUTOMATIC_SNAPSHOT_RE, readOffboxDocumentsStatus } from "./offboxBackup";
@@ -153,7 +155,13 @@ function filingLines(env: Env, authOn: boolean): GoLiveLine[] {
   ];
 }
 
-function clientLines(env: Env): GoLiveLine[] {
+const domainOf = (address: string): string => address.slice(address.lastIndexOf("@") + 1).trim().toLowerCase();
+
+/** `inboxes`: the addresses of the tracking inboxes the server polls whose address is KNOWN (an
+ *  email-shaped EMAIL_IMAP_USER, saved IMAP inboxes' user for the caller's org — trackingInboxAddresses).
+ *  A Gmail inbox authorized by refresh token has no address here, so it is not in the list. Never
+ *  printed: only whether they agree with the filing contact and the intake address. */
+function clientLines(env: Env, inboxes: string[] = []): GoLiveLine[] {
   const problem = publicBaseUrlProblem(env);
   const origin = publicBaseOrigin(env);
   const clientMailOff = offBy(/^(0|false|off)$/i)(env, "CLIENT_NOTIFICATIONS"); // clientNotifier.clientEmailsOffFor
@@ -164,6 +172,18 @@ function clientLines(env: Env): GoLiveLine[] {
   const contactRaw = has(env, "FILING_CONTACT_EMAIL");
   const contact = filingContactEmailSetting(env as NodeJS.ProcessEnv);
   const intake = String(env.EMAIL_INTAKE_ADDRESS ?? "").trim();
+  // #559: agency replies to the filing contact are only read if they land in a polled inbox. Only
+  // a domain is compared (an alias on the same mail domain is normally the same mailbox); an
+  // address on another domain goes somewhere the server never reads.
+  const contactDomainPolled = !contact || !inboxes.length ? null : inboxes.some((a) => domainOf(a) === domainOf(contact));
+  // #559: the poller hands any message addressed to the intake address (with or without a +tag) to
+  // intake and NEVER to the status tracker (emailPoller, isIntakeMessage). If the filing contact or
+  // a tracking inbox IS the intake address, every agency notice becomes an unsorted intake message
+  // and job tracking goes blind. Asked with the poller's own predicate (intakeAddress.intakeTagFrom).
+  const intakeAddr = intakeAddressSetting(env as NodeJS.ProcessEnv);
+  const intakeIsContact = Boolean(intakeAddr && contact && intakeTagFrom([contact], intakeAddr) !== null);
+  const intakeIsInbox = Boolean(intakeAddr && inboxes.length && intakeTagFrom(inboxes, intakeAddr) !== null);
+  const intakeCollides = intakeIsContact || intakeIsInbox;
   return [
     {
       id: "public-base-url", area: "client", label: "Client link address",
@@ -203,18 +223,25 @@ function clientLines(env: Env): GoLiveLine[] {
     },
     {
       id: "filing-contact", area: "client", label: "Filing contact email",
-      state: !contactRaw ? "off" : contact ? "ok" : "warn",
+      state: !contactRaw ? "off" : !contact ? "warn" : contactDomainPolled === false ? "warn" : "ok",
       meaning: !contactRaw
         ? "Not set: a form's separate applicant contact email is left as the client's."
-        : contact ? "Set: agency mail about a filing also reaches the tracking inbox." : "Set, but not shaped like an email address, so it is ignored.",
+        : !contact ? "Set, but not shaped like an email address, so it is ignored."
+          : contactDomainPolled === false
+            ? "Set, but on a different mail domain from every tracking inbox the server reads: agency replies to it land where nobody here reads them. Use an address on the tracking inbox's domain."
+            : contactDomainPolled
+              ? "Set, on the same mail domain as a tracking inbox the server reads: agency mail about a filing reaches it."
+              : "Set. No tracking inbox address is known here to check it against: make sure agency mail to it reaches the tracking inbox.",
       settings: settings(env, "FILING_CONTACT_EMAIL"),
     },
     {
       id: "email-intake", area: "client", label: "Jobs by email",
-      state: !intake ? "off" : "ok",
+      state: !intake ? "off" : intakeCollides ? "red" : "ok",
       meaning: !intake
         ? "Off: jobs arrive through the dashboard and request links only."
-        : `On: jobs emailed to the intake address with a client tag become projects; sender check ${intakeRequiresAuth(env as NodeJS.ProcessEnv) ? "requires a pass" : "refuses a stated fail"}.`,
+        : intakeCollides
+          ? `The intake address is also ${intakeIsContact ? "the filing contact email" : "a tracking inbox's address"}: mail to it is taken as a new job and never reaches status tracking, so every agency notice would land unsorted. Give intake its own address (an alias on the same mailbox is fine, such as intake@ beside filings@).`
+          : `On: jobs emailed to the intake address with a client tag become projects; sender check ${intakeRequiresAuth(env as NodeJS.ProcessEnv) ? "requires a pass" : "refuses a stated fail"}.`,
       settings: settings(env, "EMAIL_INTAKE_ADDRESS", "EMAIL_INTAKE_REQUIRE_AUTH", "EMAIL_INTAKE_AUTO_REPLY", "EMAIL_INTAKE_DEDUPE_DAYS", "EMAIL_INTAKE_MAX_FILE_MB"),
     },
   ];
@@ -227,12 +254,28 @@ function accessLines(env: Env, authOn: boolean): GoLiveLine[] {
   const listen = resolveListenHost(env);
   const loopback = isLoopbackListenHost(host);
   const strict = modelPayloadScanIsStrict(env as NodeJS.ProcessEnv);
+  const cookieSecure = String(env.AUTH_COOKIE_SECURE || "").toLowerCase(); // exactly how auth.ts reads it
+  const httpsBase = publicBaseOrigin(env).startsWith("https://");
   return [
     {
       id: "auth", area: "access", label: "Sign-in",
       state: authOn ? "ok" : "red",
       meaning: authOn ? "On: every staff page needs a login." : "Off: anyone who can reach the port can read client data and approve filings.",
-      settings: settings(env, "AUTH_ENABLED", "AUTH_SESSION_HOURS", "AUTH_COOKIE_SECURE", "ADMIN_EMAIL", "ADMIN_PASSWORD"),
+      settings: settings(env, "AUTH_ENABLED", "AUTH_SESSION_HOURS", "ADMIN_EMAIL", "ADMIN_PASSWORD"),
+    },
+    {
+      // auth.issueSessionCookie: AUTH_COOKIE_SECURE=true/false forces the Secure flag either way;
+      // unset follows the request (Secure over https). Forced off behind an https address, the
+      // login cookie is also sent over plain http and can be replayed from there (#559).
+      id: "cookie-secure", area: "access", label: "Login cookie over https only",
+      state: cookieSecure === "false" && httpsBase ? "warn" : "ok",
+      meaning: cookieSecure === "false"
+        ? httpsBase
+          ? "Forced off while client links are https: the login cookie is also sent over plain http, where it can be copied. Remove AUTH_COOKIE_SECURE or set it to true."
+          : "Forced off: the login cookie is sent over http too (the address is not https, so nothing more is exposed)."
+        : cookieSecure === "true" ? "Forced on: the login cookie is only ever sent over https."
+          : "Follows each request: only sent over https when the request came over https.",
+      settings: settings(env, "AUTH_COOKIE_SECURE"),
     },
     {
       id: "session-key", area: "access", label: "Saved-login encryption key",
@@ -468,6 +511,24 @@ export interface GoLiveDbOptions {
 const scoped = (orgId: string | null, col = "org_id"): { clause: string; params: string[] } =>
   orgId === null ? { clause: "", params: [] } : { clause: ` AND ${col} = ?`, params: [orgId] };
 
+/** The addresses of the tracking inboxes the server polls, where an address is known: the settings'
+ *  IMAP user (emailPoller.envImapConfig) and the active saved IMAP inboxes (emailPoller.dbImapSources)
+ *  of the caller's org (rule 6; null = every org). Only email-shaped users count (an IMAP login may
+ *  be a bare name). A SELECT only; an unreadable table is no addresses. */
+function trackingInboxAddresses(env: Env, db: AppDb | null, orgId: string | null): string[] {
+  const out: string[] = [];
+  if (has(env, "EMAIL_IMAP_HOST") && has(env, "EMAIL_IMAP_PASS") && looksLikeEmail(String(env.EMAIL_IMAP_USER ?? ""))) out.push(String(env.EMAIL_IMAP_USER).trim());
+  if (db) {
+    try {
+      const q = scoped(orgId);
+      for (const r of db.query<{ imap_user: string }>(
+        `SELECT imap_user FROM email_tracking_sources WHERE source_type = 'imap' AND active = 1 AND imap_host != ''${q.clause}`, q.params,
+      )) if (looksLikeEmail(String(r.imap_user ?? ""))) out.push(String(r.imap_user).trim());
+    } catch { /* unreadable: the tracking-inbox line says so */ }
+  }
+  return out;
+}
+
 async function dataLines(env: Env, db: AppDb | null, orgId: string | null, opts: GoLiveDbOptions, source: "server" | "cli", now: number): Promise<GoLiveLine[]> {
   const workersOff = String(env.BACKGROUND_WORKERS ?? "") === "off"; // server.ts, scheduler.ts
   const workerSettings = settings(env, "BACKGROUND_WORKERS", "JOB_CONCURRENCY", "JOB_WORKER_INTERVAL_MS", "JOB_MAX_RUNTIME_MS", "MAX_JOBS_PER_TICK", "MONITOR_INTERVAL_MINUTES");
@@ -639,7 +700,7 @@ export async function goLiveReport(env: Env, db: AppDb | null, orgId: string | n
   const executable = opts.browserExecutable !== undefined ? opts.browserExecutable : await defaultBrowserExecutable();
   const lines: GoLiveLine[] = [
     ...filingLines(env, authOn),
-    ...clientLines(env),
+    ...clientLines(env, trackingInboxAddresses(env, db, orgId)),
     ...accessLines(env, authOn),
     ...lookupLines(env),
     ...integrationLines(env),
