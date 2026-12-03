@@ -223,6 +223,7 @@ import { parsePerJobPortalQuestion } from "../../shared/src/perJobQuestions";
 import { normalizeProjectClass, parseProjectClassConfirmation, servicePhaseOf, serviceVoltageOf } from "../../shared/src/projectClass";
 import { projectClassHoldReason, projectClassStatusFor } from "./projectClassHold";
 import { separateCounterFor } from "./ahjRowCitations";
+import { policyShadowFor } from "./checkPolicy";
 
 // THE ONE SEAM A TEST MAY STUB: the recipe-replay launcher prepareSubmission calls. Everything
 // around it — the gates, the run row, the outcome, the demotion, the heal write, the approval —
@@ -359,11 +360,23 @@ export function reviewerGateReportFor(db: AppDb, project: ProjectRecord, opts: {
   // read (readMemo.ts, #263): same project in full, same database state, a copy per reader. Overrides
   // (#640) fold in inside the build, so a memoized answer already carries them (an override write
   // bumps writeSeq and voids the memo).
-  const build = (): ReviewerReport => applyReviewerBlockerOverrides(
+  const build = (): ReviewerReport => withPolicyShadow(applyReviewerBlockerOverrides(
     db, applyCachedVisionVerdicts(db, buildReviewerReportFor(db, project), opts), { recordedBefore: opts.verdictsWrittenBefore },
-  );
+  ));
   if (opts.verdictsWrittenBefore !== undefined) return build();
   return memoRead(db, `gate:${project.id}`, () => JSON.stringify(project), build);
+}
+
+/** #510 S0, SHADOW ONLY: the check-policy table's verdict beside the live one, as a top-level list
+ *  (never a per-finding field, so fingerprints, override tokens and approvals are untouched). Reads
+ *  only the built report, writes nothing, and changes no severity. No edition tiers are passed yet
+ *  (per-family provenance is S2), so every hold-eligible row warns under R6 in the shadow. A failure
+ *  here leaves the report as it was. */
+function withPolicyShadow(report: ReviewerReport): ReviewerReport {
+  try {
+    report.policyShadow = policyShadowFor(report, { profileKey: "", editions: [], judgingDay: new Date().toISOString().slice(0, 10) });
+  } catch { /* the shadow never breaks the gate */ }
+  return report;
 }
 
 /** The application package for a project as stored, shared inside one synchronous read (readMemo.ts). */
