@@ -29,7 +29,7 @@
 import crypto from "node:crypto";
 import type { AppDb } from "./db";
 import type {
-  ClientTimeline, ProjectRecord, ProjectStatus, PublicProjectStatusPayload, PublicStatusHistoryEntry, ReadingFreshness,
+  ClientTimeline, ProjectRecord, ProjectStatus, PublicPendingFiling, PublicProjectStatusPayload, PublicStatusHistoryEntry, ReadingFreshness,
 } from "../../shared/src/types";
 import { formatProjectAddress } from "./clientNotifier";
 import { getProjectDetail } from "./repository";
@@ -37,7 +37,7 @@ import { POWERCLERK_STAGE_LABELS, publishedReadingFreshness, STOP_NOTICE_LABELS,
 import { logger } from "./logger";
 import { clientFacingPermitType, clientPermitStructure, READY_FOR_ISSUE_TEXT } from "./clientUpdates";
 import { buildClientTimeline } from "./clientTimeline";
-import { trackProgress } from "./submittalTracks";
+import { trackProgress, type TrackProgress } from "./submittalTracks";
 import { UNREADABLE_AUDIT_ACTION } from "./lastUnreadable";
 
 /**
@@ -122,14 +122,35 @@ const PROJECT_DONE_STATUSES: ReadonlySet<string> = new Set(["issued", "nem_appro
  * a track is done when its status is "issued", isTrackDone's verdict). Null when it could not be
  * read: unknown, which is never "all done". A page a client opened from an email never 500s here.
  */
-function filingProgress(db: AppDb, project: () => ProjectRecord): { done: number; total: number } | null {
+function filingProgress(db: AppDb, project: () => ProjectRecord): { done: number; total: number; tracks: TrackProgress[] } | null {
   try {
     const tracks = trackProgress(db, project());
-    return { done: tracks.filter((t) => t.status === "issued").length, total: tracks.length };
+    return { done: tracks.filter((t) => t.status === "issued").length, total: tracks.length, tracks };
   } catch (err) {
     logger.warn("portal", `could not read a job's filing progress: ${err instanceof Error ? err.message : String(err)}`);
     return null;
   }
+}
+
+/**
+ * THE FILINGS THE COUNT NAMES BUT NO ROW SHOWS (verifier 2026-12-02: "Permit issued — 2 of 3
+ * filings done" above two rows). A required track the tracks panel reads as not started or staged
+ * has nothing filed, so it has no check target and no Applications row; it is listed by name with a
+ * fixed line. Taken from trackProgress (never inferred from a missing target: one pooled target can
+ * cover two tracks). A label already on a listed row is not repeated.
+ */
+function pendingFilingsFor(progress: { tracks: TrackProgress[] } | null, listedLabels: string[], structure: { combo: boolean }): PublicPendingFiling[] {
+  if (!progress) return [];
+  const listed = new Set(listedLabels);
+  const out: PublicPendingFiling[] = [];
+  for (const t of progress.tracks) {
+    if (t.status !== "not_started" && t.status !== "staged") continue;
+    const label = trackLabel(t.type === "nem" ? "nem" : "permit", t.type, structure);
+    if (listed.has(label)) continue;
+    listed.add(label);
+    out.push({ label, detail: t.status === "staged" ? "Prepared — final submission in progress" : "Not filed yet" });
+  }
+  return out;
 }
 
 /** A "finished"-sounding status on a job with filings still open says how far it has got —
@@ -147,6 +168,20 @@ export function publicStatusText(statusKey: string): string {
   return Object.prototype.hasOwnProperty.call(PUBLIC_STATUS_TEXT, key)
     ? PUBLIC_STATUS_TEXT[key as ProjectStatus]
     : UNRECOGNISED_STATUS_TEXT;
+}
+
+/**
+ * THE STATUS LINK'S OWN WORDS FOR AN INSTALLER-SIDE HOLD. The tracker is read by the solar
+ * company, and "your designer" is theirs; a status link is often forwarded to the homeowner, who has
+ * no designer (verifier 2026-12-02). The job is the same, so only this page's wording differs, and
+ * it stays true before filing and after a correction (the status is set on both).
+ */
+const STATUS_PAGE_TEXT: Partial<Record<ProjectStatus, string>> = {
+  waiting_on_designer: "Plans being updated — filing continues once they are ready",
+};
+function statusPageText(statusKey: string): string {
+  const key = String(statusKey || "");
+  return Object.prototype.hasOwnProperty.call(STATUS_PAGE_TEXT, key) ? STATUS_PAGE_TEXT[key as ProjectStatus]! : publicStatusText(key);
 }
 
 export interface ClientPortalTrack {
@@ -572,6 +607,8 @@ export interface ClientPortalProject {
   allTracksDone: boolean;
   updatedAt: string;
   tracks: ClientPortalTrack[];
+  /** Required filings not filed yet (no row in `tracks`): see pendingFilingsFor. */
+  pendingFilings: PublicPendingFiling[];
   /** Filed → issued/approved → installed → final → PTO, one row per step (#497). */
   timeline: ClientTimeline;
   /** What we have told this client about this job, newest first. */
@@ -766,6 +803,8 @@ export function clientPortalPayload(db: AppDb, token: string): ClientPortalPaylo
         allTracksDone,
         updatedAt: String(p.updated_at || ""),
         tracks: byProject.get(String(p.id)) || [],
+        pendingFilings: pendingFilingsFor(progress, (byProject.get(String(p.id)) || []).map((t) => t.label),
+          structureFor(db, String(p.id), "combo", structures)),
         // The project record the tracks panel reads (getProjectDetail), one per job like the
         // history below; the ids are this client's own, read above.
         timeline: timelineFor(db, projectRecord),
@@ -817,13 +856,13 @@ export function publicProjectStatusPayload(db: AppDb, token: string): PublicProj
   // status with filings still open says how far it has got on both pages.
   const progress = filingProgress(db, () => p);
   const allTracksDone = progress !== null && progress.total > 0 && progress.done === progress.total;
-  return {
+  const payload: PublicProjectStatusPayload = {
     project: {
       address: formatProjectAddress(p),
       ahj: p.ahj,
       utility: p.utility,
       status: p.status,
-      statusText: withFilingProgress(publicStatusText(p.status), p.status, progress, allTracksDone),
+      statusText: withFilingProgress(statusPageText(p.status), p.status, progress, allTracksDone),
       updatedAt: p.updatedAt,
     },
     timeline: timelineFor(db, p),
@@ -861,4 +900,6 @@ export function publicProjectStatusPayload(db: AppDb, token: string): PublicProj
       submittedAt: sub.submittedAt || null,
     })),
   };
+  payload.pendingFilings = pendingFilingsFor(progress, payload.tracks.map((t) => t.label), clientPermitStructure(p));
+  return payload;
 }

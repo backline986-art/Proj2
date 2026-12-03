@@ -62,8 +62,11 @@
     label.ob-invalid input, label.ob-invalid select { border-color: var(--danger); }
     .ob-field-err { display: block; margin-top: 5px; font-weight: 600; color: oklch(45% .18 27); }
     .row > .ob-row-err { grid-column: 1 / -1; margin-top: 0; }
-    /* align-items:end puts every input on one line even when only one label carries a hint. */
-    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; align-items: end; }
+    /* Each label spans three shared rows (heading+hint / input / error): every input in a row of
+       the grid sits on one line, whether only one label carries a hint or only one has an error. */
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; align-items: start; }
+    .grid2 > label { display: grid; grid-row: span 3; grid-template-rows: subgrid; }
+    .grid2 > label > .lbl { align-self: end; }
     .ob-filesgrid { display: grid; gap: 0; }
     .row { display: grid; gap: 8px; align-items: end; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
     .row.lic { grid-template-columns: 70px 1.5fr 1.2fr 150px auto; }
@@ -254,9 +257,10 @@ function clearProblems() {
   for (const n of formEl.querySelectorAll(".ob-field-err")) n.remove();
   for (const n of formEl.querySelectorAll("[aria-invalid]")) n.removeAttribute("aria-invalid");
 }
-function markProblems(problems) {
+function markProblems(problems, moveTo = true) {
   clearProblems();
   let first = null;
+  const unplaced = [];
   for (const p of problems || []) {
     const text = String(p);
     let label = null;
@@ -276,18 +280,22 @@ function markProblems(problems) {
       if (!first) first = control || row;
       continue;
     }
-    if (!label) continue;
+    if (!label) { unplaced.push(text); continue; }
     const control = label.querySelector("input, select");
     label.classList.add("ob-invalid");
     if (control) control.setAttribute("aria-invalid", "true");
     label.append(el("span", { class: "ob-field-err", text: text.replace(/^[^:]+:\s*/, "") }));
     if (!first) first = control || label;
   }
-  if (first) { first.scrollIntoView({ block: "center", behavior: "smooth" }); if (first.focus) first.focus({ preventScroll: true }); }
+  if (first && moveTo) { first.scrollIntoView({ block: "center", behavior: "smooth" }); if (first.focus) first.focus({ preventScroll: true }); }
+  return unplaced;
 }
-function problemSummary(problems) {
-  const n = (problems || []).length;
-  return n === 1 ? "1 answer needs fixing (marked in red)." : `${n} answers need fixing (marked in red).`;
+// "N answers need fixing (marked in red)." — and, word for word, any refusal that has no field
+// on this page to sit under (so the count never points at red that is not there).
+function problemSummary(problems, unplaced = []) {
+  const marked = (problems || []).length - unplaced.length;
+  const head = marked <= 0 ? "" : marked === 1 ? "1 answer needs fixing (marked in red)." : `${marked} answers need fixing (marked in red).`;
+  return [head, ...unplaced].filter(Boolean).join(" ");
 }
 
 const INPUT_TYPE = { email: "email", phone: "tel", date: "date" };
@@ -296,7 +304,7 @@ function scalarInput(f, value) {
   i.value = value || "";
   i.addEventListener("input", queueSave);
   inputs[f.key] = i;
-  return el("label", { for: "f_" + f.key }, f.label, f.hint ? el("span", { class: "hint", text: f.hint }) : null, i);
+  return el("label", { for: "f_" + f.key }, el("span", { class: "lbl" }, f.label, f.hint ? el("span", { class: "hint", text: f.hint }) : null), i);
 }
 
 // The kind's long name ("Contractor (general / building / residential)") cut its own select off;
@@ -539,14 +547,14 @@ async function save(announce) {
   renderChecklist(out.checklist);
   if (Array.isArray(out.filingAuthorities)) { view.filingAuthorities = out.filingAuthorities; drawFiling(false); }
   const problems = Array.isArray(out.problems) ? out.problems : [];
-  if (announce) {
-    if (problems.length) {
-      // The save worked (green); what still needs fixing is red, on the fields themselves.
-      statusEl.className = "";
-      statusEl.replaceChildren(el("span", { class: "ok", text: "Saved. " }), el("span", { class: "error", text: problemSummary(problems) }));
-      markProblems(problems);
-    } else { clearProblems(); setStatus("Saved. You can come back to this link later.", "ok"); }
-  } else setStatus("Saved.", "ok");
+  if (problems.length) {
+    // The save worked (green); what still needs fixing is red, on the fields themselves. The
+    // quiet autosave says so too: a plain green "Saved." beside a refused answer reads as fine.
+    // Only an explicit Save moves the cursor to the first one (not while someone is typing).
+    statusEl.className = "";
+    const unplaced = markProblems(problems, announce);
+    statusEl.replaceChildren(el("span", { class: "ok", text: "Saved. " }), el("span", { class: "error", text: problemSummary(problems, unplaced) }));
+  } else { clearProblems(); setStatus(announce ? "Saved. You can come back to this link later." : "Saved.", "ok"); }
   return true;
 }
 
@@ -561,10 +569,16 @@ document.getElementById("submitBtn").addEventListener("click", async () => {
   const out = res ? await res.json().catch(() => ({})) : {};
   btn.disabled = false;
   if (!res || !res.ok) {
+    // A refusal lists every answer it refused (details.problems, each "Label: why"): each one is
+    // marked on its own field and the bar counts them, instead of one run-on sentence.
+    const refused = res && res.status < 500 && out && out.details && Array.isArray(out.details.problems) ? out.details.problems.map(String) : [];
+    if (refused.length) {
+      const unplaced = markProblems(refused);
+      setStatus(`Not sent yet. ${problemSummary(refused, unplaced)}`, "error");
+      return;
+    }
     const text = res ? errorText(res, out, "Could not send. Your answers are saved; try again.") : "Could not reach the server. Your answers are saved; try again.";
     setStatus(text, "error");
-    // A refusal names a field ("Not sent yet: Business email: …"): mark it where it is.
-    if (res && res.status < 500 && out && out.error) markProblems([String(out.error).replace(/^Not sent yet:\s*/i, "")]);
     return;
   }
   closePage("Thank you. A person at Keelix will review it.", "Nothing you sent is used until someone at Keelix checks it. If anything below is still missing, your Keelix contact will ask you for it.");
@@ -590,6 +604,14 @@ async function load() {
   // A link that has been saved before opens with its list showing; a fresh one opens folded.
   checklistOpen = Boolean(view.draftSavedAt);
   renderChecklist(view.checklist);
+  // A reopened draft with an answer the server would refuse says so on that field (not moving the
+  // cursor: the person has only just arrived).
+  const saved = Array.isArray(view.problems) ? view.problems.map(String) : [];
+  if (saved.length) {
+    const unplaced = markProblems(saved, false);
+    statusEl.className = "";
+    statusEl.replaceChildren(el("span", { class: "error", text: problemSummary(saved, unplaced) }));
+  }
   document.body.classList.add("ob-ready");
 }
 load();

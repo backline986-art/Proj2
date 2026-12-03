@@ -198,7 +198,8 @@
     details.timeline > summary:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px color-mix(in srgb, var(--primary) 55%, transparent); border-radius: 3px; }
     /* No jobs yet: one clear next step. */
     .empty-state { text-align: center; padding: 34px 22px 30px; }
-    .empty-state svg { color: var(--primary); }
+    /* The illustration only: a button icon keeps its button ink (currentColor). */
+    .empty-state > svg { color: var(--primary); }
     .empty-state h3 { margin: 10px 0 4px; font-size: 17px; }
     .empty-state p { margin: 0 auto 18px; max-width: 40ch; color: var(--muted); font-size: 14px; }
     footer { border-top: 1px solid var(--line); margin-top: 28px; padding-top: 20px; font-size: 12px; color: var(--muted); }
@@ -451,6 +452,11 @@
           if (state === "current" || !claim) return "";
           return `<div class="recheck-row"><span class="recheck${state === "unverified" ? " unknown" : ""}">${esc(READING_NOTE[state])}</span></div>`;
         };
+        const pendingRows = (list) => (Array.isArray(list) ? list : []).map((f) => `
+            <div class="track">
+              <div class="what"><div class="name">${esc(f.label)}</div><div class="muted">No application number yet</div></div>
+              <span class="badge">${esc(f.detail)}</span>
+            </div>`).join("");
         const cards = projects.map((p) => {
           const tracks = (p.tracks || []).map((t) => `
             <div class="track">
@@ -462,6 +468,9 @@
               <span class="badge ${trackCls(t.outcome)}">${esc(t.statusLabel || t.outcome || "Not checked yet")}</span>
               ${readingNote(t, t.statusLabel || t.outcome)}
             </div>`).join("")
+            // A required filing with nothing filed yet has no row above, but the card's "2 of 3
+            // filings done" counts it: it is listed by name (once anything has been filed).
+            + ((p.tracks || []).length ? pendingRows(p.pendingFilings) : "")
             || (BEFORE_FILING.has(p.statusKey)
               ? `<div class="empty">Tracking starts once the application is filed.</div>`
               : `<div class="empty">Application numbers appear here once the jurisdiction assigns them.</div>`);
@@ -496,7 +505,7 @@
                 ? `${projects.length} project${projects.length === 1 ? "" : "s"} tracked here. Reload this page any time for the latest status.`
                 : "Every job you send us is tracked here, from filing to permission to operate."}</p>
               ${yours ? `<div class="needs-you">${yours} need${yours === 1 ? "s" : ""} something from you</div>` : ""}
-              <div><a class="cta" href="${esc(uploadHref(token))}">${PLUS_ICON} Send a new job</a></div>
+              ${projects.length ? `<div><a class="cta" href="${esc(uploadHref(token))}">${PLUS_ICON} Send a new job</a></div>` : ""}
             </div>
           </div>
           <div class="band band-paper">

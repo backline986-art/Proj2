@@ -320,7 +320,15 @@
             </div>
             ${badge(t.outcome, t.statusLabel)}
             ${readingNote(t, t.statusLabel || t.outcome)}
-          </div>`).join("") || (BEFORE_FILING.has(d.project.status)
+          </div>`).join("")
+          // A required filing with nothing filed yet has no row above but is counted in "2 of 3
+          // filings done": it is listed by name (once anything has been filed).
+          + ((d.tracks || []).length ? (Array.isArray(d.pendingFilings) ? d.pendingFilings : []).map((f) => `
+          <div class="track">
+            <div class="what"><div class="name">${esc(f.label)}</div><div class="muted">No application number yet</div></div>
+            ${badge("", f.detail)}
+          </div>`).join("") : "")
+          || (BEFORE_FILING.has(d.project.status)
             ? `<div class="empty">Tracking starts once the application is filed.</div>`
             // An Approved or Submitted job with no linked filing must not say it has not been filed.
             : `<div class="empty">Application numbers appear here once the jurisdiction assigns them.</div>`);

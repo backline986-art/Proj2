@@ -4277,8 +4277,17 @@ export interface PublicProjectStatusPayload {
   /** Filed → issued/approved → installed → final → PTO, one row per step (#497). */
   timeline: ClientTimeline;
   tracks: PublicStatusTrack[];
+  /** Required filings that have not gone in yet and so have no row in `tracks` (clientPortal.
+   *  pendingFilingsFor): the "N of M filings done" count names them, so the page lists them too. */
+  pendingFilings?: PublicPendingFiling[];
   history: PublicStatusHistoryEntry[];
   submissions: Array<{ type: string; status: string; submittedAt: string | null }>;
+}
+
+/** A required filing with nothing filed yet: its name and a fixed client line. */
+export interface PublicPendingFiling {
+  label: string;
+  detail: string;
 }
 
 /** Where an extracted value came from — shown to the PM to verify accuracy. */
