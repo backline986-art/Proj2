@@ -185,9 +185,10 @@ export function addressIsClientSide(db: AppDb, orgId: string, email: string): bo
   try {
     for (const table of ["clients", "customers", "projects"]) {
       const cols = db.query<{ name: string }>(`PRAGMA table_info(${table})`).map((c) => String(c.name)).filter((c) => /email/i.test(c));
-      if (!cols.length) continue;
-      const where = cols.map((c) => `INSTR(LOWER(COALESCE(${c}, '')), ?) > 0`).join(" OR ");
-      if (db.get(`SELECT 1 FROM ${table} WHERE org_id = ? AND (${where}) LIMIT 1`, [orgId || DEFAULT_ORG_ID, ...cols.map(() => addr)])) return true;
+      // One query per email column, first hit wins.
+      for (const c of cols) {
+        if (db.get(`SELECT 1 FROM ${table} WHERE org_id = ? AND INSTR(LOWER(COALESCE(${c}, '')), ?) > 0 LIMIT 1`, [orgId || DEFAULT_ORG_ID, addr])) return true;
+      }
     }
     return false;
   } catch {
