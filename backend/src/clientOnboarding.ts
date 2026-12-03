@@ -475,7 +475,10 @@ export function getOnboardingPublic(db: AppDb, token: string, ctx?: OnboardingCo
     fields: ONBOARDING_FIELDS.map((f) => ({ key: String(f.key), label: f.label, group: f.group, type: f.type, ...(f.hint ? { hint: f.hint } : {}) })),
     licenceKinds: ONBOARDING_LICENCE_KINDS,
     fileKinds: ONBOARDING_FILE_KINDS,
-    checklist: checklistFor(db, client, row.status === "submitted" ? {} : draft),
+    // A submitted link's draft_json IS what was sent (submitOnboarding writes it), so the checklist
+    // reads those answers: the same list the page showed right after Send. Reading the client record
+    // alone listed every sent answer as "still missing" until staff accepted the proposals.
+    checklist: checklistFor(db, client, draft),
     portalRequestsLeft: Math.max(0, ONBOARDING_PORTAL_REQUESTS_PER_LINK - Number(row.portal_requests || 0)),
   };
   if (row.status === "submitted") return { status: "submitted", ...base };

@@ -279,7 +279,9 @@ const PUBLIC_CHECK_LABELS = new Map<string, PublicCheckWording>([
   ["nem_approved::interconnection approved with conditions", "Interconnection approved — with conditions"],
   // Waiting on US. Never phrased as something the client must do — a correction and an intake
   // shortfall are both our work, and telling a client to act on one is a wrong instruction.
-  ["correction_flagged::correction flagged", "Correction requested — we are on it"],
+  // The same words as the job's own status (PUBLIC_STATUS_TEXT.correction_received), so one card
+  // never says the same correction two ways.
+  ["correction_flagged::correction flagged", "Correction requested — being addressed"],
   ["needs_human_review::action needed before review", {
     permit: "Waiting on us — the jurisdiction wants more before review",
     nem: "Waiting on us — the utility wants more before review",
@@ -811,13 +813,17 @@ export function publicProjectStatusPayload(db: AppDb, token: string): PublicProj
   // the one that must not go back to saying it the day the pass itself fails.
   const freshnessOf = publishedReadingFreshness(db, [String(row.id)]);
   const inReadGap = targetsInReadGap(db, [String(row.id)], (detail.permitCheckTargets || []).map((t) => ({ id: String(t.id || ""), lastCheckedAt: String(t.lastCheckedAt || "") })));
+  // The same "— 2 of 3 filings done" the tracker card shows for the same job: a finished-sounding
+  // status with filings still open says how far it has got on both pages.
+  const progress = filingProgress(db, () => p);
+  const allTracksDone = progress !== null && progress.total > 0 && progress.done === progress.total;
   return {
     project: {
       address: formatProjectAddress(p),
       ahj: p.ahj,
       utility: p.utility,
       status: p.status,
-      statusText: publicStatusText(p.status),
+      statusText: withFilingProgress(publicStatusText(p.status), p.status, progress, allTracksDone),
       updatedAt: p.updatedAt,
     },
     timeline: timelineFor(db, p),

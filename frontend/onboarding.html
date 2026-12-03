@@ -17,6 +17,7 @@
        portal.html and status.html: brand bar, eyebrow, sentence-case heading, hairline rules,
        tokens only. Its own rules below; /styles.css supplies the tokens and the vendored font. */
     body { margin: 0; font-family: var(--font-sans); font-size: var(--text-sm); line-height: 1.5; background: var(--bg); color: var(--text); }
+    a { color: var(--primary); }
     .ob-topbar { border-bottom: 1px solid var(--line); background: var(--bg); }
     .ob-topbar .bar { max-width: 760px; margin: 0 auto; padding: 16px 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
     .ob-mark { display: flex; align-items: center; gap: 9px; }
@@ -34,41 +35,95 @@
     .ob-card > p.lede { margin: 0 0 6px; color: var(--muted); }
     .ob-checklist ul { margin: 10px 0 0; padding: 0; list-style: none; display: grid; gap: 7px; }
     .ob-checklist li { display: grid; grid-template-columns: 76px 1fr; gap: 10px; align-items: baseline; }
+    .ob-checklist .ob-summary { margin: 8px 0 0; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; font-weight: 600; }
+    .ob-checklist .ob-summary button { margin: 0; }
     .ob-tag { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; text-align: center; }
     .ob-tag.fail { background: color-mix(in oklab, var(--danger) 12%, var(--surface)); color: oklch(45% .18 27); }
     .ob-tag.warn { background: var(--surface-2); color: var(--muted); }
+    /* A closed page is not asking for anything any more: the list is information, not an alarm. */
+    body.ob-closed .ob-tag.fail { background: var(--surface-2); color: var(--muted); }
     .ob-done-line { color: oklch(32% .08 160); font-weight: 600; }
     label { display: block; margin-top: 14px; font-weight: 600; font-size: var(--text-xs); color: var(--muted); }
     .hint { display: block; font-weight: 400; margin-top: 2px; }
     input[type=text], input[type=email], input[type=tel], input[type=date], input[type=url], select {
-      width: 100%; box-sizing: border-box; margin-top: 6px; padding: 9px 11px; border: 1px solid var(--input);
+      width: 100%; box-sizing: border-box; margin-top: 6px; padding: 9px 11px; min-height: 40px; border: 1px solid var(--input);
       border-radius: var(--radius-sm); font: inherit; font-size: var(--text-sm); background: var(--card); color: var(--text);
     }
+    /* One chevron for every select, in the muted ink, instead of each browser's own. */
+    select {
+      appearance: none; -webkit-appearance: none; padding-right: 32px; text-overflow: ellipsis;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%237a8790' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+      background-repeat: no-repeat; background-position: right 11px center;
+    }
+    input[type=date]::-webkit-calendar-picker-indicator { opacity: .55; cursor: pointer; }
+    input:disabled { background: var(--surface-2); color: var(--muted); cursor: not-allowed; }
     input:focus, select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent); }
-    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+    /* A field the server refused: red border, the reason under it. */
+    label.ob-invalid input, label.ob-invalid select { border-color: var(--danger); }
+    .ob-field-err { display: block; margin-top: 5px; font-weight: 600; color: oklch(45% .18 27); }
+    .row > .ob-row-err { grid-column: 1 / -1; margin-top: 0; }
+    /* align-items:end puts every input on one line even when only one label carries a hint. */
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; align-items: end; }
+    .ob-filesgrid { display: grid; gap: 0; }
     .row { display: grid; gap: 8px; align-items: end; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
-    .row.lic { grid-template-columns: 70px 1.4fr 1fr 140px auto; }
-    .row.area { grid-template-columns: 120px 70px 1fr auto; }
+    .row.lic { grid-template-columns: 70px 1.5fr 1.2fr 150px auto; }
+    .row.area { grid-template-columns: 140px 70px 1fr auto; }
     .row.portal { grid-template-columns: 1fr 1.4fr auto; }
-    .row.filing { grid-template-columns: 1.6fr 170px 1fr; }
+    .row.filing { grid-template-columns: 1.6fr 190px 1fr; }
     .row.filing .filing-name { grid-column: 1 / -1; }
     .row.filing .muted { color: var(--muted); font-size: 13px; }
     .row label { margin-top: 0; }
-    @media (max-width: 640px) { .grid2, .row.lic, .row.area, .row.portal, .row.filing { grid-template-columns: 1fr; } }
+    .row > button.link { min-height: 40px; }
+    @media (max-width: 640px) { .grid2, .row.lic, .row.area, .row.portal, .row.filing { grid-template-columns: 1fr; } .row > button.link { justify-self: start; min-height: 0; } }
     button { margin-top: 14px; padding: 10px 18px; border: 1px solid transparent; border-radius: var(--radius-sm); background: var(--primary); color: var(--primary-foreground); font: inherit; font-size: var(--text-sm); font-weight: 600; cursor: pointer; }
     button:hover { background: var(--primary-strong); }
     button.secondary { background: var(--card); color: var(--text); border-color: var(--border); }
+    button.secondary:hover { background: var(--surface-2); }
     button.link { background: none; color: var(--primary); padding: 4px 6px; margin-top: 0; border: 0; }
+    button.link:hover { background: none; text-decoration: underline; }
     button[disabled] { opacity: .5; cursor: default; }
+    button:focus-visible, .ob-linkbtn:focus-visible, .drop:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+    /* A card's own buttons share one row with a real gap. */
+    .ob-btnrow { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
+    .ob-btnrow button { margin-top: 0; }
+    /* A message from a card's own button stays in that card, not in the Send bar. */
+    .ob-card-msg { margin-top: 10px; padding: 8px 12px; border-radius: var(--radius-sm); font-weight: 600; background: color-mix(in oklab, var(--danger) 10%, var(--surface)); color: oklch(45% .18 27); }
+    .ob-card-msg.ok { background: var(--accent); color: oklch(32% .08 160); }
+    .ob-card-msg[hidden] { display: none; }
     .ob-files li { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 6px 0; border-top: 1px dashed var(--line); }
     .ob-files ul { list-style: none; margin: 10px 0 0; padding: 0; }
-    .ob-note { background: var(--surface-2); border: 1px solid var(--border); padding: 12px 14px; margin-top: 12px; border-radius: var(--radius-sm); color: var(--muted); }
+    /* The certificate picker: the same drop box as the client portal's upload (portal.html .drop). */
+    label.drop { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 4px; min-height: 108px; margin-top: 14px; padding: 16px; border: 1.5px dashed color-mix(in oklab, var(--muted) 45%, var(--line)); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text); font-size: var(--text-sm); font-weight: 400; cursor: pointer; transition: background .15s, border-color .15s; }
+    label.drop:hover { border-color: var(--primary); }
+    label.drop.over { border-color: var(--primary); border-style: solid; border-width: 2px; background: color-mix(in oklab, var(--primary) 12%, var(--surface)); }
+    label.drop.busy { opacity: .6; pointer-events: none; }
+    label.drop svg { color: var(--primary); margin-bottom: 4px; }
+    label.drop .big { font-size: 14px; font-weight: 600; }
+    label.drop .big u { color: var(--primary); text-decoration: none; border-bottom: 1px solid currentColor; }
+    label.drop .small { font-size: 12px; color: var(--muted); }
+    label.drop input { position: absolute; inset: 0; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+    .ob-note { background: var(--surface-2); border: 1px solid var(--border); padding: 12px 14px; margin-top: 12px; border-radius: var(--radius-sm); color: var(--muted); display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+    .ob-linkbtn { display: inline-flex; align-items: center; padding: 10px 18px; border-radius: var(--radius-md); background: var(--primary); color: var(--primary-foreground); font-weight: 600; text-decoration: none; }
+    .ob-linkbtn:hover { background: var(--primary-strong); }
+    .ob-empty { margin-top: 10px; padding: 14px 16px; border: 1.5px dashed color-mix(in oklab, var(--muted) 45%, var(--line)); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--muted); display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; }
+    .ob-empty button { margin-top: 0; }
+    .ob-loading { padding: 28px 0; color: var(--muted); font-weight: 600; }
     .ob-actions { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); padding: 10px 0 14px; margin-top: 20px; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
     .ob-actions button { margin-top: 0; }
+    /* Until the page has loaded there is nothing to save or send. */
+    body:not(.ob-ready) .ob-actions { display: none; }
     #status { font-weight: 600; }
     #status.error { color: oklch(45% .18 27); }
     #status.ok { color: oklch(32% .08 160); }
-    body.ob-closed #form, body.ob-closed .ob-actions { display: none; }
+    #status .ok { color: oklch(32% .08 160); }
+    #status .error { color: oklch(45% .18 27); }
+    @media (max-width: 640px) {
+      .ob-actions { padding: 8px 0 10px; gap: 8px; }
+      .ob-actions button { flex: 1 1 0; padding: 10px 12px; }
+      #status { flex: 1 1 100%; font-size: 12px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+      #status:empty { display: none; }
+    }
+    body.ob-closed #form, body.ob-closed .ob-actions, body.ob-closed .ob-rule { display: none; }
     .ob-footnote { margin-top: 36px; padding-top: 18px; border-top: 1px solid var(--line); font-size: var(--text-xs); color: var(--muted); line-height: 1.7; }
   </style>
 </head>
@@ -85,7 +140,7 @@
 
   <div class="ob-wrap">
     <div class="ob-hero">
-      <span class="ob-eyebrow">Company setup</span>
+      <span class="ob-eyebrow">Welcome to Keelix</span>
       <h1 id="heroTitle">Tell us about your company.</h1>
       <p id="heroText">Everything we need to file permits and interconnection applications for you, in one place. Your answers save as you go: you can close this page and come back with the same link.</p>
     </div>
@@ -93,11 +148,12 @@
 
     <section class="ob-card ob-checklist" id="checklistCard" hidden>
       <h2>Still missing</h2>
-      <p class="lede">What we still need before we can file for you. It updates as you fill in the page.</p>
+      <p class="lede" id="checklistLede">What we still need before we can file for you. It updates as you fill in the page.</p>
+      <div class="ob-summary" id="checklistSummary" hidden></div>
       <ul id="checklist"></ul>
     </section>
 
-    <div id="form"></div>
+    <div id="form"><p class="ob-loading" role="status">Loading your company setup…</p></div>
 
     <div class="ob-actions">
       <button type="button" id="saveBtn" class="secondary">Save for later</button>
@@ -105,7 +161,7 @@
       <span id="status" role="status"></span>
     </div>
 
-    <p class="ob-footnote">Sent to you by your Keelix contact. A person at Keelix reviews every answer before it is used. This page never asks for a password: portal logins go through the separate secure login link below. If you were not expecting this link, do not enter anything — reply to the person who sent it first.</p>
+    <p class="ob-footnote">Sent to you by your Keelix contact. A person at Keelix reviews every answer before it is used. This page never asks for a password: portal logins go through a separate one-time secure link. If you were not expecting this link, do not enter anything — reply to the person who sent it first.</p>
   </div>
 
 <script>
@@ -128,6 +184,11 @@ const FILE_KIND_LABELS = {
   insurance_certificate: "Insurance certificate", bond_certificate: "Bond certificate",
   licence_certificate: "Licence certificate", other_certificate: "Other certificate",
 };
+// The server's own limit (clientOnboarding.ONBOARDING_FILE_MAX_BYTES). Checked here first so a big
+// file is refused in plain words before it is sent.
+const FILE_MAX_MB = 10;
+const UP_ICON = `<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>`;
+const SERVER_TROUBLE = "Something went wrong on our side. Nothing was lost: try again in a minute, or tell your Keelix contact.";
 let view = null;
 const inputs = {};          // scalar field key -> input
 let licRows = [];           // [{state, kind, number, expires}]
@@ -135,8 +196,11 @@ let areaRows = [];          // [{kind, state, name}]
 let filingRows = {};        // authority key -> {address, hasAccount, example}
 let drawFiling = () => {};  // redraws the "how you file" rows after the places change
 let saveTimer = null;
+let checklistOpen = false;  // the list starts folded on a fresh link, and opens after the first save
 
 function setStatus(text, kind) { statusEl.textContent = text; statusEl.className = kind || ""; }
+// A 5xx answer carries operator wording ("Details are in the server log"); the client reads ours.
+const errorText = (res, out, fallback) => (res && res.status >= 500) || !(out && out.error) ? (res && res.status >= 500 ? SERVER_TROUBLE : fallback) : out.error;
 function el(tag, attrs, ...kids) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -147,24 +211,83 @@ function el(tag, attrs, ...kids) {
   for (const c of kids) if (c != null) n.append(c);
   return n;
 }
+function cardMsg() { return el("div", { class: "ob-card-msg", role: "alert", hidden: true }); }
+function showCardMsg(box, text, kind) { box.textContent = text || ""; box.className = "ob-card-msg" + (kind === "ok" ? " ok" : ""); box.hidden = !text; }
 function closePage(title, text) {
   document.getElementById("heroTitle").textContent = title;
   document.getElementById("heroText").textContent = text;
+  document.getElementById("checklistLede").textContent = "Your Keelix contact will ask you for these.";
   document.body.classList.add("ob-closed");
 }
 
 function renderChecklist(lines) {
   const card = document.getElementById("checklistCard");
   const ul = document.getElementById("checklist");
+  const summary = document.getElementById("checklistSummary");
   ul.replaceChildren();
   card.hidden = false;
   if (!lines || !lines.length) {
+    summary.hidden = true; ul.hidden = false;
     ul.innerHTML = `<li><span></span><span class="ob-done-line">${esc("Nothing missing. Send it when you are ready.")}</span></li>`;
     return;
   }
   for (const l of lines) {
     ul.append(el("li", { "data-key": l.key }, el("span", { class: "ob-tag " + (l.level === "fail" ? "fail" : "warn"), text: l.level === "fail" ? "Needed" : "Helpful" }), el("span", { text: l.text })));
   }
+  // A fresh link opens folded to one line, so the first screen is the form and not a list of gaps.
+  const needed = lines.filter((l) => l.level === "fail").length;
+  const helpful = lines.length - needed;
+  const folded = !checklistOpen && !document.body.classList.contains("ob-closed") && lines.length > 4;
+  ul.hidden = folded;
+  summary.hidden = !folded;
+  if (folded) {
+    summary.replaceChildren(
+      el("span", { text: [needed ? `${needed} needed` : "", helpful ? `${helpful} helpful` : ""].filter(Boolean).join(", ") + "." }),
+      el("button", { type: "button", class: "link", text: `Show all ${lines.length}`, onclick: () => { checklistOpen = true; ul.hidden = false; summary.hidden = true; } }));
+  }
+}
+
+// THE SERVER'S REFUSALS, ON THE FIELDS THEY ARE ABOUT. Each problem starts with the field's label
+// ("Business email: …", "Licence 2: …", "Place 1: …"): that prefix finds the field.
+function clearProblems() {
+  for (const n of formEl.querySelectorAll(".ob-invalid")) n.classList.remove("ob-invalid");
+  for (const n of formEl.querySelectorAll(".ob-field-err")) n.remove();
+  for (const n of formEl.querySelectorAll("[aria-invalid]")) n.removeAttribute("aria-invalid");
+}
+function markProblems(problems) {
+  clearProblems();
+  let first = null;
+  for (const p of problems || []) {
+    const text = String(p);
+    let label = null;
+    const f = (view.fields || []).find((x) => text.startsWith(x.label + ":"));
+    if (f && inputs[f.key]) label = inputs[f.key].closest("label");
+    // A licence or place row: the control the words are about turns red, and the reason sits
+    // under the whole row (in the 70px State column it wrapped a word per line).
+    const lic = /^Licence (\d+):/.exec(text);
+    const place = /^Place (\d+):/.exec(text);
+    const row = !label && lic ? formEl.querySelector(`[data-lic-row="${Number(lic[1]) - 1}"]`)
+      : !label && place ? formEl.querySelector(`[data-area-row="${Number(place[1]) - 1}"]`) : null;
+    if (row) {
+      const which = /state/i.test(text) ? "state" : /kind|type/i.test(text) ? "kind" : /expir|date/i.test(text) ? "expires" : lic ? "number" : "name";
+      const control = row.querySelector(`[data-lic="${which}"], [data-area="${which}"]`) || row.querySelector("input, select");
+      if (control) { control.closest("label").classList.add("ob-invalid"); control.setAttribute("aria-invalid", "true"); }
+      row.append(el("span", { class: "ob-field-err ob-row-err", text: text.replace(/^[^:]+:\s*/, "") }));
+      if (!first) first = control || row;
+      continue;
+    }
+    if (!label) continue;
+    const control = label.querySelector("input, select");
+    label.classList.add("ob-invalid");
+    if (control) control.setAttribute("aria-invalid", "true");
+    label.append(el("span", { class: "ob-field-err", text: text.replace(/^[^:]+:\s*/, "") }));
+    if (!first) first = control || label;
+  }
+  if (first) { first.scrollIntoView({ block: "center", behavior: "smooth" }); if (first.focus) first.focus({ preventScroll: true }); }
+}
+function problemSummary(problems) {
+  const n = (problems || []).length;
+  return n === 1 ? "1 answer needs fixing (marked in red)." : `${n} answers need fixing (marked in red).`;
 }
 
 const INPUT_TYPE = { email: "email", phone: "tel", date: "date" };
@@ -176,6 +299,9 @@ function scalarInput(f, value) {
   return el("label", { for: "f_" + f.key }, f.label, f.hint ? el("span", { class: "hint", text: f.hint }) : null, i);
 }
 
+// The kind's long name ("Contractor (general / building / residential)") cut its own select off;
+// the short name shows, the full one is the option's tooltip.
+const shortKind = (label) => String(label || "").replace(/\s*\(.*\)\s*$/, "");
 function licenceSection(card) {
   const list = el("div", { id: "licList" });
   const draw = () => {
@@ -183,8 +309,8 @@ function licenceSection(card) {
     licRows.forEach((r, idx) => {
       const st = el("input", { type: "text", "data-lic": "state", maxlength: "2", placeholder: "ST", "aria-label": "State" });
       st.value = r.state || "";
-      const kind = el("select", { "data-lic": "kind", "aria-label": "Licence type" }, el("option", { value: "", text: "Type of licence…" }));
-      for (const k of view.licenceKinds) kind.append(el("option", { value: k.kind, text: k.label }));
+      const kind = el("select", { "data-lic": "kind", "aria-label": "Licence type" }, el("option", { value: "", text: "Choose a type…" }));
+      for (const k of view.licenceKinds) kind.append(el("option", { value: k.kind, text: shortKind(k.label), title: k.label }));
       kind.value = r.kind || "";
       const num = el("input", { type: "text", "data-lic": "number", autocomplete: "off", "aria-label": "Licence number" });
       num.value = r.number || "";
@@ -206,6 +332,7 @@ function licenceSection(card) {
 
 function areaSection(card) {
   const list = el("div", { id: "areaList" });
+  const NAME_PLACEHOLDER = "Name of the city, county or utility";
   const draw = () => {
     list.replaceChildren();
     areaRows.forEach((r, idx) => {
@@ -214,11 +341,12 @@ function areaSection(card) {
       kind.value = r.kind || "city";
       const st = el("input", { type: "text", "data-area": "state", maxlength: "2", placeholder: "ST", "aria-label": "State" });
       st.value = r.state || "";
-      const name = el("input", { type: "text", "data-area": "name", placeholder: "Name of the city, county or utility", "aria-label": "Name" });
+      const name = el("input", { type: "text", "data-area": "name", placeholder: NAME_PLACEHOLDER, "aria-label": "Name" });
       name.value = r.name || "";
-      name.disabled = kind.value === "state";
+      const setNameState = () => { name.disabled = kind.value === "state"; name.placeholder = name.disabled ? "Not needed for a whole state" : NAME_PLACEHOLDER; };
+      setNameState();
       for (const [input, key] of [[kind, "kind"], [st, "state"], [name, "name"]]) {
-        const on = () => { areaRows[idx][key] = input.value; if (key === "kind") { name.disabled = input.value === "state"; if (name.disabled) { name.value = ""; areaRows[idx].name = ""; } } queueSave(); };
+        const on = () => { areaRows[idx][key] = input.value; if (key === "kind") { setNameState(); if (name.disabled) { name.value = ""; areaRows[idx].name = ""; } } queueSave(); };
         input.addEventListener("input", on); input.addEventListener("change", on);
       }
       list.append(el("div", { class: "row area", "data-area-row": String(idx) },
@@ -233,40 +361,54 @@ function areaSection(card) {
 
 function filesSection() {
   const card = el("section", { class: "ob-card ob-files", id: "filesCard" }, el("h2", { text: "Certificates (optional)" }),
-    el("p", { class: "lede", text: "Your insurance certificate, bond or licence certificates, as a PDF or a photo (up to 10 MB each). Only Keelix staff open them." }));
+    el("p", { class: "lede", text: `Your insurance certificate, bond or licence certificates, as a PDF or a photo (up to ${FILE_MAX_MB} MB each). Only Keelix staff open them.` }));
   const kind = el("select", { id: "fileKind", "aria-label": "What the file is" });
   for (const k of view.fileKinds) kind.append(el("option", { value: k, text: FILE_KIND_LABELS[k] || k }));
   const pick = el("input", { type: "file", id: "fileInput", accept: "application/pdf,image/png,image/jpeg" });
+  // A styled drop box around the (visually hidden) file input, the client portal's upload look.
+  const drop = el("label", { class: "drop", for: "fileInput", tabindex: "0", "aria-label": "Add a certificate: drag a file here or browse" });
+  drop.innerHTML = `${UP_ICON}<span class="big">Drag a file here or <u>browse</u></span><span class="small">${esc(`PDF, PNG or JPEG, up to ${FILE_MAX_MB} MB`)}</span>`;
+  drop.append(pick);
+  const msg = cardMsg();
   const ul = el("ul", { id: "fileList" });
   const drawFiles = () => {
     ul.replaceChildren();
     for (const f of view.files || []) {
       ul.append(el("li", {}, el("span", { text: `${FILE_KIND_LABELS[f.kind] || f.kind}: ${f.fileName} (${Math.ceil(f.sizeBytes / 1024)} KB)` }),
         el("button", { type: "button", class: "link", text: "Remove", onclick: async () => {
-          const res = await fetch(api("/files/" + encodeURIComponent(f.id)), { method: "DELETE" });
-          if (res.ok) { view.files = view.files.filter((x) => x.id !== f.id); drawFiles(); } else setStatus("Could not remove that file.", "error");
+          const res = await fetch(api("/files/" + encodeURIComponent(f.id)), { method: "DELETE" }).catch(() => null);
+          if (res && res.ok) { view.files = view.files.filter((x) => x.id !== f.id); drawFiles(); showCardMsg(msg, ""); } else showCardMsg(msg, "Could not remove that file. Try again.");
         } })));
     }
   };
-  pick.addEventListener("change", async () => {
-    const file = pick.files && pick.files[0];
+  const upload = async (file) => {
     if (!file) return;
-    setStatus("Uploading…");
+    if (!/^(application\/pdf|image\/png|image\/jpeg)$/.test(file.type || "") && !/\.(pdf|png|jpe?g)$/i.test(file.name)) { showCardMsg(msg, "Choose a PDF, PNG or JPEG file."); return; }
+    if (file.size > FILE_MAX_MB * 1024 * 1024) { showCardMsg(msg, `That file is over ${FILE_MAX_MB} MB. Send a smaller PDF or photo.`); return; }
+    showCardMsg(msg, "Uploading…", "ok");
+    drop.classList.add("busy");
     const res = await fetch(api("/files") + "?kind=" + encodeURIComponent(kind.value) + "&name=" + encodeURIComponent(file.name), {
       method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file,
     }).catch(() => null);
     const out = res ? await res.json().catch(() => ({})) : {};
-    pick.value = "";
-    if (res && res.ok) { view.files = [...(view.files || []), out]; drawFiles(); setStatus("Uploaded.", "ok"); }
-    else setStatus((out && out.error) || "Could not upload that file.", "error");
-  });
+    drop.classList.remove("busy");
+    if (res && res.ok) { view.files = [...(view.files || []), out]; drawFiles(); showCardMsg(msg, "Uploaded.", "ok"); }
+    else showCardMsg(msg, res ? errorText(res, out, "Could not upload that file.") : "Could not reach the server. Check your connection and try again.");
+  };
+  pick.addEventListener("change", async () => { const file = pick.files && pick.files[0]; pick.value = ""; await upload(file); });
+  drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick.click(); } });
+  drop.addEventListener("dragenter", (e) => { e.preventDefault(); drop.classList.add("over"); });
+  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+  drop.addEventListener("dragleave", (e) => { if (!drop.contains(e.relatedTarget)) drop.classList.remove("over"); });
+  drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); upload(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]); });
   drawFiles();
-  card.append(el("div", { class: "grid2" }, el("label", {}, "What it is", kind), el("label", {}, "File", pick)), ul);
+  card.append(el("div", { class: "ob-filesgrid" }, el("label", {}, "What it is", kind), drop), msg, ul);
   return card;
 }
 
 // HOW YOU FILE IN EACH PLACE: one row per permit office and utility your places name. An address, a
-// yes/no and an example number only. A login never goes here (the server refuses one).
+// yes/no and an example number only. A login never goes here (the server refuses one). The card
+// stays hidden until a place is saved: before that it had nothing to act on.
 const AUTHORITY_KINDS = { ahj: "Permit office", utility: "Utility" };
 function filingSection() {
   const card = el("section", { class: "ob-card", id: "filingCard" }, el("h2", { text: "How you file in each place (optional)" }),
@@ -275,14 +417,12 @@ function filingSection() {
   let shown = "";
   drawFiling = (force) => {
     const authorities = Array.isArray(view.filingAuthorities) ? view.filingAuthorities : [];
+    card.hidden = !authorities.length;
     const keys = authorities.map((a) => a.key).join("\n");
     if (!force && keys === shown) return; // the same places: leave what is being typed alone
     shown = keys;
     list.replaceChildren();
-    if (!authorities.length) {
-      list.append(el("p", { class: "lede", id: "filingEmpty", text: "Add the cities, counties and utilities you work in under “Where you work”. Each one is listed here once it is saved." }));
-      return;
-    }
+    if (!authorities.length) return;
     for (const a of authorities) {
       const r = filingRows[a.key] || (filingRows[a.key] = { address: "", hasAccount: "", example: "" });
       const address = el("input", { type: "text", "data-filing": "address", value: r.address, maxlength: "400", placeholder: "https://… or an email address", "aria-label": "Portal web address or application email for " + a.name });
@@ -294,7 +434,7 @@ function filingSection() {
       example.addEventListener("input", () => { r.example = example.value; queueSave(); });
       list.append(el("div", { class: "row filing", "data-filing-row": a.key },
         el("div", { class: "filing-name" }, el("strong", { text: a.name }), el("span", { class: "muted", text: " " + (AUTHORITY_KINDS[a.kind] || "") + (a.state ? ", " + a.state : "") })),
-        el("label", {}, "Where applications go", address), el("label", {}, "You have an account there", account), el("label", {}, "A recent permit or application number", example)));
+        el("label", {}, "Where applications go", address), el("label", {}, "Do you have an account there?", account), el("label", {}, "A recent permit or application number", example)));
     }
   };
   drawFiling(true);
@@ -307,31 +447,44 @@ function portalSection() {
     el("p", { class: "lede", text: "If you already have accounts on city or utility portals we will file on, name them here. You will get a separate one-time secure link to send the logins — never on this page." }));
   const rows = [];
   const list = el("div", { id: "portalList" });
+  const msg = cardMsg();
+  let addBtn = null;
+  // A lone row has no Remove (removing it left an empty card), and the add button says "another"
+  // only when there is one to add another to.
+  const refresh = () => {
+    for (const r of rows) r.rm.hidden = rows.length < 2;
+    if (addBtn) addBtn.textContent = rows.length ? "Add another portal" : "Add a portal";
+  };
   const add = () => {
     const name = el("input", { type: "text", "data-portal": "name", placeholder: "e.g. the city's permit portal", "aria-label": "Portal name" });
     const url = el("input", { type: "url", "data-portal": "url", placeholder: "https://… (the sign-in page)", "aria-label": "Sign-in page address" });
-    const row = el("div", { class: "row portal" }, el("label", {}, "Portal", name), el("label", {}, "Sign-in page address", url),
-      el("button", { type: "button", class: "link", text: "Remove", onclick: () => { row.remove(); rows.splice(rows.indexOf(r), 1); } }));
-    const r = { name, url };
+    const rm = el("button", { type: "button", class: "link", text: "Remove", onclick: () => { row.remove(); rows.splice(rows.indexOf(r), 1); refresh(); } });
+    const row = el("div", { class: "row portal" }, el("label", {}, "Portal", name), el("label", {}, "Sign-in page address", url), rm);
+    const r = { name, url, rm };
     rows.push(r);
     list.append(row);
+    refresh();
   };
   add();
   const out = el("div", { id: "portalLinkOut" });
-  const go = el("button", { type: "button", id: "portalLinkBtn", text: "Get my secure login link", onclick: async () => {
+  addBtn = el("button", { type: "button", class: "secondary", text: "Add another portal", onclick: add });
+  const go = el("button", { type: "button", class: "secondary", id: "portalLinkBtn", text: "Get my secure login link", onclick: async () => {
     const portals = rows.map((r) => ({ portalType: r.name.value.trim(), portalUrl: r.url.value.trim() })).filter((p) => p.portalType || p.portalUrl);
-    if (!portals.length) { setStatus("Name a portal and its sign-in page first.", "error"); return; }
+    if (!portals.length) { showCardMsg(msg, "Name a portal and its sign-in page first."); (rows[0] ? rows[0].name : addBtn).focus(); return; }
+    showCardMsg(msg, "");
     go.disabled = true;
     const res = await fetch(api("/portal-logins"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ portals }) }).catch(() => null);
     const data = res ? await res.json().catch(() => ({})) : {};
     go.disabled = false;
-    if (!res || !res.ok) { setStatus((data && data.error) || "Could not make the secure link.", "error"); return; }
+    if (!res || !res.ok) { showCardMsg(msg, res ? errorText(res, data, "Could not make the secure link.") : "Could not reach the server. Check your connection and try again."); return; }
     const href = new URL(data.path, location.origin).href;
-    out.replaceChildren(el("div", { class: "ob-note" }, "Open your secure login link (it works once, for 72 hours): ",
-      el("a", { href, target: "_blank", rel: "noopener noreferrer", id: "portalLinkHref", text: "send my logins securely" })));
-    setStatus("");
+    // The next step is the most important thing on this card, so it is a button, not a blue link.
+    out.replaceChildren(el("div", { class: "ob-note" },
+      el("a", { href, target: "_blank", rel: "noopener noreferrer", id: "portalLinkHref", class: "ob-linkbtn", text: "Open my secure login link" }),
+      el("span", { text: "It works once, for 72 hours." })));
   } });
-  card.append(list, el("button", { type: "button", class: "secondary", text: "Add another portal", onclick: add }), go, out);
+  refresh();
+  card.append(list, el("div", { class: "ob-btnrow" }, addBtn, go), msg, out);
   return card;
 }
 
@@ -377,19 +530,29 @@ function queueSave() {
 
 async function save(announce) {
   clearTimeout(saveTimer);
+  if (!view) return false; // nothing loaded yet, so nothing to save
   const res = await fetch(api("/draft"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(collect()) }).catch(() => null);
   const out = res ? await res.json().catch(() => ({})) : {};
   if (!res) { setStatus("Could not reach the server. Your answers are still on this page.", "error"); return false; }
-  if (!res.ok) { setStatus(out.error || "Could not save.", "error"); return false; }
+  if (!res.ok) { setStatus(errorText(res, out, "Could not save."), "error"); return false; }
+  checklistOpen = true;
   renderChecklist(out.checklist);
   if (Array.isArray(out.filingAuthorities)) { view.filingAuthorities = out.filingAuthorities; drawFiling(false); }
-  if (announce) setStatus(out.problems && out.problems.length ? "Saved. Still to fix: " + out.problems[0] : "Saved. You can come back to this link later.", out.problems && out.problems.length ? "error" : "ok");
-  else setStatus("Saved.", "ok");
+  const problems = Array.isArray(out.problems) ? out.problems : [];
+  if (announce) {
+    if (problems.length) {
+      // The save worked (green); what still needs fixing is red, on the fields themselves.
+      statusEl.className = "";
+      statusEl.replaceChildren(el("span", { class: "ok", text: "Saved. " }), el("span", { class: "error", text: problemSummary(problems) }));
+      markProblems(problems);
+    } else { clearProblems(); setStatus("Saved. You can come back to this link later.", "ok"); }
+  } else setStatus("Saved.", "ok");
   return true;
 }
 
 document.getElementById("saveBtn").addEventListener("click", () => save(true));
 document.getElementById("submitBtn").addEventListener("click", async () => {
+  if (!view) return;
   const btn = document.getElementById("submitBtn");
   btn.disabled = true;
   if (!(await save(false))) { btn.disabled = false; return; }
@@ -397,7 +560,13 @@ document.getElementById("submitBtn").addEventListener("click", async () => {
   const res = await fetch(api("/submit"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(collect()) }).catch(() => null);
   const out = res ? await res.json().catch(() => ({})) : {};
   btn.disabled = false;
-  if (!res || !res.ok) { setStatus((out && out.error) || "Could not send. Your answers are saved; try again.", "error"); return; }
+  if (!res || !res.ok) {
+    const text = res ? errorText(res, out, "Could not send. Your answers are saved; try again.") : "Could not reach the server. Your answers are saved; try again.";
+    setStatus(text, "error");
+    // A refusal names a field ("Not sent yet: Business email: …"): mark it where it is.
+    if (res && res.status < 500 && out && out.error) markProblems([String(out.error).replace(/^Not sent yet:\s*/i, "")]);
+    return;
+  }
   closePage("Thank you. A person at Keelix will review it.", "Nothing you sent is used until someone at Keelix checks it. If anything below is still missing, your Keelix contact will ask you for it.");
   renderChecklist(out.checklist);
   setStatus("");
@@ -408,6 +577,7 @@ async function load() {
   const res = await fetch(api("")).catch(() => null);
   if (!res) { closePage("We couldn’t reach the server.", "Check your internet connection and reload this page."); return; }
   const data = await res.json().catch(() => ({}));
+  if (res.status >= 500) { closePage("We couldn’t load this page.", "Something went wrong on our side. Reload in a minute, or tell your Keelix contact."); return; }
   if (!res.ok) { closePage("This link can’t be used any more.", "It may have expired or been replaced by a newer one. Ask your Keelix contact for a new link."); return; }
   view = data;
   document.getElementById("heroTitle").textContent = view.companyName ? `Set up ${view.companyName} with Keelix.` : "Tell us about your company.";
@@ -417,7 +587,10 @@ async function load() {
     return;
   }
   render();
+  // A link that has been saved before opens with its list showing; a fresh one opens folded.
+  checklistOpen = Boolean(view.draftSavedAt);
   renderChecklist(view.checklist);
+  document.body.classList.add("ob-ready");
 }
 load();
 </script>

@@ -1938,7 +1938,8 @@ export async function acquireFromBytes(
     status: "needs_manual",
     message: acro
       ? `Stored ${formName}, but NONE of its ${acro.fieldCount} fillable field(s) could be mapped to project data, so it will NOT be auto-filled. It's saved as the blank for manual completion — fill it by hand, or re-map it once field mapping is available.`
-      : `Stored the official ${formName}, but it couldn't be auto-mapped. It's saved as the blank for manual completion.`,
+      // A file-name slug ("flat-form") is not a form's name; an uploaded form is not "official" either.
+      : `We saved ${/\s/.test(formName) ? formName : "the form"}, but couldn't match its fields to the project, so it wasn't filled. Fill it by hand from the saved blank.`,
     formName, sourceUrl, mappedFields: 0,
   };
 }
