@@ -403,6 +403,8 @@ export function recoverOrphanedJobs(
         [now, "orphaned job exceeded retry budget after interruption", job.id],
       );
       escalateJobFailure(db, job.jobType, job.projectId, "orphaned job exceeded retry budget after interruption");
+      // Its upload is still 'reading' with nobody reading it: put it in front of a person.
+      if (job.jobType === "client_portal_upload") settleAbandonedPortalUploadsSoon(db);
     }
   }
   console.log(`[job-worker] recovered ${stale.length} orphaned job(s)${opts.startup ? " on startup" : ""}`);
@@ -478,6 +480,9 @@ export function startJobWorker(db: AppDb): ReturnType<typeof setInterval> {
   const intervalMs = Number(process.env.JOB_WORKER_INTERVAL_MS ?? 30_000);
   // Clear out jobs left `running` by a previous process before we start polling.
   recoverOrphanedJobs(db, { startup: true });
+  // A client's portal upload the last process stored but never queued (it died between the two),
+  // or whose read the queue gave up on: settled for a person, never left 'reading'.
+  settleAbandonedPortalUploadsSoon(db);
   const timer = setInterval(() => {
     // Each tick, first reclaim any job that has blown past the runtime watchdog,
     // then DRAIN pending jobs (bounded) instead of processing exactly one — a
@@ -485,6 +490,7 @@ export function startJobWorker(db: AppDb): ReturnType<typeof setInterval> {
     try {
       recoverOrphanedJobs(db);
       recoverStalePortalRecordings(db);
+      settleAbandonedPortalUploadsSoon(db);
     } catch (err) {
       console.error("[job-worker] orphan recovery error:", err instanceof Error ? err.message : String(err));
     }
@@ -494,6 +500,16 @@ export function startJobWorker(db: AppDb): ReturnType<typeof setInterval> {
   }, intervalMs);
   console.log(`[job-worker] started — polling every ${intervalMs / 1000}s`);
   return timer;
+}
+
+// A CLIENT'S PORTAL UPLOAD WHOSE READ NOBODY IS DOING (clientPortalUpload.settleAbandonedPortalUploads):
+// its intake row is still 'reading' with no pending or running client_portal_upload job, so it is
+// settled as unsorted for a person (staff list + alert). Dynamic: clientPortalUpload imports this
+// module to enqueue the read. Best-effort: a failure here is logged, never thrown into the caller.
+function settleAbandonedPortalUploadsSoon(db: AppDb): void {
+  void import("./clientPortalUpload")
+    .then(({ settleAbandonedPortalUploads }) => { settleAbandonedPortalUploads(db); })
+    .catch((err) => logger.warn("job-worker", `abandoned portal upload sweep failed: ${err instanceof Error ? err.message : String(err)}`));
 }
 
 // A permanently-failed job must be VISIBLE, not just a logger.warn: broadcast
@@ -1127,6 +1143,7 @@ async function runClaimedJob(db: AppDb, job: JobRecord): Promise<boolean> {
         [nowIso(), msg, job.id],
       );
       escalateJobFailure(db, job.jobType, job.projectId, msg);
+      if (job.jobType === "client_portal_upload") settleAbandonedPortalUploadsSoon(db);
       await rejudgeAfterJurisdictionLookup(db, job);
     }
   } finally {

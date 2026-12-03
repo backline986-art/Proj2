@@ -28,7 +28,10 @@
 // re-runs it and staff see it in the jobs list. The tracker shows the upload as "Reading your plan
 // set" until it settles (portalUploadRows.ts).
 //
-// WHAT GOES BACK TO THE PAGE: each file with the box it was put in, and that Keelix is reading it.
+// WHAT GOES BACK TO THE PAGE: each file with the box it was put in (or, for a file no slot can take,
+// why: known from its bytes and name before answering), and that Keelix is reading it. When no file
+// can be used, nothing is queued and the page says so. A read the queue gives up on is settled for a
+// person (settleAbandonedPortalUploads), never left 'reading'.
 // Never a project id, a parse, a reading or another job.
 // ---------------------------------------------------------------------------
 import type { NextFunction, Request, Response } from "express";
@@ -36,12 +39,12 @@ import type { AppDb } from "./db";
 import { formatProjectAddress } from "./clientNotifier";
 import { DEFAULT_ORG_ID } from "./db";
 import {
-  INTAKE_SLOTS, PORTAL_UPLOAD_SENDER, intakeClientInOrg, keptPortalUploadFiles, placeIntakeJob, receivePortalUpload, settlePortalUpload,
+  INTAKE_SLOTS, intakeClientInOrg, intakeFileRefusal, keptPortalUploadFiles, placeIntakeJob, receivePortalUpload, settlePortalUpload,
   type IntakeClient, type IntakeExtractor, type IntakeJobFile, type IntakeJobPlacement, type IntakeSlot,
 } from "./emailIntake";
 import { enqueueJob, type JobRecord } from "./jobQueue";
 import { text } from "./json";
-import { PORTAL_BOX_LABEL } from "./portalUploadRows";
+import { PORTAL_BOX_LABEL, PORTAL_UPLOAD_ROW_SQL } from "./portalUploadRows";
 import { PDF_ACCEPT, PHOTO_OR_PDF_ACCEPT } from "./fileTypes";
 import { HttpError } from "./httpError";
 import { logger } from "./logger";
@@ -79,14 +82,14 @@ const CAP_TEXT = "This link has sent as many jobs as it can today. Email the res
 
 /** This client's jobs in the last 24 hours, the ones still being read included: a job's intake row is
  *  written (status 'reading') in the same synchronous step as this count (submitPortalJob), so the
- *  row is the reservation and nothing else is counted. */
+ *  row is the reservation and nothing else is counted. Portal rows only, by their server-minted key:
+ *  an email whose From reads "client portal" spends none of this link's day. */
 function jobsToday(db: AppDb, clientId: string): number {
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-  const written = Number(db.get<{ n: number }>(
-    "SELECT COUNT(*) AS n FROM email_intake_messages WHERE client_id = ? AND sender = ? AND created_at >= ?",
-    [clientId, PORTAL_UPLOAD_SENDER, since],
+  return Number(db.get<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM email_intake_messages WHERE client_id = ? AND ${PORTAL_UPLOAD_ROW_SQL} AND created_at >= ?`,
+    [clientId, since],
   )?.n ?? 0);
-  return written;
 }
 
 /**
@@ -150,11 +153,13 @@ const SLOT_LABEL = PORTAL_BOX_LABEL as Record<IntakeSlot | "other" | "photo", st
 export interface PortalUploadFileResult { name: string; slot: string; slotLabel: string; refused?: string }
 export interface PortalUploadResult {
   /** reading: the files are stored and Keelix is reading them in the background (the tracker shows
-   *  the job, or "Received: with the Keelix team", once that read finishes). */
-  outcome: "reading";
+   *  the job, or "Received: with the Keelix team", once that read finishes). received: not one file
+   *  could be used (each says why in `refused`), so nothing is read; the files are kept for a person. */
+  outcome: "reading" | "received";
   /** Not known yet (the plan set is still being read): always "". */
   address: string;
-  /** Each file with the box the client put it in. */
+  /** Each file with the box the client put it in; a file that cannot be used says why (`refused`),
+   *  told at once from its bytes and name (emailIntake.intakeFileRefusal), never after the read. */
   files: PortalUploadFileResult[];
   /** Not known yet: always []. */
   missing: string[];
@@ -163,6 +168,8 @@ export interface PortalUploadResult {
 
 // The done page heads it "Job received." (portal.html renderDone), so the sentence does not repeat it.
 const READING_TEXT = "Keelix is reading your plan set now; it will show on your projects page in about a minute.";
+// The done page heads it "Files received." with each file and its reason under it.
+const NONE_USABLE_TEXT = "None of these files is a PDF or a photo we can use, so nothing was read. Send the plan set as a PDF and press Send again; Keelix has a copy of what you sent.";
 
 /** Above stage_step (4) and the bulk drop's folders (3): a client is waiting on this one. */
 const PORTAL_UPLOAD_JOB_PRIORITY = 5;
@@ -184,12 +191,25 @@ export function submitPortalJob(db: AppDb, token: string, files: IntakeJobFile[]
   if (!files.length) throw new HttpError(400, "Add at least one file. The plan set is the one we need most.");
   if (files.length > PORTAL_UPLOAD_MAX_FILES) throw new HttpError(400, `At most ${PORTAL_UPLOAD_MAX_FILES} files in one job.`);
   if (jobsToday(db, client.id) >= maxJobsPerDay()) throw new HttpError(429, CAP_TEXT);
+  // What is wrong with a file is known from its bytes and name now (empty, too large, not a PDF or
+  // a photo, a photo in the plan set box): the client hears it in this answer, not after the read.
+  const refused = files.map((f, i) => intakeFileRefusal(f, i));
+  const fileResults: PortalUploadFileResult[] = files.map((f, i) => refused[i]
+    ? { name: String(f.filename || `file-${i + 1}`), slot: "", slotLabel: "", refused: refused[i] }
+    : { name: String(f.filename || `file-${i + 1}`), slot: f.slot ?? "", slotLabel: f.slot ? SLOT_LABEL[f.slot] : "" });
   let row: ReturnType<typeof receivePortalUpload>;
   try {
-    row = receivePortalUpload(db, { client, files });
+    row = receivePortalUpload(db, { client, files, refused });
   } catch (err) {
     logger.warn("client-portal", `portal upload not stored: ${err instanceof Error ? err.message : String(err)}`, { clientId: client.id });
     throw new HttpError(500, "Your files could not be saved. Press Send again, or email them to us.");
+  }
+  if (refused.every(Boolean)) {
+    // Nothing to read: no job, no model read. The row (it still counts against the day's cap) goes
+    // to Unsorted with the staff alert, as the read itself would have left it.
+    settlePortalUpload(db, row.id, { outcome: "unsorted", reason: "no_usable_attachments", files: [] });
+    logger.info("client-portal", "client sent a job from the portal page with no usable file", { clientId: client.id, intakeId: row.id, files: files.length });
+    return { page: { outcome: "received", address: "", files: fileResults, missing: [], message: NONE_USABLE_TEXT }, intakeId: row.id };
   }
   try {
     // RULE 6: the job carries the client's id and is stamped with ITS org; the runner re-reads the
@@ -203,13 +223,7 @@ export function submitPortalJob(db: AppDb, token: string, files: IntakeJobFile[]
     settlePortalUpload(db, row.id, null);
   }
   logger.info("client-portal", "client sent a job from the portal page", { clientId: client.id, intakeId: row.id, files: files.length });
-  const page: PortalUploadResult = {
-    outcome: "reading",
-    address: "",
-    files: files.map((f, i) => ({ name: String(f.filename || `file-${i + 1}`), slot: f.slot ?? "", slotLabel: f.slot ? SLOT_LABEL[f.slot] : "" })),
-    missing: [],
-    message: READING_TEXT,
-  };
+  const page: PortalUploadResult = { outcome: "reading", address: "", files: fileResults, missing: [], message: READING_TEXT };
   return { page, intakeId: row.id };
 }
 
@@ -235,8 +249,8 @@ export async function runPortalUploadJob(db: AppDb, job: Pick<JobRecord, "id" | 
   const clientId = text(job.payload.clientId);
   const orgId = job.orgId || DEFAULT_ORG_ID;
   const row = db.get<{ status?: string; org_id?: string; client_id?: string; reason?: string; project_id?: string }>(
-    "SELECT status, org_id, client_id, reason, project_id FROM email_intake_messages WHERE id = ? AND sender = ?",
-    [intakeId, PORTAL_UPLOAD_SENDER],
+    `SELECT status, org_id, client_id, reason, project_id FROM email_intake_messages WHERE id = ? AND ${PORTAL_UPLOAD_ROW_SQL}`,
+    [intakeId],
   );
   if (!row || text(row.org_id) !== orgId || text(row.client_id) !== clientId) {
     throw new Error("This portal upload is not this client's in this org.");
@@ -276,6 +290,48 @@ export async function runPortalUploadJob(db: AppDb, job: Pick<JobRecord, "id" | 
       : "A client sent files from their portal page; they are in Email intake, Unsorted." });
   }).catch(() => null);
   return { intakeId, status: view.status, reason: view.reason, projectId: view.projectId, alreadySettled: false };
+}
+
+/**
+ * A READ NOBODY IS DOING ANY MORE: a portal row still 'reading' with no pending or running
+ * client_portal_upload job for it. The queue gave up on the job (interrupted past its retry budget,
+ * or a throw outside the read's own catch maxRetries times), or the process died between the row's
+ * insert and its enqueue. Only settlePortalUpload moves a row out of 'reading', so without this the
+ * row would sit there for good: in no staff list, no alert, Dismiss and Retry refused, while the
+ * client's tracker says "Received: with the Keelix team". Each one is settled as unsorted "failed"
+ * (the staff Unsorted list and the alert an unsorted email raises; its files stay kept).
+ *
+ * SYNCHRONOUS, so it can never land between a send's insert and its enqueue (one synchronous step in
+ * submitPortalJob). The job worker runs it at start and on every tick, and right after a
+ * client_portal_upload job fails for good (jobQueue). Returns the ids it settled.
+ */
+export function settleAbandonedPortalUploads(db: AppDb): string[] {
+  const reading = db.query<{ id: string }>(
+    `SELECT id FROM email_intake_messages WHERE status = 'reading' AND ${PORTAL_UPLOAD_ROW_SQL}`,
+  );
+  if (!reading.length) return [];
+  const live = new Set<string>();
+  for (const job of db.query<{ payload: string }>(
+    "SELECT payload FROM job_queue WHERE job_type = 'client_portal_upload' AND status IN ('pending', 'running')",
+  )) {
+    try {
+      const p = JSON.parse(String(job.payload || "{}")) as { intakeId?: unknown };
+      if (p.intakeId) live.add(text(p.intakeId));
+    } catch { /* an unreadable payload names no row: that row is swept */ }
+  }
+  const settled: string[] = [];
+  for (const { id } of reading) {
+    if (live.has(id)) continue;
+    if (!settlePortalUpload(db, id, null)) continue;
+    settled.push(id);
+    logger.warn("client-portal", "portal upload's read was abandoned (no live job); kept unsorted for a person", { intakeId: id });
+  }
+  if (settled.length) {
+    void import("./events").then(({ sseBroadcast }) => {
+      sseBroadcast({ type: "intake_submitted", message: "A client sent files from their portal page; they are in Email intake, Unsorted." });
+    }).catch(() => null);
+  }
+  return settled;
 }
 
 export { INTAKE_SLOTS };

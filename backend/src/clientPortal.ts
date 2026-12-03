@@ -111,7 +111,7 @@ export const PUBLIC_STATUS_TEXT: Record<ProjectStatus, string> = {
   approved: "Approved by the jurisdiction",
   nem_approved: "Interconnection approved",
   handoff_ready: "Approved — ready for installation",
-  blocked: "Paused — our team is resolving something",
+  blocked: "Paused — Keelix is resolving something",
 };
 
 /** Project statuses that read as "finished" — the ones the tracker would paint green. Kept in step

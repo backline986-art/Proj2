@@ -645,8 +645,10 @@
 
     function renderDone(app, token, r) {
       const inner = app.querySelector("#uploadInner");
-      // "reading": stored and being read in the background (no address yet). created / attached /
-      // received are what a server from before 2026-12-02 answers; still shown right.
+      // "reading": stored and being read in the background (no address yet); a file that cannot be
+      // used says why beside its name. "received": not one file could be used, so nothing is read
+      // (each file's reason is listed). created / attached are what a server from before 2026-12-02
+      // answers; still shown right.
       const reading = r.outcome === "reading";
       const placed = reading || r.outcome === "created" || r.outcome === "attached";
       const title = reading || r.outcome === "created" ? "Job received." : r.outcome === "attached" ? "Files added to your job." : "Files received.";

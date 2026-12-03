@@ -10,7 +10,8 @@
 // WHAT THIS CARRIES: when it came in, which of the two states it is in, and the client's OWN file
 // names with the box each was put in. NEVER the intake row's id, its reason (an unsorted reason can
 // name another company's licence), its reason text, a project id, the subject, or another client's
-// rows: every read filters on the token's client_id AND the portal sender.
+// rows: every read filters on the token's client_id AND the server-minted portal key (an email whose
+// From merely reads "client portal" is not a portal upload).
 //
 // A leaf (no imports beyond types and json): clientPortal.ts reads it without pulling email intake
 // (and through it the job queue) into the tracker's module graph.
@@ -18,8 +19,17 @@
 import type { AppDb } from "./db";
 import { text } from "./json";
 
-/** What the intake lists name as the "sender" of a job a client sent from their portal page. */
+/** What the intake lists name as the "sender" of a job a client sent from their portal page. A
+ *  DISPLAY name only: an email's From can read "client portal" too, so it never identifies a row. */
 export const PORTAL_UPLOAD_SENDER = "client portal";
+
+/** WHAT MAKES A ROW A PORTAL UPLOAD: its message_key, minted by the server (emailIntake
+ *  receivePortalUpload) as this prefix plus the row id. An email's key is only ever "mid:" or
+ *  "sha256:" (emailIntake messageKey), so no message from outside can wear it. Every reader that
+ *  asks "is this the client's own portal upload?" (the tracker, the day cap, the background read,
+ *  the abandoned-read sweep) asks it with PORTAL_UPLOAD_ROW_SQL, never with the sender text. */
+export const PORTAL_UPLOAD_KEY_PREFIX = "client-portal:";
+export const PORTAL_UPLOAD_ROW_SQL = "substr(message_key, 1, 14) = 'client-portal:'";
 
 /** Each box's name in words, as the page labels it. */
 export const PORTAL_BOX_LABEL: Record<string, string> = {
@@ -57,9 +67,9 @@ export function clientPortalUploads(db: AppDb, clientId: string, now = Date.now(
   const since = new Date(now - SHOWN_DAYS * 24 * 60 * 60 * 1000).toISOString();
   const rows = db.query<Record<string, unknown>>(
     `SELECT status, files_json, received_at, created_at FROM email_intake_messages
-      WHERE client_id = ? AND sender = ? AND status IN ('reading', 'unsorted') AND created_at >= ?
+      WHERE client_id = ? AND ${PORTAL_UPLOAD_ROW_SQL} AND status IN ('reading', 'unsorted') AND created_at >= ?
       ORDER BY created_at DESC LIMIT 20`,
-    [clientId, PORTAL_UPLOAD_SENDER, since],
+    [clientId, since],
   );
   return rows.map((row) => {
     let files: Array<Record<string, unknown>> = [];

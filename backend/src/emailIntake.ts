@@ -112,7 +112,7 @@ import { isPlannerSecretKey, projectSecretValuesById } from "./projectSecrets";
 import { createProject, getProjectDetail } from "./repository";
 import { INTAKE_FIELD_LABELS, createIntakeRequest, missingIntakeFields } from "./intakeRequests";
 import { alertStaffOnUnsortedIntake } from "./staffAlerts";
-import { PORTAL_UPLOAD_SENDER } from "./portalUploadRows";
+import { PORTAL_UPLOAD_KEY_PREFIX, PORTAL_UPLOAD_SENDER } from "./portalUploadRows";
 import { backendDataDir } from "./statePaths";
 import { nowIso } from "./time";
 
@@ -366,6 +366,25 @@ async function planLayoutTextOf(content: Buffer): Promise<{ text: string; pageCo
   }
 }
 
+/**
+ * WHY NO SLOT CAN TAKE THIS FILE, from its bytes, name and box alone (no text is read), or undefined
+ * when it is usable. The ONE refusal ladder: sortAttachments runs it before reading any text, and the
+ * portal send runs it before answering, so the client is told at once that a file is empty or not
+ * a PDF or a photo (clientPortalUpload.submitPortalJob). `i` is the file's place in the job.
+ */
+export function intakeFileRefusal(a: IntakeJobFile, i: number): string | undefined {
+  const name = (a.filename || `attachment-${i + 1}`).trim().slice(0, 200);
+  const content = Buffer.isBuffer(a.content) ? a.content : Buffer.from(a.content ?? []);
+  const kind = sniffFileKind(content);
+  if (i >= MAX_FILES) return `More than ${MAX_FILES} files in one job; send the rest separately.`;
+  if (!content.length) return "The file is empty.";
+  if (content.length > maxFileBytes()) return `Larger than ${Math.round(maxFileBytes() / 1024 / 1024)} MB.`;
+  if (looksLikeCad(name, kind)) return "A CAD drawing, not a submittable document: export the plan set to PDF and send that.";
+  if (kind !== "pdf" && !isImageKind(kind)) return `${describeKind(kind, name)}, not a PDF or a photo.`;
+  if (a.slot) return slotRefusal(a.slot, kind);
+  return undefined;
+}
+
 /** Sniff, refuse what no slot can take, read each PDF's text, and give every usable file a slot. */
 async function sortAttachments(attachments: IntakeJobFile[]): Promise<WorkingFile[]> {
   const files: WorkingFile[] = [];
@@ -374,12 +393,8 @@ async function sortAttachments(attachments: IntakeJobFile[]): Promise<WorkingFil
     const content = Buffer.isBuffer(a.content) ? a.content : Buffer.from(a.content ?? []);
     const kind = sniffFileKind(content);
     const f: WorkingFile = { name, size: content.length, content, kind, pdfText: "" };
-    if (i >= MAX_FILES) f.refused = `More than ${MAX_FILES} files in one job; send the rest separately.`;
-    else if (!content.length) f.refused = "The file is empty.";
-    else if (content.length > maxFileBytes()) f.refused = `Larger than ${Math.round(maxFileBytes() / 1024 / 1024)} MB.`;
-    else if (looksLikeCad(name, kind)) f.refused = "A CAD drawing, not a submittable document: export the plan set to PDF and send that.";
-    else if (kind !== "pdf" && !isImageKind(kind)) f.refused = `${describeKind(kind, name)}, not a PDF or a photo.`;
-    else if (a.slot && slotRefusal(a.slot, kind)) f.refused = slotRefusal(a.slot, kind);
+    const refused = intakeFileRefusal(a, i);
+    if (refused) f.refused = refused;
     else if (kind === "pdf") f.pdfText = await pdfTextOf(content);
     // The box the client put it in IS its slot: no guess from the name overrides a person's choice.
     if (!f.refused && a.slot) f.docType = a.slot;
@@ -1124,17 +1139,23 @@ export async function processIntakeMessages(db: AppDb, raws: Buffer[], opts: Int
 export { PORTAL_UPLOAD_SENDER };
 
 /** Store a portal job's files and write its 'reading' row. Synchronous by design (see above). On a
- *  write that fails, nothing is left behind and the error is the caller's. */
-export function receivePortalUpload(db: AppDb, input: { client: IntakeClient; files: IntakeJobFile[] }): EmailIntakeView {
+ *  write that fails, nothing is left behind and the error is the caller's. `refused[i]` is the
+ *  refusal intakeFileRefusal already gave file i (the send answers it at once); it is written onto
+ *  the kept file so staff see it, and a job with no usable file at all is settled by the caller
+ *  (settlePortalUpload, reason no_usable_attachments) with no read queued. */
+export function receivePortalUpload(db: AppDb, input: { client: IntakeClient; files: IntakeJobFile[]; refused?: Array<string | undefined> }): EmailIntakeView {
   const { client } = input;
   const rowId = id();
   const orgId = client.org_id || DEFAULT_ORG_ID;
   const receivedAt = nowIso();
   const subject = `Sent from the portal page of ${client.company_name || "a client"}`;
   try {
-    const files = keepFiles(rowId, input.files, null);
+    const files = keepFiles(rowId, input.files, null).map((f, i) => {
+      const refused = input.refused?.[i];
+      return refused ? { ...f, refused } : f;
+    });
     return insertRow(db, {
-      id: rowId, key: `client-portal:${rowId}`, orgId, clientId: client.id, projectId: null, status: "reading", reason: "",
+      id: rowId, key: `${PORTAL_UPLOAD_KEY_PREFIX}${rowId}`, orgId, clientId: client.id, projectId: null, status: "reading", reason: "",
       sender: PORTAL_UPLOAD_SENDER, tag: "", subject, replyStatus: "", receivedAt, files,
     });
   } catch (err) {
@@ -1193,9 +1214,13 @@ export function settlePortalUpload(db: AppDb, rowId: string, placement: IntakeJo
      WHERE id = ? AND status = 'reading'`,
     [placedProject ? placedProject.projectId : null, status, reason, JSON.stringify(files), placedProject ? nowIso() : "", rowId],
   );
-  // Placed: the files are on the project now, so the kept copies go.
-  if (placedProject) fs.rmSync(intakeDir(rowId), { recursive: true, force: true });
-  else {
+  // Placed: the files are on the project now, so the kept copies go. The row is settled already, so
+  // a copy that cannot be removed (a file held open on Windows) is left for a sweep, never thrown:
+  // a throw here would re-run a job whose row says it is done, and lose the dashboard notice.
+  if (placedProject) {
+    try { fs.rmSync(intakeDir(rowId), { recursive: true, force: true }); }
+    catch (err) { logger.warn("email-intake", `portal upload's kept copies not removed: ${err instanceof Error ? err.message : String(err)}`, { intakeId: rowId }); }
+  } else {
     void alertStaffOnUnsortedIntake(db, {
       orgId: text(row.org_id) || DEFAULT_ORG_ID, intakeId: rowId, from: PORTAL_UPLOAD_SENDER, receivedAt: text(row.received_at),
       reason: reason as EmailIntakeReason, files: kept.length,
