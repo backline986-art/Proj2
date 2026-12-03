@@ -55,6 +55,20 @@ export function milestoneFor(track: SampleTrack, targetType: string, outcome: Pe
   return null;
 }
 
+/** WORDING THAT SAYS THE REVIEW IS DONE (#507). "Fees due" alone is not an approval: an up-front
+ *  plan-review fee is asked at intake, before any review, and reads as ready_for_issue through the
+ *  fee words (permitMonitor.readyForIssuePattern). A ready-for-issue reading stops the clock only when
+ *  its text says the review is done: ready to issue, plan approved, approved, issued. */
+const REVIEW_DONE_WORDING = /\b(?:ready\s+(?:to|for)\s+(?:be\s+)?issu\w*|ready\s+to\s+be\s+issued|ready\s+for\s+pick\s?up|permit\s+ready|approved|approval|plans?\s+review\s+complete|review\s+complete|issued)\b/i;
+
+/** The milestone one RECORDED reading reached, read with its own text: a fee-only ready-for-issue
+ *  reading reaches none. */
+function recordedMilestone(track: SampleTrack, targetType: string, row: Row): TimelineMilestone | null {
+  const milestone = milestoneFor(track, targetType, text(row.outcome));
+  if (milestone === "reviewed" && text(row.outcome) === "ready_for_issue" && !REVIEW_DONE_WORDING.test(text(row.raw_status_text))) return null;
+  return milestone;
+}
+
 /** Earliest real filing time for ONE track: a submissions row of that track that a person
  *  actually sent (submitted_at set, not failed). null when there is none. */
 export function earliestSubmittedAt(db: AppDb, projectId: string, track: SampleTrack): string | null {
@@ -86,7 +100,7 @@ export function recordTimelineSample(
   db: AppDb,
   project: { id: string; state: string; ahj: string; city: string; utility: string },
   target: Row | null | undefined,
-  reading: { outcome: PermitCheckOutcome | string; createdAt: string },
+  reading: { outcome: PermitCheckOutcome | string; createdAt: string; source?: string; noticedAt?: string | null },
 ): boolean {
   if (!target) return false; // no target = no track = nothing to measure against
   if (isLearningExcluded(db, project.id)) return false;
@@ -113,19 +127,27 @@ export function recordTimelineSample(
   const targetId = text(target.id);
   if (!targetId) return false;
   const history = db.query<Row>(
-    "SELECT outcome, created_at FROM permit_status_checks WHERE target_id = ? ORDER BY created_at ASC, rowid ASC",
+    "SELECT outcome, raw_status_text, created_at FROM permit_status_checks WHERE target_id = ? ORDER BY created_at ASC, rowid ASC",
     [targetId],
   );
-  const firstAt = history.findIndex((row) => milestoneFor(track, targetType, text(row.outcome)) === milestone);
+  const firstAt = history.findIndex((row) => recordedMilestone(track, targetType, row) === milestone);
   if (firstAt < 0) return false;
   const observedBefore = history.slice(0, firstAt).some((row) => {
     const outcome = text(row.outcome);
     return outcome !== "needs_human_review" && outcome !== "no_change" && outcome !== "";
   });
   if (!observedBefore) return false;
-  const endAt = text(history[firstAt].created_at);
+  // THE AGENCY'S OWN DATE (#507, owner ruling "we can get estimates off emails too"): when the
+  // milestone's first reading is THIS one and it came from an agency email, the clock stops at the
+  // email's own date, not when Keelix read the inbox (a mailbox imported days later, a poll gap).
+  // Only a date between the filing and the reading counts; anything else keeps the reading's time.
+  let endAt = text(history[firstAt].created_at);
   const startAt = earliestSubmittedAt(db, project.id, track);
   if (!startAt) return false;
+  if (reading.source === "email" && reading.noticedAt && firstAt === history.length - 1 && endAt === reading.createdAt) {
+    const noticedMs = Date.parse(reading.noticedAt);
+    if (Number.isFinite(noticedMs) && noticedMs <= Date.parse(endAt) && noticedMs >= Date.parse(startAt)) endAt = new Date(noticedMs).toISOString();
+  }
   const startMs = Date.parse(startAt);
   const endMs = Date.parse(endAt);
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return false;

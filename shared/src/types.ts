@@ -1336,10 +1336,32 @@ export type UtilityRequirementKey =
   | "storage_mode_declaration"
   | "owner_signature"
   | "module_spec"
-  | "inverter_spec";
+  | "inverter_spec"
+  // The package item a utility may ask for besides the plan sheets: photos of the site / equipment.
+  | "site_photos"
+  // THE UTILITY'S INTERCONNECTION RULES (common rejections, owner's list 2026-12-03): facts about what
+  // the utility ACCEPTS, each with a value. Read by the reviewer gate only (utilityInterconnectionRules.ts),
+  // never a QC package item. `accepted` (false = not accepted): meter_collar, line_side_tap,
+  // ringless_meter_base. `limit`: disconnect_distance_ft (feet from the meter), transformer_review_kw (AC
+  // kW above which the utility studies the transformer), meter_clearance_in (inches clear at the meter).
+  // homeowner_email_verification: the utility emails the homeowner to verify after filing.
+  | "meter_collar"
+  | "line_side_tap"
+  | "ringless_meter_base"
+  | "disconnect_distance_ft"
+  | "transformer_review_kw"
+  | "meter_clearance_in"
+  | "homeowner_email_verification";
 export const UTILITY_REQUIREMENT_KEYS: readonly UtilityRequirementKey[] = [
   "account_verification", "meter_photo", "inverter_settings", "inverter_listing_ul1741sb", "one_line",
   "site_plan", "ac_disconnect", "storage_mode_declaration", "owner_signature", "module_spec", "inverter_spec",
+  "site_photos", "meter_collar", "line_side_tap", "ringless_meter_base", "disconnect_distance_ft",
+  "transformer_review_kw", "meter_clearance_in", "homeowner_email_verification",
+];
+/** The interconnection-rule kinds: a value the utility states, never a package item (reviewer gate only). */
+export const UTILITY_INTERCONNECTION_RULE_KEYS: readonly UtilityRequirementKey[] = [
+  "meter_collar", "line_side_tap", "ringless_meter_base", "disconnect_distance_ft",
+  "transformer_review_kw", "meter_clearance_in", "homeowner_email_verification",
 ];
 /** Which gate reads an item: the reviewer gate (reviewerEngine), the QC baseline (baselineRules), or both. */
 export type UtilityRequirementGate = "reviewer" | "qc";
@@ -1376,6 +1398,12 @@ export interface UtilityApplicationRequirement {
   findingId?: string;
   /** Which gates read it. Absent = both. */
   gates?: UtilityRequirementGate[];
+  /** An interconnection rule's number (UTILITY_INTERCONNECTION_RULE_KEYS with a limit): feet, kW or inches.
+   *  Kept only when the quote states that number. */
+  limit?: number;
+  /** An interconnection rule's yes/no: false = the utility does not accept it. Kept as false only when the
+   *  quote negates it ("not accepted", "not permitted", "prohibited"…). */
+  accepted?: boolean;
   /** How the QC baseline reports it when missing. Absent = the generic per-kind wording. */
   qc?: UtilityRequirementQc;
   verifiedBy?: string;
@@ -3334,6 +3362,10 @@ export interface PermitUtilityKnowledgeProfile {
   requiredDocuments: string[];
   averageTimelineDays: number | null;
   timelineSampleCount: number;
+  /** Staff view (#507): this row's turnaround with its basis, filled by the knowledge-base route. */
+  turnaround?: AgencyTurnaround;
+  /** Staff view (#507): the same, in fixed words. */
+  turnaroundLine?: string;
   timelineNotes: string[];
   commonCorrections: CommonCorrectionPattern[];
   projectCount: number;
@@ -4377,13 +4409,47 @@ export interface ClientTimelineStep {
   tookDays: number | null;
   /** Current steps: whole days since the step started, when its start date is known. */
   daysSoFar: number | null;
-  /** Current steps: the MEASURED usual days for this agency (median of at least 3 real filings),
-   *  else null — never a seeded or one-off figure, because a client plans a crew around it. */
+  /** Current steps: the MEASURED usual days for this agency (median of at least 5 of Keelix's own
+   *  timed records, #507), else null — never a seeded, pooled or one-off figure, because a client
+   *  plans a crew around it. */
   typicalDays: number | null;
+  /** Current agency steps with typicalDays: 9 in 10 of those records finished within this many days. */
+  typicalNineInTenDays?: number | null;
+  /** Current agency steps with typicalDays: how many records the figure is from. */
+  typicalRecordCount?: number | null;
+  /** Current agency review steps with no figure: true, so the page says "no estimate yet". */
+  noEstimateYet?: boolean;
 }
 
 export interface ClientTimeline {
   steps: ClientTimelineStep[];
+}
+
+/** One agency turnaround figure from Keelix's own timed records (#507). */
+export interface TurnaroundFigure {
+  count: number;
+  medianDays: number;
+  /** 9 in 10 records finished within this many days. */
+  nineInTenDays: number;
+  /** Share (0..1) finished the same day: an over-the-counter agency reads apart from a reviewed one. */
+  sameDayShare: number;
+}
+
+/** How long an agency usually takes, with its basis (#507, owner ruling 2026-12-03). */
+export interface AgencyTurnaround {
+  /** own = this agency's records, enough to quote a client; own_too_few = its records, too few to
+   *  quote; prior = too few, with a pooled prior from OTHER agencies (staff only, always labelled);
+   *  none = nothing timed anywhere. */
+  basis: "own" | "own_too_few" | "prior" | "none";
+  /** Filed to issued (permit) / approved (utility), this agency only. */
+  firstReview: TurnaroundFigure | null;
+  /** Filed to the first correction, this agency only: never blended into firstReview. */
+  correctionRound: TurnaroundFigure | null;
+  /** Pooled from other agencies with enough records each, one median apiece. Never a client figure. */
+  prior: { agencies: number; typicalDays: number; nineInTenDays: number } | null;
+  /** True only on basis "own": the client may be shown firstReview. */
+  clientMayQuote: boolean;
+  minRecords: number;
 }
 
 export interface PublicProjectStatusPayload {

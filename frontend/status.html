@@ -252,6 +252,10 @@
       s.state === "done" && s.tookDays != null ? `took ${days(s.tookDays)}` : "",
       s.state === "current" && s.daysSoFar != null ? `${days(s.daysSoFar)} so far` : "",
       s.state === "current" && s.typicalDays != null ? `usually about ${days(s.typicalDays)}` : "",
+      // #507: the 9-in-10 figure and how many of our own records it is from; else "no estimate yet".
+      s.state === "current" && s.typicalDays != null && s.typicalNineInTenDays != null && s.typicalRecordCount != null
+        ? `9 in 10 within ${days(s.typicalNineInTenDays)} (from ${esc(s.typicalRecordCount)} of our filings there)` : "",
+      s.state === "current" && s.typicalDays == null && s.noEstimateYet ? "no estimate yet" : "",
     ].filter(Boolean).join(" · ");
     const stepWhen = (s) => s.state === "done" ? (s.at ? esc(when(s.at)) : "Done") : s.state === "current" ? "Now" : "";
     const timelineHtml = (timeline) => {

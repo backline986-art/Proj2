@@ -288,16 +288,40 @@ await check("(s4) MUST-PASS next checks are spread: two filings read in the same
   db.run("DELETE FROM portal_host_pauses");
   ht._resetHostThrottle();
   ht._setHostThrottleSeams({ sleep: async (ms) => { sleeps.push(ms); }, minGapMs: ht.HOST_MIN_GAP_MS });
-  const T5 = target("https://permits.spread-a.example/record/5", "BLD-5", "Spread A");
-  const T6 = target("https://permits.spread-b.example/record/6", "BLD-6", "Spread B");
+  const { checkSpreadMs, CHECK_SPREAD_MS, nextCheckIso, effectiveCheckDays } = await import("../src/permitMonitor");
+  // THE JITTER SEAM IS THE FILING'S ID (#553). The spread is a stable offset of 0..CHECK_SPREAD_MS taken
+  // from the target id (checkSpreadMs), and target() mints random UUIDs, so two filings landed in one
+  // clock minute about 1 run in 60 (CI on #544: 35 s apart, same minute). The product promises a stable
+  // per-filing offset, not "every pair in a different minute" (two ids may hash close), so the ids are
+  // fixed here: chosen by the same hash to sit at least 10 minutes apart, the same on every run.
+  const fixedIds = (): [string, string] => {
+    const a = "spread-filing-a";
+    for (let i = 0; i < 1000; i++) {
+      const b = `spread-filing-b-${i}`;
+      if (Math.abs(checkSpreadMs(a) - checkSpreadMs(b)) >= 10 * 60_000) return [a, b];
+    }
+    throw new Error("no id pair 10 minutes apart in 1000 tries");
+  };
+  const [idA, idB] = fixedIds();
+  const withId = (fixed: string, made: string): string => { db.run("UPDATE permit_check_targets SET id = ? WHERE id = ?", [fixed, made]); return fixed; };
+  const T5 = withId(idA, target("https://permits.spread-a.example/record/5", "BLD-5", "Spread A"));
+  const T6 = withId(idB, target("https://permits.spread-b.example/record/6", "BLD-6", "Spread B"));
   only(T5, T6);
   answerFor = (url) => ({ status: 200, headers: { "content-type": "text/html" }, body: `<html><body><main>Record ${url.includes("/5") ? "BLD-5" : "BLD-6"} Record Status: Permit Issued. Inspections may now be scheduled online.</main></body></html>` });
   await repo.runDuePermitChecks(db, "permit");
+  // Each filing's next check is EXACTLY its read time + its cadence + its own spread: the spread is
+  // applied, to every filing, from its id — not merely "the two differ".
+  for (const id of [T5, T6]) {
+    const row = db.get<{ last_checked_at: string; next_check_at: string; check_frequency_days: number; latest_outcome: string }>(
+      "SELECT last_checked_at, next_check_at, check_frequency_days, latest_outcome FROM permit_check_targets WHERE id = ?", [id])!;
+    assert.ok(checkSpreadMs(id) >= 0 && checkSpreadMs(id) < CHECK_SPREAD_MS);
+    assert.equal(row.next_check_at, nextCheckIso(effectiveCheckDays(row.check_frequency_days, row.latest_outcome), new Date(row.last_checked_at), id), `filing ${id}`);
+  }
+  // …so two filings read in the same sweep are due minutes apart, never in the same minute.
   const a = Date.parse(rowOf(T5).next_check_at);
   const b = Date.parse(rowOf(T6).next_check_at);
   assert.notEqual(Math.floor(a / 60_000), Math.floor(b / 60_000), `both due at the same minute: ${rowOf(T5).next_check_at} ${rowOf(T6).next_check_at}`);
-  const { checkSpreadMs, CHECK_SPREAD_MS } = await import("../src/permitMonitor");
-  for (const id of [T5, T6]) assert.ok(checkSpreadMs(id) >= 0 && checkSpreadMs(id) < CHECK_SPREAD_MS);
+  assert.ok(Math.abs(a - b) >= 9 * 60_000, `due only ${Math.round(Math.abs(a - b) / 1000)} s apart`);
 });
 
 await check("(s5) MUST-PASS a restart's catch-up is spread: at most SWEEP_TARGETS_PER_HOST filings per host per sweep, the rest next sweep", async () => {

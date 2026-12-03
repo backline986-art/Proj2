@@ -37,7 +37,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { UtilityApplicationRequirement, UtilityRequirementGate, UtilityRequirementKey, UtilityRequirementList, UtilityRequirementQc, UtilityRequirementTier } from "../../shared/src/types";
-import { UTILITY_REQUIREMENT_KEYS } from "../../shared/src/types";
+import { UTILITY_INTERCONNECTION_RULE_KEYS, UTILITY_REQUIREMENT_KEYS } from "../../shared/src/types";
 import { isOfficialSourceHost, shippedRowTier, sourceHostOf } from "../../shared/src/officialSource";
 import type { AppDb } from "./db";
 import { usStateCode } from "./permitPath";
@@ -60,7 +60,51 @@ export const QUOTE_NAMES_REQUIREMENT: Record<UtilityRequirementKey, (quote: stri
   owner_signature: (q) => /\bsign(?:ed|ature|s)?\b/i.test(q),
   module_spec: (q) => /\bmodules?\b|\bpanels?\b/i.test(q) && /\bspec|\bdata\s*sheet|\bcut\s*sheet/i.test(q),
   inverter_spec: (q) => /\binverters?\b/i.test(q) && /\bspec|\bdata\s*sheet|\bcut\s*sheet/i.test(q),
+  site_photos: (q) => /\bphoto(?:s|graphs?)?\b|\bpictures?\b/i.test(q) && /\bsite\b|\binstall|\bequipment\b|\bsystem\b|\barray\b/i.test(q),
+  meter_collar: (q) => /\bmeter\s+(?:collars?|(?:socket\s+)?adapters?)\b|\bcollar\s+adapters?\b/i.test(q),
+  line_side_tap: (q) => /\b(?:line|supply)[-\s]side\b|\btaps?\b/i.test(q),
+  ringless_meter_base: (q) => /\bringless\b/i.test(q),
+  disconnect_distance_ft: (q) => /\bdisconnect/i.test(q) && /\bmeter\b/i.test(q) && /\d\s*(?:'|ft\b|feet\b|foot\b)/i.test(q),
+  transformer_review_kw: (q) => /\btransformers?\b/i.test(q),
+  meter_clearance_in: (q) => /\bmeter/i.test(q) && /\bclear(?:ance|\s+(?:space|area|zone))|\bworking\s+space\b/i.test(q),
+  homeowner_email_verification: (q) => /\be-?mail\b/i.test(q) && /\bverif|\bconfirm|\bvalidat/i.test(q),
 };
+
+/** Words that say the utility does NOT accept something. */
+const NOT_ACCEPTED = /\b(?:not|never)\s+(?:be\s+)?(?:accepted|allowed|permitted|approved|acceptable)\b|\bprohibited\b|\bshall\s+not\b|\bmay\s+not\b|\bcannot\b|\bwill\s+not\s+(?:accept|allow|approve|permit)\b|\bdoes\s+not\s+(?:accept|allow|approve|permit)\b|\bno\s+(?:meter\s+)?(?:collars?|adapters?|taps?)\b/i;
+
+/** Does the quote state this number? "10 feet", "10'", "25 kW", "36 inches" all state 10 / 25 / 36. */
+export function quoteStatesNumber(quote: string, n: number): boolean {
+  const nums = (str(quote).replace(/,/g, "").match(/\d+(?:\.\d+)?/g) ?? []).map(Number);
+  return nums.some((x) => Math.abs(x - n) < 1e-9);
+}
+
+/** The value an interconnection rule carries, kept only when it is the item's kind of value and the quote
+ *  backs it (a person's item needs no quote: their word is the record). Never a guess. */
+export function ruleValueOf(key: UtilityRequirementKey, raw: { limit?: unknown; accepted?: unknown }, quote: string, personsWord: boolean): { limit?: number; accepted?: boolean } {
+  const kind = RULE_VALUE_KIND[key];
+  if (kind === "limit") {
+    const n = Number(raw.limit);
+    if (!Number.isFinite(n) || n <= 0 || n > 100000) return {};
+    return personsWord || quoteStatesNumber(quote, n) ? { limit: n } : {};
+  }
+  if (kind === "accepted") {
+    if (raw.accepted === true) return { accepted: true };
+    if (raw.accepted === false && (personsWord || NOT_ACCEPTED.test(quote))) return { accepted: false };
+  }
+  return {};
+}
+const RULE_VALUE_KIND: Partial<Record<UtilityRequirementKey, "limit" | "accepted">> = {
+  meter_collar: "accepted",
+  line_side_tap: "accepted",
+  ringless_meter_base: "accepted",
+  disconnect_distance_ft: "limit",
+  transformer_review_kw: "limit",
+  meter_clearance_in: "limit",
+};
+export function isInterconnectionRule(key: UtilityRequirementKey): boolean {
+  return (UTILITY_INTERCONNECTION_RULE_KEYS as readonly string[]).includes(key);
+}
 
 const TIER_RANK: Record<UtilityRequirementTier, number> = { seeded: 0, official: 1, verified: 2 };
 
@@ -77,17 +121,21 @@ export function sanitizeRequirement(raw: unknown, tier: UtilityRequirementTier):
   if (!sourceUrl && !sourceName) return null;
   const fetchedAt = str(o.fetchedAt);
   const findingId = str(o.findingId);
+  const quote = str(o.quote).slice(0, 600);
+  // An interconnection rule is the reviewer's alone (never a QC package item) and carries its value.
+  const rule = isInterconnectionRule(o.key);
   return {
     key: o.key,
     whenMissing: str(o.whenMissing) === "blocker" ? "blocker" : "warning",
     tier,
     sourceName,
     sourceUrl,
-    quote: str(o.quote).slice(0, 600),
+    quote,
     ...(/^\d{4}-\d{2}-\d{2}/.test(fetchedAt) ? { fetchedAt: fetchedAt.slice(0, 40) } : {}),
     // Only the reviewer's own namespace: a data row can keep a legacy id, never mint another rule's.
     ...(/^reviewer\.utility\.[a-z0-9-]+$/.test(findingId) ? { findingId } : {}),
-    ...sanitizeGates(o.gates),
+    ...(rule ? { gates: ["reviewer" as const] } : sanitizeGates(o.gates)),
+    ...(rule ? ruleValueOf(o.key, o, quote, tier === "verified") : {}),
     ...sanitizeQc(o.qc),
     ...(str(o.verifiedBy) ? { verifiedBy: str(o.verifiedBy).slice(0, 120) } : {}),
     ...(str(o.verifiedAt) ? { verifiedAt: str(o.verifiedAt).slice(0, 40) } : {}),
