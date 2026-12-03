@@ -278,7 +278,10 @@ await check("e2e: an emailed \"Permit issued\" is held unconfirmed — no issued
 await check("e2e: an emailed \"we have received your application\" is recorded as waiting / In review on the permit target", async () => {
   const pid = mkProject("Received Probe", "22 Example Ln");
   const tid = mkTarget(pid, "SOL-25-0008");
-  const run = await deliver(RECEIVED.subject, RECEIVED.body, "22 Example Ln");
+  // This job's OWN record number in the subject: the shared RECEIVED subject names SOL-25-0007, the
+  // job above's — an email carrying one job's record number beside another's street line is now held
+  // for a person (#475 / #476), not guessed onto the street line's job.
+  const run = await deliver(RECEIVED.subject.replace("SOL-25-0007", "SOL-25-0008"), RECEIVED.body, "22 Example Ln");
   assert.equal(run.projectMatches, 1, JSON.stringify(run));
   assert.deepEqual(checksOf(pid).map((c) => [c.target_id, c.outcome, c.status_label]), [[tid, "waiting", "In review"]]);
   assert.equal(projectStatus(pid), "submitted");

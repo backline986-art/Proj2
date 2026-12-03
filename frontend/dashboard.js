@@ -10018,6 +10018,22 @@ function renderPermitMonitor() {
       </article>
     `;
   }
+
+  // RECORD NUMBERS SEEN IN MAIL (#477): kept only so later mail finds this job. Never the filed
+  // number (that is on the filing card, typed by a person or read by a portal run) and never used
+  // to fill a form or a portal lookup — so it is worded as what it is: seen in mail, from whom, when.
+  const seenNumbers = state.detail.emailSeenRecordNumbers || [];
+  if (seenNumbers.length) {
+    $("permitChecks").innerHTML += `
+      <article class="item info">
+        <div class="item-title"><span>Numbers seen in mail</span>${statusBadge(seenNumbers.length)}</div>
+        ${seenNumbers.map((n) => `
+          <p><strong>${esc(n.number)}</strong>${n.track ? ` <span class="muted">(${esc(n.track === "nem" ? "utility" : "permit")})</span>` : ""}</p>
+          <p class="muted">Seen in mail from ${esc(n.sender || "unknown sender")}, ${esc(fmtDate(n.seenAt))}. Used only to match later mail; not confirmed as the filed number.</p>
+        `).join("")}
+      </article>
+    `;
+  }
 }
 
 function correctionSlaBadge(correction) {
