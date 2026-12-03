@@ -2150,6 +2150,7 @@ function renderKnowledgeProfile(profile) {
         <span>📁 ${esc(String(Number(profile.projectCount) || 0))} project${Number(profile.projectCount) === 1 ? "" : "s"}</span>
         <span>⚠️ ${esc(String(Number(profile.correctionCount) || 0))} correction${Number(profile.correctionCount) === 1 ? "" : "s"}</span>
         ${timeline ? `<span>📅 ${esc(timeline)}</span>` : ""}
+        ${profile.turnaroundLine ? `<span title="${esc(profile.turnaround && profile.turnaround.basis === "own" ? "Clients see this agency's own figure." : `Clients see no estimate until this agency has ${profile.turnaround ? profile.turnaround.minRecords : 5} of our own timed records.`)}">⏱ ${esc(profile.turnaroundLine)}</span>` : ""}
         ${lastLearned ? `<span>🔄 Last learned ${esc(lastLearned)}</span>` : ""}
         ${sourceSummary ? `<span class="muted">Sources: ${esc(sourceSummary)}</span>` : ""}
       </div>
