@@ -610,8 +610,30 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
           [id(), projectId, `${outlinedPagesReport(unreadPlanPages)} Read ${unreadPlanPages.length === 1 ? "that sheet" : "those sheets"} and check ${unreadPlanPages.length === 1 ? "its" : "their"} values by hand.`, createdAt],
         );
       }
+      // A FORM KEELIX FILLS ITSELF IS A STAGING STEP, NOT A PLAN FINDING (#513; owner ruling
+      // 2026-12-02: never hold a job for something an agency would not hold it for). The checklist and
+      // the applications are not drawn by the designer: when the only thing between Stage and the form
+      // is this server's download switch, it is said as a pass row ("filled at staging"), never
+      // "not attached". When Stage truly cannot produce it, the row still asks, and names the input it
+      // lacks (the permit path, a blank). The gate's own hold is unchanged (owedMissingDocuments).
+      const stagingStepForms = new Set<(typeof gateDocs.owed)[number]>();
       for (const d of gateDocs.owed) {
+        const hold = gateDocs.formHolds.get(d);
+        if (hold?.kind === "downloads_off") {
+          stagingStepForms.add(d);
+          db.run(
+            `INSERT INTO qc_results (id, project_id, qc_status, rule_id, rule_name, message, severity, created_at)
+             VALUES (?, ?, 'pass', ?, 'Required document', ?, 'info', ?)`,
+            [id(), projectId, `docs.${d.docType}`, `${d.label}: filled at staging${where}, not a plan-set item: Stage downloads it from ${hold.sourceUrl || "its published source"} and fills it. Form downloads are switched off on this server, so Stage stops and names it until they are on.`, createdAt],
+          );
+          continue;
+        }
         warningCount += 1;
+        if (hold) {
+          say("warning", "error", d.docType, d.label,
+            `Keelix fills this form at staging, but cannot yet. Missing: ${hold.input}. ${String(d.why || "")} Staging will refuse without it.`.trim());
+          continue;
+        }
         const unread = outlinedPagesMissingSheetNote(d.docType, unreadPlanPages);
         say("warning", "error", d.docType, d.label,
           `${String(d.why || "")}${unread ? ` The ${unread}.` : ""} Staging will refuse without it.`.trim());
@@ -633,6 +655,15 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
         );
       }
       for (const d of inv.missingAdvisory) {
+        // An application the AHJ takes only as portal answers: the staged run enters it (#513).
+        if (d.enteredInPortal) {
+          db.run(
+            `INSERT INTO qc_results (id, project_id, qc_status, rule_id, rule_name, message, severity, created_at)
+             VALUES (?, ?, 'pass', ?, 'Required document', ?, 'info', ?)`,
+            [id(), projectId, `docs.${d.docType}`, `${d.label}${where}: nothing to attach; the staged portal run enters its answers.`, createdAt],
+          );
+          continue;
+        }
         warningCount += 1;
         const unread = outlinedPagesMissingSheetNote(d.docType, unreadPlanPages);
         say("warning", "warning", d.docType, d.label, `${String(d.why || "")}${unread ? ` The ${unread}.` : ""}`.trim());
@@ -657,6 +688,10 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
       // attached; a missing item is named; an unknown list is said to be unknown — never
       // "every document ... is attached" on a list nobody has confirmed.
       const list = requiredListCheck(db, qcProject, inv);
+      // What is left for a person once staging's own steps are taken out (#513).
+      const portalEntered = inv.missingAdvisory.filter((d) => d.enteredInPortal);
+      const clientOwed = gateDocs.owed.filter((d) => !stagingStepForms.has(d));
+      const clientAdvisory = inv.missingAdvisory.filter((d) => !d.enteredInPortal);
       const filledNote = gateDocs.filledAtStaging.length
         ? ` Filled at staging from a stored template: ${gateDocs.filledAtStaging.map((d) => d.label).join("; ")}.`
         : "";
@@ -666,7 +701,7 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
           `INSERT INTO qc_results (id, project_id, qc_status, rule_id, rule_name, message, severity, created_at)
            VALUES (?, ?, 'warning', 'docs.complete', 'Required documents', ?, 'warning', ?)`,
           [id(), projectId,
-            `The list of documents this filing needs${where} is not yet confirmed — no cited per-job process lookup and no shipped profile names it. ${!gateDocs.owed.length && !inv.missingAdvisory.length ? "The universal set (plan set, site plan, SLD, specs) is attached; " : ""}confirm the AHJ's own submittal list before staging.${filledNote}`,
+            `The list of documents this filing needs${where} is not yet confirmed — no cited per-job process lookup and no shipped profile names it. ${!clientOwed.length && !clientAdvisory.length ? "The universal set (plan set, site plan, SLD, specs) is attached; " : ""}confirm the AHJ's own submittal list before staging.${filledNote}`,
             createdAt],
         );
       }
@@ -675,7 +710,7 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
       // and fills) is not missing: QC already says so in its own pass row, so it is not counted again
       // here. Everything else stays as it was: an item no document slot can hold is still a warning
       // (a workers' comp affidavit is a real requirement Keelix cannot see, not a verified one).
-      const madeAtStaging = new Set([...gateDocs.filledAtStaging, ...gateDocs.acquiredAtStaging].map((d) => d.docType));
+      const madeAtStaging = new Set([...gateDocs.filledAtStaging, ...gateDocs.acquiredAtStaging, ...stagingStepForms, ...portalEntered].map((d) => d.docType));
       const listMissing = list.source === "unknown" ? [] : list.missing;
       const stagingMakes = listMissing.filter((m) => m.docTypes.some((t) => madeAtStaging.has(t)));
       const stillMissing = listMissing.filter((m) => !stagingMakes.includes(m));
@@ -699,7 +734,7 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
             `Every document on the required list${where} is attached or made at staging (list from ${list.sourceLabel}).${stagingNote}${filledNote}`,
             createdAt],
         );
-      } else if (!listMissing.length && !gateDocs.owed.length && !inv.missingAdvisory.length) {
+      } else if (!listMissing.length && !clientOwed.length && !clientAdvisory.length) {
         const applied = list.items.filter((i) => !i.skipped).length;
         db.run(
           `INSERT INTO qc_results (id, project_id, qc_status, rule_id, rule_name, message, severity, created_at)
