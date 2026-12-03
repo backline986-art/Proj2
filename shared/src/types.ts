@@ -3431,7 +3431,18 @@ export interface MboxKnowledgeImportResult {
   skippedMessages: number;
   duplicateMessages: number;
   llmReviewRecommended: number;
+  /** Dropped before classification: the sender cannot send a notice (#428 sender prefilter). */
+  prefilteredOut: number;
+  /** The senders' domains it dropped most, with counts (top 20; domains only, no address). */
+  prefilteredSenderDomains: Array<{ domain: string; count: number }>;
+  /** Dropped before classification: dated outside the import's date window. */
+  outsideDateWindow: number;
+  /** Notices whose body only pointed to an attached PDF, read from that PDF's text. */
+  attachmentNoticesRead: number;
+  /** Such notices whose PDF had no readable text layer (a scan): classified from the email alone. */
+  attachmentNoticesUnreadable: number;
   bucketCounts: Record<MboxEmailBucket, number>;
+  /** The first 100 records only (a sample): a whole mailbox is tens of thousands. */
   extractedRecords: MboxExtractedLearningRecord[];
 }
 

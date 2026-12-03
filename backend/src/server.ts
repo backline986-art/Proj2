@@ -1983,6 +1983,19 @@ app.post("/api/knowledge-base/import-mbox", express.json({ limit: process.env.MB
   );
 }));
 
+// The file doors' mailbox options (#428): the sender prefilter is on unless `allSenders` is set;
+// `senderDomains` adds domains that send notices (comma-separated or a list); `since` / `until` bound
+// the messages' dates. Read from the JSON body or the upload's query string.
+function mboxImportOptionsFrom(src: Record<string, unknown>): { senderPrefilter: boolean; senderDomains?: string[]; since?: string; until?: string } {
+  const flag = (v: unknown): boolean => v === true || /^(?:1|true|yes)$/i.test(String(v ?? ""));
+  const list = (v: unknown): string[] | undefined => {
+    const items = (Array.isArray(v) ? v : String(v ?? "").split(",")).map((x) => String(x).trim()).filter(Boolean);
+    return items.length ? items.slice(0, 200) : undefined;
+  };
+  const date = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim().slice(0, 40) : undefined);
+  return { senderPrefilter: !flag(src.allSenders), senderDomains: list(src.senderDomains), since: date(src.since), until: date(src.until) };
+}
+
 app.post("/api/knowledge-base/import-mbox-file", asyncHandler(async (req, res) => {
   // Stream the upload straight to a temp file, then import via the same on-disk
   // streaming path that the "Import Path" button uses. We deliberately do NOT
@@ -2023,6 +2036,7 @@ app.post("/api/knowledge-base/import-mbox-file", asyncHandler(async (req, res) =
         defaultState: req.query.defaultState ? String(req.query.defaultState) : undefined,
         defaultAhj: req.query.defaultAhj ? String(req.query.defaultAhj) : undefined,
         defaultUtility: req.query.defaultUtility ? String(req.query.defaultUtility) : undefined,
+        ...mboxImportOptionsFrom(req.query),
       }),
     );
   } finally {
@@ -2058,6 +2072,7 @@ app.post("/api/knowledge-base/import-mbox-path", asyncHandler(async (req, res) =
       defaultState: req.body?.defaultState,
       defaultAhj: req.body?.defaultAhj,
       defaultUtility: req.body?.defaultUtility,
+      ...mboxImportOptionsFrom(req.body ?? {}),
     }),
   );
 }));
