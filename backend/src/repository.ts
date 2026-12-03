@@ -154,6 +154,7 @@ import { agencyStatedReviewTime, turnaroundForProfiles, turnaroundStaffLine } fr
 import { buildApplicationDocumentPackage, findApplicationProfile } from "./applicationDocs";
 import { ensurePlanSetSplit } from "./docSplitter";
 import { classifyCorrection, humanizeBucket, humanizeEnum } from "./corrections";
+import { rejectionReasonById, sideForTrack, suggestRejectionReason } from "./rejectionReasons";
 import { extractCorrectionFromPage } from "./correctionExtract";
 import { parseCorrectionProposals, attachJurisdictionProposals } from "./correctionAgent";
 import type { AppDb } from "./db";
@@ -634,6 +635,9 @@ export function mapCorrection(row: Row): CorrectionRecord {
     noticeId: text(row.notice_id) || text(row.id),
     noticedAt: row.noticed_at == null ? null : text(row.noticed_at),
     bucketLabel: humanizeBucket(text(row.correction_bucket)),
+    rejectionReason: text(row.rejection_reason),
+    rejectionReasonLabel: rejectionReasonById(text(row.rejection_reason))?.label ?? "",
+    rejectionReasonBy: text(row.rejection_reason_by),
     correctionBucket: text(row.correction_bucket) as CorrectionRecord["correctionBucket"],
     rootCause: text(row.root_cause),
     requiredAction: text(row.required_action),
@@ -6482,6 +6486,26 @@ function correctionFromReading(readText: string, isPortalPage: boolean): { corre
   return { correctionText: reading.method === "items" ? reading.text : readText, sourceText: readText };
 }
 
+/** The rejection reason a correction's own words suggest (rejectionReasons.ts), recorded as by
+ *  "keywords"; none named = "" (a person can set one). Columns rejection_reason, rejection_reason_by. */
+function suggestedReason(correctionText: string, track: string | null | undefined): [string, string] {
+  const reason = suggestRejectionReason(correctionText, sideForTrack(track));
+  return [reason, reason ? "keywords" : ""];
+}
+
+/** A person sets (or clears, with "") a correction's rejection reason. Refuses an id the catalogue does
+ *  not know. Audited with who set it. */
+export function setCorrectionRejectionReason(db: AppDb, correctionId: string, reason: string, actor: string): CorrectionRecord {
+  const id = String(reason ?? "").trim();
+  if (id && !rejectionReasonById(id)) throw new HttpError(400, "Unknown rejection reason.");
+  const row = db.get<Row>("SELECT * FROM corrections WHERE id = ?", [correctionId]);
+  if (!row) throw new HttpError(404, "Correction not found.");
+  const who = String(actor ?? "").trim() || "a person";
+  db.run("UPDATE corrections SET rejection_reason = ?, rejection_reason_by = ? WHERE id = ?", [id, id ? who : "", correctionId]);
+  addAuditLog(db, text(row.project_id), "human", who, "correction.rejection_reason_set", { correctionId, from: text(row.rejection_reason), to: id });
+  return mapCorrection(db.get<Row>("SELECT * FROM corrections WHERE id = ?", [correctionId])!);
+}
+
 export function addManualCorrection(
   db: AppDb,
   projectId: string,
@@ -6506,8 +6530,8 @@ export function addManualCorrection(
       `INSERT INTO corrections (
         id, project_id, source, correction_text, source_text, correction_bucket, root_cause, required_action,
         assigned_to, draft_response, human_approved, resubmitted, new_rule_recommended, created_at, closed_at,
-        track, submission_id, notice_id, noticed_at, sla_days, due_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        track, submission_id, notice_id, noticed_at, sla_days, due_at, rejection_reason, rejection_reason_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         correctionId,
         projectId,
@@ -6525,6 +6549,7 @@ export function addManualCorrection(
         ts,
         null,
         stamp.track, stamp.submissionId, stamp.noticeId, stamp.noticedAt, stamp.slaDays, stamp.dueAt,
+        ...suggestedReason(correctionText, stamp.track),
       ],
     );
 
@@ -8129,8 +8154,8 @@ function insertMonitorCorrection(
     `INSERT INTO corrections (
       id, project_id, source, correction_text, source_text, correction_bucket, root_cause, required_action,
       assigned_to, draft_response, human_approved, resubmitted, new_rule_recommended, created_at, closed_at,
-      track, submission_id, notice_id, noticed_at, sla_days, due_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      track, submission_id, notice_id, noticed_at, sla_days, due_at, rejection_reason, rejection_reason_by
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       correctionId,
       project.id,
@@ -8148,6 +8173,7 @@ function insertMonitorCorrection(
       ts,
       null,
       stamp.track, stamp.submissionId, stamp.noticeId, stamp.noticedAt, stamp.slaDays, stamp.dueAt,
+        ...suggestedReason(correctionText, stamp.track),
     ],
   );
 
