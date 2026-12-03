@@ -22,7 +22,7 @@
 import type { AppDb } from "./db";
 import type { AgencyStatedReviewTime, AgencyTurnaround, CitedFact, TurnaroundFigure } from "../../shared/src/types";
 import { text } from "./json";
-import { knowledgeProfileKey, mboxAddressHash } from "./knowledgeBase";
+import { knowledgeProfileKey, MBOX_RECEIPT_STATUS_LABEL, mboxAddressHash } from "./knowledgeBase";
 import { getPermitProcessLookup } from "./permitProcess";
 import { getUtilityFilingLookup } from "./utilityFilingLookup";
 import { isOfficialSourceHost, sourceHostOf } from "../../shared/src/officialSource";
@@ -66,8 +66,10 @@ export function agencySampleKey(input: { nem: boolean; state: string; agency: st
 /** The first-review milestone: issued for a permit, approved (stored as issued) for a utility. */
 const FIRST_REVIEW = "issued";
 
-type Durations = { issued: number[]; correction: number[]; pastIssued: number; pastCorrection: number };
-const emptyDurations = (): Durations => ({ issued: [], correction: [], pastIssued: 0, pastCorrection: 0 });
+/** issued / correction: every record (staff). clientIssued: only records whose clock surely starts
+ *  at the filing (Keelix's own, and past filings that began at the original application's receipt). */
+type Durations = { issued: number[]; correction: number[]; clientIssued: number[]; pastIssued: number; pastClientIssued: number; pastCorrection: number };
+const emptyDurations = (): Durations => ({ issued: [], correction: [], clientIssued: [], pastIssued: 0, pastClientIssued: 0, pastCorrection: 0 });
 
 /** THE AGENCY a record belongs to, by its normalized name and state: the permit agency (state|ahj)
  *  or the utility (state|utility). Exact names only, never a fuzzy match, never a state alone. */
@@ -91,7 +93,10 @@ function addKeelixSamples(db: AppDb, nem: boolean, out: Map<string, Durations>):
     const id = agencyIdOfKey(text(r.profile_key), nem);
     if (!id) continue;
     const entry = out.get(id) ?? emptyDurations();
-    (text(r.milestone) === FIRST_REVIEW ? entry.issued : entry.correction).push(Number(r.days));
+    if (text(r.milestone) === FIRST_REVIEW) {
+      entry.issued.push(Number(r.days));
+      entry.clientIssued.push(Number(r.days));
+    } else entry.correction.push(Number(r.days));
     out.set(id, entry);
   }
 }
@@ -105,23 +110,41 @@ function addKeelixSamples(db: AppDb, nem: boolean, out: Map<string, Durations>):
 // A filing whose mail has no start (an approval with no receipt before it) gives no duration, a fee
 // notice is never an approval, and an address Keelix itself filed for is left to Keelix's own sample
 // (counted once). These count toward the agency's records, labelled as past filings.
+//
+// WHERE THE CLOCK STARTS (Helm's review of #561). The first notice in the mailbox may not be the
+// filing: a mailbox that begins mid-job, a receipt of a corrections upload, a plain "in review" line.
+// Any of those gives a span SHORTER than first review. So a past filing counts toward the figure a
+// CLIENT is quoted only when its first notice is a receipt of the original application, and no
+// receipt of a later submittal comes before its approval without a correction counted between them.
+// Every other past filing still shows to staff, labelled, but never unlocks a client quote.
 // ---------------------------------------------------------------------------
 const PAST_START = new Set(["status_update"]);
 const PAST_APPROVAL = { permit: new Set(["permit_approval"]), nem: new Set(["nem_approval"]) };
 const PAST_CORRECTION = { permit: new Set(["permit_correction", "missing_info_request"]), nem: new Set(["nem_correction"]) };
 /** A past filing longer than this is two filings at one address, not one review. */
 const PAST_MAX_DAYS = 365;
+/** A receipt names the application itself as received or submitted ("Your solar permit application
+ *  has been received"). */
+const ORIGINAL_RECEIPT = /\b(?:application|submittal|submission|request)\b[^.\n]{0,60}\b(?:received|submitted|accepted)\b|\b(?:received|submitted|accepted)\b[^.\n]{0,40}\b(?:application|submittal|submission|request)\b/i;
+/** …and nothing says it is a later submittal: a correction, resubmittal, revision, response or upload. */
+const LATER_SUBMITTAL = /\b(?:correct\w*|re-?submi\w*|revis\w*|response|respond\w*|upload\w*|additional|supplement\w*|amend\w*|re-?review|second\s+review|cycle\s*[2-9])\b/i;
+/** Is this start row the receipt of the ORIGINAL application (a clock a client figure may use)? */
+export function isOriginalApplicationReceipt(statusLabel: string, sample: string): boolean {
+  return statusLabel === MBOX_RECEIPT_STATUS_LABEL && ORIGINAL_RECEIPT.test(sample) && !LATER_SUBMITTAL.test(sample);
+}
 
 function addPastFilings(db: AppDb, nem: boolean, out: Map<string, Durations>, keelixAddressHashes: ReadonlySet<string>): void {
   let rows: Row[] = [];
   try {
     rows = db.query<Row>(
-      `SELECT state, jurisdiction, utility, workflow, bucket, project_address_hash, occurred_at FROM mbox_learning_records
+      `SELECT state, jurisdiction, utility, workflow, bucket, status_label, sample, project_address_hash, occurred_at FROM mbox_learning_records
         WHERE project_address_hash <> '' AND occurred_at <> '' ORDER BY occurred_at ASC`,
     );
   } catch { return; }
   const kind = nem ? "nem" : "permit";
-  type Thread = { start: number | null; issuedAt: number | null; correctionAt: number | null };
+  // clean: the clock starts at the original application's receipt and no later submittal's receipt
+  // comes before the approval unless a correction round was counted first.
+  type Thread = { start: number | null; issuedAt: number | null; correctionAt: number | null; clean: boolean };
   const threads = new Map<string, Thread>();
   for (const r of rows) {
     const bucket = text(r.bucket);
@@ -137,9 +160,14 @@ function addPastFilings(db: AppDb, nem: boolean, out: Map<string, Durations>, ke
     const at = Date.parse(text(r.occurred_at));
     if (!Number.isFinite(at)) continue;
     const threadKey = `${id}\u0000${hash}`;
-    const t = threads.get(threadKey) ?? { start: null, issuedAt: null, correctionAt: null };
-    if (isStart && t.start == null) t.start = at;
-    else if (isApproval && t.start != null && t.issuedAt == null) t.issuedAt = at;
+    const t = threads.get(threadKey) ?? { start: null, issuedAt: null, correctionAt: null, clean: false };
+    if (isStart && t.start == null) {
+      t.start = at;
+      t.clean = isOriginalApplicationReceipt(text(r.status_label), text(r.sample));
+    } else if (isStart && t.issuedAt == null && t.correctionAt == null) {
+      // Another notice before any approval: a later submittal's receipt makes the span uncertain.
+      if (text(r.status_label) === MBOX_RECEIPT_STATUS_LABEL && !isOriginalApplicationReceipt(text(r.status_label), text(r.sample))) t.clean = false;
+    } else if (isApproval && t.start != null && t.issuedAt == null) t.issuedAt = at;
     else if (isCorrection && t.start != null && t.correctionAt == null && t.issuedAt == null) t.correctionAt = at;
     threads.set(threadKey, t);
   }
@@ -148,7 +176,11 @@ function addPastFilings(db: AppDb, nem: boolean, out: Map<string, Durations>, ke
     const id = threadKey.split("\u0000")[0];
     const entry = out.get(id) ?? emptyDurations();
     const days = (end: number) => round1((end - t.start!) / 86_400_000);
-    if (t.issuedAt != null && days(t.issuedAt) <= PAST_MAX_DAYS) { entry.issued.push(days(t.issuedAt)); entry.pastIssued += 1; }
+    if (t.issuedAt != null && days(t.issuedAt) <= PAST_MAX_DAYS) {
+      entry.issued.push(days(t.issuedAt));
+      entry.pastIssued += 1;
+      if (t.clean) { entry.clientIssued.push(days(t.issuedAt)); entry.pastClientIssued += 1; }
+    }
     if (t.correctionAt != null && days(t.correctionAt) <= PAST_MAX_DAYS) { entry.correction.push(days(t.correctionAt)); entry.pastCorrection += 1; }
     out.set(id, entry);
   }
@@ -209,22 +241,28 @@ export function turnaroundForProfiles(db: AppDb, profiles: Array<{ profileKey: s
 function estimateFrom(all: Map<string, Durations>, id: string): AgencyTurnaround {
   const own = id ? all.get(id) : undefined;
   const firstReview = turnaroundFigure(own?.issued ?? []);
+  const clientFirstReview = turnaroundFigure(own?.clientIssued ?? []);
   const correctionRound = turnaroundFigure(own?.correction ?? []);
-  const pastFilings = { firstReview: own?.pastIssued ?? 0, correctionRound: own?.pastCorrection ?? 0 };
-  if (firstReview && firstReview.count >= CLIENT_ESTIMATE_MIN_RECORDS) {
-    return { basis: "own", firstReview, correctionRound, pastFilings, prior: null, clientMayQuote: true, minRecords: CLIENT_ESTIMATE_MIN_RECORDS };
+  const pastFilings = {
+    firstReview: own?.pastIssued ?? 0,
+    clientFirstReview: own?.pastClientIssued ?? 0,
+    correctionRound: own?.pastCorrection ?? 0,
+  };
+  if (clientFirstReview && clientFirstReview.count >= CLIENT_ESTIMATE_MIN_RECORDS) {
+    return { basis: "own", firstReview, clientFirstReview, correctionRound, pastFilings, prior: null, clientMayQuote: true, minRecords: CLIENT_ESTIMATE_MIN_RECORDS };
   }
   // THE PRIOR: other agencies of the same kind with enough records each, one median apiece.
   const medians: number[] = [];
   for (const [otherId, entry] of all) {
-    if (otherId === id || entry.issued.length < CLIENT_ESTIMATE_MIN_RECORDS) continue;
-    const fig = turnaroundFigure(entry.issued);
+    if (otherId === id || entry.clientIssued.length < CLIENT_ESTIMATE_MIN_RECORDS) continue;
+    const fig = turnaroundFigure(entry.clientIssued);
     if (fig) medians.push(fig.medianDays);
   }
   const pooled = turnaroundFigure(medians);
   return {
     basis: pooled ? "prior" : firstReview || correctionRound ? "own_too_few" : "none",
     firstReview,
+    clientFirstReview,
     correctionRound,
     pastFilings,
     prior: pooled ? { agencies: pooled.count, typicalDays: pooled.medianDays, nineInTenDays: pooled.nineInTenDays } : null,
@@ -237,9 +275,14 @@ function estimateFrom(all: Map<string, Durations>, id: string): AgencyTurnaround
 export function turnaroundStaffLine(t: AgencyTurnaround, stated: AgencyStatedReviewTime | null = null): string {
   const past = (n: number) => (n > 0 ? `, ${n} from past filings in the mailbox` : "");
   const fig = (f: TurnaroundFigure, pastN = 0) => `median ${f.medianDays} days, 9 in 10 within ${f.nineInTenDays} (${f.count} record${f.count === 1 ? "" : "s"}${past(pastN)}${f.sameDayShare > 0 ? `, ${Math.round(f.sameDayShare * 100)}% same day` : ""})`;
+  const clientFirstReview = (f: TurnaroundFigure) => `${f.count} records: median ${f.medianDays} days, 9 in 10 within ${f.nineInTenDays}`;
   const parts: string[] = [];
+  const clientN = t.clientFirstReview?.count ?? 0;
+  const staffOnly = t.pastFilings.firstReview - t.pastFilings.clientFirstReview;
   if (t.basis === "own" && t.firstReview) parts.push(`First review: ${fig(t.firstReview, t.pastFilings.firstReview)}`);
-  else if (t.firstReview) parts.push(`Own records too few for clients (${t.firstReview.count} of ${t.minRecords}): ${fig(t.firstReview, t.pastFilings.firstReview)}`);
+  else if (t.firstReview) parts.push(`Own records too few for clients (${clientN} of ${t.minRecords}): ${fig(t.firstReview, t.pastFilings.firstReview)}`);
+  if (staffOnly > 0) parts.push(`${staffOnly} past filing${staffOnly === 1 ? "" : "s"} staff only: the mail does not start at the original application, so the span may be short`);
+  if (t.basis === "own" && t.clientFirstReview && t.firstReview && t.clientFirstReview.count !== t.firstReview.count) parts.push(`Clients are quoted from ${clientFirstReview(t.clientFirstReview)}`);
   if (t.correctionRound) parts.push(`To a correction: ${fig(t.correctionRound, t.pastFilings.correctionRound)}`);
   if (stated) parts.push(`Agency says: "${stated.text}" (${stated.host}${stated.basis === "verified" ? ", checked by a person" : ", official page"})`);
   if (t.prior) parts.push(`Prior, not this agency's own: agencies we have timed usually take about ${t.prior.typicalDays} days, 9 in 10 of them within ${t.prior.nineInTenDays} (${t.prior.agencies} agencies)`);

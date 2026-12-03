@@ -4401,14 +4401,17 @@ export interface AgencyTurnaround {
   basis: "own" | "own_too_few" | "prior" | "none";
   /** Filed to issued (permit) / approved (utility), this agency only. */
   firstReview: TurnaroundFigure | null;
+  /** The records a CLIENT may be quoted from: Keelix's own, and past filings whose mail starts at the
+   *  original application's receipt (never a mid-job or resubmittal start). clientMayQuote reads this. */
+  clientFirstReview: TurnaroundFigure | null;
   /** Filed to the first correction, this agency only: never blended into firstReview. */
   correctionRound: TurnaroundFigure | null;
   /** How many of those records are PAST filings rebuilt from the imported mailbox (#507 follow-up),
    *  not jobs Keelix filed. Shown, so a figure's provenance is never hidden. */
-  pastFilings: { firstReview: number; correctionRound: number };
+  pastFilings: { firstReview: number; clientFirstReview: number; correctionRound: number };
   /** Pooled from other agencies with enough records each, one median apiece. Never a client figure. */
   prior: { agencies: number; typicalDays: number; nineInTenDays: number } | null;
-  /** True only on basis "own": the client may be shown firstReview. */
+  /** True only on basis "own": the client may be shown clientFirstReview (never firstReview). */
   clientMayQuote: boolean;
   minRecords: number;
 }

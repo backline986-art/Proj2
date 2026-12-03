@@ -74,7 +74,7 @@ export function quotedReviewDays(db: AppDb, input: { nem: boolean; state: string
   if (own != null) return own;
   try {
     const t = agencyTurnaround(db, input);
-    return t.clientMayQuote && t.firstReview && t.firstReview.medianDays > 0 ? t.firstReview.medianDays : null;
+    return t.clientMayQuote && t.clientFirstReview && t.clientFirstReview.medianDays > 0 ? t.clientFirstReview.medianDays : null;
   } catch {
     return null;
   }

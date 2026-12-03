@@ -269,11 +269,11 @@ export function buildClientTimeline(db: AppDb, project: ProjectRecord, now: Date
         const who = { nem: s.estimate.nem, state, agency: s.estimate.agency, utility };
         try {
           const t = agencyTurnaround(db, who);
-          if (t.clientMayQuote && t.firstReview) {
-            typical = t.firstReview.medianDays;
-            nineInTen = Math.max(1, Math.round(t.firstReview.nineInTenDays));
-            records = t.firstReview.count;
-            past = t.pastFilings.firstReview;
+          if (t.clientMayQuote && t.clientFirstReview) {
+            typical = t.clientFirstReview.medianDays;
+            nineInTen = Math.max(1, Math.round(t.clientFirstReview.nineInTenDays));
+            records = t.clientFirstReview.count;
+            past = t.pastFilings.clientFirstReview;
           }
         } catch { /* the usual days alone */ }
         if (typical == null) {

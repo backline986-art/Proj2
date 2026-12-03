@@ -16,7 +16,8 @@
 //        not trusted; a person-verified row is;
 //     S3 once the agency has five records, the client sees the figure and not the stated time;
 //     S4 a utility's stated time is shown when a person verified the lookup, never from a seeded one.
-//   KILL CHECKS: drop addPastFilings → H1 fails; drop the official / verified gate → S2 fails.
+//   KILL CHECKS: drop addPastFilings → H1 fails; treat every first notice as clean → C2 fails;
+//   drop the official / verified gate → S2 fails.
 // All data is invented.  npx tsx backend/test/agencyEstimatePrior.test.ts
 import "./_isolate"; // FIRST
 import assert from "node:assert/strict";
@@ -138,6 +139,57 @@ await check("H5 another agency's mail never counts (another name; the same name 
 await check("H6 a job Keelix timed is not counted again from its own mail", async () => {
   await importMail([notice(6, RECEIPT[0], RECEIPT[1], "99 Keelix Way"), notice(1, APPROVED[0], APPROVED[1], "99 Keelix Way")].join("\n"));
   assert.equal(turnaround().firstReview?.count, 5);
+});
+
+// ── WHERE THE CLOCK STARTS (Helm's review of #561) ─────────────────────────────────────────
+// Midtown: one past filing that starts at the original application's receipt, and four whose mail
+// starts elsewhere. All five count for staff; only the first counts toward a client quote.
+const UPLOAD_RECEIPT = ["Solar permit corrections upload accepted", "Thank you. We will review it in order."];
+const IN_REVIEW = ["Solar permit status update", "Your solar permit is under review."];
+const MID_REVIEW = ["Solar permit routed to plan review", "Your solar permit was routed to the plan reviewer."];
+const RESUBMITTAL_RECEIPT = ["Solar permit resubmittal received", "Thank you. We will review it in order."];
+await importMail([
+  notice(200, RECEIPT[0], RECEIPT[1], "41 Main St"), notice(190, APPROVED[0], APPROVED[1], "41 Main St"),
+  // first notice is a corrections-upload receipt
+  notice(200, UPLOAD_RECEIPT[0], UPLOAD_RECEIPT[1], "42 Main St"), notice(198, APPROVED[0], APPROVED[1], "42 Main St"),
+  // first notice is a plain status line
+  notice(200, IN_REVIEW[0], IN_REVIEW[1], "43 Main St"), notice(198, APPROVED[0], APPROVED[1], "43 Main St"),
+  // the mailbox starts mid-review
+  notice(200, MID_REVIEW[0], MID_REVIEW[1], "44 Main St"), notice(199, APPROVED[0], APPROVED[1], "44 Main St"),
+  // the original receipt, then a resubmittal's receipt with no correction counted, then approval
+  notice(200, RECEIPT[0], RECEIPT[1], "45 Main St"), notice(195, RESUBMITTAL_RECEIPT[0], RESUBMITTAL_RECEIPT[1], "45 Main St"), notice(193, APPROVED[0], APPROVED[1], "45 Main St"),
+].join("\n"), "OR", "Midtown");
+
+await check("C1 SETUP: the bad starts imported as status notices (the upload and resubmittal as receipts)", () => {
+  const rows = db.query<{ bucket: string; status_label: string; sample: string }>("SELECT bucket, status_label, sample FROM mbox_learning_records WHERE jurisdiction = 'Midtown'");
+  const of = (word: string) => rows.find((r) => r.sample.includes(word));
+  assert.equal(of("corrections upload")?.bucket, "status_update", JSON.stringify(rows));
+  assert.equal(of("corrections upload")?.status_label, kb.MBOX_RECEIPT_STATUS_LABEL);
+  assert.equal(of("under review")?.bucket, "status_update");
+  assert.equal(of("routed")?.bucket, "status_update");
+  assert.equal(of("resubmittal received")?.status_label, kb.MBOX_RECEIPT_STATUS_LABEL);
+});
+await check("C2 a corrections-upload receipt, a plain status line, a mid-review start and a resubmittal before approval count for staff only", () => {
+  const t = turnaround("Midtown");
+  assert.equal(t.firstReview?.count, 5, JSON.stringify(t));
+  assert.equal(t.pastFilings.firstReview, 5);
+  assert.equal(t.clientFirstReview?.count, 1, "only the filing that starts at the original application's receipt");
+  assert.equal(t.pastFilings.clientFirstReview, 1);
+  assert.equal(t.clientMayQuote, false, "five staff records never unlock a client quote");
+  assert.match(est.turnaroundStaffLine(t), /4 past filings staff only/);
+});
+await check("C3 the original-receipt test itself", () => {
+  const L = kb.MBOX_RECEIPT_STATUS_LABEL;
+  assert.equal(est.isOriginalApplicationReceipt(L, "Solar permit application received\nYour solar permit application has been received."), true);
+  assert.equal(est.isOriginalApplicationReceipt(L, "Corrections upload accepted\nThank you."), false);
+  assert.equal(est.isOriginalApplicationReceipt(L, "Resubmittal received\nThank you."), false);
+  assert.equal(est.isOriginalApplicationReceipt(L, "Revised application received"), false);
+  assert.equal(est.isOriginalApplicationReceipt("In review", "Your application has been received and is under review."), false, "only a receipt starts a client clock");
+});
+await check("C4 a client is never quoted from the staff-only spans: five of them leave the client at 'no estimate yet'", async () => {
+  const step = await currentPermitStep("Midtown");
+  assert.equal(step.typicalDays, null, JSON.stringify(step));
+  assert.equal(step.noEstimateYet, true);
 });
 
 // ── WHAT THE AGENCY SAYS ────────────────────────────────────────────────────────────────────
