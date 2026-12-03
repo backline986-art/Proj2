@@ -2332,6 +2332,13 @@ const OTHER_TRADE_RE = /\b(?:plumb(?:ing|er)?|mechanical|hvac|heating|furnace|bo
  *  Small Commercial customers" is this job's scope too). */
 const OTHER_SCOPE_RE = /\b(?:commercial|non-?residential|multi-?family|industrial)\b/i;
 const RESIDENTIAL_RE = /\bresidential\b/i;
+
+/** A printed rule that names another scope (commercial, non-residential, multi-family, industrial)
+ *  and not residential work is not a residential filing's rule. "non-residential" is not
+ *  "residential". The rule-shape readers refuse on it (PR #522 review). */
+function namesOnlyAnotherScope(label: string): boolean {
+  return OTHER_SCOPE_RE.test(label) && !RESIDENTIAL_RE.test(label.replace(/\bnon-?residential\b/gi, " "));
+}
 /** "Solar" inside a solar-THERMAL phrase names no PV permit. */
 const SOLAR_THERMAL_PHRASE_RE = /\bsolar\s+(?:thermal|water(?:\s+heat\w*)?|hot\s+water|pool(?:\s+heat\w*)?|space\s+heat\w*|heat(?:ing|ers?)?)\b/gi;
 /** A standby generator is another permit on the PERMIT track; on NEM the customer's "generating
@@ -4538,6 +4545,13 @@ const LADDER_STEP_BEFORE = new RegExp(String.raw`${LADDER_MONEY}\s+(?:for\s+)?${
 
 function parseLadderSentence(b: FeeBracket): ValuationLadder | null {
   const label = String(b.label ?? "");
+  // A RULE FOR ANOTHER SCOPE is not this residential filing's rule (PR #522 review).
+  if (namesOnlyAnotherScope(label)) return null;
+  // EVERY DOLLAR FIGURE IS PLACED, or the sentence is a rule this reader does not understand (the
+  // per-unit reader's rule): the base, the first band, the step and its rate — four, no more. A
+  // ceiling ("maximum $500"), a second tier or a range bound beside them refuses rather than being
+  // walked past (PR #522 review: "maximum $500" priced $940; a two-tier label priced $440 for $395).
+  if ((label.match(/\$\s*\d/g) ?? []).length !== 4) return null;
   const num = (s: string): number => Number(s.replace(/,/g, ""));
   let aboveUsd: number, baseUsd: number, stepUsd: number, ratePerStepUsd: number, tail: string;
   const after = LADDER_BASE_AFTER.exec(label);
@@ -4724,6 +4738,9 @@ export interface KwRateFormula {
   /** The rate is charged on the units ABOVE this (0 = on every unit), in `unit`. */
   aboveKw: number;
   unit: "kW" | "kVA" | "W";
+  /** Which system rating the rule is taken on: the one it names, AC for a kVA rule, else DC
+   *  (owner, 2026-12-02). The fee line says which. */
+  rating: "AC" | "DC";
   /** "…or $120, whichever is greater" / "minimum $120": the fee is never below this (#499). */
   minUsd?: number;
   /** "…or $900, whichever is less" / "maximum $900": the fee is never above this. */
@@ -4747,9 +4764,12 @@ export interface KwRateFormula {
 // rule, not a second fee: "$0.02 per watt or $120, whichever is greater" is max($0.02 x W, $120), and
 // pricing it at the $120 (the one number that looks like a fee) under-quotes every job above 6 kW.
 const PER_UNIT_MONEY = String.raw`\$\s*([\d,]*\.?\d+)`;
-const PER_UNIT_UNIT = String.raw`(kw|kva|kilowatts?|watts?|w)\b`;
+// THE UNIT IS A WHOLE WORD (PR #522 review): not followed by a hyphen, more letters, or "hour" —
+// "$10 per W-9 form" priced $80,150 and "$1 per watt-hour" priced $8,000 before this. kWh, watt-hour
+// and watt hour are energy, not a rating; W-9 is a form. Each refuses.
+const PER_UNIT_UNIT = String.raw`(kw|kva|kilowatts?|watts?|w)(?![\w-])(?!\s*-?\s*(?:hours?|hrs?|h)\b)`;
 const PER_UNIT_RATE = String.raw`(?:\/|per|for\s+each|each)\s*(?:(?:additional|add'?l)\s+)?(?:(?:installed|rated|dc|ac)\s+)?${PER_UNIT_UNIT}`;
-const KW_BASE_PLUS_RATE = new RegExp(String.raw`${PER_UNIT_MONEY}\s*(?:for\s+(?:the\s+)?first\s+([\d.]+)\s*(kw|kva)\s*,?\s*)?(?:\+|plus)\s*${PER_UNIT_MONEY}\s*${PER_UNIT_RATE}`, "i");
+const KW_BASE_PLUS_RATE = new RegExp(String.raw`${PER_UNIT_MONEY}\s*(?:for\s+(?:the\s+)?first\s+([\d.]+)\s*(kw|kva)(?![\w-])\s*,?\s*)?(?:\+|plus)\s*${PER_UNIT_MONEY}\s*${PER_UNIT_RATE}`, "i");
 const KW_RATE_ONLY = new RegExp(String.raw`${PER_UNIT_MONEY}\s*${PER_UNIT_RATE}`, "i");
 const WHICHEVER_GREATER = /\bwhichever\s+is\s+(?:the\s+)?(?:greater|higher|more|larger)\b/i;
 const WHICHEVER_LESS = /\bwhichever\s+is\s+(?:the\s+)?(?:less|lesser|lower|smaller)\b/i;
@@ -4765,6 +4785,9 @@ function unitOf(word: string): KwRateFormula["unit"] {
 export function parseKwRateFormula(b: FeeBracket): KwRateFormula | null {
   const label = String(b.label ?? "");
   if (!label) return null;
+  // A RULE FOR ANOTHER SCOPE ("…for commercial", "non-residential") is not this residential filing's
+  // rule, whatever its arithmetic (PR #522 review): refused here, so it can never price a home.
+  if (namesOnlyAnotherScope(label)) return null;
   const num = (s: string) => Number(String(s).replace(/,/g, ""));
   const same = (a: number | undefined) => a != null && Math.abs(a - b.feeUsd) <= 0.005;
   let baseUsd = 0, aboveKw = 0, ratePerKwUsd: number, unit: KwRateFormula["unit"], thresholdPrinted = false;
@@ -4820,8 +4843,14 @@ export function parseKwRateFormula(b: FeeBracket): KwRateFormula | null {
   // the ceiling, or — with no base printed — the rate itself. Anything else is two readings of one
   // schedule that disagree.
   if (!(same(plus ? baseUsd : undefined) || same(minUsd) || same(maxUsd) || (!plus && same(ratePerKwUsd)))) return null;
+  // WHICH RATING (owner, 2026-12-02): the one the rule names; a kVA is an inverter (AC) rating; a rule
+  // naming none is taken on DC. A rule naming both is two rules, and refuses.
+  const namesAc = /\bac\b|\balternating\s+current\b/i.test(label);
+  const namesDc = /\bdc\b|\bdirect\s+current\b/i.test(label);
+  if (namesAc && namesDc) return null;
+  const rating: KwRateFormula["rating"] = namesAc || (unit === "kVA" && !namesDc) ? "AC" : "DC";
   return {
-    baseUsd, ratePerKwUsd, aboveKw, unit, quote: label,
+    baseUsd, ratePerKwUsd, aboveKw, unit, rating, quote: label,
     ...(minUsd != null ? { minUsd } : {}), ...(maxUsd != null ? { maxUsd } : {}),
   };
 }
@@ -5475,16 +5504,15 @@ function unpricedLineCharges(
     if (u.appliesTo && u.appliesTo !== schedule.discipline) continue;
     if (priced.some((c) => c.kind === u.kind)) continue;
     if (u.kind === "surcharge" && (lineHasStateSurcharge || priced.some((c) => /surcharge/.test(c.kind)))) continue;
-    // A SURCHARGE NOTHING SHOWS IS NOT PRESUMED (#499). The strict default used to name a "state /
-    // local surcharge" on every permit filing whatever the state's own record said — so a state
-    // researched "none found" still carried an open line, and every total there read "at least".
-    // A presumed surcharge stands only where something shows one: a cited state record this quote
-    // cannot apply ("unmodeled"), or a paid receipt for this jurisdiction that printed a surcharge.
-    // A state with NO record keeps saying so in the quote's own surcharge notice (not researched),
-    // rather than as a line here. A surcharge a document PRINTS (printed_unpriced / reported) is a
-    // sighting, not a presumption, and is untouched.
+    // A STATE RESEARCHED "NONE FOUND" PRESUMES NO SURCHARGE (#499). The strict default names a "state /
+    // local surcharge" on every permit filing — and used to whatever the state's own record said, so a
+    // state cited as levying none still carried an open line. That case alone drops it: a cited "none"
+    // with no paid receipt for this jurisdiction showing one. A state NOT YET RESEARCHED keeps the
+    // presumed line (strict default, 2026-11-09; any change is the owner's call — PR #522 review): the
+    // quote then reads AT LEAST the priced lines with the line named. A surcharge a document PRINTS
+    // (printed_unpriced / reported) is a sighting, not a presumption, and is untouched.
     if (u.kind === "surcharge" && u.why === "not_found"
-      && surchargeEvidence.stateRule.status !== "unmodeled" && !surchargeEvidence.receiptShowsSurcharge) continue;
+      && surchargeEvidence.stateRule.status === "none" && !surchargeEvidence.receiptShowsSurcharge) continue;
     if (u.kind === "minimum" && (b.ancillaryCharges ?? []).some((c) => c.kind === "minimum")) continue;
     const outside = feeLineKindOutsideTotal(u.kind);
     const name = feeLineKindSpec(u.kind)?.name ?? u.kind;
@@ -5495,7 +5523,9 @@ function unpricedLineCharges(
         : u.kind === "surcharge"
           ? (surchargeEvidence.receiptShowsSurcharge
             ? "a paid receipt for this jurisdiction printed a surcharge line and no document read prices it"
-            : "the state's surcharge record is on file but this quote cannot apply it, and no document read prices it")
+            : surchargeEvidence.stateRule.status === "unmodeled"
+              ? "the state's surcharge record is on file but this quote cannot apply it, and no document read prices it"
+              : "every residential permit filing is presumed to carry it and no document read names it")
           : "every residential permit filing is presumed to carry it and no document read names it";
     out.push({
       label: u.why === "not_found" ? name : u.label,
@@ -5828,6 +5858,9 @@ function serviceFeederCharges(
 function evaluateSchedule(
   schedule: FeeScheduleRecord,
   inputs: { kw: number | null; kwSource: string; valuationUsd: number | null; valuationIsEstimate?: boolean;
+    /** The job's AC and DC ratings, each null when not on file — a per-unit rule is taken on the one it
+     *  names, else DC (owner, 2026-12-02). Required, so no caller silently prices on the wrong one. */
+    kwAc: number | null; kwDc: number | null;
     /** The contract (valuation.resolveContractCost), for a percentage taken "of cost" (#692). Absent = not known. */
     totalCostUsd?: number | null; totalCostIsEstimate?: boolean; track?: FeeTrack; permitPath?: FeePathInput; electricalReviewRequired?: boolean; serviceFeeder?: ServiceLineCounts | null;
     /** The schedule's state's surcharge record (stateFeeRules, #663) — read by the caller, which has

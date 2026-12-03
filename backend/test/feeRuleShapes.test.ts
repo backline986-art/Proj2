@@ -43,16 +43,19 @@ async function main(): Promise<void> {
     else console.log(`ok   - ${name}`);
   };
 
-  // A state with NO surcharge record on file, and one researched as "none found".
-  const STATE = "UT";
+  // The rule shapes are priced in a state researched as "none found" (WY), so a total can resolve; a
+  // state with NO surcharge record (UT) keeps the presumed surcharge line open (strict default, owner
+  // 2026-12-02) and is checked on its own in section 5.
   const NONE_STATE = "WY";
+  const STATE = NONE_STATE;
+  const UNRESEARCHED = "UT";
   db.run(
     `INSERT INTO state_permit_rules (state, family, rule_key, value_json, citation, source_url, confidence, updated_at)
      VALUES (?, 'fee', 'surcharge', ?, 'Synthetic Stat. 1-2-3: no surcharge on permit fees', 'https://legislature.example.gov/1-2-3', 'seeded', ?)`,
     [NONE_STATE, JSON.stringify({ percent: 0, section: "Synthetic Stat. 1-2-3" }), new Date().toISOString()],
   );
   check("0. fixture: UT has no surcharge record, WY is researched 'none'",
-    stateSurchargeRuleFor(db, STATE).status === "not_researched" && stateSurchargeRuleFor(db, NONE_STATE).status === "none");
+    stateSurchargeRuleFor(db, UNRESEARCHED).status === "not_researched" && stateSurchargeRuleFor(db, NONE_STATE).status === "none");
 
   /** A researcher that "opens" one synthetic document into the ledger and reports the permit line
    *  plus whichever charges it names — corroborated against that document as the real one is. */
@@ -80,8 +83,8 @@ async function main(): Promise<void> {
     } as never);
     return getProjectDetail(db, p.project.id).project;
   };
-  const bare = (state: string, ahj: string, acKw: number | null, snapshot: Record<string, unknown> = {}) =>
-    ({ state, ahj, utility: "", systemSizeAcKw: acKw, systemSizeDcKw: acKw, parserSnapshot: snapshot }) as never;
+  const bare = (state: string, ahj: string, acKw: number | null, snapshot: Record<string, unknown> = {}, dcKw: number | null = acKw) =>
+    ({ state, ahj, utility: "", systemSizeAcKw: acKw, systemSizeDcKw: dcKw, parserSnapshot: snapshot }) as never;
 
   // ── 1. ANYTOWN: flat permit + a fixed per-permit administration fee + plan review 65% ──────────
   console.log("\n1. ANYTOWN — flat + fixed per-permit add-on + percent of the permit fee");
@@ -103,7 +106,7 @@ async function main(): Promise<void> {
     !!admin && admin.amountUsd === 20 && !admin.conditional && /Administration fee/.test(admin.matchedLine) && admin.sourceUrl === ANY_URL,
     JSON.stringify(anyRow?.brackets[0]?.ancillaryCharges));
   const anyFee = F.feeForProject(db, bare(STATE, "City of Anytown", 7), "permit");
-  check("1b. Anytown, 7 kW: $60 + $20 + $39 = $119, a TOTAL (no presumed surcharge holds it open in a state with no surcharge record)",
+  check("1b. Anytown, 7 kW: $60 + $20 + $39 = $119, a TOTAL (a state cited as levying no surcharge presumes none)",
     anyFee?.feeUsd === 119, JSON.stringify({ fee: anyFee?.feeUsd, sub: anyFee?.pricedSubtotalUsd, open: anyFee?.unpricedItems, charges: anyFee?.charges.map((c) => [c.kind, c.amountUsd]) }));
   const anyQuote = buildPaymentQuote(db, job(STATE, "City of Anytown", "7"), "permit");
   check("1c. the quote is the schedule's $119 — never the generic $150 estimate",
@@ -221,8 +224,21 @@ async function main(): Promise<void> {
   check("5b. an unpriced PRESUMED line never discards the priced lines: AT LEAST $80.00, the open line named (not the $150 estimate)",
     ov.permitFeeUsd === 80 && ov.permitFeeIsFloor === true && /^AT LEAST \$80\.00/.test(ov.permitFeeBasis) && /Plan review/.test(ov.permitFeeBasis),
     `${ov.permitFeeUsd} ${ov.permitFeeSource} ${ov.permitFeeBasis.slice(0, 300)}`);
-  check("5c. MUST-EXCLUDE: no surcharge line is presumed in a state with no surcharge record",
-    !/surcharge"/i.test(ov.permitFeeBasis.split("not yet priced")[0] ?? ""), ov.permitFeeBasis.slice(0, 300));
+  // A STATE NOT YET RESEARCHED keeps the presumed surcharge line (strict default; owner 2026-12-02):
+  // Anytown's same schedule in UT is AT LEAST $119 with the surcharge named — never the $150 estimate.
+  await research(UNRESEARCHED, "City of Anytown", ANY_URL, ANY_CORPUS,
+    { basis: "flat", brackets: [{ feeUsd: 60, label: "Solar permit" }] },
+    [{ label: "Plan review", kind: "plan_review", percent: 65, percentOf: "of the permit fee", conditional: false, appliesTo: "" }]);
+  const ut = F.feeForProject(db, bare(UNRESEARCHED, "City of Anytown", 7), "permit");
+  check("5c. a state NOT researched keeps the presumed surcharge NAMED: AT LEAST $119, the surcharge the only open line",
+    ut?.feeUsd === null && ut?.pricedSubtotalUsd === 119 && JSON.stringify(ut?.unpricedItems) === JSON.stringify(['"State / local surcharge"'])
+      && ut?.floorOpenItemsPresumed === true,
+    JSON.stringify({ fee: ut?.feeUsd, sub: ut?.pricedSubtotalUsd, open: ut?.unpricedItems }));
+  const utQuote = buildPaymentQuote(db, job(UNRESEARCHED, "City of Anytown", "7"), "permit");
+  check("5c. …and the quote reads AT LEAST $119.00 with the surcharge named, not the $150 estimate",
+    utQuote.permitFeeUsd === 119 && utQuote.permitFeeIsFloor === true && /^AT LEAST \$119\.00/.test(utQuote.permitFeeBasis)
+      && /State \/ local surcharge/.test(utQuote.permitFeeBasis),
+    `${utQuote.permitFeeUsd} ${utQuote.permitFeeSource} ${utQuote.permitFeeBasis.slice(0, 300)}`);
 
   // WHERE SOMETHING SHOWS A SURCHARGE, THE PRESUMED LINE STAYS. (a) a cited state record this quote
   // cannot apply ("unmodeled": it applies to the valuation, not the permit fees).
@@ -239,15 +255,20 @@ async function main(): Promise<void> {
     rv?.feeUsd === null && rv?.pricedSubtotalUsd === 119 && !!rv?.unpricedItems?.includes('"State / local surcharge"') && rv?.floorOpenItemsPresumed === true,
     JSON.stringify({ fee: rv?.feeUsd, sub: rv?.pricedSubtotalUsd, open: rv?.unpricedItems, presumed: rv?.floorOpenItemsPresumed }));
   // (b) a paid receipt for the jurisdiction that printed a surcharge line. Receipts are recorded
-  // through the real writer (recordPaidFeeReceipt); this scratch DB drops the OR record so the
-  // receipt is the only thing showing a surcharge.
+  // through the real writer (recordPaidFeeReceipt, which stamps OR); this scratch DB sets the OR record
+  // to a cited "none", so the receipt is the only thing showing a surcharge.
   const { recordPaidFeeReceipt } = await import("../src/feeReceipts");
   db.run("DELETE FROM state_permit_rules WHERE state = 'OR' AND family = 'fee' AND rule_key = 'surcharge'");
+  db.run(
+    `INSERT INTO state_permit_rules (state, family, rule_key, value_json, citation, source_url, confidence, updated_at)
+     VALUES ('OR', 'fee', 'surcharge', ?, 'Synthetic Stat. 7-8-9: none', 'https://legislature.example.gov/7-8-9', 'seeded', ?)`,
+    [JSON.stringify({ percent: 0, section: "Synthetic Stat. 7-8-9" }), new Date().toISOString()],
+  );
   await research("OR", "City of Receiptville", "https://receiptville.example.test/fees.pdf", ANY_CORPUS.replace("Anytown", "Receiptville"),
     { basis: "flat", brackets: [{ feeUsd: 60, label: "Solar permit" }] },
     [{ label: "Plan review", kind: "plan_review", percent: 65, percentOf: "of the permit fee", conditional: false, appliesTo: "" }]);
   const pre = F.feeForProject(db, bare("OR", "City of Receiptville", 7), "permit");
-  check("5e. before any receipt (no state record): no surcharge presumed, a $119 total", pre?.feeUsd === 119, JSON.stringify({ fee: pre?.feeUsd, open: pre?.unpricedItems }));
+  check("5e. before any receipt (a cited none): no surcharge presumed, a $119 total", pre?.feeUsd === 119, JSON.stringify({ fee: pre?.feeUsd, open: pre?.unpricedItems }));
   recordPaidFeeReceipt(db, {
     jurisdiction: "City of Receiptville", permitNumber: "SYN-1", receiptNumber: "R-1", discipline: "building",
     authorityAmountUsd: 125, processingFeeUsd: 0, totalPaidUsd: 125, paidAt: "2026-11-01",
@@ -259,6 +280,52 @@ async function main(): Promise<void> {
   check("5f. a paid receipt that printed a surcharge line keeps the presumed surcharge, named with why: AT LEAST $119",
     post?.feeUsd === null && post?.pricedSubtotalUsd === 119 && !!surLine && /paid receipt/.test(surLine.reason),
     JSON.stringify({ fee: post?.feeUsd, sub: post?.pricedSubtotalUsd, sur: surLine?.reason }));
+
+  // ── 7. READERS THAT MUST REFUSE (PR #522 review) ──────────────────────────────────────────────
+  console.log("\n7. READER MUST-EXCLUDES");
+  const flatSchedule = { basis: "flat" as const, brackets: [] as never[] };
+  const perUnitRefuses = (label: string, feeUsd: number) => F.parseKwRateFormula({ feeUsd, label }) === null
+    && F.parseFeeRule({ feeUsd, label }, flatSchedule) === null;
+  check("7a. MUST-EXCLUDE: \"$150 plus $10 per W-9 form\" is not a per-watt rule (was $80,150 on 8 kW)", perUnitRefuses("Permit $150 plus $10 per W-9 form", 150));
+  check("7b. MUST-EXCLUDE: \"$1 per watt-hour\" is energy, not a rating (was $8,000 on 8 kW)", perUnitRefuses("Storage permit $1 per watt-hour", 1));
+  check("7c. MUST-EXCLUDE: \"$1 per watt hour\" and \"$0.50 per kWh\" refuse too",
+    perUnitRefuses("Storage permit $1 per watt hour", 1) && perUnitRefuses("Storage permit $0.50 per kWh", 0.5));
+  check("7d. MUST-EXCLUDE: \"$0.25 per watt up to a maximum of $1,000 for commercial\" never prices a residential job",
+    perUnitRefuses("Solar: $0.25 per watt up to a maximum of $1,000 for commercial", 1000)
+      && perUnitRefuses("Non-residential solar: $0.25 per watt, maximum $1,000", 1000));
+  check("7e. a label naming residential work beside another scope still reads ($0.02 per watt, residential and commercial)",
+    F.parseKwRateFormula({ feeUsd: 0.02, label: "Residential and commercial solar: $0.02 per watt" })?.unit === "W");
+  const ladderRefuses = (label: string, feeUsd: number) => F.parseValuationLadder({ feeUsd, label }) === null
+    && F.parseFeeRule({ feeUsd, label }, flatSchedule) === null;
+  check("7f. MUST-EXCLUDE: a ladder sentence with a ceiling it cannot place refuses (was $940 on $90,000; the cap is $500)",
+    ladderRefuses("$50.00 for the first $1,000, plus $10.00 for each additional $1,000 or fraction thereof, maximum $500", 50));
+  check("7g. MUST-EXCLUDE: two tiers in one label refuse (was $440 on $40,000; the second tier gives $395)",
+    ladderRefuses("$1,001 to and including $25,000: $50.00 for the first $1,000 plus $10.00 for each additional $1,000; $290.00 for the first $25,000 plus $7.00 for each additional $1,000", 50));
+  check("7h. MUST-EXCLUDE: a commercial ladder sentence refuses",
+    ladderRefuses("Commercial: first $1,000 = $50.00, each further $1,000 or fraction thereof = $10.00", 50));
+  // Through the evaluator: a commercial-only per-watt rule on a residential job is not priced.
+  await research(STATE, "City of Bizville", "https://bizville.example.test/fees.pdf",
+    ["p1  City of Bizville Fees", "p1  Solar: $0.25 per watt up to a maximum of $1,000 for commercial"].join("\n"),
+    { basis: "flat", brackets: [{ feeUsd: 1000, label: "Solar: $0.25 per watt up to a maximum of $1,000 for commercial" }] });
+  const biz = F.feeForProject(db, bare(STATE, "City of Bizville", 8), "permit");
+  check("7i. MUST-EXCLUDE: that commercial rule on an 8 kW residential job is refused, never $1,000 nor $2,000",
+    biz?.lines[0]?.feeUsd === null, JSON.stringify({ fee: biz?.lines[0]?.feeUsd, reason: biz?.lines[0]?.reason?.slice(0, 160) }));
+
+  // ── 8. WHICH RATING A PER-UNIT RULE IS TAKEN ON (owner, 2026-12-02) ───────────────────────────
+  console.log("\n8. AC / DC");
+  // Sampleville's rule names no rating: DC, said on the line. AC 8 kW, DC 9 kW -> 9,000 W DC -> $180.
+  const dcJob = F.feeForProject(db, bare(STATE, "City of Sampleville", 8, {}, 9), "permit");
+  check("8a. a per-watt rule that names no rating is taken on the DC rating ($180 on 9,000 W DC, not $160 on 8,000 W AC), and the line says DC",
+    dcJob?.lines[0]?.feeUsd === 180 && /9,000 W DC/.test(dcJob?.lines[0]?.bracketLabel ?? ""), JSON.stringify({ fee: dcJob?.lines[0]?.feeUsd, label: dcJob?.lines[0]?.bracketLabel }));
+  const AC_LABEL = "Solar photovoltaic permit: $0.02 per watt AC or $120.00, whichever is greater";
+  await research(STATE, "City of Acton", "https://acton.example.test/fees.pdf", ["p1  City of Acton Fees", `p1  ${AC_LABEL}`].join("\n"),
+    { basis: "flat", brackets: [{ feeUsd: 120, label: AC_LABEL }] });
+  const acJob = F.feeForProject(db, bare(STATE, "City of Acton", 8, {}, 9), "permit");
+  check("8b. a rule that names AC is taken on the AC rating ($160 on 8,000 W AC), and the line says AC",
+    acJob?.lines[0]?.feeUsd === 160 && /8,000 W AC/.test(acJob?.lines[0]?.bracketLabel ?? ""), JSON.stringify({ fee: acJob?.lines[0]?.feeUsd, label: acJob?.lines[0]?.bracketLabel }));
+  const noDc = F.feeForProject(db, bare(STATE, "City of Sampleville", 8, {}, null), "permit");
+  check("8c. MUST-EXCLUDE: a rule taken on DC with no DC rating on file is unpriced, never priced on the AC rating",
+    noDc?.lines[0]?.feeUsd === null && /DC/.test(noDc?.lines[0]?.reason ?? ""), JSON.stringify({ fee: noDc?.lines[0]?.feeUsd, reason: noDc?.lines[0]?.reason?.slice(0, 200) }));
 
   // ── 6. HARD RULE 3: a person-verified fee row is never replaced ────────────────────────────────
   console.log("\n6. PERSON-VERIFIED ROW");
