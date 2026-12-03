@@ -985,6 +985,9 @@ export function evaluateDesignCodeFindings(
    *  installs no array, so the roof / fire-pathway / framing / attachment / rapid-shutdown / module
    *  rules below do not run; the storage facts are required by the reviewer engine instead. */
   scope: JobScope = "pv",
+  /** When the job's permit was filed (the earliest sent permit submission): the code basis is judged
+   *  on that day (#512). Absent = not filed: today. */
+  filedAt?: string,
 ): ReviewerFinding[] {
   const out: ReviewerFinding[] = [];
   const all = designText(project);
@@ -1530,7 +1533,7 @@ export function evaluateDesignCodeFindings(
   // The permit path picks the state minimum ground snow load (prescriptive vs engineered). The
   // operator override decides first, as it does for the path itself (permitPath.resolvePermitPath).
   const designPath = pathWordingScope(str(project, "permitPathOverride")) || pathWordingScope(str(project, "permitPath"));
-  if (ctx) out.push(...evaluateDesignCriteriaFindings(project, ctx, { roofMounted, extraTexts: documentTexts, permitPath: designPath }));
+  if (ctx) out.push(...evaluateDesignCriteriaFindings(project, ctx, { roofMounted, extraTexts: documentTexts, permitPath: designPath, ...(filedAt ? { filedAt } : {}) }));
   // The jurisdiction's LOCAL AMENDMENTS, compared with the plan where research classified them, and
   // listed for a person where it could not (amendmentChecks.ts, #145).
   if (ctx) out.push(...evaluateAmendmentFindings(project, ctx, { extraTexts: documentTexts }));
