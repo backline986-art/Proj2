@@ -76,7 +76,9 @@ export function formatProjectAddress(p: { projectAddress?: string; city?: string
   const parts = [base];
   if (p.city && !base.toLowerCase().includes(p.city.toLowerCase())) parts.push(p.city);
   if (p.state && !new RegExp(`\\b${p.state}\\b`, "i").test(base)) parts.push(p.state);
-  return parts.filter(Boolean).join(", ");
+  // ONE address format on every client page and email: "Bend, OR 97701", never "Bend, OR, 97701"
+  // (the plan-set parser stores the comma before the ZIP).
+  return parts.filter(Boolean).join(", ").replace(/, ([A-Z]{2}), (\d{5}(?:-\d{4})?)$/, ", $1 $2");
 }
 
 let warnedLocalhostBase = false;

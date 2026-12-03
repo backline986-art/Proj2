@@ -129,6 +129,15 @@
     .badge { flex: 0 1 auto; max-width: 100%; align-self: flex-start; font-size: 12px; font-weight: 700; line-height: 1.4; padding: 4px 11px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); color: var(--muted); }
     .badge.good { background: var(--accent); border-color: transparent; color: oklch(32% .08 160); }
     .badge.warn { background: color-mix(in oklab, var(--warning) 18%, var(--surface)); border-color: transparent; color: oklch(38% .12 68); }
+    /* "Your move" (approved, a fee or pickup due): the same solid chip as the tracker's. */
+    .badge.you { background: var(--primary); border-color: transparent; color: oklch(98.4% .003 247.858); }
+    /* Loading: the brand band with placeholder bars. */
+    .skel { height: 14px; border-radius: 999px; background: color-mix(in oklab, var(--ink-text) 14%, transparent); margin: 14px 0 0; max-width: 420px; }
+    .skel.wide { height: 26px; max-width: 520px; }
+    .skel.short { max-width: 240px; }
+    .cta { display: inline-flex; align-items: center; gap: 8px; margin-top: 22px; padding: 10px 18px; border-radius: var(--radius-md); background: var(--ink-primary); color: var(--ink); font-size: 14px; font-weight: 700; text-decoration: none; border: 0; cursor: pointer; font-family: inherit; }
+    .cta:hover { filter: brightness(1.06); }
+    .cta:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--ink), 0 0 0 4px var(--ink-primary); }
 
     /* A reading taken before our current status rules landed. Muted-warning, not alarm: nothing is
        known to be wrong with the filing — we are simply not willing to publish an old reading as
@@ -193,11 +202,14 @@
       <div class="kicker">Project status</div>
     </div>
   </header>
-  <main id="app"><div class="err">Loading status…</div></main>
+  <main id="app"><div class="band band-ink"><div class="inner" role="status" aria-label="Loading status">
+    <p class="eyebrow">Loading</p><div class="skel wide"></div><div class="skel"></div><div class="skel short"></div>
+  </div></div></main>
   <script>
     // Read-only client status page. Fetches the sanitized public payload by the
     // tokenized link — address + status labels only, nothing sensitive.
-    const GOOD = new Set(["issued", "nem_approved", "ready_for_issue", "approved"]);
+    // ready_for_issue is "your move" (a fee or pickup is due), the same solid chip the tracker uses.
+    const GOOD = new Set(["issued", "nem_approved", "approved"]);
     const WARN = new Set(["correction_flagged", "needs_human_review"]);
     // The project's wording comes from the server (d.project.statusText — clientPortal.publicStatusText,
     // the ONE map the per-client tracker reads too). This page used to keep its own copy, which had
@@ -209,12 +221,26 @@
     // "last checked Sep 26, 2026", or — for a filing we have not read yet — "not checked yet".
     // It used to print "last checked —" beside a "Checking…" badge, which reads as a broken page.
     // Statuses before anything has been filed — the same set as portal.html's.
-    const BEFORE_FILING = new Set(["pending", "parsed", "qc_failed", "qc_passed", "ready_to_stage", "awaiting_human_submit", "blocked"]);
+    const BEFORE_FILING = new Set(["pending", "parsed", "qc_failed", "qc_passed", "ready_to_stage", "awaiting_human_submit", "blocked", "waiting_on_designer"]);
     const lastChecked = (iso) => iso ? "last checked " + when(iso) : "not checked yet";
     // A filing our newest check could NOT read says so, never "last checked <today>" (the server's
     // readGap, clientPortal.targetsInReadGap — process review 2026-12-01). Same words as portal.html.
     const checkedLine = (t) => t.readGap === true ? "status being confirmed — our latest check could not read it" : lastChecked(t.lastCheckedAt);
-    const badge = (outcome, label) => `<span class="badge ${GOOD.has(outcome) ? "good" : WARN.has(outcome) ? "warn" : ""}">${esc(label || outcome || "Not checked yet")}</span>`;
+    const badge = (outcome, label) => `<span class="badge ${outcome === "ready_for_issue" ? "you" : GOOD.has(outcome) ? "good" : WARN.has(outcome) ? "warn" : ""}">${esc(label || outcome || "Not checked yet")}</span>`;
+    // A request that never answers ends in the error state, not in "Loading…" forever. (Guarded:
+    // the page's script also runs where there is no AbortSignal, e.g. the tests' harness.)
+    const withTimeout = () => (typeof AbortSignal !== "undefined" && AbortSignal.timeout ? { signal: AbortSignal.timeout(15000) } : {});
+    // A DEAD OR FAILED LINK SAYS SO IN THE HEADLINE, inside the brand band. A 404 is a link that is
+    // not valid; anything else (a 500, a timeout, no connection) is our trouble, and the link is fine.
+    const deadHtml = (eyebrow, title, text, reload) => `
+      <div class="band band-ink">
+        <div class="inner">
+          <p class="eyebrow">${esc(eyebrow)}</p>
+          <h1>${esc(title)}</h1>
+          <p class="lede">${esc(text)}</p>
+          ${reload ? `<div><button class="cta" type="button" onclick="location.reload()">Reload the page</button></div>` : ""}
+        </div>
+      </div>`;
 
     // THE TIMELINE (#497). Every value is escaped, the numbers included: the payload is built from
     // fixed templates server-side (backend/src/clientTimeline.ts), and this page still trusts none
@@ -243,8 +269,10 @@
     async function load() {
       const app = document.getElementById("app");
       const token = new URLSearchParams(location.search).get("token") || "";
+      let res = null;
       try {
-        const res = await fetch(`/api/public/status/${encodeURIComponent(token)}`);
+        if (!token) throw new Error("no token");
+        res = await fetch(`/api/public/status/${encodeURIComponent(token)}`, withTimeout());
         if (!res.ok) throw new Error("not found");
         const d = await res.json();
         // THE BADGE IS A READING, AND A READING IS ONE OF THREE THINGS — NEVER TWO.
@@ -288,14 +316,25 @@
           <div class="track">
             <div class="what">
               <div class="name">${esc(t.label)}</div>
-              <div class="muted">${t.applicationNumber ? "Application " + esc(t.applicationNumber) + " · " : ""}${t.permitNumber ? "Permit " + esc(t.permitNumber) + " · " : ""}${esc(checkedLine(t))}</div>
+              <div class="muted">${t.applicationNumber ? "Application " + esc(t.applicationNumber) + " · " : ""}${t.permitNumber && t.permitNumber !== t.applicationNumber ? "Permit " + esc(t.permitNumber) + " · " : ""}${esc(checkedLine(t))}</div>
             </div>
             ${badge(t.outcome, t.statusLabel)}
             ${readingNote(t, t.statusLabel || t.outcome)}
-          </div>`).join("") || (BEFORE_FILING.has(d.project.status)
-            ? `<div class="empty">Tracking will appear here once the application is submitted.</div>`
+          </div>`).join("")
+          // A required filing with nothing filed yet has no row above but is counted in "2 of 3
+          // filings done": it is listed by name (once anything has been filed).
+          + ((d.tracks || []).length ? (Array.isArray(d.pendingFilings) ? d.pendingFilings : []).map((f) => `
+          <div class="track">
+            <div class="what"><div class="name">${esc(f.label)}</div><div class="muted">No application number yet</div></div>
+            ${badge("", f.detail)}
+          </div>`).join("") : "")
+          || (BEFORE_FILING.has(d.project.status)
+            ? `<div class="empty">Tracking starts once the application is filed.</div>`
             // An Approved or Submitted job with no linked filing must not say it has not been filed.
-            : `<div class="empty">No application number is linked to this project on this page yet.</div>`);
+            : `<div class="empty">Application numbers appear here once the jurisdiction assigns them.</div>`);
+        // Nothing filed and nothing moved yet: one "we are preparing" section, not two big headings
+        // over two cards that each hold one grey line.
+        const fresh = !(d.tracks || []).length && !(d.history || []).length;
         // EVERY LINE NAMES ITS FILING. This card used to render date + status only, so a project
         // with a structural AND an electrical permit produced "Permit issued / In review / Permit
         // issued / In review…" with nothing saying which permit each line was about. The label and
@@ -331,7 +370,11 @@
                 <h2>From filing to permission to operate.</h2>
                 <div class="card"><div class="card-body">${timeline}</div></div>
               </section>` : ""}
-              <section>
+              ${fresh ? `<section>
+                <p class="eyebrow">Next</p>
+                <h2>We are preparing your applications.</h2>
+                <div class="card"><div class="card-body"><div class="empty">Each filing and every status change will show here once the applications go in.</div></div></div>
+              </section>` : `<section>
                 <p class="eyebrow">Applications</p>
                 <h2>Where each filing stands.</h2>
                 <div class="card"><div class="card-body">${tracks}</div></div>
@@ -340,12 +383,21 @@
                 <p class="eyebrow">Recent updates</p>
                 <h2>Everything that has moved so far.</h2>
                 <div class="card"><div class="card-body">${hist}</div></div>
-              </section>
+              </section>`}
               <footer>We update this status as your permit and interconnection move. Reload the page any time for the latest.</footer>
             </div>
           </div>`;
       } catch {
-        app.innerHTML = `<div class="err">This status link isn't valid anymore. Please contact Keelix for an updated link.</div>`;
+        if (!token) {
+          app.innerHTML = deadHtml("Link incomplete", "This link isn't complete.", "Part of the link is missing. Ask your Keelix contact to send it again.", false);
+          document.title = "Link incomplete · Keelix Automation";
+        } else if (res && res.status === 404) {
+          app.innerHTML = deadHtml("Link not valid", "This status link isn't valid.", "It may have been copied only in part, or replaced by a newer link. Ask your Keelix contact for a new one.", false);
+          document.title = "Link not valid · Keelix Automation";
+        } else {
+          app.innerHTML = deadHtml("Not loaded", "We couldn't load this status.", "Your link is fine: this is on our side, or your connection dropped. Reload the page in a minute.", true);
+          document.title = "Not loaded · Keelix Automation";
+        }
       }
     }
     load();

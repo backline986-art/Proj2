@@ -585,7 +585,9 @@ export function getIntakeRequestPublic(db: AppDb, token: string): {
   const columns = perJobColumnAnswers(db, project.id);
   return {
     status: row.status,
-    projectLabel: [project.homeownerName, project.projectAddress].filter(Boolean).join(" — ") || "Solar project",
+    // The same address format as every other client page (clientNotifier.formatProjectAddress):
+    // "Albany, OR 97321", not "Albany, OR, 97321".
+    projectLabel: [project.homeownerName, String(project.projectAddress || "").replace(/, ([A-Z]{2}), (\d{5}(?:-\d{4})?)$/, ", $1 $2")].filter(Boolean).join(" — ") || "Solar project",
     // Required = there is nothing on file yet. A prefilled field is shown but not
     // demanded, which is exactly what submitIntakeRequest enforces — the two must
     // not diverge or a client is blocked on a box that already has a value.
@@ -632,7 +634,12 @@ export function submitIntakeRequest(
     // An email box answered with something that is not an address is refused, before any write;
     // the message names the field and never repeats the answer.
     if (key === "homeownerEmail" && !looksLikeEmail(String(raw))) {
-      throw new HttpError(400, `"${INTAKE_FIELD_LABELS[key]}" must be an email address.`);
+      throw new HttpError(400, "Enter the homeowner’s email address, for example name@example.com.");
+    }
+    // The installed price feeds the permit fee, so "about 30k" is refused: a plain number, with an
+    // optional $ and thousands commas.
+    if (key === "jobValue" && !/^\$?\s*\d{1,3}(?:,?\d{3})*(?:\.\d{1,2})?$/.test(String(raw).trim())) {
+      throw new HttpError(400, "Enter the installed price as a number, for example 31,450.");
     }
     payload[key] = String(raw).trim();
   }

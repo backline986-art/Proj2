@@ -189,7 +189,7 @@ await check("(d0) one of two permits issued reads as such, and the step stays cu
 
 await check("(d) a correction reads in the client's words, never the portal's", () => {
   reading(job.id, permitTarget, "correction_flagged", "Correction Flagged", day(8));
-  assert.equal(step(job.id, "permit_issued").detail, "Correction requested — we are on it");
+  assert.equal(step(job.id, "permit_issued").detail, "Correction requested — being addressed");
 });
 
 reading(job.id, permitTarget, "issued", "Permit Issued", day(2));

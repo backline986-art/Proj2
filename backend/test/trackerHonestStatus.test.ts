@@ -68,7 +68,9 @@ async function renderPage(file: string, payload: unknown): Promise<string> {
   vm.runInContext(`${scripts[0]}\n;globalThis.__rendered = load();`, sandbox, { filename: file });
   await (sandbox as { __rendered?: Promise<void> }).__rendered;
   const out = String(app.innerHTML || "");
-  assert.ok(!/isn't valid/.test(out), `${file} rendered its error state: ${out.slice(0, 300)}`);
+  // Every error state the pages have: a 404 ("isn't valid"), any other failure ("couldn't load"),
+  // a link with no token ("isn't complete").
+  assert.ok(!/isn't valid|couldn't load|isn't complete/.test(out), `${file} rendered its error state: ${out.slice(0, 300)}`);
   return out;
 }
 

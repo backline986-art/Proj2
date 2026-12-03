@@ -101,7 +101,7 @@ function preparingDetail(tracks: TrackProgress[]): string {
 /** The fixed client line for an agency step under review. Correction and fee wording match the
  *  Applications card's (clientPortal.publicCheckLabel), so one job never reads two ways. */
 function reviewDetail(open: TrackProgress[], doneCount: number, total: number, noun: string): string {
-  if (open.some((t) => t.status === "correction")) return "Correction requested — we are on it";
+  if (open.some((t) => t.status === "correction")) return "Correction requested — being addressed";
   if (open.some((t) => t.status === "ready_for_issue")) return READY_FOR_ISSUE_TEXT;
   if (total > 1 && doneCount > 0) return `${doneCount} of ${total} ${noun} issued`;
   return "";
@@ -201,7 +201,7 @@ export function buildClientTimeline(db: AppDb, project: ProjectRecord, now: Date
       at: nemApproved ? nem.doneAt : null,
       start: nem.filedAt,
       ready: nemFiled,
-      detail: nemApproved ? "" : nem.status === "correction" ? "Correction requested — we are on it"
+      detail: nemApproved ? "" : nem.status === "correction" ? "Correction requested — being addressed"
         : nem.status === "ready_for_issue" ? "Approved — fee due" : "",
       typical: nemFiled && !nemApproved ? usualReviewDays(db, { nem: true, state, agency: utility, utility }) : null,
     });
