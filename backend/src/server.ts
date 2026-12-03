@@ -54,7 +54,8 @@ import type { EvidenceTopic } from "./projectEvidence";
 import { createClient, deleteClient, getClient, listClients, updateClient } from "./clients";
 import { enqueueJob, getJob, inFlightJobCount, jobWorkerRunning, listJobs, processNextJob, startJobWorker } from "./jobQueue";
 import { isPublicJobType } from "./publicJobTypes";
-import { createUser, getUserWorkload, listUsers, updateUser, assignProjectToUser } from "./users";
+import { createUser, getUserWorkload, listUsers, updateUser } from "./users";
+import { assignJobs, assignDroppedJob, resolveDropAssignee } from "./jobAssignee";
 import { listBackups, runBackup, startBackupScheduler } from "./backup";
 import { startArtifactRetention } from "./artifactRetention";
 import { startMonitorScheduler } from "./scheduler";
@@ -573,6 +574,15 @@ app.post("/api/projects", (req, res) => {
   // The intake form's "Job class" (#688) rides in the payload; createProject takes it as the
   // class column, never a parser key.
   const created = createProject(db, payload, scope.orgId);
+  // A job a signed-in staff member saves from the Parser is theirs, as a dropped folder is (#432);
+  // `assignTo: "nobody"` on the body leaves it unassigned. No person (API key, sign-in off): nobody.
+  try {
+    const signedIn = AUTH_ENABLED ? currentUser(db, req) : null;
+    const assignee = resolveDropAssignee(db, scope.orgId, signedIn, req.body?.assignTo);
+    if (assignDroppedJob(db, created.project.id, assignee, scope.orgId, staffActorName(req, undefined, "front-end parser"))) {
+      created.project.assignedUserId = assignee;
+    }
+  } catch { /* an unknown assignee never loses the save */ }
   // THE LOCAL PIPELINE RUNS ITSELF from here (operator ruling 2026-09-21): a freshly parsed
   // project queues QC -> doc package -> reviewer gate automatically, stopping cold at
   // ready_to_stage. Staging is still a person's action. After the response, never blocking it.
@@ -3417,14 +3427,33 @@ app.put("/api/users/:id", (req, res) => {
   res.json(updateUser(db, req.params.id, req.body || {}, actor));
 });
 app.get("/api/users/workload", (req, res) => { res.json(getUserWorkload(db, reqOrgFilter(db, req))); });
+// WHO HOLDS A JOB (#432, #435). `take: true` gives it to the signed-in person ("take this job");
+// otherwise `userId` (null/empty = nobody). Taking over someone else's job is never refused (owner,
+// 2026-12-03: "You can just switch jobs"): it is recorded as project.taken_over with both names, and
+// the reply says whose job it was so the page can show it.
 app.post("/api/projects/:id/assign", (req, res) => {
-  const assignee = req.body?.userId ? String(req.body.userId) : null;
-  assignProjectToUser(db, req.params.id, assignee, requestOrg(db, req).id);
-  const assigneeRow = assignee ? db.get<{ name: string; email: string }>("SELECT name, email FROM users WHERE id = ?", [assignee]) : undefined;
-  addAuditLog(db, String(req.params.id), "human", staffActorName(req, undefined, "dashboard"), "project.assigned", {
-    userId: assignee, assignee: assigneeRow ? String(assigneeRow.name || assigneeRow.email || "") : "",
-  });
-  res.json({ ok: true });
+  const me = AUTH_ENABLED ? currentUser(db, req) : null;
+  let assignee: string | null;
+  if (req.body?.take === true) {
+    if (!me) throw new HttpError(400, "Sign in to take a job: \"take this job\" gives it to the signed-in person.");
+    assignee = me.id;
+  } else {
+    assignee = req.body?.userId ? String(req.body.userId) : null;
+  }
+  const [change] = assignJobs(db, [String(req.params.id)], assignee, requestOrg(db, req).id,
+    staffActorName(req, undefined, "dashboard"), req.body?.take === true ? "take" : "picker");
+  res.json({ ok: true, change });
+});
+// BULK ASSIGN (#432): several jobs to one person (or nobody) in one act, one audit row per job that
+// changed. Not under the /api/projects/:id guard's reach (no :id): assignJobs checks EVERY id
+// against the caller's org before writing, and one outside it is a 404 that writes nothing (rule 6).
+app.post("/api/projects/bulk-assign", (req, res) => {
+  const me = AUTH_ENABLED ? currentUser(db, req) : null;
+  const take = req.body?.take === true;
+  if (take && !me) throw new HttpError(400, "Sign in to take jobs.");
+  const assignee = take ? me!.id : (req.body?.userId ? String(req.body.userId) : null);
+  const changes = assignJobs(db, req.body?.projectIds, assignee, requestOrg(db, req).id, staffActorName(req, undefined, "dashboard"), "bulk");
+  res.json({ ok: true, changed: changes.filter((c) => c.kind !== "unchanged").length, changes });
 });
 
 // Customers / leads
@@ -4063,7 +4092,12 @@ app.post("/api/batch-import/job-drop/preview", asyncHandler(async (req, res) => 
 }));
 app.post("/api/batch-import/job-drop/start", asyncHandler(async (req, res) => {
   const { startDrop } = await import("./bulkJobDrop");
-  res.status(201).json(startDrop(db, requestScope(db, req), req.body || {}, currentUser(db, req)?.email || "operator"));
+  // The dropper owns the drop's jobs (#432, owner 2026-12-03): signed in, the person who starts it
+  // is each new job's assignee unless the drop screen says "nobody" (assignTo) or names a colleague.
+  // An API key or sign-in off has no person: nobody is assigned.
+  const signedIn = AUTH_ENABLED ? currentUser(db, req) : null;
+  res.status(201).json(startDrop(db, requestScope(db, req), req.body || {}, signedIn?.email || "operator",
+    (orgId) => resolveDropAssignee(db, orgId, signedIn, (req.body || {}).assignTo)));
 }));
 app.get("/api/batch-import/job-drops", asyncHandler(async (req, res) => {
   const { listBulkDrops } = await import("./bulkJobDrop");

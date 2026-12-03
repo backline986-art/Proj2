@@ -1381,6 +1381,9 @@ body.server-shared [data-track-open-recorder] { display: none !important; }
 .board-card-meta .chip.danger { background: var(--tint-fail); color: var(--ink-fail); }
 .board-card-assignee { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); }
 .board-card-assignee .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.board-card-take { font-size: 11px; font-weight: 600; color: var(--accent, #2563eb); text-decoration: underline; cursor: pointer; }
+.bulk-assign-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 4px; }
+.bulk-pick { margin-right: 6px; vertical-align: middle; }
 
 /* Stack items spaced out */
 .stack > * + * { margin-top: 8px; }

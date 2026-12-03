@@ -59,7 +59,8 @@ import { renderEmail, type EmailContent, type EmailSection } from "./emailLayout
 import { projectSecretValuesById } from "./projectSecrets";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import { usd } from "./feePause";
-import { configuredStaffOrgs, staffAlertChannels, staffDigestHour, type StaffAlertChannels } from "./staffAlertConfig";
+import { configuredStaffOrgs, smtpConfiguredFor, staffAlertChannels, staffDigestHour, type StaffAlertChannels } from "./staffAlertConfig";
+import { jobAlertAssignee } from "./jobAssignee";
 
 export type StaffAlertKind = "run" | "correction" | "status" | "digest" | "unmatched_email" | "unsorted_intake" | "stage_held" | "client_onboarding";
 
@@ -157,11 +158,14 @@ function errorCode(err: unknown): string {
   return String(e?.code || (e?.responseCode ? `SMTP_${e.responseCode}` : e?.name === "AbortError" ? "TIMEOUT" : "ERROR"));
 }
 
-async function deliverToChannels(channels: StaffAlertChannels, subject: string, body: string, html?: string): Promise<{ status: string; detail: string }> {
+/** Where one message's email goes: To, and the shared list copied when To is the assignee. */
+interface EmailRoute { to: string[]; cc: string[] }
+
+async function deliverToChannels(channels: StaffAlertChannels, route: EmailRoute, subject: string, body: string, html?: string): Promise<{ status: string; detail: string }> {
   const results: Array<{ channel: string; ok: boolean; detail: string }> = [];
-  if (channels.emails.length) {
+  if (route.to.length) {
     try {
-      await sendEmail(channels.emails.join(", "), subject, body, [], { html });
+      await sendEmail(route.to.join(", "), subject, body, [], { html, ...(route.cc.length ? { cc: route.cc.join(", ") } : {}) });
       results.push({ channel: "email", ok: true, detail: "sent" });
     } catch (err) {
       results.push({ channel: "email", ok: false, detail: errorCode(err) });
@@ -217,18 +221,40 @@ function claim(db: AppDb, msg: StaffMessage, recipient: string, offStatus: strin
   return rowId;
 }
 
+/**
+ * THE JOB'S PERSON FIRST (#437, owner 2026-12-03: "alerts go to the person that owns them"). An
+ * alert about a job with an assignee is addressed to the assignee, with the org's shared list
+ * (STAFF_ALERT_TO) copied; a job with nobody assigned, and every alert with no job (unmatched
+ * email, unsorted intake, a client's Company setup), goes to the shared list as before.
+ * OFF STAYS OFF: the assignee is added only when this org's alerts are on and the product's SMTP is
+ * configured — a job with an assignee never turns alerts on by itself. The address is a staff
+ * login of the job's own org only (jobAlertAssignee: never a client-side address, rule 6).
+ */
+function emailRoute(db: AppDb, msg: StaffMessage, channels: StaffAlertChannels, on: boolean): EmailRoute {
+  const shared = channels.emails;
+  if (!on || !msg.projectId || !smtpConfiguredFor()) return { to: shared, cc: [] };
+  const assignee = jobAlertAssignee(db, msg.projectId, msg.orgId);
+  if (!assignee) return { to: shared, cc: [] };
+  const lower = assignee.email.toLowerCase();
+  return { to: [assignee.email], cc: shared.filter((e) => e.toLowerCase() !== lower) };
+}
+
 /** Record, then send. Never throws: a delivery problem must never reach the writer that called. */
 async function recordAndSend(db: AppDb, msg: StaffMessage): Promise<void> {
   try {
     const channels = staffAlertChannels(msg.orgId);
-    const recipient = [...channels.emails, ...(channels.webhooks.length ? ["webhook"] : [])].join(", ");
     const on = channels.emails.length > 0 || channels.webhooks.length > 0;
+    const route = emailRoute(db, msg, channels, on);
+    const recipient = [
+      ...(route.cc.length ? [`${route.to.join(", ")} (cc ${route.cc.join(", ")})`] : route.to),
+      ...(channels.webhooks.length ? ["webhook"] : []),
+    ].join(", ");
     // OFF IS RECORDED TOO, once per transition: the table then answers "what would the team have
     // been told" for the weeks before somebody configured it, and turning alerts on later does not
     // replay a backlog of stale transitions.
     const rowId = claim(db, msg, recipient, on ? null : "off");
     if (!rowId || !on) return;
-    const { status, detail } = await deliverToChannels(channels, msg.subject, msg.body, msg.html);
+    const { status, detail } = await deliverToChannels(channels, route, msg.subject, msg.body, msg.html);
     db.run(
       "UPDATE staff_notifications SET delivery_status = ?, delivery_detail = ?, sent_at = ? WHERE id = ?",
       [status, detail, status === "failed" ? null : new Date().toISOString(), rowId],
