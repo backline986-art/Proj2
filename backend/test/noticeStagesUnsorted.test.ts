@@ -140,6 +140,11 @@ await expectRead("a password reset from a platform vendor stays not relevant", V
 await expectRead("a city newsletter from an agency stays not relevant", AGENCY, "City newsletter: spring events", "Join us at the park on Saturday.", { bucket: "spam_irrelevant" });
 await expectRead("a password expiring in 30 days is not a permit expiring", AGENCY, "Your portal password expires in 30 days", "Change it under My Account.", { bucket: "spam_irrelevant" });
 await expectRead("an invoice dated 2026-12-03 from a shop names no record and stays dropped", STRANGER, "Your invoice 2026-12-03", "Thanks for shopping with us.", { bucket: "spam_irrelevant" });
+// Designer, supplier and crew mail from an unknown sender is not an agency notice (Helm's review of #540).
+await expectRead("a spec sheet naming a model number stays not relevant", STRANGER, "Spec sheet", "Here is the spec sheet for the IQ8PLUS-72-2-US solar install at 145 Example St.", { bucket: "spam_irrelevant" });
+await expectRead("a solar quote asking for a time stays not relevant", STRANGER, "Quote", "Your 7.2-kW solar quote is ready. Please provide a time to talk.", { bucket: "spam_irrelevant" });
+await expectRead("a battery order 'approved' stays not relevant", STRANGER, "Order update", "Your battery order has been approved and will ship Monday.", { bucket: "spam_irrelevant" });
+await expectRead("a crew schedule saying 'hold the driveway' stays not relevant", STRANGER, "Install schedule", "Crew arrives 8-10 am for the solar install. Hold the driveway clear.", { bucket: "spam_irrelevant" });
 await check("'Electrical Final Scheduled' is not finaled (no issued or positive reading)", async () => {
   for (const from of [AGENCY, STRANGER]) {
     const r = await read(from, "Electrical Final Scheduled SOL-25-0007", "");

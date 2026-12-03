@@ -1865,10 +1865,11 @@ function withGluedWordsApart(text: string): string {
   return apart === text ? text : `${text}\n${apart}`;
 }
 
-/** A record number as agencies print it: letters and digits joined by a dash, with a digit
- *  ("SOL-25-0007", "24-000123", "BLD23-00001", "APP-112491"). */
+/** A record number as agencies print it: letters and digits joined by a dash, with a run of three
+ *  digits ("SOL-25-0007", "24-000123", "BLD23-00001", "APP-112491"). A model number
+ *  ("IQ8PLUS-72-2-US"), a size ("7.2-kW") or a time ("8-10 am") is not one (Helm's review of #540). */
 // Not a date ("2026-12-03", "12-03-2026") or a phone number ("541-555-0100").
-const MBOX_RECORD_TOKEN = String.raw`(?<![\w-])(?!\d{4}-\d{1,2}-\d{1,2}(?![\w-]))(?!\d{1,2}-\d{1,2}-\d{2,4}(?![\w-]))(?!\d{3}-\d{3}-\d{4}(?![\w-]))(?=[A-Z0-9-]*\d)(?=[A-Z0-9]+-)[A-Z0-9]+(?:-[A-Z0-9]+)+(?![\w-])`;
+const MBOX_RECORD_TOKEN = String.raw`(?<![\w-])(?!\d{4}-\d{1,2}-\d{1,2}(?![\w-]))(?!\d{1,2}-\d{1,2}-\d{2,4}(?![\w-]))(?!\d{3}-\d{3}-\d{4}(?![\w-]))(?=[A-Z0-9-]*\d{3})(?=[A-Z0-9]+-)[A-Z0-9]+(?:-[A-Z0-9]+)+(?![\w-])`;
 const MBOX_RECORD_TOKEN_RE = new RegExp(MBOX_RECORD_TOKEN, "i");
 
 /** CLOSED, with the record itself as what was closed. stopNoticeOf (permitMonitor) wants the noun
@@ -2037,10 +2038,12 @@ function classifyMboxBucket(rawValue: string, rawParts: MboxBucketParts = { askT
   // or a consequence on a clock ("will be cancelled if not submitted in 30 days" is a warning, not a
   // cancellation). After a correction, a fee and an information request, which say what to do.
   if (applicantAction) return { bucket: "applicant_action", workflow: permitOr(workflow), confidence: 0.8 };
-  // A notice about a filing that no rule above reads ("Notice of issuance SOL-25-0007" with no permit
-  // word, a "Hold For Review" with none, any notice from a known sender) goes to a person (#498). An
-  // approval is never guessed from a bare "issuance": a person reads it.
-  if (knownSender || recordNamed || missingInfo || approval) return { bucket: "agency_notice_unsorted", workflow: permitOr(workflow), confidence: 0.6 };
+  // A notice about a filing that no rule above reads goes to a person (#498): any from a known
+  // sender; from an unknown sender only a stage stated about a named record ("Notice of issuance
+  // SOL-25-0007", "SOL-25-0007 HoldForReview"). A bare approval or ask word, or a dashed token alone,
+  // from anyone else (a designer's spec sheet, a supplier's order, a crew's schedule) stays dropped
+  // as on main (Helm's review of #540). An approval is never guessed from a bare "issuance".
+  if (knownSender || heldOrIssued) return { bucket: "agency_notice_unsorted", workflow: permitOr(workflow), confidence: 0.6 };
   if (lower.trim()) return { bucket: "spam_irrelevant", workflow, confidence: 0.75 };
   return { bucket: "spam_irrelevant", workflow: "unknown", confidence: 0.99 };
 }
