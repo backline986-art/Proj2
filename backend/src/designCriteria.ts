@@ -2664,17 +2664,26 @@ function graceWindowFor(ctx: EffectiveCodeContext, asOf: string | undefined): (s
  *  is on file and the day is on or after it; a row with none is "not_recorded" — how long the
  *  previous edition was still accepted is unknown, never read as "ended". Asked like
  *  `graceWindowFor`: the entries of the compared CODE, per family; any family past its date wins. */
-function sunsetFor(ctx: EffectiveCodeContext, asOf: string | undefined): (stated: { code: string; edition: string }) => { state: EditionsInEffect["sunset"]; window: EditionsInEffect | null } {
+function sunsetFor(ctx: EffectiveCodeContext, asOf: string | undefined): (stated: { code: string; edition: string }, rows?: CodeEdition[]) => { state: EditionsInEffect["sunset"]; window: EditionsInEffect | null } {
   const date = String(asOf || new Date().toISOString()).slice(0, 10);
   const entries = ctx.adoptedCodes ?? [];
-  return (stated) => {
+  const rank: Record<EditionsInEffect["sunset"], number> = { none: 0, not_recorded: 1, pending: 2, passed: 3 };
+  return (stated, rows = []) => {
     const code = normCodeToken(stated.code);
     const sameCode = entries.filter((e) => normCodeToken(e.code) === code);
     let best: { state: EditionsInEffect["sunset"]; window: EditionsInEffect | null } = { state: "none", window: null };
-    const rank: Record<EditionsInEffect["sunset"], number> = { none: 0, not_recorded: 1, pending: 2, passed: 3 };
     for (const family of new Set(sameCode.map((e) => codeFamilyOf(e)))) {
       if (!family) continue;
       const window = editionsInEffect(sameCode, family, date);
+      if (rank[window.sunset] > rank[best.state]) best = { state: window.sunset, window };
+    }
+    if (best.state !== "none") return best;
+    // Nothing read by the compared code (a plan's MODEL code against the state code built on it, or a
+    // local code whose family cannot be decided): the profile rows the line was compared with are
+    // read one by one, each as its own family, so a date they record is never hidden.
+    for (const row of rows) {
+      const family = codeFamilyOf(row) ?? "building";
+      const window = editionsInEffect([{ ...row, family }], family, date);
       if (rank[window.sunset] > rank[best.state]) best = { state: window.sunset, window };
     }
     return best;
@@ -3647,17 +3656,22 @@ export function evaluateDesignCriteriaFindings(
   //     more: the defaults are placeholders, not the jurisdiction's adoption.
   //   · a mismatch against a SEEDED profile -> a warning (hard rule 3: research lands seeded,
   //     and a seeded row never blocks; either side may be the stale one).
-  //   · a mismatch against a human-VERIFIED profile -> a blocker, unless the plan prints the
-  //     state's UPCOMING edition, its status reads adopted/filed/effective, and its date is
-  //     between 90 days ahead and 30 days past (a warning naming the date; #124).
+  //   · a mismatch against a human-VERIFIED profile -> a blocker ONLY once the compared edition's
+  //     RECORDED mandatory date has passed on the judging day (#512; owner 2026-12-02). With no
+  //     mandatory date on file the line says the end date is unknown: a warning, never a blocker.
+  //     The judging day is the permit's filing date for a filed job, else today.
+  //   · unless the plan prints the state's UPCOMING edition, its status reads adopted/filed/
+  //     effective, and its date is between 90 days ahead and 30 days past (a warning; #124).
   //   · a plan on the PREVIOUS edition inside a recorded phase-in (effective <= asOf < mandatory,
   //     previous edition on file) -> not a mismatch: a callout naming the mandatory date, on a
-  //     verified or a seeded profile (#216). From the mandatory date on it blocks as above.
+  //     verified or a seeded profile (#216); likewise a plan on the edition still in effect before
+  //     the recorded one took effect (#512). From the mandatory date on it blocks as above.
   //   · a plan NEWER than every edition a VERIFIED profile records for that code (years compared;
   //     anything not a plain year fails closed) -> a warning that asks a person to check the profile,
   //     never a blocker (#597; owner 2026-11-07). The profile lagging an adoption is the usual cause
   //     (#596: Oregon's 2026 OESC against a verified 2023 row), and a plan built to the newer code
-  //     meets the older one. It never writes the profile (hard rule 3). OLDER keeps blocking.
+  //     meets the older one. It never writes the profile (hard rule 3). OLDER blocks past a recorded
+  //     mandatory date (#512).
   //
   // LIKE WITH LIKE. A plan entry is compared with the profile entry of the SAME named code
   // (state code to state code: ORSC with ORSC). Base model codes are compared only when a base
@@ -3725,8 +3739,9 @@ export function evaluateDesignCriteriaFindings(
       // Neither upcoming, nor allowed by a window, nor newer: did a recorded mandatory date end it?
       const sunset = due || grace || planNewer ? null : (() => {
         const own = sunsetOf(compared);
-        if (own.state !== "none" || !graceVia) return own;
-        return sunsetOf(graceVia);
+        if (own.state !== "none") return own;
+        const via = graceVia ? sunsetOf(graceVia) : own;
+        return via.state !== "none" ? via : sunsetOf(compared, rows);
       })();
       const passed = sunset?.state === "passed";
       const before = grace?.status === "previous_in_effect";

@@ -142,6 +142,22 @@ await check("MUST-PASS: a seeded profile stays a warning and its lines say the e
   assert.match(f!.message, /no mandatory date is on file/);
 });
 
+await check("MUST-PASS: a date the compared row records is read even when the code token finds no family row (a model code against the state code built on it; a local code of no known family)", () => {
+  const PAST = { effectiveDate: "2024-01-01", mandatoryDate: "2024-07-01" };
+  const STATE_RC = { code: "ORSC", edition: "2023", title: "Oregon Residential Specialty Code (2023 edition, based on the 2021 IRC)" };
+  const viaBase = basis("2018 IRC", [{ ...STATE_RC, ...PAST }], { asOf: "2026-11-09" });
+  assert.equal(viaBase?.severity, "blocker", viaBase?.message);
+  assert.match(viaBase!.message, /mandatory since 2024-07-01/);
+  const viaBaseNoDate = basis("2018 IRC", [STATE_RC], { asOf: "2026-11-09" });
+  assert.equal(viaBaseNoDate?.severity, "warning", viaBaseNoDate?.message);
+  assert.match(viaBaseNoDate!.message, /no mandatory date is on file/);
+  const local = basis("2020 TOWN OF EXAMPLEFIELD BUILDING CODE", [{ code: "TEBC", edition: "2023", ...PAST }], { asOf: "2026-11-09" });
+  if (local) {
+    assert.equal(local.severity, "blocker", local.message);
+    assert.doesNotMatch(local.message, /records no effective or mandatory date/, "the row's dates are on file: the wording must say so");
+  }
+});
+
 console.log("2. must-exclude");
 
 await check("MUST-EXCLUDE: the same message never appears at two severities", () => {
@@ -210,6 +226,10 @@ await check("MUST-PASS (real write path): a permit marked submitted inside the p
   const after = read();
   assert.equal(after?.severity, "callout", after?.message);
   assert.match(after!.message, /Judged on the filing date, 2026-09-15/);
+  // Nothing else in the report holds the job on the code edition.
+  const otherEditionHolds = buildReviewerReportFor(db, getProjectDetail(db, projectId).project).findings
+    .filter((f) => f.severity === "blocker" && f.id !== BASIS && /\b(editions?|code basis|NEC)\b/i.test(f.title));
+  assert.deepEqual(otherEditionHolds.map((f) => `${f.id}: ${f.title}`), []);
   // An NEM filing is not the permit's filing date.
   assert.ok(requiredTracks(project).includes("nem"), "precondition: the job has an NEM track");
   {
