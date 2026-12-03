@@ -145,7 +145,7 @@ import { recordStagedReview, supersedeStagedReviews, takeStagedReviewCapture } f
 import { saveSubmissionConfirmation } from "./submissionConfirmation";
 import { projectSecretValues, projectSecretValuesById } from "./projectSecrets";
 import { lastUnreadableByTarget, scrubUnreadableReason, UNREADABLE_AUDIT_ACTION } from "./lastUnreadable";
-import { recordTimelineSample, trackForTarget } from "./timelineSamples";
+import { earliestSubmittedAt, recordTimelineSample, trackForTarget } from "./timelineSamples";
 import { buildApplicationDocumentPackage, findApplicationProfile } from "./applicationDocs";
 import { ensurePlanSetSplit } from "./docSplitter";
 import { classifyCorrection, humanizeBucket, humanizeEnum } from "./corrections";
@@ -308,7 +308,12 @@ export function buildReviewerReportFor(db: AppDb, project: ProjectRecord): Revie
   // uses too). A failed read is no answer, which checks the package text exactly as before.
   let inverterUl1741Sb: ReturnType<typeof jobInverterUl1741Sb> = null;
   try { inverterUl1741Sb = jobInverterUl1741Sb(db, project.parserSnapshot as Record<string, unknown>); } catch { inverterUl1741Sb = null; }
-  return buildReviewerReport(project, { planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction });
+  // WHEN THE PERMIT WAS FILED (#512): a filed job's code basis is judged on the day it was filed —
+  // the earliest permit submission a person sent, never the NEM one. A failed read is "not filed",
+  // which judges on today as before.
+  let filedAt: string | null = null;
+  try { filedAt = earliestSubmittedAt(db, project.id, "permit"); } catch { filedAt = null; }
+  return buildReviewerReport(project, { planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction, filedAt });
 }
 
 // WHAT HOLDS THIS FILING: ONE ANSWER (#214). The text report with the cached vision verdicts folded

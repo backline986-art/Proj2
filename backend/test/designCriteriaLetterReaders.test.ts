@@ -53,12 +53,15 @@ const findings = (p: ProjectRecord, over: Partial<JurisdictionCodeProfile>, docs
   evaluateDesignCodeFindings(p, null, buildCodeContext("OR", "City of Testport", profile(over)), [], docs);
 const get = (fs: ReviewerFinding[], id: string): ReviewerFinding | undefined => fs.find((f) => f.id === id);
 
+// #512: a verified mismatch blocks only once the edition's RECORDED mandatory date has passed. These
+// checks use "blocker" as the mark of a SURE reading, so every profile row here carries one long past.
+const PAST = { effectiveDate: "2024-01-01", mandatoryDate: "2024-07-01" };
 // The city's verified editions, in the shape of the live profile.
 const VERIFIED_OR = {
   confidence: "verified" as const, verifiedBy: "operator", verifiedAt: "2026-10-01T00:00:00Z",
   adoptedCodes: [
-    { code: "ORSC", edition: "2023" }, { code: "OSSC", edition: "2025" }, { code: "OESC", edition: "2023" },
-    { code: "OFC", edition: "2025" }, { code: "NEC", edition: "2023" },
+    { code: "ORSC", edition: "2023", ...PAST }, { code: "OSSC", edition: "2025", ...PAST }, { code: "OESC", edition: "2023", ...PAST },
+    { code: "OFC", edition: "2025", ...PAST }, { code: "NEC", edition: "2023", ...PAST },
   ],
 };
 
@@ -222,7 +225,7 @@ const GOV = (s: string): string => `GOVERNING CODES: ${s}`;
  *  The profile's edition is LATER than any plan's (2099): a plan on a newer edition than a verified
  *  profile only warns (#597), so only the older direction tells a sure reading from a weak one. */
 const readings = (text: string): string[] => read(text).codeBasis.map((b) => {
-  const f = get(findings(project({}), { ...VERIFIED_OR, adoptedCodes: [{ code: b.code, edition: "2099" }] }, [{ label: "Structural letter", text }]), BASIS);
+  const f = get(findings(project({}), { ...VERIFIED_OR, adoptedCodes: [{ code: b.code, edition: "2099", family: "building" as const, ...PAST }] }, [{ label: "Structural letter", text }]), BASIS);
   return `${b.code} ${b.edition} ${f?.severity === "blocker" ? "sure" : "weak"}`;
 }).sort();
 
@@ -263,7 +266,7 @@ check("MUST-PASS: a correct LA package against a verified LABC 2023 raises no ba
 // The profile is on a LATER IFC than the plan's 2021 (#597: a newer plan edition only warns), so a
 // blocker here still proves the IFC is read surely and compared, not dropped.
 check("MUST-PASS: the five-code list against a verified IFC 2024 still blocks on the plan's IFC 2021 (the IFC was dropped)", () => {
-  const f = get(findings(project({}), { ...VERIFIED_OR, adoptedCodes: [{ code: "IFC", edition: "2024" }] }, [{ label: "Plan set", text: GOV(STOPWORD_ROWS[2][0]) }]), BASIS);
+  const f = get(findings(project({}), { ...VERIFIED_OR, adoptedCodes: [{ code: "IFC", edition: "2024", ...PAST }] }, [{ label: "Plan set", text: GOV(STOPWORD_ROWS[2][0]) }]), BASIS);
   assert.equal(f?.severity, "blocker", f?.message ?? "no finding");
   assert.match(f!.message, /IFC 2021/);
 });
@@ -275,7 +278,7 @@ for (const [text, want] of COLON_ROWS) {
 }
 
 check("MUST-PASS: 'CODE: SECTION' / 'CODE: ARTICLE' against a verified NEC 2020 blocks on the plan's NEC 2017 (a false negative before)", () => {
-  const f = get(findings(project({}), { ...VERIFIED_OR, adoptedCodes: [{ code: "NEC", edition: "2020" }] }, [{ label: "Plan set", text: GOV(COLON_ROWS[1][0]) }]), BASIS);
+  const f = get(findings(project({}), { ...VERIFIED_OR, adoptedCodes: [{ code: "NEC", edition: "2020", ...PAST }] }, [{ label: "Plan set", text: GOV(COLON_ROWS[1][0]) }]), BASIS);
   assert.equal(f?.severity, "blocker", f?.message ?? "no finding");
 });
 
