@@ -348,8 +348,8 @@ await run("stripUrlsFromModelMemory: email addresses survive whole; URLs and bar
 // ---------------------------------------------------------------------------
 // Save layer (isolated DB)
 // ---------------------------------------------------------------------------
-type KbRow = { portal_url: string; portal_name: string; sources_json: string; notes: string; required_documents_json: string };
-const kbRow = (key: string) => db.get<KbRow>("SELECT portal_url, portal_name, sources_json, notes, required_documents_json FROM permit_utility_knowledge WHERE profile_key = ?", [key])!;
+type KbRow = { portal_url: string; portal_name: string; submission_method: string; sources_json: string; notes: string; required_documents_json: string };
+const kbRow = (key: string) => db.get<KbRow>("SELECT portal_url, portal_name, submission_method, sources_json, notes, required_documents_json FROM permit_utility_knowledge WHERE profile_key = ?", [key])!;
 
 await run("KB save: a model-memory row keeps the AHJ's contact email intact in notes and docs", () => {
   const saved = saveResearchedAhjProfile(db, { state: "ZZ", ahj: "City of Emailville" }, {
@@ -364,8 +364,12 @@ await run("KB save: a model-memory row keeps the AHJ's contact email intact in n
   assert.ok(!/@[;,. ]|@$/.test(row.notes), `dangling "@" in notes: ${row.notes}`);
   assert.ok(!/emailville\.gov\/forms/.test(row.notes), "the bare-domain link must still be stripped");
   assert.ok(row.required_documents_json.includes("building@emailville.gov"), `email mangled in docs: ${row.required_documents_json}`);
-  assert.equal(row.portal_name, "Email: permits@emailville.gov", "an email portalName is kept whole");
-  assert.equal(row.portal_url, "", "a kept email must never be promoted into portal_url");
+  // #500: an "Email: ..." portal name is an uncited filing-method guess, not a portal: it is not stored
+  // as the row's portal name (the method is the per-job lookup's cited record). The address itself
+  // survives intact where the research carried it (notes / docs, above).
+  assert.equal(row.portal_name, "", `an uncited "Email" pseudo-portal was stored: ${row.portal_name}`);
+  assert.equal(row.submission_method, "unknown", "uncited research stores no method");
+  assert.equal(row.portal_url, "", "an email must never be promoted into portal_url");
 });
 
 await run("KB save: model-memory AHJ research stores the marker and NO portal URL (end to end from the aborted call)", async () => {

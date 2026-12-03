@@ -860,7 +860,10 @@ export function isTransientLlmError(err: unknown): boolean {
   // and its message often carries a number that would otherwise read as a server error
   // ("max_tokens 500000 exceeds the limit").
   if (/\bapi_?key\b|unauthorized|authentication|invalid_request|permission|not_found/i.test(m)) return false;
-  return /overloaded|rate.?limit|\b429\b|\b5\d\d\b|timeout|timed out|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|network|fetch failed|stream (error|ended)/i.test(m);
+  // "terminated" / "other side closed" / UND_ERR_SOCKET: undici's errors when the connection closes
+  // part-way through the reply. Seen on two full-plan-set reads in one run (2026-12-03), each lost
+  // to Unsorted because it was not retried.
+  return /overloaded|rate.?limit|\b429\b|\b5\d\d\b|timeout|timed out|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|network|fetch failed|stream (error|ended)|\bterminated\b|other side closed|UND_ERR_SOCKET/i.test(m);
 }
 
 /** Should instrument()'s OWN retry loop re-send this call?

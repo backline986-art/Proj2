@@ -16,7 +16,7 @@
 //
 // KILL TESTS:
 //   K1 read submissions of any status for filedAt (drop `status = 'submitted'`) → (b) fails.
-//   K2 quote typicalDays without the n≥3 rule (read average_timeline_days alone) → (c) fails.
+//   K2 quote typicalDays without the n≥5 rule (read average_timeline_days alone) → (c) fails.
 //   K3 drop the announced-marker check in announceMilestone → (g) fails (a second note).
 //   K4 add "installed" to CLIENT_MILESTONE_EVENTS → (g) fails.
 //   K5 select project_milestones without the project_id filter → (i) fails.
@@ -165,7 +165,8 @@ await check("(b) filed: dated by the sent submission; the review steps are curre
   assert.equal(step(job.id, "installed").state, "upcoming");
 });
 
-await check("(c) the usual days appear only from a measured median of at least 3 filings", () => {
+// #507 (owner ruling 2026-12-03): five of Keelix's own records, not three.
+await check("(c) the usual days appear only from a measured median of at least 5 filings", () => {
   assert.equal(step(job.id, "permit_issued").typicalDays, null, "no history, no figure");
   const key = knowledgeProfileKey({ state: "OR", ahj: "City of Coos Bay", utility: "Pacific Power" });
   const now = new Date().toISOString();
@@ -176,8 +177,12 @@ await check("(c) the usual days appear only from a measured median of at least 3
     [key, now, now, now],
   );
   assert.equal(step(job.id, "permit_issued").typicalDays, null, "two filings were quoted as the usual time");
-  db.run("UPDATE permit_utility_knowledge SET timeline_sample_count = 3 WHERE profile_key = ?", [key]);
+  db.run("UPDATE permit_utility_knowledge SET timeline_sample_count = 4 WHERE profile_key = ?", [key]);
+  assert.equal(step(job.id, "permit_issued").typicalDays, null, "four filings were quoted as the usual time (#507: five)");
+  assert.equal(step(job.id, "permit_issued").noEstimateYet, true, "a current review step with no figure says no estimate yet");
+  db.run("UPDATE permit_utility_knowledge SET timeline_sample_count = 5 WHERE profile_key = ?", [key]);
   assert.equal(step(job.id, "permit_issued").typicalDays, 18);
+  assert.equal(step(job.id, "permit_issued").noEstimateYet, false);
   assert.equal(step(job.id, "permit_filed").typicalDays, null, "a done step carries no usual figure");
 });
 
@@ -189,7 +194,7 @@ await check("(d0) one of two permits issued reads as such, and the step stays cu
 
 await check("(d) a correction reads in the client's words, never the portal's", () => {
   reading(job.id, permitTarget, "correction_flagged", "Correction Flagged", day(8));
-  assert.equal(step(job.id, "permit_issued").detail, "Correction requested — we are on it");
+  assert.equal(step(job.id, "permit_issued").detail, "Correction requested — being addressed");
 });
 
 reading(job.id, permitTarget, "issued", "Permit Issued", day(2));

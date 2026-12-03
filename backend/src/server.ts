@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import express, { type NextFunction, type Request, type Response } from "express";
 import cors from "cors";
+import { notFoundPageHtml } from "./notFoundPage";
 import fs from "node:fs";
 import path from "node:path";
 import { applyStateDirEnvDefaults, dbPath as stateDbPath, learnRunsDir, portalProfilesDir } from "./statePaths";
@@ -15,7 +16,7 @@ import { collectDiagnostics, logErrorBlock, logger, maskPublicTokenPath, request
 import { buildInfo, publicBuildInfo, versionString } from "./buildInfo";
 import { COPYRIGHT_NOTICE, PROVENANCE_ID } from "../../shared/src/provenance";
 import { checkConcurrencyConfig, readConcurrencyConfig } from "./concurrencyConfig";
-import { deleteKnowledgeProfile, findLearnedProfileForProject, retractCorrectionLearning, saveVerifiedAhjProfile, saveVerifiedUtilityProfile } from "./knowledgeBase";
+import { deleteKnowledgeProfile, verifiedFilingFor, retractCorrectionLearning, saveVerifiedAhjProfile, saveVerifiedUtilityProfile } from "./knowledgeBase";
 import {
   listPortalRecipes,
   getPortalRecipe,
@@ -54,7 +55,8 @@ import type { EvidenceTopic } from "./projectEvidence";
 import { createClient, deleteClient, getClient, listClients, updateClient } from "./clients";
 import { enqueueJob, getJob, inFlightJobCount, jobWorkerRunning, listJobs, processNextJob, startJobWorker } from "./jobQueue";
 import { isPublicJobType } from "./publicJobTypes";
-import { createUser, getUserWorkload, listUsers, updateUser, assignProjectToUser } from "./users";
+import { createUser, getUserWorkload, listUsers, updateUser } from "./users";
+import { assignJobs, assignDroppedJob, resolveDropAssignee } from "./jobAssignee";
 import { listBackups, runBackup, startBackupScheduler } from "./backup";
 import { startArtifactRetention } from "./artifactRetention";
 import { startMonitorScheduler } from "./scheduler";
@@ -178,6 +180,9 @@ import {
   syncOperationsPlan,
   updateOperationStep,
   runEmailTracker,
+  listUnmatchedEmails,
+  attachUnmatchedEmail,
+  dismissUnmatchedEmail,
   runProjectWorkflow,
   runPermitChecksNow,
   createRunApproval,
@@ -573,6 +578,15 @@ app.post("/api/projects", (req, res) => {
   // The intake form's "Job class" (#688) rides in the payload; createProject takes it as the
   // class column, never a parser key.
   const created = createProject(db, payload, scope.orgId);
+  // A job a signed-in staff member saves from the Parser is theirs, as a dropped folder is (#432);
+  // `assignTo: "nobody"` on the body leaves it unassigned. No person (API key, sign-in off): nobody.
+  try {
+    const signedIn = AUTH_ENABLED ? currentUser(db, req) : null;
+    const assignee = resolveDropAssignee(db, scope.orgId, signedIn, req.body?.assignTo);
+    if (assignDroppedJob(db, created.project.id, assignee, scope.orgId, staffActorName(req, undefined, "front-end parser"))) {
+      created.project.assignedUserId = assignee;
+    }
+  } catch { /* an unknown assignee never loses the save */ }
   // THE LOCAL PIPELINE RUNS ITSELF from here (operator ruling 2026-09-21): a freshly parsed
   // project queues QC -> doc package -> reviewer gate automatically, stopping cold at
   // ready_to_stage. Staging is still a person's action. After the response, never blocking it.
@@ -1043,7 +1057,7 @@ app.post("/api/projects/:id/find-ahj-form", asyncHandler(async (req, res) => {
       // registry) instead of paying for a second one; the audit says so.
       const { ensureAhjFormsForProject } = await import("./ahjFormAuto");
       const all = await ensureAhjFormsForProject(db, llm, detail.project);
-      ensure = all.results[0] ?? { status: "not_found" as const, message: "No forms needed/found." };
+      ensure = all.results[0] ?? { status: "not_found" as const, message: "No form was found for this jurisdiction, and none is listed as required." };
       additional = all.results.slice(1).map((r) => ({ formType: r.formType, status: r.status, message: r.message }));
       joined = all.joined;
     }
@@ -1080,18 +1094,14 @@ app.get("/api/projects/:id/submittal-email", (req, res) => {
       companyName = client.companyName || client.legalBusinessName || client.dba || "";
     } catch { /* no client */ }
   }
-  // Fold in what the form-finder learned about this AHJ (submission method /
-  // platform), so email-submittal AHJs are detected even when the seeded profile
-  // doesn't say "email" — the learned KB profile does.
-  const learned = findLearnedProfileForProject(
-    db,
-    { state: detail.project.state, ahj: detail.project.ahj, utility: detail.project.utility },
-    { requireDocs: false },
-  );
+  // How this AHJ takes filings is ONE answer (#500): a person-verified KB row's method here, else the
+  // per-job lookup's cited record (buildSubmittalEmailDraft reads permitProcess.citedFilingMethodFor).
+  // An unverified row's method / "Email" pseudo-platform is an uncited research guess and is not read.
+  const verified = verifiedFilingFor(db, detail.project);
   res.json(buildSubmittalEmailDraft(detail.project, {
     companyName,
-    learnedMethod: learned?.submissionMethod || "",
-    learnedPlatform: learned?.portalPlatform || "",
+    learnedMethod: verified.submissionMethod || "",
+    learnedPlatform: verified.portalPlatform || "",
   }));
 });
 
@@ -1808,8 +1818,8 @@ app.get("/api/public/portal/:token", (req, res) => {
 });
 
 // Public (no auth): "Send a new job" on the company's tracking page (clientPortalUpload.ts). Four
-// labelled boxes, one multipart POST; the files run through email intake's own per-job pipeline
-// under the token's client and ITS org (rule 6). Rate-limited per address on top of the per-link
+// labelled boxes, one multipart POST; the files are stored and answered at once, then run through
+// email intake's own per-job pipeline in a background job under the token's client and ITS org (rule 6). Rate-limited per address on top of the per-link
 // daily cap; never cached.
 const portalUploadLimiter = publicRateLimit({ windowMs: 10 * 60_000, max: 60, maxMisses: 20 });
 const portalUploadPublic = [portalUploadLimiter, (_req: Request, res: Response, next: NextFunction) => {
@@ -1852,10 +1862,9 @@ app.post(
       if (!isIntakeSlot(field) || typeof value === "string") continue;
       files.push({ filename: String(value.name || "").slice(0, 200), content: Buffer.from(await value.arrayBuffer()), slot: field });
     }
-    const { page, projectId } = await submitPortalJob(db, token, files);
-    sseBroadcast({ type: "intake_submitted", ...(projectId ? { projectId } : {}), message: page.outcome === "received"
-      ? "A client sent files from their portal page; they are in Email intake, Unsorted."
-      : `A client sent a new job from their portal page: ${page.address}.` });
+    // Answered once the files are stored and the read is queued: the read (and the dashboard event
+    // when it places the job) runs in the background job (clientPortalUpload.runPortalUploadJob).
+    const { page } = submitPortalJob(db, token, files);
     res.json(page);
   }),
 );
@@ -1957,6 +1966,20 @@ app.get("/api/email-tracker", (req, res) => {
 
 app.post("/api/email-tracker/sources", (req, res) => {
   res.status(201).json(configureEmailTrackingSource(db, { ...(req.body || {}), orgId: requestOrg(db, req).id }));
+});
+
+// MAIL THAT MATCHED NO JOB (#474). Rows carry their own org (stamped from the source row); every
+// handler reads through reqOrgFilter and an id outside it is a 404 (unmatchedRowInScope).
+app.get("/api/email-tracker/unmatched", (req, res) => {
+  res.json(listUnmatchedEmails(db, reqOrgFilter(db, req), { status: String(req.query.status || ""), limit: Number(req.query.limit || 100) }));
+});
+app.post("/api/email-tracker/unmatched/:id/attach", asyncHandler(async (req, res) => {
+  const projectId = String((req.body || {}).projectId || "").trim();
+  if (!projectId) throw new HttpError(400, "Choose the job to attach this message to.");
+  res.json(await attachUnmatchedEmail(db, String(req.params.id), projectId, reqOrgFilter(db, req), currentUser(db, req)?.email || "operator"));
+}));
+app.post("/api/email-tracker/unmatched/:id/not-a-job", (req, res) => {
+  res.json(dismissUnmatchedEmail(db, String(req.params.id), reqOrgFilter(db, req), currentUser(db, req)?.email || "operator"));
 });
 
 app.post("/api/email-tracker/run", asyncHandler(async (req, res) => {
@@ -3417,14 +3440,33 @@ app.put("/api/users/:id", (req, res) => {
   res.json(updateUser(db, req.params.id, req.body || {}, actor));
 });
 app.get("/api/users/workload", (req, res) => { res.json(getUserWorkload(db, reqOrgFilter(db, req))); });
+// WHO HOLDS A JOB (#432, #435). `take: true` gives it to the signed-in person ("take this job");
+// otherwise `userId` (null/empty = nobody). Taking over someone else's job is never refused (owner,
+// 2026-12-03: "You can just switch jobs"): it is recorded as project.taken_over with both names, and
+// the reply says whose job it was so the page can show it.
 app.post("/api/projects/:id/assign", (req, res) => {
-  const assignee = req.body?.userId ? String(req.body.userId) : null;
-  assignProjectToUser(db, req.params.id, assignee, requestOrg(db, req).id);
-  const assigneeRow = assignee ? db.get<{ name: string; email: string }>("SELECT name, email FROM users WHERE id = ?", [assignee]) : undefined;
-  addAuditLog(db, String(req.params.id), "human", staffActorName(req, undefined, "dashboard"), "project.assigned", {
-    userId: assignee, assignee: assigneeRow ? String(assigneeRow.name || assigneeRow.email || "") : "",
-  });
-  res.json({ ok: true });
+  const me = AUTH_ENABLED ? currentUser(db, req) : null;
+  let assignee: string | null;
+  if (req.body?.take === true) {
+    if (!me) throw new HttpError(400, "Sign in to take a job: \"take this job\" gives it to the signed-in person.");
+    assignee = me.id;
+  } else {
+    assignee = req.body?.userId ? String(req.body.userId) : null;
+  }
+  const [change] = assignJobs(db, [String(req.params.id)], assignee, requestOrg(db, req).id,
+    staffActorName(req, undefined, "dashboard"), req.body?.take === true ? "take" : "picker");
+  res.json({ ok: true, change });
+});
+// BULK ASSIGN (#432): several jobs to one person (or nobody) in one act, one audit row per job that
+// changed. Not under the /api/projects/:id guard's reach (no :id): assignJobs checks EVERY id
+// against the caller's org before writing, and one outside it is a 404 that writes nothing (rule 6).
+app.post("/api/projects/bulk-assign", (req, res) => {
+  const me = AUTH_ENABLED ? currentUser(db, req) : null;
+  const take = req.body?.take === true;
+  if (take && !me) throw new HttpError(400, "Sign in to take jobs.");
+  const assignee = take ? me!.id : (req.body?.userId ? String(req.body.userId) : null);
+  const changes = assignJobs(db, req.body?.projectIds, assignee, requestOrg(db, req).id, staffActorName(req, undefined, "dashboard"), "bulk");
+  res.json({ ok: true, changed: changes.filter((c) => c.kind !== "unchanged").length, changes });
 });
 
 // Customers / leads
@@ -4063,7 +4105,12 @@ app.post("/api/batch-import/job-drop/preview", asyncHandler(async (req, res) => 
 }));
 app.post("/api/batch-import/job-drop/start", asyncHandler(async (req, res) => {
   const { startDrop } = await import("./bulkJobDrop");
-  res.status(201).json(startDrop(db, requestScope(db, req), req.body || {}, currentUser(db, req)?.email || "operator"));
+  // The dropper owns the drop's jobs (#432, owner 2026-12-03): signed in, the person who starts it
+  // is each new job's assignee unless the drop screen says "nobody" (assignTo) or names a colleague.
+  // An API key or sign-in off has no person: nobody is assigned.
+  const signedIn = AUTH_ENABLED ? currentUser(db, req) : null;
+  res.status(201).json(startDrop(db, requestScope(db, req), req.body || {}, signedIn?.email || "operator",
+    (orgId) => resolveDropAssignee(db, orgId, signedIn, (req.body || {}).assignTo)));
 }));
 app.get("/api/batch-import/job-drops", asyncHandler(async (req, res) => {
   const { listBulkDrops } = await import("./bulkJobDrop");
@@ -5231,7 +5278,10 @@ app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
     err instanceof HttpError
       ? err
       : bodyParserStatus === 413 || bodyParserType === "entity.too.large"
-        ? new HttpError(413, `Upload is too large. For a big .zip of project PDFs, raise BATCH_ZIP_LIMIT in your .env (default 2gb) or unzip it locally and use the "Scan Folder" path instead. For a big .mbox file, paste its full local path and click Import Path.`)
+        // A client's page (/api/public/*) gets client words; the .env advice is for the operator.
+        ? new HttpError(413, /^\/api\/public\//i.test(req.path)
+          ? "That file is too large to send here. Send a smaller PDF or photo."
+          : `Upload is too large. For a big .zip of project PDFs, raise BATCH_ZIP_LIMIT in your .env (default 2gb) or unzip it locally and use the "Scan Folder" path instead. For a big .mbox file, paste its full local path and click Import Path.`)
         : new HttpError(bodyParserStatus && bodyParserStatus >= 400 && bodyParserStatus < 600 ? bodyParserStatus : 500, err instanceof Error ? err.message : "Unknown error.");
   // 5xx are real bugs — print a copy-pasteable block. 4xx are client errors — one line.
   // A tokenized public path logs with its token masked; a client's onboarding answer (a refusal can
@@ -5244,6 +5294,13 @@ app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
   // limited", "rejected the API key") reaches the dashboard as written; the generic line stands in
   // only when no safe message exists (an uncaught Error's message may carry a path or a stack).
   const operatorFacing = err instanceof HttpError && httpError.details?.operatorFacing === true;
+  // A link opened IN A BROWSER that leads nowhere (a mistyped page, an old reviewer-report link)
+  // gets a branded page, not raw JSON. API callers keep the JSON body.
+  if (httpError.status === 404 && req.method === "GET" && (!/^\/api\//i.test(req.path) || /^\/api\/public\/review\//i.test(req.path))
+    && req.accepts(["json", "html"]) === "html") {
+    res.status(404).type("html").send(notFoundPageHtml(/^\/api\/public\/review\//i.test(req.path)));
+    return;
+  }
   res.status(httpError.status).json({
     error: httpError.status >= 500 && !operatorFacing ? "Internal error. Details are in the server log." : httpError.message,
     details: httpError.details,

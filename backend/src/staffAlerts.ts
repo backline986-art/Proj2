@@ -59,7 +59,8 @@ import { renderEmail, type EmailContent, type EmailSection } from "./emailLayout
 import { projectSecretValuesById } from "./projectSecrets";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import { usd } from "./feePause";
-import { configuredStaffOrgs, staffAlertChannels, staffDigestHour, type StaffAlertChannels } from "./staffAlertConfig";
+import { configuredStaffOrgs, smtpConfiguredFor, staffAlertChannels, staffDigestHour, type StaffAlertChannels } from "./staffAlertConfig";
+import { jobAlertAssignee } from "./jobAssignee";
 
 export type StaffAlertKind = "run" | "correction" | "status" | "digest" | "unmatched_email" | "unsorted_intake" | "stage_held" | "client_onboarding";
 
@@ -157,11 +158,14 @@ function errorCode(err: unknown): string {
   return String(e?.code || (e?.responseCode ? `SMTP_${e.responseCode}` : e?.name === "AbortError" ? "TIMEOUT" : "ERROR"));
 }
 
-async function deliverToChannels(channels: StaffAlertChannels, subject: string, body: string, html?: string): Promise<{ status: string; detail: string }> {
+/** Where one message's email goes: To, and the shared list copied when To is the assignee. */
+interface EmailRoute { to: string[]; cc: string[] }
+
+async function deliverToChannels(channels: StaffAlertChannels, route: EmailRoute, subject: string, body: string, html?: string): Promise<{ status: string; detail: string }> {
   const results: Array<{ channel: string; ok: boolean; detail: string }> = [];
-  if (channels.emails.length) {
+  if (route.to.length) {
     try {
-      await sendEmail(channels.emails.join(", "), subject, body, [], { html });
+      await sendEmail(route.to.join(", "), subject, body, [], { html, ...(route.cc.length ? { cc: route.cc.join(", ") } : {}) });
       results.push({ channel: "email", ok: true, detail: "sent" });
     } catch (err) {
       results.push({ channel: "email", ok: false, detail: errorCode(err) });
@@ -217,18 +221,40 @@ function claim(db: AppDb, msg: StaffMessage, recipient: string, offStatus: strin
   return rowId;
 }
 
+/**
+ * THE JOB'S PERSON FIRST (#437, owner 2026-12-03: "alerts go to the person that owns them"). An
+ * alert about a job with an assignee is addressed to the assignee, with the org's shared list
+ * (STAFF_ALERT_TO) copied; a job with nobody assigned, and every alert with no job (unmatched
+ * email, unsorted intake, a client's Company setup), goes to the shared list as before.
+ * OFF STAYS OFF: the assignee is added only when this org's alerts are on and the product's SMTP is
+ * configured — a job with an assignee never turns alerts on by itself. The address is a staff
+ * login of the job's own org only (jobAlertAssignee: never a client-side address, rule 6).
+ */
+function emailRoute(db: AppDb, msg: StaffMessage, channels: StaffAlertChannels, on: boolean): EmailRoute {
+  const shared = channels.emails;
+  if (!on || !msg.projectId || !smtpConfiguredFor()) return { to: shared, cc: [] };
+  const assignee = jobAlertAssignee(db, msg.projectId, msg.orgId);
+  if (!assignee) return { to: shared, cc: [] };
+  const lower = assignee.email.toLowerCase();
+  return { to: [assignee.email], cc: shared.filter((e) => e.toLowerCase() !== lower) };
+}
+
 /** Record, then send. Never throws: a delivery problem must never reach the writer that called. */
 async function recordAndSend(db: AppDb, msg: StaffMessage): Promise<void> {
   try {
     const channels = staffAlertChannels(msg.orgId);
-    const recipient = [...channels.emails, ...(channels.webhooks.length ? ["webhook"] : [])].join(", ");
     const on = channels.emails.length > 0 || channels.webhooks.length > 0;
+    const route = emailRoute(db, msg, channels, on);
+    const recipient = [
+      ...(route.cc.length ? [`${route.to.join(", ")} (cc ${route.cc.join(", ")})`] : route.to),
+      ...(channels.webhooks.length ? ["webhook"] : []),
+    ].join(", ");
     // OFF IS RECORDED TOO, once per transition: the table then answers "what would the team have
     // been told" for the weeks before somebody configured it, and turning alerts on later does not
     // replay a backlog of stale transitions.
     const rowId = claim(db, msg, recipient, on ? null : "off");
     if (!rowId || !on) return;
-    const { status, detail } = await deliverToChannels(channels, msg.subject, msg.body, msg.html);
+    const { status, detail } = await deliverToChannels(channels, route, msg.subject, msg.body, msg.html);
     db.run(
       "UPDATE staff_notifications SET delivery_status = ?, delivery_detail = ?, sent_at = ? WHERE id = ?",
       [status, detail, status === "failed" ? null : new Date().toISOString(), rowId],
@@ -638,7 +664,7 @@ export function localDateKey(now: Date): string {
  */
 export async function buildStaffDigest(db: AppDb, orgId: string, now: Date = new Date()): Promise<StaffEmail & { count: number }> {
   // Dynamic: repository imports this module (the jobQueue/repository circular-import guard).
-  const { getProjectList } = await import("./repository");
+  const { getProjectList, unmatchedWaitingCount } = await import("./repository");
   const items: StaffDigestItem[] = [];
   for (let offset = 0; ; offset += 500) {
     const page = getProjectList(db, { orgId, includeArchived: false, limit: 500, offset, sort: "created_desc" });
@@ -655,14 +681,15 @@ export async function buildStaffDigest(db: AppDb, orgId: string, now: Date = new
     }
     if (page.projects.length < 500) break;
   }
-  return { ...staffDigestEmail(items, now), count: items.length };
+  // #474: mail that matched no job, waiting on a person — this org's own count only (rule 6).
+  return { ...staffDigestEmail(items, now, { unmatchedMail: unmatchedWaitingCount(db, orgId) }), count: items.length };
 }
 
 /** One job on the digest: its address, urgency and the next step's headline (already scrubbed). */
 export interface StaffDigestItem { id: string; address: string; urgency: string; headline: string }
 
 /** The digest message for a list of jobs (pure): most urgent first, grouped, a link per job. */
-export function staffDigestEmail(jobs: StaffDigestItem[], now: Date): StaffEmail {
+export function staffDigestEmail(jobs: StaffDigestItem[], now: Date, extra: { unmatchedMail?: number } = {}): StaffEmail {
   const items = [...jobs].sort((a, b) => (URGENCY_ORDER[a.urgency] ?? 9) - (URGENCY_ORDER[b.urgency] ?? 9) || a.address.localeCompare(b.address));
   const date = localDateKey(now);
   const n = items.length;
@@ -673,6 +700,11 @@ export function staffDigestEmail(jobs: StaffDigestItem[], now: Date): StaffEmail
     const heading = URGENCY_HEADING[it.urgency] ?? sentenceCase(it.urgency.replace(/_/g, " "));
     if (sections.at(-1)?.heading !== heading) sections.push({ heading, items: [] });
     sections.at(-1)!.items!.push({ text: `${it.address}: ${it.headline || "open the project"}`, url: projectLink(it.id), linkLabel: "Open the project" });
+  }
+  // MAIL THAT MATCHED NO JOB (#474): a count and a link, never a sender, subject or address.
+  const unmatched = Math.max(0, Math.floor(Number(extra.unmatchedMail) || 0));
+  if (unmatched) {
+    sections.push({ heading: "Unmatched mail", items: [{ text: `${unmatched} agency or utility email${unmatched === 1 ? "" : "s"} matched no job. Attach each to its job or mark it not a job.`, url: dashboardLink(), linkLabel: "Open the Email tracker" }] });
   }
   return renderStaff(subject, {
     audience: "staff",

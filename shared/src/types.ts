@@ -817,6 +817,10 @@ export interface FeeChargeBreakdown {
    *  `conditional`, which is an open question about THIS filing (is a plan review required at
    *  this size?) and does still hold the total. */
   futureContingent?: boolean;
+  /** AN UNPRICED LINE NOTHING WE READ PRINTS (#499): the strict default expects it on a residential
+   *  permit filing and no document names it. It still holds the total open (amountUsd null), but it
+   *  never sets the priced lines aside for a guess: the quote shows them as AT LEAST beside it. */
+  presumed?: boolean;
   /** Populated when amountUsd is null: why, and what would resolve it. */
   reason: string;
   /** The printed row this charge was matched on, verbatim. "" when there is none. */
@@ -1332,10 +1336,32 @@ export type UtilityRequirementKey =
   | "storage_mode_declaration"
   | "owner_signature"
   | "module_spec"
-  | "inverter_spec";
+  | "inverter_spec"
+  // The package item a utility may ask for besides the plan sheets: photos of the site / equipment.
+  | "site_photos"
+  // THE UTILITY'S INTERCONNECTION RULES (common rejections, owner's list 2026-12-03): facts about what
+  // the utility ACCEPTS, each with a value. Read by the reviewer gate only (utilityInterconnectionRules.ts),
+  // never a QC package item. `accepted` (false = not accepted): meter_collar, line_side_tap,
+  // ringless_meter_base. `limit`: disconnect_distance_ft (feet from the meter), transformer_review_kw (AC
+  // kW above which the utility studies the transformer), meter_clearance_in (inches clear at the meter).
+  // homeowner_email_verification: the utility emails the homeowner to verify after filing.
+  | "meter_collar"
+  | "line_side_tap"
+  | "ringless_meter_base"
+  | "disconnect_distance_ft"
+  | "transformer_review_kw"
+  | "meter_clearance_in"
+  | "homeowner_email_verification";
 export const UTILITY_REQUIREMENT_KEYS: readonly UtilityRequirementKey[] = [
   "account_verification", "meter_photo", "inverter_settings", "inverter_listing_ul1741sb", "one_line",
   "site_plan", "ac_disconnect", "storage_mode_declaration", "owner_signature", "module_spec", "inverter_spec",
+  "site_photos", "meter_collar", "line_side_tap", "ringless_meter_base", "disconnect_distance_ft",
+  "transformer_review_kw", "meter_clearance_in", "homeowner_email_verification",
+];
+/** The interconnection-rule kinds: a value the utility states, never a package item (reviewer gate only). */
+export const UTILITY_INTERCONNECTION_RULE_KEYS: readonly UtilityRequirementKey[] = [
+  "meter_collar", "line_side_tap", "ringless_meter_base", "disconnect_distance_ft",
+  "transformer_review_kw", "meter_clearance_in", "homeowner_email_verification",
 ];
 /** Which gate reads an item: the reviewer gate (reviewerEngine), the QC baseline (baselineRules), or both. */
 export type UtilityRequirementGate = "reviewer" | "qc";
@@ -1372,6 +1398,12 @@ export interface UtilityApplicationRequirement {
   findingId?: string;
   /** Which gates read it. Absent = both. */
   gates?: UtilityRequirementGate[];
+  /** An interconnection rule's number (UTILITY_INTERCONNECTION_RULE_KEYS with a limit): feet, kW or inches.
+   *  Kept only when the quote states that number. */
+  limit?: number;
+  /** An interconnection rule's yes/no: false = the utility does not accept it. Kept as false only when the
+   *  quote negates it ("not accepted", "not permitted", "prohibited"…). */
+  accepted?: boolean;
   /** How the QC baseline reports it when missing. Absent = the generic per-kind wording. */
   qc?: UtilityRequirementQc;
   verifiedBy?: string;
@@ -3330,6 +3362,10 @@ export interface PermitUtilityKnowledgeProfile {
   requiredDocuments: string[];
   averageTimelineDays: number | null;
   timelineSampleCount: number;
+  /** Staff view (#507): this row's turnaround with its basis, filled by the knowledge-base route. */
+  turnaround?: AgencyTurnaround;
+  /** Staff view (#507): the same, in fixed words. */
+  turnaroundLine?: string;
   timelineNotes: string[];
   commonCorrections: CommonCorrectionPattern[];
   projectCount: number;
@@ -3399,6 +3435,12 @@ export type MboxEmailBucket =
   /** A stop for a person (#427): the application withdrawn / cancelled / void, an inspection
    *  failed, or the permit expiring. Never a positive reading. */
   | "stop_notice"
+  /** The agency is waiting on the applicant (#498): "Action Required", "returned to you", "Step
+   *  Blocked". A person checks; never a positive reading. */
+  | "applicant_action"
+  /** An agency, permit-platform or utility notice no rule could sort (#498): a person opens it.
+   *  Never dropped as not relevant, never a positive reading. */
+  | "agency_notice_unsorted"
   | "spam_irrelevant";
 
 export interface MboxExtractedLearningRecord {
@@ -3480,6 +3522,46 @@ export interface EmailProjectMatch {
   createdAt: string;
 }
 
+/** A RECORD NUMBER SEEN IN MAIL (#477): named by an email that was solidly matched to the job.
+ *  Used ONLY to match later mail; never a filed number, a form value or a portal lookup key. Shown
+ *  as "seen in mail from <sender>, <date>", distinct from a number a person typed or a portal read. */
+export interface EmailSeenRecordNumber {
+  number: string;
+  /** "permit" | "nem" when the email's sender or number settled its track; "" otherwise. */
+  track: string;
+  /** The sender's address as the email gave it. */
+  sender: string;
+  /** The email's own date. */
+  seenAt: string;
+}
+
+/** MAIL THAT MATCHED NO JOB (#474): a message the tracker read and attached to nothing, waiting on a
+ *  person to attach it to a job or mark it not a job — and retried when a job gains a record number
+ *  or an address. Org-scoped (rule 6). */
+export interface EmailUnmatchedMessage {
+  id: string;
+  sourceLabel: string;
+  sender: string;
+  subject: string;
+  occurredAt: string;
+  emailBucket: string;
+  workflow: string;
+  /** What the status reading would say ("Correction flagged", "In review"…). */
+  reading: string;
+  /** The identifiers the email names: labelled record numbers and street lines. */
+  identifiers: { recordNumbers: string[]; streetLines: string[] };
+  /** Why it matched no job, in a sentence. */
+  reason: string;
+  /** Jobs it matched equally well (a tie), if any. */
+  candidates: Array<{ projectId: string; label: string }>;
+  status: "waiting" | "attached" | "not_a_job";
+  projectId: string | null;
+  resolvedBy: string;
+  resolvedAt: string;
+  lastTriedAt: string;
+  createdAt: string;
+}
+
 export interface EmailTrackerRunResult {
   sourcesChecked: number;
   messagesScanned: number;
@@ -3488,6 +3570,12 @@ export interface EmailTrackerRunResult {
   correctionsCreated: number;
   skippedDuplicates: number;
   unmatchedMessages: number;
+  /** Of the unmatched: emails two or more jobs matched equally well (#475 / #476) — attached to
+   *  none, each candidate job shown a review item naming the others. Optional: older callers. */
+  ambiguousMessages?: number;
+  /** Waiting unmatched mail (#474) attached on this run's retry because a job gained a number or
+   *  an address. Counted in projectMatches too. Optional: older callers. */
+  retriedAttached?: number;
   sourceErrors: string[];
   matches: EmailProjectMatch[];
 }
@@ -3495,8 +3583,9 @@ export interface EmailTrackerRunResult {
 // EMAIL-IN INTAKE (#489): a job emailed to intake+<client tag>@… (emailIntake.ts).
 /** created = a new project; attached = files added to the client's recent project at the same
  *  address; unsorted = waiting on a person (reason says why); ignored = no attachments at all;
- *  dismissed = a person cleared it from the unsorted list. */
-export type EmailIntakeStatus = "created" | "attached" | "unsorted" | "ignored" | "dismissed";
+ *  dismissed = a person cleared it from the unsorted list; reading = a job a client sent from their
+ *  portal page, stored and queued, whose files a background job (client_portal_upload) is reading now. */
+export type EmailIntakeStatus = "created" | "attached" | "unsorted" | "ignored" | "dismissed" | "reading";
 
 export type EmailIntakeReason =
   | "no_tag" | "unknown_tag" | "ambiguous_tag" | "unknown_sender" | "sender_not_authenticated"
@@ -4097,6 +4186,8 @@ export interface ProjectDetail {
   permitCheckTargets: PermitCheckTarget[];
   permitStatusChecks: PermitStatusCheck[];
   emailProjectMatches: EmailProjectMatch[];
+  /** Record numbers seen in this job's mail (#477) — for matching later mail only. */
+  emailSeenRecordNumbers?: EmailSeenRecordNumber[];
   portalRuns: PortalRun[];
   submissions: SubmissionRecord[];
   auditLogs: AuditLog[];
@@ -4284,13 +4375,47 @@ export interface ClientTimelineStep {
   tookDays: number | null;
   /** Current steps: whole days since the step started, when its start date is known. */
   daysSoFar: number | null;
-  /** Current steps: the MEASURED usual days for this agency (median of at least 3 real filings),
-   *  else null — never a seeded or one-off figure, because a client plans a crew around it. */
+  /** Current steps: the MEASURED usual days for this agency (median of at least 5 of Keelix's own
+   *  timed records, #507), else null — never a seeded, pooled or one-off figure, because a client
+   *  plans a crew around it. */
   typicalDays: number | null;
+  /** Current agency steps with typicalDays: 9 in 10 of those records finished within this many days. */
+  typicalNineInTenDays?: number | null;
+  /** Current agency steps with typicalDays: how many records the figure is from. */
+  typicalRecordCount?: number | null;
+  /** Current agency review steps with no figure: true, so the page says "no estimate yet". */
+  noEstimateYet?: boolean;
 }
 
 export interface ClientTimeline {
   steps: ClientTimelineStep[];
+}
+
+/** One agency turnaround figure from Keelix's own timed records (#507). */
+export interface TurnaroundFigure {
+  count: number;
+  medianDays: number;
+  /** 9 in 10 records finished within this many days. */
+  nineInTenDays: number;
+  /** Share (0..1) finished the same day: an over-the-counter agency reads apart from a reviewed one. */
+  sameDayShare: number;
+}
+
+/** How long an agency usually takes, with its basis (#507, owner ruling 2026-12-03). */
+export interface AgencyTurnaround {
+  /** own = this agency's records, enough to quote a client; own_too_few = its records, too few to
+   *  quote; prior = too few, with a pooled prior from OTHER agencies (staff only, always labelled);
+   *  none = nothing timed anywhere. */
+  basis: "own" | "own_too_few" | "prior" | "none";
+  /** Filed to issued (permit) / approved (utility), this agency only. */
+  firstReview: TurnaroundFigure | null;
+  /** Filed to the first correction, this agency only: never blended into firstReview. */
+  correctionRound: TurnaroundFigure | null;
+  /** Pooled from other agencies with enough records each, one median apiece. Never a client figure. */
+  prior: { agencies: number; typicalDays: number; nineInTenDays: number } | null;
+  /** True only on basis "own": the client may be shown firstReview. */
+  clientMayQuote: boolean;
+  minRecords: number;
 }
 
 export interface PublicProjectStatusPayload {
@@ -4307,8 +4432,17 @@ export interface PublicProjectStatusPayload {
   /** Filed → issued/approved → installed → final → PTO, one row per step (#497). */
   timeline: ClientTimeline;
   tracks: PublicStatusTrack[];
+  /** Required filings that have not gone in yet and so have no row in `tracks` (clientPortal.
+   *  pendingFilingsFor): the "N of M filings done" count names them, so the page lists them too. */
+  pendingFilings?: PublicPendingFiling[];
   history: PublicStatusHistoryEntry[];
   submissions: Array<{ type: string; status: string; submittedAt: string | null }>;
+}
+
+/** A required filing with nothing filed yet: its name and a fixed client line. */
+export interface PublicPendingFiling {
+  label: string;
+  detail: string;
 }
 
 /** Where an extracted value came from — shown to the PM to verify accuracy. */

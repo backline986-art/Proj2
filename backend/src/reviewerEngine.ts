@@ -23,6 +23,8 @@ import type { ParcelJurisdictionReading } from "./parcelJurisdiction";
 import { inverterSettingsByStandingAnswer, type CecUl1741SbAnswer } from "./cecEquipment";
 import type { JobScope } from "../../shared/src/types";
 import { deriveJobScope, jobScopeLabel, scopeHasNewPv, storageFactGaps } from "./jobScope";
+import { billCrossCheckFindings } from "./billCrossChecks";
+import { interconnectionRuleFindings } from "./utilityInterconnectionRules";
 import { billFieldReadOnPlan, billFieldStanding, waitingOnBillMessage, waitingOnBillTitle, type BillFieldName } from "./billFields";
 
 function payload(project: ProjectRecord, key: string): string {
@@ -147,6 +149,9 @@ export function buildReviewerReport(
      *  draft 09, parcelJurisdiction.readParcelJurisdiction — the cache, read only). undefined = not
      *  read here: the profile's callout stands, worded "not checked". */
     parcelJurisdiction?: ParcelJurisdictionReading;
+    /** When the job's permit was FILED (timelineSamples.earliestSubmittedAt, permit track): the code
+     *  basis is judged on that day, not on the day the report is re-read (#512). Absent = not filed. */
+    filedAt?: string | null;
     /** A utility bill or meter photo is on file (billFields.customerBillOnFile, the reader QC and the
      *  gate use, #511). false = none: a missing account / meter number is a wait for the utility
      *  filing (a note), not a blocker. undefined = not read here: an unknown is not reassurance, so a
@@ -168,7 +173,7 @@ export function buildReviewerReport(
   // Valuation, homeowner email/phone and company assignment feed the portal APPLICATION; the
   // standalone gate files nothing and its form has none of those fields.
   if (!standalone) addSubmittalDataFindings(project, findings);
-  findings.push(...evaluateDesignCodeFindings(project, profile, opts.codeContext, opts.uploadedDocTypes ?? [], opts.documentTexts ?? [], opts.structuralCertification ?? null, scope));
+  findings.push(...evaluateDesignCodeFindings(project, profile, opts.codeContext, opts.uploadedDocTypes ?? [], opts.documentTexts ?? [], opts.structuralCertification ?? null, scope, opts.filedAt ?? undefined));
   // The state's own cited rules (#595 PR2): refuse a prescriptive filing the rules send engineered,
   // name the reasons, and cite the state's seal rule on an out-of-state seal.
   if (opts.stateRules?.length) {
@@ -185,9 +190,16 @@ export function buildReviewerReport(
   addPlanSetFindings(project, findings, newArray);
   // The AHJ's array-placement rules (roof pathways, setbacks) are about an array; a storage scope has none.
   if (newArray) addPlacementRuleFindings(project, opts.codeContext, findings, opts.documentTexts ?? []);
-  const utilityAliases = addUtilityFindings(project, findings,
-    opts.utilityRequirements === undefined ? resolveUtilityRequirements(null, project.state, project.utility) : opts.utilityRequirements,
+  const utilityList = opts.utilityRequirements === undefined ? resolveUtilityRequirements(null, project.state, project.utility) : opts.utilityRequirements;
+  const utilityAliases = addUtilityFindings(project, findings, utilityList,
     opts.planSetImageDisconnectRead ?? null, opts.inverterUl1741Sb ?? null, opts.billOnFile);
+  // The application against the customer's bill (account, meter, service address) and a third-party
+  // owner's details: the comparisons the approval sheet makes, said on the review too (billCrossChecks);
+  // then the utility's own interconnection rules (meter collar, line-side tap, disconnect distance, meter
+  // base, transformer, clearance, site photos, email verification), from its requirement record.
+  const packageText = [String(project.parserSnapshot?.planSetExtractedText ?? ""), ...(opts.documentTexts ?? []).map((d) => d.text)].join("\n");
+  if (!standalone) findings.push(...billCrossCheckFindings(project, packageText));
+  if (!standalone) findings.push(...interconnectionRuleFindings(project, utilityList, packageText, opts.uploadedDocTypes ?? []));
   addProfileFindings(project, profile, findings, opts.uploadedDocTypes ?? []);
   addParcelJurisdictionFindings(project, profile, opts.parcelJurisdiction, findings);
   addPermitPathFindings(project, findings);
@@ -1223,6 +1235,16 @@ const REQUIREMENT_WORDS: Record<UtilityRequirementKey, RequirementWords> = {
   owner_signature: genericWords("owner signature"),
   module_spec: genericWords("module spec sheet"),
   inverter_spec: genericWords("inverter spec sheet"),
+  // Not read by this list (no evidence topic): site photos and the interconnection rules are checked by
+  // utilityInterconnectionRules.ts. Worded here for the record's completeness.
+  site_photos: genericWords("site / equipment photos"),
+  meter_collar: genericWords("meter collar rule"),
+  line_side_tap: genericWords("line-side tap rule"),
+  ringless_meter_base: genericWords("ringless meter base rule"),
+  disconnect_distance_ft: genericWords("disconnect distance rule"),
+  transformer_review_kw: genericWords("transformer review rule"),
+  meter_clearance_in: genericWords("meter clearance rule"),
+  homeowner_email_verification: genericWords("homeowner email verification"),
 };
 
 /** The item's citation as the finding shows it — only when its row quotes the source (an uncited item

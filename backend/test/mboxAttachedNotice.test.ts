@@ -201,7 +201,9 @@ const asWritten = [
   { n: 11, mail: "Corrections are required on your solar permit. Please revise the site plan to show the fire setbacks and resubmit. The marked-up plans are attached.", bucket: "permit_correction", example: /Site\/Roof Plan/ },
   { n: 12, mail: "Your solar permit application has been approved and the permit is issued. The permit card is attached.", bucket: "permit_approval", example: null },
   { n: 13, mail: "Additional information is required for your solar permit application: provide the contractor licence number. The owner authorization form is attached.", bucket: "missing_info_request", example: null },
-  { n: 14, mail: "Your solar permit application has been denied. Please see the attached letter.", bucket: null, example: null },
+  // Main dropped this denial as not relevant ("denied" was in no bucket's words); #498 reads it as the
+  // correction the reading classifier makes of "denied". Still read as written, not from the PDF.
+  { n: 14, mail: "Your solar permit application has been denied. Please see the attached letter.", bucket: "permit_correction", example: null },
 ];
 const mRows = asWritten.map((r) => notice(r.n, `RE: job M${r.n}`, r.mail, misleading));
 const mResult = await kb.importMboxKnowledge(db, { orgId: ORG, mboxText: mRows.join("\n"), sourceLabel: "as-written.mbox", defaultState: "OR", defaultAhj: "City of Testville" }, { enrich });
@@ -222,7 +224,7 @@ for (const r of asWritten) {
 }
 await check("M5 MUST-PASS: a relearn reads the four as main does (no bucket change, the correction kept)", async () => {
   const r = await kb.relearnMboxKnowledge(db, { orgId: ORG, mboxText: mRows.join("\n") });
-  assert.equal(r.matched, 3, JSON.stringify(r));
+  assert.equal(r.matched, 4, JSON.stringify(r)); // M14's denial is learned now (#498): it was 3 on main
   assert.equal(r.bucketChanged, 0, JSON.stringify(r));
   assert.ok(hfe().some((h) => h.sample.includes("job M11") && /Site\/Roof Plan/.test(h.root_cause)), JSON.stringify(hfe()));
 });

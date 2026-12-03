@@ -49,7 +49,8 @@ CP.saveVerifiedCodeProfile(db, {
   key: "", state: ST, ahj: "", confidence: "verified",
   adoptedCodes: [
     { code: "IRC", edition: "2021", sourceUrl: STATE_URL },
-    { code: "NEC", edition: "2023", sourceUrl: STATE_URL },
+    // A mandatory date long past (#512): an older plan edition blocks only once one is on record.
+    { code: "NEC", edition: "2023", sourceUrl: STATE_URL, effectiveDate: "2024-01-01", mandatoryDate: "2024-07-01" },
     { code: "IFC", edition: "2021", sourceUrl: STATE_URL },
   ],
   amendments: [], designCriteria: {}, prescriptive: {}, fireSetbacks: [], citations: [], updatedAt: "",

@@ -6,6 +6,8 @@ import type {
   CorrectionReadingOrigin,
   CorrectionRecord,
   EmailProjectMatch,
+  EmailSeenRecordNumber,
+  EmailUnmatchedMessage,
   EmailTrackerRunResult,
   EmailTrackingSource,
   HistoricalFailureReport,
@@ -88,7 +90,7 @@ import { learnRecordNumberFormat, findCompleteRecipeForProject, findAnyRecipeFor
 import { notServedVerdictInResult } from "../../shared/src/portalNotServed";
 import { notifyClientOfStatusChange, shouldNotifyClient } from "./clientNotifier";
 import { notifyClientOfFiling } from "./clientFilingUpdate";
-import { alertStaffOnCorrection, alertStaffOnRunOutcome, alertStaffOnStageHeld, alertStaffOnStatusChange, alertStaffOnUnmatchedCorrectionEmail } from "./staffAlerts";
+import { alertStaffOnCorrection, alertStaffOnRunOutcome, alertStaffOnStageHeld, alertStaffOnStatusChange, alertStaffOnUnmatchedCorrectionEmail, senderDomain } from "./staffAlerts";
 import { installerHandoffNoteBody, sendInstallerHandoff } from "./installerHandoff";
 // detectPlatform moved with the target INSERT into submittalTracks.ts's ensureCheckTarget; the
 // card's Edit (updatePermitCheckTarget) re-detects with the same function when the URL changes.
@@ -144,13 +146,15 @@ import { recordStagedReview, supersedeStagedReviews, takeStagedReviewCapture } f
 import { saveSubmissionConfirmation } from "./submissionConfirmation";
 import { projectSecretValues, projectSecretValuesById } from "./projectSecrets";
 import { lastUnreadableByTarget, scrubUnreadableReason, UNREADABLE_AUDIT_ACTION } from "./lastUnreadable";
-import { recordTimelineSample, trackForTarget } from "./timelineSamples";
+import { earliestSubmittedAt, recordTimelineSample, trackForTarget } from "./timelineSamples";
+import { turnaroundForProfiles, turnaroundStaffLine } from "./agencyEstimate";
 import { buildApplicationDocumentPackage, findApplicationProfile } from "./applicationDocs";
 import { ensurePlanSetSplit } from "./docSplitter";
 import { classifyCorrection, humanizeBucket, humanizeEnum } from "./corrections";
 import { extractCorrectionFromPage } from "./correctionExtract";
 import { parseCorrectionProposals, attachJurisdictionProposals } from "./correctionAgent";
 import type { AppDb } from "./db";
+import { carriesRecordNumber, isDistinctiveNumber, isOfficeStreetLine, labelledRecordNumbers, mayKeepNumbersFrom, readStreetLine, senderTrack, streetLinesIn } from "./emailMatch";
 import { DEFAULT_ORG_ID } from "./db";
 import { memoRead, withReadMemo } from "./readMemo";
 import { HttpError } from "./httpError";
@@ -175,7 +179,9 @@ import {
   importMboxKnowledgeFromFile,
   type MboxImportOptions,
   classifyMboxMessages,
+  knowledgePortalHosts,
   emailAsksForInformation,
+  emailOwesOrWarns,
   MBOX_RECEIPT_STATUS_LABEL,
   redactEmailText,
   isVerifiedKnowledge,
@@ -306,11 +312,16 @@ export function buildReviewerReportFor(db: AppDb, project: ProjectRecord): Revie
   // uses too). A failed read is no answer, which checks the package text exactly as before.
   let inverterUl1741Sb: ReturnType<typeof jobInverterUl1741Sb> = null;
   try { inverterUl1741Sb = jobInverterUl1741Sb(db, project.parserSnapshot as Record<string, unknown>); } catch { inverterUl1741Sb = null; }
+  // WHEN THE PERMIT WAS FILED (#512): a filed job's code basis is judged on the day it was filed —
+  // the earliest permit submission a person sent, never the NEM one. A failed read is "not filed",
+  // which judges on today as before.
+  let filedAt: string | null = null;
+  try { filedAt = earliestSubmittedAt(db, project.id, "permit"); } catch { filedAt = null; }
   // Whether the customer's bill / meter photo is on file (#511): the account / meter number missing
   // with none on file is a wait for the utility filing, not a blocker — the one reader QC and the gate use.
   let billOnFile: boolean | undefined;
   try { billOnFile = customerBillOnFile(db, project.id); } catch { billOnFile = undefined; }
-  return buildReviewerReport(project, { billOnFile, planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction });
+  return buildReviewerReport(project, { billOnFile, planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction, filedAt });
 }
 
 // WHAT HOLDS THIS FILING: ONE ANSWER (#214). The text report with the cached vision verdicts folded
@@ -1353,7 +1364,7 @@ const FEE_REQUESTED_LABEL = "Fee requested";
 
 function outcomeFromEmailBucket(bucket: EmailProjectMatch["emailBucket"]): PermitCheckOutcome {
   if (bucket === "permit_correction" || bucket === "nem_correction" || bucket === "missing_info_request") return "correction_flagged";
-  if (bucket === "fee_request" || bucket === "stop_notice") return "needs_human_review";
+  if (bucket === "fee_request" || bucket === "stop_notice" || bucket === "applicant_action" || bucket === "agency_notice_unsorted") return "needs_human_review";
   if (bucket === "permit_approval" || bucket === "nem_approval" || bucket === "inspection_final_notice") return "ready_for_issue";
   return "no_change";
 }
@@ -1603,6 +1614,7 @@ export function getProjectDetail(db: AppDb, projectId: string): ProjectDetail {
     emailProjectMatches: db
       .query<Row>("SELECT * FROM email_project_matches WHERE project_id = ? ORDER BY created_at DESC LIMIT 50", [projectId])
       .map(mapEmailProjectMatch),
+    emailSeenRecordNumbers: emailSeenRecordNumbersFor(db, projectId),
     portalRuns: withHandFixes(db, projectId, db.query<Row>("SELECT * FROM portal_runs WHERE project_id = ? ORDER BY started_at DESC", [projectId]).map(mapPortalRun)),
     submissions: db.query<Row>("SELECT * FROM submissions WHERE project_id = ? ORDER BY created_at DESC", [projectId]).map(mapSubmission),
     auditLogs: db.query<Row>("SELECT * FROM audit_logs WHERE project_id = ? ORDER BY created_at DESC LIMIT 100", [projectId]).map(mapAudit),
@@ -1651,6 +1663,10 @@ export function deleteProject(db: AppDb, projectId: string, deletedBy = "dashboa
 
   db.transaction(() => {
     db.run("DELETE FROM email_project_matches WHERE project_id = ?", [projectId]);
+    // Record numbers seen in this project's mail (migration v96, #477) carry the same FK.
+    db.run("DELETE FROM email_seen_record_numbers WHERE project_id = ?", [projectId]);
+    // Unmatched mail a person attached to this project (#474) keeps its row, pointing at nothing.
+    db.run("UPDATE email_unmatched_messages SET project_id = NULL WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM permit_status_checks WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM permit_check_targets WHERE project_id = ?", [projectId]);
     // A run's held hand fixes (migration v91) go with the run (they also cascade on its FK).
@@ -1760,7 +1776,15 @@ export function isCriticalReviewItem(item: { status: string; fieldName: string; 
 }
 
 export function getKnowledgeBase(db: AppDb): { profiles: PermitUtilityKnowledgeProfile[] } {
-  return { profiles: listKnowledgeProfiles(db) };
+  const profiles = listKnowledgeProfiles(db);
+  // Staff see each row's turnaround with its basis (#507): own records, too few, or a labelled prior.
+  const turnaround = turnaroundForProfiles(db, profiles);
+  return {
+    profiles: profiles.map((p) => {
+      const t = turnaround.get(p.profileKey);
+      return t ? { ...p, turnaround: t, turnaroundLine: turnaroundStaffLine(t) } : p;
+    }),
+  };
 }
 
 interface OperationStepDraft {
@@ -4506,7 +4530,7 @@ function timelineSeverityForPermit(outcome: PermitCheckOutcome): ProjectTimeline
 
 function timelineSeverityForEmail(bucket: EmailProjectMatch["emailBucket"]): ProjectTimelineEvent["severity"] {
   if (bucket === "permit_correction" || bucket === "nem_correction" || bucket === "stop_notice") return "blocker";
-  if (bucket === "missing_info_request" || bucket === "fee_request") return "warning";
+  if (bucket === "missing_info_request" || bucket === "fee_request" || bucket === "applicant_action" || bucket === "agency_notice_unsorted") return "warning";
   if (bucket === "permit_approval" || bucket === "nem_approval" || bucket === "inspection_final_notice") return "pass";
   return "info";
 }
@@ -4777,8 +4801,12 @@ export function getProjectTimelineReport(db: AppDb, projectId: string): ProjectT
   };
 }
 
-export function getEmailTrackerStatus(db: AppDb, orgId: string | null = DEFAULT_ORG_ID): { sources: EmailTrackingSource[]; recentMatches: EmailProjectMatch[] } {
+export function getEmailTrackerStatus(db: AppDb, orgId: string | null = DEFAULT_ORG_ID): { sources: EmailTrackingSource[]; recentMatches: EmailProjectMatch[]; unmatched: EmailUnmatchedMessage[]; unmatchedWaiting: number } {
+  const unmatched = listUnmatchedEmails(db, orgId, { limit: 100 });
   return {
+    // #474: mail that matched no job, waiting on a person — the org's own rows only.
+    unmatched: unmatched.messages,
+    unmatchedWaiting: unmatched.waiting,
     sources: (orgId
       ? db.query<Row>("SELECT * FROM email_tracking_sources WHERE org_id = ? ORDER BY active DESC, updated_at DESC", [orgId])
       : db.query<Row>("SELECT * FROM email_tracking_sources ORDER BY active DESC, updated_at DESC"))
@@ -4800,7 +4828,7 @@ export function getEmailTrackerStatus(db: AppDb, orgId: string | null = DEFAULT_
 export function configureEmailTrackingSource(
   db: AppDb,
   input: { filePath?: string; label?: string; defaultState?: string; defaultAhj?: string; defaultUtility?: string; active?: boolean; orgId?: string },
-): { sources: EmailTrackingSource[]; recentMatches: EmailProjectMatch[] } {
+): ReturnType<typeof getEmailTrackerStatus> {
   const filePath = path.resolve(String(input.filePath || "").trim());
   if (!String(input.filePath || "").trim()) throw new HttpError(400, "MBOX watch path is required.");
   const label = text(input.label) || path.basename(filePath) || "Watched MBOX";
@@ -4851,15 +4879,93 @@ function containsIdentifier(raw: string, value: string): boolean {
   return needle.length >= 5 && compactAlnum(raw).includes(needle);
 }
 
-function trackingNumbersForProject(db: AppDb, projectId: string): string[] {
+/** A RECORD NUMBER THE EMAIL MATCHER MAY PLACE MAIL BY, with the track it belongs to: the job's own
+ *  (a filing target's or a submission's — what a person typed or a portal run read) and, after them,
+ *  one seen in the job's earlier mail (#477, email_seen_record_numbers). The seen ones are read HERE
+ *  ONLY: no form, lookup, poll or filing reads that table. */
+interface EmailMatchNumber { number: string; key: string; track: TrackKind | null; seenInMail: boolean }
+
+/** EVERY RECORD NUMBER OF THE ORG'S JOBS, read once per email: `byProject` — each job's numbers in
+ *  the order above (own first, seen in mail after, de-duplicated); `holders` — which jobs hold each
+ *  number (compared without separators). A number two jobs hold places neither (#476) and is never
+ *  kept for a third (#477). */
+function orgRecordNumbers(db: AppDb, orgId: string): { byProject: Map<string, EmailMatchNumber[]>; holders: Map<string, Set<string>> } {
+  const byProject = new Map<string, EmailMatchNumber[]>();
+  const holders = new Map<string, Set<string>>();
+  const add = (projectId: string, number: string, track: TrackKind | null, seenInMail: boolean): void => {
+    const key = compactAlnum(number);
+    if (key.length < 4) return;
+    const set = holders.get(key) ?? new Set<string>();
+    set.add(projectId);
+    holders.set(key, set);
+    const list = byProject.get(projectId) ?? [];
+    if (!list.some((n) => n.key === key)) list.push({ number, key, track, seenInMail });
+    byProject.set(projectId, list);
+  };
+  for (const row of db.query<Row>("SELECT t.project_id, t.application_number, t.permit_number, t.target_type, t.permit_type FROM permit_check_targets t JOIN projects p ON p.id = t.project_id WHERE p.org_id = ?", [orgId])) {
+    const track = trackKind(text(row.target_type), text(row.permit_type));
+    add(text(row.project_id), text(row.application_number), track, false);
+    add(text(row.project_id), text(row.permit_number), track, false);
+  }
+  for (const row of db.query<Row>("SELECT u.project_id, u.application_number, u.permit_number, u.submission_type, u.permit_type FROM submissions u JOIN projects p ON p.id = u.project_id WHERE p.org_id = ?", [orgId])) {
+    const track: TrackKind = text(row.submission_type) === "interconnection" || text(row.permit_type) === "nem" ? "nem" : "permit";
+    add(text(row.project_id), text(row.application_number), track, false);
+    add(text(row.project_id), text(row.permit_number), track, false);
+  }
+  // Seen in mail LAST, so a job's own number (and its track) wins a tie of the same key.
+  for (const row of db.query<Row>("SELECT s.project_id, s.number, s.track FROM email_seen_record_numbers s JOIN projects p ON p.id = s.project_id WHERE p.org_id = ? ORDER BY s.created_at", [orgId])) {
+    const track = text(row.track);
+    add(text(row.project_id), text(row.number), track === "nem" || track === "permit" ? track : null, true);
+  }
+  return { byProject, holders };
+}
+
+/** The record numbers seen in this job's mail, for the project page (#477). */
+function emailSeenRecordNumbersFor(db: AppDb, projectId: string): EmailSeenRecordNumber[] {
   return db
-    .query<Row>(
-      `SELECT application_number, permit_number FROM permit_check_targets WHERE project_id = ?
-       UNION ALL
-       SELECT application_number, permit_number FROM submissions WHERE project_id = ?`,
-      [projectId, projectId],
-    )
-    .flatMap((row) => [text(row.application_number), text(row.permit_number)])
+    .query<Row>("SELECT number, track, sender, seen_at FROM email_seen_record_numbers WHERE project_id = ? ORDER BY created_at DESC LIMIT 20", [projectId])
+    .map((row) => ({ number: text(row.number), track: text(row.track), sender: text(row.sender), seenAt: text(row.seen_at) }));
+}
+
+/**
+ * KEEP THE RECORD NUMBERS A SOLIDLY MATCHED EMAIL NAMES (#477, owner ruling 2026-12-03 15:51Z: "Yes").
+ * Called only for a match the matcher calls solid — the job's street line plus a second detail, never
+ * a tie, never a number-only or a thread-only placing — so a wrong first match cannot seed later ones
+ * (#475). A number is kept only when it is labelled as a record ("Permit #…", "Record …"; never an
+ * invoice, inspection, receipt or request number), is not already the job's own, and no other job in
+ * the org holds it (own or seen): one number placing two jobs would place neither. Kept for MATCHING
+ * MAIL ONLY: it never replaces or fills the filing's own number (permit_check_targets / submissions
+ * stay as a person or a portal left them), never fills a form or a portal lookup. Returns what it kept.
+ */
+function keepEmailSeenRecordNumbers(
+  db: AppDb,
+  input: { projectId: string; orgId: string; raw: string; from: string; seenAt: string; signature: string; track: TrackKind | null },
+): string[] {
+  const { byProject, holders } = orgRecordNumbers(db, input.orgId);
+  const own = new Set((byProject.get(input.projectId) ?? []).map((n) => n.key));
+  const kept: string[] = [];
+  for (const number of labelledRecordNumbers(input.raw).slice(0, 4)) {
+    const key = compactAlnum(number);
+    if (own.has(key)) continue;
+    if ([...(holders.get(key) ?? [])].some((projectId) => projectId !== input.projectId)) continue;
+    const sender = (input.from.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0] || input.from).slice(0, 200);
+    db.run(
+      `INSERT OR IGNORE INTO email_seen_record_numbers (id, project_id, number, number_key, track, sender, seen_at, source_signature, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id(), input.projectId, number.slice(0, 80), key, input.track ?? "", sender, input.seenAt, input.signature, nowIso()],
+    );
+    own.add(key);
+    kept.push(number);
+  }
+  return kept;
+}
+
+/** The street lines of the filer's own offices in this org (the clients' business addresses): every
+ *  signature block carries one, so it is never read as a job's site (#475). */
+function officeStreetLines(db: AppDb, orgId: string): string[] {
+  return db
+    .query<Row>("SELECT business_address FROM clients WHERE org_id = ? AND business_address != ''", [orgId])
+    .map((row) => text(row.business_address))
     .filter(Boolean);
 }
 
@@ -4905,6 +5011,21 @@ function extractTrackingNumber(raw: string, labels: RegExp[]): string {
   return "";
 }
 
+/** A placed email: the job, how sure, why — and what the track and the #477 keep read from it. */
+interface EmailProjectPlacement {
+  project: ProjectRecord;
+  confidence: number;
+  reason: string;
+  /** The track of the record number that placed it (#478: the number's track speaks first), or null. */
+  numberTrack: TrackKind | null;
+  /** The job's street line plus a second detail, and no tie (#477: only then is a number kept). */
+  solid: boolean;
+}
+
+/** The bar a placement must reach. A street line alone (55) reaches it; so does a distinctive record
+ *  number (100). A short or digit-only number (45) needs a second agreeing fact. */
+const EMAIL_MATCH_BAR = 55;
+
 /**
  * Find the project an inbound tracked email belongs to.
  *
@@ -4918,74 +5039,187 @@ function extractTrackingNumber(raw: string, labels: RegExp[]): string {
  *
  * Scope comes from the SOURCE ROW, never from a caller-supplied argument, so a caller
  * cannot widen it. clientId only ever NARROWS within the org.
+ *
+ * WHAT COUNTS (#475, #476 — emailMatch.ts says why each rule is what it is):
+ *   - the job's STREET LINE, read as tokens (house number exactly, street words in order, St/Street
+ *     and N/North alike; a unit or ZIP that disagrees is another door) — 55, +5 with the job's ZIP on
+ *     the line. Never when the job's street line is the filer's own office (a signature block).
+ *   - the job's own RECORD NUMBER as a whole token — 100 when distinctive (6+ characters, a letter
+ *     and a digit), else 45 and placed only with a second agreeing fact (the street line, the city,
+ *     the owner, the account or meter, the agency or utility named in the text, a sender that
+ *     speaks for one of the job's filings). A number two jobs of the org hold counts for neither.
+ *   - homeowner 30, account 35, meter 35, utility 15, agency 15, city 8. A two-letter state never.
+ * TWO JOBS WITH THE SAME BEST SCORE are never guessed between (it used to be "the one touched last",
+ * which put four of eight neighbour cases on the neighbour), nor are two jobs the evidence splits
+ * between (one job's street line, another's record number): nothing is placed, and the candidates
+ * are handed back in `tie` for the review item that shows them.
  */
 function matchProjectForEmail(
   db: AppDb,
   message: ClassifiedMboxMessage,
   scope: { orgId: string; clientId?: string },
-): { project: ProjectRecord; confidence: number; reason: string } | null {
+  tie?: { candidates: ProjectRecord[] },
+): EmailProjectPlacement | null {
   const raw = message.rawSearchText;
   const haystack = normalizeTokens(raw);
   const projects = scope.clientId
     ? db.query<ProjectRow>("SELECT * FROM projects WHERE org_id = ? AND client_id = ? ORDER BY updated_at DESC", [scope.orgId, scope.clientId]).map(mapProject)
     : db.query<ProjectRow>("SELECT * FROM projects WHERE org_id = ? ORDER BY updated_at DESC", [scope.orgId]).map(mapProject);
-  let best: { project: ProjectRecord; score: number; reasons: string[] } | null = null;
+  const offices = officeStreetLines(db, scope.orgId);
+  const { byProject, holders } = orgRecordNumbers(db, scope.orgId);
+  const scored: Array<{ placement: EmailProjectPlacement; score: number; street: boolean; strongNumber: boolean }> = [];
 
   for (const project of projects) {
     let score = 0;
     const reasons: string[] = [];
 
-    if (containsLoose(haystack, project.projectAddress)) {
-      score += 50;
-      reasons.push("service address");
+    const office = offices.some((line) => isOfficeStreetLine(project.projectAddress, line, project.city));
+    const street = office ? { hit: false, zip: false } : readStreetLine(raw, project.projectAddress, project.city, project.zip);
+    if (street.hit) {
+      score += street.zip ? 60 : 55;
+      reasons.push(street.zip ? "service address (street line and ZIP)" : "service address (street line)");
     }
-    if (containsLoose(haystack, project.homeownerName)) {
+    const owner = containsLoose(haystack, project.homeownerName);
+    if (owner) {
       score += 30;
       reasons.push("homeowner");
     }
-    if (containsIdentifier(raw, project.accountNumber)) {
+    const account = containsIdentifier(raw, project.accountNumber);
+    if (account) {
       score += 35;
       reasons.push("utility account");
     }
-    if (containsIdentifier(raw, project.meterNumber)) {
+    const meter = containsIdentifier(raw, project.meterNumber);
+    if (meter) {
       score += 35;
       reasons.push("meter number");
     }
-    for (const number of trackingNumbersForProject(db, project.id)) {
-      if (containsIdentifier(raw, number)) {
-        score += 45;
-        reasons.push("application/permit number");
-        break;
-      }
+    // The job's record number: the best one the email carries (a distinctive number over a short one).
+    let number: EmailMatchNumber | null = null;
+    for (const candidate of byProject.get(project.id) ?? []) {
+      if ((holders.get(candidate.key)?.size ?? 0) > 1) continue; // two jobs hold it: proves neither
+      if (!carriesRecordNumber(raw, candidate.number)) continue;
+      if (!number || (isDistinctiveNumber(candidate.number) && !isDistinctiveNumber(number.number))) number = candidate;
     }
-    if (project.utility && (containsLoose(haystack, project.utility) || normalizeTokens(message.record.utility || "") === normalizeTokens(project.utility))) {
+    const distinctive = Boolean(number && isDistinctiveNumber(number.number));
+    if (number) {
+      score += distinctive ? 100 : 45;
+      reasons.push(number.seenInMail ? "application/permit number (seen in earlier mail)" : "application/permit number");
+    }
+    const utilityNamed = Boolean(project.utility) && containsLoose(haystack, project.utility);
+    if (project.utility && (utilityNamed || normalizeTokens(message.record.utility || "") === normalizeTokens(project.utility))) {
       score += 15;
       reasons.push("utility");
     }
     const jurisdiction = message.record.jurisdiction || "";
-    if (project.ahj && (containsLoose(haystack, project.ahj) || normalizeTokens(jurisdiction) === normalizeTokens(project.ahj))) {
+    const ahjNamed = Boolean(project.ahj) && containsLoose(haystack, project.ahj);
+    if (project.ahj && (ahjNamed || normalizeTokens(jurisdiction) === normalizeTokens(project.ahj))) {
       score += 15;
       reasons.push("AHJ");
     }
-    if (project.city && containsLoose(haystack, project.city)) {
+    const cityNamed = Boolean(project.city) && containsLoose(haystack, project.city);
+    if (cityNamed) {
       score += 8;
       reasons.push("city");
     }
-    if (project.state && containsLoose(haystack, project.state)) {
-      score += 5;
-      reasons.push("state");
+    // A SHORT OR DIGIT-ONLY NUMBER NEEDS ONE MORE AGREEING FACT (#476) — named in the email itself, or
+    // a sender that speaks for one of this job's filings. Never the source's configured default
+    // agency (it is on every email), never a two-letter state.
+    if (number && !distinctive && score < EMAIL_MATCH_BAR) {
+      const second = street.hit || owner || account || meter || cityNamed || ahjNamed || utilityNamed
+        || senderTrack(message.from, project, emailFilingHosts(db, project.id), { jobSpecificOnly: true }) !== null;
+      if (second) {
+        score = EMAIL_MATCH_BAR;
+        reasons.push("number and a second fact agree");
+      }
     }
-
-    if (!best || score > best.score) best = { project, score, reasons };
+    if (score < EMAIL_MATCH_BAR || !reasons.length) continue;
+    // SOLID (#477): the street line plus a second detail named in the email. Only then is a number
+    // the email names kept for later mail, so a wrong or thin first match seeds nothing.
+    const solid = street.hit && (street.zip || owner || account || meter || Boolean(number) || cityNamed || ahjNamed || utilityNamed);
+    scored.push({
+      score,
+      street: street.hit,
+      strongNumber: distinctive,
+      placement: { project, confidence: Math.min(0.99, score / 100), reason: reasons.join(", "), numberTrack: number?.track ?? null, solid },
+    });
   }
 
-  if (!best || best.score < 55 || !best.reasons.length) return null;
-  return {
-    project: best.project,
-    confidence: Math.min(0.99, best.score / 100),
-    reason: best.reasons.join(", "),
-  };
+  if (!scored.length) return null;
+  scored.sort((a, b) => b.score - a.score);
+  const winner = scored[0];
+  // A TIE, OR EVIDENCE THAT POINTS AT TWO JOBS: another job's street line where the leader has none,
+  // or another job's distinctive record number where the leader has none ("Permit B24-001234" of one
+  // job beside the street line of another). A higher score is not a reason to pick: a person does.
+  const contested = scored.filter((s, i) => i > 0 && (
+    s.score === winner.score || (s.street && !winner.street) || (s.strongNumber && !winner.strongNumber)
+  ));
+  if (contested.length) {
+    if (tie) tie.candidates = [winner, ...contested].map((s) => s.placement.project);
+    return null;
+  }
+  return winner.placement;
 }
+
+/** The job's active filings' portal hosts with their tracks — the sender reading's data (#478). */
+function emailFilingHosts(db: AppDb, projectId: string): Array<{ track: TrackKind; portalUrl: string }> {
+  return db
+    .query<Row>("SELECT target_type, permit_type, portal_url FROM permit_check_targets WHERE project_id = ? AND active = 1 AND portal_url != ''", [projectId])
+    .map((row) => ({ track: trackKind(text(row.target_type), text(row.permit_type)), portalUrl: text(row.portal_url) }));
+}
+
+/**
+ * WHICH TRACK A PLACED EMAIL SPEAKS FOR (#478) — who is speaking, before what the words say:
+ *   1. the track of the record number that placed it (a filing's own number names its filing);
+ *   2. else the sender (senderTrack: one of the job's filings' own portal host, a utility platform
+ *      or the utility's own domain for the utility track; a permit vendor or the agency's own
+ *      domain for the permit track; both at once settles nothing);
+ *   3. else the classifier's words (message.record.workflow) — "both" or "unknown" still files on no
+ *      track. An email reading never finishes a track whichever answers (readingMayFinishTrack).
+ * `basis` says which answered; the audit row keeps it.
+ */
+function emailTrackFor(db: AppDb, placement: EmailProjectPlacement, message: ClassifiedMboxMessage): { workflow: string; basis: "number" | "sender" | "words" } {
+  if (placement.numberTrack) return { workflow: placement.numberTrack, basis: "number" };
+  const fromSender = senderTrack(message.from, placement.project, emailFilingHosts(db, placement.project.id));
+  if (fromSender) return { workflow: fromSender, basis: "sender" };
+  return { workflow: text(message.record.workflow), basis: "words" };
+}
+
+/**
+ * AN EMAIL TWO JOBS MATCH EQUALLY WELL (#475 / #476) is attached to neither. Each candidate job gets
+ * one review item (non-gating, like every permit-status item) naming the email by its subject, sender
+ * domain and date and the other candidate job(s), so a person says which it is. Deduped by the
+ * message's signature: the inbox is re-read every poll.
+ */
+function noteAmbiguousEmail(db: AppDb, message: ClassifiedMboxMessage, candidates: ProjectRecord[]): void {
+  const ref = `email-tie:${message.sourceSignature}`;
+  const label = (p: ProjectRecord): string => [p.homeownerName, streetLineOfAddress(p.projectAddress)].filter(Boolean).join(" at ") || p.id;
+  const ts = nowIso();
+  for (const project of candidates.slice(0, 5)) {
+    if (db.get<Row>("SELECT id FROM human_review_items WHERE project_id = ? AND notes = ?", [project.id, ref])) continue;
+    const others = candidates.filter((c) => c.id !== project.id).map(label).join("; ");
+    db.run(
+      `INSERT INTO human_review_items
+        (id, project_id, issue_type, field_name, parser_value, llm_suggested_value, source_excerpt, status, notes, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id(),
+        project.id,
+        "Email matches more than one job",
+        "permit_status",
+        `${redactEmailSubject(message)} (from ${senderDomain(message.from)}, ${message.record.occurredAt || message.date})`.slice(0, 400),
+        `Also matches: ${others}`.slice(0, 400),
+        "",
+        "pending",
+        ref,
+        ts,
+        ts,
+      ],
+    );
+  }
+}
+
+const streetLineOfAddress = (address: string): string => String(address || "").split(",")[0].trim();
 
 /**
  * IS THIS EMAIL A CORRECTION NOTICE (#522)? A correction or deficiency bucket always is; an
@@ -5004,39 +5238,78 @@ function redactEmailSubject(message: ClassifiedMboxMessage): string {
   return redactEmailText(message.subject).slice(0, 240);
 }
 
+/**
+ * THE TEXT AN EMAIL'S READING IS TAKEN FROM: the sender's words, plus guard sentences in words the
+ * reading classifier already knows — never our own labels as header lines (#497).
+ *
+ * It used to open with "Email bucket: …", "Workflow: permit" and "Status: <bucket label>". Whitespace
+ * is collapsed before reading, so "permit Status: <label>" was taken as the portal's OWN stated status
+ * line (permitMonitor STATUS_LINE) and the label decided the reading: "Status update" cut at "date"
+ * to "Status up" (no rule: needs human review), "Permit approved/issued" read "approved" (Reviewed by
+ * AHJ) whatever the email said. The bucket and workflow travel as fields instead — the caller picks
+ * the target and track from the workflow (emailTrackTargetId) and passes the fee bucket as
+ * feeRequested; the match row and the audit log keep both. What the bucket FOUND that a reading must
+ * keep is said as a guard sentence that can never form a status line: a stop's notice (or that there
+ * is none), a receipt, a correction or information request ("Agency request: …"), the required action.
+ * An emailed positive reading is still refused on provenance by recordPermitStatusCheck, whatever the text says.
+ */
 export function emailStatusText(message: ClassifiedMboxMessage): string {
   // A STOP OR A RECEIPT IS READ AS WHAT THE BUCKET FOUND (#427), never re-read from the body or subject, whose
   // words say other things: a withdrawal letter mentions "associated fees" (read as ready for issue),
   // a receipt of our corrections upload says "Corrections" (read as a new correction), a receipt of a
-  // filing says it will ask for "intake fees" later. The bucket's stored label is in words the
-  // reading classifier knows (permitMonitor.stopNoticeOf; "received" is in review).
+  // filing says it will ask for "intake fees" later. The stop's stored label is in words the reading
+  // classifier knows (permitMonitor.stopNoticeOf); a receipt says "received … in review".
   const stop = message.record.type === "stop_notice";
   const receipt = message.record.type === "status_update" && message.record.statusLabel === MBOX_RECEIPT_STATUS_LABEL;
+  // THE AGENCY WAITS ON THE APPLICANT, OR NO RULE SORTED THE NOTICE (#498): read as the bucket found,
+  // in words the reading classifier knows (actionNeededPattern's "pending applicant"; for an unsorted
+  // notice, words no rule reads, so it lands as needs_human_review). Never re-read from the body: an
+  // "Action Required" notice that quotes "approved" or "returned" must not read as either.
+  if (message.record.type === "applicant_action") {
+    return "Agency notice: pending applicant (the agency waits on the applicant, or set a deadline).";
+  }
+  if (message.record.type === "agency_notice_unsorted") {
+    return "Agency notice that no rule sorted: a person opens it.";
+  }
   if (stop || receipt) {
     return [
-      `Email bucket: ${message.record.type}`,
-      message.record.workflow ? `Workflow: ${message.record.workflow}` : "",
       // A stop's label is a NOTICE line, not a "Status:" field: a labelled status is read for a stop
       // only by its stated value (permitMonitor.stopNoticeOf), which a label sentence is not.
-      receipt ? `Status: ${message.record.statusLabel}` : `Notice: ${message.record.statusLabel}`,
       // Neither carries the subject: a receipt's subject holds the very word it must not read, and a
       // stop's subject may quote a "status:" label, which would switch the stop's prose reading off.
       // The match row keeps the subject for the person who checks it.
-      receipt ? "Agency receipt: what was sent is received and goes on in review." : "",
-    ].filter(Boolean).join("\n").slice(0, 5000);
+      receipt ? "Agency receipt: what was sent is received and goes on in review." : `Notice: ${message.record.statusLabel}`,
+    ].join("\n").slice(0, 5000);
   }
   const infoRequest = message.record.type === "missing_info_request";
-  const asksForInformation = infoRequest && emailIsCorrectionNotice(message);
-  const unaskedInformationRequest = infoRequest && !asksForInformation;
+  const correctionNotice = emailIsCorrectionNotice(message);
+  const unaskedInformationRequest = infoRequest && !correctionNotice;
+  // A STATUS EMAIL THAT ASKS OR WARNS IS NOT "IN REVIEW" (Helm's review of PR #523). Its body is read
+  // now, and whatever the correction and stop rules do not know fell through to "In review": "Action
+  // is required from you in the portal before review can continue", "if no response is received
+  // within 30 days the application will be considered withdrawn". When the newest message carries an
+  // obligation, a verdict or a consequence on a clock (knowledgeBase.emailOwesOrWarns, #468's word
+  // classes), the guard below reads as the agency waiting on the applicant — a person's check, ahead
+  // of "In review" — while a correction or stop the words state still answers first.
+  const statusOwes = message.record.type === "status_update" && emailOwesOrWarns(message.newestText || "");
   return [
-    `Email bucket: ${message.record.type}`,
-    message.record.workflow ? `Workflow: ${message.record.workflow}` : "",
-    message.record.statusLabel ? `Status: ${message.record.statusLabel}` : "",
-    // An information request that never says "correction" ("please upload the signed owner form")
-    // read as needs_human_review: no correction, no due date, no client update (#522). Said here in
-    // words classifyPermitStatusText's correctionPattern already reads, so the reading takes the
-    // ONE correction path every other correction takes.
-    asksForInformation ? "Agency request: additional information requested." : "",
+    // THE BUCKET IS THE ONE ANSWER ON A STOP (#427): it read the newest message for one
+    // (stopNoticeOf, proseAlways) and found none, or this would be the stop branch above. The body
+    // below still carries quoted history ("> Your application has been withdrawn"), which the
+    // reading's stop prose would otherwise take — a correction or a receipt reported to the client as
+    // a cancelled application. A labelled value that is not itself a stop switches that prose off
+    // (permitMonitor.stopNoticeOf); it is never a stated status (STATUS_LINE wants a record, permit
+    // or application status), so the sender's own "Record Status: …" still answers first. This is
+    // what the old "Status: <bucket label>" line did for every email, kept on purpose.
+    "Stop notice status: none (read by the email bucket).",
+    // A CORRECTION OR INFORMATION REQUEST READS AS ONE, whatever its wording. An information request
+    // that never says "correction" ("please upload the signed owner form") read as needs_human_review
+    // (#522); a correction worded "Revision Needed" was a correction only because the bucket's own
+    // label ("Permit correction") sat in the text (#497). Said here in words classifyPermitStatusText's
+    // correctionPattern already reads, so the reading takes the ONE correction path every other
+    // correction takes. A status the sender's own words STATE ("Record Status: …") still answers first.
+    correctionNotice ? (infoRequest ? "Agency request: additional information requested." : "Agency request: corrections requested.") : "",
+    statusOwes ? "Agency notice: pending applicant (the newest message asks something or warns of a deadline)." : "",
     message.record.requiredAction ? `Required action: ${message.record.requiredAction}` : "",
     // AND THE OTHER WAY ROUND: an information-request email that does NOT ask ("if additional
     // information is needed, we will contact you") used to open a correction anyway, because
@@ -5045,6 +5318,345 @@ export function emailStatusText(message: ClassifiedMboxMessage): string {
     // client is never told of a correction nobody asked for. The match row keeps the subject.
     unaskedInformationRequest ? `Subject: ${redactEmailSubject(message)}` : message.redactedText,
   ].filter(Boolean).join("\n").slice(0, 5000);
+}
+
+/**
+ * FILE ONE PLACED EMAIL ON ITS JOB — the one path every placing takes (the tracker's own match, a
+ * threaded reply, a retry of waiting unmatched mail, a person's "attach to this job" (#474)): the
+ * second-stage invite check, the track from who is speaking (#478), the status reading, the match
+ * row, the #477 keep and the audit row. Moved out of runEmailTracker unchanged for #474 so attaching
+ * by hand runs exactly the normal status update.
+ */
+async function fileEmailOnProject(
+  db: AppDb,
+  message: ClassifiedMboxMessage,
+  match: EmailProjectPlacement,
+  ctx: {
+    sourceId: string | null;
+    sourceLabel: string;
+    orgId: string;
+    threaded: { track: string } | null;
+    awaitingInvite: Set<string>;
+    /** Who settled a waiting unmatched-mail row by this filing (a person's attach names them). */
+    resolvedBy?: string;
+  },
+): Promise<{ savedMatch: EmailProjectMatch; statusCheck: boolean; correction: boolean }> {
+  const { noteSecondStageInvite } = await import("./secondStage");
+  // #28: an email placed on a job whose permit waits on its SECOND STAGE may be the agency's
+  // plan-upload invite. It is shown on that track (subject, sender, date; its link only when the
+  // host passes rule 5's predicate) — display only. An invite is not a reading of a filed
+  // application (nothing is filed yet and no tracking target exists), so the ordinary reading
+  // below is skipped for it: recorded with no target it would only raise a "needs a person's
+  // check" item in front of the upload. A correction notice is never taken as the invite, and
+  // an email the classifier read as a fee request keeps its fee reading as well as being shown
+  // (an invite often says the fee was received; a fee that IS due must still surface).
+  let secondStageInvite = false;
+  if (ctx.awaitingInvite.has(match.project.id) && !emailIsCorrectionNotice(message)) {
+    secondStageInvite = noteSecondStageInvite(db, match.project, {
+      subject: message.subject, from: message.from, text: message.rawSearchText,
+      occurredAt: message.record.occurredAt || message.date, signature: message.sourceSignature,
+    }, ctx.threaded ? ctx.threaded.track : null).length > 0 && message.record.type !== "fee_request";
+  }
+
+  const before = getProjectDetail(db, match.project.id);
+  // THE EMAIL'S OWN TRACK picks the target (emailTrackTargetId) — never the project's newest.
+  // A threaded reply is about the track its filing email was for, whatever the classifier guessed.
+  // Otherwise WHO IS SPEAKING decides before the words (#478, emailTrackFor): the placing record
+  // number's track, else the sender's, else the classifier's workflow.
+  const spoken = ctx.threaded
+    ? { workflow: ctx.threaded.track === "nem" ? "nem" : "permit", basis: "thread" as const }
+    : emailTrackFor(db, match, message);
+  const filing = emailTrackTargetId(db, match.project.id, spoken.workflow);
+  const applicationNumber = extractTrackingNumber(message.rawSearchText, [/\b(?:application|app|record)\s*(?:number|#|no\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})/i]);
+  const permitNumber = extractTrackingNumber(message.rawSearchText, [/\bpermit\s*(?:number|#|no\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})/i]);
+  const updated = secondStageInvite ? before : await recordPermitStatusCheck(db, match.project.id, {
+    targetId: filing.targetId,
+    track: filing.track,
+    source: "email",
+    rawStatusText: emailStatusText(message),
+    applicationNumber,
+    permitNumber,
+    noticedAt: message.record.occurredAt || null,
+    // The agency's fee request reads as the track's fee due (#576), not a generic review.
+    feeRequested: message.record.type === "fee_request",
+  });
+  const statusCheck = secondStageInvite ? null : updated.permitStatusChecks[0] || null;
+  const beforeCorrectionIds = new Set(before.corrections.map((item) => item.id));
+  const newCorrection = updated.corrections.find((item) => !beforeCorrectionIds.has(item.id)) || null;
+  const matchId = id();
+  const ts = nowIso();
+  db.run(
+    `INSERT INTO email_project_matches
+      (id, project_id, source_id, source_signature, source_label, email_bucket, workflow, confidence,
+       match_reason, status_check_id, correction_id, subject, occurred_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      matchId,
+      match.project.id,
+      ctx.sourceId,
+      message.sourceSignature,
+      ctx.sourceLabel,
+      message.record.type,
+      message.record.workflow,
+      match.confidence,
+      match.reason,
+      statusCheck?.id || null,
+      newCorrection?.id || statusCheck?.correctionId || null,
+      message.subject.slice(0, 240),
+      message.record.occurredAt,
+      ts,
+    ],
+  );
+  // A NUMBER THIS SOLIDLY MATCHED EMAIL NAMES IS KEPT FOR LATER MAIL (#477) — matching only.
+  // Its track is kept only when the sender or the number settled it, never from words alone.
+  const keptNumbers = match.solid && mayKeepNumbersFrom(message.rawSearchText, match.project, officeStreetLines(db, ctx.orgId))
+    ? keepEmailSeenRecordNumbers(db, {
+      projectId: match.project.id,
+      orgId: ctx.orgId,
+      raw: message.rawSearchText,
+      from: message.from,
+      seenAt: message.record.occurredAt || message.date || ts,
+      signature: message.sourceSignature,
+      track: spoken.basis === "words" ? null : filing.track,
+    })
+    : [];
+  const savedMatch = mapEmailProjectMatch(db.get<Row>("SELECT * FROM email_project_matches WHERE id = ?", [matchId])!);
+  const createdCorrection = Boolean(newCorrection || statusCheck?.correctionId);
+  // An unmatched-mail row of this message (#474) is settled by this filing, however it got here.
+  db.run(
+    "UPDATE email_unmatched_messages SET status = 'attached', project_id = ?, resolved_by = CASE WHEN resolved_by = '' THEN ? ELSE resolved_by END, resolved_at = ?, updated_at = ? WHERE source_signature IN (?, ?) AND status = 'waiting'",
+    [match.project.id, ctx.resolvedBy ?? "email tracker", ts, ts, message.sourceSignature, message.legacySourceSignature],
+  );
+  addAuditLog(db, match.project.id, "system", "email tracker", "email.project_matched", {
+    sourceLabel: ctx.sourceLabel,
+    bucket: message.record.type,
+    workflow: message.record.workflow,
+    // Where the reading was filed: the email's own track's target, or none (no target of
+    // that kind on this project, or a workflow naming no single track).
+    targetId: filing.targetId,
+    track: filing.track,
+    // What settled the track (#478): thread, number, sender, or the classifier's words.
+    trackBasis: spoken.basis,
+    keptNumbers: keptNumbers.length,
+    confidence: match.confidence,
+    reason: match.reason,
+    statusCheckId: statusCheck?.id || null,
+    correctionId: newCorrection?.id || statusCheck?.correctionId || null,
+  });
+  return { savedMatch, statusCheck: Boolean(statusCheck), correction: createdCorrection };
+}
+
+// ── UNMATCHED MAIL (#474) ───────────────────────────────────────────────────────────────────────
+//
+// A replay of 263 job notices found 94 that matched nothing and left no item a person could see: 80
+// only a masked row in a learning table, 14 an alert row no screen lists, and 22 true correction
+// requests never reached their job. A live inbox batch is read once, so an unmatched notice was
+// never looked at again, even after its job got the record number it carried.
+//
+// Every message the tracker READ (not one it dropped as irrelevant) and attached to nothing is now a
+// row of email_unmatched_messages, in the org that owns the mailbox (rule 6: its own org_id, stamped
+// from the source row, read through reqOrgFilter, another org's id is a 404). A person attaches it to
+// a job (the normal status update runs: fileEmailOnProject) or marks it "not a job". A waiting row is
+// tried again on every tracker run once a job of its org gained a record number or an address since
+// its last try. Deduped by the message's signature, so a re-read inbox never lists a message twice.
+
+/** How long a waiting row keeps being retried, and how many are tried per run. */
+const UNMATCHED_RETRY_DAYS = 180;
+const UNMATCHED_RETRY_BATCH = 200;
+
+function mapEmailUnmatchedMessage(row: Row): EmailUnmatchedMessage {
+  const parse = <T>(raw: unknown, fallback: T): T => { try { return JSON.parse(text(raw) || "") as T; } catch { return fallback; } };
+  return {
+    id: text(row.id),
+    sourceLabel: text(row.source_label),
+    sender: text(row.sender),
+    subject: text(row.subject),
+    occurredAt: text(row.occurred_at),
+    emailBucket: text(row.email_bucket),
+    workflow: text(row.workflow),
+    reading: text(row.reading),
+    identifiers: parse<EmailUnmatchedMessage["identifiers"]>(row.identifiers_json, { recordNumbers: [], streetLines: [] }),
+    reason: text(row.reason),
+    candidates: parse<EmailUnmatchedMessage["candidates"]>(row.candidates_json, []),
+    status: (text(row.status) || "waiting") as EmailUnmatchedMessage["status"],
+    projectId: text(row.project_id) || null,
+    resolvedBy: text(row.resolved_by),
+    resolvedAt: text(row.resolved_at),
+    lastTriedAt: text(row.last_tried_at),
+    createdAt: text(row.created_at),
+  };
+}
+
+/** Why the matcher placed it nowhere, in a sentence a person can act on. */
+function unmatchedReason(found: EmailUnmatchedMessage["identifiers"], candidates: ProjectRecord[]): string {
+  if (candidates.length > 1) return `It matches ${candidates.length} jobs equally well, so it was attached to none.`;
+  const parts: string[] = [];
+  if (found.recordNumbers.length) parts.push(`no job holds record number ${found.recordNumbers.join(", ")}`);
+  if (found.streetLines.length) parts.push(`no job's street line is ${found.streetLines.slice(0, 3).join(", ")}`);
+  return parts.length
+    ? `${parts.join("; and ").replace(/^./, (c) => c.toUpperCase())}.`
+    : "It names no job's street line, record number, owner, account or meter.";
+}
+
+/**
+ * KEEP AN EMAIL THE TRACKER READ AND PLACED NOWHERE (#474), once per message: a re-read refreshes
+ * the reason and the candidates of a WAITING row and never adds a second one; a row a person
+ * already settled is left as they left it.
+ */
+function recordUnmatchedEmail(
+  db: AppDb,
+  message: ClassifiedMboxMessage,
+  ctx: { orgId: string; clientId?: string; sourceId: string | null; sourceLabel: string; candidates: ProjectRecord[] },
+): void {
+  const ts = nowIso();
+  const found = { recordNumbers: labelledRecordNumbers(message.rawSearchText).slice(0, 6), streetLines: streetLinesIn(message.rawSearchText) };
+  const candidates = ctx.candidates.slice(0, 5).map((p) => ({ projectId: p.id, label: [p.homeownerName, streetLineOfAddress(p.projectAddress)].filter(Boolean).join(" at ") || p.id }));
+  const reason = unmatchedReason(found, ctx.candidates);
+  const existing = db.get<Row>("SELECT id, status FROM email_unmatched_messages WHERE source_signature IN (?, ?)", [message.sourceSignature, message.legacySourceSignature]);
+  if (existing) {
+    if (text(existing.status) === "waiting") {
+      db.run("UPDATE email_unmatched_messages SET reason = ?, candidates_json = ?, last_tried_at = ?, updated_at = ? WHERE id = ?",
+        [reason, JSON.stringify(candidates), ts, ts, text(existing.id)]);
+    }
+    return;
+  }
+  const track = message.record.workflow === "nem" ? "nem" : "permit";
+  const reading = classifyPermitStatusText(emailStatusText(message), track).statusLabel;
+  // What a retry or a person's attach needs to run the normal status update again: the message as
+  // the classifier read it. Kept in this org's own row only (rule 6); never sent anywhere.
+  const stored: ClassifiedMboxMessage = { ...message };
+  db.run(
+    `INSERT INTO email_unmatched_messages
+      (id, org_id, client_id, source_id, source_label, source_signature, legacy_signature, sender, subject, occurred_at,
+       email_bucket, workflow, reading, identifiers_json, reason, candidates_json, message_json, status, project_id,
+       resolved_by, resolved_at, last_tried_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', NULL, '', '', ?, ?, ?)`,
+    [
+      id(), ctx.orgId, ctx.clientId ?? null, ctx.sourceId, ctx.sourceLabel, message.sourceSignature, message.legacySourceSignature,
+      message.from.slice(0, 240), message.subject.slice(0, 240), message.record.occurredAt || message.date || "",
+      message.record.type, message.record.workflow, reading.slice(0, 200), JSON.stringify(found), reason, JSON.stringify(candidates),
+      JSON.stringify(stored), ts, ts, ts,
+    ],
+  );
+}
+
+/** Has a person marked this message "not a job"? Then a re-read inbox leaves it alone. */
+function unmatchedMarkedNotAJob(db: AppDb, message: ClassifiedMboxMessage): boolean {
+  return Boolean(db.get<Row>("SELECT 1 AS hit FROM email_unmatched_messages WHERE source_signature IN (?, ?) AND status = 'not_a_job'", [message.sourceSignature, message.legacySourceSignature]));
+}
+
+/** The newest moment a job of the org gained or changed a record number or an address: a project
+ *  edit, a filing's edit, a submission, a number seen in mail. A waiting row tried after it has
+ *  nothing new to be matched against. */
+function orgIdentityChangedAt(db: AppDb, orgId: string): string {
+  const row = db.get<Row>(
+    `SELECT MAX(at) AS at FROM (
+       SELECT MAX(updated_at) AS at FROM projects WHERE org_id = ?
+       UNION ALL SELECT MAX(t.updated_at) FROM permit_check_targets t JOIN projects p ON p.id = t.project_id WHERE p.org_id = ?
+       UNION ALL SELECT MAX(u.created_at) FROM submissions u JOIN projects p ON p.id = u.project_id WHERE p.org_id = ?
+       UNION ALL SELECT MAX(s.created_at) FROM email_seen_record_numbers s JOIN projects p ON p.id = s.project_id WHERE p.org_id = ?
+     )`,
+    [orgId, orgId, orgId, orgId],
+  );
+  return text(row?.at);
+}
+
+/**
+ * TRY WAITING UNMATCHED MAIL AGAIN (#474): every waiting row of the org (newest first, within
+ * UNMATCHED_RETRY_DAYS, UNMATCHED_RETRY_BATCH per run) last tried before a job of the org gained a
+ * record number or an address. Matched through the same scoped matcher (the row's own client scope)
+ * and filed through the same path as any placed email. Returns the matches it made.
+ */
+export async function retryUnmatchedEmails(db: AppDb, orgId: string): Promise<EmailProjectMatch[]> {
+  const changedAt = orgIdentityChangedAt(db, orgId);
+  if (!changedAt) return [];
+  const since = new Date(Date.now() - UNMATCHED_RETRY_DAYS * 86_400_000).toISOString();
+  const rows = db.query<Row>(
+    `SELECT * FROM email_unmatched_messages WHERE org_id = ? AND status = 'waiting' AND last_tried_at < ? AND created_at >= ?
+     ORDER BY created_at DESC LIMIT ${UNMATCHED_RETRY_BATCH}`,
+    [orgId, changedAt, since],
+  );
+  if (!rows.length) return [];
+  const { projectsAwaitingInvite } = await import("./secondStage");
+  const awaitingInvite = projectsAwaitingInvite(db);
+  const made: EmailProjectMatch[] = [];
+  for (const row of rows) {
+    let message: ClassifiedMboxMessage;
+    try { message = JSON.parse(text(row.message_json)) as ClassifiedMboxMessage; } catch { continue; }
+    const tie: { candidates: ProjectRecord[] } = { candidates: [] };
+    const match = matchProjectForEmail(db, message, { orgId, clientId: text(row.client_id) || undefined }, tie);
+    if (!match) {
+      recordUnmatchedEmail(db, message, { orgId, sourceId: text(row.source_id) || null, sourceLabel: text(row.source_label), candidates: tie.candidates });
+      continue;
+    }
+    const filed = await fileEmailOnProject(db, message, match, {
+      sourceId: text(row.source_id) || null, sourceLabel: text(row.source_label), orgId, threaded: null, awaitingInvite, resolvedBy: "email tracker (retry)",
+    });
+    made.push(filed.savedMatch);
+  }
+  return made;
+}
+
+/** One unmatched-mail row, or a 404 when it is not in the caller's org (rule 6: never a 403). */
+function unmatchedRowInScope(db: AppDb, rowId: string, orgFilter: string | null): Row {
+  const row = db.get<Row>("SELECT * FROM email_unmatched_messages WHERE id = ?", [rowId]);
+  if (!row || (orgFilter !== null && text(row.org_id) !== orgFilter)) throw new HttpError(404, "Unmatched message not found.");
+  return row;
+}
+
+/** The org's unmatched mail, newest first: waiting rows by default, or every status. */
+export function listUnmatchedEmails(db: AppDb, orgFilter: string | null, opts: { status?: string; limit?: number } = {}): { messages: EmailUnmatchedMessage[]; waiting: number } {
+  const status = opts.status === "all" ? "" : opts.status === "attached" || opts.status === "not_a_job" ? opts.status : "waiting";
+  const limit = Math.max(1, Math.min(500, Math.floor(Number(opts.limit) || 100)));
+  const where: string[] = [];
+  const params: unknown[] = [];
+  if (orgFilter !== null) { where.push("org_id = ?"); params.push(orgFilter); }
+  if (status) { where.push("status = ?"); params.push(status); }
+  const messages = db
+    .query<Row>(`SELECT * FROM email_unmatched_messages ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT ${limit}`, params as never[])
+    .map(mapEmailUnmatchedMessage);
+  return { messages, waiting: unmatchedWaitingCount(db, orgFilter) };
+}
+
+/** How many unmatched messages wait on a person in the org (null: every org). */
+export function unmatchedWaitingCount(db: AppDb, orgFilter: string | null): number {
+  const row = orgFilter === null
+    ? db.get<Row>("SELECT COUNT(*) AS n FROM email_unmatched_messages WHERE status = 'waiting'")
+    : db.get<Row>("SELECT COUNT(*) AS n FROM email_unmatched_messages WHERE status = 'waiting' AND org_id = ?", [orgFilter]);
+  return Number(row?.n ?? 0);
+}
+
+/**
+ * A PERSON ATTACHES AN UNMATCHED MESSAGE TO A JOB (#474). The job must be in the row's own org (a
+ * job anywhere else is a 404, as is a row outside the caller's org). The normal status update runs
+ * (fileEmailOnProject: the reading, a correction it opens, the match row, the audit row). A person's
+ * attach is not a "solid" match for #477, so no number is kept from it.
+ */
+export async function attachUnmatchedEmail(db: AppDb, rowId: string, projectId: string, orgFilter: string | null, actor: string): Promise<{ match: EmailProjectMatch; message: EmailUnmatchedMessage }> {
+  const row = unmatchedRowInScope(db, rowId, orgFilter);
+  if (text(row.status) !== "waiting") throw new HttpError(409, "This message is already settled.");
+  const projectRow = db.get<ProjectRow>("SELECT * FROM projects WHERE id = ? AND org_id = ?", [String(projectId || ""), text(row.org_id)]);
+  if (!projectRow) throw new HttpError(404, "Project not found.");
+  let message: ClassifiedMboxMessage;
+  try { message = JSON.parse(text(row.message_json)) as ClassifiedMboxMessage; } catch { throw new HttpError(422, "The stored message could not be read."); }
+  const { projectsAwaitingInvite } = await import("./secondStage");
+  const who = String(actor || "operator").slice(0, 120);
+  const filed = await fileEmailOnProject(db, message, { project: mapProject(projectRow), confidence: 1, reason: `attached by ${who}`, numberTrack: null, solid: false }, {
+    sourceId: text(row.source_id) || null, sourceLabel: text(row.source_label), orgId: text(row.org_id), threaded: null,
+    awaitingInvite: projectsAwaitingInvite(db), resolvedBy: who,
+  });
+  return { match: filed.savedMatch, message: mapEmailUnmatchedMessage(db.get<Row>("SELECT * FROM email_unmatched_messages WHERE id = ?", [rowId])!) };
+}
+
+/** A person marks an unmatched message "not a job" (#474): it leaves the list and a re-read inbox
+ *  never brings it back. */
+export function dismissUnmatchedEmail(db: AppDb, rowId: string, orgFilter: string | null, actor: string): EmailUnmatchedMessage {
+  const row = unmatchedRowInScope(db, rowId, orgFilter);
+  if (text(row.status) !== "waiting") throw new HttpError(409, "This message is already settled.");
+  const ts = nowIso();
+  db.run("UPDATE email_unmatched_messages SET status = 'not_a_job', resolved_by = ?, resolved_at = ?, updated_at = ? WHERE id = ?",
+    [String(actor || "operator").slice(0, 120), ts, ts, rowId]);
+  return mapEmailUnmatchedMessage(db.get<Row>("SELECT * FROM email_unmatched_messages WHERE id = ?", [rowId])!);
 }
 
 /** THE ONE PREDICATE for "rows the mbox tracker reads" (#514). `email_tracking_sources` holds
@@ -5093,6 +5705,8 @@ export async function runEmailTracker(
     correctionsCreated: 0,
     skippedDuplicates: 0,
     unmatchedMessages: 0,
+    ambiguousMessages: 0,
+    retriedAttached: 0,
     sourceErrors: [],
     matches: [],
   };
@@ -5131,6 +5745,8 @@ export async function runEmailTracker(
         defaultState: text(source.default_state),
         defaultAhj: text(source.default_ahj),
         defaultUtility: text(source.default_utility),
+        // Mail from a host a knowledge row files at is a notice sender: unsorted, it goes to a person (#498).
+        knownSenderHosts: knowledgePortalHosts(db),
       });
       messageCount = classified.messages.length;
       result.messagesScanned += messageCount;
@@ -5159,7 +5775,8 @@ export async function runEmailTracker(
           }
           continue;
         }
-        if (db.get<Row>("SELECT id FROM email_project_matches WHERE source_signature IN (?, ?)", [message.sourceSignature, message.legacySourceSignature])) {
+        if (db.get<Row>("SELECT id FROM email_project_matches WHERE source_signature IN (?, ?)", [message.sourceSignature, message.legacySourceSignature])
+          || unmatchedMarkedNotAJob(db, message)) {
           result.skippedDuplicates += 1;
           continue;
         }
@@ -5169,11 +5786,21 @@ export async function runEmailTracker(
         const { filingEmailReplyProject } = await import("./filingEmail");
         const threaded = filingEmailReplyProject(db, message, { orgId: sourceOrgId, clientId: sourceClientId });
         const threadedRow = threaded ? db.get<ProjectRow>("SELECT * FROM projects WHERE id = ?", [threaded.projectId]) : undefined;
-        const match = threadedRow
-          ? { project: mapProject(threadedRow), confidence: 0.99, reason: `reply to our filing email (${threaded!.via === "message_id" ? "thread" : "Ref tag"})` }
-          : matchProjectForEmail(db, message, { orgId: sourceOrgId, clientId: sourceClientId });
+        const tie: { candidates: ProjectRecord[] } = { candidates: [] };
+        const match: EmailProjectPlacement | null = threadedRow
+          // A thread places by itself; it is never "solid" for #477 (no street line was read), so a
+          // threaded reply keeps no number.
+          ? { project: mapProject(threadedRow), confidence: 0.99, reason: `reply to our filing email (${threaded!.via === "message_id" ? "thread" : "Ref tag"})`, numberTrack: null, solid: false }
+          : matchProjectForEmail(db, message, { orgId: sourceOrgId, clientId: sourceClientId }, tie);
         if (!match) {
           result.unmatchedMessages += 1;
+          // #474: kept where a person can see it, attach it or mark it not a job — and tried again.
+          recordUnmatchedEmail(db, message, { orgId: sourceOrgId, clientId: sourceClientId, sourceId, sourceLabel, candidates: tie.candidates });
+          // TWO JOBS MATCHED EQUALLY (#475 / #476): attached to neither, shown on each for a person.
+          if (tie.candidates.length > 1) {
+            result.ambiguousMessages = (result.ambiguousMessages ?? 0) + 1;
+            noteAmbiguousEmail(db, message, tie.candidates);
+          }
           // A CORRECTION NOBODY CAN PLACE STILL REACHES THE TEAM (#522). It used to be a count and
           // nothing else. One alert per message (deduped by its signature — the inbox is re-read
           // every poll), to this source's org only, carrying no email text (rule 2).
@@ -5189,87 +5816,21 @@ export async function runEmailTracker(
           continue;
         }
 
-        // #28: an email placed on a job whose permit waits on its SECOND STAGE may be the agency's
-        // plan-upload invite. It is shown on that track (subject, sender, date; its link only when the
-        // host passes rule 5's predicate) — display only. An invite is not a reading of a filed
-        // application (nothing is filed yet and no tracking target exists), so the ordinary reading
-        // below is skipped for it: recorded with no target it would only raise a "needs a person's
-        // check" item in front of the upload. A correction notice is never taken as the invite, and
-        // an email the classifier read as a fee request keeps its fee reading as well as being shown
-        // (an invite often says the fee was received; a fee that IS due must still surface).
-        let secondStageInvite = false;
-        if (awaitingInvite.has(match.project.id) && !emailIsCorrectionNotice(message)) {
-          secondStageInvite = noteSecondStageInvite(db, match.project, {
-            subject: message.subject, from: message.from, text: message.rawSearchText,
-            occurredAt: message.record.occurredAt || message.date, signature: message.sourceSignature,
-          }, threadedRow ? threaded!.track : null).length > 0 && message.record.type !== "fee_request";
-        }
-
-        const before = getProjectDetail(db, match.project.id);
-        // THE EMAIL'S OWN TRACK picks the target (emailTrackTargetId) — never the project's newest.
-        // A threaded reply is about the track its filing email was for, whatever the classifier guessed.
-        const filing = emailTrackTargetId(db, match.project.id, threadedRow ? (threaded!.track === "nem" ? "nem" : "permit") : text(message.record.workflow));
-        const applicationNumber = extractTrackingNumber(message.rawSearchText, [/\b(?:application|app|record)\s*(?:number|#|no\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})/i]);
-        const permitNumber = extractTrackingNumber(message.rawSearchText, [/\bpermit\s*(?:number|#|no\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})/i]);
-        const updated = secondStageInvite ? before : await recordPermitStatusCheck(db, match.project.id, {
-          targetId: filing.targetId,
-          track: filing.track,
-          source: "email",
-          rawStatusText: emailStatusText(message),
-          applicationNumber,
-          permitNumber,
-          noticedAt: message.record.occurredAt || null,
-          // The agency's fee request reads as the track's fee due (#576), not a generic review.
-          feeRequested: message.record.type === "fee_request",
+        const filed = await fileEmailOnProject(db, message, match, {
+          sourceId, sourceLabel, orgId: sourceOrgId, threaded: threadedRow ? threaded : null, awaitingInvite,
         });
-        const statusCheck = secondStageInvite ? null : updated.permitStatusChecks[0] || null;
-        const beforeCorrectionIds = new Set(before.corrections.map((item) => item.id));
-        const newCorrection = updated.corrections.find((item) => !beforeCorrectionIds.has(item.id)) || null;
-        const matchId = id();
-        const ts = nowIso();
-        db.run(
-          `INSERT INTO email_project_matches
-            (id, project_id, source_id, source_signature, source_label, email_bucket, workflow, confidence,
-             match_reason, status_check_id, correction_id, subject, occurred_at, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            matchId,
-            match.project.id,
-            sourceId,
-            message.sourceSignature,
-            sourceLabel,
-            message.record.type,
-            message.record.workflow,
-            match.confidence,
-            match.reason,
-            statusCheck?.id || null,
-            newCorrection?.id || statusCheck?.correctionId || null,
-            message.subject.slice(0, 240),
-            message.record.occurredAt,
-            ts,
-          ],
-        );
-        const savedMatch = mapEmailProjectMatch(db.get<Row>("SELECT * FROM email_project_matches WHERE id = ?", [matchId])!);
-        result.matches.push(savedMatch);
+        result.matches.push(filed.savedMatch);
         result.projectMatches += 1;
-        result.statusChecksCreated += statusCheck ? 1 : 0;
-        const createdCorrection = Boolean(newCorrection || statusCheck?.correctionId);
-        result.correctionsCreated += createdCorrection ? 1 : 0;
+        result.statusChecksCreated += filed.statusCheck ? 1 : 0;
+        result.correctionsCreated += filed.correction ? 1 : 0;
         sourceMatched += 1;
-        addAuditLog(db, match.project.id, "system", "email tracker", "email.project_matched", {
-          sourceLabel,
-          bucket: message.record.type,
-          workflow: message.record.workflow,
-          // Where the reading was filed: the email's own track's target, or none (no target of
-          // that kind on this project, or a workflow naming no single track).
-          targetId: filing.targetId,
-          track: filing.track,
-          confidence: match.confidence,
-          reason: match.reason,
-          statusCheckId: statusCheck?.id || null,
-          correctionId: newCorrection?.id || statusCheck?.correctionId || null,
-        });
       }
+      // #474: mail that matched nothing earlier is tried again once a job of this org gained a record
+      // number or an address since — a live inbox batch is read once, so this is its only second look.
+      const retried = await retryUnmatchedEmails(db, sourceOrgId);
+      result.retriedAttached = (result.retriedAttached ?? 0) + retried.length;
+      result.matches.push(...retried);
+      result.projectMatches += retried.length;
       if (sourceId) {
         db.run(
           `UPDATE email_tracking_sources
@@ -7378,7 +7939,7 @@ export async function recordPermitStatusCheck(
     );
     // Turnaround is a MILESTONE, not a look: at most one sample per (project, track, milestone),
     // measured from that track's own submitted_at. See timelineSamples.ts.
-    recordTimelineSample(db, detail.project, target, { outcome: classification.outcome, createdAt: ts });
+    recordTimelineSample(db, detail.project, target, { outcome: classification.outcome, createdAt: ts, source, noticedAt });
   });
 
   // CLIENT UPDATE — after the transaction committed. Fire-and-forget: sends (or drafts,

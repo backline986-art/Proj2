@@ -654,6 +654,16 @@ const QC_SHOWN: Record<UtilityRequirementKey, (t: QcReadInput) => boolean> = {
   // The job's own operating-mode field counts (the one reader QC's storage row and the reviewer gate use).
   storage_mode_declaration: ({ payload, split, notes }) => Boolean(storageOperatingMode(payload)) || hasAny(`${split}\n${notes}`, [/operating mode/i, /back[-\s]?up/i, /self[-\s]?consumption/i, /export/i]),
   owner_signature: ({ split, notes }) => hasAny(`${split}\n${notes}`, [/signature/i, /signed/i, /owner authorization/i]),
+  site_photos: ({ split, notes }) => hasAny(`${split}\n${notes}`, [/site photo/i, /\bphotos? of the (?:site|install|equipment|array|system)/i, /equipment photo/i]),
+  // The interconnection rules (UTILITY_INTERCONNECTION_RULE_KEYS) are the reviewer gate's only: their items
+  // carry gates ["reviewer"], so QC never asks these. Present for the record's completeness.
+  meter_collar: () => true,
+  line_side_tap: () => true,
+  ringless_meter_base: () => true,
+  disconnect_distance_ft: () => true,
+  transformer_review_kw: () => true,
+  meter_clearance_in: () => true,
+  homeowner_email_verification: () => true,
 };
 const QC_LABEL: Record<UtilityRequirementKey, string> = {
   account_verification: "utility account",
@@ -667,6 +677,14 @@ const QC_LABEL: Record<UtilityRequirementKey, string> = {
   ac_disconnect: "AC disconnect",
   storage_mode_declaration: "battery operating mode",
   owner_signature: "owner signature",
+  site_photos: "site / equipment photos",
+  meter_collar: "meter collar",
+  line_side_tap: "line-side tap",
+  ringless_meter_base: "ringless meter base",
+  disconnect_distance_ft: "disconnect distance from the meter",
+  transformer_review_kw: "transformer review size",
+  meter_clearance_in: "meter clearance",
+  homeowner_email_verification: "homeowner email verification",
 };
 // An item with no QC wording of its own reports in this one generic result.
 const GENERIC_QC = {

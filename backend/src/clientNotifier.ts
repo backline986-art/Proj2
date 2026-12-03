@@ -76,7 +76,9 @@ export function formatProjectAddress(p: { projectAddress?: string; city?: string
   const parts = [base];
   if (p.city && !base.toLowerCase().includes(p.city.toLowerCase())) parts.push(p.city);
   if (p.state && !new RegExp(`\\b${p.state}\\b`, "i").test(base)) parts.push(p.state);
-  return parts.filter(Boolean).join(", ");
+  // ONE address format on every client page and email: "Bend, OR 97701", never "Bend, OR, 97701"
+  // (the plan-set parser stores the comma before the ZIP).
+  return parts.filter(Boolean).join(", ").replace(/, ([A-Z]{2}), (\d{5}(?:-\d{4})?)$/, ", $1 $2");
 }
 
 let warnedLocalhostBase = false;
@@ -107,6 +109,8 @@ export interface SendEmailOptions {
   /** The message's own Message-ID ("<…@…>"), when the sender needs to recognise a reply to it by
    *  its In-Reply-To / References (#540). Unset: nodemailer mints one. */
   messageId?: string;
+  /** Copy recipients (staff alerts: the shared list, when the job's assignee is the To, #437). */
+  cc?: string;
 }
 
 /**
@@ -124,6 +128,7 @@ export function buildMailOptions(to: string, subject: string, textBody: string, 
     html: opts.html || wrapPlainText(textBody, { subject }),
     ...(opts.replyTo ? { replyTo: opts.replyTo } : {}),
     ...(opts.messageId ? { messageId: opts.messageId } : {}),
+    ...(opts.cc ? { cc: opts.cc } : {}),
     ...(attachments.length ? { attachments: attachments.map((a) => ({ filename: a.filename, path: a.path, ...(a.contentType ? { contentType: a.contentType } : {}) })) } : {}),
   };
 }
