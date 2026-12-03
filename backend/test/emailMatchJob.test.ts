@@ -287,8 +287,10 @@ await check("must exclude: the kept number is not the filed number and not a loo
   for (const d of ["backend/src", "portal-bot/src", "shared/src", "frontend"]) walk(path.join(root, d));
   assert.deepEqual(hits.sort(), ["backend/src/db.ts", "backend/src/repository.ts"]);
   const repo = fs.readFileSync(path.join(root, "backend/src/repository.ts"), "utf8");
-  // The matcher's one reader (with its doc comment), the keep, the project page, the delete — nothing else.
-  assert.equal(repo.split("email_seen_record_numbers").length - 1, 5, "a new reader of the kept numbers needs a decision (#477: matching mail only)");
+  // The matcher's one reader (with its doc comment), the keep, the project page, the delete, and
+  // #474's retry gate (it reads only created_at: "did a job gain a number since this unmatched mail
+  // was last tried?") — nothing else.
+  assert.equal(repo.split("email_seen_record_numbers").length - 1, 6, "a new reader of the kept numbers needs a decision (#477: matching mail only)");
 });
 await check("must exclude: a person-entered number is not overwritten, and a number the job already holds is not kept twice", async () => {
   const jobP = mkProject("Jules Person", "210 Example Blvd");
