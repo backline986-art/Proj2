@@ -120,9 +120,10 @@ check("must pass: every literal finding id in backend/src resolves to a row", ()
   assert.deepEqual(unmapped, []);
 });
 check("must pass: the dynamic id families resolve (QC fields, doc slots, eligibility, class, AI)", () => {
-  const qcSrc = fs.readFileSync(path.join(SRC, "qc.ts"), "utf8");
-  const qcIds = [...qcSrc.matchAll(/ruleId: "([a-z0-9_.-]+)"/g)].map((m) => m[1]);
-  assert.ok(qcIds.length > 20, `qc ids: ${qcIds.length}`);
+  // Every `ruleId: "..."` in backend/src (QC fields, baseline and jurisdiction screens, check records).
+  const qcIds = fs.readdirSync(SRC).filter((f) => f.endsWith(".ts") && f !== "smoke.ts")
+    .flatMap((f) => [...fs.readFileSync(path.join(SRC, f), "utf8").matchAll(/ruleId: "([a-z0-9_.:-]+)"/g)].map((m) => m[1]));
+  assert.ok(qcIds.length > 40, `rule ids: ${qcIds.length}`);
   const samples = [
     ...qcIds, "docs.module_spec.content", "docs.labels.content", "xcheck-pv-breaker-125",
     "eligibility.utility.nem-cap", "project-class.commercial", "ai.review.3",
@@ -311,6 +312,7 @@ console.log("boundary");
 const HARD_RULE_MODULES = [
   "shared/src/portalSafety.ts", "backend/src/portalChannel.ts", "backend/src/auth.ts",
   "backend/src/approvalReviewItems.ts", "backend/src/portalDraft.ts", "portal-bot/src/adapters/recipeAdapter.ts",
+  "portal-bot/src/draftSubmitGate.ts",
 ];
 const importsPolicy = (src: string): boolean => /from\s+["'][^"']*checkPolicy["']|import\(\s*["'][^"']*checkPolicy["']\s*\)/.test(src);
 check("must exclude: no hard-rule module imports checkPolicy", () => {
