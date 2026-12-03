@@ -23,6 +23,7 @@ import type { ParcelJurisdictionReading } from "./parcelJurisdiction";
 import { inverterSettingsByStandingAnswer, type CecUl1741SbAnswer } from "./cecEquipment";
 import type { JobScope } from "../../shared/src/types";
 import { deriveJobScope, jobScopeLabel, scopeHasNewPv, storageFactGaps } from "./jobScope";
+import { billCrossCheckFindings } from "./billCrossChecks";
 
 function payload(project: ProjectRecord, key: string): string {
   return fieldValue(project, key);
@@ -185,6 +186,9 @@ export function buildReviewerReport(
   const utilityAliases = addUtilityFindings(project, findings,
     opts.utilityRequirements === undefined ? resolveUtilityRequirements(null, project.state, project.utility) : opts.utilityRequirements,
     opts.planSetImageDisconnectRead ?? null, opts.inverterUl1741Sb ?? null);
+  // The application against the customer's bill (account, meter, service address) and a third-party
+  // owner's details: the comparisons the approval sheet makes, said on the review too (billCrossChecks).
+  if (!standalone) findings.push(...billCrossCheckFindings(project, [String(project.parserSnapshot?.planSetExtractedText ?? ""), ...(opts.documentTexts ?? []).map((d) => d.text)].join("\n")));
   addProfileFindings(project, profile, findings, opts.uploadedDocTypes ?? []);
   addParcelJurisdictionFindings(project, profile, opts.parcelJurisdiction, findings);
   addPermitPathFindings(project, findings);
