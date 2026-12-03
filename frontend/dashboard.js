@@ -1997,7 +1997,7 @@ function kbConfidenceBadge(profile) {
 // system, not where to file: nothing here opens or fills a portal. The standing words come from the
 // server ("Verified from <host>, <date>" only when the agency's own official page and its mail agree).
 function kbNoticeSystemHtml(profile) {
-  if (!profile || profile.utility || !profile.ahj) return "";
+  if (!profile || !profile.ahj) return "";
   const want = String(profile.ahj).trim().toLowerCase();
   const ns = (state.noticeSystems || []).find((n) => n.state === profile.state && String(n.agency || "").trim().toLowerCase() === want);
   if (!ns) return "";
