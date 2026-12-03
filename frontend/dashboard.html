@@ -1073,6 +1073,12 @@
         </div>
         <div id="emailWatchSharedNote" class="shared-server-note">Watch and Scan Email read an MBOX file on the server, not on your computer. To import mail from your computer, drop the .mbox file above.</div>
         <div id="emailTrackerStatus" class="email-tracker-status muted">No email watch source configured.</div>
+        <!-- #474: mail the tracker read and attached to no job — attach it to its job, or mark it not a job. -->
+        <div id="unmatchedMailPanel" hidden>
+          <div class="section-head subhead" style="margin-top:8px"><h2>Unmatched mail</h2></div>
+          <div id="unmatchedMailSummary" class="muted" style="font-size:12px"></div>
+          <div id="unmatchedMailList" class="stack"></div>
+        </div>
         <!-- #489: jobs emailed to intake+<client tag>@… — the ones waiting on a person, and the latest placed. -->
         <div id="emailIntakePanel" hidden>
           <div class="section-head subhead" style="margin-top:8px"><h2>Emailed jobs</h2></div>

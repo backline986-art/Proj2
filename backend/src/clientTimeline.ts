@@ -27,6 +27,7 @@ import type {
   SubmittalTrackStatus,
 } from "../../shared/src/types";
 import { addAuditLog } from "./audit";
+import { agencyTurnaround } from "./agencyEstimate";
 import { usualReviewDays } from "./clientFilingUpdate";
 import { clientUpdatesSilenced, notifyClientOfStatusChange } from "./clientNotifier";
 import { isClientMilestoneEvent, READY_FOR_ISSUE_TEXT } from "./clientUpdates";
@@ -131,7 +132,9 @@ export function buildClientTimeline(db: AppDb, project: ProjectRecord, now: Date
   // status page never words an unconfirmed approval). The outcome word is `doneDetail`, shown only
   // once the step is done.
   type Draft = { key: ClientTimelineStepKey; label: string; done: boolean; at: string | null; start: string | null;
-    ready: boolean; detail: string; doneDetail: string; typical: number | null };
+    ready: boolean; detail: string; doneDetail: string; typical: number | null;
+    /** An agency review step: its estimate (or "no estimate yet") is shown while it is current (#507). */
+    estimate?: { nem: boolean; agency: string } };
   const steps: Draft[] = [];
 
   // --- the permit chain -------------------------------------------------------------------
@@ -161,10 +164,10 @@ export function buildClientTimeline(db: AppDb, project: ProjectRecord, now: Date
   // The usual days for the permit still open, at the agency that issues IT (a split-issuer job
   // files its electrical permit with another office) — the same agency the filing update quoted.
   let permitTypical: number | null = null;
+  let permitAgency = text(project.ahj);
   if (!permitIssued && permitOpen.length) {
-    let agency = text(project.ahj);
-    try { agency = text(projectForTrack(project, permitOpen[0].type).ahj) || agency; } catch { /* the project's AHJ */ }
-    permitTypical = usualReviewDays(db, { nem: false, state, agency, utility });
+    try { permitAgency = text(projectForTrack(project, permitOpen[0].type).ahj) || permitAgency; } catch { /* the project's AHJ */ }
+    permitTypical = usualReviewDays(db, { nem: false, state, agency: permitAgency, utility });
   }
   steps.push({
     key: "permit_issued",
@@ -176,6 +179,7 @@ export function buildClientTimeline(db: AppDb, project: ProjectRecord, now: Date
     ready: filedCount > 0,
     detail: permitIssued ? "" : reviewDetail(permitOpen, permitsDone.length, permits.length, "permits"),
     typical: permitTypical,
+    estimate: { nem: false, agency: permitAgency },
   });
 
   // --- the interconnection ----------------------------------------------------------------
@@ -204,6 +208,7 @@ export function buildClientTimeline(db: AppDb, project: ProjectRecord, now: Date
       detail: nemApproved ? "" : nem.status === "correction" ? "Correction requested — being addressed"
         : nem.status === "ready_for_issue" ? "Approved — fee due" : "",
       typical: nemFiled && !nemApproved ? usualReviewDays(db, { nem: true, state, agency: utility, utility }) : null,
+      estimate: { nem: true, agency: utility },
     });
   }
 
@@ -250,6 +255,21 @@ export function buildClientTimeline(db: AppDb, project: ProjectRecord, now: Date
   return {
     steps: steps.map((s): ClientTimelineStep => {
       const current = !s.done && s.ready && !CHAIN[s.key].some((k) => doneKeys.has(k as ClientTimelineStepKey));
+      // THE CLIENT'S ESTIMATE (#507): the usual days with the 9-in-10 figure and how many records it
+      // is from, only from five or more of Keelix's own records for this agency; otherwise the step
+      // says "no estimate yet". Never a pooled or state figure.
+      const quoted = current && s.typical != null;
+      let nineInTen: number | null = null;
+      let records: number | null = null;
+      if (quoted && s.estimate) {
+        try {
+          const t = agencyTurnaround(db, { nem: s.estimate.nem, state, agency: s.estimate.agency, utility });
+          if (t.clientMayQuote && t.firstReview) {
+            nineInTen = Math.max(1, Math.round(t.firstReview.nineInTenDays));
+            records = t.firstReview.count;
+          }
+        } catch { /* the usual days alone */ }
+      }
       return {
         key: s.key,
         label: s.label,
@@ -259,7 +279,10 @@ export function buildClientTimeline(db: AppDb, project: ProjectRecord, now: Date
         detail: s.done ? s.doneDetail : s.detail,
         tookDays: s.done ? wholeDays(s.start, s.at) : null,
         daysSoFar: current ? wholeDays(s.start, nowIsoString) : null,
-        typicalDays: current && s.typical != null ? Math.max(1, Math.round(s.typical)) : null,
+        typicalDays: quoted ? Math.max(1, Math.round(s.typical!)) : null,
+        typicalNineInTenDays: nineInTen,
+        typicalRecordCount: records,
+        noEstimateYet: Boolean(current && s.estimate && !quoted),
       };
     }),
   };

@@ -11,6 +11,7 @@
 // Kept out of clientNotifier.ts on purpose: that module is the delivery path several features
 // share; this is one event's rules (who, once, what it may say).
 // ---------------------------------------------------------------------------
+import { CLIENT_ESTIMATE_MIN_RECORDS } from "./agencyEstimate";
 import type { AppDb } from "./db";
 import type { ProjectRecord } from "../../shared/src/types";
 import { redactSecretValues } from "../../shared/src/portalSafety";
@@ -42,7 +43,8 @@ export function clientSafeRecordNumber(value: unknown, secrets: readonly string[
 
 /** The fewest measured filings a review time rests on before a client is quoted it. One fast
  *  filing is an anecdote, and a client books a crew around this sentence. */
-const MIN_REVIEW_SAMPLES_TO_QUOTE = 3;
+// Five of Keelix's own timed records (owner ruling 2026-12-03, #507): agencyEstimate's one number.
+const MIN_REVIEW_SAMPLES_TO_QUOTE = CLIENT_ESTIMATE_MIN_RECORDS;
 
 /**
  * The usual filing-to-issued (permit) or filing-to-approved (NEM) time for this agency, in days,

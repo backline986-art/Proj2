@@ -673,7 +673,7 @@ export function localDateKey(now: Date): string {
  */
 export async function buildStaffDigest(db: AppDb, orgId: string, now: Date = new Date()): Promise<StaffEmail & { count: number; items: StaffDigestItem[] }> {
   // Dynamic: repository imports this module (the jobQueue/repository circular-import guard).
-  const { getProjectList } = await import("./repository");
+  const { getProjectList, unmatchedWaitingCount } = await import("./repository");
   const items: StaffDigestItem[] = [];
   for (let offset = 0; ; offset += 500) {
     const page = getProjectList(db, { orgId, includeArchived: false, limit: 500, offset, sort: "created_desc" });
@@ -692,7 +692,8 @@ export async function buildStaffDigest(db: AppDb, orgId: string, now: Date = new
     }
     if (page.projects.length < 500) break;
   }
-  return { ...staffDigestEmail(items, now), count: items.length, items };
+  // #474: mail that matched no job, waiting on a person — this org's own count only (rule 6).
+  return { ...staffDigestEmail(items, now, { unmatchedMail: unmatchedWaitingCount(db, orgId) }), count: items.length, items };
 }
 
 /** One job on the digest: its address, urgency and the next step's headline (already scrubbed),
@@ -735,8 +736,8 @@ export function personalDigests(db: AppDb, orgId: string, items: StaffDigestItem
 // THE LEAD DIGEST (the org's shared list, #437): when any listed job has a holder, the jobs nobody
 // holds come FIRST under their own heading ("Nobody holds these yet"), and every held job names its
 // holder. With no holder on any job it reads exactly as before. A PERSONAL digest (opts.personal)
-// lists only that person's jobs and says "your".
-export function staffDigestEmail(jobs: StaffDigestItem[], now: Date, opts: { personal?: boolean } = {}): StaffEmail {
+// lists only that person's jobs and says "your"; the unmatched-mail count (#474) is the lead's only.
+export function staffDigestEmail(jobs: StaffDigestItem[], now: Date, opts: { personal?: boolean; unmatchedMail?: number } = {}): StaffEmail {
   const anyHeld = !opts.personal && jobs.some((j) => j.assignee);
   const unheldFirst = (j: StaffDigestItem) => (anyHeld && !j.assignee ? 0 : 1);
   const items = [...jobs].sort((a, b) => unheldFirst(a) - unheldFirst(b)
@@ -755,6 +756,11 @@ export function staffDigestEmail(jobs: StaffDigestItem[], now: Date, opts: { per
     sections.at(-1)!.items!.push({ text: `${it.address}: ${it.headline || "open the project"}${holder}`, url: projectLink(it.id), linkLabel: "Open the project" });
   }
   const what = opts.personal ? "of your jobs whose next step is yours" : "whose next step is ours";
+  // MAIL THAT MATCHED NO JOB (#474): a count and a link, never a sender, subject or address.
+  const unmatched = opts.personal ? 0 : Math.max(0, Math.floor(Number(opts.unmatchedMail) || 0));
+  if (unmatched) {
+    sections.push({ heading: "Unmatched mail", items: [{ text: `${unmatched} agency or utility email${unmatched === 1 ? "" : "s"} matched no job. Attach each to its job or mark it not a job.`, url: dashboardLink(), linkLabel: "Open the Email tracker" }] });
+  }
   return renderStaff(subject, {
     audience: "staff",
     preheader: n ? `${n} job${n === 1 ? "" : "s"} ${what}, most urgent first.` : "No open job is waiting on the team this morning.",
