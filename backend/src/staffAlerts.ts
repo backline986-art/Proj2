@@ -664,7 +664,7 @@ export function localDateKey(now: Date): string {
  */
 export async function buildStaffDigest(db: AppDb, orgId: string, now: Date = new Date()): Promise<StaffEmail & { count: number }> {
   // Dynamic: repository imports this module (the jobQueue/repository circular-import guard).
-  const { getProjectList } = await import("./repository");
+  const { getProjectList, unmatchedWaitingCount } = await import("./repository");
   const items: StaffDigestItem[] = [];
   for (let offset = 0; ; offset += 500) {
     const page = getProjectList(db, { orgId, includeArchived: false, limit: 500, offset, sort: "created_desc" });
@@ -681,14 +681,15 @@ export async function buildStaffDigest(db: AppDb, orgId: string, now: Date = new
     }
     if (page.projects.length < 500) break;
   }
-  return { ...staffDigestEmail(items, now), count: items.length };
+  // #474: mail that matched no job, waiting on a person — this org's own count only (rule 6).
+  return { ...staffDigestEmail(items, now, { unmatchedMail: unmatchedWaitingCount(db, orgId) }), count: items.length };
 }
 
 /** One job on the digest: its address, urgency and the next step's headline (already scrubbed). */
 export interface StaffDigestItem { id: string; address: string; urgency: string; headline: string }
 
 /** The digest message for a list of jobs (pure): most urgent first, grouped, a link per job. */
-export function staffDigestEmail(jobs: StaffDigestItem[], now: Date): StaffEmail {
+export function staffDigestEmail(jobs: StaffDigestItem[], now: Date, extra: { unmatchedMail?: number } = {}): StaffEmail {
   const items = [...jobs].sort((a, b) => (URGENCY_ORDER[a.urgency] ?? 9) - (URGENCY_ORDER[b.urgency] ?? 9) || a.address.localeCompare(b.address));
   const date = localDateKey(now);
   const n = items.length;
@@ -699,6 +700,11 @@ export function staffDigestEmail(jobs: StaffDigestItem[], now: Date): StaffEmail
     const heading = URGENCY_HEADING[it.urgency] ?? sentenceCase(it.urgency.replace(/_/g, " "));
     if (sections.at(-1)?.heading !== heading) sections.push({ heading, items: [] });
     sections.at(-1)!.items!.push({ text: `${it.address}: ${it.headline || "open the project"}`, url: projectLink(it.id), linkLabel: "Open the project" });
+  }
+  // MAIL THAT MATCHED NO JOB (#474): a count and a link, never a sender, subject or address.
+  const unmatched = Math.max(0, Math.floor(Number(extra.unmatchedMail) || 0));
+  if (unmatched) {
+    sections.push({ heading: "Unmatched mail", items: [{ text: `${unmatched} agency or utility email${unmatched === 1 ? "" : "s"} matched no job. Attach each to its job or mark it not a job.`, url: dashboardLink(), linkLabel: "Open the Email tracker" }] });
   }
   return renderStaff(subject, {
     audience: "staff",

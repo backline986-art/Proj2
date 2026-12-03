@@ -3497,6 +3497,33 @@ export interface EmailSeenRecordNumber {
   seenAt: string;
 }
 
+/** MAIL THAT MATCHED NO JOB (#474): a message the tracker read and attached to nothing, waiting on a
+ *  person to attach it to a job or mark it not a job — and retried when a job gains a record number
+ *  or an address. Org-scoped (rule 6). */
+export interface EmailUnmatchedMessage {
+  id: string;
+  sourceLabel: string;
+  sender: string;
+  subject: string;
+  occurredAt: string;
+  emailBucket: string;
+  workflow: string;
+  /** What the status reading would say ("Correction flagged", "In review"…). */
+  reading: string;
+  /** The identifiers the email names: labelled record numbers and street lines. */
+  identifiers: { recordNumbers: string[]; streetLines: string[] };
+  /** Why it matched no job, in a sentence. */
+  reason: string;
+  /** Jobs it matched equally well (a tie), if any. */
+  candidates: Array<{ projectId: string; label: string }>;
+  status: "waiting" | "attached" | "not_a_job";
+  projectId: string | null;
+  resolvedBy: string;
+  resolvedAt: string;
+  lastTriedAt: string;
+  createdAt: string;
+}
+
 export interface EmailTrackerRunResult {
   sourcesChecked: number;
   messagesScanned: number;
@@ -3508,6 +3535,9 @@ export interface EmailTrackerRunResult {
   /** Of the unmatched: emails two or more jobs matched equally well (#475 / #476) — attached to
    *  none, each candidate job shown a review item naming the others. Optional: older callers. */
   ambiguousMessages?: number;
+  /** Waiting unmatched mail (#474) attached on this run's retry because a job gained a number or
+   *  an address. Counted in projectMatches too. Optional: older callers. */
+  retriedAttached?: number;
   sourceErrors: string[];
   matches: EmailProjectMatch[];
 }

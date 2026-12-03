@@ -179,6 +179,9 @@ import {
   syncOperationsPlan,
   updateOperationStep,
   runEmailTracker,
+  listUnmatchedEmails,
+  attachUnmatchedEmail,
+  dismissUnmatchedEmail,
   runProjectWorkflow,
   runPermitChecksNow,
   createRunApproval,
@@ -1962,6 +1965,20 @@ app.get("/api/email-tracker", (req, res) => {
 
 app.post("/api/email-tracker/sources", (req, res) => {
   res.status(201).json(configureEmailTrackingSource(db, { ...(req.body || {}), orgId: requestOrg(db, req).id }));
+});
+
+// MAIL THAT MATCHED NO JOB (#474). Rows carry their own org (stamped from the source row); every
+// handler reads through reqOrgFilter and an id outside it is a 404 (unmatchedRowInScope).
+app.get("/api/email-tracker/unmatched", (req, res) => {
+  res.json(listUnmatchedEmails(db, reqOrgFilter(db, req), { status: String(req.query.status || ""), limit: Number(req.query.limit || 100) }));
+});
+app.post("/api/email-tracker/unmatched/:id/attach", asyncHandler(async (req, res) => {
+  const projectId = String((req.body || {}).projectId || "").trim();
+  if (!projectId) throw new HttpError(400, "Choose the job to attach this message to.");
+  res.json(await attachUnmatchedEmail(db, String(req.params.id), projectId, reqOrgFilter(db, req), currentUser(db, req)?.email || "operator"));
+}));
+app.post("/api/email-tracker/unmatched/:id/not-a-job", (req, res) => {
+  res.json(dismissUnmatchedEmail(db, String(req.params.id), reqOrgFilter(db, req), currentUser(db, req)?.email || "operator"));
 });
 
 app.post("/api/email-tracker/run", asyncHandler(async (req, res) => {

@@ -1256,7 +1256,64 @@ function renderEmailTracker() {
     return;
   }
   const totalMatches = (state.emailTracker?.recentMatches || []).length;
-  $("emailTrackerStatus").textContent = `${sources.filter((source) => source.active).length} active email watch source(s). Last scan: ${active?.lastCheckedAt ? new Date(active.lastCheckedAt).toLocaleString() : "not run"}; last matched ${active?.lastMatchedCount || 0}/${active?.lastMessageCount || 0}; recent matches ${totalMatches}.${active?.lastError ? ` Error: ${active.lastError}` : ""}`;
+  const waiting = state.emailTracker?.unmatchedWaiting || 0;
+  $("emailTrackerStatus").textContent = `${sources.filter((source) => source.active).length} active email watch source(s). Last scan: ${active?.lastCheckedAt ? new Date(active.lastCheckedAt).toLocaleString() : "not run"}; last matched ${active?.lastMatchedCount || 0}/${active?.lastMessageCount || 0}; recent matches ${totalMatches}; ${waiting} unmatched.${active?.lastError ? ` Error: ${active.lastError}` : ""}`;
+  renderUnmatchedMail();
+}
+
+// UNMATCHED MAIL (#474): every message the tracker read and attached to no job. A person attaches
+// it to its job (the normal status update runs) or marks it not a job. Built with DOM calls, never
+// innerHTML: every string here came from an email.
+function renderUnmatchedMail() {
+  const panel = $("unmatchedMailPanel");
+  const list = $("unmatchedMailList");
+  if (!panel || !list) return;
+  const rows = state.emailTracker?.unmatched || [];
+  const waiting = state.emailTracker?.unmatchedWaiting || 0;
+  panel.hidden = !rows.length;
+  $("unmatchedMailSummary").textContent = waiting
+    ? `${waiting} email${waiting === 1 ? "" : "s"} matched no job. Each is tried again when a job gains a record number or address.`
+    : "";
+  const el = (tag, props = {}, children = []) => {
+    const node = document.createElement(tag);
+    Object.assign(node, props);
+    node.append(...children);
+    return node;
+  };
+  const projects = [].concat(state.projects || []);
+  const settle = async (button, item, action, body) => {
+    button.disabled = true;
+    try {
+      await api(`/api/email-tracker/unmatched/${encodeURIComponent(item.id)}/${action}`, { method: "POST", body: JSON.stringify(body || {}) });
+      showMessage(action === "attach" ? "Attached: the email's status update ran on that job." : "Marked not a job.");
+      state.emailTracker = await api("/api/email-tracker");
+      renderEmailTracker();
+    } catch (err) { button.disabled = false; showMessage(err.message || "Could not save that.", "error"); }
+  };
+  list.replaceChildren(...rows.map((item) => {
+    const candidateIds = new Set((item.candidates || []).map((c) => c.projectId));
+    const options = [
+      ...(item.candidates || []).map((c) => el("option", { value: c.projectId, textContent: `${c.label} (matched)` })),
+      ...projects.filter((p) => !candidateIds.has(p.id)).map((p) => el("option", { value: p.id, textContent: [p.homeownerName, p.projectAddress].filter(Boolean).join(" at ") || p.id })),
+    ];
+    const pick = el("select", {}, [el("option", { value: "", textContent: "Attach to job…" }), ...options]);
+    const attach = el("button", { type: "button", textContent: "Attach" });
+    attach.addEventListener("click", () => {
+      if (!pick.value) { showMessage("Choose the job first.", "error"); return; }
+      settle(attach, item, "attach", { projectId: pick.value });
+    });
+    const notJob = el("button", { className: "secondary", type: "button", textContent: "Not a job" });
+    notJob.addEventListener("click", () => settle(notJob, item, "not-a-job"));
+    const found = [...(item.identifiers?.recordNumbers || []), ...(item.identifiers?.streetLines || [])];
+    return el("div", { className: "panel" }, [
+      el("strong", { textContent: item.subject || "(no subject)" }),
+      el("div", { className: "muted", textContent: `From ${item.sender || "unknown sender"}, ${item.occurredAt ? new Date(item.occurredAt).toLocaleString() : new Date(item.createdAt).toLocaleString()}` }),
+      el("div", { textContent: `Reads as: ${item.reading || humanize(item.emailBucket || "")}` }),
+      found.length ? el("div", { className: "muted", textContent: `Found: ${found.join(", ")}` }) : "",
+      el("div", { textContent: item.reason }),
+      el("div", {}, [pick, " ", attach, " ", notJob]),
+    ]);
+  }));
 }
 
 // The sub-stage chip: WHERE INSIDE a stage this project actually sits.
@@ -11743,7 +11800,9 @@ async function runEmailTracker() {
     renderDetail();
     await refreshProjectListOnly();
     const errorText = result.sourceErrors?.length ? ` Errors: ${result.sourceErrors.join("; ")}` : "";
-    showMessage(`Email scan complete: ${result.messagesScanned} message(s), ${result.projectMatches} project match(es), ${result.statusChecksCreated} status update(s), ${result.correctionsCreated} correction(s).${errorText}`, result.sourceErrors?.length ? "warning" : "info");
+    // #474: the unmatched count rides the scan message — what matched nothing is listed under Unmatched mail.
+    const retried = result.retriedAttached ? ` ${result.retriedAttached} earlier unmatched email(s) now attached.` : "";
+    showMessage(`Email scan complete: ${result.messagesScanned} message(s), ${result.projectMatches} project match(es), ${result.statusChecksCreated} status update(s), ${result.correctionsCreated} correction(s), ${result.unmatchedMessages || 0} unmatched.${retried}${errorText}`, result.sourceErrors?.length ? "warning" : "info");
   } catch (err) {
     showMessage(err.message || "Email scan failed.", "error");
   }

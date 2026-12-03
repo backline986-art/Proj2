@@ -147,6 +147,17 @@ export function labelledRecordNumbers(raw: string): string[] {
  *  a street type. What #477's keep reads to see whether an email names another site. */
 const STREET_LINE_SHAPE = new RegExp(`(?<![A-Za-z0-9])\\d{1,6}[A-Za-z]?(?:\\s+[A-Za-z][A-Za-z.']*){1,4}?\\s+(?:${Object.keys(SUFFIXES).join("|")})\\b\\.?`, "gi");
 
+/** The street-address-shaped lines an email writes, de-duplicated, in order (#474: what an unmatched
+ *  row shows a person as "identifiers found"). */
+export function streetLinesIn(raw: string): string[] {
+  const out: string[] = [];
+  for (const m of String(raw ?? "").matchAll(STREET_LINE_SHAPE)) {
+    const line = m[0].replace(/\s+/g, " ").replace(/\.$/, "").trim();
+    if (!out.some((o) => o.toLowerCase() === line.toLowerCase())) out.push(line);
+  }
+  return out.slice(0, 6);
+}
+
 /**
  * MAY THE NUMBERS THIS EMAIL NAMES BE KEPT FOR THE JOB (#477)? Only when the email gives no sign that a
  * number belongs to another site (Helm's review of #539: a weekly list "Permit #… at 145 Example St.
