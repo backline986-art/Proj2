@@ -213,7 +213,7 @@ await check("(g) a monitor reading can never send it: 'filed' is not a monitor o
   assert.equal(notifier.shouldNotifyClient("waiting", null, { trusted: true }), false);
 });
 
-await check("(h) the usual review time is quoted only from a MEASURED median of at least 3 filings", async () => {
+await check("(h) the usual review time is quoted only from a MEASURED median of at least 5 filings (#507)", async () => {
   const projectId = fx.newProject();
   const detail = repo.getProjectDetail(db, projectId);
   const key = (await import("../src/knowledgeBase")).knowledgeProfileKey({ state: "OR", ahj: "", utility: "PGE" });
@@ -225,7 +225,9 @@ await check("(h) the usual review time is quoted only from a MEASURED median of 
     [`kb-${projectId}`, key, now, now, now],
   );
   assert.equal(filing.usualReviewDays(db, { nem: true, state: "OR", agency: "PGE", utility: "PGE" }), null, "one filing was quoted as the usual time");
-  db.run("UPDATE permit_utility_knowledge SET timeline_sample_count = 3 WHERE profile_key = ?", [key]);
+  db.run("UPDATE permit_utility_knowledge SET timeline_sample_count = 4 WHERE profile_key = ?", [key]);
+  assert.equal(filing.usualReviewDays(db, { nem: true, state: "OR", agency: "PGE", utility: "PGE" }), null, "four filings were quoted as the usual time (#507: five)");
+  db.run("UPDATE permit_utility_knowledge SET timeline_sample_count = 5 WHERE profile_key = ?", [key]);
   assert.equal(filing.usualReviewDays(db, { nem: true, state: "OR", agency: "PGE", utility: "PGE" }), 17.6);
   tracks.markTrackSubmitted(db, detail.project, "nem", { applicationNumber: NEM_RECORD });
   await settle();
