@@ -259,6 +259,7 @@ async function runMboxImportJob(db: AppDb, job: JobRecord): Promise<Record<strin
     nem_approval: 0, nem_correction: 0,
     status_update: 0, missing_info_request: 0,
     fee_request: 0, inspection_final_notice: 0, stop_notice: 0,
+    applicant_action: 0, agency_notice_unsorted: 0,
     spam_irrelevant: 0,
   };
   let learningEvents = 0;
