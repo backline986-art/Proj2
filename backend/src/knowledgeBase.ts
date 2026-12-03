@@ -33,7 +33,7 @@ import { allAhjProcessProfiles, findAhjProcessProfile } from "./processProfiles"
 import { hasMpuScope } from "./serviceScope";
 import { nowIso } from "./time";
 import { logger } from "./logger";
-import { STOP_NOTICE_LABELS, stopNoticeOf, type StopNoticeKind } from "./permitMonitor";
+import { STOP_NOTICE_LABELS, acknowledgesRequestedInformation, stopNoticeOf, type StopNoticeKind } from "./permitMonitor";
 import { inferPlatform, isRecognizedPlatform, looksLikeBareUrl } from "./portalPlatformRules";
 import { isInformationalPageUrl, isUtilityPlatformUrl, portalHostOf, recipeDisciplineForTrack } from "./portalChannel";
 import { parsePortalRequiredUpload, portalRequiredUploadLine, requirementSlots } from "./requirementSlots";
@@ -537,6 +537,9 @@ export interface ClassifiedMboxMessage {
   date: string;
   rawSearchText: string;
   redactedText: string;
+  /** The NEWEST message of the body only (mimeText.currentMessageText: no quoted history, no
+   *  signature block), unredacted — read in-process (emailOwesOrWarns), never logged or sent. */
+  newestText: string;
   record: MboxExtractedLearningRecord;
   state: string;
   portalName: string;
@@ -1791,6 +1794,27 @@ function sentenceSaysNow(sentence: string, words: RegExp): boolean {
   return !MBOX_LATER_LEAD.test(sentence.slice(0, m.index));
 }
 
+/** A CONSEQUENCE ON A CLOCK: what happens to the filing if nobody acts ("will be considered withdrawn",
+ *  "will be closed", "will expire"), with or without "if no response". */
+const MBOX_CLOCK = /\bwill\s+(?:be\s+)?(?:(?:considered|deemed)\s+)?(?:withdrawn|closed|cancell?ed|void(?:ed)?|expired?|denied|abandoned)\b/i;
+/** The agency waiting on the applicant, said outright. */
+const MBOX_AWAITING_APPLICANT = /\b(?:awaiting|pending|waiting\s+(?:on|for))\s+(?:the\s+)?applicant\b|\baction\s+(?:is\s+)?(?:required|needed)\b/i;
+
+/**
+ * DOES THIS EMAIL'S NEWEST MESSAGE ASK SOMETHING OF US OR WARN OF A DEADLINE? (#497, Helm's review of
+ * PR #523). A status email is "In review" only when it neither asks nor warns: "Action is required
+ * from you in the portal before review can continue" or "if no response is received within 30 days
+ * the application will be considered withdrawn" goes to a person. The verdict and obligation word
+ * classes are #468's (MBOX_VERDICT, MBOX_OBLIGATION) — the same that decide whether a receipt says
+ * more than "received" — and they count whatever leads their sentence. Newest message only: quoted
+ * history is not what this email says.
+ */
+export function emailOwesOrWarns(newest: string): boolean {
+  return String(newest || "")
+    .split(SENTENCES)
+    .some((sentence) => MBOX_VERDICT.test(sentence) || MBOX_OBLIGATION.test(sentence) || MBOX_CLOCK.test(sentence) || MBOX_AWAITING_APPLICANT.test(sentence));
+}
+
 /** Does a receipt's body (its newest message, WITHOUT the subject) say anything but "received"? */
 function receiptSaysMore(newest: string): boolean {
   return String(newest || "")
@@ -1918,7 +1942,9 @@ export function emailAsksForInformation(text: string, opts: { afterIsConditional
       // needed" / "no documents are missing" do not ask; "please upload it no later than Friday"
       // and "please upload it; if you have questions, call" do.
       const lead = sentence.slice(0, ask?.index ?? 0);
-      return Boolean(ask) && !CONDITIONAL_OR_NEGATED.test(lead) && !(opts.afterIsConditional && AFTER_SOMETHING.test(lead));
+      // "We have received the information requested" acknowledges an earlier ask; it asks nothing (#497).
+      return Boolean(ask) && !CONDITIONAL_OR_NEGATED.test(lead) && !(opts.afterIsConditional && AFTER_SOMETHING.test(lead))
+        && !acknowledgesRequestedInformation(sentence, ask!.index, ask![0]);
     });
 }
 
@@ -2201,6 +2227,7 @@ export async function classifyMboxMessages(input: {
       date,
       rawSearchText: combined,
       redactedText: redactEmailText(combined),
+      newestText: currentMessageText(body),
       record,
       state: built.state,
       portalName: built.portalName,
