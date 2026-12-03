@@ -887,6 +887,25 @@ export interface ProjectFeeSheetLine {
    *  the bill is a fact about the jurisdiction, not about where the number came
    *  from. Empty on the jurisdictions that publish one line, which is most. */
   charges: FeeChargeBreakdown[];
+  /** AMOUNTS SEEN IN AGENCY MAIL for this AHJ (#505): "Paid N times, typically $X". An observation
+   *  shown beside the line, NEVER the line's amount and never verified. Permit line only; absent
+   *  when no observation matches (same state, learnedFee's fuzzy name bar). */
+  mailObservation?: MailFeeObservationNote;
+}
+
+/** What agency mail shows was paid to one agency (backend/src/mailFeeObservations.ts). */
+export interface MailFeeObservationNote {
+  /** The agency name the observation was recorded under (shown so a wrong fuzzy match is visible). */
+  agency: string;
+  /** The most-often-paid amount, and how many times it was paid. */
+  typicalUsd: number;
+  times: number;
+  years: string[];
+  /** "unknown" when the mail does not say which permit the money was for. */
+  permitType: string;
+  otherAmounts: Array<{ amountUsd: number; times: number }>;
+  /** The staff-facing sentence, ending "An observation, not a rule." */
+  text: string;
 }
 
 /** One answer to "what will this project cost": both tracks, what is known,
