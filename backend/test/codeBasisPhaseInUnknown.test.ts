@@ -87,6 +87,11 @@ await check("MUST-PASS: past a RECORDED mandatory date -> a blocker (unfiled: ju
     assert.match(f!.message, /mandatory since 2026-10-01/);
     assert.equal(f!.installerCallout, true);
   }
+  // An unfiled job's message never carries today's date: a blocker override is keyed on the message
+  // (reviewerOverrides.findingFingerprint), and a date in it would lapse the override at midnight.
+  const unfiled = basis("2020 NEC", ENDED_WINDOW)!;
+  assert.ok(!unfiled.message.includes(new Date().toISOString().slice(0, 10)), unfiled.message);
+  assert.match(unfiled.message, /judged today/);
 });
 
 await check("MUST-PASS: no mandatory date on file -> a WARNING that names both editions and says the end date is unknown", () => {

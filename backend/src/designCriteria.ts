@@ -3683,6 +3683,10 @@ export function evaluateDesignCriteriaFindings(
     const filedDay = /^\d{4}-\d{2}-\d{2}/.test(String(opts.filedAt ?? "")) ? String(opts.filedAt).slice(0, 10) : "";
     const judgedOn = opts.asOf ? String(opts.asOf).slice(0, 10) : filedDay || new Date().toISOString().slice(0, 10);
     const judgedNote = !opts.asOf && filedDay ? ` Judged on the filing date, ${filedDay}.` : "";
+    // A line names a FIXED day only (the filing date, or a caller's asOf): today's date in the text
+    // would change the message every day, and a blocker override is keyed on the message
+    // (reviewerOverrides.findingFingerprint) — it would lapse at midnight.
+    const onDay = opts.asOf || filedDay ? `on ${judgedOn}` : "today";
     const upcomingFor = upcomingWithin(ctx, judgedOn, UPCOMING_SOFTEN_DAYS_BEFORE, UPCOMING_SOFTEN_DAYS_AFTER);
     const graceFor = graceWindowFor(ctx, judgedOn);
     const sunsetOf = sunsetFor(ctx, judgedOn);
@@ -3729,13 +3733,13 @@ export function evaluateDesignCriteriaFindings(
       const base = weakWhy ? `${line} — ${weakWhy}` : line;
       const text = due
         ? `${base} — the plan's edition is the upcoming ${due.code} ${due.edition}, anticipated effective ${due.anticipatedDate}`
-        : before ? `${base} — the plan's edition is the one in effect on ${judgedOn}: ${grace!.note.replace(/\.$/, "")}`
+        : before ? `${base} — the plan's edition is the one in effect ${onDay}: ${grace!.note.replace(/\.$/, "")}`
         : grace ? `${base} — still allowed during the phase-in: ${grace.note.replace(/\.$/, "")}`
           : isNewer ? `${base} — newer than the profile on file: if ${who} has adopted ${compared.code} ${compared.edition}, the profile is out of date (check the profile)`
-            : passed ? `${base} — the recorded edition has been mandatory since ${sunset!.window!.mandatoryDate} (judged on ${judgedOn})`
+            : passed ? `${base} — the recorded edition has been mandatory since ${sunset!.window!.mandatoryDate} (judged ${onDay})`
               : `${base} — ${sunset?.state === "not_recorded"
                 ? "no mandatory date is on file for the recorded edition"
-                : sunset?.window ? sunset.window.note.replace(/.$/, "") : "the profile records no effective or mandatory date for this code"}, so whether ${who} still accepts ${compared.code} ${compared.edition} on ${judgedOn} is unknown`;
+                : sunset?.window ? sunset.window.note.replace(/\.$/, "") : "the profile records no effective or mandatory date for this code"}, so whether ${who} still accepts ${compared.code} ${compared.edition} ${onDay} is unknown`;
       if (due) softened.add(text);
       if (grace && !before) inGrace.add(text);
       if (before) beforeEffective.add(text);
