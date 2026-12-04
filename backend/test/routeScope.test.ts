@@ -209,6 +209,8 @@ const SCOPED_LIST_ROUTES: Record<string, string> = {
   "/api/go-live": "reqOrgFilter",
   // Late invoices (#199): the org's own sent invoices past due; a read.
   "/api/billing/overdue": "reqOrgFilter",
+  // Agency follow-ups (owner 2026-12-04): the org's own filings in review and their follow-ups; a read.
+  "/api/review-followups": "reqOrgFilter",
 };
 
 const topLevel = (p: string): string => {
