@@ -25,6 +25,7 @@ import type { JobScope } from "../../shared/src/types";
 import { deriveJobScope, jobScopeLabel, scopeHasNewPv, storageFactGaps } from "./jobScope";
 import { billCrossCheckFindings } from "./billCrossChecks";
 import { interconnectionRuleFindings } from "./utilityInterconnectionRules";
+import { planSetConsistencyFindings } from "./planSetConsistencyChecks";
 import { billFieldReadOnPlan, billFieldStanding, waitingOnBillMessage, waitingOnBillTitle, type BillFieldName } from "./billFields";
 
 function payload(project: ProjectRecord, key: string): string {
@@ -188,6 +189,8 @@ export function buildReviewerReport(
   if (opts.pvWorksheet) findings.push(...pvWorksheetFindings(project, opts.pvWorksheet));
   findings.push(...serviceRatingConsistencyFindings(project, [String(project.parserSnapshot?.planSetExtractedText ?? ""), ...(opts.documentTexts ?? []).map((d) => d.text)].join("\n")));
   addPlanSetFindings(project, findings, newArray);
+  // The plan set's own address against the job's, and a resubmittal's revision marks (common rejections).
+  if (!standalone) findings.push(...planSetConsistencyFindings(project, [String(project.parserSnapshot?.planSetExtractedText ?? ""), ...(opts.documentTexts ?? []).map((d) => d.text)].join("\n")));
   // The AHJ's array-placement rules (roof pathways, setbacks) are about an array; a storage scope has none.
   if (newArray) addPlacementRuleFindings(project, opts.codeContext, findings, opts.documentTexts ?? []);
   const utilityList = opts.utilityRequirements === undefined ? resolveUtilityRequirements(null, project.state, project.utility) : opts.utilityRequirements;
@@ -1429,9 +1432,12 @@ function addProfileFindings(project: ProjectRecord, profile: AhjProcessProfile |
   if (profile.requiresCustomerSignature && ownerAuthorization.confidence !== "high") {
     // Homeowner-provided document — the autopilot doesn't generate it. Advisory callout
     // (never a service-side gap): just remind the operator the installer includes it.
+    // NOT FOUND IN THE PACKAGE WARNS (common rejection, owner's list 2026-12-03: "owner signature or
+    // authorization missing"): the agency returns a package without it. Still the installer's document,
+    // never a hold (the profile's flag is not a cited rule, #510).
     findings.push(finding(
       "reviewer.profile.customer-signature",
-      "callout",
+      ownerAuthorization.present ? "callout" : "warning",
       "ahj_profile",
       "Customer/owner authorization (installer-provided)",
       `${profile.ahj} may require a signed owner authorization. This is provided by the installer/homeowner with the package, not produced here.`,
