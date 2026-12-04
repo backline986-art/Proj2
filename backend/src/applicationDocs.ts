@@ -21,6 +21,7 @@ import { describeQuotes, planSheets, readDeckMount } from "./planAttachmentRead"
 // Functions only: the service voltage as a plan writes it ("277/480Y", "120/240V") -> line to line.
 import { serviceVoltageOf } from "./iowaPvWorksheet";
 import { serviceFieldText } from "./normalize";
+import { planTextShowsFirePathway } from "./baselineRules";
 import { mountAdjective, mountKindForProject } from "./mountKind";
 // Functions only (same cycle): the licences a document lists are licenceFor's (clients.ts).
 import { licenceJobState, stateLicenceLines } from "./clients";
@@ -1534,7 +1535,7 @@ ${evaluatePrescriptiveCriteria(project).map((c) => `- ${c.label}: ${c.answer}${c
   : `Prescriptive code screen — NOT ESTABLISHED FOR THIS JURISDICTION:
 - The itemized screen this tool carries is Oregon's (ORSC / BCD 440-5952). ${project.ahj || project.state || "This jurisdiction"} has its own rules, and printing Oregon's numbers here would state them as this AHJ's requirement.
 - Confirm ${project.ahj || "the AHJ"}'s prescriptive criteria against its own published checklist before filing, or record them on the jurisdiction's code profile so this screen fills in automatically next time.`}
-- Firefighter access/pathways shown: ${/pathway|fire|access/i.test(`${payload(project, "sitePlanNotesText")} ${payload(project, "splitPagesText")}`) ? "Yes" : "[verify]"}
+- Firefighter access/pathways shown: ${/pathway|fire|access/i.test(`${payload(project, "sitePlanNotesText")} ${payload(project, "splitPagesText")}`) || planTextShowsFirePathway(payload(project, "planSetExtractedText")) ? "Yes" : "[verify]"}
 - Attachment/racking details included: ${attachmentDetailAnswer(project)}
 
 If ANY item above is No, the project is NON-prescriptive — switch to the structural
