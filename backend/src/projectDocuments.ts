@@ -566,3 +566,41 @@ export const DOC_TYPE_ALIASES: Record<string, string[]> = {
   structural_letter: ["stamped_plans", "engineering_letter"],
   plan_set: ["combined_plan_set", "full_plan_set", "plan", "plan_pdf"],
 };
+
+// ── #510 S1: NO PLAN SET, NOTHING TO REVIEW (the `plan-set-absent` outside row) ─────────────────────
+// A Stage precondition on every track, in every state: it fires only when NO plan document was
+// uploaded at all. It never reads the docs.plan_set SLOT (that is Keelix's own classification, a slot
+// row of the policy table), and a plan set that WAS uploaded but whose text could not be read (a
+// scanned set, a failed read) never holds: it is a staff to-do, "plan set uploaded, not readable".
+
+/** The doc types that ARE plan sheets: the plan set (and the names it is filed under) and the sheets
+ *  a set is split into. A spec sheet or an engineer's letter alone is not a plan set. */
+const PLAN_DOCUMENT_TYPES: ReadonlySet<string> = new Set([
+  "plan_set", ...DOC_TYPE_ALIASES.plan_set, "sld", "site_plan", "structural", "electrical", "labels", "ground_footing", "trench_detail",
+]);
+
+/** Was any plan document uploaded to this project (a row of a plan-sheet type, whatever its file)? */
+export function planDocumentUploaded(db: AppDb, projectId: string): boolean {
+  const types = [...PLAN_DOCUMENT_TYPES];
+  const row = db.get<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM project_documents WHERE project_id = ? AND doc_type IN (${types.map(() => "?").join(", ")})`,
+    [projectId, ...types],
+  );
+  return Number(row?.n ?? 0) > 0;
+}
+
+/** Why the uploaded plan set cannot be read, or null: the newest plan-set row's text read stored the
+ *  no-text marker (a scanned set, or a read that failed). null too while no read has finished yet —
+ *  an unknown is not "unreadable", and the plan review says what it could not read on its own. */
+export function planSetUnreadableReason(db: AppDb, projectId: string): string | null {
+  const types = ["plan_set", ...DOC_TYPE_ALIASES.plan_set];
+  const row = db.get<Row>(
+    `SELECT extracted_text FROM project_documents WHERE project_id = ? AND doc_type IN (${types.map(() => "?").join(", ")})
+      ORDER BY uploaded_at DESC, rowid DESC LIMIT 1`,
+    [projectId, ...types],
+  );
+  if (!row) return null;
+  return s(row.extracted_text) === NO_TEXT_LAYER
+    ? "no text could be read from it (a scanned set with no text layer, or the read failed); a person reads the sheets, or upload a text PDF"
+    : null;
+}

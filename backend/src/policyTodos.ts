@@ -1,0 +1,169 @@
+// #510 S1: KEELIX'S OWN DATA GAPS LEAVE PLAN REVIEW AND GO ONTO THE APPROVAL SHEET.
+//
+// The check-policy table (checkPolicy.ts, backend/data/reference-check-policy.json) sorts every check
+// into a kind. A `data-gap` (a field Keelix has not got, or read and withheld: the homeowner name, the
+// module make, the PV breaker) or a `knowledge-gap` (an agency profile not on file) is never a reason
+// a city returns the plans, so it never holds plan review (rule R2). It becomes a STAFF TO-DO:
+//   · listed on the approval sheet of every filing it concerns (approvalReviewItems.todoItems);
+//   · a FORM INPUT (the row's `neededBy`: the track whose application form asks for it) is held where
+//     it is used instead: the Stage of that track refuses while the value is MISSING
+//     (repository.missingFormInputsFor), and Approve & auto-submit refuses until a person has entered
+//     it or confirmed it (repository.automaticSubmitRefusals, `unconfirmedTodos`). A missing value is
+//     never confirmable by a tick: only entering it clears it.
+//   · #421 (owner, 2026-12-02): only a field a person CHANGED or CONFIRMED counts as person-checked.
+//     A read a person never touched stays "read, please confirm"; Approve does not tick it, and a tick
+//     binds to the value shown (contentHash), so a value changed after the tick needs a new one.
+//
+// RULE 2: a secret field's VALUE (account, meter and the like) is never in a to-do's text or hash.
+// RULE 1: everything here only ADDS stops. Nothing in this module decides a click; the refusal it
+// feeds is computed by the caller and passed to automaticSubmitRefusals as a plain list.
+import crypto from "node:crypto";
+import type { ParserPayload, PolicyTodo, ProjectRecord, ReviewerFinding } from "../../shared/src/types";
+import { isCheckRecord } from "./checkRecords";
+import { loadPolicyTable, rowField, rowNeededBy, todoRowFor, type PolicyRow, type PolicyTable } from "./checkPolicy";
+import { dataGapFieldMissing, isDataGapRule, qcFieldRules } from "./qc";
+import { fieldAliases } from "./normalize";
+
+const s = (v: unknown): string => (v == null ? "" : String(v).trim());
+const sha = (value: unknown): string => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+/** A field whose value is a secret under rule 2: never shown, never hashed. */
+export function isSecretField(field: string): boolean {
+  return /account|meter|esi|said|ssn|password|serviceAgreement/i.test(field);
+}
+
+/** The review-item issue types that are not about the field's value (an operator notice, a triage
+ *  tip): they never make a to-do. */
+const NOT_A_FIELD_QUESTION = new Set(["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look"]);
+
+export interface PolicyTodoInput {
+  project: Pick<ProjectRecord, "parserSnapshot"> & Record<string, unknown>;
+  /** The gate report's findings AFTER lowerTodoFindings (a lowered finding carries policyFrom). */
+  findings: ReviewerFinding[];
+  /** The latest QC run's non-pass rows. */
+  qcRows: Array<{ ruleId: string; ruleName: string; qcStatus: string; message: string }>;
+  /** Pending human-review items. */
+  pendingItems: Array<{ fieldName: string; issueType: string }>;
+  /** Fields a named person changed or confirmed (extracted_fields.human_verified). */
+  personFields: ReadonlySet<string>;
+  /** Why the uploaded plan set cannot be read, or null. */
+  planSetUnreadable: string | null;
+}
+
+/**
+ * R2 LIVE ON THE GATE REPORT: a finding whose row is a data or knowledge gap reads as a CALLOUT, with
+ * its own severity kept in `policyFrom`. It stays visible, never holds, and is listed as a to-do.
+ * Mutates and returns the findings it lowered or kept in the lane (with their rows).
+ */
+export function lowerTodoFindings(findings: ReviewerFinding[], table: PolicyTable = loadPolicyTable()): Array<{ finding: ReviewerFinding; row: PolicyRow }> {
+  const out: Array<{ finding: ReviewerFinding; row: PolicyRow }> = [];
+  for (const f of findings) {
+    if (f.severity === "pass" || isCheckRecord(f)) continue;
+    const row = todoRowFor(f.id, table);
+    if (!row) continue;
+    if (f.severity === "blocker" || f.severity === "warning") {
+      f.policyFrom = f.severity;
+      f.severity = "callout";
+    }
+    out.push({ finding: f, row });
+  }
+  return out;
+}
+
+/** The QC field row a field name (or one of its parser keys) belongs to. */
+function qcRuleOfField(field: string): { fieldName: string; ruleId: string; ruleName: string } | null {
+  for (const r of qcFieldRules()) {
+    if (r.fieldName === field || (fieldAliases[r.fieldName] ?? []).includes(field)) return r;
+  }
+  return null;
+}
+
+function valueOf(payload: ParserPayload, fieldName: string): string {
+  const keys = [fieldName, ...(fieldAliases[fieldName] ?? [])];
+  return keys.map((k) => s(payload[k])).find(Boolean) ?? "";
+}
+
+/** The parse's uncertain readings (withheld or kept unconfirmed), by field name only. */
+function uncertainFields(payload: ParserPayload): string[] {
+  const review = (payload as Record<string, unknown>).parseReview as { uncertain?: unknown } | undefined;
+  const list = Array.isArray(review?.uncertain) ? review!.uncertain as Array<{ field?: unknown }> : [];
+  return list.map((u) => s(u?.field)).filter(Boolean);
+}
+
+/**
+ * THE STAFF TO-DO LIST of one project. Pure: reads only its input and the table.
+ */
+export function buildPolicyTodos(input: PolicyTodoInput, lowered: Array<{ finding: ReviewerFinding; row: PolicyRow }>, table: PolicyTable = loadPolicyTable()): PolicyTodo[] {
+  const payload = (input.project.parserSnapshot ?? {}) as ParserPayload;
+  const personChecked = (field: string): boolean => [field, ...(fieldAliases[field] ?? [])].some((k) => input.personFields.has(k));
+  // field -> why it is on the list
+  const fieldReasons = new Map<string, { ruleId: string; ruleName: string; text: string; pending: boolean; read: boolean }>();
+  const note = (rule: { fieldName: string; ruleId: string; ruleName: string }, text: string, why: "qc" | "pending" | "read" | "finding") => {
+    if (!isDataGapRule(rule.ruleId)) return;
+    const prior = fieldReasons.get(rule.fieldName) ?? { ruleId: rule.ruleId, ruleName: rule.ruleName, text: "", pending: false, read: false };
+    if (!prior.text && text) prior.text = text;
+    if (why === "pending") prior.pending = true;
+    if (why === "read" || why === "qc") prior.read = prior.read || why === "read";
+    fieldReasons.set(rule.fieldName, prior);
+  };
+  for (const q of input.qcRows) {
+    if (q.qcStatus === "pass") continue;
+    const rule = qcFieldRules().find((r) => r.ruleId === q.ruleId);
+    if (rule) note(rule, q.message, "qc");
+  }
+  for (const item of input.pendingItems) {
+    if (NOT_A_FIELD_QUESTION.has(item.issueType)) continue;
+    const rule = qcRuleOfField(item.fieldName);
+    if (rule) note(rule, "", "pending");
+  }
+  for (const field of uncertainFields(payload)) {
+    const rule = qcRuleOfField(field);
+    if (rule && !personChecked(rule.fieldName)) note(rule, "", "read");
+  }
+  const findingTodos: PolicyTodo[] = [];
+  for (const { finding, row } of lowered) {
+    const field = rowField(row);
+    const rule = field ? qcRuleOfField(field) : null;
+    if (rule) { note(rule, s(finding.cityFeedback) || s(finding.message), "finding"); continue; }
+    findingTodos.push({
+      id: `todo:finding:${finding.id}`, rowId: row.id, kind: row.kind as PolicyTodo["kind"], findingId: finding.id, state: "open",
+      title: s(finding.title), text: s(finding.cityFeedback) || s(finding.message), neededBy: rowNeededBy(row),
+      contentHash: sha(["todo", finding.id, s(finding.title), s(finding.message), s(finding.cityFeedback)]),
+    });
+  }
+  const fieldTodos: PolicyTodo[] = [];
+  for (const [field, why] of fieldReasons) {
+    const row = todoRowFor(why.ruleId, table);
+    if (!row) continue;
+    const missing = dataGapFieldMissing(why.ruleId, payload);
+    // A value on file that a person changed or confirmed, with no question still pending on it, is
+    // person-checked (#421): nothing left to do.
+    if (!missing && !why.pending && personChecked(field)) continue;
+    const secret = isSecretField(field);
+    const value = missing ? "" : valueOf(payload, field);
+    const state: PolicyTodo["state"] = missing ? "missing" : "read_unconfirmed";
+    const shown = secret || !value ? "" : ` On file: "${value.slice(0, 120)}".`;
+    fieldTodos.push({
+      id: `todo:field:${field}`, rowId: row.id, kind: row.kind as PolicyTodo["kind"], field, state,
+      title: `${why.ruleName}: ${missing ? "not on file — enter it" : "read, please confirm"}`,
+      text: `${missing ? why.text || `No ${why.ruleName.toLowerCase()} is on file.` : `A read left this for a person, and no person has confirmed or changed it since.${shown}`}`.trim(),
+      neededBy: rowNeededBy(row),
+      // Bound to the value shown (#421): a changed value is a new item to confirm. Never a secret's value.
+      contentHash: sha(["todo", field, state, secret ? "" : value]),
+    });
+  }
+  const out = [...fieldTodos, ...findingTodos];
+  if (input.planSetUnreadable) {
+    out.push({
+      id: "todo:plan-set-unreadable", rowId: "critical.process", kind: "data-gap", state: "open",
+      title: "Plan set uploaded, not readable", text: `The plan set is on file, but ${input.planSetUnreadable}. It never holds the job; the reads that need its text say what they could not read.`,
+      contentHash: sha(["todo", "plan-set-unreadable", input.planSetUnreadable]),
+    });
+  }
+  return out;
+}
+
+/** The to-dos that are form inputs for this track and still MISSING: the Stage refusal's list. */
+export function missingFormInputs(todos: readonly PolicyTodo[], holds: (scope: NonNullable<PolicyTodo["neededBy"]>) => boolean): PolicyTodo[] {
+  return todos.filter((t) => t.state === "missing" && t.neededBy && holds(t.neededBy));
+}

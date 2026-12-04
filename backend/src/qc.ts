@@ -37,6 +37,7 @@ import { isPlaceholderBatteryModel } from "../../shared/src/batteryControls";
 import type { JobScope } from "../../shared/src/types";
 import { COMMERCIAL_HOLD_LABEL, PROBABLY_COMMERCIAL_LABEL } from "../../shared/src/projectClass";
 import { projectClassStatusFor } from "./projectClassHold";
+import { todoRowFor } from "./checkPolicy";
 
 // Look up whether the AHJ for this project uses a portal platform that requires
 // individual sheets to be split and uploaded separately (e.g. ProjectDox, EnerGov).
@@ -280,6 +281,56 @@ function interconnectionKindOf(payload: ParserPayload): InterconnectionKind {
   return interconnectionKind(parserField(payload, "interconnectionMethod") || clean(payload.interconnectionMethod));
 }
 
+/** A value on file that is still no value: zero where a quantity must be above zero, a storage mode
+ *  that classifies as none, a placeholder battery model. */
+function valueUnusable(check: Check, value: string, payload: ParserPayload): boolean {
+  if (check.positiveNumber && !(Number.parseFloat(value.replace(/[^0-9.-]/g, "")) > 0)) return true;
+  if (check.storageMode && !storageOperatingMode(payload)) return true;
+  if (check.batteryModel && isPlaceholderBatteryModel(value)) return true;
+  return false;
+}
+
+// ── #510 S1: KEELIX'S OWN DATA GAPS ARE STAFF TO-DOS, NEVER A QC FAIL ────────────────────────────
+// The check-policy table (backend/data/reference-check-policy.json) names the critical field rows
+// `data-gap` (rule R2): a missing homeowner name, module make or PV breaker is an input a FORM needs,
+// not a reason a city returns the plans. A strictness run on 27 plan sets the agencies approved found
+// these rows failing QC — and so holding every filing — on 25 of 27. Now such a row is written as a
+// WARNING and files an advisory review item (repository.isCriticalReviewItem); the input is held
+// where it is used instead: the Stage of the track whose form needs it refuses while it is missing
+// (repository.missingFormInputsFor), and Approve & auto-submit refuses until a person enters or
+// confirms it (the approval sheet's to-dos). QC still passes before review (#418): with only data
+// gaps open, QC passes and the plan review runs.
+
+/** Every QC field row (PV, storage, existing system), by field name. */
+const ALL_FIELD_CHECKS: readonly Check[] = [...criticalChecks, ...storageChecks, ...storageAdditionChecks];
+
+/** Is this QC rule one of Keelix's own data gaps (policy kind data-gap)? */
+export function isDataGapRule(ruleId: string): boolean {
+  return todoRowFor(ruleId)?.kind === "data-gap";
+}
+
+/** A pending review item on this field was filed by a data-gap QC row: advisory, never a gate hold.
+ *  Read at call time (repository.isCriticalReviewItem), so no import order can leave it unset. */
+export function isDataGapReviewField(fieldName: string): boolean {
+  return ALL_FIELD_CHECKS.some((c) => c.fieldName === fieldName && isDataGapRule(c.ruleId));
+}
+
+/** The QC field rows, for the to-do list: field, rule id and the row's own name. */
+export function qcFieldRules(): Array<{ fieldName: string; ruleId: string; ruleName: string }> {
+  return ALL_FIELD_CHECKS.map((c) => ({ fieldName: c.fieldName, ruleId: c.ruleId, ruleName: c.ruleName }));
+}
+
+/** THE SAME ANSWER QC GIVES: is this data-gap field still no value on this snapshot (empty, or a value
+ *  that is no value — valueUnusable)? A to-do in this state is never confirmable by a tick: a person
+ *  enters the value. */
+export function dataGapFieldMissing(ruleId: string, payload: ParserPayload): boolean {
+  const check = ALL_FIELD_CHECKS.find((c) => c.ruleId === ruleId);
+  if (!check) return false;
+  const aliases = check.aliases ?? fieldAliases[check.fieldName] ?? [check.fieldName];
+  const value = aliases.map((alias) => clean(payload[alias])).find(Boolean) || parserField(payload, check.fieldName);
+  return !value || valueUnusable(check, value, payload);
+}
+
 function statusFor(check: Check, ctx: QcContext): QcStatus {
   const { db, ahj, state, payload } = ctx;
   const aliases = check.aliases ?? fieldAliases[check.fieldName] ?? [check.fieldName];
@@ -338,9 +389,7 @@ function statusFor(check: Check, ctx: QcContext): QcStatus {
   if (check.fieldName === "ahj" && value && ctx.ahjNearMiss) return "warning";
 
   if (!value) return check.severity === "warning" ? "warning" : "fail";
-  if (check.positiveNumber && !(Number.parseFloat(value.replace(/[^0-9.-]/g, "")) > 0)) return "fail";
-  if (check.storageMode && !storageOperatingMode(payload)) return "fail";
-  if (check.batteryModel && isPlaceholderBatteryModel(value)) return "fail";
+  if (valueUnusable(check, value, payload)) return "fail";
   if (check.fieldName === "locates") {
     if (/not run|waiting/i.test(value)) return "warning";
     // Roof mount with no excavation — locates are not applicable.
@@ -455,14 +504,18 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
     } catch { /* advisory: a missing column on an old schema never breaks QC (and never drops a track) */ }
 
     for (const check of checksForScope(scope.scope)) {
-      const qcStatus = statusFor(check, ctx);
+      // #510 S1: the row's own verdict, and what QC records. A data-gap row that would fail is written
+      // as a WARNING (a staff to-do, never a QC fail); `raw` still drives the review item's re-open
+      // and the PV OCPD reading, so a still-missing value stays in front of a person.
+      const raw = statusFor(check, ctx);
+      const qcStatus: QcStatus = raw === "fail" && isDataGapRule(check.ruleId) ? "warning" : raw;
       // THE PV OUTPUT OCPD (#415): the row's words follow the interconnection method. A job parsed
       // before the intake read (pvOutputOcpd.supplementPvOutputOcpd) whose sheets STATE the device stays
       // a BLOCKER — the field prints on application documents and AHJ forms, so an empty one must not
       // pass (Helm's review of #469) — but its message names the stated value, so one entry fills it.
       const pvKind = check.ruleId === "critical.pv_breaker" ? interconnectionKindOf(payload) : null;
       let pvStated: PvOcpdReading | null = null;
-      if (pvKind && qcStatus === "fail") {
+      if (pvKind && raw === "fail") {
         let sheets = clean(payload.planSetExtractedText);
         if (!sheets) { try { sheets = planSetTextForProject(db, projectId); } catch { sheets = ""; } }
         pvStated = readPvOutputOcpd(sheets, pvKind);
@@ -471,10 +524,10 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
       if (qcStatus === "fail" && !BILL_FIELDS.has(check.fieldName) && !priorFails.has(check.ruleId)) newFailsOutsideBill += 1;
       if (qcStatus === "warning") warningCount += 1;
 
-      const standing = qcStatus === "warning" && check.severity === "blocker" ? billStanding(check, "", ctx) : null;
+      const standing = raw === "warning" && check.severity === "blocker" ? billStanding(check, "", ctx) : null;
       const waitingOnBill = standing?.state === "waiting_on_bill";
       // critical.ahj warning = the near-miss question (statusFor returns "warning" for ahj on nothing else).
-      const ahjNearMiss = check.fieldName === "ahj" && qcStatus === "warning" ? ctx.ahjNearMiss : null;
+      const ahjNearMiss = check.fieldName === "ahj" && raw === "warning" ? ctx.ahjNearMiss : null;
       const message = qcStatus === "pass"
         ? (check.fieldName === "permitPath" && permitPathStandardReview(ctx)
           ? "Permit path: standard structural review — this jurisdiction files one building application, so there is no path choice to confirm."
@@ -488,14 +541,14 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
       db.run(
         `INSERT INTO qc_results (id, project_id, qc_status, rule_id, rule_name, message, severity, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id(), projectId, qcStatus, check.ruleId, check.ruleName, message, waitingOnBill || ahjNearMiss ? "warning" : check.severity, createdAt],
+        [id(), projectId, qcStatus, check.ruleId, check.ruleName, message, waitingOnBill || ahjNearMiss || qcStatus !== raw ? "warning" : check.severity, createdAt],
       );
 
       if (BILL_FIELDS.has(check.fieldName) && qcStatus !== "pass") {
         // The review item says which it is NOW: a wait (advisory — the gate does not count it as
         // pending critical work) or, once a bill is on file, the ordinary blocker.
         const issueType = waitingOnBill ? WAITING_ON_BILL_ISSUE_TYPE : check.ruleName;
-        ensureReviewItem(db, projectId, check.fieldName, issueType, parserField(payload, check.fieldName), message, qcStatus === "fail");
+        ensureReviewItem(db, projectId, check.fieldName, issueType, parserField(payload, check.fieldName), message, raw === "fail");
         db.run(
           "UPDATE human_review_items SET issue_type = ?, notes = ?, updated_at = ? WHERE project_id = ? AND field_name = ? AND status = 'pending'",
           [issueType, message, nowIso(), projectId, check.fieldName],
@@ -532,7 +585,7 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
         // Re-open a still-failing BLOCKER (qcStatus "fail") even if it was previously
         // resolved — otherwise an approval that didn't populate the field leaves QC
         // failing with no item to fix (a silent trap). Warnings are not re-opened.
-        ensureReviewItem(db, projectId, check.fieldName, check.ruleName, parserField(payload, check.fieldName), message, qcStatus === "fail");
+        ensureReviewItem(db, projectId, check.fieldName, check.ruleName, parserField(payload, check.fieldName), message, raw === "fail");
       } else {
         // A check that now passes (e.g. splitPages/permitPath no longer applicable
         // for this AHJ, or a value got filled) should clear any stale pending item
@@ -612,7 +665,7 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
       // lands, naming the input: form downloads switched off on this server (Stage cannot fetch it, so
       // staging will stop on it: turn them on or attach it), the permit path, or a blank. It counts
       // in clientOwed like any owed file. The gate's own hold is unchanged (owedMissingDocuments).
-      for (const d of gateDocs.owed) {
+      for (const d of [...gateDocs.owed, ...gateDocs.keelixForms]) {
         const hold = gateDocs.formHolds.get(d);
         warningCount += 1;
         if (hold?.kind === "downloads_off") {

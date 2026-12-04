@@ -95,7 +95,7 @@ import { installerHandoffNoteBody, sendInstallerHandoff } from "./installerHando
 // detectPlatform moved with the target INSERT into submittalTracks.ts's ensureCheckTarget; the
 // card's Edit (updatePermitCheckTarget) re-detects with the same function when the URL changes.
 import { accelaModulesForNumber, detectPlatform, publicPermitStatusCheck, searchAccelaRecordByNumber } from "./publicPermitStatus";
-import { planSetTextForProject, projectDocsByType, readingOrderTextOfRow, shippedPlanSetOutlinedPages, startMissingExtraction, DOCS_DIR, PLAN_TEXT_DOC_TYPES } from "./projectDocuments";
+import { planDocumentUploaded, planSetTextForProject, planSetUnreadableReason, projectDocsByType, readingOrderTextOfRow, shippedPlanSetOutlinedPages, startMissingExtraction, DOCS_DIR, PLAN_TEXT_DOC_TYPES } from "./projectDocuments";
 import { activeStructuralLetterConfirmation, structuralLetterState } from "./structuralLetter";
 import { statePermitRulesFor } from "./stateRules";
 import type { DesignTextSource } from "./designCriteria";
@@ -199,11 +199,11 @@ import { resolveUtilityRequirements } from "./utilityRequirements";
 import { readParcelJurisdiction, type ParcelJurisdictionReading } from "./parcelJurisdiction";
 import { planSetImageDisconnectRead as planSetImageDisconnectReadOf } from "./planSetImageReads";
 import { jobInverterUl1741Sb } from "./cecEquipment";
-import { customerBillOnFile, runQcForProject, WAITING_ON_BILL_ISSUE_TYPE, type QcRunOptions } from "./qc";
+import { AHJ_NEAR_MISS_ISSUE_TYPE, customerBillOnFile, isDataGapReviewField, runQcForProject, WAITING_ON_BILL_ISSUE_TYPE, type QcRunOptions } from "./qc";
 import { billFieldStanding } from "./billFields";
 import { resolveJobScope } from "./jobScope";
 import { loadStoredTemplates, formAllowedForPath } from "./ahjForms";
-import { acknowledgementItems, acknowledgementProblems, planSetBinding, readAcknowledgements, unverifiedFormMappings } from "./approvalReviewItems";
+import { acknowledgementItems, acknowledgementProblems, planSetBinding, readAcknowledgements, todoItems, todoProblems, unverifiedFormMappings } from "./approvalReviewItems";
 import { submissionDocumentsByType, uploadDocumentGuard } from "./submissionDocuments";
 import { disciplineFor } from "./docDiscipline";
 import { resolvePermitPath, usStateCode } from "./permitPath";
@@ -224,6 +224,7 @@ import { normalizeProjectClass, parseProjectClassConfirmation, servicePhaseOf, s
 import { projectClassHoldReason, projectClassStatusFor } from "./projectClassHold";
 import { separateCounterFor } from "./ahjRowCitations";
 import { policyShadowFor } from "./checkPolicy";
+import { buildPolicyTodos, isSecretField, lowerTodoFindings, missingFormInputs } from "./policyTodos";
 
 // THE ONE SEAM A TEST MAY STUB: the recipe-replay launcher prepareSubmission calls. Everything
 // around it — the gates, the run row, the outcome, the demotion, the heal write, the approval —
@@ -361,7 +362,7 @@ export function reviewerGateReportFor(db: AppDb, project: ProjectRecord, opts: {
   // (#640) fold in inside the build, so a memoized answer already carries them (an override write
   // bumps writeSeq and voids the memo).
   const build = (): ReviewerReport => withPolicyShadow(applyReviewerBlockerOverrides(
-    db, applyCachedVisionVerdicts(db, buildReviewerReportFor(db, project), opts), { recordedBefore: opts.verdictsWrittenBefore },
+    db, applyCachedVisionVerdicts(db, withPolicyTodos(db, project, buildReviewerReportFor(db, project)), opts), { recordedBefore: opts.verdictsWrittenBefore },
   ));
   if (opts.verdictsWrittenBefore !== undefined) return build();
   return memoRead(db, `gate:${project.id}`, () => JSON.stringify(project), build);
@@ -376,6 +377,40 @@ function withPolicyShadow(report: ReviewerReport): ReviewerReport {
   try {
     report.policyShadow = policyShadowFor(report, { profileKey: "", editions: [], judgingDay: new Date().toISOString().slice(0, 10) });
   } catch { /* the shadow never breaks the gate */ }
+  return report;
+}
+
+/**
+ * #510 S1, R2 LIVE: KEELIX'S OWN DATA AND KNOWLEDGE GAPS ARE STAFF TO-DOS, NEVER A PLAN-REVIEW HOLD
+ * (policyTodos.ts). A finding whose policy row is `data-gap` or `knowledge-gap` reads as a callout
+ * (its own severity kept in `policyFrom`), and the report carries `todos`: those findings, the QC
+ * field rows and pending review items they stand for, the parse's unconfirmed reads, and a plan set
+ * that could not be read. Applied FIRST, on the built report, so the vision relax and a named
+ * person's override sit on top as before. Every other row keeps its live severity (S2).
+ *
+ * FAILS CLOSED: the to-dos ARE the stops (Stage's form-input refusal, the approval's ticks). If they
+ * cannot be computed, nothing is lowered — the report stays exactly as built.
+ */
+function withPolicyTodos(db: AppDb, project: ProjectRecord, report: ReviewerReport): ReviewerReport {
+  const before = report.findings.map((f) => f.severity);
+  try {
+    const lowered = lowerTodoFindings(report.findings);
+    const qcRows = db.query<Row>("SELECT rule_id, rule_name, qc_status, message FROM qc_results WHERE project_id = ?", [project.id])
+      .map((r) => ({ ruleId: text(r.rule_id), ruleName: text(r.rule_name), qcStatus: text(r.qc_status), message: text(r.message) }));
+    const pendingItems = db.query<Row>("SELECT field_name, issue_type FROM human_review_items WHERE project_id = ? AND status = 'pending'", [project.id])
+      .map((r) => ({ fieldName: text(r.field_name), issueType: text(r.issue_type) }));
+    // #421: only a NAMED PERSON's change or confirmation counts (fieldHistory: human_verified rows).
+    const personFields = new Set(db.query<Row>("SELECT DISTINCT field_name FROM extracted_fields WHERE project_id = ? AND human_verified = 1", [project.id])
+      .map((r) => text(r.field_name)));
+    report.todos = buildPolicyTodos({
+      project: project as unknown as Parameters<typeof buildPolicyTodos>[0]["project"],
+      findings: report.findings, qcRows, pendingItems, personFields, planSetUnreadable: planSetUnreadableReason(db, project.id),
+    }, lowered);
+  } catch (err) {
+    report.findings.forEach((f, i) => { f.severity = before[i]; delete f.policyFrom; });
+    delete report.todos;
+    logger.warn("reviewer-gate", `to-do lane not applied (the report stays as built): ${err instanceof Error ? err.message : String(err)}`);
+  }
   return report;
 }
 
@@ -1785,7 +1820,18 @@ export const NON_QC_REVIEW_FIELDS: ReadonlySet<string> = new Set(["correction", 
 export function isCriticalReviewItem(item: { status: string; fieldName: string; issueType?: string }): boolean {
   // The bill wait (qc.ts) is advisory: read at call time, not in the Set, so no import-order cycle
   // can leave the constant uninitialised when this module loads.
-  return item.status === "pending" && !NON_QC_REVIEW_FIELDS.has(item.fieldName) && !ADVISORY_REVIEW_ISSUE_TYPES.has(item.issueType || "") && item.issueType !== WAITING_ON_BILL_ISSUE_TYPE;
+  return item.status === "pending" && !NON_QC_REVIEW_FIELDS.has(item.fieldName) && !ADVISORY_REVIEW_ISSUE_TYPES.has(item.issueType || "") && item.issueType !== WAITING_ON_BILL_ISSUE_TYPE
+    && !dataGapReviewItem(item);
+}
+
+/** #510 S1: an item a data-gap QC row filed (a field Keelix has not got, or read and withheld) is a
+ *  staff to-do, not a gate hold: the gate report's `todos` carry it, the Stage of the track whose form
+ *  needs it refuses while it is missing, and Approve & auto-submit refuses until a person enters or
+ *  confirms it. One exception stays critical: the AHJ near-miss question — the AHJ decides WHERE a
+ *  filing goes, and an unknown destination is never a to-do to tick past. */
+function dataGapReviewItem(item: { fieldName: string; issueType?: string }): boolean {
+  if (item.issueType === AHJ_NEAR_MISS_ISSUE_TYPE) return false;
+  try { return isDataGapReviewField(item.fieldName); } catch { return false; }
 }
 
 export function getKnowledgeBase(db: AppDb): { profiles: PermitUtilityKnowledgeProfile[] } {
@@ -3961,6 +4007,9 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
   const pendingCritical = detail.humanReviewItems.filter(isCriticalReviewItem);
   const qcFails = detail.qcResults.filter((item) => item.qcStatus === "fail");
   const qcWarnings = detail.qcResults.filter((item) => item.qcStatus === "warning");
+  // #510 S1: the staff to-dos (Keelix's data and knowledge gaps), and whether any plan document is on file.
+  const gateTodos = reviewerReport.todos ?? [];
+  const planSetAbsent = !planDocumentUploaded(db, projectId);
   const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker");
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning");
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing");
@@ -4231,20 +4280,48 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
       id: "qc-human-review",
       title: "Extraction QC and human review",
       lane: "qc",
-      status: qcFails.length ? "blocker" : pendingCritical.length ? "blocker" : qcWarnings.length ? "warning" : "pass",
+      // #510 S1: Keelix's own data gaps are staff to-dos (gate report `todos`), never a fail or a
+      // critical item here; a to-do alone is a WARNING. What still blocks holds the filings it is about:
+      // a QC fail every filing, a pending critical item the filing its field belongs to
+      // (criticalFieldHoldScope — the AHJ question the permit, the utility's fields the NEM filing).
+      status: qcFails.length ? "blocker" : pendingCritical.length ? "blocker" : qcWarnings.length || gateTodos.length ? "warning" : "pass",
       ownerRole: "Data QA",
-      requirement: "QC failures and unresolved critical human-review fields must be cleared before portal staging.",
+      requirement: "QC failures and unresolved critical human-review fields must be cleared before portal staging. Keelix's own data gaps are staff to-dos: a missing form input is refused by the Stage of the filing whose form needs it, and Approve & auto-submit needs each one entered or confirmed.",
       evidence: [
         ...qcFails.slice(0, 4).map((item) => `${item.ruleName}: ${item.message}`),
         ...pendingCritical.slice(0, 4).map((item) => `Pending human review: ${item.issueType || item.fieldName}`),
+        ...gateTodos.slice(0, 4).map((t) => `To-do: ${t.title}`),
         ...qcWarnings.slice(0, 3).map((item) => `Warning: ${item.ruleName}`),
       ],
       nextAction: qcFails.length
         ? `Resolve ${qcFails.length} QC failure(s), then rerun QC.`
         : pendingCritical.length
           ? `Approve or edit ${pendingCritical.length} pending item(s) in the Human Review queue (no QC failures remain).`
-          : qcWarnings.length ? "Review warning values against source evidence before staging." : "QC is clear.",
+          : gateTodos.length ? `${gateTodos.length} staff to-do(s): enter or confirm each form input before Approve & auto-submit (a missing one stops the Stage of the filing whose form needs it).`
+            : qcWarnings.length ? "Review warning values against source evidence before staging." : "QC is clear.",
       source: "qc.human_review",
+      ...(qcFails.length || pendingCritical.length ? {
+        holds: [
+          ...qcFails.map((item) => ({ label: `QC: ${item.ruleName}`, tracks: tracksHeld("all") })),
+          ...pendingCritical.map((item) => ({ label: `Pending human review: ${item.issueType || item.fieldName}`, tracks: tracksHeld(criticalFieldHoldScope(item.fieldName)) })),
+        ],
+      } : {}),
+    }),
+    // #510 S1, THE `plan-set-absent` OUTSIDE ROW: no plan document uploaded at all = nothing to review.
+    // A Stage precondition on every filing, in every state (prepareSubmission refuses too). It never
+    // reads the docs.plan_set slot (Keelix's own classification), and a plan set that was uploaded but
+    // could not be read is a staff to-do ("plan set uploaded, not readable"), never this hold.
+    submitGateCheck({
+      id: "plan-set-absent",
+      title: "Plan set uploaded",
+      lane: "permit",
+      status: planSetAbsent ? "blocker" : "pass",
+      ownerRole: "Permit Ops",
+      requirement: "A plan set must be uploaded before anything is reviewed or staged: no plan document means nothing to review.",
+      evidence: [planSetAbsent ? "No plan document (plan set, or its SLD / site / structural sheets) is uploaded to this project." : "A plan document is uploaded."],
+      nextAction: planSetAbsent ? "Upload the plan set (Documents), then let it parse." : "Plan set is on file.",
+      source: "documents.plan_set",
+      ...(planSetAbsent ? { holds: [{ label: "No plan set uploaded", action: "Upload the plan set", tracks: tracksHeld("all") }] } : {}),
     }),
     submitGateCheck({
       id: "permit-requirements",
@@ -4323,7 +4400,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
       // An application set nobody knows is a WARNING (seen, never blocking) — never "pass".
       // A row present with something left for a person to check (the confirmed structural letter's
       // seal, #198) is a WARNING too — confirmed is not the same as sealed.
-      status: gateDocs.owed.length ? "blocker" : docInventory.missingAdvisory.length || gateDocs.acquiredAtStaging.length || docInventory.applicationSetUnknown || docInventory.presence.some((d) => d.present && d.warning) ? "warning" : "pass",
+      status: gateDocs.owed.length ? "blocker" : docInventory.missingAdvisory.length || gateDocs.acquiredAtStaging.length || gateDocs.keelixForms.length || docInventory.applicationSetUnknown || docInventory.presence.some((d) => d.present && d.warning) ? "warning" : "pass",
       ownerRole: "Permit Ops",
       requirement: "Every required submittal document must be attached as a file (or identified in the uploaded plan set) before staging — the AHJ rejects incomplete packages.",
       evidence: [
@@ -4337,6 +4414,8 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
         ...gateDocs.filledAtStaging.map((d) => `Filled at staging: ${d.label} — the form's template is on file; staging fills it and offers it to any upload slot that asks for it (check the portal's attachment list before submitting)`),
         ...gateDocs.acquiredAtStaging.map((d) => `Stage downloads and fills it: ${d.label} — ${acquisitionSentence(gateDocs.acquiredVia.get(d))}`),
         ...gateDocs.owed.map((d) => `MISSING (required): ${d.label} — ${d.why}`),
+        // #510 S1: a form Keelix fills is a staff to-do, never a hold; Stage refuses after its own fill.
+        ...gateDocs.keelixForms.map((d) => `To-do: Keelix fills ${d.label} at staging but cannot yet — missing: ${gateDocs.formHolds.get(d)?.input ?? "its blank"}. Stage stops and names it if it still cannot.`),
         ...docInventory.missingAdvisory.map((d) => `Missing (advisory): ${d.label}`),
       ],
       nextAction: !gateDocs.owed.length && !docInventory.missingAdvisory.length && docInventory.applicationSetUnknown
@@ -6114,7 +6193,9 @@ function assembleApplicationDocumentPackage(db: AppDb, projectId: string) {
     const row = (d: DocPresence) => ({ docType: d.docType, label: d.label, lane: d.lane, why: d.why, ...(d.verifiedList ? { verifiedList: d.verifiedList } : {}) });
     // Nothing known about this AHJ's applications: the packet says so instead of an all-clear.
     if (inventory.applicationSetUnknown) pkg.applicationSetUnknown = inventory.applicationSetUnknown;
-    pkg.missingDocuments = gateDocs.owed.map(row);
+    // A form Keelix fills that Stage cannot produce yet is still missing here (#510 S1 moved it off
+    // the operator's owed list, not off the package).
+    pkg.missingDocuments = [...gateDocs.owed, ...gateDocs.keelixForms].map(row);
     pkg.filledAtStagingDocuments = gateDocs.filledAtStaging.map(row);
     pkg.acquiredAtStagingDocuments = gateDocs.acquiredAtStaging.map((d) => ({
       ...row(d),
@@ -9444,7 +9525,12 @@ export function createRunApproval(
  * a trackless stage: every item.
  */
 export function requiredAcknowledgementItems(db: AppDb, project: ProjectRecord, track: SubmittalTrackType | null): ApprovalSheetOpenItem[] {
-  return acknowledgementItems(reviewerGateReportFor(db, project).findings, unverifiedFormMappings(db, project), track);
+  const report = reviewerGateReportFor(db, project);
+  return [
+    ...acknowledgementItems(report.findings, unverifiedFormMappings(db, project), track),
+    // #510 S1: the form-input to-dos to confirm (one tick each, bound to the value shown).
+    ...todoItems(report.todos ?? [], track).filter((i) => i.needsAcknowledgement),
+  ];
 }
 
 /**
@@ -9458,7 +9544,12 @@ export function approvalAcknowledgementRefusals(
 ): { problems: string[]; acknowledgements: ApprovalAcknowledgements | null } {
   const required = requiredAcknowledgementItems(db, project, track);
   const given = raw == null ? null : readAcknowledgements(raw);
-  const problems = acknowledgementProblems(required, given, planSetBinding(db, project.id));
+  const problems = [
+    // #510 S1: a form input still not on file is refused before any tick is read: no tick confirms it.
+    ...todoItems(reviewerGateReportFor(db, project).todos ?? [], track).filter((i) => i.missing)
+      .map((i) => `not on file: ${i.title} (a tick cannot confirm it; enter the value)`),
+    ...acknowledgementProblems(required, given, planSetBinding(db, project.id)),
+  ];
   // Record only what was asked and matched: the plan set the server holds and the items it needs.
   const wanted = new Set(required.map((i) => `${i.id}\u0000${i.contentHash}`));
   const acknowledgements = given
@@ -9578,6 +9669,10 @@ export function automaticSubmitRefusals(
      *  and unverified form mappings this filing carries NOW (approvalReviewItems.acknowledgementProblems):
      *  new, changed, not acknowledged, or a plan set replaced since. Such a run always stops at review. */
     unacknowledgedSinceApproval?: string[];
+    /** #510 S1: the staff to-dos this filing's form needs that the approval does not cover
+     *  (approvalReviewItems.todoProblems): a form input still not on file, or one a person has not
+     *  confirmed with the value shown now. Such a run always stops at review. Only ADDS a refusal. */
+    unconfirmedTodos?: string[];
     /** THE FILING DOOR A NAMED PERSON VERIFIED for this run's track (submittalTracks.
      *  personVerifiedFilingDoor), or null when nobody has. Required, so every caller says which:
      *  null, or absent at runtime, refuses. A seeded, cited, shipped, researched or official door
@@ -9602,6 +9697,9 @@ export function automaticSubmitRefusals(
   }
   if (input.unacknowledgedSinceApproval?.length) {
     out.push(`the approval does not cover this filing's open review items (${input.unacknowledgedSinceApproval.join("; ")}) — read them on the approval sheet and approve again to file`);
+  }
+  if (input.unconfirmedTodos?.length) {
+    out.push(`this filing's form inputs are not all entered and confirmed by a person (${input.unconfirmedTodos.join("; ")}) — enter or tick each on the approval sheet and approve again to file`);
   }
   // The one approval check every filing door reads (shared/src/portalSafety.runApprovalRefusals).
   out.push(...runApprovalRefusals(input.runApproval, String(input.runId ?? "")));
@@ -10708,7 +10806,17 @@ export async function prepareSubmission(
   // items still do.
   // The SAME predicate the submit gate reads (isCriticalReviewItem) — two answers to "does this
   // pending item hold staging?" let the gate go green while this 409 still refused.
-  const pendingCount = detail.humanReviewItems.filter(isCriticalReviewItem).length;
+  // #510 S1: a pending critical item holds the filing its field belongs to (criticalFieldHoldScope, the
+  // scope the gate's qc-human-review check names); a trackless stage is held by every one.
+  const pendingCount = detail.humanReviewItems.filter((item) => isCriticalReviewItem(item)
+    && scopeHoldsTrack(criticalFieldHoldScope(item.fieldName), track ?? null)).length;
+  // #510 S1, THE `plan-set-absent` OUTSIDE ROW: no plan document uploaded at all = nothing to review, on
+  // every track in every state. An uploaded set that could not be read is a staff to-do, never this.
+  if (!planDocumentUploaded(db, projectId)) {
+    throw new HttpError(409, "Submission staging blocked: no plan set is uploaded to this project — there is nothing to review or file. Upload the plan set (Documents), then stage.", {
+      planSetAbsent: true, track: track ?? "permit",
+    });
+  }
   // The same severities the gate shows (reviewerGateReportFor, #214): a finding a cached vision verdict
   // relaxed no longer refuses staging while the gate reads it green.
   const reviewerReport = reviewerGateReportFor(db, detail.project);
@@ -10751,6 +10859,24 @@ export async function prepareSubmission(
     if (waiting.length) {
       const refusal = portalFieldRefusal(waiting, false, { trackless: !track });
       throw new HttpError(409, refusal.message, { missingPortalFields: waiting, ...(refusal.waitingOnBill ? { waitingOnBill: true } : {}) });
+    }
+  }
+  // #510 S1: THE FORM-INPUT PRECONDITION. Keelix's own data gaps no longer fail QC or hold the gate;
+  // the input is held where it is used: the Stage of a filing whose application form needs a value
+  // that is not on file refuses here, naming each one (the gate report's to-dos, policy `neededBy`,
+  // scoped by the one predicate). In the recipe-input refusal's shape (#445 missingRecipeInputs):
+  // labels and field names only, never a value (rule 2). The permit side is never held by the
+  // utility's own fields, and the utility filing never by an AHJ-only one.
+  {
+    const formInputs = missingFormInputs(reviewerReport.todos ?? [], (scope) => scopeHoldsTrack(scope, track ?? null));
+    if (formInputs.length) {
+      const labels = formInputs.map((t) => t.title.replace(/: not on file — enter it$/, ""));
+      throw new HttpError(409,
+        `Submission staging blocked: this filing's application form needs ${labels.length === 1 ? "a value" : "values"} that ${labels.length === 1 ? "is" : "are"} not on file — ${labels.join("; ")}. Enter ${labels.length === 1 ? "it" : "them"} on the project (Manual entry or the Human Review queue), then stage.`,
+        {
+          formInputsMissing: true, track: track ?? "permit",
+          missingRecipeInputs: formInputs.map((t, i) => ({ kind: "field", key: t.field ?? t.id, label: labels[i], fieldName: t.field ?? null, where: "project", secret: t.field ? isSecretField(t.field) : false })),
+        });
     }
   }
   // THE APPROVER SAW THE GATE AS IT WAS AT THE CLICK (#226). A stage_step running beside this job can
@@ -10809,6 +10935,13 @@ export async function prepareSubmission(
       acknowledgementItems(reviewerReport.findings, unverifiedFormMappings(db, detail.project), track ?? null),
       claimedApproval.acknowledgements, planSetBinding(db, projectId),
     )
+    : [];
+  // #510 S1: THE STAFF TO-DOS THIS FILING'S FORM NEEDS, against what the approval ticked: a form input
+  // still missing (never confirmable by a tick), or one to confirm that the approver did not tick with
+  // the value shown now (#421: Approve ticks nothing by itself). Either makes the run stop at review
+  // (automaticSubmitRefusals `unconfirmedTodos`; the email door reads it with its own open items).
+  const unconfirmedTodos = claimedApproval
+    ? todoProblems(reviewerReport.todos ?? [], claimedApproval.acknowledgements, planSetBinding(db, projectId), track ?? null)
     : [];
 
   // DOCUMENT-PRESENCE GATE: never stage a submittal that is missing a required file.
@@ -10888,7 +11021,8 @@ export async function prepareSubmission(
       await filingEmail.fileTrackByEmail(db, {
         project: detail.project, track, runId,
         approval: claimedApproval ? { approver: claimedApproval.approver } : null,
-        wantsFinalSubmit, relaxedSinceApproval, overriddenSinceApproval, unacknowledgedSinceApproval,
+        wantsFinalSubmit, relaxedSinceApproval, overriddenSinceApproval,
+        unacknowledgedSinceApproval: [...unacknowledgedSinceApproval, ...unconfirmedTodos],
         submitterName: submittingClient.companyName || submittingClient.legalBusinessName || "",
       });
       return getProjectDetail(db, projectId);
@@ -11135,7 +11269,7 @@ export async function prepareSubmission(
   // for the track's own view — the issuer for a permit track; a trackless stage files as a permit.
   const filingDoor = wantsFinalSubmit ? personVerifiedFilingDoor(db, track ?? "permit", portalProject) : null;
   const submitRefusals = wantsFinalSubmit
-    ? automaticSubmitRefusals(db, { recipeId: gateRecipeId, runApproval, runId, borrowedFrom: borrowed?.learnedFor ?? null, relaxedSinceApproval, overriddenSinceApproval, unacknowledgedSinceApproval, filingDoor })
+    ? automaticSubmitRefusals(db, { recipeId: gateRecipeId, runApproval, runId, borrowedFrom: borrowed?.learnedFor ?? null, relaxedSinceApproval, overriddenSinceApproval, unacknowledgedSinceApproval, unconfirmedTodos, filingDoor })
     : [];
   // #28 — A TWO-STAGE AGENCY (adds a stop only): what this portal's submit sends is the application;
   // the filing is complete only when a person has uploaded the plans in the agency's second system.

@@ -6733,11 +6733,15 @@ function approvalOpenItemsHtml(sheet) {
   const items = Array.isArray(sheet.openItems) ? sheet.openItems : [];
   if (!items.length) return "";
   const toAck = items.filter((i) => i.needsAcknowledgement);
-  const others = items.filter((i) => !i.needsAcknowledgement);
+  // #510 S1: a form input not on file is never tickable: shown first, in red, to enter.
+  const missing = items.filter((i) => i.missing);
+  const others = items.filter((i) => !i.needsAcknowledgement && !i.missing);
   const line = (i) => `${esc(i.title)}${i.text ? `<div style="font-size:12px">${esc(i.text)}</div>` : ""}${i.action ? `<div class="muted" style="font-size:12px">${esc(i.action)}</div>` : ""}`;
   return `<div data-approval-open-items style="border:1px solid var(--edge-warn);background:var(--tint-warn);border-radius:var(--radius-sm);padding:10px 12px">
       <strong>Open review items for this filing (${items.length})</strong>
-      ${toAck.length ? `<p style="margin:6px 0 4px">${toAck.length === 1 ? "This one is" : "These are"} measured against the plan's own numbers or a form no person has checked. Tick each to say you read it; Approve stays off until every box is ticked.</p>
+      ${missing.length ? `<p data-approval-missing style="margin:6px 0 4px;color:var(--ink-fail)"><strong>Not on file (${missing.length})</strong> — this filing's form needs ${missing.length === 1 ? "it" : "them"}. A tick cannot confirm a value that is not there: enter ${missing.length === 1 ? "it" : "each"} on the project first.</p>
+      <ul style="margin:4px 0 0 18px;padding:0;color:var(--ink-fail)">${missing.map((i) => `<li data-approval-missing-item="${esc(i.id)}" style="margin:4px 0">${line(i)}</li>`).join("")}</ul>` : ""}
+      ${toAck.length ? `<p style="margin:6px 0 4px">${toAck.length === 1 ? "This one is" : "These are"} measured against the plan's own numbers, a form no person has checked, or a value a read left for a person to confirm. Tick each to say you read it; Approve stays off until every box is ticked. A tick confirms that one item only.</p>
       <ul style="list-style:none;margin:0;padding:0">${toAck.map((i) => `<li style="margin:6px 0"><label style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" data-approval-ack="${esc(i.id)}" data-approval-ack-hash="${esc(i.contentHash)}"><span>${line(i)}</span></label></li>`).join("")}</ul>` : ""}
       ${others.length ? `<ul data-approval-other-items style="margin:6px 0 0 18px;padding:0">${others.map((i) => `<li style="margin:4px 0">${line(i)}</li>`).join("")}</ul>` : ""}
     </div>`;

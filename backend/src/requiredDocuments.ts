@@ -1683,16 +1683,22 @@ export function owedMissingDocuments(db: AppDb, project: ProjectRecord, inventor
     if (got) acquiredVia.set(d, got);
   }
   const acquiredAtStaging = rest.filter((d) => acquiredVia.has(d));
-  const owed = rest.filter((d) => !acquiredVia.has(d));
-  // WHY A FORM KEELIX FILLS IS STILL OWED (#513), said on the same object so the plan review and the
-  // gate read one answer. The gate's blocking is unchanged: every row below stays in `owed`.
+  const notProduced = rest.filter((d) => !acquiredVia.has(d));
+  // WHY A FORM KEELIX FILLS CANNOT BE PRODUCED NOW (#513), said on the same object so the plan review
+  // and the gate read one answer.
   const formHolds = new Map<DocPresence, FormHold>();
-  for (const d of owed) {
+  for (const d of notProduced) {
     if (d.lane !== "permit" || !isApplicationFormRow(d)) continue;
     acq ??= stageAcquisitionFor(db, project);
     formHolds.set(d, formHoldFor(db, project, d, acq));
   }
-  return { owed, filledAtStaging, acquiredAtStaging, acquiredVia, formHolds };
+  // #510 S1: A FORM KEELIX FILLS IS NOT OWED (policy row docs.keelix-filled-form, a data gap). It is a
+  // staff to-do naming what Stage lacks (formHolds), and it never holds plan review or the gate. Stage
+  // itself stays the hard line: prepareSubmission re-counts after its own acquisition and fill and
+  // refuses, in words, a form it could not produce.
+  const keelixForms = notProduced.filter((d) => formHolds.has(d));
+  const owed = notProduced.filter((d) => !formHolds.has(d));
+  return { owed, filledAtStaging, acquiredAtStaging, acquiredVia, formHolds, keelixForms };
 }
 
 /**
@@ -1735,9 +1741,12 @@ export interface OwedDocuments {
    *  post-fill count still refuses if that comes back empty. */
   acquiredAtStaging: DocPresence[];
   acquiredVia: Map<DocPresence, StageAcquiredForm>;
-  /** For each OWED form Keelix fills itself (a permit-lane application-family row): why Stage cannot
-   *  produce it now, naming the input (#513). A row a person supplies has no entry. */
+  /** For each form Keelix fills itself that Stage cannot produce now (a permit-lane application-family
+   *  row, in `keelixForms`): why, naming the input (#513). A row a person supplies has no entry. */
   formHolds: Map<DocPresence, FormHold>;
+  /** #510 S1: forms Keelix fills that Stage cannot produce now — a staff to-do, never owed by the
+   *  operator and never a gate hold; prepareSubmission's post-fill count still refuses without them. */
+  keelixForms: DocPresence[];
 }
 
 /** An application-family row (a form the system acquires and fills), not a file a person supplies. */
