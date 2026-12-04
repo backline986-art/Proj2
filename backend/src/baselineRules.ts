@@ -233,6 +233,56 @@ export interface BaselineUtilityContext {
   inverterSettingsByStandingAnswer?: boolean;
 }
 
+/**
+ * WHAT THE JOB'S OWN STORED DOCUMENTS SHOW (#581). The package checks below read the parser page's
+ * split-page map (splitPagesText), which only the parser page writes: a job that arrived by upload,
+ * email or bulk drop has none, so every one of them was told its site / fire pathway evidence and its
+ * utility application's sheets "may be missing" while the plan set on file showed them. qc.ts hands in
+ * the stored plan-set text and the sheet kinds the backend splitter's own classifier finds in it (or a
+ * cut part / upload already on file). Absent = the split map and notes alone, as before.
+ */
+export interface BaselineDocumentEvidence {
+  /** The stored plan-set documents' extracted text (projectDocuments.planSetTextForProject). */
+  planSetText?: string;
+  /** Sheet kinds on file: doc types of the job's documents, plus the pages of the plan-set text the
+   *  splitter's classifier (docSplitter.scorePage) files as that kind. Only the keys of
+   *  SHEET_ON_FILE_LINE are read. */
+  sheetsOnFile?: string[];
+}
+
+// One line per sheet kind on file, in the words the package checks read. Each says only what the
+// sheet IS (its splitter category), never "fire" / "pathway" / "access": the pathway screens decide
+// from the site plan's presence themselves (fireOnPlan below), not from these words.
+const SHEET_ON_FILE_LINE: Record<string, string> = {
+  sld: "SLD / one-line diagram: on file",
+  site_plan: "Site / plot plan: on file",
+  structural: "Structural sheet (roof framing, racking attachment detail): on file",
+  module_spec: "Module spec sheet: on file",
+  inverter_spec: "Inverter spec sheet: on file",
+};
+
+/** The package lines for the sheet kinds on file (BaselineDocumentEvidence.sheetsOnFile). */
+export function sheetsOnFileText(sheets: Iterable<string> | undefined): string {
+  const lines = new Set<string>();
+  for (const sheet of sheets ?? []) if (SHEET_ON_FILE_LINE[sheet]) lines.add(SHEET_ON_FILE_LINE[sheet]);
+  return [...lines].join("\n");
+}
+
+// Firefighter pathway evidence IN PLAN-SET PROSE. Stricter than the split-map words (/fire/, /site.*plan/
+// match almost any plan set: "fire-rated", "SITE PLAN" in the index): only the pathway / setback / access
+// wording a sheet draws or notes, or the residential code section that requires it.
+export const FIRE_PATHWAY_ON_PLAN: RegExp[] = [
+  /\bfire(?:fighter)?\s*(?:access\s+)?(?:pathways?|setbacks?|access|clearances?)\b/i,
+  /\b(?:access|escape|egress)\s+path(?:ways?|s)?\b/i,
+  /\bpathways?\b/i,
+  /\bR\s?324\.6\b/i,
+];
+
+/** Does the plan-set text show firefighter pathway / setback evidence (FIRE_PATHWAY_ON_PLAN)? */
+export function planTextShowsFirePathway(text: string): boolean {
+  return Boolean(text) && hasAny(text, FIRE_PATHWAY_ON_PLAN);
+}
+
 /** The jurisdiction records the QC baseline reads (jurisdictionQcRules.ts). */
 export interface BaselineJurisdictionContext {
   /** Resolved with the DB (shipped seed + the state's "qc" rows in state_permit_rules). Absent = the
@@ -240,7 +290,7 @@ export interface BaselineJurisdictionContext {
   records?: JurisdictionQcRecord[];
 }
 
-export function evaluateBaselineRules(payload: ParserPayload, ctx?: EffectiveCodeContext, eligibility?: BaselineEligibilityContext, utilityCtx: BaselineUtilityContext = {}, jurisdictionCtx: BaselineJurisdictionContext = {}): BaselineQcResult[] {
+export function evaluateBaselineRules(payload: ParserPayload, ctx?: EffectiveCodeContext, eligibility?: BaselineEligibilityContext, utilityCtx: BaselineUtilityContext = {}, jurisdictionCtx: BaselineJurisdictionContext = {}, documents: BaselineDocumentEvidence = {}): BaselineQcResult[] {
   const out: BaselineQcResult[] = [];
   const state = str(payload, "state").toUpperCase();
   const ahj = str(payload, "ahj");
@@ -259,6 +309,14 @@ export function evaluateBaselineRules(payload: ParserPayload, ctx?: EffectiveCod
   const wind = str(payload, "wind");
   const split = `${str(payload, "splitPagesText")}\n${str(payload, "utilityDownloadChecklistText")}`;
   const notes = `${str(payload, "utilityUploadNotesText")}\n${str(payload, "projectDescriptionText")}\n${str(payload, "sitePlanNotesText")}`;
+  // The package as the job's stored documents show it (#581): the split map plus one line per sheet
+  // kind on file, and the plan set's own text for the evidence a sheet DRAWS (pathways, UL 1741 SB).
+  const planText = String(documents.planSetText ?? "");
+  const pkg = `${split}\n${sheetsOnFileText(documents.sheetsOnFile)}`;
+  // OWNER, 2026-12-04: "Plans show pathways tho, we can trust them on what is shown." A site / plot
+  // plan on file (the sheet that draws the firefighter pathways) counts as the pathway evidence, the
+  // same as the parser page's split map listing one; so does pathway wording anywhere in the plan set.
+  const fireOnPlan = (documents.sheetsOnFile ?? []).includes("site_plan") || planTextShowsFirePathway(planText);
   // WHICH JURISDICTION'S RECORDS APPLY, as data (jurisdictionQcRules.ts; no state or city is named
   // here). A job that names its state falls under that state's record; the AHJ-name fallback is only
   // for a job with no state, so "Portland" (Maine), "Salem" (Massachusetts) or "Washington County"
@@ -541,7 +599,7 @@ export function evaluateBaselineRules(payload: ParserPayload, ctx?: EffectiveCod
   // Fire pathway screen follows the prescriptive screens: any jurisdiction with
   // prescriptive limits recorded (or legacy Oregon) expects pathway evidence.
   const firePathwayScreen = Object.values(limits).some((v) => v != null && (!Array.isArray(v) || v.length > 0));
-  if (firePathwayScreen && !hasAny(`${split}\n${notes}`, [/fire/i, /pathway/i, /access path/i, /escape path/i, /site.*plan/i])) {
+  if (firePathwayScreen && !fireOnPlan && !hasAny(`${split}\n${notes}`, [/fire/i, /pathway/i, /access path/i, /escape path/i, /site.*plan/i])) {
     out.push(result(
       prescriptiveIds.fire,
       `${jurisLabel} PV firefighter pathways`,
@@ -554,14 +612,14 @@ export function evaluateBaselineRules(payload: ParserPayload, ctx?: EffectiveCod
 
   // THE JURISDICTION'S SUBMITTAL-DOCUMENT LIST (data: a "submittal_documents" screen, usually a city's).
   for (const screen of jurisdictionScreens(jurisdiction.stateRecord, jurisdiction.cityRecords, "submittal_documents")) {
-    const missing = (screen.items ?? []).filter((item) => !SUBMITTAL_SHOWN[item.key](split, notes)).map((item) => item.label);
+    const missing = (screen.items ?? []).filter((item) => !SUBMITTAL_SHOWN[item.key](pkg, notes, fireOnPlan)).map((item) => item.label);
     if (missing.length) out.push(screenResult(screen, screen.message.replace(/\{missing\}/g, missing.join(", "))));
   }
 
   // WHAT THE JOB'S UTILITY'S OWN APPLICATION ASKS FOR, as cited per-utility data (utilityRequirements.ts),
   // read by one generic rule — no utility is named here. A utility with no list on file gets the strict
   // default (the strictest common set), as a warning that says it is not researched.
-  out.push(...utilityRequirementResults(payload, state, utility, split, notes, utilityCtx));
+  out.push(...utilityRequirementResults(payload, state, utility, pkg, notes, utilityCtx, planText));
 
   // EXISTING-SYSTEM / NEM-ADDITION SCREENS (advisory — warnings only, never a
   // blocker). Additions must disclose the existing system on interconnection
@@ -627,17 +685,17 @@ export function evaluateBaselineRules(payload: ParserPayload, ctx?: EffectiveCod
 // ── THE UTILITY'S APPLICATION REQUIREMENTS, CHECKED ON THE PACKAGE (QC) ─────────────────────────
 // What QC reads for each KIND of item: the package text the plan-set split and the upload notes carry,
 // and the parser's account / meter fields. Kinds, never utilities.
-type QcReadInput = { payload: ParserPayload; split: string; notes: string; newPv: boolean; disconnectPart: string; disconnectNamed: boolean; sbOnCecList: boolean; settingsByStandingAnswer: boolean };
+type QcReadInput = { payload: ParserPayload; split: string; notes: string; planText: string; newPv: boolean; disconnectPart: string; disconnectNamed: boolean; sbOnCecList: boolean; settingsByStandingAnswer: boolean };
 const QC_SHOWN: Record<UtilityRequirementKey, (t: QcReadInput) => boolean> = {
   account_verification: ({ payload }) => Boolean(str(payload, "account") || str(payload, "ubAccountNumber")),
   meter_photo: ({ payload }) => Boolean(str(payload, "meter") || str(payload, "ubMeterNumber")),
   // The operator's standing answer (installs are commissioned with the utility's settings) on an
   // inverter the CEC list certifies to UL 1741 SB answers it (owner, 2026-11-13).
-  inverter_settings: ({ split, notes, settingsByStandingAnswer }) => settingsByStandingAnswer || hasAny(`${split}\n${notes}`, [/UL\s*1741\s*SB/i, /inverter settings/i, /smart inverter/i]),
+  inverter_settings: ({ split, notes, planText, settingsByStandingAnswer }) => settingsByStandingAnswer || hasAny(`${split}\n${notes}\n${planText}`, [/UL\s*1741\s*SB/i, /inverter settings/i, /smart inverter/i]),
   // VERIFIED FIRST (owner, 2026-11-13): the CEC's own list printing UL 1741 SB "Y" for the job's inverter
   // answers the listing, so the package text need not say it again. Settings (inverter_settings) are a
   // different question the list does not answer.
-  inverter_listing_ul1741sb: ({ split, notes, sbOnCecList }) => sbOnCecList || hasAny(`${split}\n${notes}`, [/UL\s*1741\s*SB/i]),
+  inverter_listing_ul1741sb: ({ split, notes, planText, sbOnCecList }) => sbOnCecList || hasAny(`${split}\n${notes}\n${planText}`, [/UL\s*1741\s*SB/i]),
   // A ONE-LINE DIAGRAM IS AN SLD: "one-line", "one line", "1-line" and "single-line" name the same sheet,
   // so a package that calls it only that must not read as missing it.
   one_line: ({ split }) => hasAny(split, [/SLD/i, /3-line/i, /single line/i, /\b(?:one|1|single)[\s-]line\b/i]),
@@ -708,7 +766,7 @@ function fill(template: string, utility: string, missing: string[]): string {
  * seeded row quoting its named source in words that name it — Helm's #637 bar). A storage item is
  * checked only on a battery job.
  */
-function utilityRequirementResults(payload: ParserPayload, state: string, utility: string, split: string, notes: string, ctx: BaselineUtilityContext): BaselineQcResult[] {
+function utilityRequirementResults(payload: ParserPayload, state: string, utility: string, split: string, notes: string, ctx: BaselineUtilityContext, planText = ""): BaselineQcResult[] {
   if (!utility) return [];
   const list = ctx.requirements === undefined ? resolveUtilityRequirements(null, state, utility) : ctx.requirements;
   let items: UtilityApplicationRequirement[];
@@ -726,7 +784,7 @@ function utilityRequirementResults(payload: ParserPayload, state: string, utilit
   // WHAT THE JOB INSTALLS (#673): a job that adds no modules is never asked for a module spec, and its
   // inverter is the battery inverter / PCS.
   const newPv = scopeHasNewPv(ctx.scope ?? deriveJobScope(payload).scope);
-  const read: QcReadInput = { payload, split, notes, newPv, disconnectPart: String(ctx.disconnectPartOnPlanSet ?? "").trim(), disconnectNamed: ctx.planSetNamesAcDisconnect === true, sbOnCecList: ctx.inverterUl1741SbOnCecList === true, settingsByStandingAnswer: ctx.inverterSettingsByStandingAnswer === true };
+  const read: QcReadInput = { payload, split, notes, planText, newPv, disconnectPart: String(ctx.disconnectPartOnPlanSet ?? "").trim(), disconnectNamed: ctx.planSetNamesAcDisconnect === true, sbOnCecList: ctx.inverterUl1741SbOnCecList === true, settingsByStandingAnswer: ctx.inverterSettingsByStandingAnswer === true };
   const groups = new Map<string, { qc: { ruleId: string; ruleName: string; message: string; fieldName: string }; order: number; first: number; missing: string[]; block: boolean }>();
   items.forEach((item, index) => {
     if (!requirementForGate(item, "qc")) return;
@@ -756,9 +814,9 @@ function utilityRequirementResults(payload: ParserPayload, state: string, utilit
 
 // ── EACH JURISDICTION'S SCREENS, READ BY KIND (jurisdictionQcRules.ts) ──────────────────────────────
 // What the package must show for each item a submittal-documents screen can ask for. Kinds, never places.
-const SUBMITTAL_SHOWN: Record<SubmittalItemKey, (split: string, notes: string) => boolean> = {
+const SUBMITTAL_SHOWN: Record<SubmittalItemKey, (split: string, notes: string, fireOnPlan: boolean) => boolean> = {
   site_plan: (split) => hasAny(split, [/site/i, /plot/i]),
-  fire_access_path: (split, notes) => hasAny(`${split}\n${notes}`, [/fire/i, /pathway/i, /access path/i]),
+  fire_access_path: (split, notes, fireOnPlan) => fireOnPlan || hasAny(`${split}\n${notes}`, [/fire/i, /pathway/i, /access path/i]),
   roof_framing: (split) => hasAny(split, [/roof/i, /framing/i]),
   roof_cross_section: (split) => hasAny(split, [/section/i, /cross/i]),
   racking_attachment: (split) => hasAny(split, [/rack/i, /mount/i, /attachment/i]),
