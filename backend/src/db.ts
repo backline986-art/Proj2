@@ -4213,6 +4213,22 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
       `);
     },
   },
+  {
+    // v98 (#510 S2). Helm renumbers at merge if the queue changes — nothing here depends on the number.
+    version: 98,
+    name: "run_approval_policy_lowered",
+    up: (db) => {
+      // WHAT THE CHECK POLICY HAD LOWERED WHEN THE APPROVER CLICKED (#510 design 2b, round 3). The policy
+      // can turn a rule's blocker into a warning, and what it decides can change after the click (a
+      // per-agency row, a new table version on deploy, an edition's tier or date). So the approval
+      // records the blockers the policy was lowering at that moment, as JSON [{findingId, fingerprint}];
+      // a run whose gate lowers a blocker not on that list stops at review (prepareSubmission adds it to
+      // automaticSubmitRefusals' existing unacknowledgedSinceApproval list: only ever a refusal). '[]'
+      // (also every approval minted before this column) = nothing was lowered then: any blocker the
+      // policy lowers now stops that run at review, the safe direction.
+      addColumnIfMissing(db, "portal_run_approvals", "policy_lowered_json", "TEXT NOT NULL DEFAULT '[]'");
+    },
+  },
 ];
 
 /** v47 was edited in place while #218 was open (Helm's review at 0116f98a): a DB that ran an earlier

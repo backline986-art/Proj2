@@ -212,7 +212,7 @@ import { buildReviewerReport, renderReviewerReportHtml } from "./reviewerEngine"
 import type { PvWorksheetGateInput } from "./pvWorksheetGate";
 import { resolveEffectiveCodeContext, ensureCodeProfilesResearched, ownCodeProfileRow, resolvePermitPathForProject, recordApprovedDesignObservation, isStructuralPermitTrack, getCodeProfile, codeProfileKey } from "./codeProfiles";
 import { applyCachedVisionVerdicts, visionRelaxedBlockers } from "./reviewerVision";
-import { applyReviewerBlockerOverrides, auditOverrideRelaxedAtStage, hasStandingOverride, overriddenBlockers, parseReleasedOverrides, releasedOverrides, type ReleasedOverride } from "./reviewerOverrides";
+import { applyReviewerBlockerOverrides, auditOverrideRelaxedAtStage, findingFingerprint, hasStandingOverride, overriddenBlockers, parseReleasedOverrides, releasedOverrides, type ReleasedOverride } from "./reviewerOverrides";
 import { nowIso } from "./time";
 import { isNamedPersonWrite, newestFieldWrites, recordFieldChanges, recordIntakeRead } from "./fieldHistory";
 import { isHarnessAbort, looksBotBlocked } from "./runAbort";
@@ -9543,14 +9543,21 @@ export function createRunApproval(
   const released = hasStandingOverride(db, input.projectId)
     ? withoutCodeResearch(() => releasedOverrides(reviewerGateReportFor(db, getProjectDetail(db, input.projectId).project)))
     : [];
+  // WHAT THE CHECK POLICY WAS LOWERING AT THIS CLICK (#510 S2, design 2b): the rule blockers the policy
+  // read as warnings when the approver looked. A run whose gate lowers a blocker NOT on this list stops at
+  // review (prepareSubmission: policyLoweredSinceApproval). No model call, no code research.
+  let policyLowered: Array<{ findingId: string; fingerprint: string }> = [];
+  try {
+    policyLowered = withoutCodeResearch(() => policyLoweredKeys(reviewerGateReportFor(db, getProjectDetail(db, input.projectId).project)));
+  } catch { policyLowered = []; }
   const now = Date.now();
   const expiresAt = new Date(now + RUN_APPROVAL_TTL_MS).toISOString();
   const acknowledgements = input.acknowledgements ?? null;
   db.run(
-    `INSERT INTO portal_run_approvals (id, project_id, track, approver, approver_user_id, created_at, expires_at, acknowledgements_json, released_overrides_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO portal_run_approvals (id, project_id, track, approver, approver_user_id, created_at, expires_at, acknowledgements_json, released_overrides_json, policy_lowered_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [approvalId, input.projectId, input.track || "permit", approver, input.approverUserId ?? null, new Date(now).toISOString(), expiresAt,
-      acknowledgements ? JSON.stringify(acknowledgements) : "", JSON.stringify(released)],
+      acknowledgements ? JSON.stringify(acknowledgements) : "", JSON.stringify(released), JSON.stringify(policyLowered)],
   );
   addAuditLog(db, input.projectId, "human", approver, "portal.final_submit_approved", {
     approvalId, track: input.track || "permit", expiresAt,
@@ -9613,11 +9620,11 @@ export function approvalAcknowledgementRefusals(
  * The id alone is not the check: the row must still be this project's, this track's, unconsumed
  * and unexpired.
  */
-function claimRunApproval(db: AppDb, projectId: string, track: string, approvalId: string | null | undefined): { id: string; approver: string; createdAt: string; acknowledgements: ApprovalAcknowledgements | null; releasedOverrides: ReleasedOverride[] } | null {
+function claimRunApproval(db: AppDb, projectId: string, track: string, approvalId: string | null | undefined): { id: string; approver: string; createdAt: string; acknowledgements: ApprovalAcknowledgements | null; releasedOverrides: ReleasedOverride[]; policyLowered: Array<{ findingId: string; fingerprint: string }> } | null {
   const wanted = String(approvalId ?? "").trim();
   if (!wanted) return null;
   const row = db.get<Row>(
-    `SELECT id, approver, created_at, acknowledgements_json, released_overrides_json FROM portal_run_approvals
+    `SELECT id, approver, created_at, acknowledgements_json, released_overrides_json, policy_lowered_json FROM portal_run_approvals
       WHERE id = ? AND project_id = ? AND track = ? AND consumed_at IS NULL AND expires_at > ?`,
     [wanted, projectId, track || "permit", nowIso()],
   );
@@ -9629,7 +9636,39 @@ function claimRunApproval(db: AppDb, projectId: string, track: string, approvalI
     id: text(row.id), approver: text(row.approver), createdAt: text(row.created_at),
     acknowledgements: acks ? readAcknowledgements(parseJson<unknown>(acks, null)) : null,
     releasedOverrides: parseReleasedOverrides(row.released_overrides_json),
+    policyLowered: parsePolicyLowered(row.policy_lowered_json),
   };
+}
+
+/** #510 S2: the blockers the check policy is lowering on this gate report, as {findingId, fingerprint}. */
+function policyLoweredKeys(report: ReviewerReport): Array<{ findingId: string; fingerprint: string }> {
+  return policyLoweredBlockers(report.findings).map((f) => ({ findingId: f.id, fingerprint: findingFingerprint(f) }));
+}
+
+/** The approval's recorded list, read defensively: anything unreadable is an empty list (nothing was
+ *  lowered then), so every blocker the policy lowers now stops the run — the safe direction. */
+function parsePolicyLowered(raw: unknown): Array<{ findingId: string; fingerprint: string }> {
+  const list = parseJson<unknown>(text(raw), []);
+  return Array.isArray(list)
+    ? list.filter((x): x is { findingId: string; fingerprint: string } => !!x && typeof x === "object" && typeof (x as { findingId?: unknown }).findingId === "string" && typeof (x as { fingerprint?: unknown }).fingerprint === "string")
+    : [];
+}
+
+/**
+ * #510 S2, DESIGN 2b — A HOLD THE POLICY LOWERED AFTER THE APPROVAL STOPS THE RUN (tightening only).
+ * The approver saw the gate as the policy decided it at the click. A per-agency row added since, a new
+ * table version on deploy, or an edition's tier or date changing can turn a rule's blocker into a
+ * warning AFTER the click: the approver saw that one as a hold. Each blocker the policy lowers now that
+ * the approval did not record as lowered (same finding, same content) is named, and the run stops at
+ * review. Only ever adds a refusal line; the pinned final-submit gate is unchanged (it reads the list
+ * through its existing unacknowledgedSinceApproval input).
+ */
+export function policyLoweredSinceApproval(report: ReviewerReport, recorded: Array<{ findingId: string; fingerprint: string }>, track: SubmittalTrackType | null): string[] {
+  const then = new Set(recorded.map((r) => `${r.findingId}\u0000${r.fingerprint}`));
+  return policyLoweredBlockers(report.findings)
+    .filter((f) => scopeHoldsTrack(findingHoldScope(f), track))
+    .filter((f) => !then.has(`${f.id}\u0000${findingFingerprint(f)}`))
+    .map((f) => `the check policy lowered ${f.id} after the approval (${f.policy?.reason ?? "policy changed"}) — the approver saw it as a blocker; approve again to file`);
 }
 
 /** The approval id the RUNNING prepare_submission job for this project carries in its payload —
@@ -10980,6 +11019,9 @@ export async function prepareSubmission(
   const unconfirmedTodos = claimedApproval
     ? todoProblems(reviewerReport.todos ?? [], claimedApproval.acknowledgements, planSetBinding(db, projectId), track ?? null)
     : [];
+  // #510 S2 (design 2b): a blocker the check policy lowers NOW that it was not lowering at the click
+  // stops the run at review, through the same existing input (policyLoweredSinceApproval).
+  const policyLoweredLines = claimedApproval ? policyLoweredSinceApproval(reviewerReport, claimedApproval.policyLowered, track ?? null) : [];
 
   // DOCUMENT-PRESENCE GATE: never stage a submittal that is missing a required file.
   // This is the guardrail against the "AHJ emailed back: documents still missing"
@@ -11059,7 +11101,7 @@ export async function prepareSubmission(
         project: detail.project, track, runId,
         approval: claimedApproval ? { approver: claimedApproval.approver } : null,
         wantsFinalSubmit, relaxedSinceApproval, overriddenSinceApproval,
-        unacknowledgedSinceApproval: [...unacknowledgedSinceApproval, ...unconfirmedTodos],
+        unacknowledgedSinceApproval: [...unacknowledgedSinceApproval, ...unconfirmedTodos, ...policyLoweredLines],
         submitterName: submittingClient.companyName || submittingClient.legalBusinessName || "",
       });
       return getProjectDetail(db, projectId);
@@ -11306,7 +11348,7 @@ export async function prepareSubmission(
   // for the track's own view — the issuer for a permit track; a trackless stage files as a permit.
   const filingDoor = wantsFinalSubmit ? personVerifiedFilingDoor(db, track ?? "permit", portalProject) : null;
   const submitRefusals = wantsFinalSubmit
-    ? automaticSubmitRefusals(db, { recipeId: gateRecipeId, runApproval, runId, borrowedFrom: borrowed?.learnedFor ?? null, relaxedSinceApproval, overriddenSinceApproval, unacknowledgedSinceApproval: [...unacknowledgedSinceApproval, ...unconfirmedTodos], filingDoor })
+    ? automaticSubmitRefusals(db, { recipeId: gateRecipeId, runApproval, runId, borrowedFrom: borrowed?.learnedFor ?? null, relaxedSinceApproval, overriddenSinceApproval, unacknowledgedSinceApproval: [...unacknowledgedSinceApproval, ...unconfirmedTodos, ...policyLoweredLines], filingDoor })
     : [];
   // #28 — A TWO-STAGE AGENCY (adds a stop only): what this portal's submit sends is the application;
   // the filing is complete only when a person has uploaded the plans in the agency's second system.
