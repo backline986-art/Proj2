@@ -214,7 +214,7 @@ import { resolveEffectiveCodeContext, ensureCodeProfilesResearched, ownCodeProfi
 import { applyCachedVisionVerdicts, visionRelaxedBlockers } from "./reviewerVision";
 import { applyReviewerBlockerOverrides, auditOverrideRelaxedAtStage, hasStandingOverride, overriddenBlockers, parseReleasedOverrides, releasedOverrides, type ReleasedOverride } from "./reviewerOverrides";
 import { nowIso } from "./time";
-import { recordFieldChanges, recordIntakeRead } from "./fieldHistory";
+import { isNamedPersonWrite, newestFieldWrites, recordFieldChanges, recordIntakeRead } from "./fieldHistory";
 import { isHarnessAbort, looksBotBlocked } from "./runAbort";
 import { finalSubmitEnvAllows, recipeShapeProblems, runApprovalRefusals } from "../../shared/src/portalSafety";
 import { PAGE_READ_MIN_GAP_MS } from "./agencyPageReader";
@@ -397,14 +397,13 @@ function withPolicyTodos(db: AppDb, project: ProjectRecord, report: ReviewerRepo
     const lowered = lowerTodoFindings(report.findings);
     const qcRows = db.query<Row>("SELECT rule_id, rule_name, qc_status, message FROM qc_results WHERE project_id = ?", [project.id])
       .map((r) => ({ ruleId: text(r.rule_id), ruleName: text(r.rule_name), qcStatus: text(r.qc_status), message: text(r.message) }));
-    const pendingItems = db.query<Row>("SELECT field_name, issue_type FROM human_review_items WHERE project_id = ? AND status = 'pending'", [project.id])
-      .map((r) => ({ fieldName: text(r.field_name), issueType: text(r.issue_type) }));
-    // #421: only a NAMED PERSON's change or confirmation counts (fieldHistory: human_verified rows).
-    const personFields = new Set(db.query<Row>("SELECT DISTINCT field_name FROM extracted_fields WHERE project_id = ? AND human_verified = 1", [project.id])
-      .map((r) => text(r.field_name)));
+    const pendingItems = db.query<Row>("SELECT id, field_name, issue_type, notes FROM human_review_items WHERE project_id = ? AND status = 'pending' ORDER BY id", [project.id])
+      .map((r) => ({ id: text(r.id), fieldName: text(r.field_name), issueType: text(r.issue_type), notes: text(r.notes) }));
+    // #421: a field is person-checked only while a NAMED person's write is its newest (fieldHistory).
+    const fieldWrites = newestFieldWrites(db, project.id);
     report.todos = buildPolicyTodos({
       project: project as unknown as Parameters<typeof buildPolicyTodos>[0]["project"],
-      findings: report.findings, qcRows, pendingItems, personFields, planSetUnreadable: planSetUnreadableReason(db, project.id),
+      findings: report.findings, qcRows, pendingItems, fieldWrites, planSetUnreadable: planSetUnreadableReason(db, project.id),
     }, lowered);
   } catch (err) {
     report.findings.forEach((f, i) => { f.severity = before[i]; delete f.policyFrom; });
@@ -12728,7 +12727,10 @@ export function humanVerify(
         `INSERT INTO extracted_fields
           (id, project_id, field_name, field_value, previous_value, source_file_id, source_method, confidence, human_verified, changed_by, notes, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id(), projectId, fieldName, value, text(oldPayload[fieldName]) || null, null, "human", 1, 1, text(input.verifiedBy).trim(), input.notes || "Human verified from review queue.", nowIso()],
+        // Only a NAMED person's answer is human_verified (fieldHistory, #421): an unnamed click (sign-in
+        // off, no name) is recorded by its source, like an unnamed dashboard save.
+        [id(), projectId, fieldName, value, text(oldPayload[fieldName]) || null, null, isNamedPersonWrite({ human_verified: 1, changed_by: input.verifiedBy }) ? "human" : "dashboard", 1,
+          isNamedPersonWrite({ human_verified: 1, changed_by: input.verifiedBy }) ? 1 : 0, text(input.verifiedBy).trim(), input.notes || "Human verified from review queue.", nowIso()],
       );
     }
 

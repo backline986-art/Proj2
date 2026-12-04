@@ -18,8 +18,20 @@
 //   (E4) Approve without ticking leaves a to-do unconfirmed (#421): the approve route refuses, Approve
 //        writes nothing onto the field, a tick confirms only its own item, and a value changed after
 //        the tick needs a new one.
+//   (E5) only a NAMED person's write that is still the NEWEST write of the field confirms it: a person
+//        edit then a machine edit is "read, please confirm" again; an unnamed review-queue answer
+//        (sign-in off) or a legacy "dashboard" row confirms nothing; a named one does.
+//   (E6) the approve route refuses a MISSING form input even with every tick given.
+//   (E7) a tick binds to what the person confirms: a secret field's machine change needs a new tick
+//        (rule 2: its value is never shown or hashed), and a pending question's text is on the to-do.
+//   (P2e) the emailed-application door (#667): an unticked homeowner to-do stays a draft, never sent;
+//        fully ticked, the same filing is sent.
 //   (T)  table-driven: every data-gap QC field row that is a form input, left empty, is a MISSING to-do
 //        whose refusal fires on every filing its form belongs to — an empty field is never tickable.
+// KILLS: (K1a) drop unconfirmedTodos at the portal door → (P2a); (K1b) at the email door → (P2e);
+// (K2) personFields back to DISTINCT any human_verified row → (E5a); (K3) drop the "not a person"
+// actor names → (E5c); (K4) drop the approve route's missing lines → (E6); (K5) drop the secret's
+// revision from the hash → (E7a); (K6) drop the pending questions from the text → (E7b).
 // KILL: drop the to-do problems from the list prepareSubmission hands automaticSubmitRefusals (its existing
 // `unacknowledgedSinceApproval` input; the pinned gate function is unchanged) → (P2a) fails.
 //
@@ -171,6 +183,81 @@ await check("(E4) a NAMED PERSON's change confirms the field (#421): the to-do i
   assert.equal(todosOf(id).some((x) => x.id === HOMEOWNER_TODO), false, JSON.stringify(todosOf(id).map((x) => [x.id, x.state])));
 });
 
+// ── (E5) #421: only a named person's NEWEST write confirms ─────────────────────────────────────────
+const todoState = (id: string) => todosOf(id).find((x) => x.id === HOMEOWNER_TODO)?.state ?? null;
+await check("(E5a) MUST-EXCLUDE: a person's edit, then a MACHINE edit — the field is 'read, please confirm' again and the sheet asks for the tick", () => {
+  const id = readHomeowner();
+  repo.updateProject(db, id, { owner: "Replay Owner Corrected" } as never, { editedBy: "A. Person" });
+  assert.equal(todoState(id), null, "setup: the person's edit did not confirm it");
+  repo.updateProject(db, id, { owner: "Machine Changed Name" } as never, { changeSource: "bill reader" });
+  assert.equal(todoState(id), "read_unconfirmed", JSON.stringify(todosOf(id).map((x) => [x.id, x.state])));
+  assert.ok(fx.acknowledgeAll(id, null).items.some((i) => i.id === HOMEOWNER_TODO), "the sheet does not ask for the homeowner tick");
+});
+
+await check("(E5b) MUST-PASS companion: person, machine, then the person again — confirmed", () => {
+  const id = readHomeowner();
+  repo.updateProject(db, id, { owner: "Replay Owner Corrected" } as never, { editedBy: "A. Person" });
+  repo.updateProject(db, id, { owner: "Machine Changed Name" } as never, { changeSource: "bill reader" });
+  repo.updateProject(db, id, { owner: "Replay Owner Final" } as never, { editedBy: "A. Person" });
+  assert.equal(todoState(id), null, JSON.stringify(todosOf(id).map((x) => [x.id, x.state])));
+});
+
+const homeownerQuestion = (id: string, notes = "The bill names a different account holder.") => {
+  const itemId = `hri-${id}-${Math.random().toString(36).slice(2, 8)}`;
+  const ts = new Date().toISOString();
+  db.run("INSERT INTO human_review_items (id, project_id, issue_type, field_name, parser_value, llm_suggested_value, source_excerpt, status, notes, created_at, updated_at) VALUES (?, ?, 'Value conflict', 'homeownerName', '', '', '', 'pending', ?, ?, ?)",
+    [itemId, id, notes, ts, ts]);
+  return itemId;
+};
+await check("(E5c) MUST-EXCLUDE: an UNNAMED review-queue answer (sign-in off) or a legacy 'dashboard' row confirms nothing; a named answer does", () => {
+  const id = readHomeowner();
+  repo.humanVerify(db, id, { reviewItemId: homeownerQuestion(id), action: "approve", fieldValue: "Replay Owner Unnamed", verifiedBy: "" });
+  assert.equal(todoState(id), "read_unconfirmed", "an unnamed click confirmed the field");
+  const legacy = readHomeowner();
+  db.run("INSERT INTO extracted_fields (id, project_id, field_name, field_value, previous_value, source_file_id, source_method, confidence, human_verified, changed_by, notes, created_at) VALUES (?, ?, 'homeownerName', ?, NULL, NULL, 'human', 1, 1, 'dashboard', '', ?)",
+    [`legacy-${legacy}`, legacy, String(projectOf(legacy).homeownerName ?? ""), new Date().toISOString()]);
+  assert.equal(todoState(legacy), "read_unconfirmed", "a legacy 'dashboard' row confirmed the field");
+  const named = readHomeowner();
+  repo.humanVerify(db, named, { reviewItemId: homeownerQuestion(named), action: "approve", fieldValue: "Replay Owner Named", verifiedBy: "A. Person" });
+  assert.equal(todoState(named), null, "a named person's review-queue answer did not confirm the field");
+});
+
+// ── (E6) the approve route and a missing form input ──────────────────────────────────────────────
+await check("(E6) MUST-EXCLUDE: the approve route refuses an empty homeowner even with every tick given", () => {
+  const id = fx.newProject({ owner: "" });
+  const out = repo.approvalAcknowledgementRefusals(db, projectOf(id), null, fx.acknowledgeAll(id, null));
+  assert.ok(out.problems.some((p) => /^not on file: Homeowner name/.test(p)), JSON.stringify(out.problems));
+});
+
+// ── (E7) the tick binds to what the person confirms ──────────────────────────────────────────────
+await check("(E7a) a secret field (account): its value is never shown or hashed, and a machine change after the tick needs a new tick", () => {
+  const id = fx.newProject({
+    parseReview: { door: "email_intake", recordedAt: "2026-12-01T00:00:00.000Z", flags: [], conflicts: [], visionPages: [], visionFields: [], pagesNotRead: [],
+      uncertain: [{ field: "accountNumber", value: "", kind: "text", reason: "one reading", saved: true }] },
+  } as never);
+  const t = todosOf(id).find((x) => x.id === "todo:field:accountNumber");
+  assert.equal(t?.state, "read_unconfirmed", JSON.stringify(todosOf(id).map((x) => [x.id, x.state])));
+  const account = String(projectOf(id).accountNumber ?? "");
+  assert.ok(account.length > 3, "setup: no account on file");
+  assert.ok(!t!.text.includes(account), "the account number is in the to-do text");
+  const acks = fx.acknowledgeAll(id, "nem");
+  assert.deepEqual(todoProblems(todosOf(id), acks, planSetBinding(db, id), "nem"), [], "setup: the full tick set does not cover the account");
+  repo.updateProject(db, id, { accountNumber: "5550001112" } as never, { changeSource: "bill reader" });
+  const probs = todoProblems(todosOf(id), acks, planSetBinding(db, id), "nem");
+  assert.ok(probs.some((p) => /changed since it was acknowledged: Account/i.test(p)), JSON.stringify(probs));
+});
+
+await check("(E7b) a to-do raised by a pending review question shows that question, and a changed question needs a new tick", () => {
+  const id = readHomeowner();
+  const itemId = homeownerQuestion(id, "The bill names a different account holder.");
+  const t = todosOf(id).find((x) => x.id === HOMEOWNER_TODO);
+  assert.match(t?.text ?? "", /Open question \(Value conflict\): The bill names a different account holder\./, t?.text);
+  const acks = fx.acknowledgeAll(id, null);
+  db.run("UPDATE human_review_items SET notes = ? WHERE id = ?", ["The permit names a third person.", itemId]);
+  const probs = todoProblems(todosOf(id), acks, planSetBinding(db, id), null);
+  assert.ok(probs.some((p) => /changed since it was acknowledged: Homeowner name/.test(p)), JSON.stringify(probs));
+});
+
 // ── (P3) no plan document ────────────────────────────────────────────────────────────────────────
 await check("(P3) MUST-PASS: no plan document uploaded holds every track in every state (gate), Oregon, Texas, Vermont", () => {
   for (const [state, city] of [["OR", "Portland"], ["TX", "Austin"], ["VT", "Burlington"]] as const) {
@@ -229,6 +316,61 @@ await check("(E2) MUST-EXCLUDE: an empty account number never refuses a permit S
   assert.equal(nem?.status, 409, "the NEM stage went through with no account number");
 });
 
+// ── (P2e) the emailed-application door (#667) ────────────────────────────────────────────────────
+{
+  const fe = await import("../src/filingEmail");
+  const ufl = await import("../src/utilityFilingLookup");
+  const ADDRESS = "interconnections@utility-example.com";
+  const PAGE = "https://www.utility-example.com/solar/apply";
+  const QUOTE = `Email your completed application and attachments to ${ADDRESS}.`;
+  const sent: string[] = [];
+  fe.setFilingEmailSenderForTests(async (to) => { sent.push(to); });
+  const emailReady = (id: string) => {
+    const saved = ufl.saveUtilityFilingLookup(db, {
+      state: "OR", utility: "PGE", lookedUpAt: new Date().toISOString(),
+      filing: { value: { name: "email", url: null }, sourceUrl: PAGE, quote: QUOTE, origin: "lookup" },
+      program: { value: "net_metering", sourceUrl: PAGE, quote: "Net metering program", origin: "lookup" },
+    } as never);
+    assert.equal(saved.saved, true, `setup: the lookup row was not written (${saved.reason})`);
+    const r = fe.setFilingEmail(db, fe.authorityForTrack(projectOf(id), "nem")!, { address: ADDRESS, sourceUrl: PAGE, quote: QUOTE }, "A. Person");
+    assert.equal(r.saved, true, `setup: the filing email was not saved (${r.reason})`);
+  };
+  const emailRun = async (id: string, acks: ReturnType<typeof fx.acknowledgeAll>) => {
+    const approval = repo.createRunApproval(db, { projectId: id, track: "nem", approver: "A. Person", approverUserId: null, acknowledgements: acks });
+    process.env.FILING_EMAIL_ALLOW_SEND = "1";
+    fx.stubRunner(async () => { throw new Error("the portal path ran on an email-channel track"); });
+    try {
+      await repo.prepareSubmission(db, id, "nem", true, undefined, approval.id);
+    } finally {
+      delete process.env.FILING_EMAIL_ALLOW_SEND;
+    }
+    return fe.listFilingEmailSends(db, id, "nem")[0];
+  };
+  try {
+    await check("(P2e) MUST-PASS: on the email door an unticked homeowner to-do stays a DRAFT, never sent, saying why", async () => {
+      const id = readHomeowner();
+      emailReady(id);
+      const before = sent.length;
+      const row = await emailRun(id, without(fx.acknowledgeAll(id, "nem"), HOMEOWNER_TODO));
+      assert.ok(row, "no filing email was staged");
+      assert.equal(row.status, "draft", `the email door sent an unconfirmed form input: ${row.refusals.join(" | ")}`);
+      assert.equal(sent.length, before, "a filing email was sent");
+      assert.match(row.refusals.join(" | "), /Homeowner name: read, please confirm/);
+    });
+    await check("(P2e) MUST-PASS companion: fully ticked, the same filing is sent (a door nothing passes is an outage)", async () => {
+      const id = readHomeowner();
+      emailReady(id);
+      const before = sent.length;
+      const row = await emailRun(id, fx.acknowledgeAll(id, "nem"));
+      assert.equal(row?.status, "sent", `refused: ${row?.refusals.join(" | ")}`);
+      assert.equal(sent.length, before + 1);
+    });
+  } finally {
+    fe.setFilingEmailSenderForTests(null);
+    db.run("DELETE FROM utility_filing_lookups");
+  }
+}
+
 // ── (T) table-driven ──────────────────────────────────────────────────────────────────────────────
 await check("(T) every data-gap QC form-input row, left empty, is a MISSING to-do that refuses every filing its form belongs to", () => {
   let n = 0;
@@ -239,7 +381,7 @@ await check("(T) every data-gap QC form-input row, left empty, is a MISSING to-d
     if (!neededBy) continue;
     n += 1;
     const todos = buildPolicyTodos({
-      project: { parserSnapshot: {} } as never, findings: [], pendingItems: [], personFields: new Set(), planSetUnreadable: null,
+      project: { parserSnapshot: {} } as never, findings: [], pendingItems: [], fieldWrites: new Map(), planSetUnreadable: null,
       qcRows: [{ ruleId: rule.ruleId, ruleName: rule.ruleName, qcStatus: "warning", message: "" }],
     }, []);
     const t = todos.find((x) => x.field === rule.fieldName);

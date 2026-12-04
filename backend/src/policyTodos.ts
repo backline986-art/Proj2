@@ -13,6 +13,11 @@
 //   · #421 (owner, 2026-12-02): only a field a person CHANGED or CONFIRMED counts as person-checked.
 //     A read a person never touched stays "read, please confirm"; Approve does not tick it, and a tick
 //     binds to the value shown (contentHash), so a value changed after the tick needs a new one.
+//     PERSON-CHECKED = a named person's write is the NEWEST recorded write of the field (any of its
+//     alias keys) and still the value on file: a later machine write (a bill reader, a re-parse) takes
+//     the check back, and an unnamed click (the route's "dashboard" label) never was one.
+//   · a secret field's tick binds to the field's newest write (its row id), not its value (rule 2);
+//     a to-do a pending review item raised shows that item's question and binds to it.
 //
 // RULE 2: a secret field's VALUE (account, meter and the like) is never in a to-do's text or hash.
 // RULE 1: everything here only ADDS stops. Nothing in this module decides a click; the refusal it
@@ -23,6 +28,7 @@ import { isCheckRecord } from "./checkRecords";
 import { loadPolicyTable, rowField, rowNeededBy, todoRowFor, type PolicyRow, type PolicyTable } from "./checkPolicy";
 import { dataGapFieldMissing, isDataGapRule, qcFieldRules } from "./qc";
 import { fieldAliases } from "./normalize";
+import type { FieldWrite } from "./fieldHistory";
 
 const s = (v: unknown): string => (v == null ? "" : String(v).trim());
 const sha = (value: unknown): string => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -43,9 +49,9 @@ export interface PolicyTodoInput {
   /** The latest QC run's non-pass rows. */
   qcRows: Array<{ ruleId: string; ruleName: string; qcStatus: string; message: string }>;
   /** Pending human-review items. */
-  pendingItems: Array<{ fieldName: string; issueType: string }>;
-  /** Fields a named person changed or confirmed (extracted_fields.human_verified). */
-  personFields: ReadonlySet<string>;
+  pendingItems: Array<{ id?: string; fieldName: string; issueType: string; notes?: string }>;
+  /** The newest recorded write of each field key (fieldHistory.newestFieldWrites). */
+  fieldWrites: ReadonlyMap<string, FieldWrite>;
   /** Why the uploaded plan set cannot be read, or null. */
   planSetUnreadable: string | null;
 }
@@ -95,13 +101,28 @@ function uncertainFields(payload: ParserPayload): string[] {
  */
 export function buildPolicyTodos(input: PolicyTodoInput, lowered: Array<{ finding: ReviewerFinding; row: PolicyRow }>, table: PolicyTable = loadPolicyTable()): PolicyTodo[] {
   const payload = (input.project.parserSnapshot ?? {}) as ParserPayload;
-  const personChecked = (field: string): boolean => [field, ...(fieldAliases[field] ?? [])].some((k) => input.personFields.has(k));
+  // The newest write across the field's alias keys (a machine write under a sibling key counts).
+  const newestWrite = (field: string): (FieldWrite & { key: string }) | null => {
+    let best: (FieldWrite & { key: string }) | null = null;
+    for (const key of [field, ...(fieldAliases[field] ?? [])]) {
+      const w = input.fieldWrites.get(key);
+      if (w && (!best || w.order > best.order)) best = { ...w, key };
+    }
+    return best;
+  };
+  // #421: a named person's write is the newest, and it is still the value on file (the value the
+  // to-do would show; a writer that changes the snapshot without a row takes the check back).
+  const personChecked = (field: string): boolean => {
+    const w = newestWrite(field);
+    return Boolean(w && w.byPerson && valueOf(payload, field) === w.value);
+  };
   // field -> why it is on the list
-  const fieldReasons = new Map<string, { ruleId: string; ruleName: string; text: string; pending: boolean; read: boolean }>();
-  const note = (rule: { fieldName: string; ruleId: string; ruleName: string }, text: string, why: "qc" | "pending" | "read" | "finding") => {
+  const fieldReasons = new Map<string, { ruleId: string; ruleName: string; text: string; pending: boolean; read: boolean; questions: Array<{ id: string; issueType: string; notes: string }> }>();
+  const note = (rule: { fieldName: string; ruleId: string; ruleName: string }, text: string, why: "qc" | "pending" | "read" | "finding", question?: { id: string; issueType: string; notes: string }) => {
     if (!isDataGapRule(rule.ruleId)) return;
-    const prior = fieldReasons.get(rule.fieldName) ?? { ruleId: rule.ruleId, ruleName: rule.ruleName, text: "", pending: false, read: false };
+    const prior = fieldReasons.get(rule.fieldName) ?? { ruleId: rule.ruleId, ruleName: rule.ruleName, text: "", pending: false, read: false, questions: [] };
     if (!prior.text && text) prior.text = text;
+    if (question) prior.questions.push(question);
     if (why === "pending") prior.pending = true;
     if (why === "read" || why === "qc") prior.read = prior.read || why === "read";
     fieldReasons.set(rule.fieldName, prior);
@@ -114,7 +135,7 @@ export function buildPolicyTodos(input: PolicyTodoInput, lowered: Array<{ findin
   for (const item of input.pendingItems) {
     if (NOT_A_FIELD_QUESTION.has(item.issueType)) continue;
     const rule = qcRuleOfField(item.fieldName);
-    if (rule) note(rule, "", "pending");
+    if (rule) note(rule, "", "pending", { id: s(item.id), issueType: s(item.issueType), notes: s(item.notes) });
   }
   for (const field of uncertainFields(payload)) {
     const rule = qcRuleOfField(field);
@@ -142,14 +163,22 @@ export function buildPolicyTodos(input: PolicyTodoInput, lowered: Array<{ findin
     const secret = isSecretField(field);
     const value = missing ? "" : valueOf(payload, field);
     const state: PolicyTodo["state"] = missing ? "missing" : "read_unconfirmed";
-    const shown = secret || !value ? "" : ` On file: "${value.slice(0, 120)}".`;
+    const shown = secret ? (value ? " The value is not shown here (it is a secret field): open the project to check it." : "") : !value ? "" : ` On file: "${value.slice(0, 120)}".`;
+    // The open review questions on this field, in id order (a stable hash). A secret field's question
+    // is named by its type only: its notes may carry the value (rule 2).
+    const questions = [...why.questions].sort((a, b) => a.id.localeCompare(b.id))
+      .map((q) => ({ id: q.id, issueType: q.issueType, notes: secret ? "" : q.notes.slice(0, 300) }));
+    const asked = questions.map((q) => ` Open question (${q.issueType || "review"}): ${q.notes || "see the Human Review queue"}.`).join("");
+    // Rule 2: a secret's tick binds to the field's newest recorded write (its row id), never its value.
+    const revision = secret ? newestWrite(field)?.rowId ?? "" : "";
     fieldTodos.push({
       id: `todo:field:${field}`, rowId: row.id, kind: row.kind as PolicyTodo["kind"], field, state,
       title: `${why.ruleName}: ${missing ? "not on file — enter it" : "read, please confirm"}`,
-      text: `${missing ? why.text || `No ${why.ruleName.toLowerCase()} is on file.` : `A read left this for a person, and no person has confirmed or changed it since.${shown}`}`.trim(),
+      text: `${missing ? why.text || `No ${why.ruleName.toLowerCase()} is on file.` : `A read left this for a person, and no person has confirmed or changed it since.${shown}`}${asked}`.trim(),
       neededBy: rowNeededBy(row),
-      // Bound to the value shown (#421): a changed value is a new item to confirm. Never a secret's value.
-      contentHash: sha(["todo", field, state, secret ? "" : value]),
+      // Bound to what the person reads (#421): the value shown (a secret's newest write instead) and
+      // each open question. A change to any of them is a new item to confirm.
+      contentHash: sha(["todo", field, state, secret ? "" : value, revision, questions]),
     });
   }
   const out = [...fieldTodos, ...findingTodos];

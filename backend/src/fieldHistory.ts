@@ -97,6 +97,36 @@ export function recordFieldChanges(
   return changed.sort();
 }
 
+/** Actor names that are a route's own label or nobody, never a person: an unnamed review-queue click
+ *  (auth off) once recorded "dashboard"; pre-v92 saves recorded no name at all. */
+const NOT_A_PERSON = new Set(["", "dashboard"]);
+
+/** Was this row written by a NAMED person? human_verified AND a real name in changed_by. */
+export function isNamedPersonWrite(row: { human_verified: unknown; changed_by: unknown }): boolean {
+  return Number(row.human_verified) === 1 && !NOT_A_PERSON.has(String(row.changed_by ?? "").trim().toLowerCase());
+}
+
+/** The newest recorded write of one field key. `order` is the write order within the project. */
+export type FieldWrite = { order: number; rowId: string; value: string; byPerson: boolean };
+
+/**
+ * THE NEWEST WRITE OF EACH FIELD KEY, in write order (created_at, then rowid: two writes in one save
+ * share a timestamp). #421 reads it: a field counts as person-checked only while a named person's
+ * write is the CURRENT one — a later machine write (a bill reader, a re-parse) takes it back.
+ */
+export function newestFieldWrites(db: AppDb, projectId: string): Map<string, FieldWrite> {
+  const rows = db.query<{ id: string; field_name: string; field_value: string; human_verified: number; changed_by: string | null }>(
+    `SELECT id, field_name, field_value, human_verified, changed_by
+       FROM extracted_fields WHERE project_id = ? ORDER BY created_at, rowid`,
+    [projectId],
+  );
+  const out = new Map<string, FieldWrite>();
+  rows.forEach((r, order) => {
+    out.set(String(r.field_name), { order, rowId: String(r.id), value: String(r.field_value ?? "").trim(), byPerson: isNamedPersonWrite(r) });
+  });
+  return out;
+}
+
 export type FieldChange = { at: string; from: string | null; to: string; source: string; by: string };
 export type FieldHistory = {
   field: string;
