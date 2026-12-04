@@ -180,7 +180,7 @@ await check("QC work: not run → Run QC; failures → Re-run QC; pending QC ite
 });
 
 await check("gate blockers (detail tier): reviewer findings → designer + the correction packet; documents → me", () => {
-  const designer = decide(facts({ gate: { decision: "blocked", blockers: [{ id: "permit-requirements", title: "PermitFlow reviewer and history check", nextAction: "Clear AHJ blocker callouts." }] } }));
+  const designer = decide(facts({ gate: { decision: "blocked", blockers: [{ id: "permit-requirements", title: "Permit reviewer and history check", nextAction: "Clear AHJ blocker callouts." }] } }));
   assert.equal(designer.key, "gate_blocked");
   assert.equal(designer.who, "designer");
   assert.equal(designer.button?.id, "openReviewerPacketBtn");
