@@ -391,6 +391,16 @@ function policyAgencyForProject(db: AppDb, project: ProjectRecord): PolicyAgency
   }
 }
 
+// #510 S2 TEST SEAM: a suite that pins a mechanism built ON TOP of a rule blocker (the vision relax,
+// a named person's override, the staging refusals) may set the live policy aside so its vehicle stays a
+// blocker. Off is the STRICT direction (S2 only ever lowers), and it refuses unless the process opted
+// in explicitly, like every seam here.
+let checkPolicyLive = true;
+export function setCheckPolicyLiveForTests(on: boolean): void {
+  if (process.env.AUTOPILOT_TEST_SEAMS !== "1") throw new Error("setCheckPolicyLiveForTests needs AUTOPILOT_TEST_SEAMS=1 — it is a test seam only.");
+  checkPolicyLive = on;
+}
+
 /**
  * #510 S2, THE SEVERITY FUNCTION LIVE (checkPolicy.applyPolicyLive): every judged finding is decided
  * by the policy table against the agency's editions, family by family, and the rule's own statement
@@ -403,7 +413,7 @@ function policyAgencyForProject(db: AppDb, project: ProjectRecord): PolicyAgency
  * FAILS CLOSED: if the agency cannot be read or the function throws, nothing is lowered.
  */
 function withPolicyLive(report: ReviewerReport, agency: PolicyAgencyInput | null): ReviewerReport {
-  if (!agency) return report;
+  if (!agency || !checkPolicyLive) return report;
   const before = report.findings.map((f) => ({ severity: f.severity, policyFrom: f.policyFrom, policy: f.policy }));
   try {
     applyPolicyLive(report.findings, agency);
