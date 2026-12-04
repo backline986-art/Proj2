@@ -192,8 +192,11 @@ export function requirementMayBlock(item: UtilityApplicationRequirement): boolea
  * AND the item's tier is verified or official. A SEEDED item that quotes its source passes
  * requirementMayBlock (a quote a research read wrote is not a person's check, nor a read the
  * utility's own page was confirmed against): it warns, saying the item would hold once verified.
- * The one answer for every utility-item door: the reviewer, the QC package screen and the
- * interconnection rules.
+ * The RULES weigh requirementMayBlock and state the item's tier as policyFacts; the check policy (R6,
+ * applyPolicyLive) makes the tier decision, so the lowering carries policyFrom/policy, is ticked on the
+ * approval sheet and is compared after Approve (design 2b). This predicate answers the same question
+ * for the words (requirementHoldNote). The QC package screen keeps requirementMayBlock until a QC
+ * result can be lowered with a record (review of PR #573).
  */
 export function requirementMayHold(item: UtilityApplicationRequirement): boolean {
   return requirementMayBlock(item) && (item.tier === "verified" || item.tier === "official");

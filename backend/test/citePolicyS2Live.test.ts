@@ -21,8 +21,9 @@
 //   (E6) an Oregon AHJ whose own row is seeded (its design criteria) reads the VERIFIED state edition,
 //        family by family: a finding stating its bar holds under it.
 //   (E7) a slot-only structural letter warns, while stamped engineering keeps its hold (#640, outside).
-//   (E8) a seeded quoted utility item warns (requirementMayHold), at the reviewer, QC and the
-//        interconnection rule alike; an official one may hold.
+//   (E8) a seeded quoted utility item warns under the policy (requirementMayHold is the predicate's
+//        answer; the reviewer and interconnection rules weigh requirementMayBlock and the policy lowers
+//        them with a record, A1/A5); an official one may hold. QC keeps requirementMayBlock.
 //   (E9) a learned historical cause is decided by its cause's row: keyword prose never holds.
 //   (E10) S2 never raises: a finding its own rule called a warning stays a warning, and one with no
 //        stated facts never holds.
@@ -43,7 +44,10 @@
 //   (A1) a seeded quoted utility rule is lowered THROUGH the policy (policyFrom/policy) and is an item to
 //        tick; (A2)/(A2b) a lowered hold (measured, and a non-measured absence check) left unticked stops
 //        auto-submit; (A3) ticked, it does not; (A4) a learned cause the policy lowered is an item to tick:
-//        unticked the run stops, ticked it does not.
+//        unticked the run stops, ticked it does not, and the sheet offers it to tick; (A5) a SHIPPED seeded
+//        quoted utility item, through the real gate, is lowered with a record and the approve route refuses
+//        an approval that does not tick it. (A2 is a control: the busbar is measured, ticked before S2 too.)
+//   (E4g) the chain: 2014, 2017 and 2020 with no mandatory dates all stay in effect; a passed cutoff ends it.
 // A STANDALONE MODEL-CODE LINE BESIDE A STATE CODE IN ITS PHASE-IN (review of PR #573, C15206 shape)
 //   (B4) "2023 NEC" beside an OESC 2023 still in its phase-in, its base not on file, with a separate NEC row
 //        past its mandatory date: a warning, never a hold; (B5) judged past every date it holds; (B6) the
@@ -51,8 +55,9 @@
 //        base matches: the line is in the phase-in's grace.
 // KILLS (review round): the pairing off → B4, B7; the recorded-base exclusion off → B6;
 // the R8 walk disabled → E4b/E4c/E4d/E4f; needsAcknowledgement back to measured-only
-// → A1, A2b; the learned items dropped from the run's list → A4; the interconnection rule back to
-// requirementMayHold → A1. Each run with the source copied aside, reverted, restored, cmp.
+// → A1, A2b; the learned items dropped from the run's list → A4; the learned items dropped from the
+// approval sheet → A4; the interconnection rule back to requirementMayHold → A1; the reviewer's utility
+// item back to requirementMayHold → A5. Each run with the source copied aside, reverted, restored, cmp.
 // KILLS: (K1) drop R6's tier test in codeCiteGap → (E1) holds; (K2) read the merged row confidence
 // instead of the family's own layer (adoptedEditionTier) → (E6) warns; (K3) drop the policyLowered
 // comparison → (R1) names nothing; (K4) drop the differing-stated-value test in readInput → (E3);
@@ -190,6 +195,12 @@ await check("(E4e) MUST-PASS (R8): a successor's mandatory date recorded and pas
   const editions = savedEditions("Cutoffville", [NEC("2014", "2016-01-01"), { ...NEC("2020", "2021-01-01"), mandatoryDate: "2022-01-01" }]);
   assert.deepEqual(editions.map((e) => e.year), ["2020"], JSON.stringify(editions));
   assert.equal(policy.decideFinding(ESS, "hold", { profileKey: "", editions, judgingDay: "2026-12-03" }).severity, "hold");
+});
+await check("(E4g) MUST-EXCLUDE (R8, the chain): NEC 2014, 2017 and 2020 with no mandatory date anywhere keep all three in effect", () => {
+  const editions = savedEditions("Chainville", [NEC("2014", "2016-01-01"), NEC("2017", "2018-01-01"), NEC("2020", "2021-01-01")]);
+  assert.deepEqual(editions.map((e) => e.year).sort(), ["2014", "2017", "2020"], JSON.stringify(editions));
+  const cut = savedEditions("Chaincut", [NEC("2014", "2016-01-01"), { ...NEC("2017", "2018-01-01"), mandatoryDate: "2018-06-01" }, NEC("2020", "2021-01-01")]);
+  assert.deepEqual(cut.map((e) => e.year).sort(), ["2017", "2020"], `a recorded, passed cutoff on 2017 ends 2014: ${JSON.stringify(cut)}`);
 });
 await check("(E4f) MUST-PASS (R8): the busbar under NEC 2017 + NEC 2020 with no mandatory date holds on the gate, citing BOTH editions' sections", () => {
   saveVerified(profile("ZZ", "Bothville", [NEC("2017", "2018-01-01"), NEC("2020", "2021-01-01")]));
@@ -460,7 +471,7 @@ await check("(A1) MUST-EXCLUDE: a seeded quoted utility rule is lowered THROUGH 
   const plain = { ...f, policyFrom: undefined, policy: undefined, severity: "warning" as const };
   assert.equal(acknowledgementItems([plain], [], "nem").length, 0);
 });
-await check("(A2) RULE 1 MUST-STOP: a policy-lowered hold LEFT UNTICKED stops Approve & auto-submit at review", async () => {
+await check("(A2) RULE 1 CONTROL (a measured hold, ticked before S2 too): a policy-lowered busbar LEFT UNTICKED stops Approve & auto-submit at review", async () => {
   // The Oregon row is seeded (the R2 cases above): the busbar is lowered at the click.
   const id = runnableBusbarJob();
   assert.equal(gateFinding(id, BUSBAR)?.policyFrom, "blocker", "setup: lowered by the policy");
@@ -479,6 +490,18 @@ await check("(A3) MUST-PASS: the same lowered hold, TICKED by the approver, is n
   assert.equal(error, "", "the run did not reach the final-submit decision");
   assert.ok(seen.autoSubmit !== undefined, "the bot was never reached");
   assert.ok(!declined.some((r) => /not acknowledged/.test(r)), declined.join(" | "));
+});
+await check("(A5) MUST-EXCLUDE (through the real gate): a SHIPPED seeded quoted utility item the package misses is a policy-lowered hold the approver must tick", () => {
+  const id = fx.newProject({ utility: "Central Electric Cooperative", labelsText: "PV label schedule includes rapid shutdown label and backfed breaker warning." } as never);
+  const f = gateFinding(id, "reviewer.utility.ac-disconnect");
+  assert.deepEqual([f?.severity, f?.policyFrom, f?.policy?.rule], ["warning", "blocker", "R6"], JSON.stringify(f?.policy));
+  const required = repo.requiredAcknowledgementItems(db, projectOf(id), "nem");
+  assert.ok(required.some((i) => i.id === "reviewer.utility.ac-disconnect"), required.map((i) => i.id).join(", "));
+  // The approve route refuses an approval that does not tick it (the run reads the same list).
+  const all = fx.acknowledgeAll(id, "nem");
+  const refused = repo.approvalAcknowledgementRefusals(db, projectOf(id), "nem", { ...all, items: all.items.filter((i) => i.id !== "reviewer.utility.ac-disconnect") });
+  assert.ok(refused.problems.some((p) => /^not acknowledged: /.test(p)), refused.problems.join(" | "));
+  assert.deepEqual(repo.approvalAcknowledgementRefusals(db, projectOf(id), "nem", all).problems, [], "positive control: ticked, nothing is refused");
 });
 // A job whose package states no fire access pathway (the fixture's pathway words left out).
 const pathwayJob = () => fx.newProject({
@@ -522,6 +545,10 @@ await check("(A4) MUST-STOP: a learned historical cause the policy lowered (fire
   const id2 = pathwayJob();
   assert.ok(repo.loweredLearnedCauseItems(db, id2, "permit").length >= 1, "setup: the control job carries the learned item");
   const ticked = repo.createRunApproval(db, { projectId: id2, track: "permit", approver: "A. Person", approverUserId: null, acknowledgements: fx.acknowledgeAll(id2, null) });
+  // The approval sheet lists it as an item to tick (Approve stays off until it is ticked).
+  const { buildApprovalSheet } = await import("../src/approvalSheet");
+  const sheetItem = buildApprovalSheet(db, projectOf(id2), "permit").openItems.find((i) => i.id.startsWith("learned:"));
+  assert.equal(sheetItem?.needsAcknowledgement, true, "the sheet does not offer the learned item to tick");
   const again = await runWith(id2, ticked.id);
   assert.equal(again.error, "", "the control run did not reach the final-submit decision");
   assert.ok(!again.declined.some((r) => /Learned from past corrections/.test(r)), again.declined.join(" | "));
