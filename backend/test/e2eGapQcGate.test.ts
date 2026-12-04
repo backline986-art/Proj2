@@ -34,7 +34,7 @@ delete process.env.CLIENT_NOTIFICATIONS;
 const { openDatabase } = await import("../src/db");
 const { createClient } = await import("../src/clients");
 const { saveProjectDocument } = await import("../src/projectDocuments");
-const { createProject, getProjectDetail, getSubmitGateReport, documentPresenceLine, contractorLicenceForState, isCriticalReviewItem, portalFieldRefusal } = await import("../src/repository");
+const { createProject, getProjectDetail, getSubmitGateReport, documentPresenceLine, contractorLicenceForState, isCriticalReviewItem, portalFieldRefusal, reviewerGateReportFor } = await import("../src/repository");
 const { runQcForProject, WAITING_ON_BILL_ISSUE_TYPE } = await import("../src/qc");
 const { evaluateBaselineRules } = await import("../src/baselineRules");
 
@@ -94,26 +94,37 @@ await check("W1 MUST-PASS: plan set only, no bill -> account/meter are a named w
   assert.ok(rec.evidence.some((e) => /Waiting on the customer's utility bill: Account, Meter/.test(e)), `gate names the wait: ${JSON.stringify(rec.evidence)}`);
 });
 
-await check("W2 MUST-EXCLUDE: a bill IS on file and account/meter are still missing -> QC fails and the gate blocks", () => {
+// #510 S1 (supersedes W2/W3's "QC fails and the gate blocks", deliberately): a missing account, meter or
+// homeowner is one of Keelix's own data gaps — a QC WARNING, a staff to-do and an advisory review item,
+// never a QC fail or a gate hold. It is still never waved through: the gate report lists it as a
+// MISSING form input (never confirmable by a tick), and the Stage of the filing whose form needs it
+// refuses (citePolicyS1Todos.test pins that door).
+await check("W2 MUST-EXCLUDE: a bill IS on file and account/meter are still missing -> a missing to-do on the NEM filing, not a wait", () => {
   const pid = mk();
   saveProjectDocument(db, pid, {
     docType: "utility_bill", filename: "bill.pdf", contentType: "application/pdf",
     buffer: Buffer.from("%PDF-1.4\n% bill\n", "utf8"), source: "upload",
   });
   runQcForProject(db, pid);
-  assert.equal(qcRow(pid, "critical.account")?.qcStatus, "fail", "account missing with a bill on file must fail");
-  assert.equal(qcRow(pid, "critical.meter")?.qcStatus, "fail", "meter missing with a bill on file must fail");
+  assert.equal(qcRow(pid, "critical.account")?.qcStatus, "warning", "account missing with a bill on file is flagged");
+  assert.equal(qcRow(pid, "critical.meter")?.qcStatus, "warning", "meter missing with a bill on file is flagged");
   const items = getProjectDetail(db, pid).humanReviewItems.filter((i) => i.fieldName === "accountNumber");
-  assert.ok(items.length && items.every((i) => i.issueType !== WAITING_ON_BILL_ISSUE_TYPE && isCriticalReviewItem(i)), "the review item is a blocker again");
-  const rec = getSubmitGateReport(db, pid).checks.find((c) => c.id === "single-project-record")!;
-  assert.equal(rec.status, "blocker");
+  assert.ok(items.length && items.every((i) => i.issueType !== WAITING_ON_BILL_ISSUE_TYPE), "with a bill on file it is not the wait");
+  const todos = reviewerGateReportFor(db, getProjectDetail(db, pid).project).todos ?? [];
+  for (const field of ["accountNumber", "meterNumber"]) {
+    const t = todos.find((x) => x.field === field);
+    assert.equal(t?.state, "missing", `${field}: ${JSON.stringify(todos.map((x) => [x.id, x.state]))}`);
+    assert.equal(t?.neededBy, "nem");
+  }
 });
 
-await check("W3 MUST-EXCLUDE: a different missing field (homeowner) still fails with no bill on file", () => {
+await check("W3 MUST-EXCLUDE: a different missing field (homeowner) is a missing to-do every filing's form needs", () => {
   const pid = mk({ account: "1234567890", meter: "987654321" });
   db.run("UPDATE projects SET homeowner_name = '' WHERE id = ?", [pid]);
+  runQcForProject(db, pid);
   const rec = getSubmitGateReport(db, pid).checks.find((c) => c.id === "single-project-record")!;
-  assert.equal(rec.status, "blocker", JSON.stringify(rec.evidence));
+  assert.equal(rec.status, "warning", JSON.stringify(rec.evidence));
+  assert.ok(rec.evidence.includes("Missing: Homeowner"), JSON.stringify(rec.evidence));
 });
 
 await check("W4 MUST-PASS: the NEM portal-field refusal with no bill on file names the wait; with a bill, or another field missing, it does not", () => {
