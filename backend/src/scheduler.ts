@@ -27,6 +27,7 @@ export function startMonitorScheduler(db: AppDb): void {
   }
 
   let running = false;
+  let lastFollowupSweep = 0;
   const tick = async (): Promise<void> => {
     if (running) return; // never overlap a slow run with the next interval
     running = true;
@@ -116,6 +117,20 @@ export function startMonitorScheduler(db: AppDb): void {
         if (r.reminded > 0) logger.info("monitor", `client request reminders: ${r.reminded} sent, ${r.closed} ask(s) closed.`);
       } catch (err) {
         logger.warn("monitor", `client request reminders failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+
+      // AGENCY FOLLOW-UPS (owner 2026-12-04): a status-check email to the agency for each filing whose
+      // review ran past its expected time plus grace, to a person-verified address only, once per
+      // interval (reviewFollowups.ts). Off unless REVIEW_FOLLOWUP_ALLOW_SEND=1; read at most hourly.
+      if (Date.now() - lastFollowupSweep >= 60 * 60 * 1000) {
+        lastFollowupSweep = Date.now();
+        try {
+          const { runReviewFollowups } = await import("./reviewFollowups");
+          const r = await runReviewFollowups(db);
+          if (r.sent > 0 || r.failed > 0) logger.info("monitor", `agency follow-ups: ${r.sent} sent, ${r.failed} failed (${r.due} due).`);
+        } catch (err) {
+          logger.warn("monitor", `agency follow-ups failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
       }
 
       // AN AGENCY'S NOTICE SYSTEM, SECOND SIGNAL (#502): re-read up to two agencies' own official
