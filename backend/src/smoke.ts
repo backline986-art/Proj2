@@ -174,8 +174,8 @@ if (!reviewerReport.findings.every((finding) => finding.evidenceStatus && findin
 }
 
 const submitGateBeforeStage = getSubmitGateReport(db, detail.project.id);
-if (!submitGateBeforeStage.reportText.includes("PermitFlow + NEMflow Submit Gate") || !submitGateBeforeStage.checks.some((check) => check.lane === "nem" && /NEMflow/i.test(check.title))) {
-  throw new Error("Expected submit gate to include a copyable NEMflow gate report.");
+if (!submitGateBeforeStage.reportText.includes("Permit + NEM Submit Gate") || !submitGateBeforeStage.checks.some((check) => check.lane === "nem" && /NEM/i.test(check.title))) {
+  throw new Error("Expected submit gate to include a copyable NEM gate report.");
 }
 if (submitGateBeforeStage.blockerCount > 0 || !submitGateBeforeStage.canPrepareSubmission) {
   throw new Error(`Expected submit gate to allow staging before mock portal run, got ${submitGateBeforeStage.decision}.`);
@@ -295,14 +295,14 @@ if (!liveReadiness.items.every((item) => item.ownerRole && item.nextAction && it
 }
 
 const processMap = getProjectProcessMap(db, detail.project.id);
-if (!processMap.reportText.includes("PermitFlow + NEMflow Map") || processMap.lanes.length !== 4) {
-  throw new Error("Expected PermitFlow + NEMflow process map with four PM lanes.");
+if (!processMap.reportText.includes("Permit + NEM Map") || processMap.lanes.length !== 4) {
+  throw new Error("Expected Permit + NEM process map with four PM lanes.");
 }
-if (!processMap.lanes.some((lane) => lane.key === "permit" && lane.title === "PermitFlow")) {
-  throw new Error("Expected process map to include a PermitFlow lane.");
+if (!processMap.lanes.some((lane) => lane.key === "permit" && lane.title === "Permit")) {
+  throw new Error("Expected process map to include a Permit lane.");
 }
-if (!processMap.lanes.some((lane) => lane.key === "nem" && lane.title === "NEMflow" && lane.steps.some((step) => /Account|NEM|Approval|PTO|Utility/i.test(step.label)))) {
-  throw new Error("Expected process map to include a NEMflow lane with utility/NEM steps.");
+if (!processMap.lanes.some((lane) => lane.key === "nem" && lane.title === "NEM" && lane.steps.some((step) => /Account|NEM|Approval|PTO|Utility/i.test(step.label)))) {
+  throw new Error("Expected process map to include a NEM lane with utility/NEM steps.");
 }
 if (!processMap.lanes.every((lane) => lane.currentStep && lane.nextAction && lane.steps.every((step) => step.ownerRole && step.nextAction && step.source))) {
   throw new Error("Expected every process lane and step to include PM current step, owner, next action, and source.");
@@ -478,7 +478,7 @@ if (!emailUpdated.emailProjectMatches.length || emailUpdated.permitStatusChecks[
 }
 const listWithNem = getProjectList(db).projects.find((project) => project.id === detail.project.id);
 if (!listWithNem?.latestNemOutcome || !listWithNem.nemApproved || !listWithNem.latestNemCheckedAt) {
-  throw new Error("Expected dashboard project list to expose NEMflow status and approval from live email tracking.");
+  throw new Error("Expected dashboard project list to expose NEM status and approval from live email tracking.");
 }
 const finalTimeline = getProjectTimelineReport(db, detail.project.id);
 if (

@@ -1,7 +1,7 @@
 // THE PROCESS SUMMARY READS EACH FILING'S STATE, NOT THE LANE ROLLUP.
 //
-// The process map's headline ("PermitFlow waiting, NEMflow waiting") and the handoff packet's
-// "PermitFlow: … | NEMflow: …" line were the lanes' rollup — "waiting" whenever ANY step waits
+// The process map's headline ("Permit waiting, NEM waiting") and the handoff packet's
+// "Permit: … | NEM: …" line were the lanes' rollup — "waiting" whenever ANY step waits
 // (a staged run awaiting its human submit, a checklist gap). So a permit that was
 // ready_for_issue (approved, fee due) read "waiting" (demo: Walt Brennan — building
 // ready_for_issue, electrical and NEM in review). They now read the per-track state
@@ -67,14 +67,14 @@ check("SETUP: the permit reads ready_for_issue", R.getProjectDetail(db, pid).pro
 
 const map = R.getProjectProcessMap(db, pid);
 check("SETUP: the permit LANE rollup is not the permit's state (the old, wrong source)", map.permitStatus !== "done", map.permitStatus);
-check("the headline says the permit's fee is due", /PermitFlow fee due/.test(map.headline), map.headline);
-check("MUST EXCLUDE: the headline never states a lane rollup (waiting / blocked / …) for a ready_for_issue permit", !/PermitFlow (waiting|blocked|in progress|not started|done)/i.test(map.headline), map.headline);
-check("the NEM side reads in review", /NEMflow in review/.test(map.headline), map.headline);
+check("the headline says the permit's fee is due", /Permit fee due/.test(map.headline), map.headline);
+check("MUST EXCLUDE: the headline never states a lane rollup (waiting / blocked / …) for a ready_for_issue permit", !/Permit (waiting|blocked|in progress|not started|done)/i.test(map.headline), map.headline);
+check("the NEM side reads in review", /NEM in review/.test(map.headline), map.headline);
 check("the copyable report carries the same headline", map.reportText.includes(map.headline));
 
 const packet = R.getProjectHandoffPacket(db, pid);
-const line = packet.sections.flatMap((s) => s.lines).find((l) => /^PermitFlow: /.test(l)) ?? "";
-check("the handoff packet's snapshot line reads the per-track state", line === "PermitFlow: fee due | NEMflow: in review", line);
+const line = packet.sections.flatMap((s) => s.lines).find((l) => /^Permit: /.test(l)) ?? "";
+check("the handoff packet's snapshot line reads the per-track state", line === "Permit: fee due | NEM: in review", line);
 
 // The words, per track — several permit tracks are named one by one; NEM "issued" is "approved".
 const words = R.trackStateSummary([
