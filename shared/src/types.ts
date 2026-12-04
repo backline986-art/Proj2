@@ -3241,6 +3241,14 @@ export interface ReviewerFinding {
    *  Keelix data or knowledge gap is never a plan-review hold): the rule's own severity before that.
    *  The finding stays visible as a callout and is listed in the report's `todos`. */
   policyFrom?: "blocker" | "warning";
+  /** #510 S2: what the RULE says about its own evidence, for the check-policy function (checkPolicy
+   *  .decideSeverity): the outcome, who read it, and the tier of the local value it compared against.
+   *  Not in the fingerprint (reviewerOverrides.findingFingerprint hashes the wording and evidence). A
+   *  finding without it states nothing, so the policy never lets it hold (R7: "read, please confirm"). */
+  policyFacts?: PolicyFindingFacts;
+  /** #510 S2: the check-policy verdict the gate applied (the row, its version, the rule that decided,
+   *  why, and the cite it holds under). Set on every judged finding of the gate report. */
+  policy?: PolicyVerdict;
   /** Who released it, when, and why (set with overriddenFrom). */
   override?: ReviewerBlockerOverrideView;
   /** On a finding that still BLOCKS although an override was recorded for it: that override no longer
@@ -3324,6 +3332,51 @@ export interface PolicyTodo {
 /** #510 policy severities: hold = may stop the job, warn = a plan finding, note = information. */
 export type PolicySeverity = "hold" | "warn" | "note";
 export type PolicyLane = "plan" | "todo" | "outside";
+
+/** #510 S2: one reader's take on a finding. `agrees` = this reader supports the finding as stated. */
+export interface PolicyFindingReading {
+  reader: "text" | "parser" | "sheet" | "vision" | "withheld" | "slot";
+  agrees: boolean;
+  /** Vision only: the pass looked at the sheet, and how sure it is. */
+  checked?: boolean;
+  confidence?: "high" | "medium" | "low";
+}
+
+/** #510 S2: a rule's statement of its own evidence (ReviewerFinding.policyFacts). */
+export interface PolicyFindingFacts {
+  outcome: "violated" | "absent" | "unclear" | "passed";
+  readings: PolicyFindingReading[];
+  /** Value checks: each input the arithmetic used, with the readers that state it. R9 needs at least
+   *  two independent agreeing readers per input and no sheet stating a different value (`conflict`). */
+  inputs?: Array<{ key: string; readers: Array<PolicyFindingReading["reader"]>; conflict?: boolean }>;
+  /** The rule's own certainty bar for this row (its `certaintyRequired`, met today) was met: one
+   *  unambiguous document statement, every reading agreeing. Only rows whose bar is not "two readers". */
+  ruleCertain?: boolean;
+  /** Tier of the LOCAL value the check compared against (pathway width, design criteria, ESS limit,
+   *  amendment, state rule, the compared code family's adopted edition); "model" = a model-code default. */
+  valueTier?: "verified" | "official" | "seeded" | "model" | null;
+  /** Checklist rows: tier of the agency's (or utility's) own list item. */
+  checklistTier?: "verified" | "official" | "seeded" | null;
+  /** Utility items: requirementMayBlock's answer (an input beside the tier, never alone). */
+  requirementMayBlock?: boolean;
+  /** Pages of the plan set no reader got through; an absence is never certain while any remain. */
+  unreadPages?: number;
+  /** by-cause rows (historical): the check id of the cause the finding was learned from. */
+  causeCheckId?: string;
+  /** The policy row of a finding whose id is data (a screen's ruleId, a historical signature). */
+  policyRow?: string;
+}
+
+/** #510 S2: the check-policy verdict on one finding of the gate report. */
+export interface PolicyVerdict {
+  rowId: string | null;
+  rowVersion: string;
+  severity: PolicySeverity;
+  rule: string;
+  reason: string;
+  /** A hold, or a warn that would hold: the cite under every edition in effect ("NEC 2020 705.12(B)(3)(2)"). */
+  holdCite?: string;
+}
 
 /** One finding where the policy table and the live gate disagree, or whose id has no row. */
 export interface PolicyShadowEntry {

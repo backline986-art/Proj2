@@ -210,7 +210,7 @@ import { resolvePermitPath, usStateCode } from "./permitPath";
 import { bcd5952FailedRows } from "./bcdChecklistFacts";
 import { buildReviewerReport, renderReviewerReportHtml } from "./reviewerEngine";
 import type { PvWorksheetGateInput } from "./pvWorksheetGate";
-import { resolveEffectiveCodeContext, ensureCodeProfilesResearched, ownCodeProfileRow, resolvePermitPathForProject, recordApprovedDesignObservation, isStructuralPermitTrack } from "./codeProfiles";
+import { resolveEffectiveCodeContext, ensureCodeProfilesResearched, ownCodeProfileRow, resolvePermitPathForProject, recordApprovedDesignObservation, isStructuralPermitTrack, getCodeProfile, codeProfileKey } from "./codeProfiles";
 import { applyCachedVisionVerdicts, visionRelaxedBlockers } from "./reviewerVision";
 import { applyReviewerBlockerOverrides, auditOverrideRelaxedAtStage, hasStandingOverride, overriddenBlockers, parseReleasedOverrides, releasedOverrides, type ReleasedOverride } from "./reviewerOverrides";
 import { nowIso } from "./time";
@@ -223,7 +223,7 @@ import { parsePerJobPortalQuestion } from "../../shared/src/perJobQuestions";
 import { normalizeProjectClass, parseProjectClassConfirmation, servicePhaseOf, serviceVoltageOf } from "../../shared/src/projectClass";
 import { projectClassHoldReason, projectClassStatusFor } from "./projectClassHold";
 import { separateCounterFor } from "./ahjRowCitations";
-import { policyShadowFor } from "./checkPolicy";
+import { applyPolicyLive, policyEditionsFor, policyJudgingDay, policyLoweredBlockers, policyShadowFor, type PolicyAgencyInput } from "./checkPolicy";
 import { buildPolicyTodos, isSecretField, lowerTodoFindings, missingFormInputs } from "./policyTodos";
 
 // THE ONE SEAM A TEST MAY STUB: the recipe-replay launcher prepareSubmission calls. Everything
@@ -361,21 +361,69 @@ export function reviewerGateReportFor(db: AppDb, project: ProjectRecord, opts: {
   // read (readMemo.ts, #263): same project in full, same database state, a copy per reader. Overrides
   // (#640) fold in inside the build, so a memoized answer already carries them (an override write
   // bumps writeSeq and voids the memo).
-  const build = (): ReviewerReport => withPolicyShadow(applyReviewerBlockerOverrides(
-    db, applyCachedVisionVerdicts(db, withPolicyTodos(db, project, buildReviewerReportFor(db, project)), opts), { recordedBefore: opts.verdictsWrittenBefore },
-  ));
+  const build = (): ReviewerReport => {
+    const agency = policyAgencyForProject(db, project);
+    return withPolicyShadow(applyReviewerBlockerOverrides(
+      db, applyCachedVisionVerdicts(db, withPolicyLive(withPolicyTodos(db, project, buildReviewerReportFor(db, project)), agency), opts), { recordedBefore: opts.verdictsWrittenBefore },
+    ), agency);
+  };
   if (opts.verdictsWrittenBefore !== undefined) return build();
   return memoRead(db, `gate:${project.id}`, () => JSON.stringify(project), build);
 }
 
-/** #510 S0, SHADOW ONLY: the check-policy table's verdict beside the live one, as a top-level list
- *  (never a per-finding field, so fingerprints, override tokens and approvals are untouched). Reads
- *  only the built report, writes nothing, and changes no severity. No edition tiers are passed yet
- *  (per-family provenance is S2), so every hold-eligible row warns under R6 in the shadow. A failure
- *  here leaves the report as it was. */
-function withPolicyShadow(report: ReviewerReport): ReviewerReport {
+/**
+ * #510 S2: THE AGENCY AS THE CHECK POLICY READS IT — the project's code profile (the AHJ's row over
+ * its state's), its adopted editions family by family with each family's own tier and dates
+ * (checkPolicy.policyEditionsFor), and the judging day: the earliest permit filing date, else today
+ * (#535 / #512; the same day the code-basis rule judges on). Reads only. null when the profile cannot
+ * be read: the live policy is then not applied (the report stays as built).
+ */
+function policyAgencyForProject(db: AppDb, project: ProjectRecord): PolicyAgencyInput | null {
   try {
-    report.policyShadow = policyShadowFor(report, { profileKey: "", editions: [], judgingDay: new Date().toISOString().slice(0, 10) });
+    let filedAt: string | null = null;
+    try { filedAt = earliestSubmittedAt(db, project.id, "permit"); } catch { filedAt = null; }
+    const judgingDay = policyJudgingDay(filedAt);
+    const profile = getCodeProfile(db, { state: project.state, ahj: project.ahj });
+    return { profileKey: codeProfileKey({ state: project.state, ahj: project.ahj }), editions: policyEditionsFor(profile, judgingDay), judgingDay };
+  } catch (err) {
+    logger.warn("reviewer-gate", `check policy not applied (the profile could not be read): ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+}
+
+/**
+ * #510 S2, THE SEVERITY FUNCTION LIVE (checkPolicy.applyPolicyLive): every judged finding is decided
+ * by the policy table against the agency's editions, family by family, and the rule's own statement
+ * of its evidence. A finding holds only with a cite under an edition this agency adopted (verified or
+ * official, dated), plan-stated evidence and a certain reading; otherwise it warns, saying what would
+ * make it hold. S2 only LOWERS (never above the rule's own severity). Applied after the S1 to-do lane
+ * and BEFORE the vision relax and a named person's override, which sit on top as before. Outside rows
+ * (the hard rules, stamped engineering #640, plan-set-absent, project class) are untouched (R0).
+ *
+ * FAILS CLOSED: if the agency cannot be read or the function throws, nothing is lowered.
+ */
+function withPolicyLive(report: ReviewerReport, agency: PolicyAgencyInput | null): ReviewerReport {
+  if (!agency) return report;
+  const before = report.findings.map((f) => ({ severity: f.severity, policyFrom: f.policyFrom, policy: f.policy }));
+  try {
+    applyPolicyLive(report.findings, agency);
+  } catch (err) {
+    report.findings.forEach((f, i) => {
+      f.severity = before[i].severity;
+      if (before[i].policyFrom) f.policyFrom = before[i].policyFrom; else delete f.policyFrom;
+      if (before[i].policy) f.policy = before[i].policy; else delete f.policy;
+    });
+    logger.warn("reviewer-gate", `check policy not applied (the report stays as built): ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return report;
+}
+
+/** #510 S0 measurement, kept: the check-policy verdict beside the rule's own severity, as a top-level
+ *  list (never a per-finding field). Since S2 it reads the same agency the live policy did. Writes
+ *  nothing and changes no severity. A failure here leaves the report as it was. */
+function withPolicyShadow(report: ReviewerReport, agency: PolicyAgencyInput | null): ReviewerReport {
+  try {
+    report.policyShadow = policyShadowFor(report, agency ?? { profileKey: "", editions: [], judgingDay: new Date().toISOString().slice(0, 10) });
   } catch { /* the shadow never breaks the gate */ }
   return report;
 }

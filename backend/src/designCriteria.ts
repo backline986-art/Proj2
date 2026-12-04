@@ -36,8 +36,10 @@
 // ---------------------------------------------------------------------------
 import type {
   CodeEdition,
+  CodeFamily,
   CodeReference,
   FireAccessFacts,
+  JurisdictionCodeProfile,
   JurisdictionCriterionKey,
   JurisdictionDesignCriteria,
   ProjectRecord,
@@ -2843,6 +2845,48 @@ const RESIDENTIAL_SECTIONS_SAME_AS_IRC: Readonly<Record<string, "all" | Readonly
   CRC: new Set(["R301.1.3", "R324.4.1", "R324.6"]),
   "FBC-R": new Set(["R301.1.3", "R324.3.1"]),
 };
+
+/**
+ * #510 S2, THE CHECK POLICY'S EDITION READS (checkPolicy.policyAgencyFor). Three answers about one
+ * adopted-code entry, kept here beside the residential section map so there is one source for them:
+ *  - policyModelYear: the MODEL-code year whose section numbers the entry prints. A model code: its own
+ *    edition. A state code: the year of its recorded base ("basedOn", else the title's "based on the
+ *    2021 IRC"); none recorded = "" (the policy then reads every cite as "not mapped"). Never the state
+ *    code's own year: the 2023 ORSC prints the 2021 IRC's numbers.
+ *  - stateCodeSectionsSameAsModel: a state code's sections known to carry the model's own number.
+ *    Residential: RESIDENTIAL_SECTIONS_SAME_AS_IRC (absent = none). Electrical: all (a state electrical
+ *    code, e.g. the OESC, is the NEC with amendments and keeps its numbering: necEditions.adoptedNecEdition
+ *    already reads one by its NEC year). Any other family: none. undefined = a model code.
+ *  - adoptedEditionTier: the tier of THIS entry's family, from the layer that supplied it (the state's
+ *    row for an inherited entry, the AHJ's own otherwise), never the merged row confidence: a verified
+ *    state edition under a seeded city row is verified. "official" where the row is not person-verified
+ *    and an official citation backs the family (S6 lands those).
+ */
+export function policyModelYear(entry: Pick<CodeEdition, "code" | "edition"> & Partial<Pick<CodeEdition, "basedOn" | "title">>): string {
+  const own = normCodeToken(entry.code);
+  const year = (s: unknown): string => String(s ?? "").match(/\b(?:19|20)\d{2}\b/)?.[0] ?? "";
+  if (MODEL_CODES.has(own)) return year(entry.edition);
+  const based = year(entry.basedOn) || year(String(entry.title ?? "").match(/\bbased on (?:the )?((?:19|20)\d{2})\b/i)?.[1]);
+  return based;
+}
+
+export function stateCodeSectionsSameAsModel(entry: Pick<CodeEdition, "code"> & Partial<Pick<CodeEdition, "family" | "basedOn" | "title">>, family: CodeFamily | undefined): "all" | string[] | undefined {
+  const own = normCodeToken(entry.code);
+  if (MODEL_CODES.has(own)) return undefined;
+  if (family === "electrical") return "all";
+  if (family === "residential") {
+    const same = RESIDENTIAL_SECTIONS_SAME_AS_IRC[own];
+    return same === "all" ? "all" : same ? [...same] : [];
+  }
+  return [];
+}
+
+export function adoptedEditionTier(profile: JurisdictionCodeProfile, entry: CodeEdition, family: CodeFamily | undefined): "verified" | "official" | "seeded" {
+  const layer = profile.fieldSources?.[entry.inheritedFrom === "state" ? "adoptedCodes.state" : "adoptedCodes.ahj"]?.confidence ?? profile.confidence;
+  if (layer === "verified") return "verified";
+  if (layer === "official") return "official";
+  return family && officialCitationFor(profile.citations, `adoptedCodes.${family}`) ? "official" : "seeded";
+}
 
 const IRC_FALLBACK_URL = "https://codes.iccsafe.org/content/IRC2021P1/chapter-3-building-planning";
 

@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { NecEditionYear, PolicyLane, PolicySeverity, PolicyShadow, PolicyShadowEntry, ReviewerFinding, ReviewerReport } from "../../shared/src/types";
+import type { CodeEdition, CodeFamily, JurisdictionCodeProfile, NecEditionYear, PolicyFindingFacts, PolicyFindingReading, PolicyLane, PolicySeverity, PolicyShadow, PolicyShadowEntry, PolicyVerdict, ReviewerFinding, ReviewerReport } from "../../shared/src/types";
 import { NEC_EDITION_REQUIREMENTS } from "./necEditions";
+import { codeFamilyOf, editionsInEffect as familyEditionsInEffect } from "./codeFamilies";
+import { adoptedEditionTier, policyModelYear, stateCodeSectionsSameAsModel } from "./designCriteria";
+import { officialCitationFor } from "../../shared/src/officialSource";
 
 // A FINDING HOLDS ONLY WITH A CITE (#510, owner 2026-12-03: "review the plans like the cities do
 // against the codes"). One table (backend/data/reference-check-policy.json) says, per check family,
@@ -10,9 +13,13 @@ import { NEC_EDITION_REQUIREMENTS } from "./necEditions";
 // function (decideSeverity) turns a finding plus the agency's adopted editions into hold / warn /
 // note. The design (rules R0..R10) is the #510 design's section 2.
 //
-// SLICE S1 MAKES ONE RULE LIVE: R2 (a data-gap or knowledge-gap row is a staff to-do, never a plan
-// hold) — todoRowFor, read by qc.ts and policyTodos.ts. Every other rule is still shadow: reviewerGateReportFor attaches
-// `policyShadow` (where the table and the live gate disagree) and nothing reads it. The hard rules
+// SLICE S1 MADE ONE RULE LIVE: R2 (a data-gap or knowledge-gap row is a staff to-do, never a plan
+// hold) — todoRowFor, read by qc.ts and policyTodos.ts. SLICE S2 MAKES THE WHOLE FUNCTION LIVE on the
+// gate's reviewer findings (applyPolicyLive, called by repository.reviewerGateReportFor): each judged
+// finding is decided against the agency's adopted editions FAMILY BY FAMILY (policyAgencyFor: each
+// family's tier from the layer that supplied it, and its dates), and the rule's own statement of its
+// evidence (ReviewerFinding.policyFacts). In S2 the policy only LOWERS: a finding never reads above
+// the severity its own rule computed. The hard rules
 // (1-6) are outside the table: their modules never import this file (checkPolicy.test pins it), and
 // the ids that belong to them are `outside` rows that come back unchanged (R0). An id with no row
 // also comes back unchanged (R1): the table can never LOWER a finding it does not know.
@@ -215,13 +222,7 @@ export function policyTableProblems(table: PolicyTable): string[] {
 // ── decideSeverity ─────────────────────────────────────────────────────────────────────────────
 
 /** One reader's take on the finding. `agrees` = this reader supports the finding as stated. */
-export interface PolicyReading {
-  reader: "text" | "parser" | "sheet" | "vision" | "withheld" | "slot";
-  agrees: boolean;
-  /** Vision only: the pass looked at the sheet, and how sure it is. */
-  checked?: boolean;
-  confidence?: "high" | "medium" | "low";
-}
+export type PolicyReading = PolicyFindingReading;
 
 export interface PolicyFindingInput {
   checkId: string;
@@ -230,6 +231,12 @@ export interface PolicyFindingInput {
   causeCheckId?: string;
   outcome: "violated" | "absent" | "unclear" | "passed";
   readings: PolicyReading[];
+  /** Value checks (#510 S2): each input with its readers. R9 then counts readers PER INPUT: a bus
+   *  rating read twice beside a main breaker read once is not two readers for the calculation. */
+  inputs?: PolicyFindingFacts["inputs"];
+  /** The rule's own certainty bar for this row was met (rows whose bar is one unambiguous document
+   *  statement, not two readers: design criteria, ESS, amendments, the code basis). */
+  ruleCertain?: boolean;
   /** Pages of the plan set no reader got through; an absence is never certain while any remain. */
   unreadPages?: number;
   /** What the rule computed itself. Returned unchanged by R0 / R1. */
@@ -239,11 +246,25 @@ export interface PolicyFindingInput {
 /** One adopted edition of one family, as the agency's profile records it. */
 export interface PolicyEditionInEffect {
   family: string;
+  /** The MODEL-code year whose section numbers this edition prints (a state code: its base's year).
+   *  "" = not known (a state code with no recorded base): every cite reads "not mapped". */
   year: string;
   tier: PolicyTier;
   effectiveDate?: string | null;
   /** The NEXT edition's mandatory date: once recorded and passed, this edition is no longer in effect. */
   successorMandatoryDate?: string | null;
+  /** The code as the agency adopted it ("ORSC", "OESC", "NEC") and its own edition, for wording. */
+  code?: string;
+  edition?: string;
+  /** Known to have taken effect on or before the judging day without a date of its own: the previous
+   *  edition still allowed during a recorded phase-in, or the one in effect until a dated successor. */
+  dated?: boolean;
+  /** The only edition of its family on file (distinct model years). With a person's verify, an
+   *  undated only edition may hold (design R6's one exception). */
+  onlyEditionOnFile?: boolean;
+  /** A state code's sections known to carry the model code's number: "all", or the listed ones
+   *  (designCriteria.RESIDENTIAL_SECTIONS_SAME_AS_IRC). Absent on a model code (its own numbers). */
+  mappedSections?: "all" | string[];
 }
 
 export interface PolicyAgencyInput {
@@ -278,20 +299,46 @@ function editionsInEffect(agency: PolicyAgencyInput, family: string): PolicyEdit
     && !(e.successorMandatoryDate && e.successorMandatoryDate <= agency.judgingDay));
 }
 
+/** How an edition is named in a reason: the agency's own code where it is a state code
+ *  ("ORSC 2023 (IRC 2021)"), else the cite's code and year ("NEC 2020"). */
+function editionName(cite: PolicyCite, e: PolicyEditionInEffect): string {
+  const own = e.code && e.code.toUpperCase() !== String(cite.code ?? "").toUpperCase() ? `${e.code} ${e.edition ?? ""}`.trim() : "";
+  return own ? `${own}${e.year ? ` (${cite.code} ${e.year})` : ""}` : `${cite.code} ${e.year || e.edition || "?"}`;
+}
+
 /** R6 for a code cite: null when every edition in effect carries it, else why not. */
 function codeCiteGap(cite: PolicyCite, agency: PolicyAgencyInput): string | null {
   const family = cite.family ?? "";
   const inEffect = editionsInEffect(agency, family);
   if (inEffect.length === 0) return `no ${family} edition on file for this agency`;
-  const onlyOne = agency.editions.filter((e) => e.family === family).length === 1;
+  const onlyOne = inEffect.some((e) => e.onlyEditionOnFile !== undefined)
+    ? inEffect.length === 1 && inEffect[0].onlyEditionOnFile === true
+    : agency.editions.filter((e) => e.family === family).length === 1;
   for (const e of inEffect) {
-    if (!trusted(e.tier)) return `${cite.code} ${e.year} is ${e.tier}, not verified or official`;
-    if (!e.effectiveDate && !(onlyOne && e.tier === "verified")) return `${cite.code} ${e.year} has no recorded effective date`;
-    const section = cite.sections?.[e.year];
-    if (!section) return `cite not mapped for ${cite.code} ${e.year}`;
-    if ((cite.unconfirmed ?? []).includes(e.year)) return `cite not confirmed for ${cite.code} ${e.year} (${section})`;
+    const name = editionName(cite, e);
+    if (!trusted(e.tier)) return `${name} is ${e.tier}, not verified or official`;
+    if (!e.effectiveDate && !e.dated && !(onlyOne && e.tier === "verified")) return `${name} has no recorded effective date`;
+    const section = e.year ? cite.sections?.[e.year] : undefined;
+    if (!section) return `cite not mapped for ${name}`;
+    if ((cite.unconfirmed ?? []).includes(e.year)) return `cite not confirmed for ${name} (${section})`;
+    // A state code prints the model code's number only where that is known to be its own number.
+    const mapped = e.mappedSections === undefined || e.mappedSections === "all" || e.mappedSections.includes(section);
+    if (!mapped) return `cite not mapped for ${name}: ${cite.code} ${section} has no known ${e.code} number`;
   }
   return null;
+}
+
+/** The cite a hold rests on, edition by edition in effect ("NEC 2020 705.12(B)(3)(2)"); "" when the
+ *  row has no section cite or the agency has none of its families on file. */
+export function holdCiteFor(row: PolicyRow, agency: PolicyAgencyInput): string {
+  const parts: string[] = [];
+  for (const cite of row.cites.filter((c) => c.sections)) {
+    for (const e of editionsInEffect(agency, cite.family ?? "")) {
+      const section = e.year ? cite.sections?.[e.year] : undefined;
+      if (section) parts.push(`${editionName(cite, e)} ${section}`);
+    }
+  }
+  return [...new Set(parts)].join("; ");
 }
 
 /** R6 over a row's cites. Code cites whose family the agency has on file must all pass, and at least
@@ -361,12 +408,147 @@ export function decideSeverity(finding: PolicyFindingInput, agency: PolicyAgency
     const text = finding.readings.some((r) => r.reader === "text" && r.agrees);
     const vision = finding.readings.some((r) => r.reader === "vision" && r.agrees && r.checked && r.confidence === "high");
     if (!text || !vision || (finding.unreadPages ?? 1) !== 0) return { severity: "warn", lane: row.lane, rule: "R9", reason: "absence not confirmed by text and vision with every page read", rowId: row.id };
-  } else {
+  } else if (finding.inputs?.length) {
+    // #510 S2: PER INPUT. Every value the arithmetic used needs two independent agreeing readers, and
+    // no sheet may state a different value for it.
+    for (const input of finding.inputs) {
+      if (input.conflict) return { severity: "warn", lane: row.lane, rule: "R9", reason: `a sheet states a different value for ${input.key}`, rowId: row.id };
+      const readers = new Set(input.readers.filter((r) => r !== "withheld" && r !== "slot"));
+      if (readers.size < 2) return { severity: "warn", lane: row.lane, rule: "R9", reason: `fewer than two independent readers agree on ${input.key}`, rowId: row.id };
+    }
+  } else if (!finding.ruleCertain) {
     const readers = new Set(finding.readings.filter((r) => r.agrees && r.reader !== "withheld" && r.reader !== "slot").map((r) => r.reader));
     if (readers.size < 2) return { severity: "warn", lane: row.lane, rule: "R9", reason: "fewer than two independent readers agree", rowId: row.id };
   }
   // R10.
   return { severity: "hold", lane: row.lane, rule: "R10", reason: "cited, document-stated and certain", rowId: row.id };
+}
+
+// ── S2: the agency's editions, family by family ─────────────────────────────────────────────────
+
+/**
+ * THE ONE EDITION RESOLVER (#510 S2) the live policy reads: every edition of every family on the
+ * agency's code profile that is in effect on the judging day, each with the tier of the LAYER that
+ * supplied it (designCriteria.adoptedEditionTier — never the merged row confidence) and its dates.
+ * Which editions are in effect is codeFamilies.editionsInEffect's answer, the same one the code-basis
+ * check reads (#512 / #535): an older edition counts while its successor's mandatory date is not
+ * recorded or has not passed (a phase-in, R8), and a newer edition not yet effective does not count.
+ *
+ * - An undated edition carries no effectiveDate: R6 warns on it unless it is its family's only
+ *   edition on file and person-verified (design R6's one exception; an undated newer edition beside
+ *   an older one never holds — critique 11).
+ * - An OFFICIAL edition's date counts only when an official citation backs that date too (S6 lands
+ *   them): an adoption page read before the edition took effect must not carry a hold.
+ * - The section year is the MODEL code's (designCriteria.policyModelYear): a state code prints its
+ *   base's numbers only where they are known to be its own (stateCodeSectionsSameAsModel).
+ */
+export function policyEditionsFor(profile: JurisdictionCodeProfile | null | undefined, judgingDay: string): PolicyEditionInEffect[] {
+  if (!profile?.adoptedCodes?.length) return [];
+  const out: PolicyEditionInEffect[] = [];
+  const byFamily = new Map<CodeFamily, CodeEdition[]>();
+  for (const e of profile.adoptedCodes) {
+    const fam = codeFamilyOf(e);
+    if (fam && String(e.edition || "").trim()) byFamily.set(fam, [...(byFamily.get(fam) ?? []), e]);
+  }
+  for (const [family, entries] of byFamily) {
+    const window = familyEditionsInEffect(entries, family, judgingDay);
+    const years = new Set(entries.map((e) => policyModelYear(e) || `${e.code} ${e.edition}`));
+    const current = entries.find((e) => window.allowed.some((a) => a.role === "current" && a.code === e.code && a.edition === e.edition));
+    for (const a of window.allowed) {
+      const own = entries.find((e) => e.code === a.code && String(e.edition).trim() === String(a.edition).trim());
+      // A previous edition recorded only as the current entry's previousEdition: the current entry's
+      // layer, and its base unknown unless it is a model code.
+      const entry: CodeEdition = own ?? { ...(current ?? entries[0]), code: a.code, edition: a.edition, basedOn: undefined, title: undefined, effectiveDate: undefined, mandatoryDate: undefined };
+      const tier = adoptedEditionTier(profile, own ?? current ?? entries[0], family);
+      const officialDate = tier !== "official" || Boolean(officialCitationFor(profile.citations, `adoptedCodes.${family}.effectiveDate`));
+      const effective = a.role === "current" && officialDate ? String(entry.effectiveDate ?? "").slice(0, 10) : "";
+      const mapped = stateCodeSectionsSameAsModel(entry, family);
+      out.push({
+        family, year: policyModelYear(entry), tier, code: entry.code, edition: String(entry.edition),
+        effectiveDate: /^\d{4}-\d{2}-\d{2}$/.test(effective) && effective <= judgingDay ? effective : null,
+        // The previous edition is in effect by the window's own answer (it precedes a dated successor).
+        dated: a.role === "previous",
+        onlyEditionOnFile: years.size === 1,
+        ...(mapped !== undefined ? { mappedSections: mapped } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+/** The judging day (#535 / #512): the earliest permit filing date, else today. */
+export function policyJudgingDay(filedAt: string | null | undefined): string {
+  return /^\d{4}-\d{2}-\d{2}/.test(String(filedAt ?? "")) ? String(filedAt).slice(0, 10) : new Date().toISOString().slice(0, 10);
+}
+
+// ── S2: the function, live on the gate's findings ──────────────────────────────────────────────
+
+const TO_LIVE: Record<PolicySeverity, "blocker" | "warning" | "callout"> = { hold: "blocker", warn: "warning", note: "callout" };
+const RANK: Record<PolicySeverity, number> = { note: 0, warn: 1, hold: 2 };
+
+/** The verdict for one finding from its own facts (ReviewerFinding.policyFacts) and the agency. A
+ *  finding that states nothing has outcome "unclear" and no readings: it can never hold (R7). */
+export function decideFinding(f: ReviewerFinding, own: PolicySeverity, agency: PolicyAgencyInput, table: PolicyTable = loadPolicyTable()): PolicyDecision {
+  const facts = f.policyFacts;
+  const agencyFor: PolicyAgencyInput = {
+    ...agency,
+    ...(facts?.checklistTier !== undefined ? { checklistTier: facts.checklistTier } : {}),
+    ...(facts?.requirementMayBlock !== undefined ? { requirementMayBlock: facts.requirementMayBlock } : {}),
+    ...(facts?.valueTier !== undefined ? { valueTier: facts.valueTier } : {}),
+  };
+  return decideSeverity({
+    checkId: f.id, policyRow: facts?.policyRow, causeCheckId: facts?.causeCheckId,
+    outcome: facts?.outcome ?? "unclear", readings: facts?.readings ?? [], inputs: facts?.inputs,
+    ruleCertain: facts?.ruleCertain, unreadPages: facts?.unreadPages, ownSeverity: own,
+  }, agencyFor, table);
+}
+
+/**
+ * #510 S2, THE FUNCTION LIVE: every judged finding of the gate report is decided by decideSeverity,
+ * and its severity becomes the LOWER of that verdict and its own rule's (S2 never raises: a rule that
+ * computed a warning keeps it until it reports outcome and readings the policy can hold on). A
+ * lowered finding keeps its own severity in `policyFrom`, stays visible, and carries `policy`: the
+ * row, the table version, the rule that decided and why, and the cite it holds (or would hold) under.
+ *
+ * A row whose certainty work is still pending (`certaintyToday: false`: absence checks, document
+ * slots, utility items, the seal reads) warns at most until that work lands (S5), whatever facts its
+ * finding states.
+ *
+ * Findings S1 already moved to the to-do lane (policyFrom set) and check records are left alone.
+ * Mutates the findings in place; returns how many it lowered.
+ */
+export function applyPolicyLive(findings: ReviewerFinding[], agency: PolicyAgencyInput, table: PolicyTable = loadPolicyTable()): number {
+  let lowered = 0;
+  for (const f of findings) {
+    if (f.checkOutcome || f.severity === "pass" || f.policyFrom) continue;
+    const own = ownPolicySeverity(f);
+    if (!own) continue;
+    const d = decideFinding(f, own, agency, table);
+    let severity = d.severity;
+    const row = d.rowId ? table.rows.find((r) => r.id === d.rowId) as (PolicyRow & { certaintyToday?: boolean }) | undefined : undefined;
+    let rule = d.rule;
+    let reason = d.reason;
+    if (severity === "hold" && row && row.kind !== "outside" && row.certaintyToday === false) {
+      severity = "warn"; rule = "R9"; reason = "certainty work pending for this row (warns until it lands)";
+    }
+    if (RANK[severity] > RANK[own]) { severity = own; reason = `${reason} (S2 never raises above the rule's own severity)`; }
+    const holdCite = row ? holdCiteFor(row, agency) : "";
+    const verdict: PolicyVerdict = { rowId: d.rowId, rowVersion: table.rowVersion, severity, rule, reason, ...(holdCite && (severity === "hold" || rule === "R6") ? { holdCite } : {}) };
+    f.policy = verdict;
+    if (RANK[severity] < RANK[own] && f.severity === TO_LIVE[own] && (f.severity === "blocker" || f.severity === "warning")) {
+      f.policyFrom = f.severity;
+      f.severity = TO_LIVE[severity];
+      lowered += 1;
+    }
+  }
+  return lowered;
+}
+
+/** The findings the policy lowered from a blocker (a hold the rule computed, read as less), keyed
+ *  `id\u0000fingerprint-ish` by the caller. The approval records them; a run whose gate lowers one
+ *  the approval did not see lowered stops at review (design 2b). */
+export function policyLoweredBlockers(findings: ReviewerFinding[]): ReviewerFinding[] {
+  return findings.filter((f) => f.policyFrom === "blocker" && f.severity !== "blocker");
 }
 
 // ── Shadow (S0) ────────────────────────────────────────────────────────────────────────────────
@@ -411,8 +593,8 @@ export function policyShadowFor(report: Pick<ReviewerReport, "findings">, agency
     const live = ownPolicySeverity(f);
     if (!live) continue;
     judged += 1;
-    const { outcome, readings } = readingsOf(f);
-    const d = decideSeverity({ checkId: f.id, outcome, readings, ownSeverity: live }, agency, table);
+    // Since S2: the rule's own facts (policyFacts), the same input the live policy decides on.
+    const d = decideFinding(f, live, agency, table);
     if (d.rowId === null) unmapped.push(f.id);
     if (d.severity !== live || d.lane === "todo") {
       disagreements.push({ findingId: f.id, rowId: d.rowId, live, policy: d.severity, lane: d.lane, rule: d.rule, reason: d.reason });
