@@ -31,7 +31,9 @@ await check("a  only the bill is outstanding -> the gate's Next action is the wa
   const pid = fx.newProject({ account: "", meter: "" });
   const gate = repo.getSubmitGateReport(db, pid);
   const blockers = gate.checks.filter((c) => c.status === "blocker").map((c) => c.id);
-  assert.deepEqual(blockers, ["single-project-record"], `fixture: the bill wait should be the only blocker: ${JSON.stringify(blockers)}`);
+  // #510 S1: the wait is a staff to-do (the single-project-record check is a warning); nothing blocks
+  // the gate, and the wait is still the job's Next action. The NEM Stage door refuses it (c).
+  assert.deepEqual(blockers, [], `fixture: nothing should block the gate: ${JSON.stringify(blockers)}`);
   assert.match(gate.nextAction, /Waiting on the customer's utility bill/);
   assert.match(gate.nextAction, /holds the interconnection \(NEM\) application only/);
 });

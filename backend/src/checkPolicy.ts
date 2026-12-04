@@ -10,7 +10,8 @@ import { NEC_EDITION_REQUIREMENTS } from "./necEditions";
 // function (decideSeverity) turns a finding plus the agency's adopted editions into hold / warn /
 // note. The design (rules R0..R10) is the #510 design's section 2.
 //
-// SLICE S0 IS SHADOW ONLY. Nothing here changes a live severity: reviewerGateReportFor attaches
+// SLICE S1 MAKES ONE RULE LIVE: R2 (a data-gap or knowledge-gap row is a staff to-do, never a plan
+// hold) — todoRowFor, read by qc.ts and policyTodos.ts. Every other rule is still shadow: reviewerGateReportFor attaches
 // `policyShadow` (where the table and the live gate disagree) and nothing reads it. The hard rules
 // (1-6) are outside the table: their modules never import this file (checkPolicy.test pins it), and
 // the ids that belong to them are `outside` rows that come back unchanged (R0). An id with no row
