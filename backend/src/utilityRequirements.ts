@@ -122,8 +122,11 @@ export function sanitizeRequirement(raw: unknown, tier: UtilityRequirementTier):
   const fetchedAt = str(o.fetchedAt);
   const findingId = str(o.findingId);
   const quote = str(o.quote).slice(0, 600);
-  // An interconnection rule is the reviewer's alone (never a QC package item) and carries its value.
+  // An interconnection rule is the reviewer's alone (never a QC package item) and carries its value. Site
+  // photos are the reviewer's alone too: they are uploaded files, and only the reviewer reads the uploaded
+  // document types (QC reads package words, so it would ask for photos that were uploaded).
   const rule = isInterconnectionRule(o.key);
+  const reviewerOnly = rule || o.key === "site_photos";
   return {
     key: o.key,
     whenMissing: str(o.whenMissing) === "blocker" ? "blocker" : "warning",
@@ -134,7 +137,7 @@ export function sanitizeRequirement(raw: unknown, tier: UtilityRequirementTier):
     ...(/^\d{4}-\d{2}-\d{2}/.test(fetchedAt) ? { fetchedAt: fetchedAt.slice(0, 40) } : {}),
     // Only the reviewer's own namespace: a data row can keep a legacy id, never mint another rule's.
     ...(/^reviewer\.utility\.[a-z0-9-]+$/.test(findingId) ? { findingId } : {}),
-    ...(rule ? { gates: ["reviewer" as const] } : sanitizeGates(o.gates)),
+    ...(reviewerOnly ? { gates: ["reviewer" as const] } : sanitizeGates(o.gates)),
     ...(rule ? ruleValueOf(o.key, o, quote, tier === "verified") : {}),
     ...sanitizeQc(o.qc),
     ...(str(o.verifiedBy) ? { verifiedBy: str(o.verifiedBy).slice(0, 120) } : {}),
