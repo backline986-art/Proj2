@@ -21,8 +21,8 @@
 // estimate, so its jurisdiction fee is held back for a person rather than risk billing it twice.
 //
 // AN ESTIMATE IS NOT AN INVOICE, and that is the load-bearing rule. submission_payments carries
-// permit_fee_estimate_usd (a quote — the published schedule, a learned median, or 1.5% of
-// valuation) alongside permit_fee_actual_usd (the number a person read off the portal's own fee
+// permit_fee_estimate_usd (a quote — the published schedule, a learned median, the fee table
+// printed on the agency's form, or 1.5% of valuation) alongside permit_fee_actual_usd (the number a person read off the portal's own fee
 // screen and typed in). Only the ACTUAL is invoiceable. Billing an estimate charges a company
 // for a number nobody paid, and it would look exactly like a real invoice.
 //
@@ -40,6 +40,7 @@ import type { ClientRecord, ProjectRecord, SubmissionPaymentRecord } from "../..
 import { getSubmissionPayment, defaultServiceFeeUsd } from "./submissionFees";
 import { feeForProject } from "./feeSchedules";
 import { officialSourceOfFeeLine } from "./feeOfficial";
+import { PRINTED_FORM_BASIS_PREFIX } from "./printedFormFees";
 import { officialSourceWords } from "../../shared/src/officialSource";
 import { getClient } from "./clients";
 import { text } from "./json";
@@ -376,6 +377,12 @@ export function invoiceLinesForPayment(
       track,
       reason: row.permitFeeEstimateUsd == null
         ? "No jurisdiction fee is known for this track: nothing recorded from the portal, and no published schedule on file."
+        // The printed form's table (#586) ranks above the guess on a quote, but it is an estimate all
+        // the same: dated, possibly years stale, and never something the portal charged.
+        : text(row.feeBasis).startsWith(PRINTED_FORM_BASIS_PREFIX)
+        ? `The only figure available is the FEE TABLE PRINTED ON THE AGENCY'S OWN FORM ($${row.permitFeeEstimateUsd.toFixed(2)}). `
+          + "A printed table is a dated estimate that can be years out of date, not a fee anyone was charged, so it does not carry an invoice. "
+          + `A published schedule would have; none is on file for this jurisdiction and track. ${row.feeBasis}`
         : `The only figure available is a VALUATION HEURISTIC ($${row.permitFeeEstimateUsd.toFixed(2)}) — ${row.feeBasis || "basis not recorded"}`.replace(/\.?$/, ".")
           + " That is a guess about the jurisdiction rather than something read from it, so it does not carry an invoice. A published schedule would have; none is on file for this jurisdiction and track, or it could not be priced for this project's size.",
       resolution: "Either research the jurisdiction's published schedule (scripts/research-fee-schedules.ts, then apply-fee-findings.ts), or enter the portal-calculated fee from its own fee/review screen (\"Record real fee\").",
