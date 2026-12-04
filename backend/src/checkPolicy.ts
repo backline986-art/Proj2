@@ -472,6 +472,22 @@ export function policyEditionsFor(profile: JurisdictionCodeProfile | null | unde
         ...(mapped !== undefined ? { mappedSections: mapped } : {}),
       });
     }
+    // AN UNDATED NEWER EDITION (critique 11): the window above reads the dated entries first, so an
+    // undated entry beside a dated older one is ignored there, and a hold would print the older
+    // edition's number while the newer one may already be in effect. It counts as in effect here,
+    // with no date, so R6 warns ("no recorded effective date") until its date is recorded.
+    const inWindow = new Set(window.allowed.map((a) => `${a.code}|${String(a.edition).trim()}`));
+    const newest = Math.max(0, ...out.filter((e) => e.family === family).map((e) => Number(e.year) || 0));
+    for (const e of entries) {
+      if (inWindow.has(`${e.code}|${String(e.edition).trim()}`) || String(e.effectiveDate ?? "").trim()) continue;
+      const year = policyModelYear(e);
+      if (!year || Number(year) <= newest) continue;
+      const mapped = stateCodeSectionsSameAsModel(e, family);
+      out.push({
+        family, year, tier: adoptedEditionTier(profile, e, family), code: e.code, edition: String(e.edition),
+        effectiveDate: null, dated: false, onlyEditionOnFile: false, ...(mapped !== undefined ? { mappedSections: mapped } : {}),
+      });
+    }
   }
   return out;
 }

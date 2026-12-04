@@ -19,7 +19,7 @@
 // Reads the job's fields and the package's own words; no model call, nothing logged (rule 2 untouched).
 // ===========================================================================
 import type { CodeReference, ProjectRecord, ReviewerFinding, UtilityApplicationRequirement, UtilityRequirementList } from "../../shared/src/types";
-import { requirementMayBlock } from "./utilityRequirements";
+import { requirementHoldNote, requirementMayHold } from "./utilityRequirements";
 import { sourceHostOf } from "../../shared/src/officialSource";
 import { interconnectionKind } from "./pvOutputOcpd";
 
@@ -75,10 +75,11 @@ function make(
 
 /** The finding's weight when the plan does what the rule refuses: a blocker only on a rule that may block. */
 function refusedWeight(item: UtilityApplicationRequirement): ReviewerFinding["severity"] {
-  return requirementMayBlock(item) ? "blocker" : "warning";
+  // #510 S2: requirementMayHold — the item may block AND is verified or official (a seeded quote warns).
+  return requirementMayHold(item) ? "blocker" : "warning";
 }
 function uncitedNote(item: UtilityApplicationRequirement): string {
-  return requirementMayBlock(item) ? "" : " Not a blocker: the utility's own words for this rule are not on file as a blocking requirement. A person can record them.";
+  return requirementHoldNote(item, "rule");
 }
 
 /**

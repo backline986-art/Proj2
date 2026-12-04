@@ -187,6 +187,27 @@ export function requirementMayBlock(item: UtilityApplicationRequirement): boolea
   return Boolean(str(item.sourceName)) && /^https?:\/\//i.test(item.sourceUrl) && quote.length >= 8 && QUOTE_NAMES_REQUIREMENT[item.key](quote);
 }
 
+/**
+ * MAY THIS ITEM HOLD A FILING? (#510 S2, design R6 for a utility item; critique 10.) requirementMayBlock
+ * AND the item's tier is verified or official. A SEEDED item that quotes its source passes
+ * requirementMayBlock (a quote a research read wrote is not a person's check, nor a read the
+ * utility's own page was confirmed against): it warns, saying the item would hold once verified.
+ * The one answer for every utility-item door: the reviewer, the QC package screen and the
+ * interconnection rules.
+ */
+export function requirementMayHold(item: UtilityApplicationRequirement): boolean {
+  return requirementMayBlock(item) && (item.tier === "verified" || item.tier === "official");
+}
+
+/** The words a utility item that may not hold says about why (empty when it may hold). */
+export function requirementHoldNote(item: UtilityApplicationRequirement, what: "item" | "rule" = "item"): string {
+  if (requirementMayHold(item)) return "";
+  if (requirementMayBlock(item)) return ` Not a blocker: the utility's own words for this ${what} are quoted on file but not yet verified by a person or read from the utility's official page; it would hold once they are.`;
+  return what === "rule"
+    ? " Not a blocker: the utility's own words for this rule are not on file as a blocking requirement. A person can record them."
+    : " Not a blocker: the utility's own words for this item are not on file — a person can record them.";
+}
+
 /** Merge per key: the higher tier wins; at the same tier the later list (the filing row) wins. */
 export function mergeRequirements(...lists: UtilityApplicationRequirement[][]): UtilityApplicationRequirement[] {
   const byKey = new Map<UtilityRequirementKey, UtilityApplicationRequirement>();

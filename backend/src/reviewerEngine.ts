@@ -11,7 +11,7 @@ import { evidenceForTopic, evidenceLines, fieldValue, requirementsForTopic, type
 import { nowIso } from "./time";
 import { hasMpuScope } from "./serviceScope";
 import { resolveValuation } from "./valuation";
-import { requirementForGate, requirementMayBlock, resolveUtilityRequirements } from "./utilityRequirements";
+import { requirementForGate, requirementHoldNote, requirementMayBlock, requirementMayHold, resolveUtilityRequirements } from "./utilityRequirements";
 import { describeImageDisconnectRead, type PlanSetImageDisconnectRead } from "./acDisconnectIntake";
 import { batteryStatus } from "../../shared/src/batteryControls";
 import { sourceHostOf } from "../../shared/src/officialSource";
@@ -1322,12 +1322,12 @@ function addUtilityFindings(project: ProjectRecord, findings: ReviewerFinding[],
         ? { ...textCheck, present: true, confidence: "medium", excerpts: [imageLine], sources: [IMAGE_READ_SOURCE], hits: [{ sourceLabel: IMAGE_READ_SOURCE, excerpt: imageLine, pageHint: fromImage.sheet || "Plan set" }] }
         : textCheck;
       const words = REQUIREMENT_WORDS[item.key];
-      const mayBlock = requirementMayBlock(item);
+      // #510 S2: requirementMayHold — may block AND verified or official; a seeded quoted item warns.
+      const mayBlock = requirementMayHold(item);
       const severity: ReviewerFinding["severity"] = !check.present && mayBlock ? "blocker" : "warning";
-      // Why a "blocker" item only warns: its row does not quote the utility's own words for it.
-      const uncitedNote = !check.present && item.whenMissing === "blocker" && !mayBlock
-        ? " Not a blocker: the utility's own words for this item are not on file — a person can record them."
-        : "";
+      // Why a "blocker" item only warns: its row does not quote the utility's own words for it, or the
+      // quote is not yet verified or read from the utility's official page.
+      const uncitedNote = !check.present && item.whenMissing === "blocker" ? requirementHoldNote(item) : "";
       const id = requirementFindingId(item);
       findings.push(finding(
         id,
@@ -1358,6 +1358,11 @@ function addUtilityFindings(project: ProjectRecord, findings: ReviewerFinding[],
           } : {}),
         },
       ));
+      // #510 S2: the list item's own tier for the check policy (a checklist row, R6).
+      findings[findings.length - 1].policyFacts = {
+        outcome: check.present ? "unclear" : "absent", readings: check.present ? [] : [{ reader: "text", agrees: true }],
+        checklistTier: item.tier === "verified" || item.tier === "official" ? item.tier : "seeded", requirementMayBlock: requirementMayBlock(item),
+      };
       const alias = REQUIREMENT_ALIAS[item.key];
       if (alias) aliases.set(id, alias);
     }

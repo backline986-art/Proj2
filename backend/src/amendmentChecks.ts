@@ -40,6 +40,7 @@ import {
   extractRoofPlanDimensions,
   extractStatedDesignCriteria,
   packageReadSources,
+  ruleBarFacts,
   type DesignTextSource,
 } from "./designCriteria";
 
@@ -383,6 +384,8 @@ export function evaluateAmendmentFindings(project: ProjectRecord, ctx: Effective
       ...(() => { const b = weakestRuleBasis(failed.map((f) => amendmentBasis(ctx, f.amendment, f.verified))); return b ? { ruleBasis: b } : {}; })(),
       id: AMENDMENT_NOT_MET_ID,
       severity: blocker ? "blocker" : "warning",
+      // #510 S2: the rule bar (a verified amendment, a value the plan states).
+      policyFacts: ruleBarFacts(blocker),
       category: "ahj_profile",
       title: "Plan does not meet a local code amendment",
       message: `${failed.map((f) => f.line).join(". ")}.${softened.length

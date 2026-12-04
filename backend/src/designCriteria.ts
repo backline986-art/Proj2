@@ -41,6 +41,7 @@ import type {
   FireAccessFacts,
   JurisdictionCodeProfile,
   JurisdictionCriterionKey,
+  PolicyFindingFacts,
   JurisdictionDesignCriteria,
   ProjectRecord,
   ReviewerFinding,
@@ -2093,6 +2094,8 @@ function roofPlanBelowFinding(lines: RoofPlanBelowLine[], codeReferences: CodeRe
     ...(ruleBasis ? { ruleBasis } : {}),
     id: FIRE_PATHWAY_BELOW_ID,
     severity: blocks ? "blocker" : "warning",
+    // #510 S2: the required width's own tier — a model-code default never holds (R6).
+    policyFacts: ruleBarFacts(blocks, blocks ? "verified" : lines.every((l) => l.req.basis === "model_code") ? "model" : "seeded"),
     category: "plan_set",
     title: "Fire access pathway / ridge setback below the required dimension",
     message: `${text.join(". ")}.`,
@@ -2862,6 +2865,22 @@ const RESIDENTIAL_SECTIONS_SAME_AS_IRC: Readonly<Record<string, "all" | Readonly
  *    state edition under a seeded city row is verified. "official" where the row is not person-verified
  *    and an official citation backs the family (S6 lands those).
  */
+/**
+ * #510 S2: THE FACTS A RULE WITH ITS OWN CERTAINTY BAR STATES (design criteria, ground snow, fire
+ * pathway width, ESS limits, amendments, the code basis). These rules already block only when a
+ * document states the value unambiguously, every reading agrees, and the value they compared against
+ * is from a verified or official source (#683): that is their row's `certaintyRequired`, met today.
+ * `meetsBar` = the rule computed a blocker on that bar; the policy then adds what the rule does not
+ * check (the edition of each cited family: verified or official, dated, its section mapped). A rule
+ * that only warned states the tier it compared against, so the policy says why it stays a warning.
+ * "verified" stands for the rule's own verified-or-official bar.
+ */
+export function ruleBarFacts(meetsBar: boolean, valueTier: PolicyFindingFacts["valueTier"] = meetsBar ? "verified" : "seeded"): PolicyFindingFacts {
+  return meetsBar
+    ? { outcome: "violated", readings: [{ reader: "text", agrees: true }], ruleCertain: true, valueTier }
+    : { outcome: "unclear", readings: [], valueTier };
+}
+
 export function policyModelYear(entry: Pick<CodeEdition, "code" | "edition"> & Partial<Pick<CodeEdition, "basedOn" | "title">>): string {
   const own = normCodeToken(entry.code);
   const year = (s: unknown): string => String(s ?? "").match(/\b(?:19|20)\d{2}\b/)?.[0] ?? "";
@@ -3180,6 +3199,7 @@ function groundSnowMinimumFinding(
     // A BLOCKER only on an UNAMBIGUOUS reading (readGroundSnow): the minimum never fires from a
     // number the extractor itself was unsure of, nor from one the package contradicts elsewhere.
     severity: path && prov.verified && documentStates && !ambiguous ? "blocker" : "warning",
+    policyFacts: ruleBarFacts(Boolean(path && prov.verified && documentStates && !ambiguous)),
     category: "structural",
     title: "Ground snow load below the state's minimum",
     message: `${line}.${notes ? ` ${notes}` : ""} Minimum from the ${prov.text}. The site-specific Pg may be higher than the minimum; it is never lower.`,
@@ -3528,6 +3548,7 @@ export function evaluateDesignCriteriaFindings(
       ruleBasis: weakestRuleBasis(belowFields.map((f) => fieldRuleBasis(ctx, f))) ?? undefined,
       id: "city.struct.design-criteria-below-ahj",
       severity: belowBlocks || moreBlocks ? "blocker" : "warning",
+      policyFacts: ruleBarFacts(Boolean(belowBlocks || moreBlocks)),
       category: "structural",
       title: "Design criteria below the jurisdiction's requirement",
       message: `${belowLines.join(". ")}. AHJ value from the ${belowProvenance}.${approvedDesignsNote(ctx, [
@@ -3765,6 +3786,12 @@ export function evaluateDesignCriteriaFindings(
     // another reading of the same code in the package matches the profile — not every reading
     // disagrees. These never block; they land as a callout naming the weak reading.
     const weakLines = new Set<string>();
+    // #510 S2, PER-FAMILY PROVENANCE: lines whose compared editions are each verified or official in the
+    // LAYER that supplied them (adoptedEditionTier), never the merged ctx.verified: a verified state
+    // edition under a seeded city row (Oregon: a city row seeded for its design criteria) is verified.
+    const trustedLines = new Set<string>();
+    const familyTrusted = (rows: CodeEdition[]): boolean => !!ctx.profile && rows.length > 0
+      && rows.every((r) => { const t = adoptedEditionTier(ctx.profile!, r, codeFamilyOf(r)); return t === "verified" || t === "official"; });
     // Lines whose plan edition is NEWER than every edition the verified profile records for the
     // compared code (#597): these never block; they ask a person to check the profile.
     const newer = new Set<string>();
@@ -3805,6 +3832,7 @@ export function evaluateDesignCriteriaFindings(
       if (sunset) (passed ? sunsetPassed : endUnknown).add(text);
       if (isNewer) newer.add(text);
       if (weakWhy) weakLines.add(text);
+      if (familyTrusted(rows)) trustedLines.add(text);
       lines.push(text);
     };
     /** Why a line cannot block: the reading is weak, or another sheet's reading of the code agrees with the profile. */
@@ -3859,7 +3887,9 @@ export function evaluateDesignCriteriaFindings(
       // package (one line newer, one older) blocks on the older line, and says the newer one is not it.
       // #512: a line blocks only past a RECORDED mandatory date (sunsetPassed); a line whose end
       // date is not on file warns (endUnknown).
-      const blocks = ctx.verified && lines.some((l) => sunsetPassed.has(l) && !weakLines.has(l));
+      // #510 S2: the compared family must be verified or official PER FAMILY (trustedLines), not the
+      // merged row (critique 10); past its recorded mandatory date (R8, #512) and not a weak reading.
+      const blocks = lines.some((l) => trustedLines.has(l) && sunsetPassed.has(l) && !weakLines.has(l));
       const allowedNow = (l: string): boolean => inGrace.has(l) || beforeEffective.has(l);
       const beforeOnly = beforeEffective.size === lines.length;
       const graceOnly = !beforeOnly && lines.every(allowedNow);
@@ -3875,6 +3905,7 @@ export function evaluateDesignCriteriaFindings(
         ruleBasis: fieldRuleBasis(ctx, "adoptedCodes"),
         id: "city.code.basis-mismatch",
         severity: blocks ? "blocker" : graceOnly || beforeOnly || weakOnly ? "callout" : "warning",
+        policyFacts: ruleBarFacts(blocks),
         category: "plan_set",
         title: beforeOnly
           ? "Plan's code basis is the edition still in effect — the recorded edition takes effect later"

@@ -2935,6 +2935,12 @@ export interface ElectricalSizingInput {
   /** The parse READ this value and withheld it for a person to confirm (parseReview, saved:false;
    *  #416). The check runs on it, never above a warning, and says the input is unconfirmed. */
   unconfirmed?: boolean;
+  /** #510 S2: a sheet states a DIFFERENT value for this input than the one used (two bus ratings on
+   *  the set). Never document-stated then: a conflict is for a person, so the check only warns. */
+  conflict?: boolean;
+  /** #510 S2: the independent readers that state the value used ("parser", "sheet"), for the check
+   *  policy's two-reader test (R9). */
+  readers?: Array<"parser" | "sheet" | "withheld">;
 }
 
 /** What a classified amendment compares (#145). The numeric fields reuse the design-criteria,
@@ -3516,6 +3522,12 @@ export interface HistoricalFailureCause {
   requiredAction: string;
   sample: string;
   severity: "blocker" | "warning" | "callout";
+  /** #510 S2: the keyword classification made this cause a blocker, and the check policy decided it by
+   *  its cause's row (by-cause, R1b): `severity` is that decision. Absent when the keywords did not. */
+  learnedSeverity?: "blocker";
+  /** #510 S2: the check id the cause was classified as (account, meter, one-line, fire pathway,
+   *  framing), the row the policy decided it with. Absent = no mapped cause (the policy warns). */
+  causeCheckId?: string;
 }
 
 export interface HistoricalChecklistItem {

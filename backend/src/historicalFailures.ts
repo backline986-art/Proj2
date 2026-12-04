@@ -27,6 +27,7 @@ import { nowIso } from "./time";
 import { buildApplicationDocumentPackage } from "./applicationDocs";
 import { planSetTextForProject } from "./projectDocuments";
 import { addAuditLog } from "./audit";
+import { decideSeverity } from "./checkPolicy";
 
 type Row = Record<string, unknown>;
 
@@ -124,13 +125,40 @@ function groupedCauses(rows: Row[], projectTags: Set<string>, project: ProjectRe
       requiredAction,
       sample,
       // Severity, like the title, from the classification only: a page label in the sample
-      // ("Residential Structural Record") must not mint a blocker.
-      severity: /account|meter|one.line|single line|sld|structural|rafter|truss|fire|pathway/i.test(`${rootCause} ${requiredAction}`)
-        ? "blocker"
-        : "warning",
+      // ("Residential Structural Record") must not mint a blocker. #510 S2: what the keywords make a
+      // blocker is decided by the check policy, by its cause's row (learnedCauseSeverity).
+      ...learnedCauseSeverity(rootCause, requiredAction),
     });
   }
   return [...map.values()].sort((a, b) => b.count - a.count || a.title.localeCompare(b.title)).slice(0, 8);
+}
+
+// #510 S2, BY CAUSE (design R1b; critique 9). A learned cause is correction PROSE matched by keywords,
+// not a cite: the keywords that used to mint a blocker ("account", "meter", "one-line", "fire",
+// "pathway", "structural", "rafter", "truss") now name the check the cause is about, and the check
+// policy decides the cause with THAT row (historical.learned-blocker is a by-cause row). A cause with
+// no mapped check warns. A learned cause carries no plan reading and no agency edition of its own, so
+// under the policy it never holds by itself: the account and meter causes are Keelix data gaps (a
+// to-do note), and a plan-content cause would need the plan's own reading under a verified cite (the
+// reviewer's own check of that row does that). The keywords' answer stays visible as learnedSeverity.
+// Every door that read cause.severity (repository's gate, staging, restage, the acknowledgement path
+// below) reads this one decision.
+const CAUSE_CHECK: Array<[RegExp, string]> = [
+  [/account/i, "reviewer.core.account"],
+  [/meter/i, "reviewer.core.meter"],
+  [/one.line|single line|sld/i, "city.plan.sld-missing"],
+  [/fire|pathway/i, "city.fire.pathways-missing"],
+  [/structural|rafter|truss/i, "city.struct.framing-missing"],
+];
+export function learnedCauseSeverity(rootCause: string, requiredAction: string): Pick<HistoricalFailureCause, "severity" | "learnedSeverity" | "causeCheckId"> {
+  const words = `${rootCause} ${requiredAction}`;
+  const causeCheckId = CAUSE_CHECK.find(([re]) => re.test(words))?.[1];
+  if (!causeCheckId) return { severity: "warning" };
+  const d = decideSeverity(
+    { checkId: "historical.learned-blocker", causeCheckId, outcome: "violated", readings: [], ownSeverity: "hold" },
+    { profileKey: "", editions: [], judgingDay: new Date().toISOString().slice(0, 10) },
+  );
+  return { severity: d.severity === "hold" ? "blocker" : d.severity === "warn" ? "warning" : "callout", learnedSeverity: "blocker", causeCheckId };
 }
 
 function fallbackCauses(project: ProjectRecord): HistoricalFailureCause[] {
