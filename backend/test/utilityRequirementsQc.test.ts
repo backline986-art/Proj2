@@ -136,7 +136,11 @@ check("DATA ONLY: a new utility's items report under the generic rule, grouped, 
 });
 check("#637 BAR: an item whose QC wording asks for a blocker blocks only when it quotes its named source in words naming it", () => {
   const qc = { ruleId: "example-meter", ruleName: "{utility} meter", message: "{utility} wants {missing}.", fieldName: "meter", severity: "blocker" as const };
-  const cited = evaluateBaselineRules({ state: "NV", utility: "x" } as never, undefined, undefined, { requirements: list([item({ qc })]) }).find((r) => r.ruleId === "example-meter");
+  // #510 S2: the #637 bar is necessary, not enough — a QC blocker also needs the item verified or official
+  // (requirementMayHold, the reviewer's own predicate). A seeded item that meets the bar warns.
+  const seededCited = evaluateBaselineRules({ state: "NV", utility: "x" } as never, undefined, undefined, { requirements: list([item({ qc })]) }).find((r) => r.ruleId === "example-meter");
+  assert.equal(seededCited?.severity, "warning");
+  const cited = evaluateBaselineRules({ state: "NV", utility: "x" } as never, undefined, undefined, { requirements: list([item({ qc, tier: "official" })]) }).find((r) => r.ruleId === "example-meter");
   assert.equal(cited?.severity, "blocker");
   assert.equal(cited?.qcStatus, "fail");
   for (const weak of [item({ qc, quote: "" }), item({ qc, quote: "Include a one-line diagram." }), item({ qc, sourceName: "" })]) {

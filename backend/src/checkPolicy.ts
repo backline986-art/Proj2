@@ -500,7 +500,8 @@ export function policyJudgingDay(filedAt: string | null | undefined): string {
 // #510 S2 TEST SEAM (repository re-exports it): a suite that pins a mechanism built ON TOP of a rule
 // blocker (the vision relax, an override, a learned historical blocker's evidence) may set the live
 // policy aside. Off is the STRICT direction (S2 only ever lowers); it refuses unless the process opted in.
-let policyLive = true;
+// A suite that pins a REAL server process sets it aside through the environment, under the same opt-in.
+let policyLive = !(process.env.AUTOPILOT_TEST_SEAMS === "1" && process.env.CHECK_POLICY_LIVE === "0");
 export function setCheckPolicyLiveForTests(on: boolean): void {
   if (process.env.AUTOPILOT_TEST_SEAMS !== "1") throw new Error("setCheckPolicyLiveForTests needs AUTOPILOT_TEST_SEAMS=1 — it is a test seam only.");
   policyLive = on;

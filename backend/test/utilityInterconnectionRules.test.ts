@@ -39,7 +39,9 @@ const check = (label: string, fn: () => void): void => {
 };
 
 const PAGE = "https://www.example-electric.example/interconnection";
-function rule(raw: Record<string, unknown>, tier: "seeded" | "official" | "verified" = "seeded"): UtilityApplicationRequirement {
+// #510 S2: a rule holds only when it may block AND is verified or official (requirementMayHold); a seeded
+// quoted rule warns (pinned below). The helper defaults to official so the rule checks keep their blockers.
+function rule(raw: Record<string, unknown>, tier: "seeded" | "official" | "verified" = "official"): UtilityApplicationRequirement {
   const item = UR.sanitizeRequirement({ sourceName: "Example Electric interconnection page", sourceUrl: PAGE, whenMissing: "blocker", ...raw }, tier);
   assert.ok(item, `sanitized ${JSON.stringify(raw)}`);
   return item!;
@@ -92,6 +94,12 @@ check("a meter collar the utility's cited rule refuses BLOCKS; uncited, it warns
   assert.match(cited?.codeReferences[0]?.note ?? "", /not accepted/);
   const uncited = find(collarJob, list(rule({ key: "meter_collar", accepted: false, quote: COLLAR_NO, whenMissing: "warning" })), "reviewer.utility.meter-collar-not-accepted");
   assert.equal(uncited?.severity, "warning");
+});
+check("#510 S2 MUST EXCLUDE: the same cited refusal on a SEEDED row warns (verified or official only)", () => {
+  const collarJob = job({ interconnectionMethod: "Meter collar adapter (meter socket adapter)" });
+  const seeded = find(collarJob, list(rule({ key: "meter_collar", accepted: false, quote: COLLAR_NO }, "seeded")), "reviewer.utility.meter-collar-not-accepted");
+  assert.equal(seeded?.severity, "warning");
+  assert.match(seeded?.message ?? "", /not yet verified by a person or read from the utility's official page/);
 });
 check("MUST EXCLUDE: a load-side job, or a utility that accepts collars, says nothing about collars", () => {
   assert.equal(find(job(), list(rule({ key: "meter_collar", accepted: false, quote: COLLAR_NO })), "reviewer.utility.meter-collar-not-accepted"), undefined);

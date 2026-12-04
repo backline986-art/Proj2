@@ -37,6 +37,10 @@ process.env.PORTAL_AUTOSEED = "0";
 
 const { openDatabase } = await import("../src/db");
 const { createProject, getApplicationDocumentPackage, getReviewerReport } = await import("../src/repository");
+// #510 S2: this suite pins that reviewer blockers on a bare packet retract a stale approval; those vehicles (absence checks) are rows the live check policy now
+// reads as warnings. The policy is set aside (the strict direction: S2 only lowers).
+process.env.AUTOPILOT_TEST_SEAMS = "1";
+(await import("../src/checkPolicy")).setCheckPolicyLiveForTests(false);
 const { saveProjectDocument } = await import("../src/projectDocuments");
 const { runAutopilotApproval, getAutopilotState } = await import("../src/autopilot");
 

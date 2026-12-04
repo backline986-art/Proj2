@@ -279,6 +279,35 @@
     {
       "id": "city.elec.sizing-busbar-120",
       "severity": "warning",
+      "policyFacts": {
+        "outcome": "violated",
+        "readings": [
+          {
+            "reader": "parser",
+            "agrees": true
+          }
+        ],
+        "inputs": [
+          {
+            "key": "pvBreaker",
+            "readers": [
+              "parser"
+            ]
+          },
+          {
+            "key": "busRating",
+            "readers": [
+              "parser"
+            ]
+          },
+          {
+            "key": "mainBreaker",
+            "readers": [
+              "parser"
+            ]
+          }
+        ]
+      },
       "title": "Load-side busbar over 120 percent on the PV breaker rating",
       "message": "705.12(B)(3)(2): PV breaker 70 A (parser) + 200 A main (parser) = 270 A, above 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A) by 30 A. Measured on the PV breaker rating because the inverter output current is not stated; 125 percent of that current is the 2017+ NEC test and may pass. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
       "cityFeedback": "The load-side connection exceeds the 120 percent busbar allowance on the PV breaker rating. Revise: de-rate the main, connect supply side, upgrade the service panel, or provide another 705.12(B)(3) compliant method.",
@@ -598,7 +627,13 @@
           "verifier": "parser",
           "note": "Source page will render here. If no plan-set PDF is stored, upload it to Project Documents — then this slot shows the sheet. Use the source/page hint above meanwhile."
         }
-      ]
+      ],
+      "policyFacts": {
+        "outcome": "unclear",
+        "readings": [],
+        "checklistTier": "seeded",
+        "requirementMayBlock": false
+      }
     },
     {
       "id": "reviewer.permit-path.engineered",
@@ -938,6 +973,35 @@
     {
       "id": "city.elec.sizing-busbar-120",
       "severity": "warning",
+      "policyFacts": {
+        "outcome": "violated",
+        "readings": [
+          {
+            "reader": "parser",
+            "agrees": true
+          }
+        ],
+        "inputs": [
+          {
+            "key": "pvBreaker",
+            "readers": [
+              "parser"
+            ]
+          },
+          {
+            "key": "busRating",
+            "readers": [
+              "parser"
+            ]
+          },
+          {
+            "key": "mainBreaker",
+            "readers": [
+              "parser"
+            ]
+          }
+        ]
+      },
       "title": "Load-side busbar over 120 percent on the PV breaker rating",
       "message": "705.12(B)(3)(2): PV breaker 70 A (parser) + 200 A main (parser) = 270 A, above 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A) by 30 A. Measured on the PV breaker rating because the inverter output current is not stated; 125 percent of that current is the 2017+ NEC test and may pass. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
       "cityFeedback": "The load-side connection exceeds the 120 percent busbar allowance on the PV breaker rating. Revise: de-rate the main, connect supply side, upgrade the service panel, or provide another 705.12(B)(3) compliant method.",
@@ -1128,7 +1192,13 @@
           "verifier": "parser",
           "note": "Source page will render here. If no plan-set PDF is stored, upload it to Project Documents — then this slot shows the sheet. Use the source/page hint above meanwhile."
         }
-      ]
+      ],
+      "policyFacts": {
+        "outcome": "unclear",
+        "readings": [],
+        "checklistTier": "seeded",
+        "requirementMayBlock": false
+      }
     },
     {
       "id": "reviewer.permit-path.engineered",
