@@ -42,6 +42,9 @@ import { setupStageFixture, check, finish } from "./_stageFixture";
 
 const fx = await setupStageFixture("reviewer-severity-parity");
 const { db, repo } = fx;
+// #510 S2: this suite pins that every reader sees the SAME blockers and vision relax; its vehicles (rapid shutdown, a DC-size
+// conflict) are rows the live check policy now reads as warnings. The policy is set aside (the strict direction: S2 only lowers).
+repo.setCheckPolicyLiveForTests(false);
 const { PDFDocument, StandardFonts } = await import("pdf-lib");
 const docs = await import("../src/projectDocuments");
 const { findPlanSetPdf } = await import("../src/pageImages");
