@@ -313,6 +313,9 @@ const PUBLIC_CHECK_LABELS = new Map<string, PublicCheckWording>([
   ["issued::permit issued", "Permit issued"],
   ["nem_approved::nem / interconnection approved", "Interconnection approved"],
   ["nem_approved::interconnection approved with conditions", "Interconnection approved — with conditions"],
+  // A stage the utility's own record says is its approval (permitMonitor.UtilityStageMeaning):
+  // approved, and the installer may build. Never a word about PTO, which Keelix does not do.
+  [`nem_approved::${POWERCLERK_STAGE_LABELS.approvedToBuild.toLowerCase()}`, "Interconnection approved — clear to build"],
   // Waiting on US. Never phrased as something the client must do — a correction and an intake
   // shortfall are both our work, and telling a client to act on one is a wrong instruction.
   // The same words as the job's own status (PUBLIC_STATUS_TEXT.correction_received), so one card

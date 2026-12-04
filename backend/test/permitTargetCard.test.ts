@@ -54,6 +54,8 @@ const showMessage = (text, kind) => { messages.push({ text, kind }); };
 const renderPermitMonitor = () => { renders++; };
 const renderDetail = () => { renders++; };
 const noop = async () => {};
+const authForDecision = async () => ({ enabled: false });
+const namedPersonConsent = () => "Owner Example";
 const loadOpsPlan = noop, loadPmPackets = noop, loadLiveReadiness = noop, loadProjectTimeline = noop, loadProcessMap = noop,
   loadInstallerPacket = noop, loadStaleReadings = noop, loadProjects = noop;
 `;
@@ -63,7 +65,7 @@ const bundle = [
   cut("function", "permitTargetKindLabel"), cut("function", "portalSaysFor"), cut("function", "permitStatusTargetId"),
   cut("const", "PERMIT_STATUS_PICKS"), cut("function", "permitTargetStatusText"), cut("function", "permitTargetEditPatch"),
   cut("function", "issuedDocumentsHtml"), cut("function", "permitTargetCardHtml"), cut("function", "handlePermitTargetClick"),
-  cut("async function", "savePermitTargetEdit"), cut("async function", "recordPermitStatus"),
+  cut("async function", "savePermitTargetEdit"), cut("async function", "recordPermitStatus"), cut("async function", "decideUtilityStage"),
 ].join("\n\n");
 type Target = Record<string, unknown>;
 type Lifted = {
@@ -218,6 +220,34 @@ await check("a pasted record URL, a new frequency and stop-tracking are sent by 
     permitNumber: "519-26-001666-ELEC", portalName: "Oregon ePermitting", checkFrequencyDays: "7", active: false,
   });
   assert.equal(JSON.stringify(patch), JSON.stringify({ portalUrl: "https://aca-oregon.accela.com/oregon/Cap/CapDetail.aspx?capID1=26CAP", checkFrequencyDays: 7, active: false }));
+});
+
+// WHAT A UTILITY'S STAGE MEANS (owner 2026-12-04): a utility filing whose newest portal reading
+// states a stage offers "this stage means approved here"; one read under that record offers the
+// withdrawal; a permit filing, or a reading with no stage, shows neither.
+await check("a utility filing's stage line offers to record it as approval, and withdraw it once recorded", async () => {
+  const NEM: Target = { ...STR, id: "t-nem", targetType: "nem", permitType: "nem", portalName: "Example Power (PowerClerk)" };
+  const reading = (statusLabel: string, outcome: string) => [{ targetId: "t-nem", createdAt: "2026-12-04T10:00:00Z", utilityStage: "PP - AHJ Inspection & Signatures Needed", statusLabel, outcome }];
+  const waiting = L.permitTargetCardHtml(NEM, reading("Waiting on inspection and signatures", "waiting"), {});
+  assert.match(waiting, /data-utility-stage/);
+  assert.match(waiting, /data-target-action="stage-approve"/);
+  assert.match(waiting, /AHJ Inspection &amp; Signatures Needed/);
+  const recorded = L.permitTargetCardHtml(NEM, reading("Interconnection approved, clear to build", "nem_approved"), {});
+  assert.match(recorded, /data-target-action="stage-withdraw"/);
+  assert.doesNotMatch(recorded, /stage-approve/);
+  const plainApproval = L.permitTargetCardHtml(NEM, reading("NEM / interconnection approved", "nem_approved"), {});
+  assert.doesNotMatch(plainApproval, /stage-approve|stage-withdraw/, "an approval read from the words needs no record");
+  assert.doesNotMatch(L.permitTargetCardHtml(ELEC, [{ ...reading("x", "waiting")[0], targetId: "t-elec" }], {}), /data-utility-stage/);
+  assert.doesNotMatch(L.permitTargetCardHtml(NEM, [], {}), /data-utility-stage/);
+
+  L.posted.length = 0;
+  const button = Object.assign(new L.Element(), { dataset: { targetId: "t-nem", targetAction: "stage-approve", stage: "PP - AHJ Inspection & Signatures Needed" }, disabled: false, closest: (sel: string) => (sel.startsWith("button") ? button : null) });
+  L.handlePermitTargetClick({ target: Object.assign(new L.Element(), { closest: (sel: string) => (sel.startsWith("button") ? button : null) }) });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(L.posted.length, 1);
+  assert.equal(L.posted[0].url, "/api/projects/p-1/utility-filing/stage-meanings");
+  assert.equal(L.posted[0].method, "PUT");
+  assert.deepEqual(L.posted[0].body, { stage: "PP - AHJ Inspection & Signatures Needed", meaning: "approved", decidedBy: "Owner Example" });
 });
 
 if (failures) { console.error(`\n${failures} permit-target-card check(s) FAILED.`); process.exit(1); }

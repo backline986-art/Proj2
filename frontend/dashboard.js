@@ -468,6 +468,7 @@ function statusBadge(status) {
     "Approved with conditions",
     "NEM / interconnection approved",
     "Interconnection approved with conditions",
+    "Interconnection approved, clear to build",
     "NEM approved",
   ]);
   // Count badges: color by zero vs non-zero so callers can pass a plain number.
@@ -9918,6 +9919,26 @@ function permitTargetCardHtml(target, checks, ui) {
   const sourceLabel = ` · ${esc(permitTargetKindLabel(target))}`;
   const said = portalSaysFor(target, checks);
   const stopped = target.active === false;
+  // THE UTILITY'S OWN STAGE on this filing's newest portal reading, and whether it is the stage a
+  // person recorded as this utility's approval (permitMonitor.UtilityStageMeaning; owner 2026-12-04:
+  // a stage that reads "waiting on inspection and signatures" can be the NEM approval at one
+  // utility). Utility filings only. Declared INSIDE: tests lift this function by itself.
+  const utilityStageLine = (() => {
+    if (target.targetType !== "nem") return "";
+    const mine = (checks || []).filter((c) => c && c.targetId === target.id);
+    if (!mine.length) return "";
+    const newest = mine.reduce((a, b) => (String(b.createdAt) > String(a.createdAt) ? b : a));
+    const stage = String(newest.utilityStage || "").trim();
+    if (!stage) return "";
+    const recordedApproval = newest.statusLabel === "Interconnection approved, clear to build";
+    const button = ui?.editing || ui?.recording ? ""
+      : recordedApproval
+        ? ` <button type="button" class="secondary" style="font-size:12px" data-target-action="stage-withdraw" data-target-id="${id}" data-stage="${esc(stage)}">Not approval here: withdraw</button>`
+        : newest.outcome === "nem_approved" ? ""
+          : ` <button type="button" class="secondary" style="font-size:12px" data-target-action="stage-approve" data-target-id="${id}" data-stage="${esc(stage)}">This stage means approved here</button>`;
+    const note = recordedApproval ? ` <span class="muted">· recorded for this utility: approved, clear to build</span>` : "";
+    return `<p data-utility-stage><strong>Utility stage:</strong> “${esc(stage)}”${note}${button}</p>`;
+  })();
   const field = (key, label, value, type = "text") => `
         <label style="display:block;font-size:12px;margin-top:6px">${esc(label)}
           <input type="${type}" data-edit-field="${key}" value="${esc(value ?? "")}" style="width:100%"${type === "number" ? ` min="1" max="365" step="1"` : ""}>
@@ -9947,6 +9968,7 @@ function permitTargetCardHtml(target, checks, ui) {
     <article class="item info" data-permit-target="${id}">
       <div class="item-title"><span>${esc(target.portalName || target.jurisdiction || "Permit target")}${sourceLabel}</span>${statusBadge(target.latestOutcome || (stopped ? "not tracked" : "active"))}${platformLabel}</div>
       ${said ? `<p><strong>Portal says:</strong> “${esc(said.text)}” <span class="muted">· read ${esc(new Date(said.at).toLocaleString())}</span></p>` : ""}
+      ${utilityStageLine}
       <p>${esc([target.applicationNumber && `Application ${target.applicationNumber}`, target.permitNumber && `Permit ${target.permitNumber}`].filter(Boolean).join(" | ") || "No application/permit number recorded yet.")}</p>
       ${target.portalUrl ? `<p class="muted" style="word-break:break-all">${esc(target.portalUrl)}</p>` : ""}
       ${target.trackingUrl && target.trackingUrl !== target.portalUrl ? `<p class="muted" style="word-break:break-all">Status link: ${esc(target.trackingUrl)}</p>` : ""}
@@ -9993,6 +10015,10 @@ function handlePermitTargetClick(event) {
     savePermitTargetEdit(targetId, permitTargetEditPatch(target, values));
     return;
   }
+  if (action === "stage-approve" || action === "stage-withdraw") {
+    decideUtilityStage(action, button.dataset.stage || "", button);
+    return;
+  }
   if (action === "record-save") {
     const pick = card?.querySelector('[data-record-field="pick"]')?.value || "";
     const statusText = permitTargetStatusText(pick, card?.querySelector('[data-record-field="other"]')?.value);
@@ -10003,6 +10029,35 @@ function handlePermitTargetClick(event) {
     // recordPermitStatus closes this form and re-renders on success.
     recordPermitStatus("manual", targetId, statusText)
       .catch((err) => showMessage(err.message || "Could not record the status.", "error"));
+  }
+}
+
+// A NAMED PERSON says what this utility's stage means (PUT/DELETE .../utility-filing/stage-meanings).
+// It changes the READING only: the monitor's next check of the filing reads the stage under it, and
+// the filing's re-check is offered meanwhile. Shared for every job at this utility.
+async function decideUtilityStage(action, stage, btn) {
+  const projectId = state.selectedProjectId;
+  if (!projectId || !stage) return;
+  const utility = state.detail?.project?.utility || "this utility";
+  const auth = await authForDecision();
+  const lede = action === "stage-approve"
+    ? `Record that at ${utility} the stage "${stage}" means the interconnection is APPROVED and the installer is clear to build?\n\nEvery job at ${utility} that reaches this stage will read as approved. Next filing check picks it up.`
+    : `Withdraw the record that "${stage}" means approved at ${utility}? Jobs at this stage will read as waiting on the inspection and signatures again.`;
+  const decidedBy = namedPersonConsent(auth, lede, action === "stage-approve" ? "recorded it" : "withdrew it", "what a utility's stage means is recorded by a named person");
+  if (decidedBy == null) return;
+  if (btn) btn.disabled = true;
+  try {
+    await api(`/api/projects/${encodeURIComponent(projectId)}/utility-filing/stage-meanings`, {
+      method: action === "stage-approve" ? "PUT" : "DELETE",
+      body: JSON.stringify(action === "stage-approve" ? { stage, meaning: "approved", decidedBy } : { stage, decidedBy }),
+    });
+    showMessage(action === "stage-approve"
+      ? `Recorded. Re-check the filing to read it as approved now, or the next daily check will.`
+      : "Withdrawn. The next check reads the stage as before.");
+  } catch (err) {
+    showMessage(err.message || "Could not save what this stage means.", "error");
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 

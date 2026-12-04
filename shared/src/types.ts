@@ -1868,6 +1868,10 @@ export interface PermitStatusCheck {
   /** The portal record's own status field, verbatim ("Ready to Issue"); "" when none is stated or the
    *  reading came from an email. Shown beside statusLabel so the AHJ's words are always visible. */
   portalStatedStatus?: string;
+  /** The utility portal's own stage (PowerClerk "Status marked as …"), on a utility filing's
+   *  portal / manual reading; "" otherwise. What a person may record a meaning for at this utility
+   *  (utilityStageMeanings.ts). */
+  utilityStage?: string;
   statusLabel: string;
   outcome: PermitCheckOutcome;
   confidence: number;

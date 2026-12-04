@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { validate, portalCredentialCreateSchema, portalCredentialUpdateSchema, autoLearnSchema, codeProfileResearchSchema, codeProfileVerifySchema, jurisdictionQcScreenSchema, permitProcessVerifySchema, reviewSubjectSchema, utilityFilingVerifySchema, jobScopeSchema, utilityStorageModesSchema, utilityApplicationRequirementsSchema, nemTrackKeepSchema } from "./validation";
+import { validate, portalCredentialCreateSchema, portalCredentialUpdateSchema, autoLearnSchema, codeProfileResearchSchema, codeProfileVerifySchema, jurisdictionQcScreenSchema, permitProcessVerifySchema, reviewSubjectSchema, utilityFilingVerifySchema, jobScopeSchema, utilityStorageModesSchema, utilityStageMeaningSchema, utilityStageMeaningWithdrawSchema, utilityApplicationRequirementsSchema, nemTrackKeepSchema } from "./validation";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import express, { type NextFunction, type Request, type Response } from "express";
@@ -198,6 +198,7 @@ import { getUtilityFilingLookup, nemFiledWithPermit, verifyUtilityFilingLookup }
 import { runQcForProject } from "./qc";
 import { personJobScope, setPersonJobScope } from "./jobScope";
 import { clearUtilityStorageModes, recordUtilityStorageModes } from "./utilityStorageModes";
+import { recordUtilityStageMeaning, withdrawUtilityStageMeaning } from "./utilityStageMeanings";
 import { projectsDroppedFor, setNemTrackKept } from "./nemTrackDrop";
 import { clearUtilityApplicationRequirements, recordUtilityApplicationRequirements, utilityRequirementsView } from "./utilityRequirements";
 import { stagedReviewScreenshotFile } from "./stagedReviews";
@@ -3196,6 +3197,35 @@ app.put("/api/projects/:id/utility-filing/storage-modes", (req, res) => {
   addAuditLog(db, projectId, "human", verifiedBy, "utility_filing.storage_modes_recorded", { utility: project.utility, state: project.state, modes: b.modesWithoutApplication, sourceUrl: b.sourceUrl });
   runQcForProject(db, projectId);
   res.json({ record: r.record });
+});
+// WHAT ONE PORTAL STAGE MEANS AT THIS PROJECT'S UTILITY (owner, 2026-12-04; utilityStageMeanings.ts).
+// Same tenancy and keying as the storage-mode routes: shared knowledge on the utility's filing row,
+// keyed by the project's own state + utility. A NAMED PERSON records it (rule 3); DELETE withdraws it.
+// Nothing is re-read here: the monitor's next check of the filing (an open filing is read daily) or a
+// Re-check reads the stage under the record, and the drift check offers that re-check meanwhile.
+app.put("/api/projects/:id/utility-filing/stage-meanings", (req, res) => {
+  const projectId = String(req.params.id);
+  const { project } = getProjectDetail(db, projectId);
+  const b = validate(utilityStageMeaningSchema, req.body);
+  const verifiedBy = namedPersonDecider(req, "decidedBy",
+    "Sign in to record what a utility's stage means.",
+    "Name the person recording it: what a utility's stage means is recorded by a named person.");
+  const r = recordUtilityStageMeaning(db, { state: project.state, utility: project.utility }, { stage: b.stage, meaning: b.meaning, note: b.note, verifiedBy });
+  if (!r.saved) throw new HttpError(r.reason.startsWith("No filing record") ? 409 : 400, r.reason);
+  addAuditLog(db, projectId, "human", verifiedBy, "utility_filing.stage_meaning_recorded", { utility: project.utility, state: project.state, stage: r.record?.stage, meaning: b.meaning });
+  res.json({ record: r.record });
+});
+app.delete("/api/projects/:id/utility-filing/stage-meanings", (req, res) => {
+  const projectId = String(req.params.id);
+  const { project } = getProjectDetail(db, projectId);
+  const b = validate(utilityStageMeaningWithdrawSchema, req.body);
+  const verifiedBy = namedPersonDecider(req, "decidedBy",
+    "Sign in to withdraw what a utility's stage means.",
+    "Name the person withdrawing it.");
+  const r = withdrawUtilityStageMeaning(db, { state: project.state, utility: project.utility }, b.stage);
+  if (!r.withdrawn) throw new HttpError(404, "No recorded meaning for that stage at this utility.");
+  addAuditLog(db, projectId, "human", verifiedBy, "utility_filing.stage_meaning_withdrawn", { utility: project.utility, state: project.state, stage: b.stage });
+  res.json({ withdrawn: true });
 });
 app.delete("/api/projects/:id/utility-filing/storage-modes", (req, res) => {
   const projectId = String(req.params.id);
