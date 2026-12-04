@@ -3902,7 +3902,7 @@ export function documentPresenceLine(label: string, via: string): string {
 // away left the document check a WARNING whose advisory document was named nowhere (e6b3afde —
 // the count line and 4 present lines filled the cap first). Those lines are never capped; the
 // rest share the cap. Order is kept, so the count line stays first.
-const GATE_EVIDENCE_NAMES_A_DOCUMENT = /^(Filled at staging:|Stage downloads and fills it:|MISSING \(required\):|Missing \(advisory\):|NOT KNOWN:)/;
+const GATE_EVIDENCE_NAMES_A_DOCUMENT = /^(Filled at staging:|Stage downloads and fills it:|To-do: Keelix fills|MISSING \(required\):|Missing \(advisory\):|NOT KNOWN:)/;
 
 /** How Stage gets a form it acquires itself, in words (the gate's evidence line). */
 function acquisitionSentence(a: StageAcquiredForm | undefined): string {
@@ -4140,10 +4140,12 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
       id: "single-project-record",
       title: "Single project record",
       lane: "intake",
-      // The wait HOLDS THE UTILITY FILING ONLY (#511): a blocker whose holds name nem alone, so the
-      // gate, Stage and Approve read the same answer prepareSubmission gives (it refuses the NEM stage on
-      // the wait), while every permit filing proceeds. The reviewer report carries it as a note.
-      status: missingCritical.length || waitingOnBill.length ? "blocker" : "pass",
+      // #510 S1: EVERY FIELD HERE IS ONE OF KEELIX'S OWN DATA GAPS (policy rows reviewer.core.*), a form
+      // input — never a gate hold. A missing one is a staff to-do (the gate report's `todos`): the Stage
+      // of the filing whose form needs it refuses until it is entered (prepareSubmission's form-input
+      // precondition; the bill wait refuses the NEM stage the same way, #511), and Approve &
+      // auto-submit needs it entered. Said here as a WARNING so it stays the first thing to do.
+      status: missingCritical.length || waitingOnBill.length ? "warning" : "pass",
       ownerRole: "Intake Coordinator",
       requirement: "Homeowner, service address, AHJ, utility, account, meter, system size, and interconnection method must be captured before PermitFlow or NEMflow staging.",
       evidence: [
@@ -4152,18 +4154,11 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
         ...(missingCritical.length ? missingCritical.map((field) => `Missing: ${field}`) : criticalFields.filter(([label]) => !waitingOnBill.includes(label)).map(([label, value]) => `${label}: ${hasValue(value) ? "captured" : "missing"}`)),
       ],
       nextAction: missingCritical.length
-        ? `Resolve missing source-of-truth fields: ${missingCritical.join(", ")}.`
+        ? `Resolve missing source-of-truth fields: ${missingCritical.join(", ")}. The Stage of each filing whose application form needs one refuses until it is entered.`
         : waitingOnBill.length
           ? `Waiting on the customer's utility bill for the ${waitingOnBill.join(" and ").toLowerCase()} number — upload it or send an intake request. It holds the interconnection (NEM) application only.`
           : "Use this record as the source for every form, portal, and tracker.",
       source: "project.fields",
-      // Each missing field holds only the filings that ask for it — the scope prepareSubmission's
-      // own field gate uses (gateScope.criticalFieldHoldScope): an account number never holds the
-      // AHJ permit, the AHJ never holds the utility's application.
-      ...(missingCritical.length || waitingOnBill.length ? { holds: [
-        ...waitingOnBill.map((label) => ({ label: `Waiting on the customer's utility bill: ${label}`, tracks: tracksHeld(criticalFieldHoldScope(label)) })),
-        ...missingCritical.map((label) => ({ label: `Missing: ${label}`, tracks: tracksHeld(criticalFieldHoldScope(label)) })),
-      ] } : {}),
     }),
     submitGateCheck({
       id: "submitting-client",
