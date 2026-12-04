@@ -44,7 +44,13 @@
 //        tick; (A2)/(A2b) a lowered hold (measured, and a non-measured absence check) left unticked stops
 //        auto-submit; (A3) ticked, it does not; (A4) a learned cause the policy lowered is an item to tick:
 //        unticked the run stops, ticked it does not.
-// KILLS (review round): the R8 walk disabled → E4b/E4c/E4d/E4f; needsAcknowledgement back to measured-only
+// A STANDALONE MODEL-CODE LINE BESIDE A STATE CODE IN ITS PHASE-IN (review of PR #573, C15206 shape)
+//   (B4) "2023 NEC" beside an OESC 2023 still in its phase-in, its base not on file, with a separate NEC row
+//        past its mandatory date: a warning, never a hold; (B5) judged past every date it holds; (B6) the
+//        previous state edition's base on file (NEC 2023) and the plan on NEC 2020: holds; (B7) the recorded
+//        base matches: the line is in the phase-in's grace.
+// KILLS (review round): the pairing off → B4, B7; the recorded-base exclusion off → B6;
+// the R8 walk disabled → E4b/E4c/E4d/E4f; needsAcknowledgement back to measured-only
 // → A1, A2b; the learned items dropped from the run's list → A4; the interconnection rule back to
 // requirementMayHold → A1. Each run with the source copied aside, reverted, restored, cmp.
 // KILLS: (K1) drop R6's tier test in codeCiteGap → (E1) holds; (K2) read the merged row confidence
@@ -341,6 +347,46 @@ await check("(B3) MUST-EXCLUDE: the same with NO mandatory date on file warns (#
   const { mandatoryDate: _m, previousEdition: _p, ...undatedEnd } = NEC_PAST;
   const f = basisFinding("ZW", "Basisville", "verified", undatedEnd as CodeEdition);
   assert.equal(f?.severity, "warning", f?.message);
+});
+
+// ── (B4)..(B7) a standalone model-code line beside a state code in its phase-in (review of PR #573) ──
+// A verified state row (seeded city row) with a residential and an electrical state code both phased in
+// to 2027-04-01, and a separate model-code row whose own mandatory date has passed. Synthetic codes.
+const RSC26: CodeEdition = { code: "ORSC", edition: "2026", family: "residential", basedOn: "2024 IRC", effectiveDate: "2026-10-01", mandatoryDate: "2027-04-01", previousEdition: "2023", sourceUrl: "https://codes.example.gov/rsc" };
+const ESC26: CodeEdition = { code: "OESC", edition: "2026", family: "electrical", basedOn: "2026 NEC", effectiveDate: "2026-10-01", mandatoryDate: "2027-04-01", previousEdition: "2023", sourceUrl: "https://codes.example.gov/esc" };
+const NEC26: CodeEdition = { code: "NEC", edition: "2026", family: "electrical", effectiveDate: "2026-10-01", mandatoryDate: "2026-10-01", sourceUrl: "https://codes.example.gov/nec" };
+const ESC23_ON_NEC23: CodeEdition = { code: "OESC", edition: "2023", family: "electrical", basedOn: "2023 NEC", effectiveDate: "2023-10-01", sourceUrl: "https://codes.example.gov/esc" };
+let basisSeq = 0;
+function phaseBasis(codes: CodeEdition[], text: string, filedAt: string): ReviewerFinding | undefined {
+  basisSeq += 1;
+  const state = ["YA", "YB", "YC", "YD", "YE", "YF"][basisSeq - 1];
+  saveVerified(profile(state, "", codes));
+  saveSeeded(profile(state, "Phasetown", [], { designCriteria: { groundSnowPsf: 30 } as never }));
+  const ctx = cp.resolveEffectiveCodeContext(db, state, "Phasetown");
+  const project = { id: `phase-${state}`, state, ahj: "Phasetown", utility: "Example Power", interconnectionMethod: "Load-side breaker",
+    parserSnapshot: { mounting: "Roof mount", planSetExtractedText: text } } as never;
+  return dc.evaluateDesignCriteriaFindings(project, ctx, { roofMounted: true, filedAt } as never).find((f) => f.id === "city.code.basis-mismatch");
+}
+const PLAN_23 = "GOVERNING CODES: 2023 OREGON RESIDENTIAL SPECIALTY CODE (ORSC) BASED ON 2021 IRC. 2023 OREGON ELECTRICAL SPECIALTY CODE (OESC) BASED ON 2023 NEC. SYSTEM SIZE: 7.2 kW DC";
+await check("(B4) MUST-EXCLUDE: a standalone '2023 NEC' beside a state code still in its phase-in (its base not on file) never holds, though a separate NEC row is past its mandatory date", () => {
+  const f = phaseBasis([RSC26, ESC26, NEC26], PLAN_23, "2026-10-19");
+  assert.ok(f, "no basis finding (setup)");
+  assert.equal(f!.severity, "warning", f!.message);
+  assert.match(f!.message, /plan's OESC 2023 is still allowed during its phase-in, and which NEC edition OESC 2023 is based on is not on file/);
+});
+await check("(B5) MUST-PASS (positive control): the same plan judged 2027-04-02, past every mandatory date, holds", () => {
+  const f = phaseBasis([RSC26, ESC26, NEC26], PLAN_23, "2027-04-02");
+  assert.equal(f?.severity, "blocker", f?.message);
+});
+await check("(B6) MUST-PASS: the previous state edition's base IS on file (NEC 2023) and the plan prints an older NEC 2020: the NEC line holds", () => {
+  const f = phaseBasis([RSC26, ESC26, NEC26, ESC23_ON_NEC23], PLAN_23.replace("BASED ON 2023 NEC", "BASED ON 2020 NEC"), "2026-10-19");
+  assert.equal(f?.severity, "blocker", f?.message);
+  assert.match(f!.message, /plan states NEC 2020 .*mandatory since 2026-10-01/);
+});
+await check("(B7) MUST-EXCLUDE: the previous state edition's recorded base matches the plan's NEC 2023: the line is in the phase-in's grace (no hold)", () => {
+  const f = phaseBasis([RSC26, ESC26, NEC26, ESC23_ON_NEC23], PLAN_23, "2026-10-19");
+  assert.notEqual(f?.severity, "blocker", f?.message);
+  assert.match(f?.message ?? "", /plan states NEC 2023 [^;]*still allowed during the phase-in: OESC 2026/, f?.message);
 });
 
 // ── (R2) rule 1 at the run: the refusal reaches automaticSubmitRefusals ─────────────────────────────

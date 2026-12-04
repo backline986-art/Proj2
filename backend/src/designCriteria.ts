@@ -3796,9 +3796,40 @@ export function evaluateDesignCriteriaFindings(
     // compared code (#597): these never block; they ask a person to check the profile.
     const newer = new Set<string>();
     // `against`: the profile editions the line was compared with (the newer-than test reads them).
-    const report = (key: string, line: string, rows: CodeEdition[], compared: { code: string; edition: string }, against: string[], graceVia?: { code: string; edition: string }, weakWhy?: string): void => {
+    // A STANDALONE MODEL-CODE LINE ("2023 NEC") is the base of the state code built on it (review of PR
+    // #573, the C15206 shape): a separate model-code row with its own passed mandatory date (NEC 2026,
+    // mandatory 2026-10-01) must not hold a plan whose state code built on that model is still accepted
+    // (OESC 2023 until 2027-04-01). Only while that state code's phase-in allows it on the judging day:
+    //   · PROVEN pairing — the plan prints "OESC 2023 BASED ON 2023 NEC", or a profile row records the
+    //     state edition's base as the plan's model edition: the model line is in grace with it.
+    //   · INFERRED pairing — the plan prints a state code of that model ("2023 OESC") in its phase-in, and
+    //     no row records which model edition that state edition is based on (a state code is never built
+    //     on a model newer than itself): whether the model line is accepted is UNKNOWN — a warning, never
+    //     a hold, and never the phase-in's reassurance. A recorded base that differs decides (it holds).
+    const sameYearOrOlder = (model: string, state: string): boolean => /^\d{4}$/.test(model) && /^\d{4}$/.test(state) && Number(model) <= Number(state);
+    const modelLinePairing = (compared: { code: string; edition: string }): { proven?: { code: string; edition: string }; inferred?: { code: string; edition: string } } => {
+      const model = normCodeToken(compared.code);
+      if (!MODEL_CODES.has(model)) return {};
+      const planPair = stated.codeBasis.find((o) => o.baseCode && normCodeToken(o.baseCode) === model && o.baseEdition === compared.edition && graceFor(o));
+      if (planPair) return { proven: { code: planPair.code, edition: planPair.edition } };
+      // A row's recorded base: its title/notes (profileCodeEntry), else its basedOn ("2023 NEC").
+      const rowBase = (a: (typeof profileEntries)[number]): { code: string; edition: string } | null => {
+        if (a.base) return a.base;
+        const own = baseModelCode(a.code);
+        const year = own ? policyModelYear(a.row) : "";
+        return own && year ? { code: own, edition: year } : null;
+      };
+      const rowPair = profileEntries.find((a) => rowBase(a)?.code === model && rowBase(a)!.edition === compared.edition && graceFor({ code: a.code, edition: a.edition }));
+      if (rowPair) return { proven: { code: rowPair.code, edition: rowPair.edition } };
+      const inferred = stated.codeBasis.find((o) => !o.baseCode && baseModelCode(normCodeToken(o.code)) === model && sameYearOrOlder(compared.edition, o.edition)
+        && graceFor(o) && !profileEntries.some((a) => a.code === normCodeToken(o.code) && a.edition === o.edition && rowBase(a)));
+      return inferred ? { inferred: { code: inferred.code, edition: inferred.edition } } : {};
+    };
+    const report = (key: string, line: string, rows: CodeEdition[], compared: { code: string; edition: string }, against: string[], pairedVia?: { code: string; edition: string }, weakWhy?: string): void => {
       if (seen.has(key)) return;
       seen.add(key);
+      const pairing = pairedVia ? {} : modelLinePairing(compared);
+      const graceVia = pairedVia ?? pairing.proven;
       for (const r of rows) comparedRows.add(r);
       const due = upcomingFor(compared);
       const grace = due ? null : graceFor(compared) ?? (graceVia ? graceFor(graceVia) : null);
@@ -3814,7 +3845,9 @@ export function evaluateDesignCriteriaFindings(
         const via = graceVia ? sunsetOf(graceVia) : own;
         return via.state !== "none" ? via : sunsetOf(compared, rows);
       })();
-      const passed = sunset?.state === "passed";
+      // An inferred pairing (above) turns a passed date into "unknown": the plan's state code is still accepted.
+      const inferredVia = sunset?.state === "passed" ? pairing.inferred : undefined;
+      const passed = sunset?.state === "passed" && !inferredVia;
       const before = grace?.status === "previous_in_effect";
       const base = weakWhy ? `${line} — ${weakWhy}` : line;
       const text = due
@@ -3822,7 +3855,8 @@ export function evaluateDesignCriteriaFindings(
         : before ? `${base} — the plan's edition is the one in effect ${onDay}: ${grace!.note.replace(/\.$/, "")}`
         : grace ? `${base} — still allowed during the phase-in: ${grace.note.replace(/\.$/, "")}`
           : isNewer ? `${base} — newer than the profile on file: if ${who} has adopted ${compared.code} ${compared.edition}, the profile is out of date (check the profile)`
-            : passed ? `${base} — the recorded edition has been mandatory since ${sunset!.window!.mandatoryDate} (judged ${onDay})`
+            : inferredVia ? `${base} — the plan's ${inferredVia.code} ${inferredVia.edition} is still allowed during its phase-in, and which ${compared.code} edition ${inferredVia.code} ${inferredVia.edition} is based on is not on file, so whether ${who} still accepts ${compared.code} ${compared.edition} ${onDay} is unknown`
+            : passed ?`${base} — the recorded edition has been mandatory since ${sunset!.window!.mandatoryDate} (judged ${onDay})`
               : `${base} — ${sunset?.state === "not_recorded"
                 ? "no mandatory date is on file for the recorded edition"
                 : sunset?.window ? sunset.window.note.replace(/\.$/, "") : "the profile records no effective or mandatory date for this code"}, so whether ${who} still accepts ${compared.code} ${compared.edition} ${onDay} is unknown`;
