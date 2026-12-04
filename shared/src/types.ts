@@ -1518,6 +1518,12 @@ export interface CorrectionRecord {
   /** The bucket in plain words, from the one label map (corrections.humanizeBucket). */
   bucketLabel: string;
   correctionBucket: CorrectionBucket;
+  /** Why the agency / utility sent it back: a reason id from backend/data/reference-rejection-reasons.json
+   *  ("" = none), its label, and who set it ("keywords" = suggested by the correction's words at intake,
+   *  else the person). Migration v99. */
+  rejectionReason: string;
+  rejectionReasonLabel: string;
+  rejectionReasonBy: string;
   rootCause: string;
   requiredAction: string;
   assignedTo: string;

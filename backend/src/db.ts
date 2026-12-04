@@ -4260,6 +4260,21 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
       `);
     },
   },
+  {
+    // v99 (common rejection reasons, owner's list 2026-12-03). Helm's number: #541 holds v98.
+    // Helm renumbers at merge if the queue changes — nothing here depends on the number.
+    version: 99,
+    name: "corrections_rejection_reason",
+    up: (db) => {
+      // WHY THE AGENCY OR UTILITY SENT IT BACK, as one reason from backend/data/reference-rejection-
+      // reasons.json (rejectionReasons.ts). '' = none. rejection_reason_by: "keywords" when the
+      // reading of the correction's words suggested it at intake, else the person who set it — the
+      // only way "rejected in error" or "other" is ever recorded. A child of corrections: it reaches
+      // an org through its project (no org_id).
+      addColumnIfMissing(db, "corrections", "rejection_reason", "TEXT NOT NULL DEFAULT ''");
+      addColumnIfMissing(db, "corrections", "rejection_reason_by", "TEXT NOT NULL DEFAULT ''");
+    },
+  },
 ];
 
 /** v47 was edited in place while #218 was open (Helm's review at 0116f98a): a DB that ran an earlier
