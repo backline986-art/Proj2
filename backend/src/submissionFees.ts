@@ -9,7 +9,9 @@
 //                      AHJ/utility (permit_fee_history), fuzzy name matching.
 //   3. published     — the jurisdiction's own published fee schedule, bracketed
 //                      to THIS project's size (backend/src/feeSchedules.ts).
-//   4. estimate      — valuation-based heuristic, clearly labelled as rough.
+//   4. printed form  — the fee table printed on the AHJ's own blank (printedFormFees.ts, #454),
+//                      dated and graded "estimated"; only where no saved schedule row exists (#586).
+//   5. estimate      — valuation-based heuristic, clearly labelled as rough.
 //
 // Why "published" sits below "learned" and above "estimate": a fee we actually
 // watched a portal charge beats a printed one, because schedules go stale and
@@ -1052,11 +1054,14 @@ function computePaymentQuote(
         + (track === "permit" ? stateSurchargeNotice(db, project.state, schedule.surchargeGaps) : "");
     } else {
       const est = estimate();
-      // THE PRINTED FORM IS THE LAST RUNG (#454), below the valuation estimate: it answers only
-      // where NO saved schedule row exists at all (a held-but-unresolved one keeps its reason), no
-      // history, and not even a valuation to estimate from. It never stands in front of anything
-      // the ladder already ranks, and #421's Portland work owns any re-ranking above it.
-      const printed = est.fee == null && track === "permit" && !schedule ? printedFormQuote(feeProject) : null;
+      // THE PRINTED FORM SITS JUST ABOVE THE VALUATION GUESS (#586; it was the last rung under #454).
+      // The agency's own printed table knows this jurisdiction's lines; 1.5%-of-valuation knows
+      // nothing about it (measured on the demo job: about $154.80 quoted where the forms print
+      // $75.32 building + $105.28 electrical). It still answers only where NO saved schedule row
+      // exists at all (a held-but-unresolved one keeps its reason, and a floor keeps its own path
+      // above), and no recorded history: everything ranked above it keeps the amount (hard rule 3).
+      // Graded "estimated" below, never verified or official, and invoices.ts keeps it off an invoice.
+      const printed = track === "permit" && !schedule ? printedFormQuote(feeProject, est.fee) : null;
       permitFeeUsd = printed ? printed.feeUsd : est.fee;
       permitFeeSource = printed ? "printed_form" : est.fee == null ? "unknown" : "valuation_estimate";
       permitFeeConfidence = printed || est.fee != null ? "estimated" : "unknown";
@@ -1519,9 +1524,9 @@ export function buildProjectFeeSheet(db: AppDb, project: ProjectRecord): Project
             + `heuristic. Price ${unpricedCharges.length === 1 ? "that charge" : "those charges"} (or enter the portal's own fee) `
             + `and this becomes the schedule's figure. ${line.basis}`
           : line.source === "printed_form"
-          ? `${label} for ${who} is an ESTIMATE, not a known fee — the only figure on file is the fee table printed on `
-            + `${who}'s own form, which can be years out of date. No published schedule, portal figure, observed history or `
-            + `valuation is on file. Enter the portal's own fee to true it up. ${line.basis}`
+          ? `${label} for ${who} is an ESTIMATE, not a known fee — the figure is the fee table printed on `
+            + `${who}'s own form, which can be years out of date. No published schedule, portal figure or observed history `
+            + `is on file. Enter the portal's own fee to true it up. ${line.basis}`
           : line.source === "published_schedule"
           ? `${label} for ${who} is an ESTIMATE because this project carries NO JOB VALUATION. `
             + `${who}'s published schedule prices this filing off the job's valuation, so the $${line.feeUsd.toFixed(2)} `
