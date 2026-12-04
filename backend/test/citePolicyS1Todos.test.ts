@@ -20,7 +20,8 @@
 //        the tick needs a new one.
 //   (T)  table-driven: every data-gap QC field row that is a form input, left empty, is a MISSING to-do
 //        whose refusal fires on every filing its form belongs to — an empty field is never tickable.
-// KILL: drop the `unconfirmedTodos` push in automaticSubmitRefusals → (P2a) fails.
+// KILL: drop the to-do problems from the list prepareSubmission hands automaticSubmitRefusals (its existing
+// `unacknowledgedSinceApproval` input; the pinned gate function is unchanged) → (P2a) fails.
 //
 // Run: npx tsx backend/test/citePolicyS1Todos.test.ts
 import "./_isolate"; // FIRST
@@ -121,7 +122,7 @@ await check("(P2a) MUST-PASS: an auto-submit with the homeowner to-do unticked s
   const id = readHomeowner();
   const { seen, declined } = await approvedRun(id, without(fx.acknowledgeAll(id, null), HOMEOWNER_TODO));
   assert.equal(seen.autoSubmit, false, "an unconfirmed form input was handed to the bot for a click");
-  assert.ok(declined.some((r) => /form inputs are not all entered and confirmed/.test(r) && /Homeowner name/.test(r)), JSON.stringify(declined));
+  assert.ok(declined.some((r) => /does not cover this filing's open review items/.test(r) && /Homeowner name: read, please confirm/.test(r)), JSON.stringify(declined));
 });
 
 await check("(P2b) MUST-PASS companion: with every item ticked the same run is allowed (a gate nothing passes is an outage)", async () => {

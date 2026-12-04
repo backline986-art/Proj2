@@ -9664,10 +9664,6 @@ export function automaticSubmitRefusals(
      *  and unverified form mappings this filing carries NOW (approvalReviewItems.acknowledgementProblems):
      *  new, changed, not acknowledged, or a plan set replaced since. Such a run always stops at review. */
     unacknowledgedSinceApproval?: string[];
-    /** #510 S1: the staff to-dos this filing's form needs that the approval does not cover
-     *  (approvalReviewItems.todoProblems): a form input still not on file, or one a person has not
-     *  confirmed with the value shown now. Such a run always stops at review. Only ADDS a refusal. */
-    unconfirmedTodos?: string[];
     /** THE FILING DOOR A NAMED PERSON VERIFIED for this run's track (submittalTracks.
      *  personVerifiedFilingDoor), or null when nobody has. Required, so every caller says which:
      *  null, or absent at runtime, refuses. A seeded, cited, shipped, researched or official door
@@ -9692,9 +9688,6 @@ export function automaticSubmitRefusals(
   }
   if (input.unacknowledgedSinceApproval?.length) {
     out.push(`the approval does not cover this filing's open review items (${input.unacknowledgedSinceApproval.join("; ")}) — read them on the approval sheet and approve again to file`);
-  }
-  if (input.unconfirmedTodos?.length) {
-    out.push(`this filing's form inputs are not all entered and confirmed by a person (${input.unconfirmedTodos.join("; ")}) — enter or tick each on the approval sheet and approve again to file`);
   }
   // The one approval check every filing door reads (shared/src/portalSafety.runApprovalRefusals).
   out.push(...runApprovalRefusals(input.runApproval, String(input.runId ?? "")));
@@ -10934,7 +10927,9 @@ export async function prepareSubmission(
   // #510 S1: THE STAFF TO-DOS THIS FILING'S FORM NEEDS, against what the approval ticked: a form input
   // still missing (never confirmable by a tick), or one to confirm that the approver did not tick with
   // the value shown now (#421: Approve ticks nothing by itself). Either makes the run stop at review
-  // (automaticSubmitRefusals `unconfirmedTodos`; the email door reads it with its own open items).
+  // through automaticSubmitRefusals' EXISTING `unacknowledgedSinceApproval` input (the email door reads
+  // the same list), so the pinned final-submit gate (recipeShapeGatePin) is unchanged: this only adds
+  // entries to a list that already refuses.
   const unconfirmedTodos = claimedApproval
     ? todoProblems(reviewerReport.todos ?? [], claimedApproval.acknowledgements, planSetBinding(db, projectId), track ?? null)
     : [];
@@ -11264,7 +11259,7 @@ export async function prepareSubmission(
   // for the track's own view — the issuer for a permit track; a trackless stage files as a permit.
   const filingDoor = wantsFinalSubmit ? personVerifiedFilingDoor(db, track ?? "permit", portalProject) : null;
   const submitRefusals = wantsFinalSubmit
-    ? automaticSubmitRefusals(db, { recipeId: gateRecipeId, runApproval, runId, borrowedFrom: borrowed?.learnedFor ?? null, relaxedSinceApproval, overriddenSinceApproval, unacknowledgedSinceApproval, unconfirmedTodos, filingDoor })
+    ? automaticSubmitRefusals(db, { recipeId: gateRecipeId, runApproval, runId, borrowedFrom: borrowed?.learnedFor ?? null, relaxedSinceApproval, overriddenSinceApproval, unacknowledgedSinceApproval: [...unacknowledgedSinceApproval, ...unconfirmedTodos], filingDoor })
     : [];
   // #28 — A TWO-STAGE AGENCY (adds a stop only): what this portal's submit sends is the application;
   // the filing is complete only when a person has uploaded the plans in the agency's second system.
