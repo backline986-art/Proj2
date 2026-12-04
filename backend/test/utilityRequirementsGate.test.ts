@@ -80,6 +80,14 @@ await check("PINNED: a Utah Rocky Mountain Power job missing its meter photo is 
     assert.match(f!.codeReferences[0]?.note ?? "", /including a picture of the meter/);
     assert.match(f!.codeReferences[0]?.sourceUrl ?? "", /^https:\/\/www\.rockymountainpower\.net\//);
   }
+  // The citation itself, pinned on the list the finding is built from (a folded finding cannot show it):
+  // RMP's own page, quoting the meter picture, seeded (so it warns).
+  const rmp = UR.resolveUtilityRequirements(null, "UT", "Rocky Mountain Power")?.requirements.find((i) => i.key === "meter_photo");
+  assert.ok(rmp, "no meter-photo item for Rocky Mountain Power");
+  assert.match(rmp!.sourceUrl, /^https:\/\/www\.rockymountainpower\.net\//);
+  assert.match(rmp!.quote, /picture of the meter/i);
+  assert.equal(UR.requirementMayBlock(rmp!), true);
+  assert.equal(UR.requirementMayHold(rmp!), false);
 });
 await check("PINNED: Oregon Pacific Power names Pacific Power; a meter number alone is a warning; inverter settings are a warning", () => {
   const p = job({ state: "OR", utility: "Pacific Power" });

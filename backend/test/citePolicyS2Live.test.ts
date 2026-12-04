@@ -26,13 +26,19 @@
 //   (E9) a learned historical cause is decided by its cause's row: keyword prose never holds.
 //   (E10) S2 never raises: a finding its own rule called a warning stays a warning, and one with no
 //        stated facts never holds.
+// THE CODE BASIS (the one rule input S2 widens: the compared family's own tier, not ctx.verified)
+//   (B1) a verified state edition under a seeded city row, past its recorded mandatory date, holds;
+//   (B2) a seeded state edition warns; (B3) no mandatory date on file warns (#512).
 // RULE 1 (design 2b)
 //   (R1) the approval records the blockers the policy was lowering at the click; a blocker the policy
 //        lowers after it is named (the run stops at review), one it was already lowering is not.
+//   (R2) the same through the real prepareSubmission (stubbed browser): the run stops at review naming
+//        it; a blocker already lowered at the click is no reason to stop.
 // KILLS: (K1) drop R6's tier test in codeCiteGap → (E1) holds; (K2) read the merged row confidence
 // instead of the family's own layer (adoptedEditionTier) → (E6) warns; (K3) drop the policyLowered
-// comparison → (R1) names nothing; (K4) drop the differing-stated-value test in readInput → (E3).
-// All four were run (source copied aside, the line reverted, the suite run, the copy restored, cmp).
+// comparison → (R1) names nothing; (K4) drop the differing-stated-value test in readInput → (E3);
+// (K5) drop policyLoweredLines from the portal door's refusal list → (R2) must-stop; (K6) put ctx.verified
+// back in the code-basis blocks → (B1). All six were run (source copied aside, the line reverted, the suite run, the copy restored, cmp).
 //
 // Run: npx tsx backend/test/citePolicyS2Live.test.ts
 import "./_isolate"; // FIRST
@@ -252,6 +258,90 @@ await check("(R1) RULE 1: a blocker the policy lowers after the approval is name
   const { findingFingerprint } = await import("../src/reviewerOverrides");
   const seen = now.findings.filter((f) => f.policyFrom === "blocker" && f.severity !== "blocker").map((f) => ({ findingId: f.id, fingerprint: findingFingerprint(f) }));
   assert.deepEqual(repo.policyLoweredSinceApproval(now, seen, "electrical"), []);
+});
+
+// ── (B1)..(B3) the code basis: the compared family's OWN tier (the one rule input S2 widens) ─────────
+// A verified state edition under a seeded city row, past its recorded mandatory date, holds; the merged
+// row (ctx.verified) would read seeded and only warn. Seeded state, or no mandatory date: a warning.
+function basisFinding(state: string, ahj: string, stateConfidence: "verified" | "seeded", nec: CodeEdition): ReviewerFinding | undefined {
+  const st = profile(state, "", [nec]);
+  if (stateConfidence === "verified") saveVerified(st); else saveSeeded(st);
+  saveSeeded(profile(state, ahj, [], { designCriteria: { groundSnowPsf: 30 } as never }));
+  const ctx = cp.resolveEffectiveCodeContext(db, state, ahj);
+  const project = {
+    id: `basis-${ahj}`, state, ahj, utility: "Example Power", interconnectionMethod: "Load-side breaker",
+    parserSnapshot: { mounting: "Roof mount", planSetExtractedText: "GOVERNING CODES: 2020 NEC. SYSTEM SIZE: 7.2 kW DC" },
+  } as never;
+  return dc.evaluateDesignCriteriaFindings(project, ctx, { roofMounted: true }).find((f) => f.id === "city.code.basis-mismatch");
+}
+const NEC_PAST: CodeEdition = { code: "NEC", edition: "2023", family: "electrical", previousEdition: "2020", effectiveDate: "2025-01-01", mandatoryDate: "2025-06-01", sourceUrl: "https://codes.example.gov/nec" };
+await check("(B1) MUST-PASS: the code basis holds on a VERIFIED state edition under a SEEDED city row, past its recorded mandatory date", () => {
+  const f = basisFinding("ZY", "Basisville", "verified", NEC_PAST);
+  assert.ok(f, "no basis finding (setup)");
+  assert.equal(f!.severity, "blocker", f!.message);
+  assert.equal(f!.installerCallout, true, "a hold asks the installer to change the plan");
+  assert.match(f!.cityFeedback, /Update the plan's governing-codes block/);
+  const editions = policy.policyEditionsFor(cp.getCodeProfile(db, { state: "ZY", ahj: "Basisville" }), "2026-12-03");
+  assert.equal(policy.decideFinding(f!, "hold", { profileKey: "", editions, judgingDay: "2026-12-03" }).severity, "hold");
+});
+await check("(B2) MUST-EXCLUDE: the same with a SEEDED state edition warns", () => {
+  const f = basisFinding("ZX", "Basisville", "seeded", NEC_PAST);
+  assert.equal(f?.severity, "warning", f?.message);
+});
+await check("(B3) MUST-EXCLUDE: the same with NO mandatory date on file warns (#512)", () => {
+  const { mandatoryDate: _m, previousEdition: _p, ...undatedEnd } = NEC_PAST;
+  const f = basisFinding("ZW", "Basisville", "verified", undatedEnd as CodeEdition);
+  assert.equal(f?.severity, "warning", f?.message);
+});
+
+// ── (R2) rule 1 at the run: the refusal reaches automaticSubmitRefusals ─────────────────────────────
+// The fixture's own Portland job (its complete recipe and person-verified door), so the real
+// prepareSubmission runs to the final-submit decision (the browser is stubbed). Oregon's state row carries
+// the verified, dated NEC 2020 the busbar holds under (these run last: the row is shared in this file).
+fx.completeRecipe();
+fx.verifyDoor();
+function runnableBusbarJob(): string {
+  const id = fx.newProject({ invModel: "AC-7600-ZZ", invQty: "1", invOutputW: "48", pvBreaker: "60", busRating: "200", mainBreaker: "200" } as never);
+  db.run("UPDATE project_documents SET extracted_text = ? WHERE project_id = ? AND doc_type = 'plan_set'", [SHEETS, id]);
+  return id;
+}
+const OR_STATE_KEY = cp.codeProfileKey({ state: "OR", ahj: "" });
+async function approvedRun(projectId: string) {
+  const approval = repo.createRunApproval(db, { projectId, track: "permit", approver: "A. Person", approverUserId: null, acknowledgements: fx.acknowledgeAll(projectId, null) });
+  return approval.id;
+}
+async function runWith(projectId: string, approvalId: string) {
+  process.env.PORTAL_ALLOW_FINAL_SUBMIT = "1";
+  let seen: { autoSubmit?: boolean } = {};
+  fx.stubRunner(async (_r, _p, _f, _d, _files, options) => {
+    seen = { autoSubmit: options?.autoSubmit };
+    return { portalName: "stub", ok: true, finalSubmitClicked: false, pauseReason: null, steps: [{ ok: true, message: "staged" }] };
+  });
+  let error = "";
+  try { await repo.prepareSubmission(db, projectId, undefined, true, undefined, approvalId); } catch (err) { error = String((err as Error).message ?? err); } finally { delete process.env.PORTAL_ALLOW_FINAL_SUBMIT; }
+  const declined = fx.audits("portal.auto_submit_declined").filter((a) => a.project_id === projectId).flatMap((a) => (JSON.parse(a.details).reasons as string[]));
+  return { seen, declined, error };
+}
+await check("(R2) RULE 1 MUST-STOP: a blocker the policy lowers after the click stops the run at review, naming it", async () => {
+  saveVerified(profile("OR", "", [NEC("2020", "2021-01-01")]));
+  const id = runnableBusbarJob();
+  assert.equal(gateFinding(id, BUSBAR)?.severity, "blocker", "setup: the busbar holds at the click");
+  const approvalId = await approvedRun(id);
+  db.run("UPDATE jurisdiction_code_profiles SET confidence = 'seeded', verified_at = NULL, verified_by = NULL WHERE profile_key = ?", [OR_STATE_KEY]);
+  assert.equal(gateFinding(id, BUSBAR)?.severity, "warning", "setup: the policy lowers it after the click");
+  const { seen, declined, error } = await runWith(id, approvalId);
+  assert.notEqual(seen.autoSubmit, true, `the bot was handed a click (${error})`);
+  assert.ok(declined.some((r) => /check policy lowered city\.elec\.sizing-busbar-120 after the approval/.test(r)), `${error} | ${declined.join(" | ")}`);
+});
+await check("(R2) RULE 1 MUST-PASS: a blocker the policy was ALREADY lowering at the click is not a reason to stop", async () => {
+  // The Oregon row is seeded now (the case above): the busbar is lowered at the click.
+  const id = runnableBusbarJob();
+  assert.equal(gateFinding(id, BUSBAR)?.severity, "warning", "setup: lowered at the click");
+  const approvalId = await approvedRun(id);
+  const { seen, declined, error } = await runWith(id, approvalId);
+  assert.equal(error, "", "the run did not reach the final-submit decision");
+  assert.ok(seen.autoSubmit !== undefined, "the bot was never reached");
+  assert.ok(!declined.some((r) => /check policy lowered/.test(r)), `${error} | ${declined.join(" | ")}`);
 });
 
 finish("cite-policy S2");

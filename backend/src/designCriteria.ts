@@ -3945,7 +3945,8 @@ export function evaluateDesignCriteriaFindings(
           ? `The plan's governing-codes block cites a newer edition than the code profile on file for ${who} — no change to the plan is asked while the profile is checked.`
           : unknownLed
           ? `Confirm with ${who} whether the plan's code editions are still accepted before changing the plan's governing-codes block — no mandatory date for the new edition is on file.`
-          : ctx.verified
+          // #510 S2: a hold on the compared family's own verified edition asks for the change too.
+          : blocks || ctx.verified
           ? `Update the plan's governing-codes block to the code editions currently adopted by ${who}.`
           : `Confirm with ${who} which code editions are currently adopted before changing the plan's governing-codes block — the editions on file are unverified.`,
         designTeamAction: newerOnly
@@ -3956,7 +3957,7 @@ export function evaluateDesignCriteriaFindings(
           .filter((code) => profileEntries.some((a) => a.code === normCodeToken(code)))
           .slice(0, 4)
           .map((code) => ctx.citationFor(code, "Adopted edition", `${code} as adopted by ${who}`)),
-        installerCallout: ctx.verified && !graceOnly && !beforeOnly && !weakOnly && !newerOnly && !unknownLed,
+        installerCallout: (blocks || ctx.verified) && !graceOnly && !beforeOnly && !weakOnly && !newerOnly && !unknownLed,
         evidenceStatus: "verified",
         evidenceFound: stated.codeBasis.slice(0, 12).map((b) => ({
           kind: "source_excerpt" as const,

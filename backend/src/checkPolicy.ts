@@ -571,11 +571,12 @@ export function applyPolicyLive(findings: ReviewerFinding[], agency: PolicyAgenc
   return lowered;
 }
 
-/** The findings the policy lowered from a blocker (a hold the rule computed, read as less), keyed
- *  `id\u0000fingerprint-ish` by the caller. The approval records them; a run whose gate lowers one
+/** The findings the S2 policy lowered from a blocker (a hold the rule computed, read as less). The approval records them; a run whose gate lowers one
  *  the approval did not see lowered stops at review (design 2b). */
 export function policyLoweredBlockers(findings: ReviewerFinding[]): ReviewerFinding[] {
-  return findings.filter((f) => f.policyFrom === "blocker" && f.severity !== "blocker");
+  // Only what THIS function lowered (it sets `policy`): an S1 to-do lowering has its own stop, the
+  // approval's ticks, and a to-do appearing after the click was never shown to the approver as a blocker.
+  return findings.filter((f) => f.policy && f.policyFrom === "blocker" && f.severity !== "blocker");
 }
 
 // ── Shadow (S0) ────────────────────────────────────────────────────────────────────────────────
