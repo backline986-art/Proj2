@@ -34,6 +34,19 @@
 //        lowers after it is named (the run stops at review), one it was already lowering is not.
 //   (R2) the same through the real prepareSubmission (stubbed browser): the run stops at review naming
 //        it; a blocker already lowered at the click is no reason to stop.
+// R8 FROM A SAVED PROFILE (review of PR #573)
+//   (E4b)/(E4c) an older edition whose successor carries no mandatory date stays in effect (a dated older
+//        row, or previousEdition only): NEC 2014 + Art. 706 warns; (E4d) a recorded phase-in whose previous
+//        edition is not on file never holds; (E4e) a passed mandatory date drops it; (E4f) NEC 2017 + 2020
+//        with no mandatory date holds the busbar citing both editions.
+// DESIGN 2b ACKNOWLEDGEMENT (review of PR #573)
+//   (A1) a seeded quoted utility rule is lowered THROUGH the policy (policyFrom/policy) and is an item to
+//        tick; (A2)/(A2b) a lowered hold (measured, and a non-measured absence check) left unticked stops
+//        auto-submit; (A3) ticked, it does not; (A4) a learned cause the policy lowered is an item to tick:
+//        unticked the run stops, ticked it does not.
+// KILLS (review round): the R8 walk disabled → E4b/E4c/E4d/E4f; needsAcknowledgement back to measured-only
+// → A1, A2b; the learned items dropped from the run's list → A4; the interconnection rule back to
+// requirementMayHold → A1. Each run with the source copied aside, reverted, restored, cmp.
 // KILLS: (K1) drop R6's tier test in codeCiteGap → (E1) holds; (K2) read the merged row confidence
 // instead of the family's own layer (adoptedEditionTier) → (E6) warns; (K3) drop the policyLowered
 // comparison → (R1) names nothing; (K4) drop the differing-stated-value test in readInput → (E3);
@@ -378,6 +391,94 @@ await check("(R2) RULE 1 MUST-PASS: a blocker the policy was ALREADY lowering at
   assert.equal(error, "", "the run did not reach the final-submit decision");
   assert.ok(seen.autoSubmit !== undefined, "the bot was never reached");
   assert.ok(!declined.some((r) => /check policy lowered/.test(r)), `${error} | ${declined.join(" | ")}`);
+});
+
+// ── (A1)..(A4) design 2b: a hold the policy lowered is an item a named person TICKS before auto-submit ──
+const { acknowledgementItems } = await import("../src/approvalReviewItems");
+const { interconnectionRuleFindings } = await import("../src/utilityInterconnectionRules");
+await check("(A1) MUST-EXCLUDE: a seeded quoted utility rule is lowered THROUGH the policy (policyFrom/policy) and is an item to acknowledge", () => {
+  const rule = {
+    key: "meter_collar", accepted: false, whenMissing: "blocker", tier: "seeded", sourceName: "Utility Interconnection Handbook",
+    sourceUrl: "https://utility.example.com/handbook", quote: "Meter collar adapters are not accepted for interconnection.",
+  } as UtilityApplicationRequirement;
+  const list = { displayName: "Example Power", requirements: [rule] } as never;
+  const job = { state: "ZZ", utility: "Example Power", interconnectionMethod: "Meter collar adapter (meter socket adapter)", parserSnapshot: {} } as never;
+  const [f] = interconnectionRuleFindings(job, list, "");
+  assert.equal(f?.id, "reviewer.utility.meter-collar-not-accepted", "setup: the rule fired");
+  policy.applyPolicyLive([f], { profileKey: "", editions: [], judgingDay: "2026-12-03" });
+  assert.deepEqual([f.severity, f.policyFrom], ["warning", "blocker"], JSON.stringify(f.policy));
+  const items = acknowledgementItems([f], [], "nem");
+  assert.equal(items.length, 1, "the lowered utility rule is not an item to acknowledge");
+  assert.equal(items[0].needsAcknowledgement, true);
+  // Positive control: a rule's own WARNING (never a blocker) is listed, not ticked.
+  const plain = { ...f, policyFrom: undefined, policy: undefined, severity: "warning" as const };
+  assert.equal(acknowledgementItems([plain], [], "nem").length, 0);
+});
+await check("(A2) RULE 1 MUST-STOP: a policy-lowered hold LEFT UNTICKED stops Approve & auto-submit at review", async () => {
+  // The Oregon row is seeded (the R2 cases above): the busbar is lowered at the click.
+  const id = runnableBusbarJob();
+  assert.equal(gateFinding(id, BUSBAR)?.policyFrom, "blocker", "setup: lowered by the policy");
+  const all = fx.acknowledgeAll(id, null);
+  assert.ok(all.items.some((i) => i.id === BUSBAR), "the lowered busbar is not among the items to acknowledge");
+  const approval = repo.createRunApproval(db, { projectId: id, track: "permit", approver: "A. Person", approverUserId: null,
+    acknowledgements: { ...all, items: all.items.filter((i) => i.id !== BUSBAR) } });
+  const { seen, declined, error } = await runWith(id, approval.id);
+  assert.notEqual(seen.autoSubmit, true, `the bot was handed a click (${error})`);
+  assert.ok(declined.some((r) => /not acknowledged: .*busbar|not acknowledged: .*120/i.test(r)), `${error} | ${declined.join(" | ")}`);
+});
+await check("(A3) MUST-PASS: the same lowered hold, TICKED by the approver, is no reason to stop", async () => {
+  const id = runnableBusbarJob();
+  const approvalId = await approvedRun(id);
+  const { seen, declined, error } = await runWith(id, approvalId);
+  assert.equal(error, "", "the run did not reach the final-submit decision");
+  assert.ok(seen.autoSubmit !== undefined, "the bot was never reached");
+  assert.ok(!declined.some((r) => /not acknowledged/.test(r)), declined.join(" | "));
+});
+// A job whose package states no fire access pathway (the fixture's pathway words left out).
+const pathwayJob = () => fx.newProject({
+  sitePlanNotesText: "Roof plan shows array dimensions, service equipment, and PV layout.",
+  splitPagesText: "01 Site/Roof Plan and PV layout: pages 1-2\n02 SLD 3-Line Diagram with NEC 705.12 calculation and rapid shutdown: page 3\n03 Roof framing and racking attachment detail: pages 4-5\n04 Module spec UL 61730: pages 6-8\n05 Inverter spec UL 1741 SB: pages 9-11\n06 Label schedule and placards: page 12",
+} as never);
+await check("(A2b) RULE 1 MUST-STOP: a NON-measured policy-lowered hold (an absence check) left unticked stops auto-submit", async () => {
+  const id = pathwayJob();
+  const lowered = repo.reviewerGateReportFor(db, projectOf(id)).findings.filter((f) => f.policy && f.policyFrom === "blocker" && f.severity !== "blocker");
+  const { MEASURED_FINDING_IDS } = await import("../src/reviewerVision");
+  const target = lowered.find((f) => !MEASURED_FINDING_IDS.has(f.id));
+  assert.ok(target, `setup: no non-measured lowered hold on the job (${lowered.map((f) => f.id).join(", ")})`);
+  const all = fx.acknowledgeAll(id, null);
+  assert.ok(all.items.some((i) => i.id === target!.id), `${target!.id} is not among the items to acknowledge`);
+  const approval = repo.createRunApproval(db, { projectId: id, track: "permit", approver: "A. Person", approverUserId: null,
+    acknowledgements: { ...all, items: all.items.filter((i) => i.id !== target!.id) } });
+  const { seen, declined, error } = await runWith(id, approval.id);
+  assert.notEqual(seen.autoSubmit, true, `the bot was handed a click (${error})`);
+  assert.ok(declined.some((r) => r.includes(`not acknowledged: ${target!.title}`)), `${target!.id}: ${error} | ${declined.join(" | ")}`);
+});
+await check("(A4) MUST-STOP: a learned historical cause the policy lowered (fire pathway) is an item to acknowledge; unticked, the run stops", async () => {
+  const { addManualCorrection } = repo;
+  const { persistTriage } = await import("../src/correctionAgent");
+  const old = fx.newProject();
+  const correction = addManualCorrection(db, old, "Plan review correction: show the fire access pathways on the roof plan.").corrections[0];
+  persistTriage(db, { correctionId: correction.id, projectId: old }, {
+    bucket: "B_designer_fix", rootCause: "Fire access pathway not shown on the roof plan",
+    requiredAction: "Show the 36 inch fire access pathways on the roof plan.", actions: ["Send to the designer"], proposals: [],
+  });
+  const id = pathwayJob();
+  const learned = repo.loweredLearnedCauseItems(db, id, "permit");
+  assert.ok(learned.length >= 1, "setup: no lowered learned cause on the new job");
+  const all = fx.acknowledgeAll(id, null);
+  assert.ok(learned.every((l) => all.items.some((i) => i.id === l.id)), "the approve route's list does not carry the learned item");
+  const approval = repo.createRunApproval(db, { projectId: id, track: "permit", approver: "A. Person", approverUserId: null,
+    acknowledgements: { ...all, items: all.items.filter((i) => !i.id.startsWith("learned:")) } });
+  const { seen, declined, error } = await runWith(id, approval.id);
+  assert.notEqual(seen.autoSubmit, true, `the bot was handed a click (${error})`);
+  assert.ok(declined.some((r) => /not acknowledged: Learned from past corrections/.test(r)), `${error} | ${declined.join(" | ")}`);
+  // Positive control: the same job approved with the learned item ticked is not stopped for it.
+  const id2 = pathwayJob();
+  assert.ok(repo.loweredLearnedCauseItems(db, id2, "permit").length >= 1, "setup: the control job carries the learned item");
+  const ticked = repo.createRunApproval(db, { projectId: id2, track: "permit", approver: "A. Person", approverUserId: null, acknowledgements: fx.acknowledgeAll(id2, null) });
+  const again = await runWith(id2, ticked.id);
+  assert.equal(again.error, "", "the control run did not reach the final-submit decision");
+  assert.ok(!again.declined.some((r) => /Learned from past corrections/.test(r)), again.declined.join(" | "));
 });
 
 finish("cite-policy S2");

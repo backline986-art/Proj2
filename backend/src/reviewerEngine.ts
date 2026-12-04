@@ -11,7 +11,7 @@ import { evidenceForTopic, evidenceLines, fieldValue, requirementsForTopic, type
 import { nowIso } from "./time";
 import { hasMpuScope } from "./serviceScope";
 import { resolveValuation } from "./valuation";
-import { requirementForGate, requirementHoldNote, requirementMayBlock, requirementMayHold, resolveUtilityRequirements } from "./utilityRequirements";
+import { requirementForGate, requirementHoldNote, requirementMayBlock, resolveUtilityRequirements } from "./utilityRequirements";
 import { describeImageDisconnectRead, type PlanSetImageDisconnectRead } from "./acDisconnectIntake";
 import { batteryStatus } from "../../shared/src/batteryControls";
 import { sourceHostOf } from "../../shared/src/officialSource";
@@ -1322,8 +1322,10 @@ function addUtilityFindings(project: ProjectRecord, findings: ReviewerFinding[],
         ? { ...textCheck, present: true, confidence: "medium", excerpts: [imageLine], sources: [IMAGE_READ_SOURCE], hits: [{ sourceLabel: IMAGE_READ_SOURCE, excerpt: imageLine, pageHint: fromImage.sheet || "Plan set" }] }
         : textCheck;
       const words = REQUIREMENT_WORDS[item.key];
-      // #510 S2: requirementMayHold — may block AND verified or official; a seeded quoted item warns.
-      const mayBlock = requirementMayHold(item);
+      // #510 S2: the RULE stays at requirementMayBlock; the item's tier (policyFacts.checklistTier below)
+      // is the check policy's to decide (R6), so a seeded quoted item is lowered THROUGH applyPolicyLive:
+      // it keeps policyFrom/policy, the approver ticks it, and a tier drop after Approve stops the run.
+      const mayBlock = requirementMayBlock(item);
       const severity: ReviewerFinding["severity"] = !check.present && mayBlock ? "blocker" : "warning";
       // Why a "blocker" item only warns: its row does not quote the utility's own words for it, or the
       // quote is not yet verified or read from the utility's official page.

@@ -203,7 +203,7 @@ import { AHJ_NEAR_MISS_ISSUE_TYPE, customerBillOnFile, isDataGapReviewField, run
 import { billFieldStanding } from "./billFields";
 import { resolveJobScope } from "./jobScope";
 import { loadStoredTemplates, formAllowedForPath } from "./ahjForms";
-import { acknowledgementItems, acknowledgementProblems, planSetBinding, readAcknowledgements, todoItems, todoProblems, unverifiedFormMappings } from "./approvalReviewItems";
+import { acknowledgementItems, acknowledgementProblems, learnedCauseItem, planSetBinding, readAcknowledgements, todoItems, todoProblems, unverifiedFormMappings } from "./approvalReviewItems";
 import { submissionDocumentsByType, uploadDocumentGuard } from "./submissionDocuments";
 import { disciplineFor } from "./docDiscipline";
 import { resolvePermitPath, usStateCode } from "./permitPath";
@@ -9584,9 +9584,30 @@ export function requiredAcknowledgementItems(db: AppDb, project: ProjectRecord, 
   const report = reviewerGateReportFor(db, project);
   return [
     ...acknowledgementItems(report.findings, unverifiedFormMappings(db, project), track),
+    // #510 S2: the learned historical causes the check policy lowered (each a blocker before S2).
+    ...loweredLearnedCauseItems(db, project.id, track),
     // #510 S1: the form-input to-dos to confirm (one tick each, bound to the value shown).
     ...todoItems(report.todos ?? [], track).filter((i) => i.needsAcknowledgement),
   ];
+}
+
+/**
+ * #510 S2 (design 2b): THE LEARNED HISTORICAL CAUSES THE CHECK POLICY LOWERED on this filing — a missing
+ * checklist item of a cause the keywords made a blocker (learnedSeverity) and its cause's row now warns,
+ * whose hold scope holds this track. Before S2 each refused staging (the gate's learnedHistoricalMissing
+ * test); now each is an item a named person ticks before Approve & auto-submit (the approve route, the
+ * sheet and the run read this one list).
+ */
+export function loweredLearnedCauseItems(db: AppDb, projectId: string, track: SubmittalTrackType | null): ApprovalSheetOpenItem[] {
+  const report = buildHistoricalFailureReport(db, projectId, null);
+  const out: ApprovalSheetOpenItem[] = [];
+  for (const item of report.checklist) {
+    const cause = report.topRejectionCauses.find((c) => c.signature === item.sourceCauseSignature);
+    if (item.status !== "missing" || !cause || cause.count <= 0 || cause.learnedSeverity !== "blocker" || cause.severity === "blocker") continue;
+    if (!scopeHoldsTrack(historicalBlockerScope(report, item), track)) continue;
+    out.push(learnedCauseItem({ itemId: item.id, signature: cause.signature, title: item.title, why: item.why, action: item.action, rootCause: cause.rootCause }));
+  }
+  return out;
 }
 
 /**
@@ -11013,7 +11034,11 @@ export async function prepareSubmission(
   // stop at review (automaticSubmitRefusals / the email door). Only a claimed approval pays for it.
   const unacknowledgedSinceApproval = claimedApproval
     ? acknowledgementProblems(
-      acknowledgementItems(reviewerReport.findings, unverifiedFormMappings(db, detail.project), track ?? null),
+      [
+        ...acknowledgementItems(reviewerReport.findings, unverifiedFormMappings(db, detail.project), track ?? null),
+        // #510 S2: the learned causes the check policy lowered (a staging refusal before S2).
+        ...loweredLearnedCauseItems(db, projectId, track ?? null),
+      ],
       claimedApproval.acknowledgements, planSetBinding(db, projectId),
     )
     : [];

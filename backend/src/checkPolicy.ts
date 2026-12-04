@@ -6,6 +6,7 @@ import { NEC_EDITION_REQUIREMENTS } from "./necEditions";
 import { codeFamilyOf, editionsInEffect as familyEditionsInEffect } from "./codeFamilies";
 import { adoptedEditionTier, policyModelYear, stateCodeSectionsSameAsModel } from "./designCriteria";
 import { officialCitationFor } from "../../shared/src/officialSource";
+import { isPolicyLoweredHold } from "./policyLowered";
 
 // A FINDING HOLDS ONLY WITH A CITE (#510, owner 2026-12-03: "review the plans like the cities do
 // against the codes"). One table (backend/data/reference-check-policy.json) says, per check family,
@@ -624,7 +625,7 @@ export function applyPolicyLive(findings: ReviewerFinding[], agency: PolicyAgenc
 export function policyLoweredBlockers(findings: ReviewerFinding[]): ReviewerFinding[] {
   // Only what THIS function lowered (it sets `policy`): an S1 to-do lowering has its own stop, the
   // approval's ticks, and a to-do appearing after the click was never shown to the approver as a blocker.
-  return findings.filter((f) => f.policy && f.policyFrom === "blocker" && f.severity !== "blocker");
+  return findings.filter(isPolicyLoweredHold);
 }
 
 // ── Shadow (S0) ────────────────────────────────────────────────────────────────────────────────

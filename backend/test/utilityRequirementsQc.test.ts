@@ -136,10 +136,11 @@ check("DATA ONLY: a new utility's items report under the generic rule, grouped, 
 });
 check("#637 BAR: an item whose QC wording asks for a blocker blocks only when it quotes its named source in words naming it", () => {
   const qc = { ruleId: "example-meter", ruleName: "{utility} meter", message: "{utility} wants {missing}.", fieldName: "meter", severity: "blocker" as const };
-  // #510 S2: the #637 bar is necessary, not enough — a QC blocker also needs the item verified or official
-  // (requirementMayHold, the reviewer's own predicate). A seeded item that meets the bar warns.
+  // #510 S2: a QC result is not a reviewer finding: the check policy cannot lower it with a record, a tick
+  // or the 2b comparison, so the QC screen keeps the #637 bar (requirementMayBlock) — a seeded item that
+  // meets the bar still fails QC. The tier is decided on the reviewer's twin, through the policy.
   const seededCited = evaluateBaselineRules({ state: "NV", utility: "x" } as never, undefined, undefined, { requirements: list([item({ qc })]) }).find((r) => r.ruleId === "example-meter");
-  assert.equal(seededCited?.severity, "warning");
+  assert.equal(seededCited?.severity, "blocker");
   const cited = evaluateBaselineRules({ state: "NV", utility: "x" } as never, undefined, undefined, { requirements: list([item({ qc, tier: "official" })]) }).find((r) => r.ruleId === "example-meter");
   assert.equal(cited?.severity, "blocker");
   assert.equal(cited?.qcStatus, "fail");
