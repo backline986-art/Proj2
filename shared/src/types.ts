@@ -3366,6 +3366,8 @@ export interface PermitUtilityKnowledgeProfile {
   turnaround?: AgencyTurnaround;
   /** Staff view (#507): the same, in fixed words. */
   turnaroundLine?: string;
+  /** Staff view (#507 follow-up): the agency's own stated review time, when official or verified. */
+  agencyStatedReviewTime?: AgencyStatedReviewTime | null;
   timelineNotes: string[];
   commonCorrections: CommonCorrectionPattern[];
   projectCount: number;
@@ -4417,8 +4419,14 @@ export interface ClientTimelineStep {
   typicalNineInTenDays?: number | null;
   /** Current agency steps with typicalDays: how many records the figure is from. */
   typicalRecordCount?: number | null;
+  /** Current agency review steps with typicalDays: how many of typicalRecordCount are past filings
+   *  rebuilt from the mailbox (#507 follow-up), so the page can say so. */
+  typicalPastFilingCount?: number | null;
   /** Current agency review steps with no figure: true, so the page says "no estimate yet". */
   noEstimateYet?: boolean;
+  /** Current agency review steps with no figure: the agency's OWN stated review time, as printed,
+   *  from an official or person-verified page (#507 follow-up). Never Keelix's estimate. */
+  agencyStated?: { text: string; host: string } | null;
 }
 
 export interface ClientTimeline {
@@ -4435,6 +4443,18 @@ export interface TurnaroundFigure {
   sameDayShare: number;
 }
 
+/** The review time an agency's own page states (#507 follow-up), shown as ITS words, never as
+ *  Keelix's measurement. Only from a person-verified lookup or an official page Keelix read itself. */
+export interface AgencyStatedReviewTime {
+  /** As the page prints it ("10 business days"). */
+  text: string;
+  sourceUrl: string;
+  host: string;
+  quote: string;
+  basis: "official" | "verified";
+  readAt: string | null;
+}
+
 /** How long an agency usually takes, with its basis (#507, owner ruling 2026-12-03). */
 export interface AgencyTurnaround {
   /** own = this agency's records, enough to quote a client; own_too_few = its records, too few to
@@ -4443,11 +4463,17 @@ export interface AgencyTurnaround {
   basis: "own" | "own_too_few" | "prior" | "none";
   /** Filed to issued (permit) / approved (utility), this agency only. */
   firstReview: TurnaroundFigure | null;
+  /** The records a CLIENT may be quoted from: Keelix's own, and past filings whose mail starts at the
+   *  original application's receipt (never a mid-job or resubmittal start). clientMayQuote reads this. */
+  clientFirstReview: TurnaroundFigure | null;
   /** Filed to the first correction, this agency only: never blended into firstReview. */
   correctionRound: TurnaroundFigure | null;
+  /** How many of those records are PAST filings rebuilt from the imported mailbox (#507 follow-up),
+   *  not jobs Keelix filed. Shown, so a figure's provenance is never hidden. */
+  pastFilings: { firstReview: number; clientFirstReview: number; correctionRound: number };
   /** Pooled from other agencies with enough records each, one median apiece. Never a client figure. */
   prior: { agencies: number; typicalDays: number; nineInTenDays: number } | null;
-  /** True only on basis "own": the client may be shown firstReview. */
+  /** True only on basis "own": the client may be shown clientFirstReview (never firstReview). */
   clientMayQuote: boolean;
   minRecords: number;
 }
