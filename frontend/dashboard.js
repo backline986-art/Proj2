@@ -4039,6 +4039,11 @@ function renderProjectClass() {
   const project = detail.project;
   const cs = detail.classStatus;
   if (!project || !cs) { panel.hidden = true; state.projectClassFor = null; return; }
+  // Every job is residential for now (owner, 2026-12-04): an ordinary residential job shows no
+  // class picker. The panel appears only when the class actually holds the job — set commercial,
+  // or its evidence says "probably commercial" — because then a person must confirm it here
+  // before automation will touch it. The hold itself is unchanged (classStatus is server-owned).
+  if (cs.projectClass !== "commercial" && !cs.held) { panel.hidden = true; state.projectClassFor = null; return; }
   panel.hidden = false;
   const summary = $("projectClassSummary");
   const list = $("projectClassSignals");
