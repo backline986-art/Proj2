@@ -89,7 +89,8 @@ await check("W1 MUST-PASS: plan set only, no bill -> account/meter are a named w
   assert.ok(items.length === 2 && items.every((i) => i.issueType === WAITING_ON_BILL_ISSUE_TYPE), `review items are the wait: ${JSON.stringify(items.map((i) => i.issueType))}`);
   assert.ok(items.every((i) => !isCriticalReviewItem(i)), "a bill wait is not pending critical work");
   const rec = getSubmitGateReport(db, pid).checks.find((c) => c.id === "single-project-record")!;
-  assert.notEqual(rec.status, "blocker", `the gate blocks the permit side on the customer's bill: ${JSON.stringify(rec)}`);
+  // #511: the wait holds the utility filing only (the answer prepareSubmission gives) — never a permit filing.
+  assert.ok(rec.status !== "blocker" || (rec.holds ?? []).every((h) => h.tracks.length === 1 && h.tracks[0] === "nem"), `the gate blocks the permit side on the customer's bill: ${JSON.stringify(rec)}`);
   assert.ok(rec.evidence.some((e) => /Waiting on the customer's utility bill: Account, Meter/.test(e)), `gate names the wait: ${JSON.stringify(rec.evidence)}`);
 });
 
