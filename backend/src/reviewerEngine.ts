@@ -26,6 +26,7 @@ import { deriveJobScope, jobScopeLabel, scopeHasNewPv, storageFactGaps } from ".
 import { billCrossCheckFindings } from "./billCrossChecks";
 import { interconnectionRuleFindings } from "./utilityInterconnectionRules";
 import { planSetConsistencyFindings } from "./planSetConsistencyChecks";
+import { billFieldReadOnPlan, billFieldStanding, waitingOnBillMessage, waitingOnBillTitle, type BillFieldName } from "./billFields";
 
 function payload(project: ProjectRecord, key: string): string {
   return fieldValue(project, key);
@@ -152,6 +153,11 @@ export function buildReviewerReport(
     /** When the job's permit was FILED (timelineSamples.earliestSubmittedAt, permit track): the code
      *  basis is judged on that day, not on the day the report is re-read (#512). Absent = not filed. */
     filedAt?: string | null;
+    /** A utility bill or meter photo is on file (billFields.customerBillOnFile, the reader QC and the
+     *  gate use, #511). false = none: a missing account / meter number is a wait for the utility
+     *  filing (a note), not a blocker. undefined = not read here: an unknown is not reassurance, so a
+     *  missing one stays today's blocker (held on the utility filing only, gateScope). */
+    billOnFile?: boolean;
   } = {},
 ): ReviewerReport {
   const profile = findAhjProcessProfile(project);
@@ -164,7 +170,7 @@ export function buildReviewerReport(
   const newArray = scopeHasNewPv(scope);
 
   const standalone = isStandaloneReviewSubject(project);
-  addCoreProjectFindings(project, findings, scope);
+  addCoreProjectFindings(project, findings, scope, opts.billOnFile);
   // Valuation, homeowner email/phone and company assignment feed the portal APPLICATION; the
   // standalone gate files nothing and its form has none of those fields.
   if (!standalone) addSubmittalDataFindings(project, findings);
@@ -189,7 +195,7 @@ export function buildReviewerReport(
   if (newArray) addPlacementRuleFindings(project, opts.codeContext, findings, opts.documentTexts ?? []);
   const utilityList = opts.utilityRequirements === undefined ? resolveUtilityRequirements(null, project.state, project.utility) : opts.utilityRequirements;
   const utilityAliases = addUtilityFindings(project, findings, utilityList,
-    opts.planSetImageDisconnectRead ?? null, opts.inverterUl1741Sb ?? null);
+    opts.planSetImageDisconnectRead ?? null, opts.inverterUl1741Sb ?? null, opts.billOnFile);
   // The application against the customer's bill (account, meter, service address) and a third-party
   // owner's details: the comparisons the approval sheet makes, said on the review too (billCrossChecks);
   // then the utility's own interconnection rules (meter collar, line-side tap, disconnect distance, meter
@@ -844,7 +850,40 @@ function addStandaloneCoreFindings(project: ProjectRecord, findings: ReviewerFin
   }
 }
 
-function addCoreProjectFindings(project: ProjectRecord, findings: ReviewerFinding[], scope: JobScope = "pv"): void {
+// THE ACCOUNT AND METER NUMBERS ARE THE UTILITY'S (#511). No agency holds a permit for either; only
+// the interconnection application asks. With no bill or meter photo on file a missing one is a NOTE
+// worded as the wait ("waiting on the bill", or "read on the plan, waiting on the bill to confirm"
+// when the parse read one and withheld it under rule 2) — the same standing QC's critical.account /
+// critical.meter rows and the gate's single-project-record check take, through the one predicate
+// (billFields.billFieldStanding). With a bill on file and the value still missing, the blocker stands,
+// held on the utility filing only (gateScope.criticalFieldHoldScope). No value is read or moved here.
+function billFieldFinding(project: ProjectRecord, id: "account" | "meter", field: BillFieldName, value: string | null, message: string, billOnFile: boolean | undefined): ReviewerFinding | null {
+  const readOnPlan = billFieldReadOnPlan(project.parserSnapshot as Record<string, unknown> | undefined, field);
+  const standing = billFieldStanding({ value, billOnFile, readOnPlan });
+  if (standing.state === "present") return null;
+  if (standing.state === "missing") return finding(`reviewer.core.${id}`, "blocker", "project_data", "Critical project field missing", message, true);
+  const label = field === "accountNumber" ? "Utility account" : "Meter number";
+  return finding(`reviewer.core.${id}`, "callout", "utility_nem", waitingOnBillTitle(field, standing.readOnPlan), waitingOnBillMessage(field, standing.readOnPlan), true, {
+    designTeamAction: "Nothing on the plan set. Upload the customer's utility bill (or a meter photo), or send the customer an intake request.",
+    evidenceNeeded: [field === "accountNumber" ? "Customer's utility bill" : "Customer's utility bill or a meter photo"],
+    evidenceStatus: "missing",
+    evidenceFound: [{
+      kind: "absence_check",
+      label: standing.readOnPlan ? `${label} — read on the plan and withheld; no bill on file` : `${label} — no bill or meter photo on file`,
+      source: "Project documents",
+      excerpt: standing.readOnPlan
+        ? "The parse read this number on the plan set and withheld it (rule 2): a plan's reading is never saved. It is taken from the customer's bill or a meter photo."
+        : "No utility bill or meter photo is on file for this job.",
+      confidence: "low",
+      pageHint: "",
+      screenshotPath: "",
+      verifier: "rule_engine",
+      note: "A wait for the interconnection (NEM) application only; the permit side is not held by it.",
+    }],
+  });
+}
+
+function addCoreProjectFindings(project: ProjectRecord, findings: ReviewerFinding[], scope: JobScope = "pv", billOnFile?: boolean): void {
   if (isStandaloneReviewSubject(project)) { addStandaloneCoreFindings(project, findings); return; }
   const newArray = scopeHasNewPv(scope);
   const batteryKw = Number.parseFloat(payload(project, "batteryOutputKw").replace(/[^0-9.-]/g, ""));
@@ -862,6 +901,11 @@ function addCoreProjectFindings(project: ProjectRecord, findings: ReviewerFindin
     ["interconnection", project.interconnectionMethod, "Interconnection method missing."],
   ];
   for (const [id, value, message] of required) {
+    if (id === "account" || id === "meter") {
+      const bill = billFieldFinding(project, id, id === "account" ? "accountNumber" : "meterNumber", value == null ? null : String(value), message, billOnFile);
+      if (bill) findings.push(bill);
+      continue;
+    }
     if (value == null || value === "") findings.push(finding(`reviewer.core.${id}`, "blocker", "project_data", "Critical project field missing", message, true));
   }
   // THE STORAGE FACTS, REQUIRED (#673's list, jobScope.storageFactGaps — the same facts QC's storage
@@ -1240,7 +1284,13 @@ export function requirementFindingId(item: Pick<UtilityApplicationRequirement, "
  * bar). No list on file = one callout that the utility side was not reviewed, never silence. A storage
  * item is asked only on a job with a battery. Returns each finding's dedupe family (id -> alias).
  */
-function addUtilityFindings(project: ProjectRecord, findings: ReviewerFinding[], list: UtilityRequirementList | null, imageDisconnectRead: PlanSetImageDisconnectRead | null = null, inverterUl1741Sb: CecUl1741SbAnswer | null = null): Map<string, string> {
+// The utility item that asks for the same bill field the core finding does (its dedupe twin, #511).
+const BILL_ITEM_FIELD: Partial<Record<UtilityRequirementKey, BillFieldName>> = {
+  account_verification: "accountNumber",
+  meter_photo: "meterNumber",
+};
+
+function addUtilityFindings(project: ProjectRecord, findings: ReviewerFinding[], list: UtilityRequirementList | null, imageDisconnectRead: PlanSetImageDisconnectRead | null = null, inverterUl1741Sb: CecUl1741SbAnswer | null = null, billOnFile?: boolean): Map<string, string> {
   const aliases = new Map<string, string>();
   const utilityName = String(project.utility ?? "").trim();
   if (list && list.requirements.length) {
@@ -1256,6 +1306,12 @@ function addUtilityFindings(project: ProjectRecord, findings: ReviewerFinding[],
       // The settings item: the operator's standing answer that installs are commissioned with the
       // utility's settings, on an inverter the list certifies (owner, 2026-11-13). Both, or it asks.
       if (item.key === "inverter_settings" && inverterSettingsByStandingAnswer(inverterUl1741Sb)) continue;
+      // WAITING ON THE CUSTOMER'S BILL (#511): the utility's account-verification / meter-photo item is
+      // the same fact as the core field's wait (no bill or meter photo on file). The core note says it,
+      // and the gate holds the utility filing on it (billWaitFields) — the twin does not restate it as a
+      // warning or blocker on every job. Once a bill or photo is on file, the item is checked as before.
+      const billField = BILL_ITEM_FIELD[item.key];
+      if (billField && billFieldStanding({ value: project[billField], billOnFile }).state === "waiting_on_bill") continue;
       const textCheck = evidenceForTopic(project, topic);
       if (textCheck.confidence === "high") continue;
       // AN IMAGE-ONLY PLAN SET (#135): the package text names no AC disconnect because the plan set

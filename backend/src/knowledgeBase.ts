@@ -577,6 +577,12 @@ function hashValue(value: string): string {
   return value ? crypto.createHash("sha256").update(clean(value).toLowerCase()).digest("hex").slice(0, 24) : "";
 }
 
+/** The mailbox import's address hash of a text (agencyEstimate: a job Keelix timed is not counted
+ *  again from its mail). */
+export function mboxAddressHash(value: string): string {
+  return extractAddressHash(value);
+}
+
 function extractAddressHash(value: string): string {
   const match = value.match(/\b\d{2,6}\s+[A-Z0-9 .'-]{3,60}\s+(?:ST|STREET|AVE|AVENUE|RD|ROAD|DR|DRIVE|LN|LANE|CT|COURT|PL|PLACE|WAY|BLVD|CIR|CIRCLE)\b(?:[, ]+[A-Z .'-]{2,40})?/i);
   return match ? hashValue(match[0]) : "";
@@ -2549,6 +2555,12 @@ async function runMboxImport(
   const prefilter = input.senderPrefilter ? noticeSenders : null;
   const since = windowBound(input.since);
   const until = windowBound(input.until, true);
+  // Each agency's notice system (#502): sender domain and link hosts of the notices read below,
+  // folded into the notice-system table once the import is done (noticeSystems.ts). Never wording.
+  const noticeEvidence: import("./noticeSystems").NoticeEvidence[] = [];
+  const noticeSystems = await import("./noticeSystems");
+  // The importer's and its clients' own domains: their systems' mail is never an agency's (rule 6).
+  const ownSites = noticeSystems.ownSitesOf(db);
 
   for await (const raw of rawMessages) {
     messagesScanned += 1;
@@ -2659,6 +2671,9 @@ async function runMboxImport(
     }
     keepRecord(record);
     learningEvents += 1;
+    const recipients = [parsed.headers.to, parsed.headers.cc, parsed.headers["delivered-to"], parsed.headers["x-original-to"]].filter(Boolean).join(", ");
+    const evidence = noticeSystems.noticeEvidenceOf({ state, agency: ahj, workflow: record.workflow, from, to: recipients, body: parsed.decodedBody || parsed.rawBody, date }, ownSites);
+    if (evidence) noticeEvidence.push(evidence);
 
     if (facts.correction) {
       insertHistoricalFailureExample(db, {
@@ -2672,6 +2687,13 @@ async function runMboxImport(
       });
       failuresImported += 1;
     }
+  }
+
+  let noticeSystemResult: MboxKnowledgeImportResult["noticeSystems"];
+  try {
+    noticeSystemResult = noticeSystems.recordNoticeEvidence(db, noticeEvidence);
+  } catch (err) {
+    logger.warn("knowledge", `notice systems not recorded: ${err instanceof Error ? err.message : String(err)}`);
   }
 
   return {
@@ -2688,6 +2710,7 @@ async function runMboxImport(
     attachmentNoticesRead,
     attachmentNoticesUnreadable,
     bucketCounts,
+    ...(noticeSystemResult ? { noticeSystems: noticeSystemResult } : {}),
     extractedRecords,
   };
 }

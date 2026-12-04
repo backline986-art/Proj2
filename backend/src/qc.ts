@@ -1,4 +1,5 @@
 import type { AppDb } from "./db";
+import { BILL_FIELDS, billFieldReadOnPlan, billFieldStanding, customerBillOnFile, isBillField, waitingOnBillMessage, type BillFieldStanding } from "./billFields";
 import { officialSourceWords, sourceHostOf } from "../../shared/src/officialSource";
 import { cecListing, cecTableCount, inverterSettingsByStandingAnswer, jobInverterForCec, jobInverterUl1741Sb, type CecUl1741SbAnswer } from "./cecEquipment";
 import { evaluateBaselineRules } from "./baselineRules";
@@ -224,7 +225,8 @@ function permitPathStandardReview(ctx: QcContext): boolean {
 // runs. Once a bill or meter photo IS on file and the value is still missing, it is a real
 // failure again: something read the document and could not find it.
 export const WAITING_ON_BILL_ISSUE_TYPE = "Waiting on the customer's utility bill";
-const BILL_FIELDS = new Set(["accountNumber", "meterNumber"]);
+// The fields, the bill-on-file reader and the one standing predicate live in billFields.ts (#511), so
+// the reviewer and the submit gate answer the same question QC does.
 
 // AN AHJ NAME ONE LETTER OFF THE ADDRESS CITY IS A QUESTION, NOT A PASS (intake test 2026-09-29:
 // "AHJ: CITY OF SMONROE" for an address in Monroe, OR reached ready_to_stage and a lookup was
@@ -237,24 +239,17 @@ const BILL_FIELDS = new Set(["accountNumber", "meterNumber"]);
 // gate holds — no new gate. The predicate and the KB exclusion live in ahjNearMiss.ts.
 export { AHJ_NEAR_MISS_ISSUE_TYPE };
 
-/** A utility bill or a meter photo is on file for this project. */
-export function customerBillOnFile(db: AppDb, projectId: string): boolean {
-  try {
-    const row = db.get<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM project_documents WHERE project_id = ? AND doc_type IN ('utility_bill', 'meter_photo')",
-      [projectId],
-    );
-    return Number(row?.n ?? 0) > 0;
-  } catch {
-    // No documents table: nothing is on file, which is the wait.
-    return false;
-  }
-}
+/** A utility bill or a meter photo is on file for this project (billFields.ts, the one reader). */
+export { customerBillOnFile };
 
-function waitingOnBillMessage(check: Check): string {
-  const what = check.fieldName === "meterNumber" ? "meter number (on the bill, or read off a meter photo)" : "account number";
-  return `Waiting on the customer's utility bill — the ${what} is read from it, never typed from memory. `
-    + "Upload the bill (or send the customer an intake request). Only the interconnection (NEM) application needs it; the permit side proceeds meanwhile.";
+/** The bill field's standing through the one predicate (billFields.billFieldStanding). */
+function billStanding(check: Check, value: string, ctx: QcContext): BillFieldStanding | null {
+  if (!isBillField(check.fieldName)) return null;
+  return billFieldStanding({
+    value,
+    billOnFile: value ? undefined : customerBillOnFile(ctx.db, ctx.projectId),
+    readOnPlan: billFieldReadOnPlan(ctx.payload as Record<string, unknown>, check.fieldName),
+  });
 }
 
 // THE PV OUTPUT OCPD ROW SPEAKS THE INTERCONNECTION'S LANGUAGE (#415). The field is "the PV output
@@ -290,7 +285,7 @@ function statusFor(check: Check, ctx: QcContext): QcStatus {
   const aliases = check.aliases ?? fieldAliases[check.fieldName] ?? [check.fieldName];
   const value = aliases.map((alias) => clean(payload[alias])).find(Boolean) || parserField(payload, check.fieldName);
   if (!check.required) return "pass";
-  if (BILL_FIELDS.has(check.fieldName) && !value && !customerBillOnFile(db, ctx.projectId)) return "warning";
+  if (billStanding(check, value, ctx)?.state === "waiting_on_bill") return "warning";
 
   if (check.fieldName === "splitPages") {
     // Only require human review when the AHJ's portal platform needs individual
@@ -476,7 +471,8 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
       if (qcStatus === "fail" && !BILL_FIELDS.has(check.fieldName) && !priorFails.has(check.ruleId)) newFailsOutsideBill += 1;
       if (qcStatus === "warning") warningCount += 1;
 
-      const waitingOnBill = qcStatus === "warning" && check.severity === "blocker" && BILL_FIELDS.has(check.fieldName);
+      const standing = qcStatus === "warning" && check.severity === "blocker" ? billStanding(check, "", ctx) : null;
+      const waitingOnBill = standing?.state === "waiting_on_bill";
       // critical.ahj warning = the near-miss question (statusFor returns "warning" for ahj on nothing else).
       const ahjNearMiss = check.fieldName === "ahj" && qcStatus === "warning" ? ctx.ahjNearMiss : null;
       const message = qcStatus === "pass"
@@ -484,7 +480,7 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
           ? "Permit path: standard structural review — this jurisdiction files one building application, so there is no path choice to confirm."
           : pvKind && isTapInterconnection(pvKind) ? `PV output overcurrent device present (${pvOcpdDescription(pvKind)}).`
             : `${check.ruleName} present.`)
-        : waitingOnBill ? waitingOnBillMessage(check)
+        : standing?.state === "waiting_on_bill" && isBillField(check.fieldName) ? waitingOnBillMessage(check.fieldName, standing.readOnPlan)
           : ahjNearMiss ? ahjNearMissMessage(ctx.ahj, ctx.city, ctx.state, ahjNearMiss)
             : pvStated && pvKind ? pvOcpdStatedMessage(pvStated, pvKind)
               : pvKind ? pvOcpdMessage(pvKind)

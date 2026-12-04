@@ -254,7 +254,10 @@
       s.state === "current" && s.typicalDays != null ? `usually about ${days(s.typicalDays)}` : "",
       // #507: the 9-in-10 figure and how many of our own records it is from; else "no estimate yet".
       s.state === "current" && s.typicalDays != null && s.typicalNineInTenDays != null && s.typicalRecordCount != null
-        ? `9 in 10 within ${days(s.typicalNineInTenDays)} (from ${esc(s.typicalRecordCount)} of our filings there)` : "",
+        ? `9 in 10 within ${days(s.typicalNineInTenDays)} (from ${esc(s.typicalRecordCount)} filings there${Number(s.typicalPastFilingCount) > 0 ? `, ${esc(s.typicalPastFilingCount)} of them from our past records` : ""})` : "",
+      // #507 follow-up: the agency's OWN stated time, in its words, when we have no figure of our own.
+      s.state === "current" && s.typicalDays == null && s.agencyStated && s.agencyStated.text
+        ? `the agency says ${esc(s.agencyStated.text)} (${esc(s.agencyStated.host)})` : "",
       s.state === "current" && s.typicalDays == null && s.noEstimateYet ? "no estimate yet" : "",
     ].filter(Boolean).join(" · ");
     const stepWhen = (s) => s.state === "done" ? (s.at ? esc(when(s.at)) : "Done") : s.state === "current" ? "Now" : "";

@@ -35,7 +35,7 @@ const bundle = [
   cut("function", "esc"), cut("function", "humanize"), cut("function", "statusBadge"), cut("function", "kbConfidenceBadge"), cut("function", "kbNotesHtml"),
   cut("const", "JURISDICTION_CRITERION_LABELS"), cut("const", "JURISDICTION_STATUS_LABELS"), cut("function", "jurisdictionProposalsHtml"),
   cut("function", "codeProfileForKb"), cut("const", "KB_CRITERIA_LABELS"), cut("const", "KB_OBSERVED_LABELS"), cut("function", "kbDesignCriteriaHtml"),
-  cut("function", "kbDeleteButtonHtml"), cut("function", "renderKnowledgeProfile"),
+  cut("function", "kbDeleteButtonHtml"), cut("function", "kbNoticeSystemHtml"), cut("function", "renderKnowledgeProfile"),
 ].join("\n\n");
 type Fns = {
   jurisdictionProposalsHtml: (list: unknown[]) => string;
@@ -147,6 +147,16 @@ check("KB card values are esc()'d", () => {
   const evil = { ...codeProfile, verifiedBy: "<script>", confidence: "verified", designCriteria: { windExposure: "<img src=x>" }, prescriptive: {}, citations: [], approvedDesignSummary: [{ criterion: "windExposure", value: "<b>", count: 1, lastIssuedAt: "" }] };
   const html = load({ codeProfiles: [evil] }).renderKnowledgeProfile(kb);
   assert.doesNotMatch(html, /<script>|<img src=x>|<b>/);
+});
+
+check("the KB card names the agency's notice system (#502) as plain text with its standing words, esc()'d, never a link", () => {
+  const ns = { state: "OR", agency: "City of Coos Bay", vendor: "<b>vendor</b>", host: "coosbay.vendorportal.example", mailDomain: "vendorportal.example", words: "Verified from www.coosbayor.gov, 2026-12-01", tier: "official" };
+  const html = load({ codeProfiles: [], noticeSystems: [ns] }).renderKnowledgeProfile(kb);
+  const t = text(html);
+  assert.match(t, /Notices come from: b vendor \/b \(coosbay\.vendorportal\.example, mail from vendorportal\.example\) · Verified from www\.coosbayor\.gov, 2026-12-01/);
+  assert.doesNotMatch(html, /<b>vendor/);
+  assert.doesNotMatch(html, /href="[^"]*vendorportal/);
+  assert.doesNotMatch(text(load({ codeProfiles: [], noticeSystems: [{ ...ns, agency: "Coos County" }] }).renderKnowledgeProfile(kb)), /Notices come from/);
 });
 
 console.log(failures === 0 ? "\njurisdictionProposalRender: all checks passed" : `\njurisdictionProposalRender: ${failures} FAILED`);

@@ -4213,6 +4213,53 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
       `);
     },
   },
+  {
+    // v98 (#502; Helm's number: #543 holds v97 and merged first).
+    // Helm renumbers at merge if the queue changes — nothing here depends on the number.
+    version: 98,
+    name: "agency_notice_systems",
+    up: (db) => {
+      // WHICH SYSTEM AN AGENCY'S NOTICES COME FROM (noticeSystems.ts): vendor, vendor host and the
+      // mail domain, read from imported mail's sender domains and link hosts only, never wording. One
+      // row per (state, agency, vendor site). The NOTICE system, kept apart from where to file: no
+      // filing door reads this table. Shared on purpose like the other jurisdiction tables: a fact
+      // about an agency, never a message's words, a name, an address or a path.
+      // verified_by / verified_at: a person's mark, written only by verifyNoticeSystem; an import
+      // never writes such a row. check_*: Keelix's latest read of the agency's own official page for
+      // the host (signal 2 of the two-signal rule; the tier is judged at read, never stored).
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS agency_notice_systems (
+          state TEXT NOT NULL,
+          agency TEXT NOT NULL,
+          agency_key TEXT NOT NULL,
+          site TEXT NOT NULL,
+          vendor TEXT NOT NULL DEFAULT '',
+          host TEXT NOT NULL DEFAULT '',
+          mail_domain TEXT NOT NULL DEFAULT '',
+          notice_count INTEGER NOT NULL DEFAULT 0,
+          mail_count INTEGER NOT NULL DEFAULT 0,
+          hosts_json TEXT NOT NULL DEFAULT '{}',
+          mail_domains_json TEXT NOT NULL DEFAULT '{}',
+          first_seen TEXT NOT NULL DEFAULT '',
+          last_seen TEXT NOT NULL DEFAULT '',
+          source TEXT NOT NULL DEFAULT 'mail',
+          verified_by TEXT NOT NULL DEFAULT '',
+          verified_at TEXT NOT NULL DEFAULT '',
+          check_status TEXT NOT NULL DEFAULT '',
+          check_page_url TEXT NOT NULL DEFAULT '',
+          check_link_url TEXT NOT NULL DEFAULT '',
+          check_quote TEXT NOT NULL DEFAULT '',
+          check_page_sha256 TEXT NOT NULL DEFAULT '',
+          check_detail TEXT NOT NULL DEFAULT '',
+          check_host TEXT NOT NULL DEFAULT '',
+          checked_at TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (state, agency_key, site)
+        )
+      `);
+    },
+  },
 ];
 
 /** v47 was edited in place while #218 was open (Helm's review at 0116f98a): a DB that ran an earlier
