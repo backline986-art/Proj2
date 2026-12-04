@@ -222,8 +222,14 @@ function withheldNumber(project: ProjectRecord, key: string): number | null {
 function statedValues(project: ProjectRecord, sheetText: string, key: ElectricalSizingInputKey): number[] {
   // THE PV OUTPUT OCPD IS STATED BY METHOD (#415): on a supply-side / feeder tap the PV disconnect's
   // fuses are the device the sheets state; "30A/2P PV BREAKER" (the pole count between) is stated too.
+  // A PV INVERTER'S OUTPUT CURRENT is never read off a line that names the battery (#510 S2): the
+  // generic "MAX CONTINUOUS OUTPUT CURRENT" label also heads the ESS inverter's own current, and since
+  // a differing stated value now makes the input a conflict, the battery's 48 A must not read as a
+  // second value for the micros' 1.21 A. The ESS current is its own input (essOnBus).
+  const pvOutput = key === "invOutputW" || key === "pvMicroOutputW";
+  const text = pvOutput ? sheetText.split(/[\n;]|\.(?=\s|$)/).filter((seg) => !ESS_SEGMENT.test(seg)).join(". ") : sheetText;
   return [
-    ...(READERS[key]?.(sheetText) ?? []),
+    ...(READERS[key]?.(text) ?? []),
     ...(key === "pvBreaker" ? statedPvOcpdAmps(sheetText, interconnectionKind(`${project.interconnectionMethod ?? ""}\n${String(project.parserSnapshot?.interco ?? "")}`)) : []),
   ];
 }

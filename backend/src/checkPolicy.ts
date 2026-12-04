@@ -497,6 +497,16 @@ export function policyJudgingDay(filedAt: string | null | undefined): string {
   return /^\d{4}-\d{2}-\d{2}/.test(String(filedAt ?? "")) ? String(filedAt).slice(0, 10) : new Date().toISOString().slice(0, 10);
 }
 
+// #510 S2 TEST SEAM (repository re-exports it): a suite that pins a mechanism built ON TOP of a rule
+// blocker (the vision relax, an override, a learned historical blocker's evidence) may set the live
+// policy aside. Off is the STRICT direction (S2 only ever lowers); it refuses unless the process opted in.
+let policyLive = true;
+export function setCheckPolicyLiveForTests(on: boolean): void {
+  if (process.env.AUTOPILOT_TEST_SEAMS !== "1") throw new Error("setCheckPolicyLiveForTests needs AUTOPILOT_TEST_SEAMS=1 — it is a test seam only.");
+  policyLive = on;
+}
+export function checkPolicyLiveNow(): boolean { return policyLive; }
+
 // ── S2: the function, live on the gate's findings ──────────────────────────────────────────────
 
 const TO_LIVE: Record<PolicySeverity, "blocker" | "warning" | "callout"> = { hold: "blocker", warn: "warning", note: "callout" };

@@ -223,7 +223,7 @@ import { parsePerJobPortalQuestion } from "../../shared/src/perJobQuestions";
 import { normalizeProjectClass, parseProjectClassConfirmation, servicePhaseOf, serviceVoltageOf } from "../../shared/src/projectClass";
 import { projectClassHoldReason, projectClassStatusFor } from "./projectClassHold";
 import { separateCounterFor } from "./ahjRowCitations";
-import { applyPolicyLive, policyEditionsFor, policyJudgingDay, policyLoweredBlockers, policyShadowFor, type PolicyAgencyInput } from "./checkPolicy";
+import { applyPolicyLive, checkPolicyLiveNow, setCheckPolicyLiveForTests, policyEditionsFor, policyJudgingDay, policyLoweredBlockers, policyShadowFor, type PolicyAgencyInput } from "./checkPolicy";
 import { buildPolicyTodos, isSecretField, lowerTodoFindings, missingFormInputs } from "./policyTodos";
 
 // THE ONE SEAM A TEST MAY STUB: the recipe-replay launcher prepareSubmission calls. Everything
@@ -395,11 +395,8 @@ function policyAgencyForProject(db: AppDb, project: ProjectRecord): PolicyAgency
 // a named person's override, the staging refusals) may set the live policy aside so its vehicle stays a
 // blocker. Off is the STRICT direction (S2 only ever lowers), and it refuses unless the process opted
 // in explicitly, like every seam here.
-let checkPolicyLive = true;
-export function setCheckPolicyLiveForTests(on: boolean): void {
-  if (process.env.AUTOPILOT_TEST_SEAMS !== "1") throw new Error("setCheckPolicyLiveForTests needs AUTOPILOT_TEST_SEAMS=1 — it is a test seam only.");
-  checkPolicyLive = on;
-}
+// (The flag lives in checkPolicy.ts so historicalFailures reads the same one.)
+export { setCheckPolicyLiveForTests };
 
 /**
  * #510 S2, THE SEVERITY FUNCTION LIVE (checkPolicy.applyPolicyLive): every judged finding is decided
@@ -413,7 +410,7 @@ export function setCheckPolicyLiveForTests(on: boolean): void {
  * FAILS CLOSED: if the agency cannot be read or the function throws, nothing is lowered.
  */
 function withPolicyLive(report: ReviewerReport, agency: PolicyAgencyInput | null): ReviewerReport {
-  if (!agency || !checkPolicyLive) return report;
+  if (!agency || !checkPolicyLiveNow()) return report;
   const before = report.findings.map((f) => ({ severity: f.severity, policyFrom: f.policyFrom, policy: f.policy }));
   try {
     applyPolicyLive(report.findings, agency);

@@ -27,7 +27,7 @@ import { nowIso } from "./time";
 import { buildApplicationDocumentPackage } from "./applicationDocs";
 import { planSetTextForProject } from "./projectDocuments";
 import { addAuditLog } from "./audit";
-import { decideSeverity } from "./checkPolicy";
+import { checkPolicyLiveNow, decideSeverity } from "./checkPolicy";
 
 type Row = Record<string, unknown>;
 
@@ -153,6 +153,8 @@ const CAUSE_CHECK: Array<[RegExp, string]> = [
 export function learnedCauseSeverity(rootCause: string, requiredAction: string): Pick<HistoricalFailureCause, "severity" | "learnedSeverity" | "causeCheckId"> {
   const words = `${rootCause} ${requiredAction}`;
   const causeCheckId = CAUSE_CHECK.find(([re]) => re.test(words))?.[1];
+  // The test seam (policy set aside) keeps the keywords' own answer, the strict direction.
+  if (!checkPolicyLiveNow()) return /account|meter|one.line|single line|sld|structural|rafter|truss|fire|pathway/i.test(words) ? { severity: "blocker" } : { severity: "warning" };
   if (!causeCheckId) return { severity: "warning" };
   const d = decideSeverity(
     { checkId: "historical.learned-blocker", causeCheckId, outcome: "violated", readings: [], ownSeverity: "hold" },
