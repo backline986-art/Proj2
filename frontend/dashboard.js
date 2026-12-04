@@ -5244,7 +5244,7 @@ function renderSubmitGate() {
   const gate = state.submitGate;
   if (!gate) {
     $("submitGateStatus").textContent = "not synced";
-    $("submitGate").innerHTML = `<p class="muted">Open a project to generate the PermitFlow + NEMflow submit gate.</p>`;
+    $("submitGate").innerHTML = `<p class="muted">Open a project to generate the Permit + NEM submit gate.</p>`;
     $("copySubmitGateBtn").disabled = true;
     // FAIL CLOSED: an un-loaded gate (e.g. the submit-gate fetch rejected and was swallowed by the
     // Promise.allSettled in selectProject) must NOT enable staging. Leaving the button enabled here
@@ -7792,7 +7792,7 @@ function renderProcessMap() {
   const map = state.processMap;
   if (!map) {
     $("processMapStatus").textContent = "not synced";
-    $("processMap").innerHTML = `<p class="muted">Open a project to generate the PermitFlow + NEMflow map.</p>`;
+    $("processMap").innerHTML = `<p class="muted">Open a project to generate the Permit + NEM map.</p>`;
     $("copyProcessMapBtn").disabled = true;
     return;
   }
@@ -11262,7 +11262,7 @@ async function copySubmitGate() {
     showMessage("No submit gate generated yet.", "warning");
     return;
   }
-  await writeClipboardText(text, "PermitFlow + NEMflow submit gate copied.");
+  await writeClipboardText(text, "Permit + NEM submit gate copied.");
 }
 
 async function copyOpsReport() {
@@ -11286,10 +11286,10 @@ async function copyLiveReadiness() {
 async function copyProcessMap() {
   const text = state.processMap?.reportText || "";
   if (!text) {
-    showMessage("No PermitFlow + NEMflow map generated yet.", "warning");
+    showMessage("No Permit + NEM map generated yet.", "warning");
     return;
   }
-  await writeClipboardText(text, "PermitFlow + NEMflow map copied.");
+  await writeClipboardText(text, "Permit + NEM map copied.");
 }
 
 async function copyInstallerPacket() {

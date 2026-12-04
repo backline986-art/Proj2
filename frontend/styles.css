@@ -1624,7 +1624,7 @@ kbd {
   font-size: var(--text-sm);
 }
 
-/* --- Process map: PermitFlow beside NEMflow, which is the comparison the
+/* --- Process map: the permit beside NEM, which is the comparison the
        operator actually makes, rather than one above the other. --- */
 .process-map { display: flex; flex-direction: column; gap: var(--space-3); }
 .process-lanes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: var(--space-3); align-items: start; }
