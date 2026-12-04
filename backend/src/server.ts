@@ -3380,6 +3380,68 @@ app.delete("/api/projects/:id/filing-email", asyncHandler(async (req, res) => {
   addAuditLog(db, projectId, "human", by, "filing_email.withdrawn", { track, authority: authority.name, kind: authority.kind });
   res.json({ track, authority, record: null, usable: false });
 }));
+// AGENCY FOLLOW-UPS (owner 2026-12-04): a status-check email to the agency when a review runs past
+// its expected time (reviewFollowups.ts). Not a filing and never a status change.
+//   GET    /api/review-followups  every filing in review for the caller's org and where its follow-up
+//          stands. A read. A new top-level path: tenant-scoped (reqOrgFilter), declared in routeScope.test.
+//   PUT    .../review-followups/contact  a NAMED PERSON verifies where the track's agency answers status
+//          questions (address in the words of the agency's own page). The only writer of that address.
+//   DELETE .../review-followups/contact?track=  a named person withdraws it.
+//   POST   .../review-followups/send  a named person sends the follow-up that is DUE now: every rule
+//          the automatic send keeps still holds (verified address, client switch, one per interval).
+app.get("/api/review-followups", asyncHandler(async (req, res) => {
+  const { reviewFollowupQueue, followupAutoSendOn, followupGraceDays, followupIntervalDays, followupMaxPerFiling } = await import("./reviewFollowups");
+  const { smtpConfigured } = await import("./clientNotifier");
+  res.json({
+    items: reviewFollowupQueue(db, reqOrgFilter(db, req)),
+    settings: { autoSend: followupAutoSendOn(), smtp: smtpConfigured(), graceDays: followupGraceDays(), intervalDays: followupIntervalDays(), maxPerFiling: followupMaxPerFiling() },
+  });
+}));
+app.put("/api/projects/:id/review-followups/contact", asyncHandler(async (req, res) => {
+  const fe = await import("./filingEmail");
+  const rf = await import("./reviewFollowups");
+  const { isConfirmingPerson } = await import("./feeConfirm");
+  const projectId = String(req.params.id);
+  const { project } = getProjectDetail(db, projectId);
+  const track = filingEmailTrack(req.body?.track);
+  const verifiedBy = namedPersonDecider(req, "verifiedBy",
+    "Sign in to verify an agency's status address.",
+    "Name the person verifying: an agency's status address is verified by a named person.", isConfirmingPerson);
+  const authority = fe.authorityForTrack(project, track);
+  if (!authority) throw new HttpError(400, track === "nem" ? "The project names no utility." : "The project names no AHJ for this track.");
+  const r = rf.setFollowupContact(db, authority, { address: String(req.body?.address ?? ""), sourceUrl: String(req.body?.sourceUrl ?? ""), quote: String(req.body?.quote ?? "") }, verifiedBy);
+  if (!r.saved) throw new HttpError(400, r.reason, { problems: r.problems });
+  addAuditLog(db, projectId, "human", verifiedBy, "review_followup.contact_verified", { track, authority: authority.name, kind: authority.kind, address: r.record?.address, sourceUrl: r.record?.sourceUrl });
+  res.json({ track, authority, record: r.record });
+}));
+app.delete("/api/projects/:id/review-followups/contact", asyncHandler(async (req, res) => {
+  const fe = await import("./filingEmail");
+  const rf = await import("./reviewFollowups");
+  const { isConfirmingPerson } = await import("./feeConfirm");
+  const projectId = String(req.params.id);
+  const { project } = getProjectDetail(db, projectId);
+  const track = filingEmailTrack(req.query.track ?? req.body?.track);
+  const by = namedPersonDecider(req, "verifiedBy",
+    "Sign in to withdraw an agency's status address.",
+    "Name the person withdrawing an agency's status address.", isConfirmingPerson);
+  const authority = fe.authorityForTrack(project, track);
+  if (!authority || !rf.clearFollowupContact(db, authority)) throw new HttpError(404, "No status address is on file for this track's agency.");
+  addAuditLog(db, projectId, "human", by, "review_followup.contact_withdrawn", { track, authority: authority.name, kind: authority.kind });
+  res.json({ track, authority, record: null });
+}));
+app.post("/api/projects/:id/review-followups/send", asyncHandler(async (req, res) => {
+  const rf = await import("./reviewFollowups");
+  const { isConfirmingPerson } = await import("./feeConfirm");
+  const projectId = String(req.params.id);
+  getProjectDetail(db, projectId);
+  const track = filingEmailTrack(req.body?.track);
+  const by = namedPersonDecider(req, "decidedBy",
+    "Sign in to send an agency follow-up.",
+    "Name the person sending: an agency follow-up is sent by a named person.", isConfirmingPerson);
+  const r = await rf.sendReviewFollowup(db, projectId, track, { by: { kind: "person", name: by } });
+  if (r.status === "refused") throw new HttpError(409, r.reason);
+  res.status(r.sent ? 200 : 502).json(r);
+}));
 app.get("/api/projects/:id/filing-email/drafts/:sendId/eml", asyncHandler(async (req, res) => {
   const fe = await import("./filingEmail");
   const { project } = getProjectDetail(db, String(req.params.id));

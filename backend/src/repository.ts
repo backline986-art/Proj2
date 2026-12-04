@@ -2532,7 +2532,7 @@ export function getProjectHandoffPacket(db: AppDb, projectId: string): ProjectHa
         `Utility/AHJ: ${[project.utility || "Utility missing", project.ahj || "AHJ missing"].join(" / ")}`,
         `System: ${project.systemSizeDcKw ?? "?"} kW DC / ${project.systemSizeAcKw ?? "?"} kW AC`,
         // Per-track state, not the lane rollup (trackStateSummary): "fee due", never "waiting".
-        (() => { const w = trackStateSummary(getSubmittalTracks(db, project)); return `PermitFlow: ${w.permit} | NEMflow: ${w.nem}`; })(),
+        (() => { const w = trackStateSummary(getSubmittalTracks(db, project)); return `Permit: ${w.permit} | NEM: ${w.nem}`; })(),
       ],
     }),
     handoffSection({
@@ -3210,7 +3210,7 @@ function processLane(input: Omit<ProjectProcessLane, "status" | "currentStep" | 
  * WHERE EACH FILING STANDS, in words — the per-track state (getSubmittalTracks: isTrackDone and
  * the latest reading per target), never the process lanes' rollup. The lane rollup reads
  * "waiting" whenever any step waits (a portal run awaiting its human submit, a checklist gap), so
- * the summary said "PermitFlow waiting" while the building permit was ready_for_issue (demo:
+ * the summary said "Permit waiting" while the building permit was ready_for_issue (demo:
  * Walt Brennan). ready_for_issue is "fee due" — a person still has to pay — never "waiting" and
  * never "issued". Several permit tracks are named one by one.
  */
@@ -3232,7 +3232,7 @@ export function trackStateSummary(tracks: readonly Pick<SubmittalTrack, "type" |
 
 function renderProcessMapText(report: Omit<ProjectProcessMap, "reportText">): string {
   return [
-    `PermitFlow + NEMflow Map - ${new Date(report.generatedAt).toLocaleString()}`,
+    `Permit + NEM Map - ${new Date(report.generatedAt).toLocaleString()}`,
     report.headline,
     "",
     `Next action: ${report.nextAction}`,
@@ -3378,7 +3378,7 @@ function projectProcessMapOnce(db: AppDb, projectId: string): ProjectProcessMap 
 
   const permitLane = processLane({
     key: "permit",
-    title: "PermitFlow",
+    title: "Permit",
     summary: "AHJ permit path from requirements through issuance.",
     steps: [
       processStep({
@@ -3450,7 +3450,7 @@ function projectProcessMapOnce(db: AppDb, projectId: string): ProjectProcessMap 
 
   const nemLane = processLane({
     key: "nem",
-    title: "NEMflow",
+    title: "NEM",
     summary: "Utility interconnection path from account proof through PTO.",
     steps: [
       processStep({
@@ -3585,7 +3585,7 @@ function projectProcessMapOnce(db: AppDb, projectId: string): ProjectProcessMap 
     || closeoutLane;
   const generatedAt = nowIso();
   const trackWords = trackStateSummary(getSubmittalTracks(db, project));
-  const headline = `PermitFlow ${trackWords.permit}; NEMflow ${trackWords.nem}; overall ${status.replaceAll("_", " ")}.`;
+  const headline = `Permit ${trackWords.permit}; NEM ${trackWords.nem}; overall ${status.replaceAll("_", " ")}.`;
   const baseReport: Omit<ProjectProcessMap, "reportText"> = {
     projectId,
     generatedAt,
@@ -3797,7 +3797,7 @@ function installerActionPacketOnce(db: AppDb, projectId: string): InstallerActio
         ask: step.nextAction,
         why: step.summary,
         ownerRole: step.ownerRole,
-        dueBefore: lane.key === "nem" ? "Before NEMflow can advance" : "Before PermitFlow can advance",
+        dueBefore: lane.key === "nem" ? "Before the NEM application can advance" : "Before the permit can advance",
         evidence: step.evidence,
         source: step.source,
         relatedId: step.id,
@@ -3908,7 +3908,7 @@ function submitGateCheck(input: SubmitGateCheck): SubmitGateCheck {
 
 function renderSubmitGateReportText(report: Omit<SubmitGateReport, "reportText">): string {
   return [
-    `PermitFlow + NEMflow Submit Gate - ${new Date(report.generatedAt).toLocaleString()}`,
+    `Permit + NEM Submit Gate - ${new Date(report.generatedAt).toLocaleString()}`,
     report.headline,
     "",
     `Decision: ${report.decision.replaceAll("_", " ")}`,
@@ -4099,7 +4099,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
       // the wait), while every permit filing proceeds. The reviewer report carries it as a note.
       status: missingCritical.length || waitingOnBill.length ? "blocker" : "pass",
       ownerRole: "Intake Coordinator",
-      requirement: "Homeowner, service address, AHJ, utility, account, meter, system size, and interconnection method must be captured before PermitFlow or NEMflow staging.",
+      requirement: "Homeowner, service address, AHJ, utility, account, meter, system size, and interconnection method must be captured before permit or NEM staging.",
       evidence: [
         // The wait first: the evidence is capped at six lines and nine "captured" lines follow.
         ...(waitingOnBill.length ? [`Waiting on the customer's utility bill: ${waitingOnBill.join(", ")} (read from the bill; needed for the NEM application only)`] : []),
@@ -4251,7 +4251,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
     }),
     submitGateCheck({
       id: "permit-requirements",
-      title: "PermitFlow reviewer and history check",
+      title: "Permit reviewer and history check",
       lane: "permit",
       // Only REAL AHJ reviewer blockers and blocker-severity historical patterns gate
       // staging — matching the actual prepareSubmission() guard, which reads the same
@@ -4268,7 +4268,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
         ...blockedPermitSteps.slice(0, 3).map((step) => `${step.label}: ${step.nextAction}`),
         ...reviewerWarnings.slice(0, 2).map((finding) => `Warning: ${finding.title}`),
       ],
-      nextAction: reviewerBlockers.length || learnedHistoricalBlockers.length ? "Clear AHJ blocker callouts and learned historical gaps before staging." : reviewerWarnings.length || historicalMissing.length || blockedPermitSteps.length ? "Confirm warnings and checklist gaps with evidence." : "PermitFlow requirements are clear.",
+      nextAction: reviewerBlockers.length || learnedHistoricalBlockers.length ? "Clear AHJ blocker callouts and learned historical gaps before staging." : reviewerWarnings.length || historicalMissing.length || blockedPermitSteps.length ? "Confirm warnings and checklist gaps with evidence." : "Permit requirements are clear.",
       source: "requirements.reviewer.history",
       // Each finding holds only the filings it is about (gateScope.findingHoldScope: a structural
       // conflict holds the building permit, not the utility's application nor the separate
@@ -4368,7 +4368,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
     }),
     submitGateCheck({
       id: "nem-preflight",
-      title: "NEMflow preflight",
+      title: "NEM preflight",
       lane: "nem",
       // WARNING, not a staging blocker: prepareSubmission() does not enforce NEM evidence topics
       // (account/meter/SLD/inverter proof) — for a real NEM stage it enforces the account/meter
@@ -4377,7 +4377,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
       // as a warning so the operator verifies NEM evidence before the human final submit.
       status: nemEvidenceMissing.length || blockedNemSteps.length || openNemCorrections.length ? "warning" : !utilityEvidenceOk || accountEvidence.confidence === "medium" || meterEvidence.confidence === "medium" || waitingNemSteps.length ? "warning" : "pass",
       ownerRole: "NEM Ops",
-      requirement: "NEMflow must have utility, account holder/address proof, meter proof, one-line/SLD, inverter settings/specs, and no open utility correction before utility staging.",
+      requirement: "The NEM application must have utility, account holder/address proof, meter proof, one-line/SLD, inverter settings/specs, and no open utility correction before utility staging.",
       evidence: [
         `Utility: ${project.utility || "missing"}`,
         `Interconnection: ${project.interconnectionMethod || "missing"}`,
@@ -4388,7 +4388,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
         ...evidenceLines(inverterEvidence).slice(0, 2),
         ...blockedNemSteps.slice(0, 3).map((step) => `${step.label}: ${step.nextAction}`),
       ],
-      nextAction: nemEvidenceMissing.length || blockedNemSteps.length || openNemCorrections.length ? "Resolve NEM account/meter/equipment evidence and open utility corrections before staging." : !utilityEvidenceOk || waitingNemSteps.length ? "Human-verify medium-confidence NEM evidence and update utility tracking." : "NEMflow preflight is clear.",
+      nextAction: nemEvidenceMissing.length || blockedNemSteps.length || openNemCorrections.length ? "Resolve NEM account/meter/equipment evidence and open utility corrections before staging." : !utilityEvidenceOk || waitingNemSteps.length ? "Human-verify medium-confidence NEM evidence and update utility tracking." : "NEM preflight is clear.",
       source: "utility.nem.preflight",
     }),
     submitGateCheck({
@@ -4432,7 +4432,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
       lane: "portal",
       status: process.env.SESSION_ENCRYPTION_KEY || stagedRun || submittedOrBeyond ? "pass" : "warning",
       ownerRole: "Submission Specialist",
-      requirement: "Automation may stage PermitFlow/NEMflow only to the final review screen. A human must verify the portal preview, attachment list, fees, acknowledgements, and final packet before manually submitting.",
+      requirement: "Automation may stage the permit and NEM applications only to the final review screen. A human must verify the portal preview, attachment list, fees, acknowledgements, and final packet before manually submitting.",
       evidence: [
         stagedRun ? `Portal run ${stagedRun.id}: awaiting human submit` : "No staged portal run awaiting human submit",
         reviewerReport.finalSubmitGate.mustShowAhjPreviewWindow ? "Reviewer gate requires visible AHJ/utility preview or internal final review packet." : "Reviewer gate still requires human final review.",
@@ -4491,7 +4491,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
       ? `Staged at final review: ${warningCount} warning(s), human submit required.`
       : decision === "submitted_tracking"
         ? `Submitted/tracking: ${blockerCount} blocker(s), ${warningCount} warning(s), ${passCount} pass check(s).`
-        : `Ready to stage PermitFlow + NEMflow: ${warningCount} warning(s) to verify.`;
+        : `Ready to stage the permit and NEM applications: ${warningCount} warning(s) to verify.`;
   const manualSubmitChecklist = [
     "Open the AHJ/utility portal preview or internal final review packet before any legal submit.",
     "Verify homeowner, service address, AHJ, utility, account number, meter number, DC/AC size, interconnection method, and equipment.",

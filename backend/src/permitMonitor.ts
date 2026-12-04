@@ -476,7 +476,7 @@ export function powerClerkStageOf(rawStatusText: string): string {
 // passed final inspection is uploaded later, then PTO (which Keelix does not do).
 //
 // So the meaning is a per-utility RECORD on the utility's filing row (utility_filing_lookups
-// .stage_meanings_json, migration v100; utilityStageMeanings.ts), written only by a NAMED PERSON:
+// .stage_meanings_json, migration v101; utilityStageMeanings.ts), written only by a NAMED PERSON:
 // the stage as the utility prints it, and that it means "approved, clear to build". This module
 // takes the records in hand (it reads no database) and acts on one only when it is a person's
 // (stageMeaningUsable) and names THIS stage exactly (stageKey: case, spacing, "&"/"and" and the

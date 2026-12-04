@@ -4040,6 +4040,11 @@ function renderProjectClass() {
   const project = detail.project;
   const cs = detail.classStatus;
   if (!project || !cs) { panel.hidden = true; state.projectClassFor = null; return; }
+  // Every job is residential for now (owner, 2026-12-04): an ordinary residential job shows no
+  // class picker. The panel appears only when the class actually holds the job — set commercial,
+  // or its evidence says "probably commercial" — because then a person must confirm it here
+  // before automation will touch it. The hold itself is unchanged (classStatus is server-owned).
+  if (cs.projectClass !== "commercial" && !cs.held) { panel.hidden = true; state.projectClassFor = null; return; }
   panel.hidden = false;
   const summary = $("projectClassSummary");
   const list = $("projectClassSignals");
@@ -5245,7 +5250,7 @@ function renderSubmitGate() {
   const gate = state.submitGate;
   if (!gate) {
     $("submitGateStatus").textContent = "not synced";
-    $("submitGate").innerHTML = `<p class="muted">Open a project to generate the PermitFlow + NEMflow submit gate.</p>`;
+    $("submitGate").innerHTML = `<p class="muted">Open a project to generate the Permit + NEM submit gate.</p>`;
     $("copySubmitGateBtn").disabled = true;
     // FAIL CLOSED: an un-loaded gate (e.g. the submit-gate fetch rejected and was swallowed by the
     // Promise.allSettled in selectProject) must NOT enable staging. Leaving the button enabled here
@@ -5621,6 +5626,73 @@ async function openGoLive() {
   $("goLiveModal").hidden = false;
   $("goLiveBody").innerHTML = `<p class="muted">Loading…</p>`;
   await loadGoLive();
+}
+// AGENCY FOLLOW-UPS (owner, 2026-12-04): GET /api/review-followups, a read, rendered by
+// review-followups.js. Verify / Withdraw a status address and Send now each ask the named-person confirm
+// first (sign-in off: the person's name), then re-read the list.
+async function loadFollowups() {
+  const body = $("followupsBody");
+  const RF = window.ReviewFollowups;
+  if (!body || !RF) return;
+  let data;
+  try {
+    data = await api("/api/review-followups");
+  } catch (err) {
+    body.innerHTML = `<p class="muted">Agency follow-ups did not load: ${esc(err.message)}</p>`;
+    return;
+  }
+  body.innerHTML = RF.render(data);
+  const target = (btn) => ({ projectId: btn.dataset.rfProject, track: btn.dataset.rfTrack });
+  body.querySelectorAll("button[data-rf-verify]").forEach((btn) => btn.addEventListener("click", async () => {
+    const { projectId, track } = target(btn);
+    const form = btn.closest(".rf-contact-form");
+    const field = (k) => (form?.querySelector(`[data-rf-field="${k}"]`)?.value || "").trim();
+    const payload = { track, address: field("address"), sourceUrl: field("sourceUrl"), quote: field("quote") };
+    const auth = await authForDecision();
+    const verifiedBy = namedPersonConsent(auth, `Verify that the agency answers status questions at ${payload.address}?\n\nKeelix will email follow-ups for overdue reviews to this address.`, "verified this address", "a status address is verified by a named person");
+    if (verifiedBy == null) return;
+    btn.disabled = true;
+    try {
+      await api(`/api/projects/${encodeURIComponent(projectId)}/review-followups/contact`, { method: "PUT", body: JSON.stringify(verifiedBy ? { ...payload, verifiedBy } : payload) });
+      showMessage("Status address verified.", "info");
+    } catch (err) {
+      btn.disabled = false;
+      showMessage(`Verify failed: ${err.message}`, "error");
+      return;
+    }
+    await loadFollowups();
+  }));
+  body.querySelectorAll("button[data-rf-withdraw]").forEach((btn) => btn.addEventListener("click", async () => {
+    const { projectId, track } = target(btn);
+    const auth = await authForDecision();
+    const verifiedBy = namedPersonConsent(auth, "Withdraw this agency's status address? No follow-up goes to it until a person verifies one again.", "withdrew this address", "a status address is withdrawn by a named person");
+    if (verifiedBy == null) return;
+    try {
+      await api(`/api/projects/${encodeURIComponent(projectId)}/review-followups/contact?track=${encodeURIComponent(track)}`, { method: "DELETE", body: JSON.stringify(verifiedBy ? { verifiedBy } : {}) });
+    } catch (err) { showMessage(`Withdraw failed: ${err.message}`, "error"); return; }
+    await loadFollowups();
+  }));
+  body.querySelectorAll("button[data-rf-send]").forEach((btn) => btn.addEventListener("click", async () => {
+    const { projectId, track } = target(btn);
+    const auth = await authForDecision();
+    const decidedBy = namedPersonConsent(auth, "Send the status-check email to the agency now?", "sent this follow-up", "a follow-up is sent by a named person");
+    if (decidedBy == null) return;
+    btn.disabled = true;
+    try {
+      const r = await api(`/api/projects/${encodeURIComponent(projectId)}/review-followups/send`, { method: "POST", body: JSON.stringify(decidedBy ? { track, decidedBy } : { track }) });
+      showMessage(r.reason || "Follow-up sent.", r.sent ? "info" : "error");
+    } catch (err) {
+      showMessage(`Send failed: ${err.message}`, "error");
+    }
+    await loadFollowups();
+  }));
+  body.querySelectorAll('a[href^="#/project/"]').forEach((a) => a.addEventListener("click", () => { $("followupsModal").hidden = true; }));
+  if (window.lucide) window.lucide.createIcons();
+}
+async function openFollowups() {
+  $("followupsModal").hidden = false;
+  $("followupsBody").innerHTML = `<p class="muted">Loading…</p>`;
+  await loadFollowups();
 }
 async function openDestinationQueue() {
   $("destQueueModal").hidden = false;
@@ -7793,7 +7865,7 @@ function renderProcessMap() {
   const map = state.processMap;
   if (!map) {
     $("processMapStatus").textContent = "not synced";
-    $("processMap").innerHTML = `<p class="muted">Open a project to generate the PermitFlow + NEMflow map.</p>`;
+    $("processMap").innerHTML = `<p class="muted">Open a project to generate the Permit + NEM map.</p>`;
     $("copyProcessMapBtn").disabled = true;
     return;
   }
@@ -11317,7 +11389,7 @@ async function copySubmitGate() {
     showMessage("No submit gate generated yet.", "warning");
     return;
   }
-  await writeClipboardText(text, "PermitFlow + NEMflow submit gate copied.");
+  await writeClipboardText(text, "Permit + NEM submit gate copied.");
 }
 
 async function copyOpsReport() {
@@ -11341,10 +11413,10 @@ async function copyLiveReadiness() {
 async function copyProcessMap() {
   const text = state.processMap?.reportText || "";
   if (!text) {
-    showMessage("No PermitFlow + NEMflow map generated yet.", "warning");
+    showMessage("No Permit + NEM map generated yet.", "warning");
     return;
   }
-  await writeClipboardText(text, "PermitFlow + NEMflow map copied.");
+  await writeClipboardText(text, "Permit + NEM map copied.");
 }
 
 async function copyInstallerPacket() {
@@ -12387,7 +12459,7 @@ async function loadJobDrops() {
 // ----- Clients & contractor licensing -----
 const CLIENT_TEXT_FIELDS = [
   "companyName", "legalBusinessName", "dba", "contactName", "contactEmail", "phone", "billingStatus", "billingMode", "serviceFeeUsd", "serviceFeePermitUsd", "serviceFeeNemUsd", "pricingTier", "feeLimitUsd",
-  "requestLinksAutoSend", "handoffAutoSend", "intakeTag", "intakeSenders",
+  "requestLinksAutoSend", "handoffAutoSend", "agencyFollowups", "intakeTag", "intakeSenders",
   "ccbLicenseNumber", "ccbExpiration", "electricalLicenseNumber", "metroCityLicenseNumber",
   "electricalSupervisorName", "electricianLicenseNumber", "installerCertifications",
   "ein", "bondCarrier", "insuranceCarrier", "businessAddress", "businessCity", "businessState",
@@ -14748,6 +14820,10 @@ function closeKpiModal() { $("kpiModal").hidden = true; }
 
 $("openKpiBtn").addEventListener("click", openKpiModal);
 $("openDestQueueBtn").addEventListener("click", openDestinationQueue);
+$("openFollowupsBtn").addEventListener("click", openFollowups);
+$("closeFollowupsBtn").addEventListener("click", () => { $("followupsModal").hidden = true; });
+$("refreshFollowupsBtn").addEventListener("click", loadFollowups);
+$("followupsModal").addEventListener("click", (e) => { if (e.target.id === "followupsModal") $("followupsModal").hidden = true; });
 $("closeDestQueueBtn").addEventListener("click", () => { $("destQueueModal").hidden = true; });
 $("refreshDestQueueBtn").addEventListener("click", loadDestinationQueue);
 $("destQueueModal").addEventListener("click", (e) => { if (e.target.id === "destQueueModal") $("destQueueModal").hidden = true; });
@@ -14955,7 +15031,7 @@ connectSse();
 // shortcuts (Esc and Ctrl/Cmd+K still work) so normal data entry is unaffected.
 // ---------------------------------------------------------------------------
 (function installKeyboardShortcuts() {
-  const MODAL_IDS = ["portalLoginsModal", "knowledgeModal", "customersModal", "clientsModal", "usersModal", "kpiModal", "destQueueModal", "goLiveModal"];
+  const MODAL_IDS = ["portalLoginsModal", "knowledgeModal", "customersModal", "clientsModal", "usersModal", "kpiModal", "destQueueModal", "followupsModal", "goLiveModal"];
   const MODAL_CLOSERS = {
     knowledgeModal: () => $("closeKnowledgeBtn")?.click(),
     customersModal: () => $("closeCustomersBtn")?.click(),
@@ -14963,6 +15039,7 @@ connectSse();
     usersModal: () => $("closeUsersBtn")?.click(),
     kpiModal: () => $("closeKpiBtn")?.click(),
     destQueueModal: () => $("closeDestQueueBtn")?.click(),
+    followupsModal: () => $("closeFollowupsBtn")?.click(),
     goLiveModal: () => $("closeGoLiveBtn")?.click(),
     portalLoginsModal: () => $("closePortalLoginsBtn")?.click(),
   };

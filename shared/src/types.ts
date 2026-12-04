@@ -244,6 +244,10 @@ export interface ClientRecord {
   /** The installer handoff packet (#491): '' = the server emails it to updatesInbox when a job
    *  reaches handoff_ready; 'off' = staff send it by hand from the project page. */
   handoffAutoSend: string;
+  /** Status-check emails to an agency whose review ran past its expected time (reviewFollowups.ts):
+   *  '' = Keelix sends them on its own (to a person-verified agency address only); 'off' = never,
+   *  not even from the staff button. Clients on file when v100 ran start 'off'. */
+  agencyFollowups: string;
   /** Who receives OUR invoices — a third address again: the AHJ's correspondent, the
    *  operations inbox and accounts payable are rarely one person. */
   billingContactEmail: string;
@@ -6110,4 +6114,35 @@ export interface StagedReviewView {
   fieldReport: StagedReviewFieldReportRow[];
   attachments: Array<{ name: string; docType: string; listed: boolean }>;
   sections: Array<{ step: string; items: number; unreadable: string }>;
+}
+
+/** One filing in review, as the agency follow-up list shows it (backend reviewFollowups.ts). */
+export interface ReviewFollowupItem {
+  projectId: string;
+  /** "Owner, 12 Elm St" — staff view. */
+  jobLabel: string;
+  clientId: string;
+  clientName: string;
+  track: SubmittalTrackType;
+  trackLabel: string;
+  authority: { kind: "utility" | "ahj"; name: string; state: string; profileKey: string } | null;
+  /** The record number the email quotes ("" when none was captured). */
+  recordNumber: string;
+  /** When the review clock started: the filing, or the close of the last correction round after it. */
+  clockStart: string;
+  daysInReview: number;
+  /** The expected review time this follow-up waits on, and where it comes from. Null = none known:
+   *  Keelix never follows up on a guess (a prior from other agencies is never used). */
+  expected: { days: number; basis: "own" | "agency_stated" | "both"; label: string } | null;
+  graceDays: number;
+  /** When the next follow-up is (or was) due; null with no expected time or once the cap is reached. */
+  dueAt: string | null;
+  state: "waiting" | "due" | "max_reached" | "not_followed";
+  /** Why it will not (or cannot) send now, in plain words. Empty when it would send. */
+  blockers: string[];
+  /** The person-verified status address, when one is on file and usable. */
+  contact: { address: string; verifiedBy: string; verifiedAt: string; sourceUrl: string } | null;
+  /** A pre-fill for the person to confirm: the agency's verified filing-email record. Never used on its own. */
+  suggestedContact: { address: string; sourceUrl: string; quote: string; from: "filing_email" } | null;
+  sends: Array<{ id: string; sequence: number; status: string; recipient: string; sentBy: string; createdAt: string; sentAt: string | null; detail: string }>;
 }
