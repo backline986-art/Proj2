@@ -426,13 +426,17 @@ export function decideSeverity(finding: PolicyFindingInput, agency: PolicyAgency
 
 // ── S2: the agency's editions, family by family ─────────────────────────────────────────────────
 
+/** An edition's OWN year ("2023" of ORSC 2023), for ordering a family's rows; 0 when none. */
+const ownEditionYear = (v: unknown): number => Number(String(v ?? "").match(/\b(?:19|20)\d{2}\b/)?.[0] ?? 0);
+
 /**
  * THE ONE EDITION RESOLVER (#510 S2) the live policy reads: every edition of every family on the
  * agency's code profile that is in effect on the judging day, each with the tier of the LAYER that
  * supplied it (designCriteria.adoptedEditionTier — never the merged row confidence) and its dates.
  * Which editions are in effect is codeFamilies.editionsInEffect's answer, the same one the code-basis
- * check reads (#512 / #535): an older edition counts while its successor's mandatory date is not
- * recorded or has not passed (a phase-in, R8), and a newer edition not yet effective does not count.
+ * check reads (#512 / #535), WIDENED by R8 below: an older edition counts while its successor's
+ * mandatory date is not recorded or has not passed (a phase-in, or an end not on file), and a newer
+ * edition not yet effective does not count.
  *
  * - An undated edition carries no effectiveDate: R6 warns on it unless it is its family's only
  *   edition on file and person-verified (design R6's one exception; an undated newer edition beside
@@ -472,11 +476,55 @@ export function policyEditionsFor(profile: JurisdictionCodeProfile | null | unde
         ...(mapped !== undefined ? { mappedSections: mapped } : {}),
       });
     }
+    // R8 (#512): AN OLDER EDITION STAYS IN EFFECT UNTIL ITS SUCCESSOR'S MANDATORY DATE IS RECORDED AND
+    // HAS PASSED. The window above answers "in_effect" with the current edition alone when the current
+    // edition carries no mandatory date (sunset "not_recorded"): the code-basis rule reads that as "end
+    // unknown, warn", and so must the policy. Walk back from the current edition: while the newer
+    // edition's mandatory date is not recorded-and-passed, the edition it replaces (its own
+    // previousEdition, else the next older row of the family by its OWN edition year — never an undated
+    // row by its missing date, critique 11) is in effect too, with no date of its own. Each must then
+    // carry the cite (R6), so a cite its edition lacks (NEC 2014 has no Art. 706) warns "cite not mapped".
+    // A recorded phase-in whose previous edition is not on file at all adds an edition of unknown year:
+    // which numbers it prints is unknown, so nothing holds on it.
+    if (current) {
+      const included = new Set(out.filter((e) => e.family === family).map((e) => `${e.code}|${String(e.edition).trim()}`));
+      const visited = new Set<CodeEdition>();
+      let link: CodeEdition | undefined = current;
+      while (link && !visited.has(link)) {
+        visited.add(link);
+        const newer: CodeEdition = link;
+        const mandatory = /^\d{4}-\d{2}-\d{2}/.test(String(newer.mandatoryDate ?? "")) ? String(newer.mandatoryDate).slice(0, 10) : "";
+        if (mandatory && mandatory <= judgingDay) break;
+        const newerYear = ownEditionYear(newer.edition);
+        const named = String(newer.previousEdition ?? "").trim();
+        const older = named
+          ? entries.find((o) => o.code === newer.code && String(o.edition).trim() === named)
+          : entries.filter((o) => o !== newer && ownEditionYear(o.edition) > 0 && ownEditionYear(o.edition) < newerYear)
+            .sort((a, b) => ownEditionYear(b.edition) - ownEditionYear(a.edition))[0];
+        if (!older && !named) {
+          if (newer === current && mandatory && window.status === "phase_in" && !window.allowed.some((a) => a.role === "previous")) {
+            out.push({ family, year: "", tier: adoptedEditionTier(profile, current, family), code: current.code, edition: "previous edition (not on file)", effectiveDate: null, dated: true, onlyEditionOnFile: false });
+          }
+          break;
+        }
+        const prevEntry: CodeEdition = older ?? { ...newer, edition: named, previousEdition: undefined, basedOn: undefined, title: undefined, effectiveDate: undefined, mandatoryDate: undefined };
+        const key = `${prevEntry.code}|${String(prevEntry.edition).trim()}`;
+        if (!included.has(key)) {
+          included.add(key);
+          const mapped = stateCodeSectionsSameAsModel(prevEntry, family);
+          out.push({
+            family, year: policyModelYear(prevEntry), tier: adoptedEditionTier(profile, older ?? newer, family), code: prevEntry.code, edition: String(prevEntry.edition),
+            effectiveDate: null, dated: true, onlyEditionOnFile: false, ...(mapped !== undefined ? { mappedSections: mapped } : {}),
+          });
+        }
+        link = older;
+      }
+    }
     // AN UNDATED NEWER EDITION (critique 11): the window above reads the dated entries first, so an
     // undated entry beside a dated older one is ignored there, and a hold would print the older
     // edition's number while the newer one may already be in effect. It counts as in effect here,
     // with no date, so R6 warns ("no recorded effective date") until its date is recorded.
-    const inWindow = new Set(window.allowed.map((a) => `${a.code}|${String(a.edition).trim()}`));
+    const inWindow = new Set([...window.allowed.map((a) => `${a.code}|${String(a.edition).trim()}`), ...out.filter((e) => e.family === family).map((e) => `${e.code}|${String(e.edition).trim()}`)]);
     const newest = Math.max(0, ...out.filter((e) => e.family === family).map((e) => Number(e.year) || 0));
     for (const e of entries) {
       if (inWindow.has(`${e.code}|${String(e.edition).trim()}`) || String(e.effectiveDate ?? "").trim()) continue;

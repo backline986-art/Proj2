@@ -143,6 +143,42 @@ await check("(E4) MUST-EXCLUDE: an ESS limit under NEC 2014 (no Article 706) war
   assert.equal(ok.severity, "hold", "positive control: NEC 2020 706 holds");
 });
 
+// ── (E4b)..(E4f) R8 from a SAVED profile: an older edition whose end is not on file stays in effect ──
+const ESS = { id: "city.ess.unit-rating-over", severity: "blocker", policyFacts: dc.ruleBarFacts(true) } as unknown as ReviewerFinding;
+function savedEditions(ahj: string, codes: CodeEdition[]) {
+  saveVerified(profile("ZZ", ahj, codes));
+  return policy.policyEditionsFor(cp.getCodeProfile(db, { state: "ZZ", ahj }), "2026-12-03");
+}
+await check("(E4b) MUST-EXCLUDE (R8): NEC 2014 dated beside a NEC 2020 with NO mandatory date keeps 2014 in effect: the ESS limit warns \"cite not mapped\"", () => {
+  const editions = savedEditions("Endville", [NEC("2014", "2016-01-01"), NEC("2020", "2021-01-01")]);
+  assert.deepEqual(editions.filter((e) => e.family === "electrical").map((e) => e.year).sort(), ["2014", "2020"], JSON.stringify(editions));
+  const d = policy.decideFinding(ESS, "hold", { profileKey: "", editions, judgingDay: "2026-12-03" });
+  assert.deepEqual([d.severity, d.rule], ["warn", "R6"], JSON.stringify(d));
+  assert.match(d.reason, /cite not mapped for NEC 2014/);
+});
+await check("(E4c) MUST-EXCLUDE (R8): the same with the older edition recorded only as previousEdition", () => {
+  const editions = savedEditions("Prevville", [{ ...NEC("2020", "2021-01-01"), previousEdition: "2014" }]);
+  const d = policy.decideFinding(ESS, "hold", { profileKey: "", editions, judgingDay: "2026-12-03" });
+  assert.deepEqual([d.severity, d.rule], ["warn", "R6"], JSON.stringify(editions));
+  assert.match(d.reason, /cite not mapped for NEC 2014/);
+});
+await check("(E4d) MUST-EXCLUDE (R8): a recorded phase-in whose previous edition is not on file never holds", () => {
+  const editions = savedEditions("Phaseville", [{ ...NEC("2020", "2026-01-01"), mandatoryDate: "2027-01-01" }]);
+  const d = policy.decideFinding(ESS, "hold", { profileKey: "", editions, judgingDay: "2026-12-03" });
+  assert.equal(d.severity, "warn", JSON.stringify(editions));
+});
+await check("(E4e) MUST-PASS (R8): a successor's mandatory date recorded and passed drops the older edition: the ESS limit holds", () => {
+  const editions = savedEditions("Cutoffville", [NEC("2014", "2016-01-01"), { ...NEC("2020", "2021-01-01"), mandatoryDate: "2022-01-01" }]);
+  assert.deepEqual(editions.map((e) => e.year), ["2020"], JSON.stringify(editions));
+  assert.equal(policy.decideFinding(ESS, "hold", { profileKey: "", editions, judgingDay: "2026-12-03" }).severity, "hold");
+});
+await check("(E4f) MUST-PASS (R8): the busbar under NEC 2017 + NEC 2020 with no mandatory date holds on the gate, citing BOTH editions' sections", () => {
+  saveVerified(profile("ZZ", "Bothville", [NEC("2017", "2018-01-01"), NEC("2020", "2021-01-01")]));
+  const f = gateFinding(busbarJob("Bothville"), BUSBAR);
+  assert.equal(f?.severity, "blocker", `policy: ${JSON.stringify(f?.policy)}`);
+  assert.equal(f!.policy?.holdCite, "NEC 2020 705.12(B)(3)(2); NEC 2017 705.12(B)(2)(3)(b)");
+});
+
 // ── (E5) a model-code pathway width ─────────────────────────────────────────────────────────────────
 await check("(E5) MUST-EXCLUDE: a pathway below a MODEL-code default warns", () => {
   const unmeasured = {
