@@ -59,7 +59,7 @@ export function milestoneFor(track: SampleTrack, targetType: string, outcome: Pe
  *  plan-review fee is asked at intake, before any review, and reads as ready_for_issue through the
  *  fee words (permitMonitor.readyForIssuePattern). A ready-for-issue reading stops the clock only when
  *  its text says the review is done: ready to issue, plan approved, approved, issued. */
-const REVIEW_DONE_WORDING = /\b(?:ready\s+(?:to|for)\s+(?:be\s+)?issu\w*|ready\s+to\s+be\s+issued|ready\s+for\s+pick\s?up|permit\s+ready|approved|approval|plans?\s+review\s+complete|review\s+complete|issued)\b/i;
+const REVIEW_DONE_WORDING = /\b(?:ready\s+(?:to|for)\s+(?:be\s+)?issu\w*|ready\s+to\s+be\s+issued|ready\s+for\s+pick\s?up|permit\s+ready|approved|plans?\s+review\s+complete|review\s+complete|issued)\b/i;
 
 /** The milestone one RECORDED reading reached, read with its own text: a fee-only ready-for-issue
  *  reading reaches none. */

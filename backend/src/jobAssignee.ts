@@ -172,3 +172,26 @@ export function jobAlertAssignee(db: AppDb, projectId: string, orgId: string): {
   if (clientSideAddresses(db, project).has(email.toLowerCase())) return null;
   return { userId: String(user.id), email, name: String(user.name || email) };
 }
+
+/**
+ * Is this address one a client, customer or job of the org also carries (any *email* column)? A
+ * person's digest goes to their login address only when it is not: one message that lists several
+ * jobs is checked against every client-side address of the org, not one job's. Fails closed: a
+ * read error answers true (do not send).
+ */
+export function addressIsClientSide(db: AppDb, orgId: string, email: string): boolean {
+  const addr = email.trim().toLowerCase();
+  if (!addr) return true;
+  try {
+    for (const table of ["clients", "customers", "projects"]) {
+      const cols = db.query<{ name: string }>(`PRAGMA table_info(${table})`).map((c) => String(c.name)).filter((c) => /email/i.test(c));
+      // One query per email column, first hit wins.
+      for (const c of cols) {
+        if (db.get(`SELECT 1 FROM ${table} WHERE org_id = ? AND INSTR(LOWER(COALESCE(${c}, '')), ?) > 0 LIMIT 1`, [orgId || DEFAULT_ORG_ID, addr])) return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
