@@ -10344,6 +10344,17 @@ function reopenResultMessage(result) {
 // Pure — lifted by backend/test/correctionCardRender.test.ts. Every value is esc()'d.
 const CORRECTION_LEAD_CHARS = 280;
 
+// WHY IT WAS SENT BACK (common rejection reasons, 2026-12-03): the reason the correction's own words
+// suggested at intake, or the one a person set, with a control to change it. Counting reasons over
+// time says which review checks earn their keep. Every value esc()'d.
+function correctionReasonHtml(correction) {
+  const label = correction.rejectionReasonLabel || "";
+  const by = correction.rejectionReasonBy || "";
+  const who = !label ? "" : by === "keywords" ? " (suggested from its words)" : by ? ` (set by ${by})` : "";
+  return `<p class="correction-reason" style="margin:0 0 4px;font-size:12px"><strong>Why it was sent back:</strong> ${label ? esc(label) : `<span class="muted">not recorded</span>`}<span class="muted">${esc(who)}</span>
+        <button class="secondary" data-rejection-reason="${esc(correction.id)}" style="font-size:11px;margin-left:6px">${label ? "Change" : "Record"}</button></p>`;
+}
+
 function correctionCardHtml(correction, triage, projectStatus) {
   const text = String(correction.correctionText || "");
   const sourceText = String(correction.sourceText || "");
@@ -10377,6 +10388,7 @@ function correctionCardHtml(correction, triage, projectStatus) {
         <span class="muted">${esc(fmtDate(correction.createdAt, true))}</span>
       </div>
       <div class="correction-lead" style="margin:4px 0 6px"><strong>Correction</strong>${lead}${fellBack}</div>
+      ${correctionReasonHtml(correction)}
       ${correction.requiredAction ? `<p style="margin:0 0 4px"><strong>Required action:</strong> ${esc(correction.requiredAction)}</p>` : ""}
       ${correction.rootCause ? `<p class="muted" style="margin:0 0 4px"><strong>Root cause:</strong> ${esc(correction.rootCause)}</p>` : ""}
       ${correctionTriageHtml(correction, triage)}
@@ -10420,6 +10432,29 @@ function renderCorrections() {
           ? "Triage applied. The project is now WAITING ON THE DESIGNER — click “Revisions received” once the revised design is actually in hand. Nothing was submitted and the correction is still open."
           : "Proposed data updates applied. Nothing was submitted and the correction is still open — review the revised documents and the correction response before resubmitting.");
       } catch (err) { showMessage(err.message, "error"); button.disabled = false; }
+    });
+  });
+
+  $("corrections").querySelectorAll("button[data-rejection-reason]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const id = button.dataset.rejectionReason;
+      try {
+        const opts = await api(`/api/corrections/${encodeURIComponent(id)}/rejection-reasons`);
+        const select = document.createElement("select");
+        select.style.fontSize = "12px";
+        select.innerHTML = `<option value="">(not recorded)</option>${(opts.reasons || []).map((r) => `<option value="${esc(r.id)}"${r.id === opts.current ? " selected" : ""}>${esc(r.label)}</option>`).join("")}`;
+        const save = document.createElement("button");
+        save.className = "primary"; save.style.fontSize = "11px"; save.style.marginLeft = "6px"; save.textContent = "Save";
+        save.addEventListener("click", async () => {
+          save.disabled = true;
+          try {
+            await api(`/api/corrections/${encodeURIComponent(id)}/rejection-reason`, { method: "PATCH", body: JSON.stringify({ reason: select.value }) });
+            await selectProject(state.selectedProjectId);
+            showMessage("Rejection reason recorded.");
+          } catch (err) { showMessage(err.message, "error"); save.disabled = false; }
+        });
+        button.replaceWith(select, save);
+      } catch (err) { showMessage(err.message, "error"); }
     });
   });
 
