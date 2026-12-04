@@ -1,0 +1,257 @@
+// #510 S2 — THE CHECK-POLICY FUNCTION IS LIVE ON THE GATE'S REVIEWER FINDINGS.
+//
+// A finding holds only with a cite under an edition THIS agency adopted (each code family read from
+// the layer that supplied it: verified or official, with a recorded effective date), plan-stated
+// evidence and a certain reading (two agreeing readers per input, no sheet stating another value).
+// The design's S2 row, pinned here on invented jobs (the stage fixture's scratch DB, a made-up state
+// "ZZ", no portal, no model):
+//
+// MUST-PASS
+//   (P1) busbar over 120% with two agreeing readers under a verified, dated NEC 2020 HOLDS on the gate,
+//        citing 705.12(B)(3)(2) (the finding's reference and the policy's hold cite).
+//   (P2) the same under a verified, dated NEC 2017 cites 705.12(B)(2)(3)(b).
+// MUST-EXCLUDE
+//   (E1) the same busbar under a SEEDED NEC 2020 warns, saying it would hold once verified.
+//   (E2) the same under an UNDATED newer edition (NEC 2020 undated beside a dated NEC 2017) warns.
+//   (E3) the same with a sheet stating a SECOND bus rating warns (the rule itself: no differing stated
+//        value; the policy: the bus input has one reader and a conflict).
+//   (E3b) per input, not per finding: a bus read twice beside a main breaker read once never holds.
+//   (E4) NEC 2014 + Article 706 (an ESS limit) warns "cite not mapped".
+//   (E5) a pathway below a MODEL-code default warns (the vision path states "model"; the policy R6).
+//   (E6) an Oregon AHJ whose own row is seeded (its design criteria) reads the VERIFIED state edition,
+//        family by family: a finding stating its bar holds under it.
+//   (E7) a slot-only structural letter warns, while stamped engineering keeps its hold (#640, outside).
+//   (E8) a seeded quoted utility item warns (requirementMayHold), at the reviewer, QC and the
+//        interconnection rule alike; an official one may hold.
+//   (E9) a learned historical cause is decided by its cause's row: keyword prose never holds.
+//   (E10) S2 never raises: a finding its own rule called a warning stays a warning, and one with no
+//        stated facts never holds.
+// RULE 1 (design 2b)
+//   (R1) the approval records the blockers the policy was lowering at the click; a blocker the policy
+//        lowers after it is named (the run stops at review), one it was already lowering is not.
+// KILLS: (K1) drop R6's tier test in codeCiteGap → (E1) holds; (K2) read the merged row confidence
+// instead of the family's own layer (adoptedEditionTier) → (E6) warns; (K3) drop the policyLowered
+// comparison → (R1) names nothing; (K4) drop the differing-stated-value test in readInput → (E3).
+// All four were run (source copied aside, the line reverted, the suite run, the copy restored, cmp).
+//
+// Run: npx tsx backend/test/citePolicyS2Live.test.ts
+import "./_isolate"; // FIRST
+import assert from "node:assert/strict";
+import { setupStageFixture, check, finish } from "./_stageFixture";
+import type { CodeEdition, JurisdictionCodeProfile, ReviewerFinding, UtilityApplicationRequirement } from "../../shared/src/types";
+
+const fx = await setupStageFixture("cite-policy-s2-live");
+const { db, repo } = fx;
+const cp = await import("../src/codeProfiles");
+const policy = await import("../src/checkPolicy");
+const dc = await import("../src/designCriteria");
+const ur = await import("../src/utilityRequirements");
+const { learnedCauseSeverity } = await import("../src/historicalFailures");
+
+const projectOf = (id: string) => repo.getProjectDetail(db, id).project;
+const gateFinding = (id: string, findingId: string): ReviewerFinding | undefined =>
+  repo.reviewerGateReportFor(db, projectOf(id)).findings.find((f) => f.id === findingId);
+
+function profile(state: string, ahj: string, adoptedCodes: CodeEdition[], over: Partial<JurisdictionCodeProfile> = {}): JurisdictionCodeProfile {
+  return {
+    key: cp.codeProfileKey({ state, ahj }), state, ahj, confidence: "seeded", adoptedCodes, amendments: [], designCriteria: {},
+    prescriptive: {}, fireSetbacks: [], citations: [], updatedAt: new Date().toISOString(), ...over,
+  } as JurisdictionCodeProfile;
+}
+const NEC = (edition: string, effectiveDate?: string): CodeEdition => ({ code: "NEC", edition, ...(effectiveDate ? { effectiveDate } : {}), sourceUrl: "https://codes.example.gov/adoption" });
+const saveVerified = (p: JurisdictionCodeProfile) => cp.saveVerifiedCodeProfile(db, p, "Test Verifier");
+const saveSeeded = (p: JurisdictionCodeProfile) => cp.saveResearchedCodeProfile(db, p);
+
+// A load-side job whose OWN sheets state every input of a failing busbar screen: 200 A bus, 200 A main,
+// one string inverter at 48 A continuous: 1.25 x 48 + 200 = 260 A > 240 A.
+const BUSBAR = "city.elec.sizing-busbar-120";
+const SHEETS = "ELECTRICAL ONE-LINE. BUS RATING: 200A. MAIN BREAKER: 200A. INVERTER MAXIMUM CONTINUOUS OUTPUT CURRENT: 48 A. PV BREAKER 60A.";
+function busbarJob(ahj: string, sheets = SHEETS): string {
+  const id = fx.newProject({ state: "ZZ", ahj, city: ahj, invModel: "AC-7600-ZZ", invQty: "1", invOutputW: "48", pvBreaker: "60", busRating: "200", mainBreaker: "200" } as never);
+  db.run("UPDATE project_documents SET extracted_text = ? WHERE project_id = ? AND doc_type = 'plan_set'", [sheets, id]);
+  return id;
+}
+
+// ── (P1)/(P2) the busbar holds under a verified, dated edition, citing that edition's section ──────────
+await check("(P1) MUST-PASS: busbar over 120% with two agreeing readers under a verified, dated NEC 2020 holds, citing 705.12(B)(3)(2)", () => {
+  saveVerified(profile("ZZ", "Holdville", [NEC("2020", "2021-01-01")]));
+  const f = gateFinding(busbarJob("Holdville"), BUSBAR);
+  assert.ok(f, "the busbar screen did not fire on the fixture (setup)");
+  assert.equal(f!.severity, "blocker", `policy: ${JSON.stringify(f!.policy)}`);
+  assert.equal(f!.policy?.rule, "R10");
+  assert.equal(f!.policy?.holdCite, "NEC 2020 705.12(B)(3)(2)");
+  assert.equal(f!.codeReferences[0]?.section, "705.12(B)(3)(2)");
+  assert.deepEqual(f!.policyFacts?.inputs?.map((i) => [i.key, [...i.readers].sort().join("+")]).sort(),
+    [["busRating", "parser+sheet"], ["invOutputW", "parser+sheet"], ["mainBreaker", "parser+sheet"]]);
+});
+await check("(P2) MUST-PASS: under a verified, dated NEC 2017 the busbar holds citing 705.12(B)(2)(3)(b)", () => {
+  saveVerified(profile("ZZ", "Oldville", [NEC("2017", "2018-01-01")]));
+  const f = gateFinding(busbarJob("Oldville"), BUSBAR);
+  assert.equal(f?.severity, "blocker", `policy: ${JSON.stringify(f?.policy)}`);
+  assert.equal(f!.policy?.holdCite, "NEC 2017 705.12(B)(2)(3)(b)");
+  assert.equal(f!.codeReferences[0]?.section, "705.12(B)(2)(3)(b)");
+});
+
+// ── (E1)..(E3b) the same busbar that must only warn ─────────────────────────────────────────────────
+await check("(E1) MUST-EXCLUDE: the same busbar under a SEEDED NEC 2020 warns, saying it would hold once verified", () => {
+  saveSeeded(profile("ZZ", "Seedville", [NEC("2020", "2021-01-01")]));
+  const f = gateFinding(busbarJob("Seedville"), BUSBAR);
+  assert.equal(f?.severity, "warning", `policy: ${JSON.stringify(f?.policy)}`);
+  assert.equal(f!.policyFrom, "blocker", "the rule's own blocker is kept in policyFrom");
+  assert.equal(f!.policy?.rule, "R6");
+  assert.match(f!.policy!.reason, /would hold once settled: NEC 2020 is seeded, not verified or official/);
+  assert.equal(f!.policy?.holdCite, "NEC 2020 705.12(B)(3)(2)", "a warn that would hold names the cite");
+});
+await check("(E2) MUST-EXCLUDE: an UNDATED newer edition (NEC 2020 undated beside a dated NEC 2017) warns", () => {
+  saveVerified(profile("ZZ", "Undatedville", [NEC("2017", "2018-01-01"), NEC("2020")]));
+  const f = gateFinding(busbarJob("Undatedville"), BUSBAR);
+  assert.equal(f?.severity, "warning", `policy: ${JSON.stringify(f?.policy)}`);
+  assert.match(f!.policy!.reason, /NEC 2020 has no recorded effective date/);
+});
+await check("(E3) MUST-EXCLUDE: a sheet stating a SECOND bus rating warns (rule and policy)", () => {
+  saveVerified(profile("ZZ", "Twobusville", [NEC("2020", "2021-01-01")]));
+  const f = gateFinding(busbarJob("Twobusville", `${SHEETS} SUBPANEL NOTE: BUS RATING: 225A.`), BUSBAR);
+  assert.ok(f, "the busbar screen did not fire");
+  assert.equal(f!.severity, "warning");
+  const bus = f!.policyFacts?.inputs?.find((i) => i.key === "busRating");
+  assert.equal(bus?.conflict, true, "the second stated bus rating is not recorded as a conflict");
+  // Even if a rule called it a blocker, the policy would not hold it.
+  const d = policy.decideFinding(f!, "hold", { profileKey: "", editions: [{ family: "electrical", year: "2020", tier: "verified", effectiveDate: "2021-01-01" }], judgingDay: "2026-12-03" });
+  assert.notEqual(d.severity, "hold", JSON.stringify(d));
+});
+await check("(E3b) MUST-EXCLUDE: per input — a bus read by parser and sheet beside a main breaker read by the parser alone never holds", () => {
+  const f = { id: BUSBAR, severity: "blocker", policyFacts: { outcome: "violated", readings: [{ reader: "parser", agrees: true }, { reader: "sheet", agrees: true }],
+    inputs: [{ key: "busRating", readers: ["parser", "sheet"] }, { key: "mainBreaker", readers: ["parser"] }] } } as unknown as ReviewerFinding;
+  const d = policy.decideFinding(f, "hold", { profileKey: "", editions: [{ family: "electrical", year: "2020", tier: "verified", effectiveDate: "2021-01-01" }], judgingDay: "2026-12-03" });
+  assert.deepEqual([d.severity, d.rule], ["warn", "R9"]);
+  assert.match(d.reason, /mainBreaker/);
+});
+
+// ── (E4) NEC 2014 + Article 706 ─────────────────────────────────────────────────────────────────────
+await check("(E4) MUST-EXCLUDE: an ESS limit under NEC 2014 (no Article 706) warns \"cite not mapped\"", () => {
+  const f = { id: "city.ess.unit-rating-over", severity: "blocker", policyFacts: dc.ruleBarFacts(true) } as unknown as ReviewerFinding;
+  const d = policy.decideFinding(f, "hold", { profileKey: "", editions: [{ family: "electrical", year: "2014", tier: "verified", effectiveDate: "2016-01-01" }], judgingDay: "2026-12-03" });
+  assert.deepEqual([d.severity, d.rule], ["warn", "R6"]);
+  assert.match(d.reason, /cite not mapped for NEC 2014/);
+  const ok = policy.decideFinding(f, "hold", { profileKey: "", editions: [{ family: "electrical", year: "2020", tier: "verified", effectiveDate: "2021-01-01" }], judgingDay: "2026-12-03" });
+  assert.equal(ok.severity, "hold", "positive control: NEC 2020 706 holds");
+});
+
+// ── (E5) a model-code pathway width ─────────────────────────────────────────────────────────────────
+await check("(E5) MUST-EXCLUDE: a pathway below a MODEL-code default warns", () => {
+  const unmeasured = {
+    id: dc.FIRE_PATHWAY_UNMEASURED_ID, severity: "callout", category: "plan_set", title: "t", message: "m", cityFeedback: "", designTeamAction: "",
+    evidenceNeeded: [], codeReferences: [], installerCallout: true,
+    roofPlanRequired: [{ kind: "pathwayWidth", inches: 36, basis: "model_code", verified: false, source: "IRC 2021 R324.6.1 model default" }],
+  } as unknown as ReviewerFinding;
+  const below = dc.applyRoofPlanMeasurement(unmeasured, { checked: true, present: true, confidence: "high", page: 2, observed: "pathway 18 in", note: "", measured: { pathwayWidthIn: 18, ridgeSetbackIn: null } });
+  assert.equal(below.id, "city.fire.pathway-below-required");
+  assert.equal(below.policyFacts?.valueTier, "model");
+  const residential = { profileKey: "", editions: [{ family: "residential", year: "2021", tier: "verified" as const, effectiveDate: "2023-10-01" }], judgingDay: "2026-12-03" };
+  const stated = { ...below, policyFacts: { ...dc.ruleBarFacts(true), valueTier: "model" as const } };
+  const d = policy.decideFinding(stated, "hold", residential);
+  assert.deepEqual([d.severity, d.rule], ["warn", "R6"]);
+  assert.match(d.reason, /required local value is not from a verified or official source/);
+  assert.equal(policy.decideFinding({ ...stated, policyFacts: dc.ruleBarFacts(true, "verified") }, "hold", residential).severity, "hold", "positive control");
+});
+
+// ── (E6) Oregon: a seeded city row reads the verified state edition ─────────────────────────────────
+await check("(E6) MUST-EXCLUDE (the merged read): an Oregon AHJ with a seeded design-criteria row reads the VERIFIED state edition", () => {
+  saveVerified(profile("OR", "", [
+    { code: "ORSC", edition: "2023", basedOn: "2021 IRC", effectiveDate: "2023-10-01", sourceUrl: "https://codes.example.gov/orsc" },
+    { code: "OESC", edition: "2023", basedOn: "2023 NEC", effectiveDate: "2023-10-01", sourceUrl: "https://codes.example.gov/oesc" },
+  ]));
+  saveSeeded(profile("OR", "Testtown", [], { designCriteria: { groundSnowPsf: 30 } as never }));
+  const merged = cp.getCodeProfile(db, { state: "OR", ahj: "Testtown" });
+  assert.equal(merged?.confidence, "seeded", "setup: the merged row reads seeded (the AHJ row is seeded)");
+  const editions = policy.policyEditionsFor(merged, "2026-12-03");
+  const res = editions.find((e) => e.family === "residential");
+  assert.deepEqual([res?.code, res?.year, res?.tier, res?.mappedSections], ["ORSC", "2021", "verified", "all"], JSON.stringify(editions));
+  const f = { id: "city.struct.design-criteria-below-ahj", severity: "blocker", policyFacts: dc.ruleBarFacts(true) } as unknown as ReviewerFinding;
+  const d = policy.decideFinding(f, "hold", { profileKey: "or|testtown|unknown", editions, judgingDay: "2026-12-03" });
+  assert.equal(d.severity, "hold", JSON.stringify(d));
+  assert.equal(policy.holdCiteFor(policy.resolvePolicyRow(f.id)!, { profileKey: "", editions, judgingDay: "2026-12-03" }), "ORSC 2023 (IRC 2021) Table R301.2");
+});
+
+// ── (E7) slot-only structural letter vs stamped engineering ─────────────────────────────────────────
+await check("(E7) MUST-EXCLUDE: a slot-only structural letter warns; stamped engineering keeps its hold (#640, outside)", () => {
+  const mk = (id: string, facts?: ReviewerFinding["policyFacts"]) => ({ id, severity: "blocker", category: "plan_set", title: id, message: id, cityFeedback: "",
+    designTeamAction: "", evidenceNeeded: [], codeReferences: [], installerCallout: false, ...(facts ? { policyFacts: facts } : {}) }) as ReviewerFinding;
+  const findings = [
+    mk("docs.structural_letter", { outcome: "absent", readings: [{ reader: "slot", agrees: true }], unreadPages: 0, checklistTier: "verified" }),
+    mk("city.struct.stamped-engineering-missing"),
+  ];
+  policy.applyPolicyLive(findings, { profileKey: "", editions: [], judgingDay: "2026-12-03" });
+  assert.equal(findings[0].severity, "warning", JSON.stringify(findings[0].policy));
+  assert.equal(findings[0].policyFrom, "blocker");
+  assert.equal(findings[1].severity, "blocker", "stamped engineering lost its hold");
+  assert.equal(findings[1].policy?.rule, "R0");
+  // And on the gate: an engineered fixture job keeps the stamped-engineering hold.
+  const id = fx.newProject({ permitPath: "ENGINEERED" } as never);
+  assert.equal(gateFinding(id, "city.struct.stamped-engineering-missing")?.severity, "blocker");
+});
+
+// ── (E8) utility items ──────────────────────────────────────────────────────────────────────────────
+const item = (tier: UtilityApplicationRequirement["tier"], extra: Partial<UtilityApplicationRequirement> = {}): UtilityApplicationRequirement => ({
+  key: "one_line", whenMissing: "blocker", tier, sourceName: "Utility Interconnection Handbook", sourceUrl: "https://utility.example.com/handbook",
+  quote: "Include a one-line diagram with the application.", ...extra,
+} as UtilityApplicationRequirement);
+await check("(E8) MUST-EXCLUDE: a seeded quoted utility item warns; an official one may hold", () => {
+  assert.equal(ur.requirementMayBlock(item("seeded")), true, "setup: the seeded quoted item passes requirementMayBlock");
+  assert.equal(ur.requirementMayHold(item("seeded")), false);
+  assert.match(ur.requirementHoldNote(item("seeded")), /quoted on file but not yet verified/);
+  assert.equal(ur.requirementMayHold(item("official")), true);
+  assert.equal(ur.requirementMayHold(item("verified", { verifiedBy: "A. Person" })), true);
+  const f = { id: "reviewer.utility.one-line", severity: "blocker", policyFacts: { outcome: "absent", readings: [{ reader: "text", agrees: true }], checklistTier: "seeded", requirementMayBlock: true } } as unknown as ReviewerFinding;
+  assert.equal(policy.decideFinding(f, "hold", { profileKey: "", editions: [], judgingDay: "2026-12-03" }).rule, "R6");
+});
+
+// ── (E9) historical by cause ────────────────────────────────────────────────────────────────────────
+await check("(E9) MUST-EXCLUDE: a learned historical cause is decided by its cause's row — keyword prose never holds", () => {
+  for (const [root, action, cause] of [
+    ["Missing meter number", "Add the meter number.", "reviewer.core.meter"],
+    ["One-line missing interconnection note", "Add the SLD note.", "city.plan.sld-missing"],
+    ["Fire pathway not shown", "Show the pathway.", "city.fire.pathways-missing"],
+  ] as const) {
+    const s = learnedCauseSeverity(root, action);
+    assert.notEqual(s.severity, "blocker", root);
+    assert.deepEqual([s.learnedSeverity, s.causeCheckId], ["blocker", cause], root);
+  }
+  assert.deepEqual(learnedCauseSeverity("Wrong valuation", "Fix the valuation."), { severity: "warning" });
+});
+
+// ── (E10) S2 never raises ───────────────────────────────────────────────────────────────────────────
+await check("(E10) MUST-EXCLUDE: S2 never raises a rule's warning, and a finding with no stated facts never holds", () => {
+  const editions = [{ family: "electrical", year: "2020", tier: "verified" as const, effectiveDate: "2021-01-01" }];
+  const warned = { id: BUSBAR, severity: "warning", category: "electrical", title: "", message: "", cityFeedback: "", designTeamAction: "", evidenceNeeded: [], codeReferences: [], installerCallout: true,
+    policyFacts: { outcome: "violated", readings: [{ reader: "parser", agrees: true }, { reader: "sheet", agrees: true }], inputs: [{ key: "busRating", readers: ["parser", "sheet"] }] } } as ReviewerFinding;
+  const silent = { ...warned, id: "city.plan.sld-missing", severity: "blocker" as const, policyFacts: undefined };
+  const list = [warned, silent];
+  policy.applyPolicyLive(list, { profileKey: "", editions, judgingDay: "2026-12-03" });
+  assert.equal(list[0].severity, "warning");
+  assert.equal(list[1].severity, "warning", JSON.stringify(list[1].policy));
+});
+
+// ── (R1) rule 1: a hold the policy lowers after the approval stops the run ──────────────────────────
+await check("(R1) RULE 1: a blocker the policy lowers after the approval is named; one it lowered at the click is not", async () => {
+  saveVerified(profile("ZZ", "Approveville", [NEC("2020", "2021-01-01")]));
+  const id = busbarJob("Approveville");
+  assert.equal(gateFinding(id, BUSBAR)?.severity, "blocker", "setup: the busbar holds at the click");
+  const approval = repo.createRunApproval(db, { projectId: id, track: "electrical", approver: "A. Person", approverUserId: null, acknowledgements: null });
+  const recorded = JSON.parse(String(db.get<{ j: string }>("SELECT policy_lowered_json AS j FROM portal_run_approvals WHERE id = ?", [approval.id])?.j ?? "[]")) as Array<{ findingId: string; fingerprint: string }>;
+  assert.equal(recorded.some((r) => r.findingId === BUSBAR), false, "the busbar was a hold at the click, not lowered");
+  // After the click a person's re-save drops the edition to seeded: the policy now lowers the busbar.
+  saveSeeded(profile("ZZ", "Approveville", [NEC("2020", "2021-01-01")]));
+  db.run("UPDATE jurisdiction_code_profiles SET confidence = 'seeded', verified_at = NULL, verified_by = NULL WHERE profile_key = ?", [cp.codeProfileKey({ state: "ZZ", ahj: "Approveville" })]);
+  const now = repo.reviewerGateReportFor(db, projectOf(id));
+  assert.equal(now.findings.find((f) => f.id === BUSBAR)?.severity, "warning", "setup: the policy lowers it now");
+  const lines = repo.policyLoweredSinceApproval(now, recorded, "electrical");
+  assert.equal(lines.length, 1, lines.join(" | "));
+  assert.match(lines[0], /check policy lowered city\.elec\.sizing-busbar-120 after the approval/);
+  // A blocker the policy was ALREADY lowering at the click is not named.
+  const { findingFingerprint } = await import("../src/reviewerOverrides");
+  const seen = now.findings.filter((f) => f.policyFrom === "blocker" && f.severity !== "blocker").map((f) => ({ findingId: f.id, fingerprint: findingFingerprint(f) }));
+  assert.deepEqual(repo.policyLoweredSinceApproval(now, seen, "electrical"), []);
+});
+
+finish("cite-policy S2");
