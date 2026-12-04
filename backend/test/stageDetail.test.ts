@@ -176,18 +176,19 @@ await check("QC PASS writes stage_detail — through runQcForProject, the only Q
     "current_stage was rewritten — a stored label is a matching key and this round does not move one");
 });
 
-// #510 S1 (supersedes "a project with nothing in it fails QC", deliberately): its missing fields are
-// Keelix's own data gaps — QC warnings and staff to-dos, never a QC fail — so an empty project now
-// PASSES QC. What this check pins stays pinned on it: the verdict lands in status and stage_detail
-// alike, and a re-run rewrites both. (A QC fail now comes only from a verified screen or utility
-// requirement, or a cited project-class cap; their own suites cover those writers.)
-await check("an empty project's QC verdict lands in status and stage_detail alike, and a re-run rewrites both", () => {
-  const empty = createProject(db, { clientId: client.id, owner: "No Data Owner", street: "9 Empty Way", city: "Portland", state: "OR", ahj: "Portland", utility: "PGE" });
-  const emptyId = empty.project.id;
-  assert.equal(statusOf(emptyId), "qc_passed", `expected qc_passed (data gaps are to-dos), got ${statusOf(emptyId)}`);
-  assert.equal(detailOf(emptyId), statusOf(emptyId), `stage_detail is "${detailOf(emptyId)}"`);
-  runQcForProject(db, emptyId);
-  assert.equal(detailOf(emptyId), statusOf(emptyId), "a re-run left a stale stage_detail behind");
+// #510 S1: a project with nothing in it no longer fails QC — its missing fields are Keelix's own data
+// gaps (QC warnings and staff to-dos). The QC FAIL here comes from a DC size over Oregon's cited
+// residential cap (project class, an outside row S1 leaves alone).
+await check("QC FAIL writes the other verdict, and the two never disagree", () => {
+  const failing = createProject(db, { clientId: client.id, owner: "No Data Owner", street: "9 Empty Way", city: "Portland", state: "OR", ahj: "Portland", utility: "PGE", dcKw: "750" });
+  const failingId = failing.project.id;
+  assert.equal(statusOf(failingId), "qc_failed", `expected qc_failed, got ${statusOf(failingId)}`);
+  assert.equal(detailOf(failingId), "qc_failed", `stage_detail is "${detailOf(failingId)}"`);
+  assert.equal(stageOf(failingId), "QC failed: human review required", "current_stage prose moved");
+
+  // Re-running QC is the real path an operator takes after fixing data; it must rewrite both.
+  runQcForProject(db, failingId);
+  assert.equal(detailOf(failingId), "qc_failed", "a re-run left a stale stage_detail behind");
 });
 
 // The document-presence gate wants the real file, not just the parsed sheet map.
