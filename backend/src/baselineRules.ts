@@ -251,8 +251,8 @@ export interface BaselineDocumentEvidence {
 }
 
 // One line per sheet kind on file, in the words the package checks read. Each says only what the
-// sheet IS (its splitter category), never "fire" / "pathway" / "access": a site plan on file is not
-// evidence that it draws the firefighter pathways.
+// sheet IS (its splitter category), never "fire" / "pathway" / "access": the pathway screens decide
+// from the site plan's presence themselves (fireOnPlan below), not from these words.
 const SHEET_ON_FILE_LINE: Record<string, string> = {
   sld: "SLD / one-line diagram: on file",
   site_plan: "Site / plot plan: on file",
@@ -313,7 +313,10 @@ export function evaluateBaselineRules(payload: ParserPayload, ctx?: EffectiveCod
   // kind on file, and the plan set's own text for the evidence a sheet DRAWS (pathways, UL 1741 SB).
   const planText = String(documents.planSetText ?? "");
   const pkg = `${split}\n${sheetsOnFileText(documents.sheetsOnFile)}`;
-  const fireOnPlan = planTextShowsFirePathway(planText);
+  // OWNER, 2026-12-04: "Plans show pathways tho, we can trust them on what is shown." A site / plot
+  // plan on file (the sheet that draws the firefighter pathways) counts as the pathway evidence, the
+  // same as the parser page's split map listing one; so does pathway wording anywhere in the plan set.
+  const fireOnPlan = (documents.sheetsOnFile ?? []).includes("site_plan") || planTextShowsFirePathway(planText);
   // WHICH JURISDICTION'S RECORDS APPLY, as data (jurisdictionQcRules.ts; no state or city is named
   // here). A job that names its state falls under that state's record; the AHJ-name fallback is only
   // for a job with no state, so "Portland" (Maine), "Salem" (Massachusetts) or "Washington County"

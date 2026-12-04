@@ -11,9 +11,11 @@
 //
 //   MUST PASS    — a job with no split map whose stored plan set shows the pathway and the
 //                  application's sheets raises neither warning.
-//   MUST EXCLUDE — the same job without the pathway on the plan still gets the fire warning; without
-//                  the sheets, still gets the application warning. A site plan alone is not pathway
-//                  evidence, and plan prose that merely says "fire-rated" is not either.
+//   MUST EXCLUDE — the same job with no site plan and no pathway wording on the plan still gets the
+//                  fire warning; without the sheets, still gets the application warning. Plan prose
+//                  that merely says "fire-rated" is not pathway evidence.
+//   OWNER RULING (2026-12-04, "Plans show pathways tho, we can trust them on what is shown"): a site
+//                  plan on file counts as showing the pathways.
 //   KILL-CHECK   — with the document evidence withheld, the passing job warns again (the old bug).
 //
 //   npx tsx backend/test/unattendedPackageEvidence.test.ts
@@ -100,11 +102,16 @@ check("MUST PASS: no split map, stored plan set shows the pathway and the sheets
     `the application still reads sheets on file as missing: ${appMissing(rows)}`);
 });
 
-check("MUST EXCLUDE: same job, site plan without the pathway (and prose saying 'fire-rated') → fire warning stays", () => {
+check("OWNER RULING: a site plan on file counts as showing the pathways (no pathway wording needed)", () => {
   const p = mk();
   attachPlanSet(p.id, [PAGE.cover, PAGE.sitePlanBare, PAGE.sld, PAGE.moduleSpec, PAGE.inverterSpec]);
-  const rows = qcRows(p.id);
-  assert.ok(fireWarning(rows), "a site plan with no pathway drawn passed the pathway screen");
+  assert.equal(fireWarning(qcRows(p.id)), undefined, "the site plan on file was not trusted for the pathways");
+});
+
+check("MUST EXCLUDE: same job, no site plan and no pathway wording (prose says 'fire-rated') → fire warning stays", () => {
+  const p = mk();
+  attachPlanSet(p.id, [PAGE.sld + " FIRE-RATED CONDUIT", PAGE.moduleSpec, PAGE.inverterSpec]);
+  assert.ok(fireWarning(qcRows(p.id)), "a plan set with no site plan and no pathway passed the pathway screen");
 });
 
 check("MUST EXCLUDE: same job, plan set without the SLD and spec sheets → application warning names them", () => {
@@ -152,8 +159,9 @@ check("KILL-CHECK: evidence withheld → both warnings return; given → both cl
   assert.doesNotMatch(appOf(withDocs), /SLD|site\/plot plan|module spec|inverter spec/i, appOf(withDocs));
 });
 
-check("KILL-CHECK: sheets on file without pathway text → fire still warns (a site plan is not a pathway)", () => {
-  assert.ok(fireOf(rule({ planSetText: PAGE.sitePlanBare, sheetsOnFile })));
+check("KILL-CHECK: sheets on file without a site plan or pathway text → fire still warns", () => {
+  assert.ok(fireOf(rule({ planSetText: PAGE.sld, sheetsOnFile: ["plan_set", "sld", "module_spec", "inverter_spec"] })));
+  assert.equal(fireOf(rule({ planSetText: PAGE.sld, sheetsOnFile: ["plan_set", "site_plan"] })), undefined, "site plan on file not trusted");
 });
 
 check("the sheet lines never carry pathway words, and the pathway reader is strict", () => {
