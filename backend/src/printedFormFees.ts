@@ -16,10 +16,11 @@
 //     pre-multiplied), and rounds per line.
 //   - printedFormCheck: the quote's permit amount beside that composition — agrees / disagrees
 //     by $X / no printed table / not comparable. A NOTE. It never changes the quote.
-//   - printedFormQuote: the printed composition as the AMOUNT, only at the very bottom of the
-//     ladder (submissionFees: no saved schedule, no recorded history, and not even a valuation
-//     to estimate from). It never stands in front of a saved schedule, a recorded real fee or a
-//     human-verified row (hard rule 3), and it is graded "estimated".
+//   - printedFormQuote: the printed composition as the AMOUNT, one rung above the generic
+//     percent-of-valuation guess (submissionFees: no saved schedule row and no recorded history;
+//     #586 moved it up from the very bottom, #454). It never stands in front of a saved schedule,
+//     a recorded real fee or a human-verified row (hard rule 3), it is graded "estimated", and
+//     invoices.ts keeps it off an invoice like the guess.
 //
 // Read-only: nothing here writes, and nothing here is ever "verified".
 // ---------------------------------------------------------------------------
@@ -225,10 +226,15 @@ export function printedFormCheck(
     note: `Cross-check: ${parts.join("; ")} on ${which}. The quote stands — a printed table can be years out of date (Coos County's ran 1.70x under its adopted schedule) — but check the AHJ's current schedule before quoting the customer.${skippedClause}` };
 }
 
-/** THE LAST RUNG: the printed composition as the amount, for submissionFees only when no saved
- *  schedule, no recorded history and no valuation estimate exist. null when it does not price the
- *  whole job (a partial composition would quote low as if complete). */
-export function printedFormQuote(project: PrintedProject): { feeUsd: number; basis: string } | null {
+/** Every printed-form basis starts with this, so a reader that only has the stored basis (an
+ *  invoice's exclusion line) can say the figure came from the printed form, not the percent guess. */
+export const PRINTED_FORM_BASIS_PREFIX = "The fee table printed on the AHJ's own form";
+
+/** THE RUNG ABOVE THE GUESS (#586): the printed composition as the amount, for submissionFees only
+ *  when no saved schedule row and no recorded history exist. `guessUsd` is the percent-of-valuation
+ *  figure it outranks, named beside it when there is one. null when it does not price the whole job
+ *  (a partial composition would quote low as if complete). */
+export function printedFormQuote(project: PrintedProject, guessUsd: number | null = null): { feeUsd: number; basis: string } | null {
   let printed: PrintedCompositions;
   try {
     printed = printedFeeCompositions(project);
@@ -240,9 +246,12 @@ export function printedFormQuote(project: PrintedProject): { feeUsd: number; bas
   const itemised = printed.compositions
     .map((c) => `${datedName(c)}: ${c.lines.map((l) => `${l.label} $${l.amountUsd.toFixed(2)}`).join(" + ")}`)
     .join("; ");
+  const guess = guessUsd != null
+    ? ` It outranks the generic percent-of-valuation guess ($${guessUsd.toFixed(2)}), which knows nothing about this agency's own fee lines.`
+    : "";
   return {
     feeUsd,
-    basis: `The fee table printed on the AHJ's own form — ${itemised}. No saved fee schedule, no recorded fee and no valuation are on file, so this is the only figure available; a printed table can be years out of date, so true it up from the portal's own fee screen.`,
+    basis: `${PRINTED_FORM_BASIS_PREFIX} — ${itemised}. No saved fee schedule and no recorded fee are on file, so the agency's printed table is the best figure available.${guess} A printed table can be years out of date, so true it up from the portal's own fee screen.`,
   };
 }
 

@@ -61,6 +61,7 @@ import {
   designText, INVERTER_LISTING_PATTERNS, inverterListingShown, LOAD_SIDE_CALC_PATTERNS, MODULE_LISTING_PATTERNS, packageListings, POWER_SOURCE_DIRECTORY_PATTERNS, RAPID_SHUTDOWN_PATTERNS, SUPPLY_SIDE_DETAIL_PATTERNS,
 } from "./codeReviewRules";
 import { FIRE_PATHWAY_PATTERNS } from "./projectEvidence";
+import { hasMpuScope } from "./serviceScope";
 import { groundMountFromField } from "./mountKind";
 import { adoptedNecEdition } from "./necEditions";
 import { essDocumentRows, projectHasBattery } from "./essRequirements";
@@ -1276,8 +1277,11 @@ export interface RequiredListCheck {
 // imports applicationDocs, so the vocabulary cannot live here without a cycle). Re-exported for callers.
 export { requirementSlots };
 
-function requirementSkipReason(text: string, path: "prescriptive" | "engineered" | "unknown", standardReview: boolean): string {
+function requirementSkipReason(text: string, path: "prescriptive" | "engineered" | "unknown", standardReview: boolean, mpuInScope: boolean): string {
   const t = String(text || "").toLowerCase();
+  // An item the list itself scopes to a main panel / service upgrade ("… covers the main panel/service
+  // upgrade (MPU) when in scope") does not apply to a job with no upgrade: hasMpuScope is the one answer.
+  if (!mpuInScope && /\bwhen\b[^.;]*\bin\s+scope\b/.test(t) && /\bmpu\b|main\s+panel|service\s+upgrade|panel\s+upgrade/.test(t)) return "applies only when a main panel/service upgrade is in scope; this job has none";
   if (/portal\s+entry|entered\s+in\s+the\s+portal|transfer\s+into|do\s+not\s+upload\s+this\s+worksheet/.test(t)) return "entered in the portal at staging — nothing to attach";
   if (!standardReview) {
     // An item scoped to ONE of the two paths ("… on the non-prescriptive path", "PRESCRIPTIVE PATH →
@@ -1424,7 +1428,7 @@ export function verifiedRequiredListItems(project: ProjectRecord): Array<{ text:
       const text = String(raw || "").trim();
       if (!text || out.some((i) => i.text.toLowerCase() === text.toLowerCase())) continue;
       const docTypes = requirementSlots(text);
-      if (!docTypes.length || requirementSkipReason(text, resolution.path, Boolean(resolution.standardReview))) continue;
+      if (!docTypes.length || requirementSkipReason(text, resolution.path, Boolean(resolution.standardReview), /* a verified line is never narrowed by scope here */ true)) continue;
       out.push({ text, docTypes, sourceUrl: String(docs.sourceUrl), quote: String(docs.quote || "") });
     }
   }
@@ -1475,6 +1479,7 @@ export function requiredListCheck(db: AppDb, project: ProjectRecord, inventory: 
   const pathResolution = resolvePermitPath(project);
   const path = pathResolution.path;
   const standardReview = Boolean(pathResolution.standardReview);
+  const mpuInScope = hasMpuScope(project);
   let source: RequiredListCheck["source"] = "unknown";
   let sourceLabel = "";
   let texts: string[] = [];
@@ -1570,7 +1575,7 @@ export function requiredListCheck(db: AppDb, project: ProjectRecord, inventory: 
       }
       return { text, docTypes: known.docTypes, present: false, via: `cited, not confirmed as ${agency}'s form — confirm it (or attach ${agency}'s own) before it is used` };
     }
-    const skipped = requirementSkipReason(text, path, standardReview);
+    const skipped = requirementSkipReason(text, path, standardReview, mpuInScope);
     const docTypes = known?.docTypes ?? requirementSlots(text);
     if (skipped) return { text, docTypes, present: false, via: "", skipped };
     // ONE FORM, ITS OWN ANSWER (agency-apps-close2 rule 2): a line naming a specific agency form is

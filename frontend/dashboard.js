@@ -582,6 +582,7 @@ async function loadKnowledgeBase() {
   try {
     const data = await api("/api/knowledge-base");
     state.knowledgeProfiles = data.profiles || [];
+    state.noticeSystems = data.noticeSystems || [];
     // The jurisdictions' code profiles, for the design criteria each KB card shows. Optional: a
     // failure (or no review entitlement) leaves the cards as they were.
     try {
@@ -2123,6 +2124,18 @@ function kbConfidenceBadge(profile) {
   return statusBadge(profile ? profile.confidence : "unknown");
 }
 
+// WHICH SYSTEM THIS AGENCY'S NOTICES COME FROM (#502): plain text, never a link. It is the notice
+// system, not where to file: nothing here opens or fills a portal. The standing words come from the
+// server ("Verified from <host>, <date>" only when the agency's own official page and its mail agree).
+function kbNoticeSystemHtml(profile) {
+  if (!profile || !profile.ahj) return "";
+  const want = String(profile.ahj).trim().toLowerCase();
+  const ns = (state.noticeSystems || []).find((n) => n.state === profile.state && String(n.agency || "").trim().toLowerCase() === want);
+  if (!ns) return "";
+  const where = [ns.host || "", ns.mailDomain && ns.mailDomain !== ns.host ? `mail from ${ns.mailDomain}` : ""].filter(Boolean).join(", ");
+  return `<p style="margin:2px 0;font-size:12px"><strong>Notices come from:</strong> ${esc(ns.vendor)}${where ? ` (${esc(where)})` : ""} <span class="muted">· ${esc(ns.words)}</span></p>`;
+}
+
 function renderKnowledgeProfile(profile) {
   const title = [profile.state, profile.ahj || "Any AHJ", profile.utility || "Any utility"].filter(Boolean).join(" / ");
   const timeline = profile.averageTimelineDays == null
@@ -2155,6 +2168,7 @@ function renderKnowledgeProfile(profile) {
         ${sourceSummary ? `<span class="muted">Sources: ${esc(sourceSummary)}</span>` : ""}
       </div>
       ${profile.portalName ? `<p style="margin:2px 0;font-size:12px"><strong>Portal:</strong> ${esc(profile.portalName)}${profile.portalUrl ? ` — <a href="${esc(profile.portalUrl)}" target="_blank" rel="noopener">${esc((() => { try { return new URL(profile.portalUrl).hostname.replace(/^www[.]/i, ""); } catch { return profile.portalUrl; } })())}</a>` : ""}</p>` : ""}
+      ${kbNoticeSystemHtml(profile)}
       ${docs.length ? `<p style="margin:4px 0;font-size:12px"><strong>Required docs (${docs.length}):</strong> ${esc(docs.join(" · "))}</p>` : `<p style="margin:4px 0;font-size:12px;color:var(--muted)">No required documents learned yet.</p>`}
       ${corrections.length ? `<div style="margin-top:4px;font-size:12px"><strong>Common corrections:</strong> <ul style="margin:2px 0 0 16px;padding:0">${corrections.map((c) => `<li>${esc(c.rootCause)}${c.count > 1 ? ` (×${c.count})` : ""}</li>`).join("")}</ul></div>` : ""}
       ${profile.notes ? kbNotesHtml(profile.notes) : ""}
@@ -4025,6 +4039,11 @@ function renderProjectClass() {
   const project = detail.project;
   const cs = detail.classStatus;
   if (!project || !cs) { panel.hidden = true; state.projectClassFor = null; return; }
+  // Every job is residential for now (owner, 2026-12-04): an ordinary residential job shows no
+  // class picker. The panel appears only when the class actually holds the job — set commercial,
+  // or its evidence says "probably commercial" — because then a person must confirm it here
+  // before automation will touch it. The hold itself is unchanged (classStatus is server-owned).
+  if (cs.projectClass !== "commercial" && !cs.held) { panel.hidden = true; state.projectClassFor = null; return; }
   panel.hidden = false;
   const summary = $("projectClassSummary");
   const list = $("projectClassSignals");
@@ -5230,7 +5249,7 @@ function renderSubmitGate() {
   const gate = state.submitGate;
   if (!gate) {
     $("submitGateStatus").textContent = "not synced";
-    $("submitGate").innerHTML = `<p class="muted">Open a project to generate the PermitFlow + NEMflow submit gate.</p>`;
+    $("submitGate").innerHTML = `<p class="muted">Open a project to generate the Permit + NEM submit gate.</p>`;
     $("copySubmitGateBtn").disabled = true;
     // FAIL CLOSED: an un-loaded gate (e.g. the submit-gate fetch rejected and was swallowed by the
     // Promise.allSettled in selectProject) must NOT enable staging. Leaving the button enabled here
@@ -7782,7 +7801,7 @@ function renderProcessMap() {
   const map = state.processMap;
   if (!map) {
     $("processMapStatus").textContent = "not synced";
-    $("processMap").innerHTML = `<p class="muted">Open a project to generate the PermitFlow + NEMflow map.</p>`;
+    $("processMap").innerHTML = `<p class="muted">Open a project to generate the Permit + NEM map.</p>`;
     $("copyProcessMapBtn").disabled = true;
     return;
   }
@@ -10334,6 +10353,17 @@ function reopenResultMessage(result) {
 // Pure — lifted by backend/test/correctionCardRender.test.ts. Every value is esc()'d.
 const CORRECTION_LEAD_CHARS = 280;
 
+// WHY IT WAS SENT BACK (common rejection reasons, 2026-12-03): the reason the correction's own words
+// suggested at intake, or the one a person set, with a control to change it. Counting reasons over
+// time says which review checks earn their keep. Every value esc()'d.
+function correctionReasonHtml(correction) {
+  const label = correction.rejectionReasonLabel || "";
+  const by = correction.rejectionReasonBy || "";
+  const who = !label ? "" : by === "keywords" ? " (suggested from its words)" : by ? ` (set by ${by})` : "";
+  return `<p class="correction-reason" style="margin:0 0 4px;font-size:12px"><strong>Why it was sent back:</strong> ${label ? esc(label) : `<span class="muted">not recorded</span>`}<span class="muted">${esc(who)}</span>
+        <button class="secondary" data-rejection-reason="${esc(correction.id)}" style="font-size:11px;margin-left:6px">${label ? "Change" : "Record"}</button></p>`;
+}
+
 function correctionCardHtml(correction, triage, projectStatus) {
   const text = String(correction.correctionText || "");
   const sourceText = String(correction.sourceText || "");
@@ -10367,6 +10397,7 @@ function correctionCardHtml(correction, triage, projectStatus) {
         <span class="muted">${esc(fmtDate(correction.createdAt, true))}</span>
       </div>
       <div class="correction-lead" style="margin:4px 0 6px"><strong>Correction</strong>${lead}${fellBack}</div>
+      ${correctionReasonHtml(correction)}
       ${correction.requiredAction ? `<p style="margin:0 0 4px"><strong>Required action:</strong> ${esc(correction.requiredAction)}</p>` : ""}
       ${correction.rootCause ? `<p class="muted" style="margin:0 0 4px"><strong>Root cause:</strong> ${esc(correction.rootCause)}</p>` : ""}
       ${correctionTriageHtml(correction, triage)}
@@ -10410,6 +10441,29 @@ function renderCorrections() {
           ? "Triage applied. The project is now WAITING ON THE DESIGNER — click “Revisions received” once the revised design is actually in hand. Nothing was submitted and the correction is still open."
           : "Proposed data updates applied. Nothing was submitted and the correction is still open — review the revised documents and the correction response before resubmitting.");
       } catch (err) { showMessage(err.message, "error"); button.disabled = false; }
+    });
+  });
+
+  $("corrections").querySelectorAll("button[data-rejection-reason]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const id = button.dataset.rejectionReason;
+      try {
+        const opts = await api(`/api/corrections/${encodeURIComponent(id)}/rejection-reasons`);
+        const select = document.createElement("select");
+        select.style.fontSize = "12px";
+        select.innerHTML = `<option value="">(not recorded)</option>${(opts.reasons || []).map((r) => `<option value="${esc(r.id)}"${r.id === opts.current ? " selected" : ""}>${esc(r.label)}</option>`).join("")}`;
+        const save = document.createElement("button");
+        save.className = "primary"; save.style.fontSize = "11px"; save.style.marginLeft = "6px"; save.textContent = "Save";
+        save.addEventListener("click", async () => {
+          save.disabled = true;
+          try {
+            await api(`/api/corrections/${encodeURIComponent(id)}/rejection-reason`, { method: "PATCH", body: JSON.stringify({ reason: select.value }) });
+            await selectProject(state.selectedProjectId);
+            showMessage("Rejection reason recorded.");
+          } catch (err) { showMessage(err.message, "error"); save.disabled = false; }
+        });
+        button.replaceWith(select, save);
+      } catch (err) { showMessage(err.message, "error"); }
     });
   });
 
@@ -11217,7 +11271,7 @@ async function copySubmitGate() {
     showMessage("No submit gate generated yet.", "warning");
     return;
   }
-  await writeClipboardText(text, "PermitFlow + NEMflow submit gate copied.");
+  await writeClipboardText(text, "Permit + NEM submit gate copied.");
 }
 
 async function copyOpsReport() {
@@ -11241,10 +11295,10 @@ async function copyLiveReadiness() {
 async function copyProcessMap() {
   const text = state.processMap?.reportText || "";
   if (!text) {
-    showMessage("No PermitFlow + NEMflow map generated yet.", "warning");
+    showMessage("No Permit + NEM map generated yet.", "warning");
     return;
   }
-  await writeClipboardText(text, "PermitFlow + NEMflow map copied.");
+  await writeClipboardText(text, "Permit + NEM map copied.");
 }
 
 async function copyInstallerPacket() {

@@ -4095,6 +4095,34 @@
    "slice": 0,
    "notes": "S0 added: the LLM pre-review (reviewPacks.aiResultToFindings), capped at warning there; never holds.",
    "evidence": []
+  },
+  {
+   "id": "reviewer.plan.address-differs",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Added with #562 (plan set's address differs from the job's). The rule only warns; a conflict does not say which side is wrong.",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.plan.revision-unmarked",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Added with #562 (a resubmittal with no revision marks). The rule only warns.",
+   "evidence": []
   }
  ]
 }

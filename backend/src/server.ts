@@ -132,6 +132,7 @@ import {
   recordDesignRevisionsReceived,
   reopenCorrectionOnPortal,
   resolveCorrection,
+  setCorrectionRejectionReason,
   listOverdueCorrections,
   setCorrectionsSlaDays,
   addProjectNote,
@@ -213,6 +214,7 @@ import { FINAL_SUBMIT_GATE_SENTENCE } from "../../shared/src/portalSafety";
 import { resolveListenHost } from "./listenHost";
 import { disableConsoleQuickEdit } from "./consoleQuickEdit";
 import { projectClassHoldReason } from "./projectClassHold";
+import { rejectionReasons, sideForTrack } from "./rejectionReasons";
 
 // First thing, before the first log line: a click in this window must never freeze the
 // server (#360). Runs only when stdout is a real Windows console; see consoleQuickEdit.ts.
@@ -2449,6 +2451,21 @@ app.post("/api/corrections/:id/reopen-portal", asyncHandler(async (req, res) => 
 
 // Close a correction (first writer of closed_at/resubmitted). `resubmitted: true`
 // records that the corrected package was resubmitted, completing cycle-time KPIs.
+// WHY IT WAS SENT BACK (common rejection reasons, owner's list 2026-12-03): the catalogue's reasons for
+// this correction's side, and a person setting one ("" clears). Scope: subroutes of
+// /api/corrections/:id, so the child scope guard 404s another tenant's correction first and the
+// deny-by-default entitlement gate applies — no new top-level path.
+app.get("/api/corrections/:id/rejection-reasons", (req, res) => {
+  const row = db.get<{ track: string; rejection_reason: string }>("SELECT track, rejection_reason FROM corrections WHERE id = ?", [String(req.params.id)]);
+  if (!row) throw new HttpError(404, "Correction not found.");
+  const side = sideForTrack(row.track);
+  res.json({ current: row.rejection_reason || "", side, reasons: rejectionReasons().filter((r) => r.side === side).map((r) => ({ id: r.id, label: r.label })) });
+});
+app.patch("/api/corrections/:id/rejection-reason", (req, res) => {
+  const reason = typeof req.body?.reason === "string" ? req.body.reason : "";
+  res.json(setCorrectionRejectionReason(db, String(req.params.id), reason, currentUser(db, req)?.email || "operator"));
+});
+
 app.post("/api/corrections/:id/resolve", (req, res) => {
   const correction = resolveCorrection(db, String(req.params.id), {
     resubmitted: Boolean(req.body?.resubmitted),
