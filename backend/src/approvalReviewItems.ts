@@ -30,7 +30,7 @@
 // approve route import it; it imports none of them (repository's reviewer report is passed in).
 import crypto from "node:crypto";
 import type {
-  ApprovalAcknowledgements, ApprovalPlanSetBinding, ApprovalSheetCheck, ApprovalSheetOpenItem, ProjectRecord, ReviewerFinding,
+  ApprovalAcknowledgements, ApprovalPlanSetBinding, ApprovalSheetCheck, ApprovalSheetOpenItem, PolicyTodo, ProjectRecord, ReviewerFinding,
   SubmitGateCheck, SubmittalTrackType,
 } from "../../shared/src/types";
 import type { AppDb } from "./db";
@@ -41,6 +41,7 @@ import { findingHoldScope, gateWarningScope, scopeHoldsTrack } from "./gateScope
 import { checkRuleId, isCheckRecord } from "./checkRecords";
 import { shippedPlanSet } from "./projectDocuments";
 import { MEASURED_FINDING_IDS } from "./reviewerVision";
+import { isPolicyLoweredHold } from "./policyLowered";
 import { fileSha256 } from "./structuralLetterVoid";
 
 const s = (v: unknown): string => (v == null ? "" : String(v).trim());
@@ -109,17 +110,38 @@ export function acknowledgementItems(
   ];
 }
 
+// #510 S2 (design 2b): a rule's BLOCKER the check policy lowered ("would hold once ... verified", a
+// seeded utility item, an absence check or document slot whose certainty work is pending) is an item to
+// acknowledge too. Before S2 each of these refused staging until a named person recorded an override;
+// lowered, it must not ride an automatic filing with no person's tick. One predicate with the policy's
+// own list (policyLowered.isPolicyLoweredHold); a hold lowered to a callout is listed and ticked as well.
 function reviewerItems(findings: ReviewerFinding[], track: SubmittalTrackType | null): ApprovalSheetOpenItem[] {
   return findings
-    .filter((f) => f.severity === "warning" && scopeHoldsTrack(findingHoldScope(f), track))
+    .filter((f) => (f.severity === "warning" || isPolicyLoweredHold(f)) && scopeHoldsTrack(findingHoldScope(f), track))
     .map((f) => {
       const measured = MEASURED_FINDING_IDS.has(f.id);
+      const lowered = isPolicyLoweredHold(f);
       return {
         key: `finding:${f.id}`, kind: "reviewer_warning", id: f.id, title: s(f.title),
         text: s(f.cityFeedback) || s(f.message), action: s(f.designTeamAction),
-        measured, needsAcknowledgement: measured, contentHash: findingContentHash(f),
+        measured, needsAcknowledgement: measured || lowered, contentHash: findingContentHash(f),
       };
     });
+}
+
+/**
+ * #510 S2: A LEARNED HISTORICAL CAUSE THE CHECK POLICY LOWERED (historicalFailures.learnedCauseSeverity:
+ * the keywords made it a blocker, its cause's row warns). Before S2 a missing item of such a cause refused
+ * staging; now it is an item to acknowledge before Approve & auto-submit. Built by the caller (repository:
+ * the cause, its checklist item and its hold scope) and passed in as data; this module only shapes it.
+ */
+export function learnedCauseItem(input: { itemId: string; signature: string; title: string; why: string; action: string; rootCause: string }): ApprovalSheetOpenItem {
+  return {
+    key: `learned:${input.itemId}`, kind: "reviewer_warning", id: `learned:${input.itemId}`,
+    title: `Learned from past corrections: ${s(input.title)}`, text: s(input.why) || s(input.rootCause), action: s(input.action),
+    measured: false, needsAcknowledgement: true,
+    contentHash: sha(["learned", s(input.itemId), s(input.signature), s(input.title), s(input.why), s(input.action), s(input.rootCause)]),
+  };
 }
 
 function formItems(forms: StoredTemplate[], track: SubmittalTrackType | null): ApprovalSheetOpenItem[] {
@@ -132,6 +154,50 @@ function formItems(forms: StoredTemplate[], track: SubmittalTrackType | null): A
   }));
 }
 
+// ── #510 S1: THE STAFF TO-DOS (the gate report's `todos`, passed in as data) ──────────────────────
+// A to-do is a Keelix data or knowledge gap: never a plan-review hold, always on the sheet of a filing
+// it concerns. A FORM INPUT (neededBy holds this track) is an item to acknowledge — one tick each,
+// bound to the value shown (#421: a tick counts for that one field; Approve ticks nothing) — unless
+// no value is on file: then no tick can confirm it (`missing`), a person enters it. A knowledge gap,
+// or a data gap no form of this filing asks for, is listed and never ticked. This module computes
+// nothing about the policy: the to-dos arrive already built (it never imports checkPolicy).
+
+/** The to-dos on this filing's sheet: a form input only when its form is this track's; anything
+ *  that is not a form input on every sheet. null track = a trackless stage: everything. */
+export function todoItems(todos: readonly PolicyTodo[] | undefined, track: SubmittalTrackType | null): ApprovalSheetOpenItem[] {
+  return (todos ?? [])
+    .filter((t) => !t.neededBy || scopeHoldsTrack(t.neededBy, track))
+    .map((t) => {
+      const formInput = Boolean(t.neededBy);
+      const missing = formInput && t.state === "missing";
+      return {
+        key: t.id, kind: "todo" as const, id: t.id, title: s(t.title), text: s(t.text),
+        action: missing
+          ? "Enter the value on the project (Manual entry or the Human Review queue). A tick cannot confirm a value that is not on file."
+          : formInput ? "Check the value against the documents, then tick it — or correct it on the project, which confirms it." : "Staff to-do: it does not hold this filing.",
+        measured: false, needsAcknowledgement: formInput && !missing, ...(missing ? { missing: true } : {}), contentHash: s(t.contentHash),
+      };
+    });
+}
+
+/**
+ * WHY AN APPROVAL DOES NOT COVER THIS FILING'S FORM-INPUT TO-DOS NOW: each one still missing (never
+ * confirmable by a tick), and each one to confirm that the approval's acknowledgements did not tick
+ * with the content shown now, against the plan set on file. Empty = every form input this filing
+ * needs is on file and confirmed. Read by the approve route (before an approval is minted) and by the
+ * run (repository passes the list to automaticSubmitRefusals as `unconfirmedTodos`).
+ */
+export function todoProblems(
+  todos: readonly PolicyTodo[] | undefined, given: ApprovalAcknowledgements | null, planSetNow: ApprovalPlanSetBinding | null,
+  track: SubmittalTrackType | null,
+): string[] {
+  const items = todoItems(todos, track);
+  return [
+    ...items.filter((i) => i.missing).map((i) => `not on file: ${i.title} (a tick cannot confirm it; enter the value)`),
+    ...acknowledgementProblems(items.filter((i) => i.needsAcknowledgement), given, planSetNow),
+  ];
+}
+
 /** The gate checks whose items the sheet lists one by one elsewhere: the reviewer findings and the
  *  form mappings. Every other warning check is listed as it stands. */
 const LISTED_ITEM_BY_ITEM = new Set(["permit-requirements", "ahj-form-mapping-verified"]);
@@ -142,6 +208,7 @@ const LISTED_ITEM_BY_ITEM = new Set(["permit-requirements", "ahj-form-mapping-ve
  */
 export function openReviewItems(
   reviewerFindings: ReviewerFinding[], unverifiedForms: StoredTemplate[], gateChecks: SubmitGateCheck[], track: SubmittalTrackType | null,
+  todos: readonly PolicyTodo[] = [], learned: readonly ApprovalSheetOpenItem[] = [],
 ): ApprovalSheetOpenItem[] {
   const findings = reviewerItems(reviewerFindings, track);
   const checks: ApprovalSheetOpenItem[] = gateChecks
@@ -152,11 +219,16 @@ export function openReviewItems(
       action: s(c.nextAction), measured: false, needsAcknowledgement: false,
       contentHash: sha(["gate", c.id, c.status, c.title, c.evidence ?? []]),
     }));
+  const todo = todoItems(todos, track);
   return [
+    ...todo.filter((i) => i.missing),
     ...findings.filter((i) => i.needsAcknowledgement),
+    ...learned,
     ...formItems(unverifiedForms, track),
+    ...todo.filter((i) => i.needsAcknowledgement),
     ...findings.filter((i) => !i.needsAcknowledgement),
     ...checks,
+    ...todo.filter((i) => !i.needsAcknowledgement && !i.missing),
   ];
 }
 

@@ -6,7 +6,7 @@
 // stage is already the interconnection approval, and the installer is clear to build: the passed
 // final inspection is uploaded later, then PTO (which Keelix does not do). That is DATA per utility,
 // never code per utility (placeNameGuard): a list of records on the utility's filing row
-// (utility_filing_lookups.stage_meanings_json, migration v101), each
+// (utility_filing_lookups.stage_meanings_json, migration v102), each
 //   - the stage as the utility prints it,
 //   - what it means ("approved" — the only meaning today),
 //   - the NAMED PERSON who recorded it, when, and their note.

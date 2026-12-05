@@ -4,7 +4,7 @@
 // inspection and signatures" (#170's platform vocabulary, the strict default). At the owner's
 // utility that stage IS the interconnection approval: clear to build; the passed final inspection is
 // uploaded later, then PTO (which Keelix does not do). The meaning is a per-utility record a NAMED
-// PERSON writes on the utility's filing row (utility_filing_lookups.stage_meanings_json, v101).
+// PERSON writes on the utility's filing row (utility_filing_lookups.stage_meanings_json, v102).
 //
 // MUST-PASS: with a person's record for the stage, the NEM reading is nem_approved "Interconnection
 // approved, clear to build" — whether the stage is spelled with "&" or "And", with or without the

@@ -124,7 +124,10 @@ check("string inverter + battery, coupling not stated -> not added", () => {
   // 1.25 x 25 + 200 = 231.25 A passes; adding 48 A would be 291.25 A.
   assert.equal(busbars(string, [ESS_STATED, "MAX CONTINUOUS OUTPUT CURRENT 25 A."]).length, 0);
   const f = busbars(string, [ESS_STATED, "MAX CONTINUOUS OUTPUT CURRENT 25 A.", "AC-COUPLED BATTERY."])[0];
-  assert.equal(f?.severity, "blocker", "stated AC-coupled on a string system adds it");
+  // #510 S2: the shared fixture sheet also states the micros' 1.21 A under the same output-current label,
+  // a second stated value for this inverter's current: the input is a conflict, so the screen warns. What
+  // this case pins is that the ESS current is ADDED (291.25 A), which the message shows.
+  assert.equal(f?.severity, "warning", "stated AC-coupled on a string system adds it");
   assert.match(f.message, /291\.25 A/);
 });
 

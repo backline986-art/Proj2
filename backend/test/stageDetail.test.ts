@@ -176,9 +176,11 @@ await check("QC PASS writes stage_detail — through runQcForProject, the only Q
     "current_stage was rewritten — a stored label is a matching key and this round does not move one");
 });
 
+// #510 S1: a project with nothing in it no longer fails QC — its missing fields are Keelix's own data
+// gaps (QC warnings and staff to-dos). The QC FAIL here comes from a DC size over Oregon's cited
+// residential cap (project class, an outside row S1 leaves alone).
 await check("QC FAIL writes the other verdict, and the two never disagree", () => {
-  // A project with nothing in it fails QC. Its own row, so the passing one is untouched.
-  const failing = createProject(db, { clientId: client.id, owner: "No Data Owner", street: "9 Empty Way", city: "Portland", state: "OR", ahj: "Portland", utility: "PGE" });
+  const failing = createProject(db, { clientId: client.id, owner: "No Data Owner", street: "9 Empty Way", city: "Portland", state: "OR", ahj: "Portland", utility: "PGE", dcKw: "750" });
   const failingId = failing.project.id;
   assert.equal(statusOf(failingId), "qc_failed", `expected qc_failed, got ${statusOf(failingId)}`);
   assert.equal(detailOf(failingId), "qc_failed", `stage_detail is "${detailOf(failingId)}"`);

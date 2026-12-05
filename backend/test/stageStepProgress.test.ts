@@ -54,6 +54,9 @@ const projectIds: string[] = [];
 try {
   // ── 1. the chain names its steps, in order ─────────────────────────────────────────────────
   const p1 = newProject("Progress Owner"); projectIds.push(p1);
+  // #510 S1: this thin job's gaps are data gaps, so createProject's QC already PASSED it and the chain
+  // would not re-judge it. Put it back where a fresh parse sits, so the chain runs (and names) QC.
+  db.run("UPDATE projects SET status = 'parsed' WHERE id = ?", [p1]);
   const labels: string[] = [];
   const out = await processStageStep(db, p1, { onStep: (l) => labels.push(l) });
   const status = String(db.get<{ status: string }>("SELECT status FROM projects WHERE id = ?", [p1])?.status);

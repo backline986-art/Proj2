@@ -4332,7 +4332,23 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
     },
   },
   {
+    // v101 (#510 S2; main holds v100, #589). Helm renumbers at merge if the queue changes — nothing here depends on the number.
     version: 101,
+    name: "run_approval_policy_lowered",
+    up: (db) => {
+      // WHAT THE CHECK POLICY HAD LOWERED WHEN THE APPROVER CLICKED (#510 design 2b, round 3). The policy
+      // can turn a rule's blocker into a warning, and what it decides can change after the click (a
+      // per-agency row, a new table version on deploy, an edition's tier or date). So the approval
+      // records the blockers the policy was lowering at that moment, as JSON [{findingId, fingerprint}];
+      // a run whose gate lowers a blocker not on that list stops at review (prepareSubmission adds it to
+      // automaticSubmitRefusals' existing unacknowledgedSinceApproval list: only ever a refusal). '[]'
+      // (also every approval minted before this column) = nothing was lowered then: any blocker the
+      // policy lowers now stops that run at review, the safe direction.
+      addColumnIfMissing(db, "portal_run_approvals", "policy_lowered_json", "TEXT NOT NULL DEFAULT '[]'");
+    },
+  },
+  {
+    version: 102,
     name: "utility_filing_stage_meanings",
     up: (db) => {
       // WHAT A UTILITY'S PORTAL STAGE MEANS AT THAT UTILITY (owner, 2026-12-04: PacifiCorp's "AHJ

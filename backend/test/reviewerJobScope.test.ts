@@ -29,6 +29,10 @@ delete process.env.ANTHROPIC_API_KEY;
 
 const { openDatabase } = await import("../src/db");
 const repo = await import("../src/repository");
+// #510 S2: this suite pins which findings a job's scope keeps; its vehicles include absence and calc-missing blockers the live
+// check policy now reads as warnings. The policy is set aside (the strict direction: S2 only lowers).
+process.env.AUTOPILOT_TEST_SEAMS = "1";
+repo.setCheckPolicyLiveForTests(false);
 const { buildReviewerReport } = await import("../src/reviewerEngine");
 const { setPersonJobScope } = await import("../src/jobScope");
 const { documentInventory } = await import("../src/requiredDocuments");
@@ -55,7 +59,11 @@ function project(payload: Record<string, unknown>): string {
   return repo.createProject(db, { ...BASE, owner: `${BASE.owner} ${n}`, street: `${n} Thistle Row`, ...payload } as never, undefined, { learningExcluded: true }).project.id;
 }
 const report = (id: string) => repo.getReviewerReport(db, id);
-const ids = (id: string, severity?: string): string[] => report(id).findings.filter((f) => !severity || f.severity === severity).map((f) => f.id).sort();
+// #510 S1: a data-gap finding reads as a callout on the gate report, its RULE's severity kept in
+// policyFrom (and listed as a staff to-do). This file pins what the rules demand per scope, so it reads
+// the rule's own severity.
+const own = (f: { severity: string; policyFrom?: string }): string => f.policyFrom ?? f.severity;
+const ids = (id: string, severity?: string): string[] => report(id).findings.filter((f) => !severity || own(f) === severity).map((f) => f.id).sort();
 const shape = (findings: Array<{ id: string; severity: string }>): string[] => findings.map((f) => `${f.severity}:${f.id}`).sort();
 
 const ARRAY_FINDINGS = [
@@ -85,10 +93,10 @@ check("(a) what remains holds a storage job for real reasons only (the SLD and s
 const bare = project({ batteryMake: "Stillwater", batteryModel: "SW-13", batteryQty: "1", ...SHEETS_NO });
 check("(b) missing storage facts are ONE blocker naming each, and the AC rating is the PCS output", () => {
   const f = report(bare).findings.find((x) => x.id === "reviewer.storage.facts-missing");
-  assert.equal(f?.severity, "blocker");
+  assert.equal(f && own(f), "blocker");
   for (const label of ["usable energy (kWh)", "battery inverter / PCS power (kW)", "battery inverter / PCS model", "operating mode"]) assert.ok(f!.message.includes(label), `${label}: ${f!.message}`);
   const ac = report(bare).findings.find((x) => x.id === "reviewer.core.ac");
-  assert.equal(ac?.severity, "blocker");
+  assert.equal(ac && own(ac), "blocker");
   assert.match(ac!.message, /PCS/);
   assert.ok(!ids(bare).includes("reviewer.core.dc"));
 });

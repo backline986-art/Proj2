@@ -132,20 +132,19 @@ await check("2b MUST-PASS: no account/meter finding of blocker severity on the r
   for (const h of rec.holds ?? []) assert.deepEqual(h.tracks, ["nem"], `the gate's bill wait holds a permit filing: ${JSON.stringify(h)}`);
 });
 
-await check("2d MUST-PASS: the gate and the door give ONE answer — the bill wait holds the NEM filing and no permit filing", () => {
+await check("2d MUST-PASS: the gate never holds a permit filing on the bill wait; #510 S1: it is a staff to-do (warning), the NEM Stage door holds it", () => {
   const pid = mk();
   runQcForProject(db, pid);
   const gate = getSubmitGateReport(db, pid);
   const rec = gate.checks.find((c) => c.id === "single-project-record")!;
-  assert.equal(rec.status, "blocker", JSON.stringify(rec));
-  assert.deepEqual((rec.holds ?? []).map((h) => [h.label, h.tracks]), [
-    ["Waiting on the customer's utility bill: Account", ["nem"]],
-    ["Waiting on the customer's utility bill: Meter", ["nem"]],
-  ]);
-  const blockers = gate.checks.filter((c) => c.status === "blocker").map((c) => ({ id: c.id, title: c.title, nextAction: c.nextAction, ...(c.holds ? { holds: c.holds } : {}) }));
-  const holdsTrack = (t: string) => blockers.filter((b) => b.id === "single-project-record" && (b.holds ?? []).some((h) => h.tracks.includes(t as never)));
-  assert.equal(holdsTrack("nem").length, 1, "NEM not held by the bill wait");
-  for (const t of ["building", "electrical", "combo", "permit", "mpu"]) assert.equal(holdsTrack(t).length, 0, `${t} held by the bill wait`);
+  // #510 S1 (supersedes "a blocker holding NEM only", deliberately): every field of this check is one
+  // of Keelix's own data gaps, so the check is a WARNING with no holds; prepareSubmission's bill-wait
+  // refusal still holds the NEM Stage (2e and billWaitStageDoors pin that door).
+  assert.equal(rec.status, "warning", JSON.stringify(rec));
+  assert.equal(rec.holds, undefined, JSON.stringify(rec.holds));
+  for (const t of ["building", "electrical", "combo", "permit", "mpu"]) {
+    assert.equal(gate.checks.some((c) => c.status === "blocker" && (c.holds ?? []).some((h) => h.tracks.includes(t as never)) && /bill/i.test(JSON.stringify(c.holds))), false, `${t} held by the bill wait`);
+  }
   assert.match(rec.nextAction, /holds the interconnection \(NEM\) application only/i);
   assert.doesNotMatch(rec.nextAction, /permit side can proceed/i, "the check row sits beside permit blockers; it must not say the permit proceeds");
 });
@@ -246,7 +245,9 @@ await check("4a MUST-EXCLUDE: a bill IS on file and the number is still missing 
     assert.equal(findingHoldScope(f), "nem");
     assert.equal(scopeHoldsTrack(findingHoldScope(f), "building"), false);
   }
-  for (const rule of ["critical.account", "critical.meter"]) assert.equal(qcRow(pid, rule)?.qcStatus, "fail", rule);
+  // #510 S1: on QC the missing number is a data gap — a WARNING and a staff to-do, no longer a QC fail
+  // (the NEM Stage refuses while it is missing).
+  for (const rule of ["critical.account", "critical.meter"]) assert.equal(qcRow(pid, rule)?.qcStatus, "warning", rule);
 });
 
 await check("4b MUST-EXCLUDE: a caller that never said whether a bill is on file keeps the blocker (an unknown is not reassurance)", () => {

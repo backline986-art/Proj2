@@ -1767,9 +1767,13 @@ export interface ApprovalSheetCheck {
 
 /** Review-audit draft 01: one open review item of a filing, as the approval sheet lists it. */
 export interface ApprovalSheetOpenItem {
-  /** Unique on the sheet ("finding:<id>", "form:<templateId>", "gate:<checkId>"). */
+  /** Unique on the sheet ("finding:<id>", "form:<templateId>", "gate:<checkId>", "todo:<…>"). */
   key: string;
-  kind: "reviewer_warning" | "form_mapping" | "gate_warning";
+  /** "todo" (#510 S1): a staff to-do — a form input to confirm (ticked), a value to enter (never
+   *  tickable: `missing`), or a knowledge gap to read. */
+  kind: "reviewer_warning" | "form_mapping" | "gate_warning" | "todo";
+  /** On a todo only: no value is on file, so no tick can confirm it — a person enters the value. */
+  missing?: boolean;
   /** What an acknowledgement names: the finding id, "form:<templateId>", or the gate check id. */
   id: string;
   title: string;
@@ -2947,6 +2951,12 @@ export interface ElectricalSizingInput {
   /** The parse READ this value and withheld it for a person to confirm (parseReview, saved:false;
    *  #416). The check runs on it, never above a warning, and says the input is unconfirmed. */
   unconfirmed?: boolean;
+  /** #510 S2: a sheet states a DIFFERENT value for this input than the one used (two bus ratings on
+   *  the set). Never document-stated then: a conflict is for a person, so the check only warns. */
+  conflict?: boolean;
+  /** #510 S2: the independent readers that state the value used ("parser", "sheet"), for the check
+   *  policy's two-reader test (R9). */
+  readers?: Array<"parser" | "sheet" | "withheld">;
 }
 
 /** What a classified amendment compares (#145). The numeric fields reuse the design-criteria,
@@ -3249,6 +3259,18 @@ export interface ReviewerFinding {
    *  reviewerOverrides.applyReviewerBlockerOverrides): the finding reads as a callout, stays visible,
    *  and staging and Approve proceed past it. Absent when no standing override applies. */
   overriddenFrom?: "blocker";
+  /** #510 S1: set when the check-policy table moved this finding to the staff to-do lane (rule R2: a
+   *  Keelix data or knowledge gap is never a plan-review hold): the rule's own severity before that.
+   *  The finding stays visible as a callout and is listed in the report's `todos`. */
+  policyFrom?: "blocker" | "warning";
+  /** #510 S2: what the RULE says about its own evidence, for the check-policy function (checkPolicy
+   *  .decideSeverity): the outcome, who read it, and the tier of the local value it compared against.
+   *  Not in the fingerprint (reviewerOverrides.findingFingerprint hashes the wording and evidence). A
+   *  finding without it states nothing, so the policy never lets it hold (R7: "read, please confirm"). */
+  policyFacts?: PolicyFindingFacts;
+  /** #510 S2: the check-policy verdict the gate applied (the row, its version, the rule that decided,
+   *  why, and the cite it holds under). Set on every judged finding of the gate report. */
+  policy?: PolicyVerdict;
   /** Who released it, when, and why (set with overriddenFrom). */
   override?: ReviewerBlockerOverrideView;
   /** On a finding that still BLOCKS although an override was recorded for it: that override no longer
@@ -3294,6 +3316,111 @@ export interface ReviewerReport {
   findings: ReviewerFinding[];
   installerCallouts: ReviewerFinding[];
   finalSubmitGate: FinalSubmitGate;
+  /** #510 S0, SHADOW ONLY: what the check-policy table (backend/data/reference-check-policy.json,
+   *  checkPolicy.decideSeverity) would make of each finding, beside the live severity. Measurement
+   *  only: no gate, refusal, count or fingerprint reads it. Absent when not computed. */
+  policyShadow?: PolicyShadow;
+  /** #510 S1: the STAFF TO-DO list — Keelix's own data and knowledge gaps (policy kinds data-gap and
+   *  knowledge-gap, rule R2). They never hold plan review; they are listed on the approval sheet, and a
+   *  form input among them must be confirmed by a person before Approve & auto-submit (one tick each,
+   *  bound to the value shown), or entered when it is missing. Absent when not computed. */
+  todos?: PolicyTodo[];
+}
+
+/** #510 S1: one staff to-do (a Keelix data or knowledge gap), never a plan-review hold. */
+export interface PolicyTodo {
+  /** Unique on the report: "todo:field:<field>", "todo:finding:<findingId>" or "todo:plan-set-unreadable". */
+  id: string;
+  /** The policy-table row it resolved to. */
+  rowId: string;
+  kind: "data-gap" | "knowledge-gap";
+  /** The project field this to-do is about, when it is one field. */
+  field?: string;
+  /** The reviewer finding it came from, when it came from one (the finding stays, as a callout). */
+  findingId?: string;
+  /** missing = no value on file (never confirmable by a tick: a person enters it); read_unconfirmed =
+   *  a value on file that a read left for a person and no person has confirmed or changed since (#421);
+   *  open = any other to-do (a finding to read, a knowledge gap). */
+  state: "missing" | "read_unconfirmed" | "open";
+  title: string;
+  text: string;
+  /** The filings whose application form needs this input (gateScope vocabulary). Absent = not a form
+   *  input: listed for staff, never ticked. */
+  neededBy?: "all" | "nem" | "permit" | "building" | "electrical" | "electrical+nem";
+  /** What the person reads, including the value shown (never the value of a secret field, rule 2). */
+  contentHash: string;
+}
+
+/** #510 policy severities: hold = may stop the job, warn = a plan finding, note = information. */
+export type PolicySeverity = "hold" | "warn" | "note";
+export type PolicyLane = "plan" | "todo" | "outside";
+
+/** #510 S2: one reader's take on a finding. `agrees` = this reader supports the finding as stated. */
+export interface PolicyFindingReading {
+  reader: "text" | "parser" | "sheet" | "vision" | "withheld" | "slot";
+  agrees: boolean;
+  /** Vision only: the pass looked at the sheet, and how sure it is. */
+  checked?: boolean;
+  confidence?: "high" | "medium" | "low";
+}
+
+/** #510 S2: a rule's statement of its own evidence (ReviewerFinding.policyFacts). */
+export interface PolicyFindingFacts {
+  outcome: "violated" | "absent" | "unclear" | "passed";
+  readings: PolicyFindingReading[];
+  /** Value checks: each input the arithmetic used, with the readers that state it. R9 needs at least
+   *  two independent agreeing readers per input and no sheet stating a different value (`conflict`). */
+  inputs?: Array<{ key: string; readers: Array<PolicyFindingReading["reader"]>; conflict?: boolean }>;
+  /** The rule's own certainty bar for this row (its `certaintyRequired`, met today) was met: one
+   *  unambiguous document statement, every reading agreeing. Only rows whose bar is not "two readers". */
+  ruleCertain?: boolean;
+  /** Tier of the LOCAL value the check compared against (pathway width, design criteria, ESS limit,
+   *  amendment, state rule, the compared code family's adopted edition); "model" = a model-code default. */
+  valueTier?: "verified" | "official" | "seeded" | "model" | null;
+  /** Checklist rows: tier of the agency's (or utility's) own list item. */
+  checklistTier?: "verified" | "official" | "seeded" | null;
+  /** Utility items: requirementMayBlock's answer (an input beside the tier, never alone). */
+  requirementMayBlock?: boolean;
+  /** Pages of the plan set no reader got through; an absence is never certain while any remain. */
+  unreadPages?: number;
+  /** by-cause rows (historical): the check id of the cause the finding was learned from. */
+  causeCheckId?: string;
+  /** The policy row of a finding whose id is data (a screen's ruleId, a historical signature). */
+  policyRow?: string;
+}
+
+/** #510 S2: the check-policy verdict on one finding of the gate report. */
+export interface PolicyVerdict {
+  rowId: string | null;
+  rowVersion: string;
+  severity: PolicySeverity;
+  rule: string;
+  reason: string;
+  /** A hold, or a warn that would hold: the cite under every edition in effect ("NEC 2020 705.12(B)(3)(2)"). */
+  holdCite?: string;
+}
+
+/** One finding where the policy table and the live gate disagree, or whose id has no row. */
+export interface PolicyShadowEntry {
+  findingId: string;
+  /** The table row the id resolved to (by id, alias or prefix); null = unmapped. */
+  rowId: string | null;
+  /** The rule's own severity, before any vision relax or named-staff override. */
+  live: PolicySeverity;
+  policy: PolicySeverity;
+  lane: PolicyLane;
+  /** Which rule of the #510 design decided (R0..R10). */
+  rule: string;
+  reason: string;
+}
+
+export interface PolicyShadow {
+  rowVersion: string;
+  /** Findings the shadow judged (check records and passes are skipped). */
+  judged: number;
+  disagreements: PolicyShadowEntry[];
+  /** Finding ids with no row (R1: returned unchanged, never lowered). */
+  unmapped: string[];
 }
 
 /** The pre-submittal correction notice (#148): the reviewer report re-read as the AHJ's own
@@ -3413,6 +3540,12 @@ export interface HistoricalFailureCause {
   requiredAction: string;
   sample: string;
   severity: "blocker" | "warning" | "callout";
+  /** #510 S2: the keyword classification made this cause a blocker, and the check policy decided it by
+   *  its cause's row (by-cause, R1b): `severity` is that decision. Absent when the keywords did not. */
+  learnedSeverity?: "blocker";
+  /** #510 S2: the check id the cause was classified as (account, meter, one-line, fire pathway,
+   *  framing), the row the policy decided it with. Absent = no mapped cause (the policy warns). */
+  causeCheckId?: string;
 }
 
 export interface HistoricalChecklistItem {
