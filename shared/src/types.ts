@@ -1759,7 +1759,7 @@ export interface ApprovalSheetCheck {
   outcome: "passed" | "not_checked";
   category: ReviewerFinding["category"];
   title: string;
-  /** The arithmetic that passed, or "Not checked: <input> is not on the plans." */
+  /** The arithmetic that passed, or "Not checked: <input> was not found in the plan text (...)." */
   text: string;
   /** The rule basis in words (#683's wording), "" when the rule measured against no jurisdiction data. */
   basis: string;
@@ -3294,7 +3294,7 @@ export interface ReviewerFinding {
   roofPlanRequired?: RoofPlanRequiredDimension[];
   /** A CHECK RECORD, not a correction (review-audit draft 07): "passed" = a measured rule ran and
    *  passed (severity "pass", its arithmetic in the message); "not_checked" = it could not run because
-   *  an input is not on the plans (severity "callout"). Display only: never blocks, never relaxes,
+   *  an input was not found in or could not be read from the plan text (severity "callout"). Display only: never blocks, never relaxes,
    *  never in the correction notice, never needs an acknowledgement. Its id is the rule's id plus
    *  ".pass" / ".not-checked" (backend/src/checkRecords.ts). Absent on every other finding. */
   checkOutcome?: "passed" | "not_checked";
@@ -6297,4 +6297,7 @@ export interface ReviewFollowupItem {
   /** A pre-fill for the person to confirm: the agency's verified filing-email record. Never used on its own. */
   suggestedContact: { address: string; sourceUrl: string; quote: string; from: "filing_email" } | null;
   sends: Array<{ id: string; sequence: number; status: string; recipient: string; sentBy: string; createdAt: string; sentAt: string | null; detail: string }>;
+  /** The agency wrote about this job since our last follow-up (or, before the first, sent an approval
+   *  the tracker could not confirm): the next follow-up is HELD for a person to read it. */
+  agencyWrote: { at: string; subject: string; approval: boolean } | null;
 }

@@ -5,7 +5,7 @@
 // rule compared against (seeded, official #683, person-verified) was printed only in some messages.
 // Pinned here (invented jobs, the stage fixture's scratch DB):
 //   (P) a measured rule that ran and passed leaves a PASS record with its arithmetic;
-//   (N) one that could not run leaves a "Not checked: <input> is not on the plans." callout;
+//   (N) one that could not run leaves a "Not checked: <input> was not found in the plan text (...)." callout;
 //   (V) a violation is still the violation, and no pass is claimed beside it;
 //   (S) records are display only: never a warning or blocker, never in the correction notice, never
 //       an item to acknowledge on the approval sheet; the gate's blockers and warnings are unchanged;
@@ -58,12 +58,13 @@ await check("(P) the busbar screen that ran and passed leaves a pass record with
   assert.match(byId(clean, "city.elec.dc-size-mismatch.pass")?.message ?? "", /20 x 430 W = 8\.60 kW DC/);
 });
 
-await check("(N) a screen that could not run says which input is not on the plans", () => {
+await check("(N) a screen that could not run says which input was not found in the plan text", () => {
   const rec = byId(noBus, "city.elec.sizing-busbar-120.not-checked");
   assert.ok(rec, JSON.stringify(report(noBus).findings.map((f) => f.id)));
   assert.equal(rec!.severity, "callout");
   assert.equal(rec!.checkOutcome, "not_checked");
-  assert.match(rec!.message, /^Not checked: the busbar rating is not on the plans\.$/);
+  assert.match(rec!.message, /^Not checked: the busbar rating was not found in the plan text \(the sheets may state it; a person checks\)\.$/);
+  assert.doesNotMatch(rec!.designTeamAction, /^State /, "#349: never an unconditional ask to add a value the reader did not find");
   assert.equal(byId(noBus, "city.elec.sizing-busbar-120.pass"), undefined);
 });
 
@@ -151,7 +152,7 @@ await check("(D) the dashboard groups check records by category, collapsed, and 
   const render = new Function(`${["esc", "humanize", "CHECK_CATEGORY_LABEL", "checkRecordsHtml"].map(lift).join("\n\n")}\nreturn checkRecordsHtml;`)() as (l: unknown[], o?: unknown) => string;
   const html = render([
     { id: "a.pass", outcome: "passed", category: "electrical", title: "Busbar", text: "40 A + 200 A = 240 A <= 240 A", basis: "model code (NEC 2023 705.12(B)(3)(2))" },
-    { id: "b.not-checked", outcome: "not_checked", category: "structural", title: "Snow <img src=x onerror=alert(1)>", text: "Not checked: the design ground snow load (Pg) is not on the plans.", basis: "from le.utah.gov" },
+    { id: "b.not-checked", outcome: "not_checked", category: "structural", title: "Snow <img src=x onerror=alert(1)>", text: "Not checked: the design ground snow load (Pg) was not found in the plan text (the sheets may state it; a person checks).", basis: "from le.utah.gov" },
   ], { heading: "Measured checks" });
   assert.match(html, /<details data-check-group="Electrical"[^>]*><summary>Electrical: 1 passed<\/summary>/);
   assert.match(html, /Structural: 0 passed, 1 not checked/);
