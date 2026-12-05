@@ -25,6 +25,7 @@ import { text } from "./json";
 import { knowledgeProfileKey, MBOX_RECEIPT_STATUS_LABEL, mboxAddressHash } from "./knowledgeBase";
 import { getPermitProcessLookup } from "./permitProcess";
 import { getUtilityFilingLookup } from "./utilityFilingLookup";
+import { utilityOfficialHosts } from "./utilityRequirements";
 import { isOfficialSourceHost, sourceHostOf } from "../../shared/src/officialSource";
 
 /** Own timed records an agency needs before a client is shown its expected range (owner ruling). */
@@ -309,8 +310,16 @@ export function agencyStatedReviewTime(db: AppDb, input: { nem: boolean; state: 
       const rt = lk?.reviewTime;
       if (!lk || !rt?.value || !/^https?:\/\//i.test(text(rt.sourceUrl))) return null;
       const verified = lk.confidence === "verified";
-      if (!verified && !isOfficialSourceHost(text(rt.sourceUrl))) return null;
-      return statedOf(rt, verified ? "verified" : "official", text((rt as { fetchedAt?: string }).fetchedAt) || text(lk.lookedUpAt));
+      // OFFICIAL = the one rule (owner 2026-12-05, "Published review time can be auto verified"): the
+      // lookup read the page itself and found the quote naming the value (tier "official", stamped by
+      // utilityFilingLookup.stampOfficialReviewTime), AND its host is still the utility's official
+      // host today (government, a person's record or a government page's vouch). A government host
+      // alone with a model's quote is no longer enough.
+      const stamped = rt as { tier?: string; fetchedAt?: string };
+      const official = stamped.tier === "official" && Boolean(text(stamped.fetchedAt))
+        && isOfficialSourceHost(text(rt.sourceUrl), officialUtilityHosts(db, input.state, input.utility));
+      if (!verified && !official) return null;
+      return statedOf(rt, verified ? "verified" : "official", text(stamped.fetchedAt) || text(lk.lookedUpAt));
     }
     if (!text(input.agency).trim()) return null;
     const lk = getPermitProcessLookup(db, input.state, input.agency);
@@ -323,6 +332,11 @@ export function agencyStatedReviewTime(db: AppDb, input: { nem: boolean; state: 
   } catch {
     return null;
   }
+}
+
+/** The utility's official hosts (utilityRequirements.utilityOfficialHosts), [] when unreadable. */
+function officialUtilityHosts(db: AppDb, state: string, utility: string): string[] {
+  try { return utilityOfficialHosts(db, state, utility); } catch { return []; }
 }
 
 function statedOf(rt: { value?: string | null; sourceUrl?: string; quote?: string }, basis: "official" | "verified", readAt: string): AgencyStatedReviewTime {

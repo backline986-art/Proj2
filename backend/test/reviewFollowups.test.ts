@@ -94,17 +94,43 @@ await run("a stated review time reads as calendar days (the longer end of a rang
   assert.equal(rf.statedReviewDays("varies"), null);
 });
 
-await run("MUST NOT: a utility's stated time counts only when a person verified the lookup (no byte-confirmed tier exists there)", () => {
+await run("a utility's stated time counts when a person verified it, or OFFICIAL (quote found in Keelix's own read); never a model's quote alone", () => {
   const key = utilityFilingKey(STATE, "Sample Municipal Power");
   const payload = { reviewTime: { value: "10 business days", sourceUrl: "https://www.samplecity-zz.gov/power/solar", quote: "Allow 10 business days for review of your application.", origin: "lookup" } };
   db.run("INSERT INTO utility_filing_lookups (profile_key, state, utility, confidence, payload_json, looked_up_at, updated_at) VALUES (?, ?, ?, 'seeded', ?, ?, ?)",
     [key, STATE, "Sample Municipal Power", JSON.stringify(payload), T0.toISOString(), T0.toISOString()]);
   const input = { nem: true, state: STATE, agency: "", utility: "Sample Municipal Power" };
   assert.equal(rf.expectedReviewTime(db, input), null, "an unverified (model-quoted) utility time started the clock");
+  // Stamped official by the lookup's own read (fetchedAt), on a government host: counts without a person.
+  const stampedPayload = { reviewTime: { ...payload.reviewTime, tier: "official", fetchedAt: T0.toISOString() } };
+  db.run("UPDATE utility_filing_lookups SET payload_json = ? WHERE profile_key = ?", [JSON.stringify(stampedPayload), key]);
+  assert.equal(rf.expectedReviewTime(db, input)?.days, 14, "an official utility time did not count");
+  // A tier on a host that is not official today counts for nothing.
+  const offHost = { reviewTime: { ...stampedPayload.reviewTime, sourceUrl: "https://www.sample-power-co.test/solar" } };
+  db.run("UPDATE utility_filing_lookups SET payload_json = ? WHERE profile_key = ?", [JSON.stringify(offHost), key]);
+  assert.equal(rf.expectedReviewTime(db, input), null, "a tier on a non-official host counted");
+  db.run("UPDATE utility_filing_lookups SET payload_json = ? WHERE profile_key = ?", [JSON.stringify(payload), key]);
   db.run("UPDATE utility_filing_lookups SET confidence = 'verified', verified_at = ?, verified_by = 'Pat Example' WHERE profile_key = ?", [T0.toISOString(), key]);
   const v = rf.expectedReviewTime(db, input);
   assert.equal(v?.days, 14);
   assert.equal(v?.basis, "agency_stated");
+});
+
+await run("the utility lookup stamps its review time official only when its own read of the page holds the quote", async () => {
+  const { stampOfficialReviewTime } = await import("../src/utilityFilingLookup");
+  const rt = { value: "10 business days", sourceUrl: "https://www.samplecity-zz.gov/power/solar", quote: "Allow 10 business days for review of your application.", origin: "lookup" as const };
+  const readerWith = (text: string) => ({ read: async (url: string) => ({ ok: true, url, finalUrl: url, text, links: [] }) }) as never;
+  const yes = await stampOfficialReviewTime(rt, [], readerWith("Solar. Allow 10 business days for review of your application. Thanks."));
+  assert.equal(yes.tier, "official");
+  assert.ok(yes.fetchedAt);
+  const notOnPage = await stampOfficialReviewTime(rt, [], readerWith("Solar interconnection. Call us."));
+  assert.equal(notOnPage.tier, undefined, "stamped with the quote missing from the page");
+  const notOfficialHost = await stampOfficialReviewTime({ ...rt, sourceUrl: "https://www.sample-power-co.test/solar" }, [], readerWith("Allow 10 business days for review of your application."));
+  assert.equal(notOfficialHost.tier, undefined, "stamped on a host that is not official");
+  const vouched = await stampOfficialReviewTime({ ...rt, sourceUrl: "https://www.sample-power-co.test/solar" }, ["www.sample-power-co.test"], readerWith("Allow 10 business days for review of your application."));
+  assert.equal(vouched.tier, "official", "a host recorded as the utility's own did not count");
+  const smuggled = await stampOfficialReviewTime({ ...rt, tier: "official" } as never, [], null);
+  assert.equal(smuggled.tier, undefined, "a tier arriving without a read survived");
 });
 
 const pid = makeProject(client.id);

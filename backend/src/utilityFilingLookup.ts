@@ -23,7 +23,7 @@
 // ---------------------------------------------------------------------------
 
 import type { SiteVouch } from "../../shared/src/types";
-import { isOfficialSourceHost } from "../../shared/src/officialSource";
+import { isOfficialSourceHost, landingTierFor } from "../../shared/src/officialSource";
 import { findSiteVouches, mergeVouches } from "./governmentVouches";
 import type { AppDb } from "./db";
 import type { CitedFact, EligibilityLimits, LLMProvider, ProjectRecord, WebLookupResult } from "../../shared/src/types";
@@ -609,6 +609,28 @@ const LIMIT_CONFIRM_MAX_READS = 3;
 
 const isTimeout = (r: Pick<WebLookupResult, "timedOut" | "error">) => Boolean(r.timedOut) || /\b(?:abort(?:ed)?|timed? ?out)\b/i.test(str(r.error));
 
+/** One stated review time, read on its own page: tier "official" with fetchedAt when the page is on one
+ *  of `hosts` (or a government host) and Keelix's own read of it holds the quote naming the value;
+ *  otherwise the fact as it came, without any tier. Never throws. */
+export async function stampOfficialReviewTime(
+  rt: CitedFact<string>, hosts: readonly string[], reader: PageReader | null,
+): Promise<CitedFact<string> & { tier?: "official"; fetchedAt?: string }> {
+  const { tier: _t, fetchedAt: _f, ...bare } = rt as CitedFact<string> & { tier?: string; fetchedAt?: string };
+  const sourceUrl = str(bare.sourceUrl);
+  if (!bare.value || !reader || !isOfficialSourceHost(sourceUrl, hosts)) return bare;
+  try {
+    const page = await reader.read(sourceUrl);
+    const now = new Date().toISOString();
+    const landed = landingTierFor({
+      sourceUrl, quote: str(bare.quote), value: str(bare.value), fetchedAt: now,
+      retrievedText: page && page.ok && page.text ? page.text : undefined, verifiedAuthorityHosts: hosts,
+    });
+    return landed.tier === "official" ? { ...bare, tier: "official", fetchedAt: now } : bare;
+  } catch {
+    return bare;
+  }
+}
+
 export async function runUtilityFilingLookup(
   db: AppDb,
   llm: Pick<LLMProvider, "webLookup">,
@@ -717,6 +739,23 @@ export async function runUtilityFilingLookup(
     }
   }
   const siteVouches = mergeVouches(existing?.siteVouches, siteVouchRun.vouches, siteVouchRun.read);
+  // THE UTILITY'S PUBLISHED REVIEW TIME, OFFICIAL WHEN IT EARNS IT (owner 2026-12-05: "Published review
+  // time can be auto verified"). The same one rule as a permit office's time (lookupFactTiers): its page
+  // is on the utility's official host (government, a person's record, or a government page's vouch —
+  // this run's included), and Keelix reads that page itself and finds the quote, naming the value, in
+  // the bytes. Then it lands tier "official" with its fetchedAt; otherwise it stays seeded.
+  let reviewTime = parsed.reviewTime?.value ? parsed.reviewTime : undefined;
+  if (reviewTime) {
+    try {
+      const { utilityOfficialHosts } = await import("./utilityRequirements");
+      const { vouchedHosts } = await import("./governmentVouches");
+      const hosts = [...new Set([...utilityOfficialHosts(db, input.state, input.utility), ...vouchedHosts(siteVouches, { kind: "utility", state: input.state, names: [input.utility] })])];
+      reviewTime = await stampOfficialReviewTime(reviewTime, hosts, await getReader());
+      if ((reviewTime as { tier?: string }).tier === "official") parsed.dropped.push(`review time: official (quote read on ${reviewTime.sourceUrl})`);
+    } catch (err) {
+      logger.warn("utility-filing", `could not confirm ${input.utility}'s review time on its page: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
   const save = saveUtilityFilingLookup(db, {
     state: input.state, utility: input.utility,
     ...(siteVouches.length ? { siteVouches } : {}),
@@ -727,7 +766,7 @@ export async function runUtilityFilingLookup(
     ...(parsed.fees?.length ? { fees: parsed.fees } : existing?.fees?.length ? { fees: existing.fees } : {}),
     // ...and the earlier fees' held-for-a-person list with them (a new set of fees is judged afresh below).
     ...(!parsed.fees?.length && existing?.fees?.length && existing.feesHeld?.length ? { feesHeld: existing.feesHeld } : {}),
-    ...(parsed.reviewTime?.value ? { reviewTime: parsed.reviewTime } : existing?.reviewTime?.value ? { reviewTime: existing.reviewTime } : {}),
+    ...(reviewTime ? { reviewTime } : existing?.reviewTime?.value ? { reviewTime: existing.reviewTime } : {}),
     ...(parsed.serviceArea?.value ? { serviceArea: parsed.serviceArea } : existing?.serviceArea?.value ? { serviceArea: existing.serviceArea } : {}),
     lookedUpAt: new Date().toISOString(),
   });
