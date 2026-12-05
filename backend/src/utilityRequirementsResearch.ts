@@ -74,7 +74,7 @@ export function utilityRequirementReadsOf(raw: unknown, seenUrls: string[], webG
     if (reads.some((r) => r.key === k)) continue;
     // An interconnection rule is only as good as its value: one the quote does not state is dropped.
     const value = isInterconnectionRule(k) ? ruleValueOf(k, o, quote, false) : {};
-    if (isInterconnectionRule(k) && k !== "homeowner_email_verification" && value.limit === undefined && value.accepted === undefined) { dropped.push(`requirement ${k}: its value is not in the quoted words`); continue; }
+    if (isInterconnectionRule(k) && k !== "homeowner_email_verification" && k !== "placard_wording" && value.limit === undefined && value.accepted === undefined) { dropped.push(`requirement ${k}: its value is not in the quoted words`); continue; }
     reads.push({ key: k, sourceName: str(o.sourceName).slice(0, 200) || sourceHostOf(sourceUrl), sourceUrl, quote, ...value });
     if (reads.length >= MAX_READS) break;
   }
