@@ -187,6 +187,70 @@ await check("MUST-PASS: research adds an AHJ's local edition beside the one the 
   assert.equal(current(codes, "electrical")?.effectiveDate, "2024-01-01", "the AHJ's held electrical edition was dropped");
 });
 
+console.log("\nC. review of PR #595: a year counts only beside a code's name; an older stated edition is proposed");
+const SRC = "https://zd.example.gov/codes";
+const IRC21: CodeEdition = { family: "residential", code: "IRC", edition: "2021", effectiveDate: "2023-01-01", origin: "reference", sourceUrl: SRC, quote: "The 2021 IRC is adopted." };
+await check("MUST-EXCLUDE: a year in a month-year, m/yyyy, a year range or \"adopted in\" is not a newer edition", async () => {
+  hold("ZD", "", { adoptedCodes: [IRC21] });
+  for (const quote of [
+    "The 2021 IRC is in effect from January 2024.",
+    "The 2021 IRC, effective 1/2024.",
+    "The 2021 IRC applies during the 2024-2025 cycle.",
+    "The 2021 IRC was adopted in 2024.",
+    "The 2021 IRC took effect Jan. 2024 statewide.",
+  ]) {
+    await CP.runCodeResearch(db, { state: "ZD", ahj: "" }, researcher({ adoptedCodes: [{ family: "residential", code: "IRC", edition: "2024", sourceUrl: SRC, quote }] }));
+    assert.equal(current(row("ZD"), "residential").edition, "2021", quote);
+  }
+});
+await check("MUST-PASS: a year beside the code's name in other wordings still lands a newer edition", async () => {
+  const cases: Array<[string, CodeEdition]> = [
+    ["ZF", { family: "residential", code: "IRC", edition: "2024", title: "International Residential Code", sourceUrl: SRC, quote: "The state adopts the 2024 edition of the International Residential Code." }],
+    ["ZG", { family: "residential", code: "IRC", edition: "2024", title: "International Residential Code", sourceUrl: SRC, quote: "International Residential Code, 2024 Edition, as amended." }],
+    ["ZH", { family: "residential", code: "IRC", edition: "2024", sourceUrl: SRC, quote: "Residential construction follows IRC 2024 with state amendments." }],
+    ["ZJ", { family: "electrical", code: "NEC", edition: "2023", basedOn: "2023 NEC (NFPA 70)", sourceUrl: SRC, quote: "Electrical work shall comply with NFPA 70-2023." }],
+  ];
+  for (const [state, found] of cases) {
+    const heldEntry: CodeEdition = found.family === "electrical"
+      ? { family: "electrical", code: "NEC", edition: "2020", origin: "reference", sourceUrl: SRC, quote: "The 2020 NEC is adopted." }
+      : IRC21;
+    hold(state, "", { adoptedCodes: [heldEntry] });
+    await CP.runCodeResearch(db, { state, ahj: "" }, researcher({ adoptedCodes: [found] }));
+    assert.equal(current(row(state), found.family!).edition, found.edition, `${state}: ${found.quote}`);
+  }
+});
+await check("an OLDER edition its cited quote states is not landed but PROPOSED to a person; approving records it without verifying the row", async () => {
+  hold("ZK", "", { adoptedCodes: [IRC21] });
+  await CP.runCodeResearch(db, { state: "ZK", ahj: "" }, researcher({ adoptedCodes: [{ family: "residential", code: "IRC", edition: "2018", sourceUrl: SRC, quote: "The state residential code is the 2018 IRC." }] }));
+  assert.equal(current(row("ZK"), "residential").edition, "2021", "research moved the family backwards on its own");
+  const key = CP.codeProfileKey({ state: "ZK", ahj: "" });
+  const pending = CP.listEditionProposals(db, key);
+  assert.equal(pending.length, 1, JSON.stringify(pending));
+  assert.equal(pending[0].heldBack, true);
+  assert.ok(pending[0].changes.some((c) => c.family === "residential" && /2018/.test(String(c.proposed))), JSON.stringify(pending[0].changes));
+  assert.ok((CP.listCodeProfiles(db).find((p) => p.key === key)?.editionProposals ?? []).length, "the proposal is not shown on the row");
+  const res = CP.applyEditionProposal(db, pending[0].fingerprint, "Test Reviewer");
+  assert.equal(res.status, "applied", res.note);
+  const r = current(row("ZK"), "residential");
+  assert.equal(r.edition, "2018");
+  assert.equal(r.origin, "operator");
+  const conf = db.get<{ confidence: string }>("SELECT confidence FROM jurisdiction_code_profiles WHERE profile_key = ?", [key]);
+  assert.equal(conf?.confidence, "seeded", "approving one edition marked the whole row verified");
+  assert.equal(CP.listEditionProposals(db, key).length, 0, "the applied proposal is still pending");
+});
+await check("MUST-EXCLUDE: an older edition its quote does not state (or with no source) proposes nothing", async () => {
+  hold("ZL", "", { adoptedCodes: [IRC21] });
+  await CP.runCodeResearch(db, { state: "ZL", ahj: "" }, researcher({ adoptedCodes: [{ family: "residential", code: "IRC", edition: "2018", sourceUrl: SRC, quote: "Residential codes are listed on this page." }] }));
+  await CP.runCodeResearch(db, { state: "ZL", ahj: "" }, researcher({ adoptedCodes: [{ family: "residential", code: "IRC", edition: "2018", quote: "The state residential code is the 2018 IRC." }] }));
+  assert.equal(current(row("ZL"), "residential").edition, "2021");
+  assert.equal(CP.listEditionProposals(db, CP.codeProfileKey({ state: "ZL", ahj: "" })).length, 0);
+});
+await check("on the fixture: the older electrical edition one state's research returned (its quote names it) is proposed, the row unchanged", () => {
+  const pending = CP.listEditionProposals(db, CP.codeProfileKey({ state: "MA", ahj: "" }));
+  assert.ok(pending.some((p) => p.heldBack && p.changes.some((c) => c.family === "electrical")), JSON.stringify(pending.map((p) => p.changes)));
+  assert.equal(current(row("MA"), "electrical").edition, "2026");
+});
+
 db.close();
 console.log(failures ? `\n${failures} failed` : "\nall passed");
 if (failures) process.exit(1);
