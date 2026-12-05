@@ -13,6 +13,7 @@ import { AMENDMENT_NOT_MET_ID } from "./amendmentChecks";
 import { PRIOR_CORRECTION_ID } from "./ahjReviewRules";
 import { PRECEDENT_DEPARTURE_ID } from "./permitPrecedents";
 import { WIRE_TABLE_FINDING_IDS } from "./wireTableArithmetic";
+import { BRANCH_COUNTS_FINDING_ID } from "./branchCounts";
 import { ESS_MEASURED_FINDING_IDS } from "./essReview";
 import { nowIso } from "./time";
 import { redactSecretValues } from "../../shared/src/portalSafety";
@@ -153,6 +154,9 @@ export const MEASURED_FINDING_IDS: ReadonlySet<string> = new Set([
   // the supply-side bonding jumper, ampacity vs OCPD, raceway fill, load center spaces. A picture of
   // the table shows it is there, never that its numbers add up.
   ...WIRE_TABLE_FINDING_IDS,
+  // The one-line's branch labels against each other and the equipment total (branchCounts.ts, #486):
+  // a picture of the one-line shows the labels are there, never that they add up.
+  BRANCH_COUNTS_FINDING_ID,
   // A stated (or vision-measured) pathway width / ridge setback against the required one is
   // arithmetic (issue #142). A sheet showing a pathway does not make it wide enough.
   FIRE_PATHWAY_BELOW_ID,
