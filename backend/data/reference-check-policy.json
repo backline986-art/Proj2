@@ -1,0 +1,4128 @@
+{
+ "version": 1,
+ "rowVersion": "2026-12-03.s0",
+ "issue": "#510",
+ "generatedFrom": "the #510 design's policy table (version 2), job and record identifiers removed",
+ "vocabulary": {
+  "severity": [
+   "hold",
+   "warn",
+   "note"
+  ],
+  "kind": [
+   "code",
+   "checklist",
+   "data-gap",
+   "knowledge-gap",
+   "reading-quality",
+   "advisory",
+   "by-cause",
+   "outside"
+  ],
+  "lane": [
+   "plan",
+   "todo",
+   "outside"
+  ],
+  "requiredEditions": {
+   "NEC": [
+    "2017",
+    "2020",
+    "2023"
+   ],
+   "IRC": [
+    "2018",
+    "2021",
+    "2024"
+   ],
+   "IFC": [
+    "2018",
+    "2021",
+    "2024"
+   ]
+  },
+  "editionAdopted": "resolved per family at run time from jurisdiction_code_profiles (per-family provenance verified|official, editions in effect on the judging day with recorded effectiveDate); the printed number is that edition's entry in cites[].sections; a state code prints its basedOn IRC number only where RESIDENTIAL_SECTIONS_SAME_AS_IRC maps it"
+ },
+ "rows": [
+  {
+   "id": "reviewer.core.homeowner",
+   "aliases": [
+    "critical.homeowner",
+    "hri.homeownerName"
+   ],
+   "idPrefixes": [],
+   "kind": "data-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "neededBy": "all",
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "Keelix data gap. Staff to-do on the approval sheet; a withheld reading shows as 'read, please confirm' (one click, #421: only a field the person changed or confirmed counts as checked). Stage of the track whose form needs it refuses as a form-input precondition; auto-submit refuses while it is unconfirmed.",
+   "evidence": [
+    {
+     "check": "critical.homeowner",
+     "firesOnApproved": 16,
+     "blockerWarnNote": "16/0/0",
+     "contradicted": 16,
+     "falseBlockers": 16,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    },
+    {
+     "check": "hri.homeownerName",
+     "firesOnApproved": 16,
+     "blockerWarnNote": "16/0/0",
+     "contradicted": 16,
+     "falseBlockers": 16,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    },
+    {
+     "check": "reviewer.core.homeowner",
+     "firesOnApproved": 16,
+     "blockerWarnNote": "16/0/0",
+     "contradicted": 16,
+     "falseBlockers": 16,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    }
+   ]
+  },
+  {
+   "id": "reviewer.core.address",
+   "aliases": [
+    "critical.address",
+    "hri.projectAddress"
+   ],
+   "idPrefixes": [],
+   "kind": "data-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "neededBy": "all",
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "Keelix data gap. Staff to-do on the approval sheet; a withheld reading shows as 'read, please confirm' (one click, #421: only a field the person changed or confirmed counts as checked). Stage of the track whose form needs it refuses as a form-input precondition; auto-submit refuses while it is unconfirmed.",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.core.ahj",
+   "aliases": [
+    "critical.ahj",
+    "hri.ahj"
+   ],
+   "idPrefixes": [],
+   "kind": "data-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "neededBy": "permit",
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "Keelix data gap. Staff to-do on the approval sheet; a withheld reading shows as 'read, please confirm' (one click, #421: only a field the person changed or confirmed counts as checked). Stage of the track whose form needs it refuses as a form-input precondition; auto-submit refuses while it is unconfirmed.",
+   "evidence": [
+    {
+     "check": "critical.ahj",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "1/0/0",
+     "contradicted": 1,
+     "falseBlockers": 1,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    },
+    {
+     "check": "hri.ahj",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "1/0/0",
+     "contradicted": 1,
+     "falseBlockers": 1,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    },
+    {
+     "check": "reviewer.core.ahj",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "1/0/0",
+     "contradicted": 1,
+     "falseBlockers": 1,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    }
+   ]
+  },
+  {
+   "id": "reviewer.core.utility",
+   "aliases": [
+    "critical.utility",
+    "hri.utility"
+   ],
+   "idPrefixes": [],
+   "kind": "data-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "neededBy": "nem",
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "Keelix data gap. Staff to-do on the approval sheet; a withheld reading shows as 'read, please confirm' (one click, #421: only a field the person changed or confirmed counts as checked). Stage of the track whose form needs it refuses as a form-input precondition; auto-submit refuses while it is unconfirmed.",
+   "evidence": [
+    {
+     "check": "critical.utility",
+     "firesOnApproved": 2,
+     "blockerWarnNote": "2/0/0",
+     "contradicted": 2,
+     "falseBlockers": 2,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    },
+    {
+     "check": "hri.utility",
+     "firesOnApproved": 2,
+     "blockerWarnNote": "2/0/0",
+     "contradicted": 2,
+     "falseBlockers": 2,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    },
+    {
+     "check": "reviewer.core.utility",
+     "firesOnApproved": 2,
+     "blockerWarnNote": "2/0/0",
+     "contradicted": 2,
+     "falseBlockers": 2,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    }
+   ]
+  },
+  {
+   "id": "reviewer.core.dc",
+   "aliases": [
+    "critical.dc_kw",
+    "hri.systemSizeDcKw"
+   ],
+   "idPrefixes": [],
+   "kind": "data-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "neededBy": "all",
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "Keelix data gap. Staff to-do on the approval sheet; a withheld reading shows as 'read, please confirm' (one click, #421: only a field the person changed or confirmed counts as checked). Stage of the track whose form needs it refuses as a form-input precondition; auto-submit refuses while it is unconfirmed.",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.core.ac",
+   "aliases": [
+    "critical.ac_kw",
+    "hri.systemSizeAcKw"
+   ],
+   "idPrefixes": [],
+   "kind": "data-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "neededBy": "all",
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "Keelix data gap. Staff to-do on the approval sheet; a withheld reading shows as 'read, please confirm' (one click, #421: only a field the person changed or confirmed counts as checked). Stage of the track whose form needs it refuses as a form-input precondition; auto-submit refuses while it is unconfirmed.",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.core.interconnection",
+   "aliases": [
+    "critical.interconnection",
+    "hri.interconnectionMethod"
+   ],
+   "idPrefixes": [],
+   "kind": "data-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "neededBy": "electrical+nem",
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "Keelix data gap. Staff to-do on the approval sheet; a withheld reading shows as 'read, please confirm' (one click, #421: only a field the person changed or confirmed counts as checked). Stage of the track whose form needs it refuses as a form-input precondition; auto-submit refuses while it is unconfirmed. one job's real defect (cover 'line-side tap' vs one-line load breaker) also surfaces as city.elec.interconnection-unclassified (warn).",
+   "evidence": [
+    {
+     "check": "reviewer.core.interconnection",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "0/0/1",
+     "contradicted": 1,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    },
+    {
+     "check": "critical.interconnection",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "1/0/0",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    },
+    {
+     "check": "hri.interconnectionMethod",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "1/0/0",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    },
+    {
+     "check": "vision:reviewer.core.interconnection",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "0/0/1",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    }
+   ]
+  },
+  {
+   "id": "reviewer.core.account",
+   "aliases": [
+    "critical.account",
+    "hri.accountNumber",
+    "reviewer.utility.account-verification",
+    "reviewer.utility.pge-account"
+   ],
+   "idPrefixes": [],
+   "kind": "data-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "neededBy": "nem",
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "#533 shape kept: 'waiting on the bill'; NEM application input, never a permit hold. With a bill on file and still empty: NEM-track to-do, not a QC fail on every track.",
+   "evidence": [
+    {
+     "check": "reviewer.core.account",
+     "firesOnApproved": 27,
+     "blockerWarnNote": "27/0/0",
+     "contradicted": 1,
+     "falseBlockers": 27,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    },
+    {
+     "check": "critical.account",
+     "firesOnApproved": 27,
+     "blockerWarnNote": "0/27/0",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    },
+    {
+     "check": "hri.accountNumber",
+     "firesOnApproved": 27,
+     "blockerWarnNote": "0/27/0",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "reviewer.core.meter",
+   "aliases": [
+    "critical.meter",
+    "hri.meterNumber",
+    "reviewer.utility.meter-photo",
+    "reviewer.utility.pacpower-meter-photo",
+    "pacpower-meter-photo"
+   ],
+   "idPrefixes": [],
+   "kind": "data-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "neededBy": "nem",
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "Same as account.",
+   "evidence": [
+    {
+     "check": "reviewer.core.meter",
+     "firesOnApproved": 17,
+     "blockerWarnNote": "17/0/0",
+     "contradicted": 17,
+     "falseBlockers": 17,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    },
+    {
+     "check": "critical.meter",
+     "firesOnApproved": 17,
+     "blockerWarnNote": "0/17/0",
+     "contradicted": 7,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    },
+    {
+     "check": "hri.meterNumber",
+     "firesOnApproved": 17,
+     "blockerWarnNote": "0/17/0",
+     "contradicted": 7,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    },
+    {
+     "check": "pacpower-meter-photo",
+     "firesOnApproved": 3,
+     "blockerWarnNote": "0/3/0",
+     "contradicted": 1,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    }
+   ]
+  },
+  {
+   "id": "critical.pv-equipment",
+   "aliases": [
+    "critical.module_make",
+    "critical.module_model",
+    "critical.module_wattage",
+    "critical.module_qty",
+    "critical.inverter_model",
+    "critical.inverter_qty",
+    "critical.inverter_output",
+    "critical.bus",
+    "critical.main_breaker",
+    "critical.pv_breaker",
+    "hri.moduleMake",
+    "hri.inverterQty",
+    "hri.pvBreaker",
+    "hri.busRating"
+   ],
+   "idPrefixes": [],
+   "kind": "data-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "neededBy": "all",
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "Keelix data gap. Staff to-do on the approval sheet; a withheld reading shows as 'read, please confirm' (one click, #421: only a field the person changed or confirmed counts as checked). Stage of the track whose form needs it refuses as a form-input precondition; auto-submit refuses while it is unconfirmed. Plan-side defects surface through the code rows (sizing-*, load-side-calc, equipment spec slots).",
+   "evidence": [
+    {
+     "check": "critical.pv_breaker",
+     "firesOnApproved": 14,
+     "blockerWarnNote": "14/0/0",
+     "contradicted": 14,
+     "falseBlockers": 14,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    },
+    {
+     "check": "hri.pvBreaker",
+     "firesOnApproved": 14,
+     "blockerWarnNote": "14/0/0",
+     "contradicted": 14,
+     "falseBlockers": 14,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    },
+    {
+     "check": "critical.module_make",
+     "firesOnApproved": 9,
+     "blockerWarnNote": "9/0/0",
+     "contradicted": 9,
+     "falseBlockers": 9,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    },
+    {
+     "check": "hri.moduleMake",
+     "firesOnApproved": 9,
+     "blockerWarnNote": "9/0/0",
+     "contradicted": 9,
+     "falseBlockers": 9,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    },
+    {
+     "check": "critical.inverter_qty",
+     "firesOnApproved": 2,
+     "blockerWarnNote": "2/0/0",
+     "contradicted": 2,
+     "falseBlockers": 2,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    },
+    {
+     "check": "hri.inverterQty",
+     "firesOnApproved": 2,
+     "blockerWarnNote": "2/0/0",
+     "contradicted": 2,
+     "falseBlockers": 2,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    },
+    {
+     "check": "critical.bus",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "1/0/0",
+     "contradicted": 1,
+     "falseBlockers": 1,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    },
+    {
+     "check": "hri.busRating",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "1/0/0",
+     "contradicted": 1,
+     "falseBlockers": 1,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    }
+   ]
+  },
+  {
+   "id": "critical.storage",
+   "aliases": [
+    "critical.storage.battery_make",
+    "critical.storage.battery_model",
+    "critical.storage.battery_qty",
+    "critical.storage.usable_kwh",
+    "critical.storage.power_kw",
+    "critical.storage.pcs_model",
+    "critical.storage.operating_mode",
+    "critical.storage.ess_breaker",
+    "critical.storage.existing_size",
+    "critical.storage.existing_tariff",
+    "reviewer.storage.facts-missing"
+   ],
+   "idPrefixes": [],
+   "kind": "data-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "neededBy": "all",
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "Keelix data gap. Staff to-do on the approval sheet; a withheld reading shows as 'read, please confirm' (one click, #421: only a field the person changed or confirmed counts as checked). Stage of the track whose form needs it refuses as a form-input precondition; auto-submit refuses while it is unconfirmed. ESS code checks are city.ess.*.",
+   "evidence": []
+  },
+  {
+   "id": "critical.process",
+   "aliases": [
+    "critical.permit_path",
+    "critical.locates",
+    "critical.required_files",
+    "qc.job_scope",
+    "qc.nem_storage_mode",
+    "client.placeholder-identifier",
+    "packet.readiness",
+    "hri.parse_review"
+   ],
+   "idPrefixes": [],
+   "kind": "data-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "Staff to-do on the approval sheet (critique 2). Files an ADVISORY review item.",
+   "evidence": [
+    {
+     "check": "hri.parse_review",
+     "firesOnApproved": 27,
+     "blockerWarnNote": "0/9/18",
+     "contradicted": 1,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 1,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "city.elec.equipment-specs-incomplete",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "data-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "neededBy": "all",
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "KIND DECISION: data-gap (counts parsed fields; withheld readings count as missing; REMOVE OR REWRITE 9/9 contradicted). The plan-content version is docs.agency-checklist-item (module_spec/inverter_spec slots).",
+   "evidence": [
+    {
+     "check": "city.elec.equipment-specs-incomplete",
+     "firesOnApproved": 9,
+     "blockerWarnNote": "0/0/9",
+     "contradicted": 9,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    },
+    {
+     "check": "vision:city.elec.equipment-specs-incomplete",
+     "firesOnApproved": 9,
+     "blockerWarnNote": "0/0/9",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "reviewer.core.fields",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "data-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "neededBy": "all",
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "Standalone review gate fold of the core fields.",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.submit",
+   "aliases": [
+    "reviewer.submit.valuation-estimate",
+    "reviewer.submit.valuation-missing",
+    "reviewer.submit.homeowner-email",
+    "reviewer.submit.homeowner-phone",
+    "reviewer.submit.no-client"
+   ],
+   "idPrefixes": [],
+   "kind": "data-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "neededBy": "permit",
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "Unchanged (already callouts); form inputs, so on the approval sheet.",
+   "evidence": [
+    {
+     "check": "reviewer.submit.homeowner-email",
+     "firesOnApproved": 27,
+     "blockerWarnNote": "0/0/27",
+     "contradicted": 4,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    },
+    {
+     "check": "reviewer.submit.homeowner-phone",
+     "firesOnApproved": 27,
+     "blockerWarnNote": "0/0/27",
+     "contradicted": 3,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    },
+    {
+     "check": "reviewer.submit.valuation-estimate",
+     "firesOnApproved": 27,
+     "blockerWarnNote": "0/0/27",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "docs.keelix-filled-form",
+   "aliases": [
+    "docs.solar_checklist",
+    "docs.electrical_application",
+    "docs.building_application",
+    "docs.permit_application",
+    "docs.pv_worksheet"
+   ],
+   "idPrefixes": [],
+   "kind": "data-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "neededBy": "permit",
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "A form Keelix fills/acquires at staging never holds plan review (gate document-inventory too, not only #534's QC wording). Stage itself stops and names it if it cannot fill it.",
+   "evidence": [
+    {
+     "check": "docs.solar_checklist",
+     "firesOnApproved": 5,
+     "blockerWarnNote": "2/3/0",
+     "contradicted": 0,
+     "falseBlockers": 2,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    },
+    {
+     "check": "docs.electrical_application",
+     "firesOnApproved": 7,
+     "blockerWarnNote": "1/6/0",
+     "contradicted": 0,
+     "falseBlockers": 1,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    },
+    {
+     "check": "docs.building_application",
+     "firesOnApproved": 5,
+     "blockerWarnNote": "0/5/0",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    },
+    {
+     "check": "docs.permit_application",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "0/1/0",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    }
+   ]
+  },
+  {
+   "id": "reviewer.utility.meter-mismatch",
+   "aliases": [
+    "reviewer.utility.account-differs-from-bill",
+    "reviewer.utility.meter-differs-from-bill",
+    "reviewer.utility.service-address-differs-from-bill",
+    "reviewer.utility.third-party-owner-details-missing"
+   ],
+   "idPrefixes": [],
+   "kind": "data-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "neededBy": "nem",
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "Critique 9: note (R2 decides data gaps). A plan-printed meter number that differs from the bill is a NEM form-input to-do: NEM auto-submit refuses until a person picks the value. S0 added (ids newer than the design): reviewer.utility.account-differs-from-bill, reviewer.utility.meter-differs-from-bill, reviewer.utility.service-address-differs-from-bill, reviewer.utility.third-party-owner-details-missing.",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.profile.missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "knowledge-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "",
+   "evidence": [
+    {
+     "check": "reviewer.profile.missing",
+     "firesOnApproved": 18,
+     "blockerWarnNote": "0/15/3",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "reviewer.utility.requirements-not-on-file",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "knowledge-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "",
+   "evidence": [
+    {
+     "check": "reviewer.utility.requirements-not-on-file",
+     "firesOnApproved": 16,
+     "blockerWarnNote": "0/0/16",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "utility-requirements-not-researched",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "knowledge-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "",
+   "evidence": [
+    {
+     "check": "utility-requirements-not-researched",
+     "firesOnApproved": 16,
+     "blockerWarnNote": "0/16/0",
+     "contradicted": 16,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    }
+   ]
+  },
+  {
+   "id": "eligibility.utility-program.not-on-file",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "knowledge-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "",
+   "evidence": [
+    {
+     "check": "eligibility.utility-program.not-on-file",
+     "firesOnApproved": 18,
+     "blockerWarnNote": "0/18/0",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "city.code.nec-edition-unknown",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "knowledge-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "S6/S7 research lands the answer official when read from an official source; the to-do clears itself then.",
+   "evidence": [
+    {
+     "check": "city.code.nec-edition-unknown",
+     "firesOnApproved": 10,
+     "blockerWarnNote": "0/0/10",
+     "contradicted": 4,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    }
+   ]
+  },
+  {
+   "id": "city.code.basis-unverified",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "knowledge-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "S6/S7 research lands the answer official when read from an official source; the to-do clears itself then.",
+   "evidence": [
+    {
+     "check": "city.code.basis-unverified",
+     "firesOnApproved": 0,
+     "blockerWarnNote": "0/0/0",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 1,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "city.struct.design-criteria-unknown",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "knowledge-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "S6/S7 research lands the answer official when read from an official source; the to-do clears itself then.",
+   "evidence": [
+    {
+     "check": "city.struct.design-criteria-unknown",
+     "firesOnApproved": 24,
+     "blockerWarnNote": "0/0/24",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "city.code.amendments-check-by-hand",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "knowledge-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "Touched ask an agency ask (partly): stays visible on the to-do list.",
+   "evidence": [
+    {
+     "check": "city.code.amendments-check-by-hand",
+     "firesOnApproved": 17,
+     "blockerWarnNote": "0/0/17",
+     "contradicted": 3,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 1,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "city.fire.alt-pathway-policy-unverified",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "knowledge-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.profile.jurisdiction",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "knowledge-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "",
+   "evidence": [
+    {
+     "check": "reviewer.profile.jurisdiction",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "0/0/1",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    }
+   ]
+  },
+  {
+   "id": "reviewer.permit-path.standard-review",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "knowledge-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "",
+   "evidence": [
+    {
+     "check": "reviewer.permit-path.standard-review",
+     "firesOnApproved": 18,
+     "blockerWarnNote": "0/0/18",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "reviewer.permit-path.unconfirmed",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "knowledge-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "",
+   "evidence": [
+    {
+     "check": "reviewer.permit-path.unconfirmed",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "0/0/1",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    }
+   ]
+  },
+  {
+   "id": "installer.profile-notes",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "knowledge-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "",
+   "evidence": [
+    {
+     "check": "installer.profile-notes",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "0/0/1",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    }
+   ]
+  },
+  {
+   "id": "docs.complete",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "knowledge-gap",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 1,
+   "notes": "List unknown/seeded: to-do. A VERIFIED/OFFICIAL list's missing slot is docs.agency-checklist-item.",
+   "evidence": [
+    {
+     "check": "docs.complete",
+     "firesOnApproved": 25,
+     "blockerWarnNote": "0/25/0",
+     "contradicted": 3,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "city.elec.wire-table.not-checked",
+   "aliases": [
+    "city.elec.sizing-ocpd-over-ampacity.not-checked",
+    "city.elec.sizing-ocpd-under-125.not-checked",
+    "city.elec.sizing-string-voc.not-checked",
+    "city.elec.ac-size-mismatch.not-checked",
+    "city.elec.dc-size-mismatch.not-checked",
+    "city.fire.pathway-below-required.not-checked",
+    "city.struct.design-criteria-below-ahj.not-checked"
+   ],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Rewrite 'not on the plans' -> 'not computed' (#416).",
+   "evidence": [
+    {
+     "check": "city.elec.wire-table.not-checked",
+     "firesOnApproved": 27,
+     "blockerWarnNote": "0/0/27",
+     "contradicted": 26,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    },
+    {
+     "check": "city.elec.sizing-ocpd-over-ampacity.not-checked",
+     "firesOnApproved": 19,
+     "blockerWarnNote": "0/0/19",
+     "contradicted": 19,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    },
+    {
+     "check": "city.elec.sizing-ocpd-under-125.not-checked",
+     "firesOnApproved": 16,
+     "blockerWarnNote": "0/0/16",
+     "contradicted": 16,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    },
+    {
+     "check": "city.elec.ac-size-mismatch.not-checked",
+     "firesOnApproved": 2,
+     "blockerWarnNote": "0/0/2",
+     "contradicted": 2,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    },
+    {
+     "check": "city.elec.sizing-string-voc.not-checked",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "0/0/1",
+     "contradicted": 1,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    },
+    {
+     "check": "city.fire.pathway-below-required.not-checked",
+     "firesOnApproved": 3,
+     "blockerWarnNote": "0/0/3",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    },
+    {
+     "check": "city.struct.design-criteria-below-ahj.not-checked",
+     "firesOnApproved": 2,
+     "blockerWarnNote": "0/0/2",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    }
+   ]
+  },
+  {
+   "id": "city.elec.sizing-inputs-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#416 rewrite.",
+   "evidence": [
+    {
+     "check": "city.elec.sizing-inputs-missing",
+     "firesOnApproved": 17,
+     "blockerWarnNote": "0/0/17",
+     "contradicted": 17,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    }
+   ]
+  },
+  {
+   "id": "city.elec.interconnection-boilerplate-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": [
+    {
+     "check": "city.elec.interconnection-boilerplate-mismatch",
+     "firesOnApproved": 24,
+     "blockerWarnNote": "0/0/24",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "city.elec.service-location-conflict",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": [
+    {
+     "check": "city.elec.service-location-conflict",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "0/0/1",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    }
+   ]
+  },
+  {
+   "id": "city.elec.rapid-shutdown-contradiction",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "REMOVE OR REWRITE: 'SHUTDOWN - NO' is an installer note.",
+   "evidence": [
+    {
+     "check": "city.elec.rapid-shutdown-contradiction",
+     "firesOnApproved": 19,
+     "blockerWarnNote": "0/0/19",
+     "contradicted": 14,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    }
+   ]
+  },
+  {
+   "id": "city.elec.interconnection-ambiguous",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.elec.interconnection-unclassified",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Carries one job's real defect as a warn.",
+   "evidence": [
+    {
+     "check": "city.elec.interconnection-unclassified",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "0/1/0",
+     "contradicted": 1,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    }
+   ]
+  },
+  {
+   "id": "city.elec.dc-size-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "R106.1 is available as a cite (agencies return self-contradicting sets: 33 'application form data' mail asks). Kept warn because a conflict does not say which side is wrong (no certain reading of the violation).",
+   "evidence": []
+  },
+  {
+   "id": "city.elec.ac-size-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": [
+    {
+     "check": "city.elec.ac-size-mismatch",
+     "firesOnApproved": 2,
+     "blockerWarnNote": "0/2/0",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    }
+   ]
+  },
+  {
+   "id": "city.elec.service-rating-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "As dc-size-mismatch: R106.1 citable, kept warn because which side is wrong is not certain.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.ballast-unclear",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": [
+    {
+     "check": "city.struct.ballast-unclear",
+     "firesOnApproved": 2,
+     "blockerWarnNote": "0/2/0",
+     "contradicted": 2,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    }
+   ]
+  },
+  {
+   "id": "city.struct.framing-type-conflict",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.snow-load-label-conflict",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": [
+    {
+     "check": "city.struct.snow-load-label-conflict",
+     "firesOnApproved": 7,
+     "blockerWarnNote": "0/0/7",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    },
+    {
+     "check": "vision:city.struct.snow-load-label-conflict",
+     "firesOnApproved": 7,
+     "blockerWarnNote": "0/0/7",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "city.struct.design-criteria-conflict",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    },
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "Table R301.2(1)",
+      "2021": "Table R301.2",
+      "2024": "Table R301.2"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Was blocker on two sure documents. R106.1 citable (designCriteria.ts already cites R106.1); kept warn because a conflict does not say which value is wrong. The below-AHJ side of the same values is the hold-eligible row.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.anchor-spacing-unchecked",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.fire.pathway-unmeasured",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": [
+    {
+     "check": "city.fire.pathway-unmeasured",
+     "firesOnApproved": 3,
+     "blockerWarnNote": "0/0/3",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    },
+    {
+     "check": "vision:city.fire.pathway-unmeasured",
+     "firesOnApproved": 3,
+     "blockerWarnNote": "0/0/3",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "city.fire.eero-unconfirmed",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": [
+    {
+     "check": "city.fire.eero-unconfirmed",
+     "firesOnApproved": 27,
+     "blockerWarnNote": "0/0/27",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "city.ahj.prior-correction-unconfirmed",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "state.struct.prescriptive-unverified",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": [
+    {
+     "check": "state.struct.prescriptive-unverified",
+     "firesOnApproved": 2,
+     "blockerWarnNote": "0/2/0",
+     "contradicted": 2,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    }
+   ]
+  },
+  {
+   "id": "reviewer.plan.text-pages-not-read",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "docs.plan_set_unread_pages",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Also a certainty input: unread pages make every absence finding uncertain.",
+   "evidence": []
+  },
+  {
+   "id": "docs.content",
+   "aliases": [
+    "docs.inverter_spec.content",
+    "docs.module_spec.content",
+    "docs.labels.content",
+    "docs.site_plan.content"
+   ],
+   "idPrefixes": [
+    "docs.*.content"
+   ],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "docs.<type>.content rows (inverter/module/labels/site_plan): advisory.",
+   "evidence": [
+    {
+     "check": "docs.inverter_spec.content",
+     "firesOnApproved": 14,
+     "blockerWarnNote": "0/0/14",
+     "contradicted": 5,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    },
+    {
+     "check": "docs.labels.content",
+     "firesOnApproved": 3,
+     "blockerWarnNote": "0/0/3",
+     "contradicted": 3,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    },
+    {
+     "check": "docs.module_spec.content",
+     "firesOnApproved": 12,
+     "blockerWarnNote": "0/0/12",
+     "contradicted": 1,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    },
+    {
+     "check": "docs.site_plan.content",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "0/0/1",
+     "contradicted": 1,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    }
+   ]
+  },
+  {
+   "id": "xcheck",
+   "aliases": [
+    "xcheck-module-math",
+    "xcheck-combined-size",
+    "xcheck-dc-ac-ratio",
+    "xcheck-pv-breaker-125",
+    "xcheck-disconnect-fusing",
+    "xcheck-disconnect-rating",
+    "xcheck-nem-account-holder"
+   ],
+   "idPrefixes": [
+    "xcheck-"
+   ],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "baselineRules xcheck-* arithmetic (pv-breaker-125 included: the computed sizing-ocpd row is the code check).",
+   "evidence": []
+  },
+  {
+   "id": "city.elec.sizing-busbar-120",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "705.12(D)(2)(3)(b)",
+      "2017": "705.12(B)(2)(3)(b)",
+      "2020": "705.12(B)(3)(2)",
+      "2023": "705.12",
+      "2026": "705.12"
+     },
+     "unconfirmed": [
+      "2023",
+      "2026"
+     ]
+    }
+   ],
+   "certaintyRequired": "each input: two independent readers agree (parser value + the sheet-text label read, or + a vision sheet read) AND no sheet states a different value (S2 adds the second half: readInput accepts a parser value when ANY stated value matches) AND a verified/official electrical edition with a recorded effectiveDate on the judging day",
+   "certaintyToday": true,
+   "slice": 2,
+   "notes": "OWNER 2026-12-03: may hold under a verified/official adopted electrical edition + certain reading. 0 fires / 12 passes on approved. Its one catch (an agency ask) was raised at INSPECTION, not plan review; it also blocked backtest an agency ask on a point no agency raised (unjudged: S2 acceptance judges it). NEC 2023 prints the article (705.12) until necEditions' null busbar120 cell is filled from the 2023 text.",
+   "evidence": [
+    {
+     "check": "city.elec.sizing-busbar-120",
+     "firesOnApproved": 0,
+     "blockerWarnNote": "0/0/0",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 1,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    }
+   ]
+  },
+  {
+   "id": "city.elec.sizing-ocpd-under-125",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "690.8",
+      "2017": "690.9",
+      "2020": "690.9",
+      "2023": "690.9"
+     }
+    }
+   ],
+   "certaintyRequired": "each input: two independent readers agree (parser value + the sheet-text label read, or + a vision sheet read) AND no sheet states a different value (S2 adds the second half: readInput accepts a parser value when ANY stated value matches)",
+   "certaintyToday": true,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.elec.sizing-ocpd-over-ampacity",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "240.4",
+      "2017": "240.4",
+      "2020": "240.4",
+      "2023": "240.4"
+     }
+    }
+   ],
+   "certaintyRequired": "each input: two independent readers agree (parser value + the sheet-text label read, or + a vision sheet read) AND no sheet states a different value (S2 adds the second half: readInput accepts a parser value when ANY stated value matches)",
+   "certaintyToday": true,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.elec.sizing-string-voc",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "690.7",
+      "2017": "690.7",
+      "2020": "690.7",
+      "2023": "690.7"
+     }
+    }
+   ],
+   "certaintyRequired": "each input: two independent readers agree (parser value + the sheet-text label read, or + a vision sheet read) AND no sheet states a different value (S2 adds the second half: readInput accepts a parser value when ANY stated value matches)",
+   "certaintyToday": true,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.design-criteria-below-ahj",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "Table R301.2(1)",
+      "2021": "Table R301.2",
+      "2024": "Table R301.2"
+     }
+    }
+   ],
+   "certaintyRequired": "documentStates + oneValue + unambiguous (existing) + the AHJ's value from a verified/official designCriteria FIELD",
+   "certaintyToday": true,
+   "slice": 2,
+   "notes": "Value must come from the AHJ's own verified/official design-criteria row (fieldProvenance; #683 already lands these official).",
+   "evidence": [],
+   "requiresLocalValue": true
+  },
+  {
+   "id": "city.struct.ground-snow-below-state-minimum",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R301.2.3",
+      "2021": "R301.2.3",
+      "2024": "R301.2.3"
+     }
+    },
+    {
+     "amendment": "state ground-snow amendment row"
+    }
+   ],
+   "certaintyRequired": "documentStates + !ambiguous + verified/official row",
+   "certaintyToday": true,
+   "slice": 2,
+   "notes": "",
+   "evidence": [],
+   "requiresLocalValue": true
+  },
+  {
+   "id": "city.ess.measured",
+   "aliases": [
+    "city.ess.unit-rating-over",
+    "city.ess.aggregate-rating-over",
+    "city.ess.location-not-permitted",
+    "city.ess.opening-clearance-under",
+    "city.ess.unit-spacing-under"
+   ],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R327",
+      "2021": "R328",
+      "2024": "R328"
+     }
+    },
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2017": "706",
+      "2020": "706",
+      "2023": "706"
+     }
+    }
+   ],
+   "certaintyRequired": "sheetStated + unambiguous + jurisdiction rule meets citation bar (existing; essRules already land official #683)",
+   "certaintyToday": true,
+   "slice": 2,
+   "notes": "",
+   "evidence": [],
+   "requiresLocalValue": true
+  },
+  {
+   "id": "city.code.amendment-not-met",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "amendment": "row code+section+sourceUrl"
+    }
+   ],
+   "certaintyRequired": "documentStated + verified or (S7) official amendment",
+   "certaintyToday": true,
+   "slice": 2,
+   "notes": "Already the #510 shape. 0 of 23 shipped amendments carry a check. S7 lets an amendment read from the authority's own page land official.",
+   "evidence": []
+  },
+  {
+   "id": "city.code.basis-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "adoption": "adoptedCodes[] per family: sourceUrl + quote + mandatoryDate (verified, or official from S6)"
+    }
+   ],
+   "certaintyRequired": "not weak (every reading of the block agrees) + the cited family's edition verified/official PER FAMILY (not the merged ctx.verified) + recorded mandatoryDate passed on the judging day (#512/#535)",
+   "certaintyToday": true,
+   "slice": 2,
+   "notes": "#535's rule, routed through decideSeverity in S2 with per-family provenance (critique 10). Older edition warns until its cutoff is on file (#512); holds past a known cutoff. S6/S7 RISK: 6 approved OR jobs fired it on OESC with no OESC cutoff on file; an official OESC mandatory date before their filing would make them holds the agencies did not ask for (replay scenario row).",
+   "evidence": [
+    {
+     "check": "city.code.basis-mismatch",
+     "firesOnApproved": 8,
+     "blockerWarnNote": "4/2/2",
+     "contradicted": 0,
+     "falseBlockers": 4,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "city.fire.pathway-below-required",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R324.6.1 / R324.6.2",
+      "2021": "R324.6.1 / R324.6.2",
+      "2024": "R324.6.1 / R324.6.2"
+     }
+    },
+    {
+     "code": "IFC",
+     "family": "fire",
+     "sections": {
+      "2018": "1204",
+      "2021": "1205.2",
+      "2024": "1205"
+     }
+    }
+   ],
+   "certaintyRequired": "required width from a verified/official AHJ or state fireSetbacks/amendment FIELD (a verified edition NAME over a model-default width does not count; a job/a job compared 12in to the model 18in, OR rule not on file) + document-stated width (not a FIRE SETBACK label) + not vision-only",
+   "certaintyToday": true,
+   "slice": 2,
+   "notes": "Warns on the 2 accurate OR fires: required value is the IRC model default. FIX ACCURACY: it PASSED both rejected asks (an agency ask, an agency ask); a pass needs a measured path, never a setback label. S7 lands fireSetbacks official: re-run a job/a job then (Portland a job also approved 12 in).",
+   "evidence": [
+    {
+     "check": "city.fire.pathway-below-required",
+     "firesOnApproved": 5,
+     "blockerWarnNote": "0/5/0",
+     "contradicted": 3,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 2,
+     "recommendation": "FIX ACCURACY FIRST"
+    }
+   ],
+   "requiresLocalValue": true
+  },
+  {
+   "id": "city.struct.anchor-spacing-exceeds-ahj",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "prescriptive": "maxAttachmentSpacingIn row source (verified, or official from S7)"
+    },
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R324.4",
+      "2021": "R324.4.1",
+      "2024": "R324.4"
+     }
+    }
+   ],
+   "certaintyRequired": "every stated spacing reading agrees (add) + verified/official row",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": [],
+   "requiresLocalValue": true
+  },
+  {
+   "id": "state.struct.prescriptive-refused",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "stateRule": "state_permit_rules citation+source_url (verified or official: stateRules.ts already lands official)"
+    }
+   ],
+   "certaintyRequired": "verified/official state rule row (today ANY row blocks) + document-stated forcing values",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.seal-out-of-state",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "stateRule": "sealStateOnly (state_permit_rules)"
+    }
+   ],
+   "certaintyRequired": "seal state read from the seal image, every seal agrees (#488)",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.elec.pvws-arith",
+   "aliases": [
+    "city.elec.pvws-circuit-current",
+    "city.elec.pvws-max-voltage-ac"
+   ],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "690.7",
+      "2017": "690.7",
+      "2020": "690.7",
+      "2023": "690.7"
+     }
+    },
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "690.8",
+      "2017": "690.8",
+      "2020": "690.8",
+      "2023": "690.8"
+     }
+    }
+   ],
+   "certaintyRequired": "worksheet value + plan value both document-stated",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Iowa PV worksheet arithmetic. Worksheet-vs-plan marking rows are data-gap when Keelix filled the worksheet.",
+   "evidence": []
+  },
+  {
+   "id": "city.ahj.prior-correction",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "correction": "rule row code_section + source_url (columns added in S3)"
+    }
+   ],
+   "certaintyRequired": "documentStated on a person-approved rule",
+   "certaintyToday": true,
+   "slice": 3,
+   "notes": "WARN until S3; then hold-eligible per row once the rule row carries the cited section + source.",
+   "evidence": []
+  },
+  {
+   "id": "city.elec.rapid-shutdown-missing",
+   "aliases": [
+    "reviewer.plan.rapid-shutdown"
+   ],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "690.12",
+      "2017": "690.12",
+      "2020": "690.12",
+      "2023": "690.12",
+      "2026": "690.12"
+     }
+    }
+   ],
+   "certaintyRequired": "text layer AND vision (checked, high) both say absent AND docs.plan_set_unread_pages = 0",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Alias reviewer.plan.rapid-shutdown. MLPE -> warn kept.",
+   "evidence": []
+  },
+  {
+   "id": "city.fire.pathways-missing",
+   "aliases": [
+    "reviewer.plan.fire-path"
+   ],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R324.6",
+      "2021": "R324.6",
+      "2024": "R324.6"
+     }
+    },
+    {
+     "code": "IFC",
+     "family": "fire",
+     "sections": {
+      "2018": "1204",
+      "2021": "1205.2",
+      "2024": "1205"
+     }
+    }
+   ],
+   "certaintyRequired": "text layer AND vision (checked, high) both say absent AND docs.plan_set_unread_pages = 0",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Alias reviewer.plan.fire-path.",
+   "evidence": [
+    {
+     "check": "reviewer.plan.fire-path",
+     "firesOnApproved": 4,
+     "blockerWarnNote": "0/3/1",
+     "contradicted": 1,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    },
+    {
+     "check": "vision:reviewer.plan.fire-path",
+     "firesOnApproved": 4,
+     "blockerWarnNote": "0/2/2",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "city.struct.framing-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R324.4",
+      "2021": "R324.4.1",
+      "2024": "R324.4"
+     }
+    },
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "text layer AND vision (checked, high) both say absent AND docs.plan_set_unread_pages = 0",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Cite was R802 (critique 8 cleanup): the ask is the PV structural basis + construction-document information.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.attachment-detail-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R324.4",
+      "2021": "R324.4",
+      "2024": "R324.4"
+     }
+    },
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "text layer AND vision (checked, high) both say absent AND docs.plan_set_unread_pages = 0",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Cite was R905 (roof coverings; critique 8): now R324.4 (roof-mounted PV; the penetration subsection's number by edition is not on file).",
+   "evidence": []
+  },
+  {
+   "id": "city.elec.supply-side-detail-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "705.12(A)",
+      "2017": "705.12(A)",
+      "2020": "705.11",
+      "2023": "705.11",
+      "2026": "705.11"
+     },
+     "unconfirmed": [
+      "2026"
+     ]
+    }
+   ],
+   "certaintyRequired": "text layer AND vision (checked, high) both say absent AND docs.plan_set_unread_pages = 0",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.elec.load-side-calc-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "705.12(D)",
+      "2017": "705.12(B)",
+      "2020": "705.12",
+      "2023": "705.12",
+      "2026": "705.12"
+     },
+     "unconfirmed": [
+      "2026"
+     ]
+    }
+   ],
+   "certaintyRequired": "text layer AND vision (checked, high) both say absent AND docs.plan_set_unread_pages = 0",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Rating null must distinguish withheld from absent.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.tile-attachment-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R905",
+      "2021": "R905",
+      "2024": "R905"
+     }
+    },
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R324.4",
+      "2021": "R324.4",
+      "2024": "R324.4"
+     }
+    }
+   ],
+   "certaintyRequired": "text layer AND vision (checked, high) both say absent AND docs.plan_set_unread_pages = 0",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.elec.rapid-shutdown-edition-evidence",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "690.12",
+      "2017": "690.12(B)(2)",
+      "2020": "690.12(B)(2)",
+      "2023": "690.12(B)(2)"
+     }
+    }
+   ],
+   "certaintyRequired": "text layer AND vision (checked, high) both say absent AND docs.plan_set_unread_pages = 0",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "REMOVE OR REWRITE (9/10 contradicted). A 2014 county prints 690.12 (no inside-boundary rule).",
+   "evidence": [
+    {
+     "check": "city.elec.rapid-shutdown-edition-evidence",
+     "firesOnApproved": 10,
+     "blockerWarnNote": "0/4/6",
+     "contradicted": 9,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    },
+    {
+     "check": "vision:city.elec.rapid-shutdown-edition-evidence",
+     "firesOnApproved": 10,
+     "blockerWarnNote": "0/3/7",
+     "contradicted": 3,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    }
+   ]
+  },
+  {
+   "id": "city.elec.labels-edition-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "690.56(C)",
+      "2017": "690.56(C)",
+      "2020": "690.56(C)",
+      "2023": "690.12(D)",
+      "2026": "690.12(D)"
+     },
+     "unconfirmed": [
+      "2023",
+      "2026"
+     ]
+    },
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "705.10",
+      "2017": "705.10",
+      "2020": "705.10",
+      "2023": "705.10"
+     }
+    }
+   ],
+   "certaintyRequired": "text layer AND vision (checked, high) both say absent AND docs.plan_set_unread_pages = 0",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "FIX ACCURACY (3/3 contradicted). 2023 moved the RSD label to 690.12(D) (necEditions).",
+   "evidence": [
+    {
+     "check": "city.elec.labels-edition-missing",
+     "firesOnApproved": 3,
+     "blockerWarnNote": "0/0/3",
+     "contradicted": 3,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    },
+    {
+     "check": "vision:city.elec.labels-edition-missing",
+     "firesOnApproved": 3,
+     "blockerWarnNote": "0/0/3",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "city.struct.span-table-incomplete",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R324.4",
+      "2021": "R324.4.1",
+      "2024": "R324.4"
+     }
+    },
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "text layer AND vision (checked, high) both say absent AND docs.plan_set_unread_pages = 0",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "REMOVE OR REWRITE (parse null = 'missing'). Span-table section numbers (R802.x) differ by edition and are not on file; cited at the PV structural + R106.1 level.",
+   "evidence": [
+    {
+     "check": "city.struct.span-table-incomplete",
+     "firesOnApproved": 6,
+     "blockerWarnNote": "0/6/0",
+     "contradicted": 3,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    },
+    {
+     "check": "vision:city.struct.span-table-incomplete",
+     "firesOnApproved": 6,
+     "blockerWarnNote": "0/1/5",
+     "contradicted": 3,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    }
+   ]
+  },
+  {
+   "id": "city.struct.loads-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "Table R301.2(1)",
+      "2021": "Table R301.2",
+      "2024": "Table R301.2"
+     }
+    }
+   ],
+   "certaintyRequired": "text layer AND vision (checked, high) both say absent AND docs.plan_set_unread_pages = 0",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": [
+    {
+     "check": "city.struct.loads-missing",
+     "firesOnApproved": 2,
+     "blockerWarnNote": "0/0/2",
+     "contradicted": 2,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    },
+    {
+     "check": "vision:city.struct.loads-missing",
+     "firesOnApproved": 2,
+     "blockerWarnNote": "0/0/2",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    }
+   ]
+  },
+  {
+   "id": "city.struct.manufactured-home",
+   "aliases": [
+    "city.struct.manufactured-home-prescriptive",
+    "city.struct.manufactured-home-load-path"
+   ],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "stateRule": "state manufactured-structures program rule (state_permit_rules; verified or official)"
+    }
+   ],
+   "certaintyRequired": "stated structure only",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Critique 8: IRC R301.1.3 removed (manufactured homes are HUD-code/state-program structures outside IRC scope). Warn; a per-state row may raise it once that rule is on file.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.deck-mount-basis-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R324.4",
+      "2021": "R324.4.1",
+      "2024": "R324.4"
+     }
+    }
+   ],
+   "certaintyRequired": "per-agency hold: readDeckMount quote AND vision row agree (S3)",
+   "certaintyToday": false,
+   "slice": 2,
+   "perAgency": [
+    {
+     "profileKey": "or|north bend city|unknown",
+     "state": "OR",
+     "ahj": "North Bend city",
+     "severity": "hold",
+     "scope": "building",
+     "sourceKind": "owner_ruling",
+     "sourceRef": {
+      "ruling": "#510 owner 2026-12-03"
+     },
+     "sourceUrl": null,
+     "quote": null,
+     "requirement": "Attachment of PV mounts into roof sheathing (deck mount) needs an engineered or listed basis shown on the plans.",
+     "paraphrase": true,
+     "tier": "seeded",
+     "verifiedBy": null,
+     "pendingVerify": true
+    },
+    {
+     "profileKey": "or|clackamas county|unknown",
+     "state": "OR",
+     "ahj": "Clackamas County",
+     "severity": "hold",
+     "scope": "building",
+     "sourceKind": "owner_ruling",
+     "sourceRef": {
+      "ruling": "#510 owner 2026-12-03"
+     },
+     "sourceUrl": null,
+     "quote": null,
+     "requirement": "Attachment of PV mounts into roof sheathing (deck mount) needs an engineered or listed basis shown on the plans.",
+     "paraphrase": true,
+     "tier": "seeded",
+     "verifiedBy": null,
+     "pendingVerify": true
+    }
+   ],
+   "notes": "Universal warn (let through by 3 OR structural reviewers). FIX ACCURACY (5/9 contradicted by plan): hold needs readDeckMount quote AND vision row agree. ORSC prints IRC numbers (RESIDENTIAL_SECTIONS_SAME_AS_IRC ORSC 'all'); confirm R324.4.1 against the ORSC 2023 text before the seed ships.",
+   "evidence": [
+    {
+     "check": "city.struct.deck-mount-basis-missing",
+     "firesOnApproved": 9,
+     "blockerWarnNote": "0/8/1",
+     "contradicted": 5,
+     "falseBlockers": 0,
+     "asksCaught": 2,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    },
+    {
+     "check": "vision:city.struct.deck-mount-basis-missing",
+     "firesOnApproved": 9,
+     "blockerWarnNote": "0/2/7",
+     "contradicted": 1,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "city.plan.ul-listings-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R324.3.1",
+      "2021": "R324.3.1",
+      "2024": "R324.3.1"
+     }
+    },
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "690.4",
+      "2017": "690.4",
+      "2020": "690.4",
+      "2023": "690.4"
+     }
+    }
+   ],
+   "certaintyRequired": "per-agency hold: every title-block sheet read, text or vision (S3)",
+   "certaintyToday": false,
+   "slice": 2,
+   "perAgency": [
+    {
+     "profileKey": "or|coos bay city|unknown",
+     "state": "OR",
+     "ahj": "Coos Bay city",
+     "severity": "hold",
+     "scope": "building",
+     "sourceKind": "owner_ruling",
+     "sourceRef": {
+      "ruling": "#510 owner 2026-12-03"
+     },
+     "sourceUrl": null,
+     "quote": null,
+     "requirement": "The plans must show the listing (UL standard) of the modules, inverters and racking.",
+     "paraphrase": true,
+     "tier": "seeded",
+     "verifiedBy": null,
+     "pendingVerify": true
+    }
+   ],
+   "notes": "Universal note (26/27 approved). listingEvidenceRequired flag folds into the override row.",
+   "evidence": [
+    {
+     "check": "city.plan.ul-listings-missing",
+     "firesOnApproved": 26,
+     "blockerWarnNote": "0/0/26",
+     "contradicted": 1,
+     "falseBlockers": 0,
+     "asksCaught": 2,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "city.struct.ballast-plan-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R324.4",
+      "2021": "R324.4",
+      "2024": "R324.4"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.tile-flashing-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R903",
+      "2021": "R903",
+      "2024": "R903"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.tile-dead-load",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R301.4",
+      "2021": "R301.4",
+      "2024": "R301.4"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Cite was R301.2 (critique 8): dead loads are R301.4.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.wind-exceeds-prescriptive-cap",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R301.2.1",
+      "2021": "R301.2.1",
+      "2024": "R301.2.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Path signal, not a violation.",
+   "evidence": []
+  },
+  {
+   "id": "city.elec.labels-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "690.56",
+      "2017": "690.56",
+      "2020": "690.56",
+      "2023": "690.56; 690.12(D)"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.elec.nec-edition-cited-outdated",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "adoption": "adoptedCodes electrical (per-family, dated)"
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "FIX ACCURACY; must read dates like basis-mismatch.",
+   "evidence": [
+    {
+     "check": "city.elec.nec-edition-cited-outdated",
+     "firesOnApproved": 14,
+     "blockerWarnNote": "0/0/14",
+     "contradicted": 6,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    }
+   ]
+  },
+  {
+   "id": "city.ess.details-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R327",
+      "2021": "R328",
+      "2024": "R328"
+     }
+    },
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2017": "706",
+      "2020": "706",
+      "2023": "706"
+     }
+    },
+    {
+     "code": "IFC",
+     "family": "fire",
+     "sections": {
+      "2021": "1207"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.fire.eero-obstructed",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R324.6",
+      "2021": "R324.6",
+      "2024": "R324.6"
+     }
+    },
+    {
+     "code": "IFC",
+     "family": "fire",
+     "sections": {
+      "2018": "1204",
+      "2021": "1205.2",
+      "2024": "1205"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Cite was R324.6.2 (the ridge setback; critique 8): the EERO provision is a subsection of R324.6 whose number varies by edition; cited at R324.6 as fireAccess.ts does.",
+   "evidence": []
+  },
+  {
+   "id": "city.elec.wire-table-findings",
+   "aliases": [
+    "city.elec.wire-table-egc-undersized",
+    "city.elec.wire-table-bonding-jumper-undersized",
+    "city.elec.wire-table-ocpd-over-ampacity",
+    "city.elec.wire-table-raceway-fill",
+    "city.elec.wire-table"
+   ],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "250.122",
+      "2017": "250.122",
+      "2020": "250.122",
+      "2023": "250.122"
+     }
+    },
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "240.4",
+      "2017": "240.4",
+      "2020": "240.4",
+      "2023": "240.4"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Inspection item, not plan hold (existing comment). S0 added (ids newer than the design): city.elec.wire-table.",
+   "evidence": []
+  },
+  {
+   "id": "city.code.amendment-wording-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "amendment": "row"
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "or-baseline-screens",
+   "aliases": [
+    "or-fire-pathways",
+    "or-prescriptive-deadload-4_5",
+    "portland-submittal-docs"
+   ],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "stateRule": "OR prescriptive checklist / BCD 440-5952"
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Keyword screens; FIX ACCURACY (or-fire-pathways 2/2, deadload 2/2 contradicted).",
+   "evidence": [
+    {
+     "check": "or-fire-pathways",
+     "firesOnApproved": 2,
+     "blockerWarnNote": "0/2/0",
+     "contradicted": 2,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    },
+    {
+     "check": "or-prescriptive-deadload-4_5",
+     "firesOnApproved": 2,
+     "blockerWarnNote": "0/2/0",
+     "contradicted": 2,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    },
+    {
+     "check": "portland-submittal-docs",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "0/1/0",
+     "contradicted": 1,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    }
+   ]
+  },
+  {
+   "id": "city.elec.supply-side-tap",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "705.12(A)",
+      "2017": "705.12(A)",
+      "2020": "705.11",
+      "2023": "705.11",
+      "2026": "705.11"
+     },
+     "unconfirmed": [
+      "2026"
+     ]
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Partly caught an agency ask: stays a note.",
+   "evidence": [
+    {
+     "check": "city.elec.supply-side-tap",
+     "firesOnApproved": 14,
+     "blockerWarnNote": "0/0/14",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 1,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "city.elec.feeder-tap",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "705.12",
+      "2017": "705.12",
+      "2020": "705.12",
+      "2023": "705.12"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Cite was 705.12(B)(1), the feeder subsection (critique 8). The tap subsection's number by edition is not on file, so it is cited at 705.12.",
+   "evidence": []
+  },
+  {
+   "id": "city.elec.supply-side-disconnect-service-rating",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "705.12(A)",
+      "2017": "705.12(A)",
+      "2020": "705.11",
+      "2023": "705.11",
+      "2026": "705.11"
+     },
+     "unconfirmed": [
+      "2026"
+     ]
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Partly caught an agency ask: stays a note. Cited at 705.11 / 705.12(A) (the (C) subsection was not sourced).",
+   "evidence": [
+    {
+     "check": "city.elec.supply-side-disconnect-service-rating",
+     "firesOnApproved": 14,
+     "blockerWarnNote": "0/0/14",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 1,
+     "asksPassedWrongly": 0,
+     "recommendation": "WARN, DON'T BLOCK"
+    }
+   ]
+  },
+  {
+   "id": "city.elec.panel-spaces-short",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "110.3(B)",
+      "2017": "110.3(B)",
+      "2020": "110.3(B)",
+      "2023": "110.3(B)"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Weak cite (critique 8), harmless as a note.",
+   "evidence": []
+  },
+  {
+   "id": "city.elec.pvws-code-edition",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [
+    {
+     "adoption": "adoptedCodes electrical"
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.elec.sizing-voltage-drop",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [
+    {
+     "code": "NEC",
+     "family": "electrical",
+     "sections": {
+      "2014": "210.19(A) IN4",
+      "2017": "210.19(A) IN4",
+      "2020": "210.19(A) IN4",
+      "2023": "210.19"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Informational note only.",
+   "evidence": [
+    {
+     "check": "city.elec.sizing-voltage-drop",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "0/0/1",
+     "contradicted": 1,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    }
+   ]
+  },
+  {
+   "id": "docs.agency-checklist-item",
+   "aliases": [
+    "docs.structural_letter",
+    "docs.plan_set",
+    "reviewer.profile.plan-set",
+    "docs.site_plan",
+    "docs.sld",
+    "docs.module_spec",
+    "docs.inverter_spec"
+   ],
+   "idPrefixes": [],
+   "kind": "checklist",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "checklist": "documents[] line mapped to a slot (permit_process_lookups, verified or official tier per fact)"
+    }
+   ],
+   "certaintyRequired": "slot empty AND plan-set text AND vision both say the item is not inside the set AND docs.plan_set_unread_pages = 0 (Keelix's own slot classification alone never holds)",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Owed client-supplied documents (site plan, SLD, spec sheets, structural letter when the list names it). Critique 4: docs.structural_letter 3/3, pge-powerclerk-docs 5/5, docs.complete 21/27 contradicted, so slot presence is not a certain reading. A slot a mis-typed upload could fill is a to-do.",
+   "evidence": [
+    {
+     "check": "docs.structural_letter",
+     "firesOnApproved": 3,
+     "blockerWarnNote": "1/2/0",
+     "contradicted": 3,
+     "falseBlockers": 1,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    }
+   ]
+  },
+  {
+   "id": "city.plan.sld-missing",
+   "aliases": [
+    "reviewer.plan.sld"
+   ],
+   "idPrefixes": [],
+   "kind": "checklist",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "checklist": "one-line diagram"
+    },
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "text layer AND vision (checked, high) both say absent AND docs.plan_set_unread_pages = 0",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Alias reviewer.plan.sld. Cite was 'NEC 690/705' (no section).",
+   "evidence": []
+  },
+  {
+   "id": "city.plan.site-roof-missing",
+   "aliases": [
+    "reviewer.plan.site"
+   ],
+   "idPrefixes": [],
+   "kind": "checklist",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "checklist": "site plan"
+    },
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106",
+      "2021": "R106",
+      "2024": "R106"
+     }
+    }
+   ],
+   "certaintyRequired": "text layer AND vision (checked, high) both say absent AND docs.plan_set_unread_pages = 0",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Alias reviewer.plan.site.",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.permit-path.stamped-review",
+   "aliases": [
+    "reviewer.permit-path.engineered",
+    "reviewer.profile.structural-stamp"
+   ],
+   "idPrefixes": [],
+   "kind": "checklist",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "checklist": "sealed structural calcs / engineer letter"
+    },
+    {
+     "stateRule": "state engineering statute (state_permit_rules)"
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Engineered-path reminders. The engineered-need HOLD is the outside stamped-engineering row (#640).",
+   "evidence": [
+    {
+     "check": "reviewer.permit-path.stamped-review",
+     "firesOnApproved": 2,
+     "blockerWarnNote": "0/2/0",
+     "contradicted": 2,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    },
+    {
+     "check": "reviewer.profile.structural-stamp",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "0/1/0",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    }
+   ]
+  },
+  {
+   "id": "reviewer.profile.electrical-stamp",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "checklist",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "checklist": "electrical engineer's seal on the electrical sheets"
+    },
+    {
+     "stateRule": "state electrical seal requirement (state_permit_rules)"
+    }
+   ],
+   "certaintyRequired": "seal read from the page image or PDF signature layer (#488), every electrical sheet agrees",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Critique 8: own row (was aliased to the STRUCTURAL stamp). Candidates Canton borough PA / Lynn city MA: needs data.",
+   "evidence": []
+  },
+  {
+   "id": "city.elec.pvws-form",
+   "aliases": [
+    "city.elec.pvws-interconnection-both",
+    "city.elec.pvws-interconnection-none",
+    "city.elec.pvws-interconnection-contradicts-plan",
+    "city.elec.pvws-interconnection-line-side-row",
+    "city.elec.pvws-interconnection-rows",
+    "city.elec.pvws-max-voltage",
+    "city.elec.pvws-interconnection-row-differs",
+    "city.elec.pvws-arrays",
+    "city.elec.pvws-stale"
+   ],
+   "idPrefixes": [],
+   "kind": "checklist",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "checklist": "Iowa PV worksheet (agency form)"
+    }
+   ],
+   "certaintyRequired": "worksheet read by position + plan value document-stated",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Installer-supplied worksheet only; Keelix-filled -> data-gap.",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.utility.item",
+   "aliases": [
+    "reviewer.utility.ac-disconnect",
+    "reviewer.utility.one-line",
+    "reviewer.utility.site-plan",
+    "reviewer.utility.inverter-listing-ul1741sb",
+    "reviewer.utility.inverter-settings",
+    "reviewer.utility.pacpower-settings",
+    "reviewer.utility.storage-mode-declaration",
+    "reviewer.utility.owner-signature",
+    "pge-powerclerk-docs",
+    "utility-application-package"
+   ],
+   "idPrefixes": [],
+   "kind": "checklist",
+   "lane": "plan",
+   "defaultSeverity": "hold",
+   "cites": [
+    {
+     "utilityList": "item on the utility's own application list: requirementMayBlock AND item tier official or verified (a seeded quoted item warns; critique 10)"
+    }
+   ],
+   "certaintyRequired": "content items: text AND image read agree absent; doc-slot items: slot empty AND plan-set text AND vision both say the item is not inside the set AND docs.plan_set_unread_pages = 0 (Keelix's own slot classification alone never holds)",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "NEM-only hold (utility is the agency for that filing). account/meter/meter_photo items are data-gap rows above.",
+   "evidence": [
+    {
+     "check": "pge-powerclerk-docs",
+     "firesOnApproved": 5,
+     "blockerWarnNote": "0/5/0",
+     "contradicted": 5,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "REMOVE OR REWRITE"
+    }
+   ]
+  },
+  {
+   "id": "jurisdiction.qc-screen",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "checklist",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "screen": "screen source/sourceUrl/quote"
+    }
+   ],
+   "certaintyRequired": "per screen",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "baselineRules screenResult; shipped screens are all warning. Screen ids are data (screen.ruleId), so screenResult stamps policyRow 'jurisdiction.qc-screen' (no id prefix exists); the shipped OR screens are aliased on or-baseline-screens.",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.plan.ground-array-site",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.plan.ahj-placement-rules",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.profile.customer-signature",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.profile.utility-approval",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.profile.flood",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "installer.scope-confirm",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "installer.locates",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": [
+    {
+     "check": "installer.locates",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "0/0/1",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    }
+   ]
+  },
+  {
+   "id": "installer.mpu-permit",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "todo",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.permit-path.prescriptive",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "state.struct.engineered-reasons",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.ahj.precedent-departure",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.ahj.precedent-match",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "cec.listing",
+   "aliases": [
+    "cec.module_listed",
+    "cec.inverter_listed",
+    "cec.inverter_ul1741sb"
+   ],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "existing-system",
+   "aliases": [
+    "existing-system-disclosure",
+    "existing-system-nem-agreement",
+    "existing-system-nem-grandfathering"
+   ],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "export-study-screen",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "historical.learned-blocker",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "by-cause",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "the cause's row",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Critique 9: historicalFailures stamps policyRow 'historical.learned-blocker' + its cause's check id (the finding id = cause.signature is a matching key and is NOT changed). decideSeverity resolves the cause's row and decides with it; no mapped cause -> warn.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.stamped-engineering-missing",
+   "aliases": [
+    "city.struct.tile-stamped-engineering-missing"
+   ],
+   "idPrefixes": [],
+   "kind": "outside",
+   "lane": "outside",
+   "defaultSeverity": "n/a",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "OWNER #640 (2026-11-09, 'keep it non-overridable') + Corvallis a returned permit: stays OUTSIDE and keeps its hold until the seal read (#488) ships AND the owner rules. Cost today: 2 false holds on the 27 (a job, a job: seals present, read as blank). Its door is the structural-letter confirm.",
+   "evidence": [
+    {
+     "check": "city.struct.stamped-engineering-missing",
+     "firesOnApproved": 13,
+     "blockerWarnNote": "2/11/0",
+     "contradicted": 12,
+     "falseBlockers": 2,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "FIX ACCURACY FIRST"
+    }
+   ]
+  },
+  {
+   "id": "project-class",
+   "aliases": [
+    "project-class.size.dc_over_cap",
+    "project-class.commercial",
+    "project-class-hold"
+   ],
+   "idPrefixes": [
+    "project-class."
+   ],
+   "kind": "outside",
+   "lane": "outside",
+   "defaultSeverity": "n/a",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Residential-only product scope (owner 12-02). S0 added prefix project-class..",
+   "evidence": [
+    {
+     "check": "project-class.size.dc_over_cap",
+     "firesOnApproved": 1,
+     "blockerWarnNote": "0/1/0",
+     "contradicted": 0,
+     "falseBlockers": 0,
+     "asksCaught": 0,
+     "asksPartly": 0,
+     "asksPassedWrongly": 0,
+     "recommendation": "NEEDS DATA"
+    }
+   ]
+  },
+  {
+   "id": "reviewer.jurisdiction.parcel",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "outside",
+   "lane": "outside",
+   "defaultSeverity": "n/a",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Where a filing goes (wrong agency). Person-verified destination; keeps reading.mayBlock.",
+   "evidence": []
+  },
+  {
+   "id": "eligibility.limit",
+   "aliases": [],
+   "idPrefixes": [
+    "eligibility."
+   ],
+   "kind": "outside",
+   "lane": "outside",
+   "defaultSeverity": "n/a",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Critique 9: program-limit hold (limitMayBlock), NEM track, outside plan review; was advisory/note, which would have lowered it. S0 added prefix eligibility..",
+   "evidence": []
+  },
+  {
+   "id": "permit-path",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "outside",
+   "lane": "outside",
+   "defaultSeverity": "n/a",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Gate check: permit path unknown. Stage precondition, not plan review.",
+   "evidence": []
+  },
+  {
+   "id": "plan-set-absent",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "outside",
+   "lane": "outside",
+   "defaultSeverity": "n/a",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Critique 13: no plan set = nothing to review. A Stage precondition outside the table, on every track that files a plan set, in every state. ROUND 3: fires only when NO plan document is uploaded at all; NOT the docs.plan_set slot (a slot is Keelix's classification; docs.plan_set stays a slot row). A parse failure (scanned, timed out) never holds: it is a staff to-do 'plan set uploaded, not readable: <reason>', and R7/R9 warn because pages are unread.",
+   "evidence": []
+  },
+  {
+   "id": "go-live.final-submit",
+   "aliases": [
+    "final-submit"
+   ],
+   "idPrefixes": [],
+   "kind": "outside",
+   "lane": "outside",
+   "defaultSeverity": "n/a",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "goLiveCheck readiness item for automatic portal submit (rule 1). The rule-1/5/6 doors emit refusals and booleans, not reviewer/QC/gate finding ids (gate ids in repository.ts: document-inventory, permit-path, project-class-hold, qc-human-review, reviewer-gate); listed so no future id with this name can be read by the table.",
+   "evidence": []
+  },
+  {
+   "id": "ops.correction_reopen",
+   "aliases": [
+    "correction_reopen",
+    "permit_status_unconfirmed"
+   ],
+   "idPrefixes": [],
+   "kind": "outside",
+   "lane": "outside",
+   "defaultSeverity": "n/a",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Ops review items: ops holds, not plan review; keep their own door.",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.utility.rule",
+   "aliases": [
+    "reviewer.utility.disconnect-distance-unknown",
+    "reviewer.utility.disconnect-too-far-from-meter",
+    "reviewer.utility.homeowner-email-verification",
+    "reviewer.utility.line-side-tap-not-accepted",
+    "reviewer.utility.meter-clearance",
+    "reviewer.utility.meter-collar-not-accepted",
+    "reviewer.utility.ringless-meter-base",
+    "reviewer.utility.site-photos",
+    "reviewer.utility.transformer-review"
+   ],
+   "idPrefixes": [],
+   "kind": "checklist",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "utilityList": "rule on the utility's own published interconnection requirements (utilityInterconnectionRules)"
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 0,
+   "notes": "S0 added: a utility's own interconnection rules as data (newer than the design table). Warn until a slice maps each rule to a hold-capable row with a tier test.",
+   "evidence": []
+  },
+  {
+   "id": "ai.review",
+   "aliases": [],
+   "idPrefixes": [
+    "ai.review."
+   ],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 0,
+   "notes": "S0 added: the LLM pre-review (reviewPacks.aiResultToFindings), capped at warning there; never holds.",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.plan.address-differs",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Added with #562 (plan set's address differs from the job's). The rule only warns; a conflict does not say which side is wrong.",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.plan.revision-unmarked",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Added with #562 (a resubmittal with no revision marks). The rule only warns.",
+   "evidence": []
+  }
+ ]
+}
