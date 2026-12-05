@@ -1,6 +1,7 @@
 import type { AppDb } from "./db";
 import type { PermitCheckOutcome, PermitCheckSource, ReadingFreshness } from "../../shared/src/types";
 import { logger } from "./logger";
+import { normalizeUtilityName, utilityFilingKey } from "./utilityKey";
 
 export interface PermitStatusClassification {
   outcome: PermitCheckOutcome;
@@ -383,8 +384,8 @@ export function isAuthWallText(rawStatusText: string): boolean {
 // "Approved" that showed grey as "Reviewed by the utility": "count as approved? Yes". Every
 // caller has the target row in hand — pass trackKind(target_type, permit_type); a caller with no
 // target passes "permit" and says why.
-export function classifyPermitStatusText(rawStatusText: string, track: TrackKind): PermitStatusClassification {
-  const result = classifyStatusOnly(rawStatusText, track);
+export function classifyPermitStatusText(rawStatusText: string, track: TrackKind, context: StatusReadingContext = NO_READING_CONTEXT): PermitStatusClassification {
+  const result = classifyStatusOnly(rawStatusText, track, context);
   const condition = recordConditionOf(rawStatusText);
   return condition
     ? { ...result, message: `${result.message} The record also carries a condition: "${condition}".` }
@@ -466,6 +467,139 @@ export function powerClerkStageOf(rawStatusText: string): string {
   return only(POWERCLERK_PROGRAM_STAGE);
 }
 
+// ---------------------------------------------------------------------------
+// WHAT A STAGE MEANS AT ONE UTILITY — DATA, NEVER CODE (owner, 2026-12-04). The platform vocabulary
+// below reads a stage by its words, the strict default: "AHJ Inspection & Signatures Needed" names
+// an inspection and signatures owed, so it reads "Waiting on inspection and signatures". At some
+// utilities that same stage is ALREADY the interconnection approval: the owner, on a PacifiCorp
+// record parked there, "this is NEM approved in PAC talk … we're good to build here" — the
+// passed final inspection is uploaded later, then PTO (which Keelix does not do).
+//
+// So the meaning is a per-utility RECORD on the utility's filing row (utility_filing_lookups
+// .stage_meanings_json, migration v102; utilityStageMeanings.ts), written only by a NAMED PERSON:
+// the stage as the utility prints it, and that it means "approved, clear to build". This module
+// takes the records in hand (it reads no database) and acts on one only when it is a person's
+// (stageMeaningUsable) and names THIS stage exactly (stageKey: case, spacing, "&"/"and" and the
+// tenant's program prefix aside). No record, a seeded or unnamed one, or another stage: the
+// platform vocabulary answers as before. Only the NEM track, only a stage PowerClerk states.
+// ---------------------------------------------------------------------------
+
+/** The meanings a person may record for a stage. Only one today: the interconnection approval. */
+export const UTILITY_STAGE_MEANINGS = ["approved"] as const;
+export type UtilityStageMeaningKind = (typeof UTILITY_STAGE_MEANINGS)[number];
+
+export interface UtilityStageMeaning {
+  /** The stage as the utility prints it (its program prefix may be left on; stageKey drops it). */
+  stage: string;
+  meaning: UtilityStageMeaningKind;
+  /** Who stands behind it. Only "person" acts; a record with no tier never does (fail closed). */
+  tier?: "person" | "official" | "seeded";
+  verifiedBy: string;
+  verifiedAt: string;
+  /** The person's own words on why ("approved in PAC terms; final inspection uploaded later"). */
+  note?: string;
+}
+
+/** What the reader knows about the filing beyond the words: the utility's recorded stage meanings. */
+export interface StatusReadingContext {
+  /** The utility's name, for the message only. */
+  utility?: string;
+  utilityStages?: readonly UtilityStageMeaning[];
+}
+const NO_READING_CONTEXT: StatusReadingContext = Object.freeze({});
+
+/** One spelling for comparing stages: no program prefix, "&" is "and", case and spacing ignored. */
+export function stageKey(stage: string): string {
+  return String(stage || "")
+    .trim()
+    .replace(/^[A-Z][A-Z0-9&]{0,5}\s+-\s+/, "")
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** A record that may change a reading: a person's, naming a stage, a known meaning, who and when. */
+export function stageMeaningUsable(r: UtilityStageMeaning | null | undefined): r is UtilityStageMeaning {
+  if (!r || typeof r !== "object") return false;
+  return r.tier === "person"
+    && stageKey(r.stage).length >= 3
+    && (UTILITY_STAGE_MEANINGS as readonly string[]).includes(r.meaning)
+    && Boolean(String(r.verifiedBy || "").trim())
+    && Boolean(String(r.verifiedAt || "").trim());
+}
+
+/** Every record on the utility's filing row, parsed; [] for none or unreadable. Pure. */
+export function parseStageMeanings(raw: unknown): UtilityStageMeaning[] {
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (!text) return [];
+  try {
+    const list = JSON.parse(text);
+    return Array.isArray(list) ? list.filter((r) => r && typeof r === "object") as UtilityStageMeaning[] : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * THE READING CONTEXT FOR ONE JOB: its utility's recorded stage meanings, keyed by the job's own
+ * state + utility (the same key as every utility-filing record). A read. Fails closed to no context
+ * (the platform vocabulary answers) on any error — a missing column or row never breaks a reading.
+ */
+export function statusReadingContextFor(db: AppDb, projectId: string): StatusReadingContext {
+  try {
+    const project = db.get<{ state?: string; utility?: string }>("SELECT state, utility FROM projects WHERE id = ?", [projectId]);
+    const utility = String(project?.utility ?? "").trim();
+    if (!project || !normalizeUtilityName(utility)) return NO_READING_CONTEXT;
+    const row = db.get<{ stage_meanings_json?: string }>(
+      "SELECT stage_meanings_json FROM utility_filing_lookups WHERE profile_key = ?",
+      [utilityFilingKey(String(project.state ?? ""), utility)],
+    );
+    const utilityStages = parseStageMeanings(row?.stage_meanings_json);
+    return utilityStages.length ? { utility, utilityStages } : NO_READING_CONTEXT;
+  } catch {
+    return NO_READING_CONTEXT;
+  }
+}
+
+/**
+ * A STOP OR A CORRECTION IS NEVER AN APPROVAL (Helm's review of #588). A stage the platform reads
+ * as the utility asking for changes ("Changes Needed From Customer"), or as a stop for a person
+ * ("Application Withdrawn", "Application Cancelled", a failed inspection, an expiry), may not be
+ * recorded as approval at any utility: one confirm would finish the track on a cancelled
+ * application and tell the client it is clear to build. The writer refuses it and the reader
+ * ignores such a record however it was written. A stage the platform does not know stays
+ * recordable: that is what a utility's record is for.
+ */
+export function stageRefusesApproval(stage: string): boolean {
+  const cleaned = String(stage || "").trim().replace(/^[A-Z][A-Z0-9&]{0,5}\s+-\s+/, "");
+  if (!cleaned) return true;
+  if (stopNoticeOf(cleaned, cleaned, { proseAlways: true })) return true;
+  const platform = classifyPowerClerkStage(cleaned, "nem");
+  if (platform.outcome === "correction_flagged") return true;
+  return platform.outcome === "needs_human_review" && platform.statusLabel !== UNMATCHED_STATUS_LABEL;
+}
+
+/** The usable record for this stage at this utility, or null. */
+export function recordedStageMeaning(stage: string, context: StatusReadingContext): UtilityStageMeaning | null {
+  const key = stageKey(stage);
+  if (!key || stageRefusesApproval(stage)) return null;
+  return (context.utilityStages || []).find((r) => stageMeaningUsable(r) && stageKey(r.stage) === key) ?? null;
+}
+
+function readingFromRecordedMeaning(stage: string, record: UtilityStageMeaning, context: StatusReadingContext): PermitStatusClassification {
+  const at = String(context.utility || "").trim() || "this utility";
+  const when = String(record.verifiedAt || "").slice(0, 10);
+  return nemApproved(
+    POWERCLERK_STAGE_LABELS.approvedToBuild,
+    0.9,
+    `Utility stage "${stage}": at ${at} this stage means the interconnection application is approved and the installer is clear to build `
+      + `(recorded by ${String(record.verifiedBy).trim()}${when ? ` on ${when}` : ""}). Your submission scope on this track is complete. `
+      + "What follows at the utility: the passed final inspection goes on this record once the job passes, then permission to operate, which Keelix does not handle.",
+  );
+}
+
 /** The stored labels the PowerClerk vocabulary writes. Matching keys for clientPortal's
  *  PUBLIC_CHECK_LABELS, which words each for the client — never shown raw. */
 export const POWERCLERK_STAGE_LABELS = {
@@ -474,6 +608,8 @@ export const POWERCLERK_STAGE_LABELS = {
   signatures: "Waiting on signatures",
   changesNeeded: "Utility asked for changes",
   closed: "Application cancelled or withdrawn",
+  /** A stage a person recorded as this utility's approval (UtilityStageMeaning, "approved"). */
+  approvedToBuild: "Interconnection approved, clear to build",
 } as const;
 
 // What a stage says is OWED, and that it is still owed (never "Inspection Complete").
@@ -657,10 +793,15 @@ function stopReading(kind: StopNoticeKind): PermitStatusClassification {
   };
 }
 
-function classifyStatusOnly(rawStatusText: string, track: TrackKind): PermitStatusClassification {
+function classifyStatusOnly(rawStatusText: string, track: TrackKind, context: StatusReadingContext): PermitStatusClassification {
   if (track === "nem") {
     const stage = powerClerkStageOf(rawStatusText);
-    if (stage) return classifyPowerClerkStage(stage, track);
+    if (stage) {
+      // The utility's own recorded meaning of THIS stage answers first: a person said what it is.
+      const recorded = recordedStageMeaning(stage, context);
+      if (recorded) return readingFromRecordedMeaning(stage, recorded, context);
+      return classifyPowerClerkStage(stage, track);
+    }
   }
   const stated = extractStatedStatus(rawStatusText);
   // Keep the full text when the portal states nothing — that is the old behaviour, and the
@@ -1076,7 +1217,7 @@ export function classificationDrift(stored: {
   outcome?: string | null;
   statusLabel?: string | null;
   rawStatusText?: string | null;
-}, track: TrackKind): StoredClassificationDrift {
+}, track: TrackKind, context: StatusReadingContext = NO_READING_CONTEXT): StoredClassificationDrift {
   const raw = String(stored.rawStatusText ?? "").trim();
   const storedOutcome = String(stored.outcome ?? "").trim();
   const storedStatusLabel = String(stored.statusLabel ?? "").trim();
@@ -1100,7 +1241,7 @@ export function classificationDrift(stored: {
   // THE SAME KIND THE WRITER USED. The row was classified as its target's track; judged as the
   // other one, every NEM row would read stale (its "Approved" is nem_approved on the NEM track
   // and reviewed_by_ahj on the permit track) or none would.
-  const current = classifyPermitStatusText(raw, track);
+  const current = classifyPermitStatusText(raw, track, context);
   return {
     stale: current.outcome !== storedOutcome || current.statusLabel !== storedStatusLabel,
     storedOutcome,
@@ -1162,12 +1303,18 @@ export function staleStatusClassifications(db: AppDb, projectIds: string[]): Sta
     ids,
   );
   const stale: StaleStatusReading[] = [];
+  const contexts = new Map<string, StatusReadingContext>();
   for (const row of rows) {
+    const rowTrack = trackKind(String(row.target_type || ""), String(row.permit_type || ""));
+    // The SAME context the writer used: a utility's recorded stage meaning re-reads as it was written
+    // (and a meaning recorded since makes the older reading stale, so a re-check is offered).
+    const projectKey = String(row.project_id || "");
+    if (rowTrack === "nem" && !contexts.has(projectKey)) contexts.set(projectKey, statusReadingContextFor(db, projectKey));
     const reread = classificationDrift({
       outcome: String(row.outcome || ""),
       statusLabel: String(row.status_label || ""),
       rawStatusText: String(row.raw_status_text || ""),
-    }, trackKind(String(row.target_type || ""), String(row.permit_type || "")));
+    }, rowTrack, rowTrack === "nem" ? contexts.get(projectKey) : NO_READING_CONTEXT);
     // PROVENANCE APPLIES TO THE RE-READ TOO. "What today's rules say about this row" is what
     // today's WRITER would persist for it, and the writer refuses a finishing outcome from an
     // email, a retired target or the other track's family (readingMayFinishTrack). A legacy

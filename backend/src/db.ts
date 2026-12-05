@@ -4347,6 +4347,19 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
       addColumnIfMissing(db, "portal_run_approvals", "policy_lowered_json", "TEXT NOT NULL DEFAULT '[]'");
     },
   },
+  {
+    version: 102,
+    name: "utility_filing_stage_meanings",
+    up: (db) => {
+      // WHAT A UTILITY'S PORTAL STAGE MEANS AT THAT UTILITY (owner, 2026-12-04: PacifiCorp's "AHJ
+      // Inspection & Signatures Needed" is the NEM approval, clear to build). A JSON list of
+      // UtilityStageMeaning records (permitMonitor.ts), each written by a NAMED PERSON through
+      // utilityStageMeanings.ts. Its own column, like storage_modes_json, so a lookup's payload
+      // write never touches it (rule 3). '' = none: the platform vocabulary reads the stage.
+      // addColumnIfMissing runs AFTER the table's CREATE block (v37).
+      addColumnIfMissing(db, "utility_filing_lookups", "stage_meanings_json", "TEXT NOT NULL DEFAULT ''");
+    },
+  },
 ];
 
 /** v47 was edited in place while #218 was open (Helm's review at 0116f98a): a DB that ran an earlier

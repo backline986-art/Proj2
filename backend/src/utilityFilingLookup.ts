@@ -29,6 +29,7 @@ import type { AppDb } from "./db";
 import type { CitedFact, EligibilityLimits, LLMProvider, ProjectRecord, WebLookupResult } from "../../shared/src/types";
 import { hostFitsTrackAndEntity, isInformationalPageUrl, namedInterconnectionPlatforms, portalHostOf } from "./portalChannel";
 import { logger } from "./logger";
+import { normalizeUtilityName, utilityFilingKey } from "./utilityKey";
 import { knownPowerClerkUtility } from "./utilityIdentity";
 import { isVerifiedKnowledge, knowledgeProfileKey } from "./knowledgeBase";
 import { portalEntityEvidence } from "./portalRecipes";
@@ -112,13 +113,9 @@ export interface UtilityFilingLookup {
 
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : v == null ? "" : String(v).trim());
 
-/** "PGE", "Portland General Electric Co." → normalized words. EXACT key, no fuzzy bridge. */
-export function normalizeUtilityName(utility: string): string {
-  return str(utility).toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\b(inc|co|corp|company|llc)\b/g, " ").replace(/\s+/g, " ").trim();
-}
-export function utilityFilingKey(state: string, utility: string): string {
-  return `${str(state).toLowerCase()}|${normalizeUtilityName(utility)}`;
-}
+// The row's key lives in a leaf module (utilityKey.ts) so pure readers can use it without this
+// module's import tree; re-exported here for every existing caller.
+export { normalizeUtilityName, utilityFilingKey };
 
 // ── Store: the utility_filing_lookups table is created by db.ts migration v37 (never lazily
 // here — a CREATE TABLE inside a read path broke the "reads write nothing" invariant). ──────────

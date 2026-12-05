@@ -137,6 +137,19 @@ export const utilityStorageModesSchema = z.object({
   decidedBy: z.string().max(120).optional(),
 }).strict();
 
+/** PUT /api/projects/:id/utility-filing/stage-meanings: a named person records what one portal stage
+ *  means at this project's utility (utilityStageMeanings.ts). DELETE takes the stage alone. */
+export const utilityStageMeaningSchema = z.object({
+  stage: z.string().trim().min(3).max(120),
+  meaning: z.enum(["approved"]),
+  note: z.string().trim().max(300).optional(),
+  decidedBy: z.string().max(120).optional(),
+}).strict();
+export const utilityStageMeaningWithdrawSchema = z.object({
+  stage: z.string().trim().min(3).max(120),
+  decidedBy: z.string().max(120).optional(),
+}).strict();
+
 /** PUT /api/projects/:id/utility-filing/application-requirements (review-audit draft 03): a named person
  *  records what this project's utility's own application asks for, each item with the page and its words. */
 export const utilityApplicationRequirementsSchema = z.object({
