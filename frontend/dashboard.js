@@ -8403,7 +8403,7 @@ function wireReviewHistory(root) {
       const out = await api(`/api/projects/${projectId}/reviewer-report/history`);
       const reviews = out.reviews || [];
       body.innerHTML = reviews.length
-        ? `<ul>${reviews.map((r) => `<li>${esc(new Date(r.at).toLocaleString())}: ${esc(String(r.blockerCount))} blocker / ${esc(String(r.warningCount))} warn, from ${r.planSetFile ? `"${esc(r.planSetFile)}"` : r.planSetDocumentId ? "a plan set no longer on the job" : "a plan set not recorded"}${r.runs > 1 ? ` (${esc(String(r.runs))} runs)` : ""}${r.trigger ? ` · ${esc(r.trigger)}` : ""}</li>`).join("")}</ul>`
+        ? `<ul>${reviews.map((r) => `<li>${esc(new Date(r.at).toLocaleString())}: ${r.notReviewed ? "not reviewed (no plan set on file)" : `${esc(String(r.blockerCount))} blocker / ${esc(String(r.warningCount))} warn, from ${r.planSetFile ? `"${esc(r.planSetFile)}"` : r.planSetDocumentId ? "a plan set no longer on the job" : "a plan set not recorded"}`}${r.runs > 1 ? ` (${esc(String(r.runs))} runs)` : ""}${r.trigger ? ` · ${esc(r.trigger)}` : ""}</li>`).join("")}</ul>`
         : "No review has been recorded on this job yet.";
     } catch (err) { body.textContent = err.message || "Could not load the earlier reviews."; }
   });

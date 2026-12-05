@@ -318,6 +318,17 @@ await check("MUST-EXCLUDE: a job that never had a review recorded is not reviewe
   assert.equal(count("SELECT COUNT(*) AS n FROM audit_logs WHERE project_id = ? AND action = 'reviewer_report.generated'", [neverId]), 0);
 });
 
+await check("MUST-PASS (#484): a run that reviewed nothing (no plan set on file) is listed as not reviewed, never as a clean 0 / 0", async () => {
+  const noPlan = await place([{ filename: "bill-only.pdf", content: await pdf(2, ["Your bill", "Service Address: 74 Example Loop, Testville, OR 97301", "Main breaker: 200"]), slot: "utility_bill" }]);
+  const id = noPlan.outcome === "created" ? noPlan.projectId : "";
+  assert.ok(id, "setup: a job with no plan set");
+  repo.getReviewerReport(db, id);
+  const [entry] = repo.reviewerReportHistory(db, id);
+  assert.equal(entry.notReviewed, "no_plan_set");
+  assert.equal(entry.planSetDocumentId, null);
+  assert.equal(repo.reviewerReportHistory(db, jobId).some((h) => h.notReviewed), false, "a reviewed job's runs carry no such mark");
+});
+
 try { fs.rmSync(scratch, { recursive: true, force: true }); } catch { /* the open database holds the file on Windows */ }
 console.log(`\nrevisedPlanSetSaved: ${passed} passed, ${failures} failed (of ${passed + failures})`);
 process.exit(failures ? 1 : 0);

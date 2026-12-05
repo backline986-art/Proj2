@@ -3362,6 +3362,9 @@ export interface ReviewerReportHistoryEntry {
   /** How many recorded runs in a row this entry folds (same plan set, same counts): a review is
    *  recorded on every read of the gate. */
   runs: number;
+  /** Set when that run reviewed nothing (#484, ReviewerReport.notReviewed.reason): its zero counts
+   *  are not a clean review. */
+  notReviewed?: string;
 }
 
 /** #510 S1: one staff to-do (a Keelix data or knowledge gap), never a plan-review hold. */

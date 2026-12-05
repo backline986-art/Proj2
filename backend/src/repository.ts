@@ -394,9 +394,12 @@ export function reviewerReportHistory(db: AppDb, projectId: string, limit = 50):
       planSetFile: planSetDocumentId ? names.get(planSetDocumentId) ?? null : null,
       trigger: text(d.trigger),
       runs: 1,
+      // A run that reviewed nothing (no plan set on file, #484) says so: its zero counts are no pass.
+      ...(text(d.notReviewed) ? { notReviewed: text(d.notReviewed) } : {}),
     };
     const last = out[out.length - 1];
-    if (last && last.planSetDocumentId === entry.planSetDocumentId && last.blockerCount === entry.blockerCount && last.warningCount === entry.warningCount) {
+    if (last && last.planSetDocumentId === entry.planSetDocumentId && last.blockerCount === entry.blockerCount && last.warningCount === entry.warningCount
+      && last.notReviewed === entry.notReviewed) {
       last.runs += 1;
       continue;
     }
