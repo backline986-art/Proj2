@@ -10,9 +10,10 @@
 // client's portal page all run it):
 //
 // 1. THE SAME FILES AGAIN ARE NOT READ AGAIN (sameFilesOnJob). Before the model is called, the
-//    drop's usable files are compared, byte for byte and slot for slot, with what this client's
-//    recent jobs already hold. Every file already on ONE job: nothing new can come of a read, so
-//    there is none, and nothing on the job changes.
+//    drop's usable files are compared with what this client's recent jobs already hold: the same
+//    slot, name and size (the door's own "already on the job", placeIntakeJob's existingDocs) and
+//    the same bytes. Every file already on ONE job: nothing new can come of a read, so there is
+//    none, and nothing on the job changes. A renamed copy is a new file, read as before.
 //
 // 2. A READ THAT ATTACHES IS SAVED (saveAttachedReading), field by field:
 //      - a field the job has NO value for is filled, whatever arrived (a bill sent after the plans);
@@ -65,26 +66,27 @@ const sha256 = (bytes: Buffer): string => crypto.createHash("sha256").update(byt
 
 /**
  * The ONE job of this client, in this org, not archived and created since `since`, that already
- * holds every one of these files byte for byte in the same slot (size first, then a hash of the
- * stored file), or null. More than one such job is not an answer: the normal path reads and decides.
+ * holds every one of these files: the same slot, name and size (what the door itself calls "already
+ * on the job" and never files twice), and then the same bytes (a hash of the stored file), or null.
+ * More than one such job is not an answer: the normal path reads and decides.
  * Rule 6: only this client's jobs in this org are ever looked at.
  */
-export function sameFilesOnJob(db: AppDb, input: { orgId: string; clientId: string; since: string; files: ReadonlyArray<{ size: number; content: Buffer; docType?: string }> }): string | null {
+export function sameFilesOnJob(db: AppDb, input: { orgId: string; clientId: string; since: string; files: ReadonlyArray<{ name: string; size: number; content: Buffer; docType?: string }> }): string | null {
   if (!input.files.length) return null;
   const projects = db.query<Row>(
     `SELECT id FROM projects WHERE org_id = ? AND client_id = ? AND created_at >= ? AND COALESCE(archived_at, '') = '' ORDER BY created_at DESC`,
     [input.orgId, input.clientId, input.since],
   );
-  const wanted = input.files.map((f) => ({ size: f.size, slot: String(f.docType || ""), hash: "", content: f.content }));
+  const wanted = input.files.map((f) => ({ name: f.name, size: f.size, slot: String(f.docType || ""), hash: "", content: f.content }));
   const hits: string[] = [];
   for (const p of projects) {
     const projectId = text(p.id);
-    const docs = db.query<Row>("SELECT doc_type, size_bytes, stored_path FROM project_documents WHERE project_id = ?", [projectId]);
+    const docs = db.query<Row>("SELECT doc_type, original_filename, size_bytes, stored_path FROM project_documents WHERE project_id = ?", [projectId]);
     const storedHash = new Map<string, string>();
     // The same bytes IN THE SAME SLOT: a file sent again in a different box is a person's (or the
     // door's) new statement about what it is, and is read.
-    const holds = (file: { size: number; slot: string; hash: string; content: Buffer }): boolean => docs.some((d) => {
-      if (Number(d.size_bytes) !== file.size || text(d.doc_type) !== file.slot) return false;
+    const holds = (file: { name: string; size: number; slot: string; hash: string; content: Buffer }): boolean => docs.some((d) => {
+      if (Number(d.size_bytes) !== file.size || text(d.doc_type) !== file.slot || text(d.original_filename) !== file.name) return false;
       const stored = text(d.stored_path);
       try {
         if (!storedHash.has(stored)) storedHash.set(stored, sha256(fs.readFileSync(stored)));

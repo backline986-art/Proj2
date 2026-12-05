@@ -235,6 +235,13 @@ await check("MUST-EXCLUDE: the same bytes in a DIFFERENT slot are a new statemen
   assert.equal(modelReads, reads + 1);
 });
 
+await check("MUST-EXCLUDE: the same bytes under ANOTHER NAME are a new file to the door: read and filed, as before", async () => {
+  const reads = modelReads;
+  await place([{ filename: "plans-rev-B (1).pdf", content: REV_B, slot: "plan_set" }]);
+  assert.equal(modelReads, reads + 1);
+  assert.ok(docIdOf(jobId, "plans-rev-B (1).pdf"), "filed on the job");
+});
+
 // ── (3) a later drop with no plan set ────────────────────────────────────────────────────────
 await check("(3) MUST-PASS + MUST-EXCLUDE: a bill fills the field the job had nothing for, and replaces no differing value", async () => {
   assert.equal(snap(jobId).mainBreaker ?? null, null, "setup: no main breaker yet");
