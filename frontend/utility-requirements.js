@@ -63,6 +63,7 @@
     transformer_review_kw: 'Rule: transformer review above (kW AC)',
     meter_clearance_in: 'Rule: clear space at the meter (in)',
     homeowner_email_verification: 'Rule: homeowner verifies by email',
+    placard_wording: 'Rule: placard wording (quoted)',
   };
   // Which rules carry a number and which a yes/no (the server keeps the value only when the words state it).
   const LIMIT_KEYS = ['disconnect_distance_ft', 'transformer_review_kw', 'meter_clearance_in'];

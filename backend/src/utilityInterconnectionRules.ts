@@ -20,7 +20,7 @@
 // Reads the job's fields and the package's own words; no model call, nothing logged (rule 2 untouched).
 // ===========================================================================
 import type { CodeReference, ProjectRecord, ReviewerFinding, UtilityApplicationRequirement, UtilityRequirementList } from "../../shared/src/types";
-import { requirementHoldNote, requirementMayBlock } from "./utilityRequirements";
+import { placardWordingsOf, requirementHoldNote, requirementMayBlock } from "./utilityRequirements";
 import { sourceHostOf } from "../../shared/src/officialSource";
 import { interconnectionKind } from "./pvOutputOcpd";
 
@@ -33,6 +33,12 @@ const RINGLESS = /\bringless\b/i;
 const DISTANCE_NEAR_DISCONNECT = /disconnect[^.\n]{0,80}?\b(?:within|max(?:imum)?(?:\s+of)?|at|approx(?:imately)?\.?)?\s*(\d{1,3}(?:\.\d+)?)\s*(?:'|ft\b|feet\b|foot\b)[^.\n]{0,40}?\bmeter\b|\bmeter\b[^.\n]{0,40}?\b(\d{1,3}(?:\.\d+)?)\s*(?:'|ft\b|feet\b|foot\b)[^.\n]{0,60}?disconnect/i;
 const SITE_PHOTO_DOC_TYPES = new Set(["site_photo", "roof_photo", "photo"]);
 const SITE_PHOTO_WORDS = /\bsite\s+photos?\b|\bphotos?\s+of\s+the\s+(?:site|install(?:ation)?|equipment|array|system)\b|\bequipment\s+photos?\b/i;
+
+/** Letters and digits only, upper-cased, single-spaced: how placard wording is compared. */
+const normalizeWords = (s: string): string => ` ${str(s).toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim()} `;
+/** A placard material a utility's sentence names, and the same on the package's sheets. */
+const MATERIAL_IN_QUOTE = /\b(?:engraved|phenolic|metal(?:lic)?|embossed|aluminum|stainless(?:\s+steel)?|riveted|plastic)\b/i;
+const MATERIAL_ON_PLANS = /\b(?:ENGRAV(?:ED|ING)|PHENOLIC|METAL(?:LIC)?|EMBOSS(?:ED)?|ALUMINUM|STAINLESS|RIVET(?:ED)?|PLASTIC)\b/i;
 
 /** The distance in feet the package states between the disconnect and the meter, or null. */
 export function statedDisconnectDistanceFt(text: string): number | null {
@@ -199,6 +205,29 @@ export function interconnectionRuleFindings(
           `${u} site / equipment photos missing`,
           `${u}'s application asks for photos of the site / equipment; none are on the job.${uncitedNote(item)}`,
           `Add the site and equipment photos ${u} asks for to the application package.`, refs, ["Site / equipment photos"]));
+        break;
+      }
+      case "placard_wording": {
+        // THE UTILITY'S PLACARD WORDS (#491): the wording its own sentence quotes, looked for in the
+        // package's words (letters and digits only, so line breaks and punctuation on a label sheet do not
+        // matter). A package with no words is unread: nothing is said. A material the sentence names
+        // (engraved, phenolic, metal...) is asked too when no sheet names any placard material. WARNS only.
+        const text = normalizeWords(packageText);
+        if (text.length < 40) break;
+        const wordings = placardWordingsOf(item.quote);
+        const missing = wordings.filter((w) => !text.includes(normalizeWords(w)));
+        const material = MATERIAL_IN_QUOTE.exec(item.quote)?.[0] ?? "";
+        const materialMissing = material !== "" && !MATERIAL_ON_PLANS.test(packageText);
+        if (!missing.length && !materialMissing) break;
+        const similar = /\bor\s+(?:similar|equivalent)\b/i.test(item.quote) ? " (or wording it accepts as similar)" : "";
+        const parts = [
+          missing.length ? `no sheet carries the wording ${missing.map((w) => `"${w}"`).join(", ")}${similar}` : "",
+          materialMissing ? `no sheet says the placards are ${material.toLowerCase()}` : "",
+        ].filter(Boolean);
+        out.push(make("reviewer.utility.placard-wording-missing", "warning",
+          `${u}'s required placard ${missing.length ? "wording" : "material"} not on the label sheet`,
+          `${u}'s rule asks for a placard${material ? ` (${material.toLowerCase()})` : ""} reading ${wordings.map((w) => `"${w}"`).join(", ")}; ${parts.join(", and ")}.${uncitedNote(item)}`,
+          `Add ${u}'s placard${missing.length ? ` ${missing.map((w) => `"${w}"`).join(", ")}` : ""} to the label sheet, where ${u} puts it (the meter, the AC disconnect)${material ? `, noted as ${material.toLowerCase()}` : ""}.`, refs, ["Label sheet with the utility's placard wording"]));
         break;
       }
       default:

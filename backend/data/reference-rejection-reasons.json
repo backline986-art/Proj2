@@ -109,7 +109,8 @@
     "city.elec.wire-table-ocpd-over-ampacity",
     "city.elec.interconnection-unclassified",
     "city.elec.service-rating-mismatch",
-    "city.elec.panel-spaces-short"
+    "city.elec.panel-spaces-short",
+    "reviewer.plan.generator-not-isolated"
    ]
   },
   {
@@ -125,7 +126,8 @@
    "checks": [
     "city.elec.service-rating-mismatch",
     "city.elec.service-location-conflict",
-    "existing-system-disclosure"
+    "existing-system-disclosure",
+    "reviewer.plan.tap-location-conflict"
    ]
   },
   {
@@ -159,7 +161,9 @@
    "checks": [
     "city.elec.labels-missing",
     "city.elec.labels-edition-missing",
-    "city.plan.site-roof-missing"
+    "city.plan.site-roof-missing",
+    "reviewer.plan.directory-source-missing",
+    "reviewer.utility.placard-wording-missing"
    ]
   },
   {
@@ -421,7 +425,8 @@
    "checks": [
     "existing-system-disclosure",
     "existing-system-nem-agreement",
-    "xcheck-combined-size"
+    "xcheck-combined-size",
+    "reviewer.plan.multiple-generation-paths"
    ]
   },
   {
@@ -464,7 +469,9 @@
    "checks": [
     "reviewer.utility.disconnect-too-far-from-meter",
     "reviewer.utility.disconnect-distance-unknown",
-    "or-nem-manual-disconnect"
+    "or-nem-manual-disconnect",
+    "reviewer.plan.disconnect-not-on-site-plan",
+    "reviewer.utility.disconnect-attributes-not-shown"
    ]
   },
   {
