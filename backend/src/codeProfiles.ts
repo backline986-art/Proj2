@@ -878,7 +878,9 @@ export function saveResearchedCodeProfile(
 //
 // A research result never drops a family, a date, a previous edition or a phase-in end the row holds
 // unless the result cites a source that STATES the change (its own quote names the new edition or
-// date). Per family the row holds (machine-owned entries; an import or a person's entry is already kept):
+// date). Per family the row holds (sourced machine-owned entries: the reference or a grounded research
+// with its source URL; an import or a person's entry is already kept; a memory-era entry with no origin
+// or source is still replaced as before):
 //   · the research is silent on the family, or retires it as "local" when the row's own adoption
 //     model already said local -> the held entries stay (the research said nothing new about it);
 //   · the same edition -> the held entry stays the base: a field it lacks is filled from the
@@ -910,9 +912,17 @@ export function quoteStatesDate(quote: unknown, iso: unknown): boolean {
   ];
   return pats.some((p) => new RegExp(p, "i").test(q));
 }
-/** Does the quote state this edition (its year, else its literal text)? */
+/** A date's year is not an edition: "2021 IRC effective January 1, 2024" does not state a 2024 edition. */
+const MONTH_WORD = `(?:${MONTHS.map((m) => `${m}|${m.slice(0, 3)}\\.?`).join("|")})`;
+const DATE_SPANS = new RegExp([
+  String.raw`\b\d{4}-\d{2}-\d{2}\b`,
+  String.raw`\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b`,
+  String.raw`\b${MONTH_WORD}\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\b`,
+  String.raw`\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?${MONTH_WORD},?\s+\d{4}\b`,
+].join("|"), "gi");
+/** Does the quote state this edition (its year outside any date, else its literal text)? */
 function quoteStatesEdition(quote: unknown, edition: unknown): boolean {
-  const q = String(quote ?? "");
+  const q = String(quote ?? "").replace(DATE_SPANS, " ");
   const y = yearOf(edition);
   if (!Number.isNaN(y)) return new RegExp(`\\b${y}\\b`).test(q);
   const e = String(edition ?? "").trim();
@@ -940,7 +950,9 @@ function mergeSameEdition(have: CodeEdition, found: CodeEdition): CodeEdition {
 /** mergeResearchIntoRow's result, with every held family / date / previous edition / phase-in end the
  *  research did not state a change to put back (see above). */
 export function keepHeldEditionFacts(existing: JurisdictionCodeProfile, merged: JurisdictionCodeProfile, incoming: JurisdictionCodeProfile): JurisdictionCodeProfile {
-  const held = existing.adoptedCodes.filter(researchOwnedEntry);
+  // Only a SOURCED machine-owned entry is held this way (the reference, or a grounded research with its
+  // source). A memory-era entry with no origin or no source is replaced by grounded research as before.
+  const held = existing.adoptedCodes.filter((c) => researchOwnedEntry(c) && !!c.origin && !blankValue(c.sourceUrl));
   const families = [...new Set(held.map((c) => codeFamilyOf(c)).filter((f): f is CodeFamily => !!f))];
   if (!families.length) return merged;
   let codes = [...merged.adoptedCodes];

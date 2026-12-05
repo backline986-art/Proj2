@@ -95,6 +95,7 @@ for (const { state, held, research } of FIXTURE.rows) {
         continue;
       }
       assert.equal(a.edition, h.edition, `${family}: edition ${h.edition} became ${a.edition}`);
+      assert.equal(a.code, h.code, `${family}: the held code "${h.code}" was re-spelled "${a.code}"`);
       for (const k of ["effectiveDate", "mandatoryDate", "previousEdition"] as const) {
         if (!h[k]) continue;
         assert.ok(a[k], `${family}: ${k} ${h[k]} was dropped`);
@@ -113,6 +114,11 @@ await check("MUST-EXCLUDE: an OLDER electrical edition (2023 under a held 2026) 
   for (const f of ["building", "residential"]) assert.equal(current(after.MA, f).edition, "2021", f);
   assert.ok(!after.MA.some((c) => /\d(st|nd|rd|th)\b/.test(String(c.edition))), JSON.stringify(after.MA.map((c) => c.edition)));
 });
+await check("MUST-EXCLUDE: families the research left out stay (mechanical and plumbing on one row, energy on another)", () => {
+  assert.equal(current(after.MD, "mechanical")?.edition, "2021", JSON.stringify(after.MD.map((c) => `${c.family} ${c.code} ${c.edition}`)));
+  assert.equal(current(after.MD, "plumbing")?.edition, "2021");
+  assert.equal(current(after.TX, "energy")?.edition, "2015", JSON.stringify(after.TX.map((c) => `${c.family} ${c.code} ${c.edition}`)));
+});
 await check("a family the row did not hold lands as the research found it (the state's fire and mechanical codes)", () => {
   assert.ok(current(after.TX, "fire"), JSON.stringify(after.TX.map((c) => `${c.family} ${c.code} ${c.edition}`)));
   assert.ok(current(after.TX, "mechanical"));
@@ -126,6 +132,10 @@ await check("MUST-EXCLUDE: a NEWER edition whose own quote does not name it leav
   const r = current(row("ZQ"), "residential");
   assert.equal(r.edition, "2021");
   assert.equal(r.effectiveDate, iso(2023));
+});
+await check("MUST-EXCLUDE: a date's year is not an edition (\"2021 IRC effective January 1, 2024\" does not state a 2024 edition)", async () => {
+  await CP.runCodeResearch(db, { state: "ZQ", ahj: "" }, researcher({ adoptedCodes: [{ family: "residential", code: "IRC", edition: "2024", sourceUrl: "https://zq.example.gov/codes", quote: "The 2021 IRC is in effect from January 1, 2024." }] }));
+  assert.equal(current(row("ZQ"), "residential").edition, "2021");
 });
 await check("MUST-PASS: a NEWER edition its quote names lands, the held edition recorded as its previous one", async () => {
   await CP.runCodeResearch(db, { state: "ZQ", ahj: "" }, researcher({ adoptedCodes: [{ family: "residential", code: "IRC", edition: "2024", effectiveDate: "2026-07-01", sourceUrl: "https://zq.example.gov/codes", quote: "The 2024 IRC takes effect July 1, 2026." }] }));
@@ -148,6 +158,24 @@ await check("same edition: an omitted date stays; a different date lands only wh
   assert.equal(r.mandatoryDate, "2023-09-01", "the phase-in end was dropped");
   assert.equal(r.previousEdition, "2018", "the previous edition was dropped");
   assert.equal(current(row("ZP"), "building").effectiveDate, "2023-04-01", "a date the research's quote states did not land");
+});
+await check("MUST-PASS: a memory-era entry (no origin, no source) is still replaced by grounded research, even by an older cited edition", async () => {
+  hold("ZM", "", { adoptedCodes: [
+    { family: "residential", code: "IRC", edition: "2024" },
+    { family: "building", code: "IBC", edition: "2021" },
+  ] });
+  await CP.runCodeResearch(db, { state: "ZM", ahj: "" }, researcher({ adoptedCodes: [
+    { family: "residential", code: "IRC", edition: "2018", effectiveDate: "2020-01-01", sourceUrl: "https://zm.example.gov/codes", quote: "The state residential code is the 2018 IRC." },
+    { family: "building", code: "IBC", edition: "2021", effectiveDate: "2023-01-01", sourceUrl: "https://zm.example.gov/codes", quote: "The state building code is the 2021 IBC." },
+  ] }));
+  const codes = row("ZM");
+  assert.equal(current(codes, "residential").edition, "2018", JSON.stringify(codes));
+  const b = current(codes, "building");
+  assert.equal(b.origin, "research", "the memory-era entry stayed as the base");
+  assert.equal(b.sourceUrl, "https://zm.example.gov/codes");
+  // Replaced again later, the grounded research entry is now held: a refresh that omits its date keeps it.
+  await CP.runCodeResearch(db, { state: "ZM", ahj: "" }, researcher({ adoptedCodes: [{ family: "building", code: "IBC", edition: "2021", sourceUrl: "https://zm.example.gov/b", quote: "The 2021 IBC." }] }));
+  assert.equal(current(row("ZM"), "building").effectiveDate, "2023-01-01");
 });
 await check("MUST-PASS: research adds an AHJ's local edition beside the one the row holds", async () => {
   const AHJ = "City of Sampleton";
