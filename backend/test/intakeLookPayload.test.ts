@@ -148,6 +148,10 @@ function photo(words: string): Buffer {
   const cv = createCanvas(1600, 1200);
   const ctx = cv.getContext("2d");
   ctx.fillStyle = "#f4f1ea"; ctx.fillRect(0, 0, 1600, 1200);
+  // Distinct pixels per photo even where the machine has no font (a Linux CI runner draws no text):
+  // a band whose colour and place come from the words, so no two photos are the same bytes.
+  const h = [...words].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7);
+  ctx.fillStyle = `#${(h & 0xffffff).toString(16).padStart(6, "0")}`; ctx.fillRect(40 + (h % 400), 300, 600, 200 + (h % 300));
   ctx.fillStyle = "#222"; ctx.font = "48px sans-serif";
   ctx.fillText(words, 60, 160);
   return cv.toBuffer("image/jpeg", 80);

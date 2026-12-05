@@ -71,6 +71,9 @@ function photo(words: string, w = 2400, h = 1800, type: "image/jpeg" | "image/pn
   const cv = createCanvas(w, h);
   const ctx = cv.getContext("2d");
   ctx.fillStyle = "#f4f1ea"; ctx.fillRect(0, 0, w, h);
+  // Distinct pixels per photo even where the machine has no font (a Linux CI runner draws no text).
+  const seed = [...words].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7);
+  ctx.fillStyle = `#${(seed & 0xffffff).toString(16).padStart(6, "0")}`; ctx.fillRect(20 + (seed % Math.max(1, w / 4)), h / 4, w / 3, h / 4);
   ctx.fillStyle = "#222"; ctx.font = "64px sans-serif";
   ctx.fillText(words, 80, 200);
   return type === "image/png" ? cv.toBuffer("image/png") : cv.toBuffer("image/jpeg", 80);
