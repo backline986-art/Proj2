@@ -59,9 +59,12 @@ export function roofPlanUnreadFinding(): ReviewerFinding {
   };
 }
 
-/** Another sheet is titled as an attachment / framing plan: the attachments may be drawn against the
- *  framing there, so dots without rafters on the roof plan are not a finding. Text only. */
-const ATTACHMENT_PLAN_TITLE = /\b(?:attachment|framing|rafter|truss|mounting|racking)\s+(?:plan|layout)\b|\benlarged\s+(?:attachment|roof|framing)\b/i;
+/** Another sheet shows the attachments at a larger scale (an attachment / framing plan or layout, an
+ *  attachment detail, an enlarged view): the attachments may be drawn against the framing there, so
+ *  dots without rafters on the roof plan are not a finding. Text only. Measured on stored tuned plan
+ *  sets: nearly every one carries an attachment-detail or enlarged-view sheet, so this keeps the warning
+ *  to sets that show the attachments nowhere but the roof plan, which is the issue's own case. */
+const ATTACHMENT_PLAN_TITLE = /\b(?:attachment|framing|rafter|truss|mounting|racking)\s+(?:plan|layout|details?)\b|\benlarged\s+(?:attachment|roof|framing|view|plan)\b/i;
 export function attachmentPlanElsewhere(pages: string[], readPage: number): boolean {
   return pages.some((text, i) => i + 1 !== readPage && ATTACHMENT_PLAN_TITLE.test(String(text || "")));
 }
@@ -167,23 +170,23 @@ export function applyRoofPlanRead(finding: ReviewerFinding, verdict: ReviewerVis
       visionVerification: verdict,
     });
   }
-  const noDots = read.attachmentsDrawn === false;
-  if ((noDots || (read.attachmentsDrawn === true && read.framingDrawn === false)) && !read.attachmentPlanElsewhere) {
+  // Only a POSITIVE drawing counts: dots drawn, and no framing drawn under them. A sheet that draws no
+  // dots at all says nothing (the page read may be the site plan, and the attachments live on another
+  // sheet): it stays "could not be read for attachment points" below, never a warning on an absence.
+  if (read.attachmentsDrawn === true && read.framingDrawn === false && !read.attachmentPlanElsewhere) {
     out.push({
       id: ATTACHMENTS_NOT_ON_FRAMING_ID,
       severity: "warning",
       category: "structural",
       title: "Attachment points not shown against framing",
-      message: noDots
-        ? `The roof plan (page ${verdict.page}) draws no attachment points, and no other sheet is titled as an attachment or framing plan. The agency cannot see where the array is attached or that each attachment lands on a framing member.`
-        : `The roof plan (page ${verdict.page}) draws attachment points but no rafters, trusses or seams under them, and no other sheet is titled as an attachment or framing plan. The agency cannot see that each attachment lands on a framing member.`,
+      message: `The roof plan (page ${verdict.page}) draws attachment points but no rafters, trusses or seams under them, and no other sheet is titled as an attachment plan, attachment detail or enlarged view. The agency cannot see that each attachment lands on a framing member.`,
       cityFeedback: "Show the attachment points drawn on the rafters / trusses (or metal-roof seams) at a readable scale, with the framing spacing and the attachment spacing dimensioned; an enlarged attachment plan is acceptable.",
       designTeamAction: `Add the framing members under the attachment points on the roof plan (page ${verdict.page}), or add an enlarged attachment plan showing them.`,
       evidenceNeeded: ["Roof plan or enlarged attachment plan with attachment points drawn on the framing members"],
       codeReferences: [ROOF_REF],
       installerCallout: true,
       evidenceStatus: "weak",
-      evidenceFound: [visionEvidence(verdict, noDots ? "No attachment points drawn on the roof plan" : "Attachment points drawn with no framing under them")],
+      evidenceFound: [visionEvidence(verdict, "Attachment points drawn with no framing under them")],
       visionVerification: verdict,
     });
   }
@@ -208,7 +211,7 @@ export function applyRoofPlanRead(finding: ReviewerFinding, verdict: ReviewerVis
   // What the read could NOT answer stays the callout, so "unread" is never silently a pass.
   const unanswered = [
     obstructions == null ? "obstructions under the modules" : "",
-    read.attachmentsDrawn == null || (read.attachmentsDrawn === true && read.framingDrawn == null) ? "attachment points against the framing" : "",
+    read.attachmentsDrawn !== true || read.framingDrawn == null ? "attachment points against the framing" : "",
   ].filter(Boolean);
   if (unanswered.length) {
     out.push({
@@ -221,8 +224,10 @@ export function applyRoofPlanRead(finding: ReviewerFinding, verdict: ReviewerVis
     out.push({
       ...finding,
       visionVerification: verdict,
-      title: "Roof plan drawing read: obstructions clear of the modules, attachments drawn on framing",
-      message: `The roof plan drawing (page ${verdict.page}, ${verdict.confidence} confidence) shows every drawn obstruction clear of the module outlines${read.attachmentsDrawn ? ", and the attachment points drawn on the framing" : ""}${read.attachmentsDrawn === false ? "; attachment points are not drawn on this sheet" : ""}. A reading of the drawing, for a person to confirm.`,
+      title: read.framingDrawn
+        ? "Roof plan drawing read: obstructions clear of the modules, attachments drawn on framing"
+        : "Roof plan drawing read: obstructions clear of the modules; attachments shown at larger scale on another sheet",
+      message: `The roof plan drawing (page ${verdict.page}, ${verdict.confidence} confidence) shows every drawn obstruction clear of the module outlines${read.framingDrawn ? ", and the attachment points drawn on the framing" : "; it draws no framing under the attachment points, and another sheet is titled as an attachment plan, detail or enlarged view (not read here)"}. A reading of the drawing, for a person to confirm.`,
     });
   }
   return out;

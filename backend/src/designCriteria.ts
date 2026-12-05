@@ -1831,10 +1831,10 @@ export function extractAttachmentSpacings(text: string): StatedAttachmentSpacing
     // From the attachment word to the end of the value, nothing either side: on a roof plan the
     // next characters are the title block (the homeowner's name and address).
     const from = Math.max(0, s.at - 60) + (last.index ?? 0);
-    // A PAIRED ROOF-PLANE SCHEDULE (#493): "RAFTERS SPACING (ATTACHMENT SPACING) | #1 30 18° 180°
-    // 2"X4" 24" OC (48")". The o.c. value under that header is the FRAMING spacing; the attachment
+    // A PAIRED ROOF-PLANE SCHEDULE (#493), shaped like "RAFTER SPACING (ATTACHMENT SPACING) | #2 ...
+    // 2"X6" 16" OC (64")". The o.c. value under that header is the FRAMING spacing; the attachment
     // spacing is the bracketed value right after it. Read as it stood, the schedule said the
-    // attachments sat at 24" (the framing's number), which hid a 48" field spacing from every
+    // attachments sat at the framing's number, which hid the wider field spacing from every
     // comparison. Take the bracketed value, or nothing when the row gives none.
     if (PAIRED_FRAMING_HEADER.test(src.slice(Math.max(0, from - 40), from))) {
       const paired = PAIRED_ATTACHMENT_VALUE.exec(src.slice(s.end, s.end + 24));

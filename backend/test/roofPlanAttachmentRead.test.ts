@@ -17,6 +17,7 @@ import { buildCodeContext } from "../src/codeProfiles";
 import { evaluateDesignCodeFindings } from "../src/codeReviewRules";
 import { classifyAttachmentSpacings, extractAttachmentSpacings, type DesignTextSource } from "../src/designCriteria";
 import { visionMayRelax } from "../src/reviewerVision";
+import { buildReviewerReport } from "../src/reviewerEngine";
 import {
   applyRoofPlanRead,
   attachmentPlanElsewhere,
@@ -62,20 +63,21 @@ const get = (fs: ReviewerFinding[], id: string): ReviewerFinding | undefined => 
 const OVER_MAX = "city.struct.anchor-spacing-over-stated-max";
 
 // A roof-plane schedule that pairs the framing spacing with the attachment spacing in brackets.
-const PAIRED = "ROOF DESCRIPTION ROOF MODULE COUNT ARRAY TILT AZIMUTH RAFTERS SIZE RAFTERS SPACING (ATTACHMENT SPACING) #1 12 20° 180° 2\"X4\" 24\" OC (48\") ROOF #1 18\" FIRE SETBACK";
-// An approved-style roof plan: 48" field spacing, and the ordinary edge-zone note.
-const APPROVED_PLAN = "ROOF PLAN NEW PV ATTACHMENTS AT 4'-0\" O.C. N REV TEST NOTE :- ROOF ATTACHMENTS SHALL BE SPACED NO GREATER THAN 24 IN. OC IN ANY DIRECTION WHERE LOCATED WITHIN 3FT. OF A ROOF EDGE, HIP, EAVE OR RIDGE. VISIBLE LOCKABLE DISCONNECT";
+const PAIRED = "ROOF SCHEDULE PLANE PITCH AZIMUTH RAFTER SIZE RAFTER SPACING (ATTACHMENT SPACING) #2 22° 170° 2\"X6\" 16\" OC (64\") PLANE #2 36\" PATHWAY";
+// An approved-style roof plan: 64" field spacing, and an ordinary edge-zone note whose "IN." and "FT."
+// must not end the clause before the zone words.
+const APPROVED_PLAN = "ROOF PLAN ARRAY ATTACHMENTS AT 5'-4\" O.C. SHEET A NOTE: ATTACHMENTS ARE TO BE SPACED NOT MORE THAN 16 IN. OC EACH WAY WHERE PLACED WITHIN 4FT. OF ANY ROOF EDGE OR RIDGE. SERVICE PANEL";
 const LETTER_17_39 = "STRUCTURAL ENGINEERING LETTER. THE EXISTING ROOF FRAMING IS ADEQUATE. MAXIMUM ATTACHMENT SPACING: 17\" TO 39\" FOR ALL ROOF ZONES. FASTEN EACH MOUNT WITH (2) 5/16\" LAGS.";
 
-check("SPACING READER: a paired 'RAFTERS SPACING (ATTACHMENT SPACING)' schedule reads the bracketed 48, never the framing's 24", () => {
-  assert.deepEqual(extractAttachmentSpacings(PAIRED).map((s) => s.inches), [48]);
+check("SPACING READER: a paired 'RAFTER SPACING (ATTACHMENT SPACING)' schedule reads the bracketed 64, never the framing's 16", () => {
+  assert.deepEqual(extractAttachmentSpacings(PAIRED).map((s) => s.inches), [64]);
 });
 check("SPACING READER: a paired schedule row with no bracketed value reads nothing (the o.c. value is the framing's)", () => {
-  assert.deepEqual(extractAttachmentSpacings("RAFTERS SPACING (ATTACHMENT SPACING) #1 12 20° 180° 2\"X4\" 24\" OC ROOF #1").map((s) => s.inches), []);
+  assert.deepEqual(extractAttachmentSpacings("RAFTER SPACING (ATTACHMENT SPACING) #2 22° 170° 2\"X6\" 16\" OC PLANE #2").map((s) => s.inches), []);
 });
-check("SPACING READER: the edge-zone note is a zoned LIMIT; the 48 design spacing beside it is STATED and unzoned", () => {
+check("SPACING READER: the edge-zone note is a zoned LIMIT; the 64 design spacing beside it is STATED and unzoned", () => {
   const got = classifyAttachmentSpacings(APPROVED_PLAN).map((s) => [s.inches, s.role, s.zoned]);
-  assert.deepEqual(got, [[48, "stated", false], [24, "limit", true]]);
+  assert.deepEqual(got, [[64, "stated", false], [16, "limit", true]]);
 });
 check("SPACING READER: an engineering letter's range '17\" TO 39\"' is a 39 limit, and 'for all roof zones' is not a zone qualifier", () => {
   const got = classifyAttachmentSpacings(LETTER_17_39).map((s) => [s.inches, s.role, s.zoned]);
@@ -97,14 +99,14 @@ check("OVER-MAX MUST-PASS: roof plan 48\" o.c. vs the engineering letter's 17-39
   assert.match(f!.message, /39"/);
   assert.match(f!.message, /Engineer's letter/);
 });
-check("OVER-MAX MUST-PASS: the paired schedule's 48 against an unzoned 'NO GREATER THAN 32 IN.' note in the same set", () => {
+check("OVER-MAX MUST-PASS: the paired schedule's 64 against an unzoned 'NO GREATER THAN 32 IN.' note in the same set", () => {
   assert.ok(get(run(project({}), [{ label: "Plan set", text: `${PAIRED} GENERAL NOTES: ATTACHMENTS SHALL BE SPACED NO GREATER THAN 32 IN. O.C.` }]), OVER_MAX));
 });
 check("OVER-MAX: vision may never relax it (a measured comparison), and its words keep it off the attachment topic", () => {
   const f = get(run(project({}), [{ label: "Plan set", text: "PV ATTACHMENTS AT 48\" O.C." }, { label: "Engineer's letter", text: LETTER_17_39 }]), OVER_MAX)!;
   assert.equal(visionMayRelax(f), false);
 });
-check("OVER-MAX MUST-EXCLUDE: the approved-style plan (48\" field + 24\" within 3 ft of edges) raises nothing", () => {
+check("OVER-MAX MUST-EXCLUDE: the approved-style plan (64\" field + 16\" within 4 ft of edges) raises nothing", () => {
   assert.equal(get(run(project({ planSetExtractedText: APPROVED_PLAN })), OVER_MAX), undefined);
 });
 check("OVER-MAX MUST-EXCLUDE: the plan's spacing is within the letter's maximum", () => {
@@ -144,6 +146,11 @@ check("ROOF PLAN: the text engine raises the 'not yet read' callout on a roof-mo
   assert.equal(f.severity, "callout");
   assert.equal(get(run(project({ mounting: "Ground mount" })), ROOF_PLAN_UNREAD_ID), undefined);
 });
+check("ROOF PLAN: after the full reviewer engine, the 'not yet read' callout never reads as verified evidence", () => {
+  const f = buildReviewerReport(project({ planSetExtractedText: "PV-2 ROOF PLAN ATTACHMENT DETAIL FLASHING" }), {}).findings.find((x) => x.id === ROOF_PLAN_UNREAD_ID)!;
+  assert.ok(f, "raised through the engine");
+  assert.notEqual(f.evidenceStatus, "verified");
+});
 check("ROOF PLAN MUST-PASS: a vent drawn inside a module outline -> ONE warning naming the vent and the page", () => {
   const out = applyRoofPlanRead(unreadFinding(), verdict({ obstructionsUnderModules: ["PLUMBING VENT"] }));
   const hits = out.filter((f) => f.id === OBSTRUCTION_UNDER_MODULES_ID);
@@ -159,8 +166,11 @@ check("ROOF PLAN MUST-PASS: attachment dots with no framing lines -> 'attachment
   assert.equal(f?.severity, "warning");
   assert.equal(f?.title, "Attachment points not shown against framing");
 });
-check("ROOF PLAN MUST-PASS: no attachment points drawn and no attachment plan elsewhere -> the same warning", () => {
-  assert.equal(applyRoofPlanRead(unreadFinding(), verdict({ attachmentsDrawn: false, framingDrawn: null })).find((x) => x.id === ATTACHMENTS_NOT_ON_FRAMING_ID)?.severity, "warning");
+check("ROOF PLAN MUST-EXCLUDE: a sheet that draws NO attachment points is 'could not be read for attachment points', never a warning on an absence", () => {
+  const out = applyRoofPlanRead(unreadFinding(), verdict({ attachmentsDrawn: false, framingDrawn: null }));
+  assert.deepEqual(ids(out), [`${ROOF_PLAN_UNREAD_ID}:callout`]);
+  assert.match(out[0].title, /could not be read for attachment points/);
+  assert.doesNotMatch(out[0].message, MISSING_WORDS);
 });
 check("ROOF PLAN: an unlabelled shape under the array is a question (callout), never a warning", () => {
   const out = applyRoofPlanRead(unreadFinding(), verdict({ unlabelledShapesUnderModules: 1 }));
@@ -205,7 +215,9 @@ check("ROOF PLAN: the model's JSON is shaped tri-state; a sheet it says is not a
 check("ROOF PLAN: another sheet titled as an attachment / framing plan is found from the page text; the read page itself is not", () => {
   assert.equal(attachmentPlanElsewhere(["PV-1 SITE PLAN", "PV-2 ROOF PLAN", "S-1 ENLARGED ATTACHMENT PLAN"], 2), true);
   assert.equal(attachmentPlanElsewhere(["PV-1 SITE PLAN", "PV-2 ROOF PLAN WITH ATTACHMENT LAYOUT"], 2), false);
-  assert.equal(attachmentPlanElsewhere(["PV-1 SITE PLAN", "PV-2 ROOF PLAN", "S-1 ATTACHMENT DETAIL"], 2), false, "a detail is not a layout");
+  assert.equal(attachmentPlanElsewhere(["PV-1 SITE PLAN", "PV-2 ROOF PLAN", "S-1 ATTACHMENT DETAIL"], 2), true, "an attachment detail sheet shows them at larger scale");
+  assert.equal(attachmentPlanElsewhere(["PV-1 SITE PLAN", "PV-2 ROOF PLAN", "S-1 DETAIL 2 ENLARGED VIEW"], 2), true);
+  assert.equal(attachmentPlanElsewhere(["PV-1 SITE PLAN", "PV-2 ROOF PLAN", "E-1 SINGLE LINE DIAGRAM"], 2), false);
 });
 check("ROOF PLAN: the read's warnings are measured (vision's 'is it on the sheet?' never relaxes them)", () => {
   for (const id of [OBSTRUCTION_UNDER_MODULES_ID, ATTACHMENTS_NOT_ON_FRAMING_ID]) assert.equal(visionMayRelax({ id } as ReviewerFinding), false, id);

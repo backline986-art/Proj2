@@ -1659,7 +1659,7 @@
    "certaintyRequired": "n/a",
    "certaintyToday": false,
    "slice": 2,
-   "notes": "#493: the roof plan draws attachment points with no framing (rafters/trusses/seams) under them, or draws none, and no other sheet is titled as an attachment/framing plan. Vision read at medium/high confidence; warn at most, never a hold.",
+   "notes": "#493: the roof plan draws attachment points with no framing (rafters/trusses/seams) under them, and no other sheet is titled as an attachment plan, attachment detail or enlarged view. A positive drawing only: a sheet that draws no attachment points is could-not-be-read, never this. Vision read at medium/high confidence; warn at most, never a hold.",
    "evidence": []
   },
   {
