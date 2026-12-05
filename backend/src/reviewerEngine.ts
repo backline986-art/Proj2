@@ -158,9 +158,19 @@ export function buildReviewerReport(
      *  filing (a note), not a blocker. undefined = not read here: an unknown is not reassurance, so a
      *  missing one stays today's blocker (held on the utility filing only, gateScope). */
     billOnFile?: boolean;
+    /** Is any plan document on file for this job (projectDocuments.planDocumentUploaded, the
+     *  `plan-set-absent` gate row's own answer, #484)? false = none: nothing is reviewed, and the
+     *  report is the one line saying so (NO_PLAN_SET_LINE) with no findings. undefined = not read
+     *  here (the standalone gate, a rule test): an unknown never skips the review. */
+    planSetOnFile?: boolean;
   } = {},
 ): ReviewerReport {
   const profile = findAhjProcessProfile(project);
+  // NO PLAN SET ON FILE: NOTHING WAS REVIEWED, AND THE REPORT SAYS ONLY THAT (#484). A job whose
+  // only PDF was filed as something else still got two dozen findings worded as findings about the
+  // plans, all of them built from fields nobody read off a plan set. Every rule below reads the
+  // job's fields and the documents' text as the plans' own statement, so none of them runs.
+  if (opts.planSetOnFile === false) return notReviewedReport(project.id, profile);
   const findings: ReviewerFinding[] = [];
   // THE GATE READS #673'S ONE SCOPE (draft 06). A storage scope installs no new array: the roof,
   // fire-pathway, framing, attachment, rapid-shutdown and module findings do not run, and the
@@ -345,15 +355,65 @@ export function buildReviewerReport(
       mustShowAhjPreviewWindow: true,
       finalSubmitButtonAloneIsEnough: false,
       requirements: [
-        "Show actual AHJ/utility portal final-review screen when a real adapter is running.",
-        "Show internal final review packet when using mock/manual staging.",
-        "Block final submit staging if blocker findings remain.",
-        "Human must compare final portal fields, uploaded files, fees, and acknowledgements before clicking submit.",
-        "Final AHJ preview: see the actual AHJ/utility final-review page (never only a submit button), compare every field and upload, then submit by hand.",
+        ...FINAL_SUBMIT_REQUIREMENTS,
         ...moved.map((f) => `${f.title}: ${f.message}`),
       ],
     },
   };
+}
+
+/** The one line a job with no plan document gets instead of a review (#484). */
+export const NO_PLAN_SET_LINE = "No plan set on file: nothing was reviewed.";
+
+const FINAL_SUBMIT_REQUIREMENTS = [
+  "Show actual AHJ/utility portal final-review screen when a real adapter is running.",
+  "Show internal final review packet when using mock/manual staging.",
+  "Block final submit staging if blocker findings remain.",
+  "Human must compare final portal fields, uploaded files, fees, and acknowledgements before clicking submit.",
+  "Final AHJ preview: see the actual AHJ/utility final-review page (never only a submit button), compare every field and upload, then submit by hand.",
+];
+
+/** The whole report of a job with no plan document on file: the one line, no findings. The
+ *  repository's chokepoint (buildReviewerReportFor) answers with it before reading anything else. */
+export function noPlanSetReviewerReport(project: ProjectRecord): ReviewerReport {
+  return notReviewedReport(project.id, findAhjProcessProfile(project));
+}
+
+function notReviewedReport(projectId: string, profile: AhjProcessProfile | null): ReviewerReport {
+  return {
+    projectId,
+    generatedAt: nowIso(),
+    matchedProcessProfile: profile,
+    findings: [],
+    installerCallouts: [],
+    notReviewed: { reason: "no_plan_set", message: NO_PLAN_SET_LINE },
+    finalSubmitGate: { mustShowAhjPreviewWindow: true, finalSubmitButtonAloneIsEnough: false, requirements: [...FINAL_SUBMIT_REQUIREMENTS] },
+  };
+}
+
+/**
+ * THE FINDINGS THAT HOLD, FOR EVERY READER THAT COUNTS BLOCKERS (#484). A report that reviewed nothing
+ * has no findings, and "no blockers" must never read as a clean gate: such a report answers with ONE
+ * hold, its own line, under the `plan-set-absent` id (the Stage precondition's own row, an outside
+ * row of the check policy: never lowered, never relaxed). Every other report answers with its
+ * blocker findings, exactly as `findings.filter(severity === "blocker")` did.
+ */
+export function reviewerBlockerFindings(report: Pick<ReviewerReport, "findings" | "notReviewed">): ReviewerFinding[] {
+  const blockers = report.findings.filter((item) => item.severity === "blocker");
+  if (!report.notReviewed) return blockers;
+  return [...blockers, {
+    id: "plan-set-absent",
+    severity: "blocker",
+    category: "plan_set",
+    title: report.notReviewed.message,
+    message: "Upload the plan set (Documents), or say which file on the job is the plan set; the review runs once one is on file.",
+    cityFeedback: "",
+    designTeamAction: "",
+    evidenceNeeded: ["The plan set (PDF)"],
+    codeReferences: [],
+    installerCallout: false,
+    evidenceStatus: "missing",
+  }];
 }
 
 function maskIdentifier(value: string): string {
@@ -782,11 +842,12 @@ export function renderReviewerReportHtml(project: ProjectRecord, report: Reviewe
       <h1>AHJ Reviewer Gate</h1>
       <p class="meta">${esc(project.homeownerName || "Unnamed")} | ${esc(project.projectAddress || "No address")} | AHJ: ${esc(project.ahj || "Missing")} | Utility: ${esc(project.utility || "Missing")}</p>
       <div class="counts">
-        <span class="pill">${blockers.length} blocker(s)</span>
+        ${report.notReviewed ? `<span class="pill">Not reviewed</span>` : `<span class="pill">${blockers.length} blocker(s)</span>
         <span class="pill">${warnings.length} warning(s)</span>
-        <span class="pill">${report.installerCallouts.length} installer callout(s)</span>
+        <span class="pill">${report.installerCallouts.length} installer callout(s)</span>`}
         <span class="pill">Generated ${esc(new Date(report.generatedAt).toLocaleString())}</span>
       </div>
+      ${report.notReviewed ? `<p class="not-reviewed"><strong>${esc(report.notReviewed.message)}</strong></p>` : ""}
     </header>
     <section class="summary">
       <h2>Final Submit Gate</h2>
@@ -794,10 +855,10 @@ export function renderReviewerReportHtml(project: ProjectRecord, report: Reviewe
       <ul>${report.finalSubmitGate.requirements.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>
       <p class="meta">Matched process profile: ${report.matchedProcessProfile ? `${esc(report.matchedProcessProfile.state)} / ${esc(report.matchedProcessProfile.ahj)} / ${esc(report.matchedProcessProfile.submissionMethod)}` : "none"}</p>
     </section>
-    <section>
+    ${report.notReviewed ? "" : `<section>
       <h2>City-Style Correction Comments</h2>
       ${report.findings.filter((f) => !isCheckRecord(f)).map(renderFinding).join("")}
-    </section>
+    </section>`}
     ${report.findings.some(isCheckRecord) ? `
     <section class="summary">
       <h2>Checks Run</h2>

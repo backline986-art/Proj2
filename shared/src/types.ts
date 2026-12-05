@@ -3320,6 +3320,12 @@ export interface ReviewerReport {
   findings: ReviewerFinding[];
   installerCallouts: ReviewerFinding[];
   finalSubmitGate: FinalSubmitGate;
+  /** #484: NOTHING WAS REVIEWED, and why. Set when the job has no plan document on file
+   *  (projectDocuments.planDocumentUploaded, the `plan-set-absent` gate row's own answer): the report
+   *  then carries NO findings, and `message` is the one line a person reads. A report with this set
+   *  is never a clean gate: readers that hold on blockers ask reviewerEngine.reviewerBlockerFindings,
+   *  which answers with this line. Absent = the review ran. */
+  notReviewed?: { reason: "no_plan_set"; message: string };
   /** #510 S0, SHADOW ONLY: what the check-policy table (backend/data/reference-check-policy.json,
    *  checkPolicy.decideSeverity) would make of each finding, beside the live severity. Measurement
    *  only: no gate, refusal, count or fingerprint reads it. Absent when not computed. */
@@ -3470,6 +3476,9 @@ export interface CorrectionNotice {
   counts: { hold: number; comment: number; info: number };
   items: CorrectionNoticeItem[];
   priorCorrections: CorrectionNoticePriorCorrection[];
+  /** #484: the gate reviewed nothing (ReviewerReport.notReviewed), in its own line. The notice then
+   *  has no items, and that is NOT "no corrections". Absent = the review ran. */
+  notReviewed?: string;
 }
 
 export interface KnowledgeSource {
@@ -3787,6 +3796,10 @@ export interface EmailIntakeFile {
   docType?: string;
   /** Why it was not used — a refused file never drops the others. */
   refused?: string;
+  /** #484: the door's question about this file, when no file of the job was typed plan set and this
+   *  PDF has many pages ("One PDF, 30 pages, filed as the utility bill: is this the plan set?").
+   *  A flag, never a stop; a person answers it on the job or at the drop's list. */
+  planSetQuestion?: string;
 }
 
 export interface EmailIntakeView {

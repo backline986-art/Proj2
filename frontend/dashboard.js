@@ -605,6 +605,15 @@ async function loadKnowledgeBase() {
   }
 }
 
+// "This is the plan set" (#484) is offered on a PDF a person or a door put on the job that is not
+// already typed plan set: never on a sheet the splitter cut, nor on a form Keelix generated.
+const PLAN_SET_NAMEABLE_SOURCES = ["upload", "email_intake", "bulk_drop", "client_portal"];
+function planSetNameButtonHtml(d) {
+  const pdf = /pdf/i.test(String(d.contentType || "")) || /\.pdf$/i.test(String(d.originalFilename || ""));
+  if (!pdf || d.docType === "plan_set" || !PLAN_SET_NAMEABLE_SOURCES.includes(d.source)) return "";
+  return `<button type="button" class="secondary" style="font-size:12px;padding:2px 8px" data-doc-plan-set="${esc(d.id)}" title="Files this document as the job's plan set. The set is then split and reviewed.">This is the plan set</button>`;
+}
+
 async function loadProjectDocuments() {
   const listEl = $("projectDocsList");
   if (!listEl || !state.selectedProjectId) return;
@@ -615,8 +624,17 @@ async function loadProjectDocuments() {
     listEl.innerHTML = docs.length
       ? docs.map((d) => `<div class="card" style="padding:6px 8px;display:flex;justify-content:space-between;align-items:center;gap:8px">
           <span style="font-size:13px"><strong>${esc(d.docType || "general")}</strong> · <a href="/api/projects/${esc(state.selectedProjectId)}/documents/${esc(d.id)}">${esc(d.originalFilename)}</a> <span class="muted">(${Math.max(1, Math.round(d.sizeBytes / 1024))} KB)</span></span>
-          <button type="button" class="danger-button danger-button-sm" data-doc-del="${esc(d.id)}">Delete</button></div>`).join("")
+          <span style="display:flex;gap:6px;align-items:center">${planSetNameButtonHtml(d)}<button type="button" class="danger-button danger-button-sm" data-doc-del="${esc(d.id)}">Delete</button></span></div>`).join("")
       : '<p class="muted" style="font-size:12px">No documents uploaded yet.</p>';
+    // "THIS IS THE PLAN SET" (#484): a person's choice, which wins over how the door typed the file.
+    listEl.querySelectorAll("[data-doc-plan-set]").forEach((b) => b.addEventListener("click", async () => {
+      try {
+        await api(`/api/projects/${state.selectedProjectId}/documents/${b.getAttribute("data-doc-plan-set")}/plan-set`, { method: "POST" });
+        await loadProjectDocuments();
+        if (state.selectedProjectId) await selectProject(state.selectedProjectId);
+      }
+      catch (err) { $("docUploadStatus").textContent = err.message || "Could not name the plan set."; }
+    }));
     listEl.querySelectorAll("[data-doc-del]").forEach((b) => b.addEventListener("click", async () => {
       // Permanently removes the FILE from disk (only the append-only backup mirror
       // keeps a copy) — one accidental click on a plan set must not be silent.
@@ -8380,6 +8398,12 @@ function renderReviewerGate() {
     $("reviewerGate").innerHTML = `<p class="muted">Runs automatically when docs are built — city-style correction comments, code anchors, and installer callouts, before staging.</p>`;
     return;
   }
+  // NOTHING WAS REVIEWED (#484): a job with no plan set on file gets one line, never a findings list.
+  if (report.notReviewed) {
+    $("reviewerCounts").textContent = "not reviewed";
+    $("reviewerGate").innerHTML = `<p class="kx-check-empty" data-not-reviewed="${esc(report.notReviewed.reason)}">${esc(report.notReviewed.message)} Upload the plan set, or press "This is the plan set" beside the right file under Documents.</p>`;
+    return;
+  }
   const findings = report.findings || [];
   const blockers = findings.filter((item) => item.severity === "blocker");
   const warnings = findings.filter((item) => item.severity === "warning");
@@ -12407,6 +12431,19 @@ async function loadJobDrops() {
       if ((f.missing || []).length) parts.push(jobDropEl("div", { className: "muted", textContent: `Still needed: ${f.missing.join(", ")}` }));
       const refused = (f.files || []).filter((x) => x.refused);
       if (refused.length) parts.push(jobDropEl("div", { className: "muted", textContent: `Not used: ${refused.map((x) => `${x.name} (${x.refused})`).join("; ")}` }));
+      // THE DOOR'S QUESTION (#484): no file was typed plan set and this PDF has many pages. One
+      // press names it; the choice wins over how the door typed the file.
+      for (const asked of (f.files || []).filter((x) => x.planSetQuestion && !x.refused)) {
+        const yes = jobDropEl("button", { type: "button", className: "secondary", textContent: "Yes, this is the plan set" });
+        yes.addEventListener("click", async () => {
+          yes.disabled = true;
+          try {
+            await api("/api/batch-import/job-drop/plan-set", { method: "POST", body: JSON.stringify({ batchId: d.batchId, folder: f.folder, file: asked.name }) });
+            await loadJobDrops();
+          } catch (err) { yes.disabled = false; showMessage(err.message || "Could not name the plan set.", "error"); }
+        });
+        parts.push(jobDropEl("div", { className: "job-drop-question" }, [`${asked.name}: ${asked.planSetQuestion} `, yes]));
+      }
       return jobDropEl("li", {}, parts);
     });
     return jobDropEl("details", { className: "panel", open: done < d.total }, [
