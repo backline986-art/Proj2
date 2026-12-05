@@ -309,7 +309,7 @@
         ]
       },
       "title": "Load-side busbar over 120 percent on the PV breaker rating",
-      "message": "705.12(B)(3)(2): PV breaker 70 A (parser) + 200 A main (parser) = 270 A, above 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A) by 30 A. Measured on the PV breaker rating because the inverter output current is not stated; 125 percent of that current is the 2017+ NEC test and may pass. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+      "message": "705.12(B)(3)(2): PV breaker 70 A (parser) + 200 A main (parser) = 270 A, above 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A) by 30 A. Measured on the PV breaker rating because the inverter output current is not stated; 125 percent of that current is the 2017+ NEC test and may pass. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
       "cityFeedback": "The load-side connection exceeds the 120 percent busbar allowance on the PV breaker rating. Revise: de-rate the main, connect supply side, upgrade the service panel, or provide another 705.12(B)(3) compliant method.",
       "designTeamAction": "State the inverter's maximum continuous output current and quantity on the SLD (the 2017+ test may then pass), or correct the interconnection and show the 705.12(B)(3)(2) calculation.",
       "evidenceNeeded": [
@@ -510,9 +510,9 @@
       "severity": "callout",
       "category": "electrical",
       "title": "AC size against the inverters",
-      "message": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+      "message": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
       "cityFeedback": "",
-      "designTeamAction": "State the inverter's rated output per unit; the inverter quantity on the plan set so this check can run.",
+      "designTeamAction": "A person checks the sheets for the inverter's rated output per unit; the inverter quantity; if the plan set does not state them, add them so this check can run.",
       "evidenceNeeded": [
         "the inverter's rated output per unit",
         "the inverter quantity"
@@ -534,9 +534,9 @@
       "evidenceFound": [
         {
           "kind": "absence_check",
-          "label": "Input not on the plans",
+          "label": "Input not found in the plan text",
           "source": "Rule engine",
-          "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+          "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
           "confidence": "low",
           "pageHint": "",
           "screenshotPath": "",
@@ -1003,7 +1003,7 @@
         ]
       },
       "title": "Load-side busbar over 120 percent on the PV breaker rating",
-      "message": "705.12(B)(3)(2): PV breaker 70 A (parser) + 200 A main (parser) = 270 A, above 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A) by 30 A. Measured on the PV breaker rating because the inverter output current is not stated; 125 percent of that current is the 2017+ NEC test and may pass. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+      "message": "705.12(B)(3)(2): PV breaker 70 A (parser) + 200 A main (parser) = 270 A, above 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A) by 30 A. Measured on the PV breaker rating because the inverter output current is not stated; 125 percent of that current is the 2017+ NEC test and may pass. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
       "cityFeedback": "The load-side connection exceeds the 120 percent busbar allowance on the PV breaker rating. Revise: de-rate the main, connect supply side, upgrade the service panel, or provide another 705.12(B)(3) compliant method.",
       "designTeamAction": "State the inverter's maximum continuous output current and quantity on the SLD (the 2017+ test may then pass), or correct the interconnection and show the 705.12(B)(3)(2) calculation.",
       "evidenceNeeded": [
