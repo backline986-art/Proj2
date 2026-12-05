@@ -234,6 +234,20 @@ await check(`RULE 2: after the bill read, ${afterLater - afterChain} later reque
   }
 });
 
+/** The base64 data of every image block in a request body. */
+const imageDataOf = (body: Record<string, unknown>): string[] => ((body.messages as Array<{ content?: unknown }>) ?? [])
+  .flatMap((m) => (Array.isArray(m.content) ? m.content as Array<{ type?: string; source?: { data?: unknown } }> : []))
+  .filter((b) => b.type === "image" && typeof b.source?.data === "string").map((b) => String(b.source!.data));
+
+await check("RULE 2: the bill and meter PICTURES go only to the look and the bill read — no other request carries them (the text checks cannot see an image)", () => {
+  const intakeImages = new Set(captured.filter((c) => c.kind === "look" || c.kind === "bill_read").flatMap((c) => imageDataOf(c.body)));
+  assert.ok(intakeImages.size >= 4, `the look's two small copies and the bill read's two photos (${intakeImages.size}) — the check would prove nothing`);
+  for (const c of captured) {
+    if (c.kind === "look" || c.kind === "bill_read") continue;
+    assert.ok(!imageDataOf(c.body).some((d) => intakeImages.has(d)), `request #${c.at} (${c.kind}) carried a picture of the bill or the meter`);
+  }
+});
+
 await check("RULE 2: in the whole run, the account and the meter are in no request at all outside the two intake-read builders", () => {
   for (const c of captured) {
     if (c.kind === "bill_read" || c.kind === "text_read") continue;
@@ -270,8 +284,10 @@ function tablesCarrying(value: string): string[] {
 }
 
 await check("RULE 2: neither value is in any table but the project's own record (never an audit row, a job result, a review item or the model-call log)", () => {
-  // The project row, and the field history its own write path keeps beside it.
-  const OWN_RECORD = new Set(["projects", "project_field_history"]);
+  // The project row, and the field history its own write path keeps beside it (fieldHistory.ts,
+  // extracted_fields: "values stay in this table, like the project row they came from; nothing here
+  // is sent anywhere").
+  const OWN_RECORD = new Set(["projects", "extracted_fields"]);
   for (const [what, value] of VALUES) {
     const tables = tablesCarrying(value);
     assert.ok(tables.includes("projects"), `${what} is not on the project — the check would prove nothing`);

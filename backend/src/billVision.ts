@@ -123,11 +123,12 @@ export async function readAccountFieldsFromDocuments(db: AppDb, llm: LLMProvider
     images.push({ kind, ...img });
     documentIds.push(String(doc.id));
   }
-  // A bill or meter document IS on file and none of it could be opened (a PDF with no image to
-  // read, a format or size the reader does not take): said, never left to read as "no bill".
+  // A bill or meter document IS on file and none of it could be opened (a PDF, a format or size the
+  // photo reader does not take): said, never left to read as "no bill". A PDF's TEXT, when it has a
+  // text layer, was read at intake by the text read; this reader opens photos only.
   if (!images.length) {
     return docs.length
-      ? { ...NOTHING_TO_READ, notRead: "the bill or meter document on file is not a photo the reader can open (a PDF, another image format, or over 8 MB); a person reads it" }
+      ? { ...NOTHING_TO_READ, notRead: "the bill or meter document on file is a PDF or a file the photo reader cannot open (another image format, or over 8 MB); a PDF's text, when it has one, was read at intake; a person checks the rest" }
       : NOTHING_TO_READ;
   }
 

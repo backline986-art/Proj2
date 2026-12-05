@@ -16,7 +16,9 @@
 //                - "could not look" is never "none of these": no model, a failed call, a file the
 //                  answer skipped and a file past the cap are each NOT CHECKED, said on the project,
 //                  and the missing-bill line says "could not be checked", not that the bill is missing;
-//                - the look takes kinds only: any other text in its answer is dropped unread.
+//                - the look takes kinds only: any other text in its answer is dropped unread;
+//                - one look never takes away the job's only plan set: a lone text-less PDF it
+//                  reads as a bill or a letter stays the plan set, and the look's word is said.
 //   KILL CHECK   - turn the look off (placeIntakeJob without it) and the must-pass cases fail.
 //
 // Synthetic data only: drawn images, made-up numbers, example.test domains. No network, no model.
@@ -38,7 +40,7 @@ delete process.env.EMAIL_INTAKE_ADDRESS;
 
 const { openDatabase, DEFAULT_ORG_ID } = await import("../src/db");
 const { createClient } = await import("../src/clients");
-const { placeIntakeJob, intakeClientInOrg, billNotCheckedLabel } = await import("../src/emailIntake");
+const { placeIntakeJob, intakeClientInOrg, billNotCheckedLabel, sortAttachments } = await import("../src/emailIntake");
 const { modelIntakeLook, MAX_LOOK_FILES, isTextlessPdf } = await import("../src/intakeLook");
 const { readAccountFieldsFromDocuments, fillAccountFieldsFromDocuments } = await import("../src/billVision");
 const { intakeLookKindsFromResponse, StubLLMProvider } = await import("../src/llm");
@@ -205,7 +207,7 @@ await check("(1d) every read that ran is reported, including \"read, nothing fou
   const bill = billLlm();
   const notRead = await readAccountFieldsFromDocuments(db, bill as never, scanned.projectId);
   assert.equal(notRead.ran, false);
-  assert.match(notRead.notRead, /not a photo the reader can open/, "said: the reader takes photos, and this bill is a scanned PDF");
+  assert.match(notRead.notRead, /is a PDF or a file the photo reader cannot open/, "said: the reader takes photos, and this bill is a scanned PDF");
   assert.equal(bill.shown.length, 0);
 });
 
@@ -217,7 +219,7 @@ await check("(2) MUST-EXCLUDE: a file typed by its name or its box, and a PDF wi
     { filename: "plans.pdf", content: await planSet("204 Test St") },
     { filename: "utility bill.jpg", content: photo("named a bill") },
     { filename: "meter.jpg", content: photo("named a meter") },
-    { filename: "site survey notes.pdf", content: await pdf([["Site survey notes", "Roof in good condition", "Main panel on the north wall"]]) },
+    { filename: "site survey notes.pdf", content: await pdf([["Site survey notes", "Roof in good condition, composition shingle, one layer, no visible sagging", "Main panel on the north wall, 200 A bus, 200 A main breaker, room for a backfed breaker", "Attic access in the hall closet; rafters 2x6 at 24 inches on center", "Meter on the north wall beside the panel; clear working space in front"]]) },
   ], modelIntakeLook(look as never));
   assert.equal(look.shown.length, 0, "nothing was unnamed: no look, no model call");
   assert.equal(typeOf(placed, "utility bill.jpg"), "utility_bill");
@@ -295,6 +297,32 @@ await check("(3c) a photo of a letter stays a photo and is said (a letter must b
   const scan = await place([{ filename: "scan-0003.pdf", content: await scanPdf("a scanned plan set", 3) }], modelIntakeLook(lone as never));
   assert.equal(lone.shown.length, 1);
   assert.equal(typeOf(scan, "scan-0003.pdf"), "plan_set", "the door's rule for a lone scan is unchanged");
+});
+
+await check("(3d) MUST-EXCLUDE: one look never takes away the job's only plan set — a lone text-less PDF the look reads as a bill or a letter stays the plan set, and the look's word is said", async () => {
+  for (const [shows, said] of [["utility_bill", "a utility bill"], ["structural_letter", "an engineer's letter"]] as const) {
+    // The door's own sorting (a scan has no text to read an address from, so the job itself is held
+    // unsorted for a person either way: the typing and its note are what this pins).
+    const look = lookLlm([shows, "meter_photo"]);
+    const sorted = await sortAttachments([
+      { filename: "scan-0004.pdf", content: await scanPdf("a scanned plan set whose cover reads like a letter", 3) },
+      { filename: "IMG_0070.jpg", content: photo("a meter face") },
+    ], modelIntakeLook(look as never));
+    const typed = (name: string) => sorted.files.find((f) => f.name === name)?.docType;
+    assert.equal(look.shown.length, 1, "it was looked at");
+    assert.equal(typed("scan-0004.pdf"), "plan_set", `the only plan-set candidate stays the plan set when the look says ${shows}`);
+    assert.equal(typed("IMG_0070.jpg"), "meter_photo", "the look's other answers still stand");
+    assert.match(sorted.notes.join(" "), new RegExp(`"scan-0004\\.pdf" has no text layer and its first page looks like ${said}, but it is the only file that can be this job's plan set, so it was kept as the plan set`));
+  }
+  // MUST-PASS beside it: with a plan set on the job, the same scan IS typed what the look said.
+  const look = lookLlm(["utility_bill"]);
+  const sorted = await sortAttachments([
+    { filename: "plans.pdf", content: await planSet("212 Test St") },
+    { filename: "scan-0004.pdf", content: await scanPdf("a scanned bill", 1) },
+  ], modelIntakeLook(look as never));
+  assert.equal(sorted.files.find((f) => f.name === "scan-0004.pdf")?.docType, "utility_bill");
+  assert.equal(sorted.files.find((f) => f.name === "plans.pdf")?.docType, "plan_set");
+  assert.deepEqual(sorted.notes, []);
 });
 
 // --- (4) kinds only -----------------------------------------------------------------------------------------

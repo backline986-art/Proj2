@@ -457,6 +457,19 @@ export async function sortAttachments(attachments: IntakeJobFile[], look?: Intak
   // meter shot to the bill reader.
   const mostText = (a: WorkingFile, b: WorkingFile) => b.pdfText.length - a.pdfText.length || b.size - a.size;
   const pdfs = usable.filter((f) => f.kind === "pdf" && !f.docType && !drawn.has(f));
+  // ONE LOOK NEVER TAKES AWAY THE JOB'S ONLY PLAN SET (#412). A scan with no text layer that the look
+  // read as a bill or a letter was, before the look, the job's plan set when no other PDF could be
+  // (the largest unplaced PDF), and was read as one (by its page images). The look sees its first page
+  // only, so with no other candidate it stays the plan set, and the look's word is SAID for a person.
+  const lookTyped = usable.filter((f) => f.kind === "pdf" && f.looked?.checked && f.docType && f.docType !== "plan_set" && !f.boxed);
+  const kept = !usable.some((f) => f.docType === "plan_set") && !drawn.size && !pdfs.length
+    ? [...lookTyped].sort(mostText)[0] : undefined;
+  if (kept) {
+    const said = kept.docType === "utility_bill" ? "a utility bill" : kept.docType === "meter_photo" ? "a meter photo" : "an engineer's letter";
+    kept.docType = undefined;
+    pdfs.push(kept);
+    notes.push(`"${kept.name}" has no text layer and its first page looks like ${said}, but it is the only file that can be this job's plan set, so it was kept as the plan set. If it is not the plan set, set its type under Documents and upload the plan set.`);
+  }
   const plan = usable.some((f) => f.docType === "plan_set") ? undefined // a client named their plan set
     : [...drawn].sort((a, b) => (b.planEvidence?.sheetPages ?? 0) - (a.planEvidence?.sheetPages ?? 0) || mostText(a, b))[0] ?? pdfs.sort(mostText)[0];
   if (plan) plan.docType = "plan_set";

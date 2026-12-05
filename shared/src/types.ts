@@ -4923,14 +4923,14 @@ export interface ClientResolution {
   explanation: string;
 }
 
+/** What the drop door's content look can say a file is (#412). "none" = none of the three. */
+export type IntakeLookKind = "utility_bill" | "meter_photo" | "structural_letter" | "none";
+
 /**
  * The `/api/parser/llm-extract` response. The extraction is unchanged; the
  * resolution rides along so the parser page can fill its (still required)
  * client picker instead of asking the coordinator to pick blind.
  */
-/** What the drop door's content look can say a file is (#412). "none" = none of the three. */
-export type IntakeLookKind = "utility_bill" | "meter_photo" | "structural_letter" | "none";
-
 export interface ParserExtractionResponse extends ParserLlmExtraction {
   clientResolution?: ClientResolution;
 }
