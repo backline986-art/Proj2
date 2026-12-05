@@ -4231,6 +4231,13 @@ async function runLlmAssist(){
         if (Array.isArray(t.planTextPagesNotRead) && t.planTextPagesNotRead.length){
           state.reviewFlags.push(`Plan set too long for one smart read: page(s) ${t.planTextPagesNotRead.join(', ')} were not read. Check those sheets by hand.`);
         }
+        // A bill, meter or letter text over its slot's bound was cut: say how much was read (#414).
+        // The usual cause of a big cut is a plan set dropped in the letter or bill box.
+        for (const p of Array.isArray(t.documentsPartlyRead) ? t.documentsPartlyRead : []){
+          const doc = ({ utility_bill: 'utility bill', meter_photo: 'meter photo', structural_letter: 'structural letter' })[p.document] || 'document';
+          const n = v => Math.max(0, Math.round(Number(v) || 0)).toLocaleString('en-US');
+          state.reviewFlags.push(`The ${doc} was only PARTLY READ: the first ${n(p.charsRead)} of ${n(p.charsTotal)} characters reached the reader. Check the rest by hand, or check that the file is in the right box.`);
+        }
         if (t.planReadMode === 'hybrid'){
           state.planReadRoles = Array.isArray(t.visionPageRoles) ? t.visionPageRoles : [];
           state.reviewFlags.push(`Image-only pages in the plan set: read by VISION from pages ${(t.visionPages || []).join(', ')} and merged under the text read — ${(t.visionFields || []).length ? `fields from vision: ${(t.visionFields || []).join(', ')}` : 'no field came from vision that the text had not answered'}. Verify each against the sheet.`);

@@ -18,6 +18,7 @@ import type { ParseReviewRecord, ParseReviewValue, ParserExtractionResponse, Par
 import { redactDigitRuns, redactSecretValues } from "../../shared/src/portalSafety";
 import type { AppDb } from "./db";
 import { isPlannerSecretKey } from "./projectSecrets";
+import { partlyReadLine } from "./slotText";
 import { nowIso } from "./time";
 
 export const PARSE_REVIEW_KEY = "parseReview";
@@ -29,7 +30,7 @@ export const PARSE_REVIEW_FIELD = "parse_review";
 const FIELD_ID = /^[A-Za-z][A-Za-z0-9_]{0,60}$/;
 /** Field ids whose READING is a secret (rule 2): the planner's own predicate, so the two cannot differ. */
 const SECRET_FIELD = { test: (field: string) => isPlannerSecretKey(field) };
-const MAX = { flags: 60, flagChars: 600, values: 120, text: 300, value: 200, conflicts: 60, readings: 6, pages: 400 } as const;
+const MAX = { flags: 60, flagChars: 600, values: 120, text: 300, value: 200, conflicts: 60, readings: 6, pages: 400, doorNotes: 20 } as const;
 
 const str = (v: unknown, cap: number): string => (typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : v && typeof v === "object" ? JSON.stringify(v) : "").replace(/\s+/g, " ").trim().slice(0, cap);
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
@@ -166,11 +167,15 @@ export function sanitizeParseReview(raw: unknown, payload?: ParserPayload | null
     visionFields: [...new Set(arr(r.visionFields).map((f) => str(f, 61)).filter((f) => FIELD_ID.test(f)))].slice(0, MAX.values),
     pagesNotRead,
   };
+  // The door's own sentences (#414). A file name in one is the client's text: it takes the prose
+  // rule like every other line, so a number in a name is never kept.
+  const doorNotes = [...new Set(arr(r.doorNotes).map((n) => prose(n, MAX.flagChars)).filter(Boolean))].slice(0, MAX.doorNotes);
+  if (doorNotes.length) record.doorNotes = doorNotes;
   return parseReviewIsEmpty(record) ? null : record;
 }
 
 function parseReviewIsEmpty(r: ParseReviewRecord): boolean {
-  return !r.flags.length && !r.uncertain.length && !r.missing.length && !r.conflicts.length && !r.visionPages.length && !r.visionFields.length && !r.pagesNotRead.length;
+  return !r.flags.length && !r.uncertain.length && !r.missing.length && !r.conflicts.length && !r.visionPages.length && !r.visionFields.length && !r.pagesNotRead.length && !(r.doorNotes ?? []).length;
 }
 
 /**
@@ -201,6 +206,8 @@ export function parseReviewSummaryLines(review: ParseReviewRecord | null | undef
   if (review.missing.length) lines.push(`${review.missing.length} field(s) no document states`);
   const vision = visionReadLine(review);
   if (vision) lines.push(vision);
+  const doorNotes = review.doorNotes ?? [];
+  if (doorNotes.length) lines.push(`${doorNotes.length} note(s) on how the files were typed and read`);
   return lines;
 }
 
@@ -211,13 +218,19 @@ export interface UncertainRead { field: string; value: unknown; kind: string; re
  *  shared reader returned, through the same validator the Parser page's posted record takes. */
 export function parseReviewFromExtraction(
   door: string,
-  extraction: Pick<ParserExtractionResponse, "notes" | "conflicts" | "visionPages" | "visionFields" | "visionSkipped" | "outlinedTextPages" | "planTextPagesNotRead" | "imagePagesReadFailed"> | null | undefined,
+  extraction: Pick<ParserExtractionResponse, "notes" | "conflicts" | "visionPages" | "visionFields" | "visionSkipped" | "outlinedTextPages" | "planTextPagesNotRead" | "imagePagesReadFailed" | "documentsPartlyRead"> | null | undefined,
   uncertain: readonly UncertainRead[],
   payload?: ParserPayload | null,
   /** Pages the door itself never took the text of (past its page cap), each with its reason. */
   alsoNotRead: ReadonlyArray<{ page: number; reason: string }> = [],
+  /** What the door did with the files that a person must be told (emailIntake: a second plan set
+   *  left unread, a file re-typed on the reader's word, no plan set at all). */
+  doorNotes: readonly string[] = [],
 ): ParseReviewRecord | null {
   if (!extraction) return null;
+  // A bill or letter the reader was given only part of is SAID, with how much (#414): it is the
+  // door's own fact, kept whether or not the read left anything else open.
+  const fileNotes = [...doorNotes, ...(extraction.documentsPartlyRead ?? []).map(partlyReadLine)];
   const pagesNotRead = [
     ...alsoNotRead,
     ...(extraction.visionSkipped ?? []).map((s) => ({ page: s.page, reason: s.reason })),
@@ -232,7 +245,7 @@ export function parseReviewFromExtraction(
   // The model's notes are a review line only when the parse left something open: on a clean read
   // they are commentary, and a record that exists only to hold commentary would read as a problem.
   // A value read from a picture page IS something open: the notes name the pages and say to verify.
-  const open = uncertain.length || pagesNotRead.length || (extraction.conflicts ?? []).length || extraction.imagePagesReadFailed || visionFields.length;
+  const open = uncertain.length || pagesNotRead.length || (extraction.conflicts ?? []).length || extraction.imagePagesReadFailed || visionFields.length || fileNotes.length;
   return sanitizeParseReview({
     door,
     recordedAt: nowIso(),
@@ -242,6 +255,7 @@ export function parseReviewFromExtraction(
     visionPages: extraction.visionPages ?? [],
     visionFields,
     pagesNotRead,
+    doorNotes: fileNotes,
   }, payload);
 }
 
@@ -260,6 +274,10 @@ const listPages = (pages: number[]): string => {
 export function parseReviewNotice(review: ParseReviewRecord | null | undefined): string {
   if (!review) return "";
   const parts: string[] = [];
+  // What the door did with the files comes first: "no plan set" or "the letter was only partly
+  // read" changes how every line after it is to be taken.
+  const doorNotes = review.doorNotes ?? [];
+  if (doorNotes.length) parts.push(`How the files were typed and read: ${doorNotes.slice(0, 8).join(" ")}`);
   const withheld = review.uncertain.filter((u) => !u.saved);
   if (withheld.length) {
     parts.push(`Read but NOT saved (${withheld.length}) — check each against the documents and enter the right value: ${withheld.slice(0, 20).map((u) => `${u.field}${u.value ? ` = ${u.value}` : " (value not shown here)"} [${u.kind}${u.sheet ? `, ${u.sheet}` : ""}${u.reason ? `: ${u.reason}` : ""}]`).join("; ")}${withheld.length > 20 ? `; and ${withheld.length - 20} more` : ""}.`);
