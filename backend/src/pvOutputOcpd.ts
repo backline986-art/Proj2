@@ -52,6 +52,54 @@ export function interconnectionKind(text: unknown): InterconnectionKind {
 /** A tap (supply side or feeder): the OCPD is the disconnect's fuses and no busbar screen applies. */
 export const isTapInterconnection = (kind: InterconnectionKind): boolean => kind === "supply-side" || kind === "feeder-tap";
 
+/**
+ * INTAKE (#579): readings of the interconnection method that AGREE are not a conflict.
+ *
+ * A one-line that says "SUPPLY SIDE CONNECTION" on one callout and "LINE SIDE TAP" on another names one
+ * method twice. The reader listed the two wordings as a `conflicting` low-confidence read, the intake
+ * withheld the field (payloadFromExtraction), the job had no interconnection method, and every
+ * supply-side check went quiet, the supply-side disconnect's service-equipment rating among them
+ * (accuracy re-score, 2026-12-04: a check that caught an agency's ask on 12-02 no longer fired).
+ *
+ * "Are these the same method?" is answered by the ONE classifier, interconnectionKind, on each
+ * reading's VALUE (never its excerpt: a 2017 "705.12(A)" citation beside a line-side tap would read as
+ * load side). The low-confidence flag is cleared only when ALL of these hold:
+ *   - every uncertainty row the reader gave the field is `conflicting` (an unreadable, guessed or
+ *     inferred value stays withheld whatever its readings say);
+ *   - the reader listed the disagreement: a conflicts entry for the field, each with two or more
+ *     readings (a bare "conflicting" with nothing to compare stays withheld);
+ *   - the field's value and every listed reading classify to the same supply-side, feeder-tap or
+ *     load-side method (supply against load, an ambiguous or an unclassifiable reading stays withheld).
+ * The model's own value is kept, its agreeing conflict entries are dropped, and a resolution records
+ * the readings so a person sees why it was saved.
+ */
+export function supplementAgreeingInterconnection(result: ParserLlmExtraction): ParserLlmExtraction {
+  const field = "interco";
+  const value = result.fields?.[field]?.value;
+  if (value == null || !String(value).trim()) return result;
+  if (!(result.lowConfidenceFields ?? []).includes(field)) return result;
+  const rows = (result.uncertainties ?? []).filter((u) => u?.field === field);
+  if (!rows.length || !rows.every((u) => u.kind === "conflicting")) return result;
+  const conflicts = (result.conflicts ?? []).filter((c) => c?.field === field);
+  if (!conflicts.length || conflicts.some((c) => (c.readings ?? []).length < 2)) return result;
+  const readings = conflicts.flatMap((c) => c.readings ?? []);
+  const kind = interconnectionKind(value);
+  if (kind !== "supply-side" && kind !== "feeder-tap" && kind !== "load-side") return result;
+  if (!readings.every((r) => interconnectionKind(r?.value) === kind)) return result;
+  const said = [...new Set(readings.map((r) => String(r.value).trim()))].map((v) => `"${v}"`).join(", ");
+  const out: ParserLlmExtraction = {
+    ...result,
+    lowConfidenceFields: (result.lowConfidenceFields ?? []).filter((f) => f !== field),
+    conflicts: (result.conflicts ?? []).filter((c) => c?.field !== field),
+    resolutions: [...(result.resolutions ?? []), {
+      field, value: String(value),
+      how: `The plan set's readings of the interconnection method (${said}) all name the same ${kind} connection: one method in different words, not a conflict.`,
+    }],
+  };
+  if (result.uncertainties) out.uncertainties = result.uncertainties.filter((u) => u?.field !== field);
+  return out;
+}
+
 export interface PvOcpdReading {
   amps: number;
   device: "fuse" | "breaker";
