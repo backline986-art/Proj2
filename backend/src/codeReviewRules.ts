@@ -11,7 +11,7 @@ import { evaluateWireTableFindings } from "./wireTableArithmetic";
 import { evaluateAmendmentFindings } from "./amendmentChecks";
 import { evaluateEssFindings } from "./essReview";
 import { evaluatePriorCorrectionFindings } from "./ahjReviewRules";
-import { pathWordingScope, resolvePermitPath, usStateCode } from "./permitPath";
+import { pathWordingScope, resolvePermitPath, stampedEngineeringInPackage, usStateCode } from "./permitPath";
 import { classifyRoofCovering, statedRoofDeadLoads, tileAttachmentFromText, tileAttachmentMethodOf, TILE_MIN_ROOF_DEAD_LOAD_PSF } from "./roofCovering";
 import {
   evaluateDesignCriteriaFindings,
@@ -960,14 +960,14 @@ function finding(input: {
   };
 }
 
-/**
- * Documents that ARE the stamped engineering. `structural` is deliberately absent: that is
+/*
+ * Documents that ARE the stamped engineering (permitPath.STAMPED_ENGINEERING_DOC_TYPES, read through
+ * stampedEngineeringInPackage, the one answer #419). `structural` is deliberately absent: that is
  * the framing sheet out of the plan set, which is what a design HAS while still owing the
  * jurisdiction a sealed calculation. Jane Example's Portland package carried `structural` and
  * a plan set naming a Vector Structural Engineering review block, and Portland still
  * demanded calculations — because none had been attached.
  */
-const STAMPED_ENGINEERING_DOC_TYPES = ["structural_letter", "stamped_plans", "engineering_letter"];
 
 export function evaluateDesignCodeFindings(
   project: ProjectRecord,
@@ -992,8 +992,12 @@ export function evaluateDesignCodeFindings(
   const out: ReviewerFinding[] = [];
   const all = designText(project);
   const newArray = scopeHasNewPv(scope);
-  // A STAMP IS A DOCUMENT, NOT A SENTENCE ABOUT ONE.
-  const hasStampedEngineering = uploadedDocTypes.some((t) => STAMPED_ENGINEERING_DOC_TYPES.includes(String(t)));
+  // A STAMP IS A DOCUMENT, NOT A SENTENCE ABOUT ONE. One answer for every rule (#419): only an
+  // attached file credits it here; a person's confirmation turns the hold into "verify the seal"
+  // below, and the parser's reading of a seal in the plan set only changes the wording (it never
+  // releases the hold: owner ruling 2026-10-08, structuralLetter.ts).
+  const stamped = stampedEngineeringInPackage(project, { uploadedDocTypes, confirmation: structuralCertification });
+  const hasStampedEngineering = stamped.tier === "document";
   // No new array, no roof array and no PV rapid shutdown (NEC 690.12 governs PV): every rule gated on
   // these two is an array rule.
   const roofMounted = newArray && isRoofMounted(project, all);
@@ -1216,10 +1220,20 @@ export function evaluateDesignCodeFindings(
       // operator's own wording for a TPO job produced a warning where it owed a blocker.
       severity: pathWordingScope(str(project, "permitPath")) === "engineered" ? "blocker" : "warning",
       category: "structural",
-      title: "Engineered design with no stamped calculation attached",
-      message: "The design relies on structural engineering, but no stamped/sealed engineering document is in the package.",
+      // ONE ANSWER, TWO WORDINGS (#419). The plan set READS as carrying the sealed report (the
+      // parser's assessment): the hold stands — only a person's confirmation releases it (owner
+      // ruling 2026-10-08) — but the report no longer says "no stamped engineering in the package"
+      // beside a line that says one was detected. It names what is left: a person's look.
+      title: stamped.tier === "plan-set"
+        ? "Sealed engineering reads as bound in the plan set — a person confirms it"
+        : "Engineered design with no stamped calculation attached",
+      message: stamped.tier === "plan-set"
+        ? "The design relies on structural engineering. No sealed letter or stamped plans are attached as their own document, but the plan set reads as carrying them. That reading is text, not a seal: a person opens the structural pages and confirms the engineer's letter (Confirm structural letter), or attaches it as its own document."
+        : "The design relies on structural engineering, but no stamped/sealed engineering document is in the package.",
       cityFeedback: "Provide the wet- or digitally-stamped structural calculations or engineer's letter covering rafter size, spacing, clear span, and the PV attachment/point loads for this roof.",
-      designTeamAction: "Obtain the sealed calculation package from the engineer of record before submittal — a review-block reference on the plan set is not the stamp, and strict jurisdictions (Portland among them) will issue a correction for it.",
+      designTeamAction: stamped.tier === "plan-set"
+        ? "Open the plan set's structural pages: if the engineer's sealed letter / calculation is there, confirm it (or attach it as its own document); if it is not, obtain it from the engineer of record before submittal."
+        : "Obtain the sealed calculation package from the engineer of record before submittal — a review-block reference on the plan set is not the stamp, and strict jurisdictions (Portland among them) will issue a correction for it.",
       evidenceNeeded: ["Stamped/sealed structural calculation or engineer's letter", "Rafter size, spacing and clear span used in the calculation", "PV dead load and attachment point loads"],
       codeReferences: [...oregonWorksheetRefs, roofLoadsRef],
     }));
@@ -1498,7 +1512,9 @@ export function evaluateDesignCodeFindings(
           : "Tile roof on the engineered path with no stamped engineering",
         message: `The roof is ${roofLabel}; ${project.state.toUpperCase() === "OR" ? "Oregon's prescriptive roofing row does not admit tile, so" : "the resolved permit path is engineered, so"} the job files the engineered/structural application and needs a stamped structural calculation — ${structuralCertification
           ? `the engineer's structural letter is on file, confirmed by ${structuralCertification.confirmedBy} ${structuralCertification.confirmedAt.slice(0, 10)}; the text layer cannot see a seal, so a person verifies it.`
-          : "none is in the package."}`,
+          : stamped.tier === "plan-set"
+            ? "none is attached as its own document. The plan set reads as carrying one; that reading is text, not a seal, so a person confirms it (Confirm structural letter) or attaches it."
+            : "none is in the package."}`,
         cityFeedback: "Provide the stamped/sealed structural calculation or engineer's letter covering the tile roof's dead load, the framing, and the tile attachment point loads.",
         designTeamAction: structuralCertification
           ? "Verify the seal on the structural pages: confirm the engineer's seal and signature are on the letter, and that it covers the tile roof's dead load and attachment point loads."

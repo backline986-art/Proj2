@@ -476,7 +476,7 @@ function withPolicyTodos(db: AppDb, project: ProjectRecord, report: ReviewerRepo
 
 /** The application package for a project as stored, shared inside one synchronous read (readMemo.ts). */
 function applicationPackageFor(db: AppDb, project: ProjectRecord): ReturnType<typeof buildApplicationDocumentPackage> {
-  return memoRead(db, `appdocs:${project.id}`, () => JSON.stringify(project), () => buildApplicationDocumentPackage(project));
+  return memoRead(db, `appdocs:${project.id}`, () => JSON.stringify(project), () => buildApplicationDocumentPackage(project, null, { uploadedDocTypes: Object.keys(projectDocsByType(db, project.id)), structuralConfirmation: activeStructuralLetterConfirmation(db, project.id) }));
 }
 
 /** The audit row for a gate that let a filing through on a vision verdict (#226): staging
@@ -6228,7 +6228,7 @@ function assembleApplicationDocumentPackage(db: AppDb, projectId: string) {
   const detail = getProjectDetail(db, projectId);
   const client = detail.project.clientId ? (() => { try { return getClient(db, detail.project.clientId!); } catch { return null; } })() : null;
   // Each issuing-agency line's status from the inventory the fill and the gate read (agency-apps-close MF3).
-  const pkg = buildApplicationDocumentPackage(detail.project, client, { agencyStatus: agencyListStatusResolver(db, detail.project) });
+  const pkg = buildApplicationDocumentPackage(detail.project, client, { agencyStatus: agencyListStatusResolver(db, detail.project), uploadedDocTypes: Object.keys(projectDocsByType(db, detail.project.id)), structuralConfirmation: activeStructuralLetterConfirmation(db, detail.project.id) });
 
   // A MISSING DOCUMENT IS NOT A MISSING FIELD, AND THE PACKET SCREEN SAID IT WAS.
   //
