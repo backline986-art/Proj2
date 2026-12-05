@@ -193,7 +193,7 @@ import {
 } from "./knowledgeBase";
 import { canonicalAliasForVerifiedField, canonicalizeSnapshot, compactAlnum, divergedAliases, existingSystemFromSnapshot, fieldAliases, mergeEditOverSnapshot, MICRO_SUPERSEDED_KEY, normalizeProject, recordMicroSupersession, normalizeTokens, TRACK_ISSUER_SNAPSHOT_KEYS, withTrackIssuers } from "./normalize";
 import {
-  checkSpreadMs, classificationDrift, classifyPermitStatusText, statusReadingContextFor, effectiveCheckDays, extractStatusDate, isAuthWallText, isNemApprovalOutcome, nextCheckIso, outcomeTrack, portalStatedStatus, powerClerkStageOf,
+  checkSpreadMs, classificationDrift, classifyPermitStatusText, statusReadingContextFor, effectiveCheckDays, extractStatusDate, isAuthWallText, isNemApprovalOutcome, nextCheckIso, outcomeTrack, portalStatedStatus, powerClerkStageOf, stageRefusesApproval,
   readingMayFinishTrack, shouldRecordStatusCheck, shouldSkipEmptyRead, trackKind, UNCONFIRMED_READING_LABEL,
   type PermitStatusClassification, type ReadingProvenance, type TrackKind,
 } from "./permitMonitor";
@@ -729,6 +729,10 @@ function mapPermitStatusCheck(row: Row): PermitStatusCheck {
     utilityStage: ["portal", "public_url", "manual"].includes(text(row.source)) && trackKind(text(row.target_type), text(row.permit_type)) === "nem"
       ? powerClerkStageOf(text(row.raw_status_text))
       : "",
+    // A stage that may never be recorded as approval (a correction or a stop): the card hides its button.
+    utilityStageRefusesApproval: ["portal", "public_url", "manual"].includes(text(row.source)) && trackKind(text(row.target_type), text(row.permit_type)) === "nem"
+      ? stageRefusesApproval(powerClerkStageOf(text(row.raw_status_text)))
+      : false,
     statusLabel: text(row.status_label),
     outcome: text(row.outcome) as PermitCheckOutcome,
     confidence: Number(row.confidence ?? 0),

@@ -563,10 +563,28 @@ export function statusReadingContextFor(db: AppDb, projectId: string): StatusRea
   }
 }
 
+/**
+ * A STOP OR A CORRECTION IS NEVER AN APPROVAL (Helm's review of #588). A stage the platform reads
+ * as the utility asking for changes ("Changes Needed From Customer"), or as a stop for a person
+ * ("Application Withdrawn", "Application Cancelled", a failed inspection, an expiry), may not be
+ * recorded as approval at any utility: one confirm would finish the track on a cancelled
+ * application and tell the client it is clear to build. The writer refuses it and the reader
+ * ignores such a record however it was written. A stage the platform does not know stays
+ * recordable: that is what a utility's record is for.
+ */
+export function stageRefusesApproval(stage: string): boolean {
+  const cleaned = String(stage || "").trim().replace(/^[A-Z][A-Z0-9&]{0,5}\s+-\s+/, "");
+  if (!cleaned) return true;
+  if (stopNoticeOf(cleaned, cleaned, { proseAlways: true })) return true;
+  const platform = classifyPowerClerkStage(cleaned, "nem");
+  if (platform.outcome === "correction_flagged") return true;
+  return platform.outcome === "needs_human_review" && platform.statusLabel !== UNMATCHED_STATUS_LABEL;
+}
+
 /** The usable record for this stage at this utility, or null. */
 export function recordedStageMeaning(stage: string, context: StatusReadingContext): UtilityStageMeaning | null {
   const key = stageKey(stage);
-  if (!key) return null;
+  if (!key || stageRefusesApproval(stage)) return null;
   return (context.utilityStages || []).find((r) => stageMeaningUsable(r) && stageKey(r.stage) === key) ?? null;
 }
 

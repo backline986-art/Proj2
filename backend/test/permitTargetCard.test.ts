@@ -237,6 +237,10 @@ await check("a utility filing's stage line offers to record it as approval, and 
   assert.doesNotMatch(recorded, /stage-approve/);
   const plainApproval = L.permitTargetCardHtml(NEM, reading("NEM / interconnection approved", "nem_approved"), {});
   assert.doesNotMatch(plainApproval, /stage-approve|stage-withdraw/, "an approval read from the words needs no record");
+  // Helm review: a correction or a stop reading never offers to record approval.
+  const stop = [{ ...reading("Application cancelled or withdrawn", "needs_human_review")[0], utilityStageRefusesApproval: true }];
+  assert.doesNotMatch(L.permitTargetCardHtml(NEM, stop, {}), /stage-approve/);
+  assert.doesNotMatch(L.permitTargetCardHtml(NEM, reading("Utility asked for changes", "correction_flagged"), {}), /stage-approve/);
   assert.doesNotMatch(L.permitTargetCardHtml(ELEC, [{ ...reading("x", "waiting")[0], targetId: "t-elec" }], {}), /data-utility-stage/);
   assert.doesNotMatch(L.permitTargetCardHtml(NEM, [], {}), /data-utility-stage/);
 

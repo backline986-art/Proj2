@@ -10006,7 +10006,7 @@ function permitTargetCardHtml(target, checks, ui) {
     const button = ui?.editing || ui?.recording ? ""
       : recordedApproval
         ? ` <button type="button" class="secondary" style="font-size:12px" data-target-action="stage-withdraw" data-target-id="${id}" data-stage="${esc(stage)}">Not approval here: withdraw</button>`
-        : newest.outcome === "nem_approved" ? ""
+        : newest.outcome === "nem_approved" || newest.utilityStageRefusesApproval || newest.outcome === "correction_flagged" ? ""
           : ` <button type="button" class="secondary" style="font-size:12px" data-target-action="stage-approve" data-target-id="${id}" data-stage="${esc(stage)}">This stage means approved here</button>`;
     const note = recordedApproval ? ` <span class="muted">· recorded for this utility: approved, clear to build</span>` : "";
     return `<p data-utility-stage><strong>Utility stage:</strong> “${esc(stage)}”${note}${button}</p>`;
@@ -10114,7 +10114,7 @@ async function decideUtilityStage(action, stage, btn) {
   const auth = await authForDecision();
   const lede = action === "stage-approve"
     ? `Record that at ${utility} the stage "${stage}" means the interconnection is APPROVED and the installer is clear to build?\n\nEvery job at ${utility} that reaches this stage will read as approved. Next filing check picks it up.`
-    : `Withdraw the record that "${stage}" means approved at ${utility}? Jobs at this stage will read as waiting on the inspection and signatures again.`;
+    : `Withdraw the record that "${stage}" means approved at ${utility}? Jobs at this stage will read as waiting on the inspection and signatures again.\n\nJobs already marked approved stay approved and their clients keep the update they got: check those jobs by hand.`;
   const decidedBy = namedPersonConsent(auth, lede, action === "stage-approve" ? "recorded it" : "withdrew it", "what a utility's stage means is recorded by a named person");
   if (decidedBy == null) return;
   if (btn) btn.disabled = true;

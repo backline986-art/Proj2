@@ -27,6 +27,7 @@ import {
   parseStageMeanings,
   stageKey,
   stageMeaningUsable,
+  stageRefusesApproval,
   UTILITY_STAGE_MEANINGS,
   type UtilityStageMeaning,
   type UtilityStageMeaningKind,
@@ -72,6 +73,9 @@ export function recordUtilityStageMeaning(
   };
   if (!(UTILITY_STAGE_MEANINGS as readonly string[]).includes(record.meaning) || !stageMeaningUsable(record)) {
     return { saved: false, reason: "Name the stage as the utility prints it, what it means, and the person recording it.", record: null };
+  }
+  if (record.meaning === "approved" && stageRefusesApproval(record.stage)) {
+    return { saved: false, reason: "This stage reads as the utility asking for changes or closing the application; it can never be recorded as approval.", record: null };
   }
   const key = stageKey(record.stage);
   const next = [...records.filter((r) => stageKey(r.stage) !== key), record];

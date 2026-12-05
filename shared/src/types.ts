@@ -1876,6 +1876,8 @@ export interface PermitStatusCheck {
    *  portal / manual reading; "" otherwise. What a person may record a meaning for at this utility
    *  (utilityStageMeanings.ts). */
   utilityStage?: string;
+  /** The stage reads as a correction or a stop: it can never be recorded as approval. */
+  utilityStageRefusesApproval?: boolean;
   statusLabel: string;
   outcome: PermitCheckOutcome;
   confidence: number;

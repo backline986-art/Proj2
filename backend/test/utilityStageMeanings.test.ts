@@ -104,6 +104,21 @@ await check("the client's words: approved, clear to build — never PTO", () => 
   assert.doesNotMatch(words, /\bPTO\b|permission to operate/i);
 });
 
+const STOP_STAGES = ["Changes Needed From Customer", "Application Withdrawn", "Application Cancelled"];
+
+await check("MUST-EXCLUDE (Helm review): a correction or stop stage is never read as approval, even with a person's record", () => {
+  for (const stage of STOP_STAGES) {
+    const page = recordPage(`PP - ${stage}`);
+    const before = read(page, "nem");
+    assert.notEqual(before[0], "nem_approved", `${stage} already approved?`);
+    assert.deepEqual(read(page, "nem", ctx(person(stage))), before, `${stage}: a record changed a stop/correction reading`);
+    assert.equal(PM.stageRefusesApproval(stage), true, stage);
+    assert.equal(PM.stageRefusesApproval(`PP - ${stage}`), true, `PP - ${stage}`);
+  }
+  assert.equal(PM.stageRefusesApproval(STAGE), false);
+  assert.equal(PM.stageRefusesApproval("Field Work"), false, "an unknown stage stays recordable");
+});
+
 // ---- Through the real writer ----------------------------------------------------------------
 const makeJob = (utility: string): { pid: string; tid: string } => {
   const pid = R.createProject(db, {
@@ -142,6 +157,15 @@ await check("before any record: the portal check reads the wait, as before", asy
   await R.recordPermitStatusCheck(db, job.pid, { targetId: job.tid, source: "portal", rawStatusText: pageText });
   assert.deepEqual(latest(job.tid), WAITING);
   assert.equal(staleStatusClassifications(db, [job.pid]).length, 0);
+});
+
+await check("MUST-EXCLUDE (Helm review): the writer refuses approval for a correction or stop stage", () => {
+  for (const stage of STOP_STAGES) {
+    const r = recordUtilityStageMeaning(db, where, { stage: `PP - ${stage}`, meaning: "approved", verifiedBy: "Owner Example" });
+    assert.equal(r.saved, false, stage);
+    assert.match(r.reason, /never be recorded as approval/);
+  }
+  assert.deepEqual(utilityStageMeanings(db, "OR", "Example Power").records, []);
 });
 
 await check("a record made after the reading makes it stale, so a re-check is offered", () => {
