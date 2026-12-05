@@ -229,6 +229,55 @@
       "evidenceStatus": "missing"
     },
     {
+      "id": "city.struct.roof-plan-unread",
+      "severity": "callout",
+      "category": "structural",
+      "title": "Roof plan drawing not yet read for obstructions under modules and attachment points",
+      "message": "The roof plan drawing has not been read for roof obstructions (vents, pipes, skylights) inside a module outline, or for attachment points drawn against the framing. The text of the package cannot answer either.",
+      "cityFeedback": "Show every roof obstruction on the roof plan clear of the module outlines, and the attachment points drawn on the rafters / trusses (or seams) at a readable scale.",
+      "designTeamAction": "Check the roof plan: no vent, pipe or skylight inside a module outline, and the attachment points drawn on the framing members.",
+      "evidenceNeeded": [
+        "Roof obstructions drawn on the roof plan, clear of the module outlines",
+        "Attachment points drawn on the framing members (or an enlarged attachment plan)"
+      ],
+      "codeReferences": [
+        {
+          "code": "IRC",
+          "section": "R324.4 / R324.6",
+          "title": "Roof-mounted PV: structural attachment and roof access",
+          "adoptionScope": "Residential rooftop PV; verify the locally adopted edition.",
+          "sourceUrl": "https://codes.iccsafe.org/content/IRC2021P1/chapter-3-building-planning",
+          "note": "Rooftop PV is attached to the roof structure as the design shows; roof penetrations and equipment under an array stay accessible and are shown on the roof plan."
+        }
+      ],
+      "installerCallout": false,
+      "evidenceFound": [
+        {
+          "kind": "source_excerpt",
+          "label": "Site/roof plan found — roof obstructions drawn on the roof plan, clear of the module outlines not verified",
+          "source": "Split page mapping",
+          "excerpt": "site plan roof plan",
+          "confidence": "high",
+          "pageHint": "Split page mapping",
+          "screenshotPath": "",
+          "verifier": "parser",
+          "note": "This shows the site/roof plan is on the set. It does not show roof obstructions drawn on the roof plan, clear of the module outlines; check the source sheet for that."
+        },
+        {
+          "kind": "screenshot_placeholder",
+          "label": "Screenshot crop slot",
+          "source": "Split page mapping",
+          "excerpt": "",
+          "confidence": "high",
+          "pageHint": "Split page mapping",
+          "screenshotPath": "/api/projects/golden-or-1/evidence-image?topic=siteRoofPlan&hint=Split%20page%20mapping&excerpt=site%20plan%20roof%20plan",
+          "verifier": "parser",
+          "note": "Source page will render here. If no plan-set PDF is stored, upload it to Project Documents — then this slot shows the sheet. Use the source/page hint above meanwhile."
+        }
+      ],
+      "evidenceStatus": "weak"
+    },
+    {
       "id": "city.elec.labels-missing",
       "severity": "warning",
       "category": "electrical",
