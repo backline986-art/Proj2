@@ -124,7 +124,7 @@ export function buildCorrectionNotice(report: ReviewerReport, ctx: CorrectionNot
   const drafted = report.findings
     .map((finding, index) => ({ finding, index }))
     // A correction notice lists CORRECTIONS: never a pass, never a check record (review-audit draft
-    // 07: "not checked: <input> not on the plans" says what the gate could not run, not what the AHJ
+    // 07: "not checked: <input> not found in the plan text" says what the gate could not run, not what the AHJ
     // would correct; the ask for a missing input is the rule's own finding where it has one).
     .filter(({ finding }) => finding.severity !== "pass" && !isCheckRecord(finding))
     .map(({ finding, index }) => ({

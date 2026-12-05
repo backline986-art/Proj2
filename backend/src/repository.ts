@@ -329,7 +329,7 @@ export function buildReviewerReportFor(db: AppDb, project: ProjectRecord): Revie
   // with none on file is a wait for the utility filing, not a blocker — the one reader QC and the gate use.
   let billOnFile: boolean | undefined;
   try { billOnFile = customerBillOnFile(db, project.id); } catch { billOnFile = undefined; }
-  const report = buildReviewerReport(project, { billOnFile, planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction, filedAt });
+  const report = buildReviewerReport(project, { billOnFile, planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), layoutDocumentTexts: readingOrderTextsForReview(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction, filedAt });
   // THE PLAN SET THIS REVIEW WAS MADE FROM (#483): a revised set on the same job gets its own review,
   // and the earlier one stays in the history under its own file.
   report.planSet = reviewedPlanSet(db, project.id);
@@ -576,6 +576,12 @@ const DESIGN_DOC_LABELS: Record<string, string> = {
 };
 export function designDocumentTexts(db: AppDb, projectId: string): DesignTextSource[] {
   return designDocumentRows(db, projectId, false).map(({ docType, row }) => ({ label: DESIGN_DOC_LABELS[docType] ?? docType, text: text(row.extracted_text) }));
+}
+
+/** designDocumentLayoutTexts as the reviewer's two deterministic readers take it (#351): label and
+ *  text only. A failed read is no layout text, which reads every document as before. */
+function readingOrderTextsForReview(db: AppDb, projectId: string): DesignTextSource[] {
+  try { return designDocumentLayoutTexts(db, projectId).map(({ label, text }) => ({ label, text })); } catch { return []; }
 }
 
 /** The same documents as designDocumentTexts, each one's READING-ORDER text (#350, layout_text: a

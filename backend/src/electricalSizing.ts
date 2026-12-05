@@ -14,7 +14,7 @@
 //   - any input only the parser read                                         -> WARNING. A misread
 //     must never block a filing on its own;
 //   - inputs the check needs but nobody stated                               -> one CALLOUT
-//     (city.elec.sizing-inputs-missing) naming what the SLD must state.
+//     (city.elec.sizing-inputs-missing) naming what could not be read from the plan text (#349).
 // An assumption FAVOURABLE to the design (no conduit-fill derate when the count is not stated, a
 // 30 C ambient when no design high is stated, the 90 C column when the insulation is unnamed) is
 // not an input: a design that fails even under it fails for real, so it does not soften severity.
@@ -310,7 +310,9 @@ const provenance = (inputs: ElectricalSizingInput[]): string => {
   const parserOnly = inputs.filter((i) => !i.documentStated && !i.unconfirmed).map((i) => i.key);
   const unconfirmed = inputs.filter((i) => i.unconfirmed).map((i) => i.key);
   if (!parserOnly.length && !unconfirmed.length) return " Every value above is stated on the plan set's own sheets.";
-  return (parserOnly.length ? ` Values marked (parser) were read by the parser but not found stated on the sheets (${parserOnly.join(", ")}); confirm them before treating this as a rejection.` : "")
+  // #349: the parser read the value and the sheet-text reader did not read the same value. That says
+  // nothing about whether the sheets print it (a column-written table hides it from the text reader).
+  return (parserOnly.length ? ` Values marked (parser) were read by the parser, and the same value was not read from the sheet text (${parserOnly.join(", ")}); confirm them before treating this as a rejection.` : "")
     + (unconfirmed.length ? ` Values marked (read, unconfirmed) were read from the documents but withheld for a person to confirm (${unconfirmed.join(", ")}); this result is unconfirmed until a person confirms them.` : "");
 };
 
@@ -350,9 +352,75 @@ export function conductorStatedAsOutputCircuit(conductor: ParsedConductor, sheet
   });
 }
 
+// --- the reading-order text (#351) ---------------------------------------------------------------
+//
+// pdf.js stream text (extracted_text) keeps a CAD sheet's table in the order the drawing tool wrote
+// it; written column by column, every label comes first and every value after ("OPEN-CIRCUIT VOLTAGE
+// (VOC) SHORT-CIRCUIT CURRENT (ISC) 10.89 AMPS 37.64 VOLTS 45.37 VOLTS"), and a reader that wants a
+// label followed by its value reads nothing. The stored reading-order text (#350, layout_text, via
+// repository.designDocumentLayoutTexts) puts each label and its value on one line. This sizing check
+// and the wire-table reader (wireTableArithmetic.ts) read it — and ONLY they do: it is a separate
+// option, never a field of DesignTextSource, never a prompt input. A document with no layout text is
+// read from its extracted_text as before, and with no layout text at all nothing changes.
+
+const PAGE_MARKER_LINE = /^--- PAGE \d+ ---$/gm;
+const flatText = (t: string): string => t.replace(/\s+/g, " ").trim();
+const usableLayout = (t: string): boolean => t.replace(PAGE_MARKER_LINE, "").trim() !== "" && t.trim() !== "[no text layer]";
+
+/**
+ * The per-document texts with each document's reading-order text in place of its stream text, where
+ * one is stored (matched by the document's label: one source per document type). `replaced` holds
+ * the stream texts swapped out, so a caller can leave out a parser-snapshot copy of the same stream
+ * text (the plan-set text overlay) rather than read the same sheet twice in two orders.
+ */
+export function readingOrderDocuments(documentTexts: DesignTextSource[], layoutTexts: DesignTextSource[] = []): { docs: DesignTextSource[]; replaced: string[] } {
+  const layout = new Map(layoutTexts.filter((l) => usableLayout(String(l.text ?? ""))).map((l) => [l.label, String(l.text)]));
+  if (!layout.size) return { docs: documentTexts, replaced: [] };
+  const replaced: string[] = [];
+  const docs = documentTexts.map((d) => {
+    const text = layout.get(d.label);
+    if (text == null) return d;
+    replaced.push(String(d.text ?? ""));
+    return { label: d.label, text };
+  });
+  const labels = new Set(documentTexts.map((d) => d.label));
+  for (const [label, text] of layout) if (!labels.has(label)) docs.push({ label, text });
+  return { docs, replaced: replaced.filter((t) => t.trim()) };
+}
+
+/** A snapshot text that is a copy of a stream text the reading-order text replaced. */
+export function copiesReplacedText(text: string, replaced: string[]): boolean {
+  const flat = flatText(text);
+  return replaced.some((r) => { const f = flatText(r); return f.length > 0 && flat.includes(f); });
+}
+
+/** The package's own sheet text for the sizing readers: sheetTextSources, with each document read in
+ *  reading order where its layout text is stored (one line per printed row; page markers dropped). */
+function sizingSheetText(project: ProjectRecord, documentTexts: DesignTextSource[], layoutTexts: DesignTextSource[] | undefined): string {
+  const stream = sheetTextSources(project, documentTexts);
+  const { docs, replaced } = readingOrderDocuments(documentTexts, layoutTexts);
+  if (!replaced.length && docs === documentTexts) return stream.map((s) => s.text).join("\n");
+  const docLabels = new Set(documentTexts.map((d) => d.label));
+  // A printed row is one line, and a line break ENDS it: the lines are joined with ";" so no reader's
+  // label-to-value gap reaches across one ("... 32 AMPS" ending one line is never the value of the
+  // "PV BREAKER" that starts the next, the value-first reading). The segment readers split on ";" too.
+  const asRows = (t: string) => t.replace(PAGE_MARKER_LINE, "").split("\n").map((l) => l.trim()).filter(Boolean).join(" ;\n");
+  const layoutOf = new Map(docs.filter((d) => !documentTexts.includes(d)).map((d) => [d.label, asRows(String(d.text))]));
+  const out: string[] = [];
+  for (const s of stream) {
+    if (docLabels.has(s.label)) out.push(layoutOf.get(s.label) ?? s.text);
+    else if (!copiesReplacedText(s.text, replaced)) out.push(s.text);
+  }
+  for (const [label, text] of layoutOf) if (!docLabels.has(label)) out.push(text);
+  return out.join("\n");
+}
+
 export interface ElectricalSizingOptions {
   /** Per-document texts (one per uploaded document); the snapshot's sheet text is read too. */
   documentTexts?: DesignTextSource[];
+  /** Each document's stored READING-ORDER text (#350/#351, repository.designDocumentLayoutTexts),
+   *  read in place of its stream text where present. Deterministic readers only, never a prompt. */
+  layoutTexts?: DesignTextSource[];
   /** The interconnection classifies as LOAD side — only then is the 705.12 busbar screen the test. */
   loadSide?: boolean;
   /** The jurisdiction's adopted NEC edition (necEditions.adoptedNecEdition, read by the caller only
@@ -456,7 +524,7 @@ export function evaluateElectricalSizingFindings(project: ProjectRecord, opts: E
     const cited = cite("NEC", ref);
     return makeRuleBasis("model_code", `NEC${opts.adoptedNecEdition ? ` ${opts.adoptedNecEdition}` : ""} ${cited.section}`.trim(), cited.sourceUrl);
   };
-  const sheetText = sheetTextSources(project, opts.documentTexts ?? []).map((s) => s.text).join("\n");
+  const sheetText = sizingSheetText(project, opts.documentTexts ?? [], opts.layoutTexts);
   const missing: string[] = [];
   const input = (key: ElectricalSizingInputKey) => readInput(project, sheetText, key);
   // Topology the way iowaPvWorksheet reads it: a micro make/model wins (parser.html also copies a
@@ -758,10 +826,11 @@ export function evaluateElectricalSizingFindings(project: ProjectRecord, opts: E
     out.push(finding({
       id: "city.elec.sizing-inputs-missing",
       severity: "callout",
-      title: "SLD does not state every value the sizing checks need",
-      message: `The electrical sizing could not be recomputed in full. Missing: ${missing.join(". ")}.`,
-      cityFeedback: "State on the SLD / wire schedule the values a plan checker recomputes: inverter output current and quantity, OCPD ratings, conductor size/material/insulation and count per raceway, module Voc and string length, and the site design temperatures.",
-      designTeamAction: "Add the missing values to the SLD so the sizing can be checked before submittal.",
+      // #349: these values could not be READ from the sheet text; the SLD may still state them.
+      title: "Values the sizing checks need could not be read from the plan text",
+      message: `The electrical sizing could not be recomputed in full. Could not be read from the plan text (the sheets may state them; a person checks): ${missing.join(". ")}.`,
+      cityFeedback: "Where the SLD / wire schedule does not already state them, state the values a plan checker recomputes: inverter output current and quantity, OCPD ratings, conductor size/material/insulation and count per raceway, module Voc and string length, and the site design temperatures.",
+      designTeamAction: "Check the SLD for these values; if the plan set does not state them, add them so the sizing can be checked before submittal.",
       evidenceNeeded: missing,
       codeReferences: [cite("NEC", ocpdRef), cite("NEC", maxVoltageRef)],
     }));
