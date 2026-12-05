@@ -99,7 +99,9 @@ await run("MUST PASS: a missing account is filled from the bill via the real key
   assert.equal(columns(id).account_number, "", "precondition: no account on the project");
   assert.equal(qcAccount(id), "warning", "precondition: with no bill on file the missing account is a named wait, not a failure");
   attachBill(id);
-  assert.equal(qcAccount(id), "fail", "precondition: with the bill on file and nothing read yet, QC blocks on the missing account");
+  // #510 S1: with the bill on file and nothing read yet the missing account is a data gap — a QC
+  // WARNING and a staff to-do (the NEM Stage refuses while it is missing), no longer a QC fail.
+  assert.equal(qcAccount(id), "warning", "precondition: with the bill on file and nothing read yet, QC flags the missing account");
   const llm = stubLlm(realAnswer("65564191-0014"));
   const written = await fillAccountFieldsFromDocuments(db, llm as never, id);
   assert.equal(llm.calls, 1);
@@ -183,7 +185,7 @@ await run("MUST EXCLUDE: a LOW-CONFIDENCE read is left for a human (QC still blo
   const written = await fillAccountFieldsFromDocuments(db, llm as never, id);
   assert.deepEqual(written, [], "a doubtful read became a fact on a utility application");
   assert.equal(columns(id).account_number, "");
-  assert.equal(qcAccount(id), "fail");
+  assert.equal(qcAccount(id), "warning"); // #510 S1: still flagged (a data gap), never a pass
 });
 
 await run("MUST EXCLUDE: the same bill is not read again on the next chain run; a new upload is", async () => {

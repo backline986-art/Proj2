@@ -1767,9 +1767,13 @@ export interface ApprovalSheetCheck {
 
 /** Review-audit draft 01: one open review item of a filing, as the approval sheet lists it. */
 export interface ApprovalSheetOpenItem {
-  /** Unique on the sheet ("finding:<id>", "form:<templateId>", "gate:<checkId>"). */
+  /** Unique on the sheet ("finding:<id>", "form:<templateId>", "gate:<checkId>", "todo:<…>"). */
   key: string;
-  kind: "reviewer_warning" | "form_mapping" | "gate_warning";
+  /** "todo" (#510 S1): a staff to-do — a form input to confirm (ticked), a value to enter (never
+   *  tickable: `missing`), or a knowledge gap to read. */
+  kind: "reviewer_warning" | "form_mapping" | "gate_warning" | "todo";
+  /** On a todo only: no value is on file, so no tick can confirm it — a person enters the value. */
+  missing?: boolean;
   /** What an acknowledgement names: the finding id, "form:<templateId>", or the gate check id. */
   id: string;
   title: string;
@@ -3243,6 +3247,10 @@ export interface ReviewerFinding {
    *  reviewerOverrides.applyReviewerBlockerOverrides): the finding reads as a callout, stays visible,
    *  and staging and Approve proceed past it. Absent when no standing override applies. */
   overriddenFrom?: "blocker";
+  /** #510 S1: set when the check-policy table moved this finding to the staff to-do lane (rule R2: a
+   *  Keelix data or knowledge gap is never a plan-review hold): the rule's own severity before that.
+   *  The finding stays visible as a callout and is listed in the report's `todos`. */
+  policyFrom?: "blocker" | "warning";
   /** Who released it, when, and why (set with overriddenFrom). */
   override?: ReviewerBlockerOverrideView;
   /** On a finding that still BLOCKS although an override was recorded for it: that override no longer
@@ -3292,6 +3300,35 @@ export interface ReviewerReport {
    *  checkPolicy.decideSeverity) would make of each finding, beside the live severity. Measurement
    *  only: no gate, refusal, count or fingerprint reads it. Absent when not computed. */
   policyShadow?: PolicyShadow;
+  /** #510 S1: the STAFF TO-DO list — Keelix's own data and knowledge gaps (policy kinds data-gap and
+   *  knowledge-gap, rule R2). They never hold plan review; they are listed on the approval sheet, and a
+   *  form input among them must be confirmed by a person before Approve & auto-submit (one tick each,
+   *  bound to the value shown), or entered when it is missing. Absent when not computed. */
+  todos?: PolicyTodo[];
+}
+
+/** #510 S1: one staff to-do (a Keelix data or knowledge gap), never a plan-review hold. */
+export interface PolicyTodo {
+  /** Unique on the report: "todo:field:<field>", "todo:finding:<findingId>" or "todo:plan-set-unreadable". */
+  id: string;
+  /** The policy-table row it resolved to. */
+  rowId: string;
+  kind: "data-gap" | "knowledge-gap";
+  /** The project field this to-do is about, when it is one field. */
+  field?: string;
+  /** The reviewer finding it came from, when it came from one (the finding stays, as a callout). */
+  findingId?: string;
+  /** missing = no value on file (never confirmable by a tick: a person enters it); read_unconfirmed =
+   *  a value on file that a read left for a person and no person has confirmed or changed since (#421);
+   *  open = any other to-do (a finding to read, a knowledge gap). */
+  state: "missing" | "read_unconfirmed" | "open";
+  title: string;
+  text: string;
+  /** The filings whose application form needs this input (gateScope vocabulary). Absent = not a form
+   *  input: listed for staff, never ticked. */
+  neededBy?: "all" | "nem" | "permit" | "building" | "electrical" | "electrical+nem";
+  /** What the person reads, including the value shown (never the value of a secret field, rule 2). */
+  contentHash: string;
 }
 
 /** #510 policy severities: hold = may stop the job, warn = a plan finding, note = information. */

@@ -334,8 +334,10 @@ await check("S8: canStage — true on a clean pre-stage project, false with a re
 });
 
 await check("S8: a blocked submit gate for the tracks it would stage switches Stage portals OFF, saying why (e6b3afde)", () => {
-  // Project-wide blocker (a QC review item) — every track is held.
-  const qc = mkProject({ locateCalloutText: "" });
+  // Project-wide blocker — every track is held. #510 S1: a QC data gap (the locates item this used) is
+  // a staff to-do now, never a hold; the project-wide blocker is no plan set uploaded (plan-set-absent).
+  const qc = mkProject();
+  db.run("DELETE FROM project_documents WHERE project_id = ?", [qc]);
   assert.equal(getSubmitGateReport(db, qc).decision, "blocked", "precondition: the gate blocks");
   const a = getAutopilotState(db, qc);
   assert.equal(a.canStage, false, "Stage portals enabled while the submit gate refuses every track");
@@ -435,13 +437,15 @@ await check("S6: a pending permit_status reading (the monitor's real write path)
   assert.ok(!refusal, `prepareSubmission refused on ${refusal} pending review item(s) — a portal reading gated staging`);
 });
 
-await check("S6 MUST STILL BLOCK: a real QC review item (Required locates) holds the gate AND staging", async () => {
+// #510 S1 (supersedes "a pending locates item holds the gate AND staging", deliberately): the locates
+// row is one of Keelix's own data gaps (policy row critical.process) — an ADVISORY review item and a
+// staff to-do on the approval sheet, never a gate hold.
+await check("S6 (#510 S1): a QC data-gap review item (Required locates) is a visible to-do, never a gate hold", async () => {
   const pid = mkProject({ locateCalloutText: "" });
   const pending = getProjectDetail(db, pid).humanReviewItems.filter((i) => i.status === "pending" && i.fieldName === "locates");
   assert.equal(pending.length, 1, "precondition: QC filed the locates review item");
-  assert.equal(qcGateStatus(pid), "blocker");
-  const refusal = await stagingQcRefusal(pid);
-  assert.ok(refusal && refusal >= 1, `prepareSubmission did not refuse a pending QC item (refusal=${refusal})`);
+  assert.equal(qcGateStatus(pid), "warning");
+  assert.ok(getSubmitGateReport(db, pid).checks.find((c) => c.id === "qc-human-review")!.evidence.some((e) => /^To-do: Required locates/.test(e)), "the to-do is not shown on the gate");
 });
 
 // ── S7 ─────────────────────────────────────────────────────────────────────────────────
@@ -533,12 +537,13 @@ await check("S8/S2: the checklist's template is ON FILE but not yet filled (29cd
   const pid = mkProject(SALEM);
   assert.deepEqual(permitSideMissing(pid), ["solar_checklist"], "precondition: the permit side owes exactly the prescriptive checklist");
   // With form downloads OFF nothing fetches the state's BCD 5952 at Stage (gates-proper C1: with them
-  // on, Stage downloads it itself and it holds nothing) — so with no template on file it is owed.
+  // on, Stage downloads it itself and it holds nothing). #510 S1 (supersedes "it genuinely holds
+  // staging", deliberately): a form Keelix fills is a staff to-do, never a gate hold — Stage's own
+  // post-fill count refuses, naming it, if it still cannot produce it.
   process.env.AHJ_FORM_DOWNLOADS = "off";
   try {
     const before = getAutopilotState(db, pid);
-    assert.equal(before.canStage, false, "precondition: with no template on file the checklist genuinely holds staging");
-    assert.match(String(before.stageDisabledReason), /prescriptive checklist/i);
+    assert.equal(before.canStage, true, `a Keelix-filled checklist held staging: ${before.stageDisabledReason}`);
   } finally { delete process.env.AHJ_FORM_DOWNLOADS; }
 
   storeSalemChecklist();
@@ -694,9 +699,12 @@ await check("S8 MUST STILL HOLD: an OFF-PATH template (a STRUCTURAL application 
     map: { formName: "Structural (Non-Prescriptive) Permit Application", fillMode: "acroform", textFields: { "Owner Name": "project.owner" }, checkboxes: {} } as never,
     applicationKind: "structural",
   });
-  const s = getAutopilotState(db, pid);
-  assert.equal(s.canStage, false, "an off-path structural blank read as producing the prescriptive application");
-  assert.match(String(s.stageDisabledReason), /Prescriptive solar permit application/i, String(s.stageDisabledReason));
+  // #510 S1: a form Keelix fills never holds staging any more (a to-do; Stage's post-fill count is the
+  // hard line). What this pins stays: the off-path blank is never read as "filled at staging" — the
+  // gate says the prescriptive application is a to-do Stage cannot produce yet.
+  const ev = getSubmitGateReport(db, pid).checks.find((c) => c.id === "document-inventory")!.evidence;
+  assert.ok(!ev.some((l) => /^Filled at staging: .*Prescriptive solar permit application/i.test(l)), "an off-path structural blank read as producing the prescriptive application");
+  assert.ok(ev.some((l) => /^To-do: Keelix fills .*Prescriptive solar permit application/i.test(l)), ev.join(" | "));
 });
 
 // ── permit-path is a PERMIT-side blocker (prepareSubmission asks it only off the NEM lane) ─────
