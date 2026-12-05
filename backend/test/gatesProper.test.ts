@@ -254,14 +254,20 @@ await check("C2", "KILL (real path): a missing account number holds only the uti
   saveProjectDocument(db, pid, { docType: "utility_bill", filename: "bill.pdf", contentType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n% bill\n", "utf8"), source: "upload" });
   const gateReport = repo.getSubmitGateReport(db, pid);
   const spr = gateReport.checks.find((c) => c.id === "single-project-record")!;
-  assert.equal(spr.status, "blocker", spr.nextAction);
-  assert.deepEqual(spr.holds?.map((h) => h.tracks), [["nem"]]);
+  // #510 S1 (supersedes "a blocker holding nem", deliberately): the account is one of Keelix's own data
+  // gaps — a warning and a staff to-do, never a gate hold. The utility filing's own Stage refuses it.
+  assert.equal(spr.status, "warning", spr.nextAction);
+  assert.equal(spr.holds, undefined);
   const facts = loadFullNextStepFacts(db, pid);
   const project = repo.getProjectDetail(db, pid).project;
   const heldIds = (t: "nem" | "building" | "combo") => gateBlockersForTracks(db, project, facts.gate, [t]).map((b) => b.id);
   assert.ok(!heldIds(permitTrackOf(pid)).includes("single-project-record"), `the permit filing is held by: ${heldIds(permitTrackOf(pid)).join(", ")}`);
-  // MUST-EXCLUDE: the utility filing IS held by it.
-  assert.ok(heldIds("nem").includes("single-project-record"), `NEM held by: ${heldIds("nem").join(", ")}`);
+  // MUST-EXCLUDE: the utility filing IS still refused — at its Stage, naming the account (with a plan set
+  // on file, so the plan-set-absent precondition is not what refuses it).
+  saveProjectDocument(db, pid, { docType: "plan_set", filename: "plan-set.pdf", contentType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n% plan set\n", "utf8"), source: "upload" });
+  let err: unknown = null;
+  try { await repo.prepareSubmission(db, pid, "nem", false); } catch (e) { err = e; }
+  assert.ok(err instanceof HttpError && err.status === 409 && /account/i.test(err.message), `NEM not refused: ${err instanceof Error ? err.message : err}`);
 });
 
 // ── C1 ─────────────────────────────────────────────────────────────────────────────────
@@ -364,12 +370,11 @@ await check("C1", "MUST-EXCLUDE: a curated URL that failed in the last 6 hours i
   served.delete(E01_URL);
   plan.noteFormFetchFailure(E01_URL); // what fetchPdf records on a 404
   try {
-    const held = (docCheck(pid).holds ?? []).find((h) => /E-01/.test(h.label));
-    assert.ok(held, `E-01 not held: ${JSON.stringify(docCheck(pid).holds)}`);
-    assert.match(String(held!.action), /find the official form .* or upload the blank/);
+    // #510 S1 (supersedes "it holds", deliberately): a form Keelix fills is a staff to-do naming what
+    // Stage lacks, never a gate hold; Stage's post-fill count is the hard line (next check).
+    assert.equal((docCheck(pid).holds ?? []).some((h) => /E-01/.test(h.label)), false, JSON.stringify(docCheck(pid).holds));
+    assert.ok(docCheck(pid).evidence.some((l) => /^To-do: Keelix fills .*E-01.*missing:/.test(l)), docCheck(pid).evidence.join(" | "));
     assert.doesNotMatch(docCheck(pid).nextAction, /Attach or split out the missing/);
-    const s = getAutopilotState(db, pid);
-    assert.match(String(s.stageDisabledReason), /E-01[^·]*find the official form/);
   } finally { plan.clearFormFetchFailure(E01_URL); served.set(E01_URL, fixturePdf("marion-e-01.pdf")); }
 });
 await check("C1", "MUST-EXCLUDE (the hard line): when Stage's download fails, prepareSubmission's post-fill count still refuses, naming the form", async () => {
@@ -410,9 +415,9 @@ const heldApplications = (pid: string) => (docCheck(pid).holds ?? []).filter((h)
 await check("C1", "MUST-EXCLUDE: no key, no seed, no citation — the AHJ's applications still hold, worded 'find the official form or upload the blank'", () => {
   delete process.env.ANTHROPIC_API_KEY;
   const pid = researchOnlyJob();
-  const held = heldApplications(pid);
-  assert.ok(held.length >= 1, `nothing held: ${JSON.stringify(docCheck(pid))}`);
-  assert.ok(held.every((h) => /find the official form/.test(String(h.action))), JSON.stringify(held));
+  // #510 S1: a to-do naming the missing blank, never a gate hold (Stage's post-fill count refuses).
+  assert.deepEqual(heldApplications(pid), [], JSON.stringify(docCheck(pid).holds));
+  assert.ok(docCheck(pid).evidence.some((l) => /^To-do: Keelix fills .*permit application.*missing: a fillable blank/i.test(l)), docCheck(pid).evidence.join(" | "));
 });
 await check("C1", "KILL: research available and the 24h cooldown open — Stage researches them, so staging is not held before it (the post-fill 409 decides)", () => {
   process.env.ANTHROPIC_API_KEY = "sk-test-never-sent";
@@ -428,7 +433,9 @@ await check("C1", "MUST-EXCLUDE: research available but the cooldown CLOSED (res
     const pid = researchOnlyJob();
     db.exec("CREATE TABLE IF NOT EXISTS ahj_form_acquisition_attempts (scope_key TEXT PRIMARY KEY, attempted_at INTEGER NOT NULL)");
     db.run("INSERT OR REPLACE INTO ahj_form_acquisition_attempts(scope_key, attempted_at) VALUES (?, ?)", [plan.acquisitionScopeKey(repo.getProjectDetail(db, pid).project, "prescriptive"), Date.now()]);
-    assert.ok(heldApplications(pid).length >= 1, JSON.stringify(docCheck(pid).holds));
+    // #510 S1: they are owed again — as a to-do naming the missing blank, never a gate hold.
+    assert.deepEqual(heldApplications(pid), [], JSON.stringify(docCheck(pid).holds));
+    assert.ok(docCheck(pid).evidence.some((l) => /^To-do: Keelix fills .*permit application/i.test(l)), docCheck(pid).evidence.join(" | "));
   } finally { delete process.env.ANTHROPIC_API_KEY; }
 });
 await check("C1", "MUST-EXCLUDE: a document a person supplies (the PE letter on the engineered path) is still owed, worded 'attach it or split it out'", () => {

@@ -10,7 +10,8 @@ import { NEC_EDITION_REQUIREMENTS } from "./necEditions";
 // function (decideSeverity) turns a finding plus the agency's adopted editions into hold / warn /
 // note. The design (rules R0..R10) is the #510 design's section 2.
 //
-// SLICE S0 IS SHADOW ONLY. Nothing here changes a live severity: reviewerGateReportFor attaches
+// SLICE S1 MAKES ONE RULE LIVE: R2 (a data-gap or knowledge-gap row is a staff to-do, never a plan
+// hold) — todoRowFor, read by qc.ts and policyTodos.ts. Every other rule is still shadow: reviewerGateReportFor attaches
 // `policyShadow` (where the table and the live gate disagree) and nothing reads it. The hard rules
 // (1-6) are outside the table: their modules never import this file (checkPolicy.test pins it), and
 // the ids that belong to them are `outside` rows that come back unchanged (R0). An id with no row
@@ -111,6 +112,31 @@ export function resolvePolicyRow(checkId: string, table: PolicyTable = loadPolic
     }
   }
   return best?.row ?? null;
+}
+
+// ── S1: the staff to-do lane (R2 live) ────────────────────────────────────────────────────────────
+
+/** #510 S1, R2 LIVE: the to-do row of a check id — its `data-gap` or `knowledge-gap` row — or null.
+ *  Only this lowering is live in S1 (a Keelix data or knowledge gap is never a plan-review hold);
+ *  every other row keeps its live severity until S2. */
+export function todoRowFor(checkId: string, table: PolicyTable = loadPolicyTable(), policyRow?: string): PolicyRow | null {
+  const row = resolvePolicyRow(checkId, table, policyRow);
+  return row && (row.kind === "data-gap" || row.kind === "knowledge-gap") ? row : null;
+}
+
+/** The one project field a data-gap row is about (its single `hri.<field>` alias), or null. */
+export function rowField(row: Pick<PolicyRow, "aliases">): string | null {
+  const fields = row.aliases.filter((a) => a.startsWith("hri.")).map((a) => a.slice(4));
+  return fields.length === 1 ? fields[0] : null;
+}
+
+const NEEDED_BY = new Set(["all", "nem", "permit", "building", "electrical", "electrical+nem"]);
+export type PolicyNeededBy = "all" | "nem" | "permit" | "building" | "electrical" | "electrical+nem";
+
+/** The filings whose form needs this row's input (gateScope vocabulary), or undefined when the row is
+ *  not a form input. An unknown word is not a form input: listed for staff, never a Stage refusal. */
+export function rowNeededBy(row: Pick<PolicyRow, "neededBy" | "kind">): PolicyNeededBy | undefined {
+  return row.kind === "data-gap" && row.neededBy && NEEDED_BY.has(row.neededBy) ? row.neededBy as PolicyNeededBy : undefined;
 }
 
 // ── Table checks (the design's build assertions, run by checkPolicy.test) ────────────────────────
@@ -351,7 +377,7 @@ const FROM_LIVE: Record<"blocker" | "warning" | "callout", PolicySeverity> = { b
  *  relaxed it (both sit on top of the policy, design section 2). null = a pass or check record. */
 export function ownPolicySeverity(f: ReviewerFinding): PolicySeverity | null {
   if (f.checkOutcome || f.severity === "pass") return null;
-  const before = f.overriddenFrom ?? f.visionRelaxedFrom ?? f.severity;
+  const before = f.policyFrom ?? f.overriddenFrom ?? f.visionRelaxedFrom ?? f.severity;
   return FROM_LIVE[before as keyof typeof FROM_LIVE] ?? null;
 }
 

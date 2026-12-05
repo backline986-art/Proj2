@@ -4905,7 +4905,8 @@ app.post("/api/projects/:id/human-verify", (req, res) => {
     action: action as "approve" | "edit" | "reject",
     fieldValue: req.body?.fieldValue,
     notes: req.body?.notes,
-    verifiedBy: staffActorName(req, undefined, "dashboard"),
+    // No fallback label: an unnamed click is not a person's check (#421; humanVerify audits it as "dashboard").
+    verifiedBy: staffActorName(req, undefined, ""),
   });
   maybeResumeAutopilot(db, String(req.params.id), "a human review item was verified"); // may unblock QC
   // humanVerify re-runs QC, so a verified item can carry a project to qc_passed. /qc already

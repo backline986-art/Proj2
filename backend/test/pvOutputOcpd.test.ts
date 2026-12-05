@@ -271,8 +271,8 @@ check("a tap parsed before this fix (field empty, sheets state the fuse) stays a
   const id = project({ interco: "Line side tap" }, TAP_SLD);
   runQcForProject(db, id);
   const r = row(id)!;
-  assert.equal(r.qc_status, "fail");
-  assert.equal(r.severity, "blocker");
+  assert.equal(r.qc_status, "warning"); // #510 S1: an empty PV OCPD is a data gap (a missing to-do; Stage refuses), not a QC fail
+  assert.equal(r.severity, "warning"); // #510 S1
   assert.match(r.message, /40 A fuses in the PV disconnect/);
   assert.match(r.message, /Enter 40/);
 });
@@ -280,8 +280,8 @@ check("a tap with no fuse stated still blocks, in the tap's words (no \"backfed\
   const id = project({ interco: "Supply-side tap" }, "PV-4 ONE-LINE. SUPPLY SIDE TAP. (N) 60A FUSIBLE AC DISCONNECT.");
   runQcForProject(db, id);
   const r = row(id)!;
-  assert.equal(r.qc_status, "fail");
-  assert.equal(r.severity, "blocker");
+  assert.equal(r.qc_status, "warning"); // #510 S1: an empty PV OCPD is a data gap (a missing to-do; Stage refuses), not a QC fail
+  assert.equal(r.severity, "warning"); // #510 S1
   assert.doesNotMatch(r.message, /Enter the backfed/i);
   assert.match(r.message, /fuse rating in the PV disconnect/);
   assert.match(r.message, /does not apply to a tap/);
@@ -290,8 +290,8 @@ check("MUST-EXCLUDE: a load-side job with no breaker printed still blocks (and t
   const id = project({ interco: "Load-side breaker" }, LOAD_SLD_NO_BREAKER);
   runQcForProject(db, id);
   const r = row(id)!;
-  assert.equal(r.qc_status, "fail");
-  assert.equal(r.severity, "blocker");
+  assert.equal(r.qc_status, "warning"); // #510 S1: an empty PV OCPD is a data gap (a missing to-do; Stage refuses), not a QC fail
+  assert.equal(r.severity, "warning"); // #510 S1
   assert.match(r.message, /backfed PV breaker/);
   assert.match(r.message, /120% rule/);
 });
@@ -299,7 +299,7 @@ check("a load-side job whose field is empty but whose SLD prints \"30A/2P PV BRE
   const id = project({ interco: "Load-side breaker" }, LOAD_SLD);
   runQcForProject(db, id);
   const r = row(id)!;
-  assert.equal(r.qc_status, "fail");
+  assert.equal(r.qc_status, "warning"); // #510 S1: an empty PV OCPD is a data gap (a missing to-do; Stage refuses), not a QC fail
   assert.match(r.message, /30 A PV breaker/);
 });
 db.close();

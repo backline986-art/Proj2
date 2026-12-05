@@ -483,8 +483,11 @@ export function buildApprovalSheet(db: AppDb, project: ProjectRecord, track: Sub
   // still decides nothing (the approve route and the run check the acknowledgements).
   let gateChecks: SubmitGateCheck[] = [];
   try { gateChecks = getSubmitGateReport(db, project.id).checks; } catch { gateChecks = []; }
-  const gateFindings = reviewerGateReportFor(db, project).findings;
-  const openItems = openReviewItems(gateFindings, unverifiedFormMappings(db, project), gateChecks, track);
+  const gateReport = reviewerGateReportFor(db, project);
+  const gateFindings = gateReport.findings;
+  // #510 S1: the staff to-dos of this filing ride the same list (a form input to confirm is ticked; one
+  // still missing is shown first and can only be entered).
+  const openItems = openReviewItems(gateFindings, unverifiedFormMappings(db, project), gateChecks, track, gateReport.todos ?? []);
   for (const i of openItems) {
     i.title = scrub(i.title);
     i.text = scrub(i.text);

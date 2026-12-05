@@ -119,11 +119,23 @@ await check("downloads off: the checklist still counts as owed (no 'every docume
   const rows = qcDocRows(pidChecklist);
   assert.equal(rows.filter((x) => x.rule_id === "docs.complete" && x.qc_status === "pass").length, 0, JSON.stringify(rows));
 });
-await check("the gate still holds it while downloads are off (owed, hold = downloads_off): gate and plan review agree", () => {
+// #510 S1 (supersedes this file's earlier "the gate still holds it" check, deliberately): a form
+// Keelix fills is a staff to-do, never owed by the operator and never a gate hold — the design's
+// docs.keelix-filled-form row. Stage stays the hard line (its post-fill count refuses without it).
+await check("#510 S1 MUST-EXCLUDE: downloads off, the Keelix-filled checklist is a to-do (keelixForms, hold = downloads_off), never owed", () => {
   const { g } = gateOf(pidChecklist);
-  const row = g.owed.find((d) => d.docType === "solar_checklist");
-  assert.ok(row, "still owed to the gate");
+  assert.equal(g.owed.some((d) => d.docType === "solar_checklist"), false, "a form Keelix fills is still owed by the operator");
+  const row = g.keelixForms.find((d) => d.docType === "solar_checklist");
+  assert.ok(row, "the checklist is not on the to-do bucket");
   assert.equal(g.formHolds.get(row!)?.kind, "downloads_off");
+});
+await check("#510 S1 MUST-EXCLUDE: the submit gate never holds a filing on the Keelix-filled checklist (a to-do line instead)", () => {
+  const gate = repo.getSubmitGateReport(db, pidChecklist);
+  const inv = gate.checks.find((c) => c.id === "document-inventory")!;
+  assert.ok(inv, "no document-inventory check");
+  assert.equal((inv.holds ?? []).some((h) => /checklist/i.test(h.label)), false, JSON.stringify(inv.holds));
+  assert.ok(inv.evidence.some((e) => /^To-do: Keelix fills .*checklist/i.test(e)), JSON.stringify(inv.evidence));
+  assert.equal(inv.evidence.some((e) => /^MISSING \(required\): .*checklist/i.test(e)), false, "the checklist is still said as MISSING");
 });
 await check("downloads on (the default): the checklist is still 'Stage downloads and fills it'", () => {
   delete process.env.DOCUMENT_FETCH;
@@ -176,7 +188,8 @@ await check("the permit path unknown (needed to pick the forms): the electrical 
   assert.equal(r.severity, "error");
   assert.match(r.message, /Missing: the permit path/);
   const { g } = gateOf(pidUnknown);
-  assert.equal(g.formHolds.get(g.owed.find((d) => d.docType === "electrical_application")!)?.kind, "path_unknown");
+  // #510 S1: a to-do (keelixForms), not owed; the hold still names the input.
+  assert.equal(g.formHolds.get(g.keelixForms.find((d) => d.docType === "electrical_application")!)?.kind, "path_unknown");
 });
 await check("a file the client supplies (structural detail) still shows as missing, unchanged", () => {
   const r = rowOf(qcDocRows(pidChecklist), "docs.structural");
