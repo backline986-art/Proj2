@@ -859,7 +859,131 @@ export function saveResearchedCodeProfile(
     return upsert(db, existing ? keepCorrectionCitedValues(mapRow({ ...existing, profile_key: key }), profile) : profile, { confidence: "seeded" });
   }
   const incoming = scopeResearchToLayer(db, profile, opts.families);
-  return upsert(db, existing ? mergeResearchIntoRow(mapRow(existing), incoming) : incoming, { confidence: "seeded" });
+  if (!existing) return upsert(db, incoming, { confidence: "seeded" });
+  const held = mapRow(existing);
+  const merged = mergeResearchIntoRow(held, incoming);
+  // The shipped reference is source-verified truth and replaces machine-owned entries as before; a
+  // web research never takes away what the row already holds unless it states the change (#578).
+  return upsert(db, incomingProvenance?.method === "reference_truth" ? merged : keepHeldEditionFacts(held, merged, incoming), { confidence: "seeded" });
+}
+
+// --- A REFRESH NEVER MAKES A ROW WORSE (#578) ---------------------------------------------------
+//
+// Accuracy re-score, 2026-12-04: re-running code research on 7 state rows that held the shipped,
+// source-verified reference made 6 of them worse. One state's electrical code went back from its 2026
+// rules to a 2023 edition and its building codes were written as ordinals ("10th"); one lost its
+// mechanical and plumbing families; one lost its effective dates and its energy family; one lost its
+// phase-in end (mandatory) dates. mergeResearchIntoRow replaces a machine-owned family wholesale, so a
+// narrower or less-dated answer SUBSTITUTED for a fuller one.
+//
+// A research result never drops a family, a date, a previous edition or a phase-in end the row holds
+// unless the result cites a source that STATES the change (its own quote names the new edition or
+// date). Per family the row holds (machine-owned entries; an import or a person's entry is already kept):
+//   · the research is silent on the family, or retires it as "local" when the row's own adoption
+//     model already said local -> the held entries stay (the research said nothing new about it);
+//   · the same edition -> the held entry stays the base: a field it lacks is filled from the
+//     research; a date or previous edition the research states differently replaces the held one only
+//     when the research's quote states that value;
+//   · an OLDER edition, or one not comparable (an ordinal where the row holds a year) -> the held
+//     entries stay: research never moves a family backwards or re-spells it;
+//   · a NEWER edition -> lands only when its quote names that edition, and then records the held
+//     edition as its previous edition when it states none; otherwise the held entries stay.
+// A family the row does not hold lands as research found it (an AHJ's local edition is added).
+
+const yearOf = (e: unknown): number => { const m = /\b(19|20)\d{2}\b/.exec(String(e ?? "")); return m ? Number(m[0]) : NaN; };
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+
+/** Does the quote state this ISO date ("2026-08-01", "August 1, 2026", "Aug. 1, 2026", "1 August 2026", "8/1/2026")? */
+export function quoteStatesDate(quote: unknown, iso: unknown): boolean {
+  const q = String(quote ?? "").toLowerCase().replace(/\s+/g, " ");
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso ?? "").trim());
+  if (!q || !m) return false;
+  const [y, mo, d] = [m[1], Number(m[2]), Number(m[3])];
+  if (q.includes(m[0])) return true;
+  const month = MONTHS[mo - 1];
+  if (!month) return false;
+  const mon = `(?:${month}|${month.slice(0, 3)}\\.?)`;
+  const pats = [
+    `\\b${mon}\\s+0?${d}(?:st|nd|rd|th)?,?\\s+${y}\\b`,
+    `\\b0?${d}(?:st|nd|rd|th)?\\s+(?:of\\s+)?${mon},?\\s+${y}\\b`,
+    `\\b0?${mo}[/.-]0?${d}[/.-](?:${y}|${y.slice(2)})\\b`,
+  ];
+  return pats.some((p) => new RegExp(p, "i").test(q));
+}
+/** Does the quote state this edition (its year, else its literal text)? */
+function quoteStatesEdition(quote: unknown, edition: unknown): boolean {
+  const q = String(quote ?? "");
+  const y = yearOf(edition);
+  if (!Number.isNaN(y)) return new RegExp(`\\b${y}\\b`).test(q);
+  const e = String(edition ?? "").trim();
+  return !!e && q.toLowerCase().includes(e.toLowerCase());
+}
+const blankValue = (v: unknown): boolean => v === undefined || v === null || String(v).trim() === "";
+const HELD_FIELDS = ["effectiveDate", "mandatoryDate", "previousEdition"] as const;
+
+/** The held entry, its blanks filled from the research's same-edition entry, its stated dates taken
+ *  only where the research's quote states them. */
+function mergeSameEdition(have: CodeEdition, found: CodeEdition): CodeEdition {
+  const out: CodeEdition = { ...have };
+  for (const k of ["title", "basedOn", "sourceUrl", "quote"] as const) if (blankValue(out[k]) && !blankValue(found[k])) out[k] = found[k];
+  for (const k of HELD_FIELDS) {
+    const theirs = found[k];
+    if (blankValue(theirs)) continue;
+    if (blankValue(out[k])) { out[k] = theirs; continue; }
+    if (String(out[k]).trim() === String(theirs).trim()) continue;
+    const stated = k === "previousEdition" ? quoteStatesEdition(found.quote, theirs) : quoteStatesDate(found.quote, theirs);
+    if (stated) out[k] = theirs;
+  }
+  return out;
+}
+
+/** mergeResearchIntoRow's result, with every held family / date / previous edition / phase-in end the
+ *  research did not state a change to put back (see above). */
+export function keepHeldEditionFacts(existing: JurisdictionCodeProfile, merged: JurisdictionCodeProfile, incoming: JurisdictionCodeProfile): JurisdictionCodeProfile {
+  const held = existing.adoptedCodes.filter(researchOwnedEntry);
+  const families = [...new Set(held.map((c) => codeFamilyOf(c)).filter((f): f is CodeFamily => !!f))];
+  if (!families.length) return merged;
+  let codes = [...merged.adoptedCodes];
+  const kept: string[] = [];
+  for (const f of families) {
+    const have = held.filter((c) => codeFamilyOf(c) === f);
+    const now = codes.filter((c) => codeFamilyOf(c) === f);
+    // An import or a person's entry already holds the family: mergeResearchIntoRow kept it; nothing to do.
+    if (now.some((c) => !researchOwnedEntry(c))) continue;
+    const others = codes.filter((c) => codeFamilyOf(c) !== f);
+    const found = incoming.adoptedCodes.filter((c) => codeFamilyOf(c) === f);
+    if (!now.length) {
+      // Dropped. Only a research that STATES the family is local where the row did not say so retires it.
+      const saysLocalNow = !incoming.ahj && familyAdoptionModel(incoming.adoptionModel, f) === "local_adoption";
+      const saidLocal = familyAdoptionModel(existing.adoptionModel, f) === "local_adoption";
+      if (saysLocalNow && !saidLocal && !found.length) continue;
+      codes = [...others, ...have];
+      kept.push(`${f} (dropped)`);
+      continue;
+    }
+    if (!found.length) continue;
+    const base = have.reduce((a, b) => ((yearOf(b.edition) || 0) > (yearOf(a.edition) || 0) ? b : a));
+    const next = found.reduce((a, b) => ((yearOf(b.edition) || 0) > (yearOf(a.edition) || 0) ? b : a));
+    const hy = yearOf(base.edition);
+    const ny = yearOf(next.edition);
+    const sameEdition = (!Number.isNaN(hy) && hy === ny) || (Number.isNaN(hy) && Number.isNaN(ny) && String(base.edition).trim().toLowerCase() === String(next.edition).trim().toLowerCase());
+    let landed: CodeEdition[];
+    if (sameEdition) {
+      landed = [...have.filter((c) => c !== base), mergeSameEdition(base, next)];
+      if (HELD_FIELDS.some((k) => !blankValue(base[k]) && blankValue(next[k]))) kept.push(`${f} (dates)`);
+    } else if (!Number.isNaN(hy) && (Number.isNaN(ny) || ny < hy)) {
+      landed = have;
+      kept.push(`${f} (${editionLabel(base)} over ${editionLabel(next)})`);
+    } else if (quoteStatesEdition(next.quote, next.edition)) {
+      landed = now.map((c) => (c === next || (c.code === next.code && c.edition === next.edition)) && blankValue(c.previousEdition) ? { ...c, previousEdition: base.edition } : c);
+    } else {
+      landed = have;
+      kept.push(`${f} (${editionLabel(next)} not stated by its source)`);
+    }
+    codes = [...others, ...landed];
+  }
+  if (kept.length) logger.info("code-profiles", `${existing.state}/${existing.ahj || "(state default)"}: research kept the row's ${kept.join(", ")} — a refresh never drops what the row holds unless its source states the change`);
+  return { ...merged, adoptedCodes: codes };
 }
 
 /** Research codes are machine-owned: every entry is marked (a research result can never carry an
