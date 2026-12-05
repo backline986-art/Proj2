@@ -1058,6 +1058,9 @@ export function buildApplicationDocumentPackage(
     /** doc_type values attached to the project: a typed sealed letter / stamped plans counts as the
      *  engineered documents being on file (stampedEngineeringInPackage, the one answer #419). */
     uploadedDocTypes?: readonly string[];
+    /** A named person's standing confirmation of the engineer's letter (#198), read by the caller
+     *  (structuralLetter.activeStructuralLetterConfirmation). Absent = none. */
+    structuralConfirmation?: { confirmedBy: string; confirmedAt: string } | null;
   } = {},
 ): ApplicationDocumentPackage {
   const matched = findApplicationProfile(project);
@@ -1120,10 +1123,10 @@ export function buildApplicationDocumentPackage(
   // prescriptive application or a "choose one of two" sheet the AHJ never published.
   if (!oregonSplit) {
     docs.push(buildStructuralWorksheet(project, profile, permitPath));
-    if (permitPath.path === "engineered" && permitPath.needsEngineeredDocs) docs.push(buildEngineeredDocCollection(project, permitPath, opts.uploadedDocTypes ?? []));
+    if (permitPath.path === "engineered" && permitPath.needsEngineeredDocs) docs.push(buildEngineeredDocCollection(project, permitPath, opts.uploadedDocTypes ?? [], opts.structuralConfirmation ?? null));
   } else if (permitPath.path === "engineered") {
     docs.push(buildStructuralWorksheet(project, profile, permitPath));
-    docs.push(buildEngineeredDocCollection(project, permitPath, opts.uploadedDocTypes ?? []));
+    docs.push(buildEngineeredDocCollection(project, permitPath, opts.uploadedDocTypes ?? [], opts.structuralConfirmation ?? null));
   } else if (permitPath.path === "prescriptive") {
     docs.push(buildPrescriptiveApplication(project, profile, permitPath));
   } else {
@@ -1553,16 +1556,19 @@ application, attach PE-stamped plans + a structural letter, and expect plan revi
 // MUST carry a PE-stamped plan set + structural engineering letter/calcs. The autopilot
 // does not produce a wet stamp — these come from the installer/engineer. We check whether
 // they already appear in the parsed evidence and flag what still needs to be collected.
-function buildEngineeredDocCollection(project: ProjectRecord, permitPath: PermitPathResolution, uploadedDocTypes: readonly string[] = []): GeneratedApplicationDocument {
+function buildEngineeredDocCollection(project: ProjectRecord, permitPath: PermitPathResolution, uploadedDocTypes: readonly string[] = [], confirmation: { confirmedBy: string; confirmedAt: string } | null = null): GeneratedApplicationDocument {
   // ONE ANSWER (#419): a typed sealed file on the project is "attached", never "NOT detected in the
   // uploaded files"; the parser's reading of the plan set is a reading a person confirms.
-  const stamped = stampedEngineeringInPackage(project, { uploadedDocTypes });
-  const haveStamp = stamped.tier !== "none";
+  const stamped = stampedEngineeringInPackage(project, { uploadedDocTypes, confirmation });
+  // Ticked only when a file or a person stands behind it; the plan-set reading is a reading.
+  const haveStamp = stamped.onFile;
   const status = stamped.tier === "document"
     ? `ATTACHED (${String(stamped.docType ?? "").replace(/_/g, " ")}) — confirm the stamp is current and on the structural sheets.`
-    : haveStamp
-      ? "DETECTED in the uploaded plan set/evidence — confirm the stamp is current and on the structural sheets."
-      : "NOT detected in the uploaded files — REQUEST the stamped plans + structural letter from the installer/engineer of record before submitting.";
+    : stamped.tier === "confirmed"
+      ? `CONFIRMED by ${confirmation!.confirmedBy} ${confirmation!.confirmedAt.slice(0, 10)} (the engineer's letter in the plan set) — verify the seal is current and on the structural sheets.`
+      : stamped.tier === "plan-set"
+        ? "READ in the plan set, not yet confirmed — open the structural pages and confirm the engineer's letter (Confirm structural letter), or attach it as its own document."
+        : "NOT detected in the uploaded files — REQUEST the stamped plans + structural letter from the installer/engineer of record before submitting.";
   const items = permitPath.requiredEngineeredDocs.map((d) => `- [${haveStamp ? "x" : " "}] ${d}`).join("\n");
   return doc(
     "engineered-docs",

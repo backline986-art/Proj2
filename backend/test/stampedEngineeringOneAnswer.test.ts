@@ -130,8 +130,20 @@ check("MUST-EXCLUDE: nothing at all — the hold and the path warning read exact
   assert.match(p.message, /NOT yet in the uploaded files/i);
 });
 // ── The engineered-documents worksheet ────────────────────────────────────────────────────────
-const worksheet = (snapshot: Record<string, unknown>, docs: string[]) =>
-  buildApplicationDocumentPackage(project(snapshot), null, { uploadedDocTypes: docs }).docs.find((d) => d.id === "engineered-docs");
+const worksheet = (snapshot: Record<string, unknown>, docs: string[], cert: typeof CONFIRMED | null = null) =>
+  buildApplicationDocumentPackage(project(snapshot), null, { uploadedDocTypes: docs, structuralConfirmation: cert }).docs.find((d) => d.id === "engineered-docs");
+check("MUST PASS: a confirmed letter — the worksheet says CONFIRMED with the boxes ticked, never 'NOT detected'", () => {
+  const w = worksheet(ENGINEERED, PLAN_DOCS, CONFIRMED)!;
+  assert.doesNotMatch(w.markdown, /NOT detected in the uploaded files/);
+  assert.match(w.markdown, /CONFIRMED by Staff Person/);
+  assert.match(w.markdown, /- \[x\]/);
+});
+check("MUST PASS: the plan-set reading — the worksheet says READ, not confirmed, with the boxes unticked (the hold stands)", () => {
+  const w = worksheet(SEALED_IN_PDF, PLAN_DOCS)!;
+  assert.doesNotMatch(w.markdown, /DETECTED/);
+  assert.match(w.markdown, /READ in the plan set, not yet confirmed/);
+  assert.doesNotMatch(w.markdown, /- \[x\]/);
+});
 check("MUST PASS: the worksheet says ATTACHED for a typed letter, never 'NOT detected in the uploaded files'", () => {
   const w = worksheet(ENGINEERED, [...PLAN_DOCS, "engineering_letter"]);
   assert.ok(w, "the engineered worksheet is built on the engineered path");
