@@ -3316,6 +3316,11 @@ export interface FinalSubmitGate {
 export interface ReviewerReport {
   projectId: string;
   generatedAt: string;
+  /** #483: THE PLAN SET THIS REVIEW WAS MADE FROM — the document the job ships as its plan set when
+   *  the report was built (projectDocuments.shippedPlanSet). null = no plan set on file. Absent = not
+   *  read here (the rule engine alone, the standalone gate). The recorded review
+   *  (reviewer_report.generated) carries its id, so an earlier review stays tied to its own file. */
+  planSet?: ReviewedPlanSet | null;
   matchedProcessProfile: AhjProcessProfile | null;
   findings: ReviewerFinding[];
   installerCallouts: ReviewerFinding[];
@@ -3329,6 +3334,22 @@ export interface ReviewerReport {
    *  form input among them must be confirmed by a person before Approve & auto-submit (one tick each,
    *  bound to the value shown), or entered when it is missing. Absent when not computed. */
   todos?: PolicyTodo[];
+}
+
+/** #483: the plan-set document a review was made from. */
+export interface ReviewedPlanSet { documentId: string; filename: string; uploadedAt: string }
+
+/** #483: one recorded run of the plan review, newest first in the job's review history. */
+export interface ReviewerReportHistoryEntry {
+  at: string;
+  blockerCount: number;
+  warningCount: number;
+  /** The plan set it was made from: its document id, and its file name while that document is still
+   *  on the job. Both null on a review recorded before the plan set was written down. */
+  planSetDocumentId: string | null;
+  planSetFile: string | null;
+  /** What ran it when it was not the chain or the button (a lookup landing, a revised plan set). */
+  trigger: string;
 }
 
 /** #510 S1: one staff to-do (a Keelix data or knowledge gap), never a plan-review hold. */
