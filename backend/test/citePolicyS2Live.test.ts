@@ -53,6 +53,13 @@
 //        past its mandatory date: a warning, never a hold; (B5) judged past every date it holds; (B6) the
 //        previous state edition's base on file (NEC 2023) and the plan on NEC 2020: holds; (B7) the recorded
 //        base matches: the line is in the phase-in's grace.
+// THE POLICY LIVE WITH A NAMED PERSON'S OVERRIDE (Helm's review of PR #573)
+//   (O1) the (P1) busbar hold under a verified, dated edition, policy LIVE, is released by a named person's
+//        override; the approval's released list names it and that run is allowed; (O2) the same override
+//        recorded after the approval stops the run ("overridden since approval"). The vision relax has no
+//        live vehicle yet (every absence row is pending), so it has no case here.
+// KILLS (O): the override fold dropped from reviewerGateReportFor → (O1); overriddenSinceApproval emptied
+// before automaticSubmitRefusals at the portal door → (O2); the released list written as [] → (O1).
 // KILLS (review round): the pairing off → B4, B7; the recorded-base exclusion off → B6;
 // the R8 walk disabled → E4b/E4c/E4d/E4f; needsAcknowledgement back to measured-only
 // → A1, A2b; the learned items dropped from the run's list → A4; the learned items dropped from the
@@ -552,6 +559,79 @@ await check("(A4) MUST-STOP: a learned historical cause the policy lowered (fire
   const again = await runWith(id2, ticked.id);
   assert.equal(again.error, "", "the control run did not reach the final-submit decision");
   assert.ok(!again.declined.some((r) => /Learned from past corrections/.test(r)), again.declined.join(" | "));
+});
+
+// ── (O) THE POLICY LIVE AND A NAMED PERSON'S OVERRIDE, TOGETHER (Helm's review of PR #573) ──────────
+// Nine suites that pin the override (#640) and the approval comparisons now run with the policy SET
+// ASIDE, so nothing else pins a named person's override on a blocker the LIVE policy keeps. Here the
+// policy is live throughout: the (P1) busbar holds under a verified, dated edition (R10), a named
+// person's override releases it, the approval records that override on its released list, and an
+// override recorded after the click still stops the run ("overridden since approval").
+// The VISION RELAX has no live vehicle yet: every absence row is pending in the table, so the live
+// policy never leaves an absence blocker for a vision verdict to relax. It gets its case when a later
+// slice settles an absence row; a test now would be hollow.
+const ov = await import("../src/reviewerOverrides");
+const OVERRIDER = "Jane Example";
+const tick = async () => { const t = new Date().toISOString(); while (new Date().toISOString() === t) await new Promise((r) => setTimeout(r, 2)); };
+// These cases cross awaits (the override writer, the run), so the fixture upload's own background text
+// read must have LANDED before the sheets are written, or it would overwrite them mid-case.
+const liveHeldBusbarJob = async (): Promise<string> => {
+  assert.equal(policy.checkPolicyLiveNow(), true, "setup: the check policy is not live in this suite");
+  saveVerified(profile("OR", "", [NEC("2020", "2021-01-01")]));
+  const id = fx.newProject({ invModel: "AC-7600-ZZ", invQty: "1", invOutputW: "48", pvBreaker: "60", busRating: "200", mainBreaker: "200" } as never);
+  const deadline = Date.now() + 20_000;
+  while (db.get("SELECT 1 FROM project_documents WHERE project_id = ? AND doc_type = 'plan_set' AND extracted_text = ''", [id])) {
+    if (Date.now() > deadline) throw new Error("the fixture plan set's text read did not land within 20 s");
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  db.run("UPDATE project_documents SET extracted_text = ? WHERE project_id = ? AND doc_type = 'plan_set'", [SHEETS, id]);
+  const f = gateFinding(id, BUSBAR);
+  assert.deepEqual([f?.severity, f?.policy?.rule], ["blocker", "R10"], `setup: the live policy does not hold the busbar: ${JSON.stringify(f?.policy)}`);
+  return id;
+};
+const overrideBusbar = (id: string) => ov.overrideReviewerBlocker(db, id, BUSBAR, { reason: "Engineer of record confirmed a 225 A bus by letter", by: OVERRIDER, userId: "" });
+
+await check("(O1) POLICY LIVE, MUST-PASS: the busbar the policy HOLDS refuses staging; a named person's override releases it (who and why shown, the policy's record kept), staging proceeds, the approval lists the override as released and its run is allowed", async () => {
+  const id = await liveHeldBusbarJob();
+  // Held: Stage refuses at the reviewer gate, naming it, before any browser.
+  fx.stubRunner(async () => { throw new Error("the run reached the bot: staging should have been refused"); });
+  let refused: string[] | null = null;
+  try { await repo.prepareSubmission(db, id); } catch (err) { refused = (err as { details?: { reviewerBlockers?: string[] } }).details?.reviewerBlockers ?? []; }
+  const title = gateFinding(id, BUSBAR)!.title;
+  assert.ok(refused && refused.some((t) => t === title), `staging was not refused on the busbar: ${JSON.stringify(refused)}`);
+  // Released by a named person.
+  await overrideBusbar(id);
+  const f = gateFinding(id, BUSBAR)!;
+  assert.equal(f.severity, "callout", "the override did not release the blocker the live policy holds");
+  assert.equal(f.override?.by, OVERRIDER);
+  assert.equal(f.policy?.rule, "R10", "the policy's own record of the hold was lost under the override");
+  assert.equal(repo.reviewerGateReportFor(db, projectOf(id)).findings.some((x) => x.severity === "blocker"), false, "setup: another blocker holds the job");
+  await tick();
+  // The approval's released list names that override, and the policy-lowered list does not name the busbar.
+  const approval = repo.createRunApproval(db, { projectId: id, track: "permit", approver: "A. Person", approverUserId: null, acknowledgements: fx.acknowledgeAll(id, null) });
+  const row = db.get<{ released_overrides_json: string; policy_lowered_json: string }>("SELECT released_overrides_json, policy_lowered_json FROM portal_run_approvals WHERE id = ?", [approval.id])!;
+  const released = JSON.parse(row.released_overrides_json) as Array<{ findingId: string; overrideId: string }>;
+  assert.deepEqual(released.map((r) => r.findingId), [BUSBAR], row.released_overrides_json);
+  assert.equal(released[0].overrideId, f.override?.id);
+  assert.equal((JSON.parse(row.policy_lowered_json) as Array<{ findingId: string }>).some((l) => l.findingId === BUSBAR), false, "a HELD busbar was recorded as lowered by the policy");
+  const { seen, declined, error } = await runWith(id, approval.id);
+  assert.equal(error, "", "the run did not reach the final-submit decision");
+  assert.equal(seen.autoSubmit, true, `an approval that saw the overridden gate was refused: ${declined.join(" | ")}`);
+  assert.deepEqual(declined, []);
+});
+
+await check("(O2) POLICY LIVE, MUST-STOP: the same override recorded AFTER the approval does not let that run file: 'overridden since approval' names the busbar and the approval is burned", async () => {
+  const id = await liveHeldBusbarJob();
+  const approval = repo.createRunApproval(db, { projectId: id, track: "permit", approver: "A. Person", approverUserId: null, acknowledgements: fx.acknowledgeAll(id, null) });
+  assert.equal(db.get<{ released_overrides_json: string }>("SELECT released_overrides_json FROM portal_run_approvals WHERE id = ?", [approval.id])!.released_overrides_json, "[]", "setup: nothing was released at the click");
+  await tick();
+  await overrideBusbar(id);
+  assert.equal(gateFinding(id, BUSBAR)?.severity, "callout", "setup: the override releases it now");
+  const { seen, declined, error } = await runWith(id, approval.id);
+  assert.equal(error, "", "the run did not stage");
+  assert.equal(seen.autoSubmit, false, "an override recorded after the approval let the run's final submit through");
+  assert.ok(declined.some((r) => /blocker override not in force at the approval \(recorded after it, or void then\) released .*city\.elec\.sizing-busbar-120/.test(r)), declined.join(" | "));
+  assert.ok(db.get<{ consumed_at: string | null }>("SELECT consumed_at FROM portal_run_approvals WHERE id = ?", [approval.id])?.consumed_at, "the approval survived its refused run");
 });
 
 finish("cite-policy S2");
