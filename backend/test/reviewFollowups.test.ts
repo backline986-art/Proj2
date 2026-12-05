@@ -102,7 +102,7 @@ await run("a utility's stated time counts when a person verified it, or OFFICIAL
   const input = { nem: true, state: STATE, agency: "", utility: "Sample Municipal Power" };
   assert.equal(rf.expectedReviewTime(db, input), null, "an unverified (model-quoted) utility time started the clock");
   // Stamped official by the lookup's own read (fetchedAt), on a government host: counts without a person.
-  const stampedPayload = { reviewTime: { ...payload.reviewTime, tier: "official", fetchedAt: T0.toISOString() } };
+  const stampedPayload = { reviewTime: { ...payload.reviewTime, tier: "official", fetchedAt: new Date(Date.now() - 5 * DAY).toISOString(), boundBy: "names_utility" } };
   db.run("UPDATE utility_filing_lookups SET payload_json = ? WHERE profile_key = ?", [JSON.stringify(stampedPayload), key]);
   assert.equal(rf.expectedReviewTime(db, input)?.days, 14, "an official utility time did not count");
   // A tier on a host that is not official today counts for nothing.
@@ -116,21 +116,52 @@ await run("a utility's stated time counts when a person verified it, or OFFICIAL
   assert.equal(v?.basis, "agency_stated");
 });
 
-await run("the utility lookup stamps its review time official only when its own read of the page holds the quote", async () => {
+await run("the utility lookup stamps its review time official only when its own read holds the quote AND the page is bound to THIS utility", async () => {
   const { stampOfficialReviewTime } = await import("../src/utilityFilingLookup");
+  const ctx = { utility: "Sample Municipal Power", state: STATE, ownHosts: [] as string[] };
   const rt = { value: "10 business days", sourceUrl: "https://www.samplecity-zz.gov/power/solar", quote: "Allow 10 business days for review of your application.", origin: "lookup" as const };
   const readerWith = (text: string) => ({ read: async (url: string) => ({ ok: true, url, finalUrl: url, text, links: [] }) }) as never;
-  const yes = await stampOfficialReviewTime(rt, [], readerWith("Solar. Allow 10 business days for review of your application. Thanks."));
+  const ours = "Sample Municipal Power net metering. Allow 10 business days for review of your application. Thanks.";
+  const yes = await stampOfficialReviewTime(rt, ctx, readerWith(ours));
   assert.equal(yes.tier, "official");
+  assert.equal(yes.boundBy, "names_utility");
   assert.ok(yes.fetchedAt);
-  const notOnPage = await stampOfficialReviewTime(rt, [], readerWith("Solar interconnection. Call us."));
-  assert.equal(notOnPage.tier, undefined, "stamped with the quote missing from the page");
-  const notOfficialHost = await stampOfficialReviewTime({ ...rt, sourceUrl: "https://www.sample-power-co.test/solar" }, [], readerWith("Allow 10 business days for review of your application."));
-  assert.equal(notOfficialHost.tier, undefined, "stamped on a host that is not official");
-  const vouched = await stampOfficialReviewTime({ ...rt, sourceUrl: "https://www.sample-power-co.test/solar" }, ["www.sample-power-co.test"], readerWith("Allow 10 business days for review of your application."));
-  assert.equal(vouched.tier, "official", "a host recorded as the utility's own did not count");
-  const smuggled = await stampOfficialReviewTime({ ...rt, tier: "official" } as never, [], null);
+  assert.equal((await stampOfficialReviewTime(rt, ctx, readerWith("Sample Municipal Power. Call us."))).tier, undefined, "stamped with the quote missing from the page");
+  // MUST EXCLUDE (Helm's probe): another utility's .gov page with the same words.
+  const elsewhere = await stampOfficialReviewTime({ ...rt, value: "20 business days", quote: "Applications are reviewed within 20 business days." }, ctx,
+    readerWith("City of Elsewhere Light and Power. Applications are reviewed within 20 business days."));
+  assert.equal(elsewhere.tier, undefined, "another city's utility page landed official");
+  // MUST EXCLUDE: a state regulator page naming a DIFFERENT utility beside the quote.
+  const regulator = await stampOfficialReviewTime({ ...rt, sourceUrl: "https://puc.state.zz.gov/solar" }, ctx,
+    readerWith("Brightwater Valley Electric: Allow 10 business days for review of your application."));
+  assert.equal(regulator.tier, undefined, "a regulator page about another utility landed official");
+  // MUST EXCLUDE: a state's .us host for another state.
+  const otherState = await stampOfficialReviewTime({ ...rt, sourceUrl: "https://www.ci.sampleton.wa.us/power" }, ctx, readerWith(ours));
+  assert.equal(otherState.tier, undefined, "another state's .us page landed official");
+  // MUST EXCLUDE: a quote that denies the time.
+  const denied = await stampOfficialReviewTime({ ...rt, quote: "Applications are no longer reviewed within 10 business days." }, ctx,
+    readerWith("Sample Municipal Power. Applications are no longer reviewed within 10 business days."));
+  assert.equal(denied.tier, undefined, "a denied time landed official");
+  // Not a government host and not the utility's own: never.
+  assert.equal((await stampOfficialReviewTime({ ...rt, sourceUrl: "https://www.sample-power-co.test/solar" }, ctx, readerWith(ours))).tier, undefined);
+  // The utility's own recorded host: bound by the host.
+  const own = await stampOfficialReviewTime({ ...rt, sourceUrl: "https://www.sample-power-co.test/solar" }, { ...ctx, ownHosts: ["www.sample-power-co.test"] }, readerWith("Allow 10 business days for review of your application."));
+  assert.equal(own.boundBy, "own_host");
+  const smuggled = await stampOfficialReviewTime({ ...rt, tier: "official", boundBy: "own_host" } as never, ctx, null);
   assert.equal(smuggled.tier, undefined, "a tier arriving without a read survived");
+});
+
+await run("on read: a stamp holds only while bound, fresh and not denied", async () => {
+  const { officialReviewTimeHolds, OFFICIAL_REVIEW_TIME_MAX_AGE_DAYS } = await import("../src/utilityFilingLookup");
+  const now = new Date("2026-12-05T00:00:00Z");
+  const base = { value: "10 business days", sourceUrl: "https://www.samplecity-zz.gov/power/solar", quote: "Allow 10 business days for review.", origin: "lookup" as const, tier: "official" as const, fetchedAt: "2026-11-01T00:00:00Z" };
+  const input = { utility: "Sample Municipal Power", state: STATE, ownHosts: [] as string[], now };
+  assert.equal(officialReviewTimeHolds({ ...base, boundBy: "names_utility" }, input), true);
+  assert.equal(officialReviewTimeHolds(base, input), false, "a government page with no binding held");
+  assert.equal(officialReviewTimeHolds({ ...base, boundBy: "own_host" }, input), false, "an own-host binding held on a host that is not the utility's own today");
+  const old = new Date(now.getTime() - (OFFICIAL_REVIEW_TIME_MAX_AGE_DAYS + 1) * DAY).toISOString();
+  assert.equal(officialReviewTimeHolds({ ...base, boundBy: "names_utility", fetchedAt: old }, input), false, "a stale stamp held");
+  assert.equal(officialReviewTimeHolds({ ...base, boundBy: "names_utility", quote: "Not reviewed within 10 business days any more." }, input), false, "a denied quote held");
 });
 
 const pid = makeProject(client.id);

@@ -24,7 +24,7 @@ import type { AgencyStatedReviewTime, AgencyTurnaround, CitedFact, TurnaroundFig
 import { text } from "./json";
 import { knowledgeProfileKey, MBOX_RECEIPT_STATUS_LABEL, mboxAddressHash } from "./knowledgeBase";
 import { getPermitProcessLookup } from "./permitProcess";
-import { getUtilityFilingLookup } from "./utilityFilingLookup";
+import { getUtilityFilingLookup, officialReviewTimeHolds, type StampedReviewTime } from "./utilityFilingLookup";
 import { utilityOfficialHosts } from "./utilityRequirements";
 import { isOfficialSourceHost, sourceHostOf } from "../../shared/src/officialSource";
 
@@ -310,14 +310,12 @@ export function agencyStatedReviewTime(db: AppDb, input: { nem: boolean; state: 
       const rt = lk?.reviewTime;
       if (!lk || !rt?.value || !/^https?:\/\//i.test(text(rt.sourceUrl))) return null;
       const verified = lk.confidence === "verified";
-      // OFFICIAL = the one rule (owner 2026-12-05, "Published review time can be auto verified"): the
-      // lookup read the page itself and found the quote naming the value (tier "official", stamped by
-      // utilityFilingLookup.stampOfficialReviewTime), AND its host is still the utility's official
-      // host today (government, a person's record or a government page's vouch). A government host
-      // alone with a model's quote is no longer enough.
-      const stamped = rt as { tier?: string; fetchedAt?: string };
-      const official = stamped.tier === "official" && Boolean(text(stamped.fetchedAt))
-        && isOfficialSourceHost(text(rt.sourceUrl), officialUtilityHosts(db, input.state, input.utility));
+      // OFFICIAL = the one rule (owner 2026-12-05, "Published review time can be auto verified"; Helm's
+      // review of #618): the lookup read the page itself and found the quote naming the value, the
+      // quote does not deny it, the page is bound to THIS utility (its own host today, or a government
+      // page that named it near the quote), and the stamp is younger than the max age.
+      const stamped = rt as StampedReviewTime;
+      const official = officialReviewTimeHolds(stamped, { utility: input.utility, state: input.state, ownHosts: officialUtilityHosts(db, input.state, input.utility) });
       if (!verified && !official) return null;
       return statedOf(rt, verified ? "verified" : "official", text(stamped.fetchedAt) || text(lk.lookedUpAt));
     }
