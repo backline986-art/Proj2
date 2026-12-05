@@ -388,15 +388,16 @@ export function resolveStampRequirement(
   //    structural review (outside Oregon, no prescriptive path on file) is not a demand for an
   //    Oregon-style PE package: the jurisdiction's own rule below decides the stamp there.
   const own = resolvePermitPath(project);
-  if (own.needsEngineeredDocs && own.engineeredByDesignOnly === true) {
-    // THE DESIGN NEEDS ENGINEERING; NO CITED RULE HOLDS THE JOB FOR IT (#487, #510). A manufactured home
-    // is engineered everywhere, but which document the agency takes (an engineer's letter, the state
-    // manufactured-housing program's paperwork) is the state's rule, not on file: the sealed letter is
-    // asked for as an advisory, never a staging hold. The path itself is engineered all the same.
-    return done(true, "engineered_path",
-      `The design needs engineering: ${(own.designReasons ?? []).join("; ")}. Collect the engineer's sealed letter / calculations (and confirm what ${inputs.jurisdictionLabel || "the jurisdiction"} accepts) before submittal.`, true);
-  }
-  if (own.needsEngineeredDocs) {
+  // THE DESIGN NEEDS ENGINEERING; NO CITED RULE HOLDS THE JOB FOR IT (#487, #510). A manufactured home
+  // is engineered everywhere, but which document the agency takes (an engineer's letter, the state
+  // manufactured-housing program's paperwork) is the state's rule, not on file: on its own it asks for
+  // the sealed letter as an advisory, never a staging hold. It never LOWERS a rule that does hold: the
+  // jurisdiction's CONFIRMED threshold below still decides first, and only where nothing confirmed
+  // fires does the design advisory stand in for the hearsay notes.
+  const designOnly = own.needsEngineeredDocs && own.engineeredByDesignOnly === true;
+  const designAdvisory = (): StampRequirement => done(true, "engineered_path",
+    `The design needs engineering: ${(own.designReasons ?? []).join("; ")}. Collect the engineer's sealed letter / calculations (and confirm what ${inputs.jurisdictionLabel || "the jurisdiction"} accepts) before submittal.`, true);
+  if (own.needsEngineeredDocs && !designOnly) {
     return done(true, "engineered_path",
       own.standardReview
         ? "Stamped structural review: the plan set / operator calls for a wet/digital PE stamp on the structural sheets and a sealed engineering letter — file them with the AHJ's building application."
@@ -415,6 +416,7 @@ export function resolveStampRequirement(
     const basis = (inputs.stampThresholdBasis || "a seeded reference note").trim();
     const whereLower = where === "This jurisdiction" ? "this jurisdiction" : where;
     if (threshold <= 0) {
+      if (!confirmed && designOnly) return designAdvisory();
       return confirmed
         ? done(true, "jurisdiction_threshold",
           `${where} requires stamped/sealed structural certification on every rooftop PV permit, regardless of system size.`)
@@ -422,6 +424,7 @@ export function resolveStampRequirement(
           `A stamped/sealed structural letter may be required at any system size — per ${basis}, not confirmed on ${whereLower}'s own published rules. Confirm with ${whereLower} before submittal.`, true);
     }
     if (dcKw > 0 && dcKw > threshold) {
+      if (!confirmed && designOnly) return designAdvisory();
       return confirmed
         ? done(true, "jurisdiction_threshold",
           `${where} requires a stamped structural letter above ${threshold} kW DC (this system is ${dcKw} kW DC).`)
@@ -432,6 +435,7 @@ export function resolveStampRequirement(
 
   // 3. The learned process profile. Hearsay from imports/research, so it is an
   //    advisory the operator confirms — never a hard block on its own.
+  if (designOnly) return designAdvisory();
   if (inputs.processProfileRequiresStamp) {
     return done(true, "process_profile",
       `${where} process profile indicates a structural stamp/letter may be required. Confirm before submittal.`, true);

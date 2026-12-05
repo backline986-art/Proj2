@@ -28,11 +28,11 @@ import { adoptedNecEdition, necEditionRequirements, NEC_EDITION_REQUIREMENTS } f
 import { moduleLevelElectronicsEquipment, type ModuleLevelElectronicsEvidence } from "./moduleLevelElectronics";
 import { designText, mountKind, type MountKind } from "./mountKind";
 import { readBallastedRacking } from "./ballastRacking";
+import { INTAKE_STRUCTURE_SOURCE, readStructureFields } from "./structureTypeField";
 import { microEvidenceSupersededIn } from "./normalize";
 import { engineerSealStates, stateName } from "./engineerSeal";
 import { readPlanFraming } from "./planFraming";
 import { describeQuotes, describeSnowLabelIssue, planSheets, readDeckMount, readSnowLabels, type PlanSheet, type SheetQuote } from "./planAttachmentRead";
-import { INTAKE_STRUCTURE_SOURCE, readStructureFields } from "./structureTypeField";
 import { readNecEditionCitations, readOtherMethodItems, readRapidShutdownStatements, readServiceLocationConflicts, readSupplySideDisconnectRating } from "./planConsistency";
 import type { JobScope } from "../../shared/src/types";
 import { scopeHasNewPv } from "./jobScope";

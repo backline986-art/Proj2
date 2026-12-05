@@ -183,6 +183,20 @@ check("UNCHANGED: a numeric screen breach alone is engineered with no design rea
   assert.equal(r.designReasons, undefined, "absent, so a resolution with no design reason is byte-identical to before");
   assert.equal(r.engineeredByDesignOnly, undefined);
 });
+check("UNCHANGED: the jurisdiction's CONFIRMED any-size stamp rule still holds a stated manufactured home (never lowered to an advisory)", () => {
+  const p = project(MH);
+  const confirmed = resolveStampRequirement(p, { stampThresholdKwDc: 0, stampThresholdConfirmed: true, jurisdictionLabel: "City of Testport" });
+  assert.equal(confirmed.required, true);
+  assert.equal(confirmed.waivable, false);
+  assert.equal(confirmed.source, "jurisdiction_threshold");
+  const above = resolveStampRequirement(p, { stampThresholdKwDc: 5, stampThresholdConfirmed: true });
+  assert.equal(above.waivable, false, "6 kW > a confirmed 5 kW threshold");
+  assert.equal(requiredDocuments(p, { application: APP, stampThresholdKwDc: 0, stampThresholdConfirmed: true }).find((d) => d.docType === "structural_letter")?.blocking, true);
+  // An UNCONFIRMED note beside it stays an advisory, and says the design reason.
+  const note = resolveStampRequirement(p, { stampThresholdKwDc: 0 });
+  assert.equal(note.waivable, true);
+  assert.match(note.reason, /design needs engineering/);
+});
 check("MUST EXCLUDE: a stated manufactured home with a tile roof outside a split jurisdiction raises no outside-row stamp HOLD", () => {
   const fs = evaluateDesignCodeFindings(project({ ...MH, roofMaterial: "Concrete tile", tileAttachmentMethod: "tile hook" }, "WA"), null);
   assert.ok(!fs.some((f) => f.id === "city.struct.tile-stamped-engineering-missing"), ids(fs).join(","));
