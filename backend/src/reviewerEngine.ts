@@ -18,6 +18,8 @@ import { sourceHostOf } from "../../shared/src/officialSource";
 import { resolvePermitPath, resolveStampRequirement, hasStampedStructuralEvidence } from "./permitPath";
 import { evaluatePermitPrecedentFindings } from "./permitPrecedents";
 import { citeStateSealRule, statePrescriptiveFindings } from "./stateRules";
+import { sealCoverageFinding } from "./sealCoverage";
+import type { SealPageValue } from "./planSetImageReads";
 import type { EffectiveCodeContext } from "./codeProfiles";
 import type { ParcelJurisdictionReading } from "./parcelJurisdiction";
 import { inverterSettingsByStandingAnswer, type CecUl1741SbAnswer } from "./cecEquipment";
@@ -158,6 +160,9 @@ export function buildReviewerReport(
      *  filing (a note), not a blocker. undefined = not read here: an unknown is not reassurance, so a
      *  missing one stays today's blocker (held on the utility filing only, gateScope). */
     billOnFile?: boolean;
+    /** What the image read of THIS job's stored plan set saw in each page's seal block
+     *  (planSetImageReads.sealPageReads, #488). undefined / {} = no such read: nothing is said. */
+    sealPageReads?: Record<string, SealPageValue>;
   } = {},
 ): ReviewerReport {
   const profile = findAhjProcessProfile(project);
@@ -206,6 +211,10 @@ export function buildReviewerReport(
   addProfileFindings(project, profile, findings, opts.uploadedDocTypes ?? []);
   addParcelJurisdictionFindings(project, profile, opts.parcelJurisdiction, findings);
   addPermitPathFindings(project, findings);
+  // Seal coverage page by page (#488), from the stored image read of each page's seal block. An
+  // unread page is never an unsealed one; no read, no finding.
+  const sealFinding = sealCoverageFinding(opts.sealPageReads ?? {}, { stampRequired: resolvePermitPath(project).needsEngineeredDocs });
+  if (sealFinding) findings.push(sealFinding);
   addInstallerCallouts(project, profile, findings);
 
   // Deduplicate findings. Two subsystems independently check the same topics with
