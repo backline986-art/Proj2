@@ -6548,11 +6548,15 @@ export async function getReviewerReportWithVision(db: AppDb, projectId: string):
   // already been applied. Cached verdicts are read back inside the pass, so nothing is re-bought.
   const report = buildReviewerReportFor(db, getProjectDetail(db, projectId).project);
   const { createLLMProvider } = await import("./llm");
-  const { applyVisionToReviewerReport } = await import("./reviewerVision");
+  const { applyVisionToReviewerReport, planSetIdentity } = await import("./reviewerVision");
   const llm = createLLMProvider();
   const enriched = await applyVisionToReviewerReport(db, llm, report);
   const upgraded = enriched.findings.filter((f) => f.visionVerification?.checked).length;
+  // NO PLAN SET IS SAID, never papered over with another PDF (#414): the pass looked at nothing, and
+  // the row says why. (The gate's own plan-set-absent row holds Stage; this is the vision pass's word.)
+  const noPlanSet = planSetIdentity(db, projectId) === "none";
   addAuditLog(db, projectId, "system", "ahj reviewer gate", "reviewer_report.vision_pass", {
+    ...(noPlanSet ? { planSet: "none", note: "No plan set on this project: the vision pass inspected nothing." } : {}),
     visionChecks: upgraded,
     blockerCount: enriched.findings.filter((item) => item.severity === "blocker").length,
     warningCount: enriched.findings.filter((item) => item.severity === "warning").length,
