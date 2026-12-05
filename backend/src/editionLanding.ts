@@ -27,7 +27,8 @@
 import type { CodeEdition, CodeFamily, CodeFamilyAdoptionModel } from "../../shared/src/types";
 import { landingTierFor, quoteText, sourceHostOf } from "../../shared/src/officialSource";
 import { codeFamilyOf, modelBaseOf } from "./codeFamilies";
-import { isAgencyOwnUrl, STATE_NAMES } from "./permitPlatformCatalog";
+import { isAgencyOwnDomain, isAgencyOwnUrl, STATE_NAMES, stateCodeOfLabel } from "./permitPlatformCatalog";
+import { registrableDomain } from "../../shared/src/registrableDomain";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v == null ? "" : String(v)).trim();
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -164,6 +165,47 @@ function quoteNamesAhj(quote: string, ahj: string): boolean {
   return !type || new RegExp(`\\b${type}\\b`, "i").test(q);
 }
 
+const bareHost = (h: string) => str(h).toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
+
+/** `host` is the recorded `own` host or a host under it; or the recorded host sits under `host` and
+ *  `host` is a government root that is its own jurisdiction (permits.cityx.gov recorded, cityx.gov read).
+ *  Never a shared suffix: <st>.us, <state>.gov and a hosting vendor's domain cover many jurisdictions. */
+function hostIsUnder(host: string, own: string): boolean {
+  const h = bareHost(host), o = bareHost(own);
+  if (!h || !o || !o.includes(".")) return false;
+  if (h === o || h.endsWith(`.${o}`)) return !isSharedSuffix(o);
+  return o.endsWith(`.${h}`) && /\.(?:gov|mil|us)$/.test(h) && !isSharedSuffix(h) && registrableDomain(h) === h;
+}
+
+/** A suffix many jurisdictions share: "tx.us", "state.tx.us", "utah.gov", "texas.gov". */
+function isSharedSuffix(h: string): boolean {
+  const labels = bareHost(h).split(".");
+  if (/^(?:state\.)?[a-z]{2}\.us$/.test(labels.join("."))) return true;
+  return labels.length === 2 && /^(?:gov|mil)$/.test(labels[1]) && !!stateCodeOfLabel(labels[0]);
+}
+
+/**
+ * A HOST NAMED FOR THE AHJ IS BOUND TO ITS STATE when the host itself says the state: a locality under
+ * the state's .us (ci.<name>.tx.us) or the state's .gov (<name>.utah.gov), or a name label carrying the
+ * state's letters or name next to the AHJ's ("<name>tx.gov", "<name>texas.gov", "tx<name>.org").
+ */
+function hostBoundToState(host: string, ahj: string, st: string): boolean {
+  const h = bareHost(host);
+  if (!h || !st) return false;
+  const us = /\.([a-z]{2})\.us$/.exec(h);
+  if (us) return us[1] === st;
+  const reg = registrableDomain(h);
+  const regLabels = reg.split(".");
+  if (regLabels.length === 2 && /^(?:gov|mil)$/.test(regLabels[1]) && stateCodeOfLabel(regLabels[0])) return stateCodeOfLabel(regLabels[0]) === st && h.split(".").length > 2;
+  const label = regLabels[0].replace(/-/g, "");
+  for (const s of [st, (STATE_NAMES[st] ?? "").replace(/ /g, "")].filter(Boolean)) {
+    if (label.length <= s.length) continue;
+    if (label.endsWith(s) && isAgencyOwnDomain(`${label.slice(0, -s.length)}.gov`, [ahj], st)) return true;
+    if (label.startsWith(s) && isAgencyOwnDomain(`${label.slice(s.length)}.gov`, [ahj], st)) return true;
+  }
+  return false;
+}
+
 /**
  * IS THIS PAGE ABOUT THE JURISDICTION WHOSE ROW THE EDITION LANDS ON? (design round 3, recheck 3)
  *   a state row:  the state's own government domain (isAgencyOwnUrl with the state's name);
@@ -181,9 +223,18 @@ export function editionSourceFitsJurisdiction(sourceUrl: string, quote: string, 
   const stateOwn = !!stateName && isAgencyOwnUrl(sourceUrl, [stateName], st);
   const ahj = str(j.ahj);
   if (!ahj) return stateOwn ? { fits: true, reason: `${host} is ${stateName}'s own domain` } : { fits: false, reason: `${host} is not ${stateName || "the state"}'s own domain` };
-  const siteOf = (h: string) => h.toLowerCase().replace(/^www\./, "").split(".").slice(-2).join(".");
-  if ((j.ownHosts ?? []).some((h) => siteOf(h) === siteOf(host))) return { fits: true, reason: `${host} is recorded as ${ahj}'s own domain` };
-  if (isAgencyOwnUrl(sourceUrl, [ahj], st)) return { fits: true, reason: `${host} is ${ahj}'s own domain` };
+  const named = isAgencyOwnUrl(sourceUrl, [ahj], st);
+  // A host recorded as the AHJ's own: THAT host (or one under it), never its whole state's suffix —
+  // ci.<neighbour>.tx.us and <neighbour>.utah.gov are other jurisdictions (review of #594). A state
+  // agency's page recorded for the AHJ (a verified lookup pointing at a state board) still has to name
+  // the AHJ or say statewide, below.
+  if ((!stateOwn || named) && (j.ownHosts ?? []).some((h) => hostIsUnder(host, h))) return { fits: true, reason: `${host} is recorded as ${ahj}'s own domain` };
+  // A domain NAMED for the AHJ counts only when it is bound to the AHJ's state: cityofportland.gov is
+  // a Portland, but not which state's (review of #594). Unbound, it needs a recorded own host.
+  if (named) {
+    if (hostBoundToState(host, ahj, st)) return { fits: true, reason: `${host} is ${ahj}'s own domain` };
+    if (!stateOwn) return { fits: false, reason: `${host} is named for ${ahj} but nothing in it binds it to ${stateName || "its state"} (a same-name place elsewhere shares the name), and it is not recorded as ${ahj}'s own` };
+  }
   if (stateOwn) {
     if (quoteNamesAhj(quote, ahj)) return { fits: true, reason: `${host} is ${stateName}'s own domain and the quote names ${ahj}` };
     const statewideFamily = j.familyModel === "statewide_uniform" || j.familyModel === "statewide_minimum_local_amend";
