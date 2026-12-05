@@ -20,7 +20,7 @@
 // Reads the job's fields and the package's own words; no model call, nothing logged (rule 2 untouched).
 // ===========================================================================
 import type { CodeReference, ProjectRecord, ReviewerFinding, UtilityApplicationRequirement, UtilityRequirementList } from "../../shared/src/types";
-import { requirementHoldNote, requirementMayBlock } from "./utilityRequirements";
+import { placardWordingsOf, requirementHoldNote, requirementMayBlock } from "./utilityRequirements";
 import { sourceHostOf } from "../../shared/src/officialSource";
 import { interconnectionKind } from "./pvOutputOcpd";
 
@@ -33,6 +33,18 @@ const RINGLESS = /\bringless\b/i;
 const DISTANCE_NEAR_DISCONNECT = /disconnect[^.\n]{0,80}?\b(?:within|max(?:imum)?(?:\s+of)?|at|approx(?:imately)?\.?)?\s*(\d{1,3}(?:\.\d+)?)\s*(?:'|ft\b|feet\b|foot\b)[^.\n]{0,40}?\bmeter\b|\bmeter\b[^.\n]{0,40}?\b(\d{1,3}(?:\.\d+)?)\s*(?:'|ft\b|feet\b|foot\b)[^.\n]{0,60}?disconnect/i;
 const SITE_PHOTO_DOC_TYPES = new Set(["site_photo", "roof_photo", "photo"]);
 const SITE_PHOTO_WORDS = /\bsite\s+photos?\b|\bphotos?\s+of\s+the\s+(?:site|install(?:ation)?|equipment|array|system)\b|\bequipment\s+photos?\b/i;
+
+/** Letters and digits only, upper-cased, single-spaced: how placard wording is compared. */
+const normalizeWords = (s: string): string => ` ${str(s).toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim()} `;
+/** A placard material a utility's sentence names, and the same on the package's sheets. */
+const MATERIAL_IN_QUOTE = /\b(?:engraved|phenolic|metal(?:lic)?|embossed|aluminum|stainless(?:\s+steel)?|riveted|plastic)\b/i;
+const MATERIAL_WORD = String.raw`(?:ENGRAV(?:ED|ING)|PHENOLIC|METAL(?:LIC)?|EMBOSS(?:ED)?|ALUMINUM|STAINLESS|RIVET(?:ED)?|PLASTIC)`;
+const LABEL_WORD = String.raw`(?:LABEL(?:S|ED|ING)?|PLACARDS?|SIGN(?:S|AGE)?|TAGS?|PLAQUES?)`;
+/** A placard material said of a label: the material word within a few words of a label word. */
+const MATERIAL_BY_LABEL = new RegExp(String.raw`\b${MATERIAL_WORD}\b[^.;]{0,60}?\b${LABEL_WORD}\b|\b${LABEL_WORD}\b[^.;]{0,60}?\b${MATERIAL_WORD}\b`, "i");
+/** A label sheet with readable label text. */
+const LABEL_PAGE = /\b(?:LABELS?|PLACARDS?|SIGNAGE)\b/i;
+const LABEL_TEXT = /\b(?:WARNING|CAUTION|DANGER)\b/i;
 
 /** The distance in feet the package states between the disconnect and the meter, or null. */
 export function statedDisconnectDistanceFt(text: string): number | null {
@@ -199,6 +211,42 @@ export function interconnectionRuleFindings(
           `${u} site / equipment photos missing`,
           `${u}'s application asks for photos of the site / equipment; none are on the job.${uncitedNote(item)}`,
           `Add the site and equipment photos ${u} asks for to the application package.`, refs, ["Site / equipment photos"]));
+        break;
+      }
+      case "placard_wording": {
+        // THE UTILITY'S PLACARD WORDS (#491): the wording its own sentence quotes, looked for in the
+        // package's words (letters and digits only, so line breaks and punctuation on a label sheet do not
+        // matter). A material the sentence names (engraved, phenolic, metal...) is asked too, read only on
+        // the label sheets and only beside a label word (a "STAINLESS" bolt or an "ALUMINUM" rail on the
+        // racking sheet is not a placard). WARNS only.
+        // UNREAD IS NOT ABSENT: "missing" is said only when a label sheet with readable label text is in
+        // the package (a page naming labels / placards that carries WARNING / CAUTION / DANGER text). A
+        // set whose label sheet is a picture gets a note that the wording could not be checked.
+        const wordings = placardWordingsOf(item.quote);
+        if (!wordings.length) break;
+        const labelPages = str(packageText).split(/\n/).filter((p) => LABEL_PAGE.test(p) && LABEL_TEXT.test(p));
+        if (!labelPages.length) {
+          if (normalizeWords(packageText).includes(normalizeWords(wordings[0]))) break;
+          out.push(make("reviewer.utility.placard-wording-missing", "callout",
+            `${u}'s required placard wording could not be checked`,
+            `${u}'s rule asks for a placard reading ${wordings.map((w) => `"${w}"`).join(", ")}. No label sheet with readable text was found in the package (it may be a picture), so the wording could not be read.`,
+            `Confirm the label sheet carries ${u}'s placard wording ${wordings.map((w) => `"${w}"`).join(", ")}.`, refs, ["Label sheet with the utility's placard wording"]));
+          break;
+        }
+        const text = normalizeWords(packageText);
+        const missing = wordings.filter((w) => !text.includes(normalizeWords(w)));
+        const material = MATERIAL_IN_QUOTE.exec(item.quote)?.[0] ?? "";
+        const materialMissing = material !== "" && !labelPages.some((p) => MATERIAL_BY_LABEL.test(p));
+        if (!missing.length && !materialMissing) break;
+        const similar = /\bor\s+(?:similar|equivalent)\b/i.test(item.quote) ? " (or wording it accepts as similar)" : "";
+        const parts = [
+          missing.length ? `no sheet carries the wording ${missing.map((w) => `"${w}"`).join(", ")}${similar}` : "",
+          materialMissing ? `no sheet says the placards are ${material.toLowerCase()}` : "",
+        ].filter(Boolean);
+        out.push(make("reviewer.utility.placard-wording-missing", "warning",
+          `${u}'s required placard ${missing.length ? "wording" : "material"} not on the label sheet`,
+          `${u}'s rule asks for a placard${material ? ` (${material.toLowerCase()})` : ""} reading ${wordings.map((w) => `"${w}"`).join(", ")}; ${parts.join(", and ")}.${uncitedNote(item)}`,
+          `Add ${u}'s placard${missing.length ? ` ${missing.map((w) => `"${w}"`).join(", ")}` : ""} to the label sheet, where ${u} puts it (the meter, the AC disconnect)${material ? `, noted as ${material.toLowerCase()}` : ""}.`, refs, ["Label sheet with the utility's placard wording"]));
         break;
       }
       default:
