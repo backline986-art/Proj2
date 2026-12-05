@@ -120,6 +120,9 @@ export function buildReviewerReport(
     uploadedDocTypes?: string[];
     /** Per-document text for the design-criteria rules (one source per document). */
     documentTexts?: DesignTextSource[];
+    /** Each document's stored reading-order text (#351): read only by the electrical sizing and
+     *  wire-table readers, never by another rule or a prompt builder. */
+    layoutDocumentTexts?: DesignTextSource[];
     /** A filed state PV worksheet read by position + upload times (pvWorksheetGate). */
     pvWorksheet?: PvWorksheetGateInput;
     /** A named person's standing confirmation that a `structural` document is the engineer's
@@ -184,7 +187,7 @@ export function buildReviewerReport(
   // Valuation, homeowner email/phone and company assignment feed the portal APPLICATION; the
   // standalone gate files nothing and its form has none of those fields.
   if (!standalone) addSubmittalDataFindings(project, findings);
-  findings.push(...evaluateDesignCodeFindings(project, profile, opts.codeContext, opts.uploadedDocTypes ?? [], opts.documentTexts ?? [], opts.structuralCertification ?? null, scope, opts.filedAt ?? undefined));
+  findings.push(...evaluateDesignCodeFindings(project, profile, opts.codeContext, opts.uploadedDocTypes ?? [], opts.documentTexts ?? [], opts.structuralCertification ?? null, scope, opts.filedAt ?? undefined, opts.layoutDocumentTexts ?? []));
   // The state's own cited rules (#595 PR2): refuse a prescriptive filing the rules send engineered,
   // name the reasons, and cite the state's seal rule on an out-of-state seal.
   if (opts.stateRules?.length) {
@@ -697,11 +700,11 @@ export function borrowedTopicEvidence(
   return { evidenceFound, evidenceStatus: evidenceStatusOut };
 }
 
-// Why a check record could not run, in the evidence label (#416): "not on the plans" only when the
-// input was searched for and is absent, never for a value the parse read and withheld or a table the
-// reader could not parse.
+// Why a check record could not run, in the evidence label (#416, #349): "not found in the plan text"
+// when the input was searched for and not found (the sheets may still state it), never for a value
+// the parse read and withheld or a table the reader could not parse.
 const NOT_CHECKED_LABEL: Record<NonNullable<ReviewerFinding["notCheckedReason"]>, string> = {
-  not_on_plans: "Input not on the plans",
+  not_on_plans: "Input not found in the plan text",
   unconfirmed: "Input read, waiting for a person to confirm",
   unreadable: "Input could not be read",
 };
@@ -862,7 +865,7 @@ export function renderReviewerReportHtml(project: ProjectRecord, report: Reviewe
     ${report.findings.some(isCheckRecord) ? `
     <section class="summary">
       <h2>Checks Run</h2>
-      <p class="meta">What the measured rules checked: passed with the arithmetic, or not checked and why (an input not on the plans, read but waiting for a person, or found but not readable). Display only; none of these is a correction.</p>
+      <p class="meta">What the measured rules checked: passed with the arithmetic, or not checked and why (an input not found in the plan text, read but waiting for a person, or found but not readable). Display only; none of these is a correction.</p>
       <ul>${report.findings.filter(isCheckRecord).map((f) => `<li><strong>${f.checkOutcome === "passed" ? "Passed" : "Not checked"} — ${esc(f.title)}:</strong> ${esc(f.message)}${f.ruleBasis ? ` <span>(${esc(f.ruleBasis.label)})</span>` : ""}</li>`).join("")}</ul>
     </section>` : ""}
     ${report.installerCallouts.length ? `
