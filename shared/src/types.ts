@@ -3288,6 +3288,37 @@ export interface ReviewerReport {
   findings: ReviewerFinding[];
   installerCallouts: ReviewerFinding[];
   finalSubmitGate: FinalSubmitGate;
+  /** #510 S0, SHADOW ONLY: what the check-policy table (backend/data/reference-check-policy.json,
+   *  checkPolicy.decideSeverity) would make of each finding, beside the live severity. Measurement
+   *  only: no gate, refusal, count or fingerprint reads it. Absent when not computed. */
+  policyShadow?: PolicyShadow;
+}
+
+/** #510 policy severities: hold = may stop the job, warn = a plan finding, note = information. */
+export type PolicySeverity = "hold" | "warn" | "note";
+export type PolicyLane = "plan" | "todo" | "outside";
+
+/** One finding where the policy table and the live gate disagree, or whose id has no row. */
+export interface PolicyShadowEntry {
+  findingId: string;
+  /** The table row the id resolved to (by id, alias or prefix); null = unmapped. */
+  rowId: string | null;
+  /** The rule's own severity, before any vision relax or named-staff override. */
+  live: PolicySeverity;
+  policy: PolicySeverity;
+  lane: PolicyLane;
+  /** Which rule of the #510 design decided (R0..R10). */
+  rule: string;
+  reason: string;
+}
+
+export interface PolicyShadow {
+  rowVersion: string;
+  /** Findings the shadow judged (check records and passes are skipped). */
+  judged: number;
+  disagreements: PolicyShadowEntry[];
+  /** Finding ids with no row (R1: returned unchanged, never lowered). */
+  unmapped: string[];
 }
 
 /** The pre-submittal correction notice (#148): the reviewer report re-read as the AHJ's own
