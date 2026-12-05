@@ -54,7 +54,7 @@ import fs from "node:fs";
 import type { AttachedReadingSummary, ParseReviewRecord, ParserExtractionResponse, ParserPayload } from "../../shared/src/types";
 import { addAuditLog } from "./audit";
 import type { AppDb } from "./db";
-import { INTAKE_SOURCE, newestFieldWrites, recordableFields, stampIntakeReadDocuments, type FieldWrite } from "./fieldHistory";
+import { INTAKE_SOURCE, newestFieldWrites, recordableFields, type FieldWrite } from "./fieldHistory";
 import { text } from "./json";
 import { logger } from "./logger";
 import { CANONICAL_ALIAS_SOURCES, fieldAliases } from "./normalize";
@@ -369,12 +369,9 @@ export function finishDropRead(db: AppDb, projectId: string, read: DropRead, inp
     }
     return textDocs.length === 1 ? textDocs[0] : undefined;
   };
-  if (!input.attached) {
-    try { stampIntakeReadDocuments(db, projectId, documentFor); } catch (err) {
-      logger.warn("attached-reading", `intake's readings were not marked with their documents for project ${projectId}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    return null;
-  }
+  // A new job: intake's own baseline rows are left as they are. Their note is the derivation mark
+  // (#445: "derived from busRating"), and an empty one means "this field's own read".
+  if (!input.attached) return null;
   // The review of the new set is the chain's (reviewOwedOnPlanSet): the door queues it after the files
   // are on the job, so the set is split and QC re-judges it first.
   return saveAttachedReading(db, projectId, {

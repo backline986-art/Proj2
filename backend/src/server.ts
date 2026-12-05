@@ -2129,7 +2129,7 @@ app.get("/api/projects/:id/field-history", (req, res) => {
   const fields = projectFieldHistory(db, String(req.params.id));
   // WHICH FILE EACH READING CAME FROM (#483): the history names documents by id; their file names are
   // read from the job's own documents here (a document since deleted has no name to show).
-  const cited = new Set(fields.flatMap((f) => [f.intakeDocumentId, ...f.changes.map((c) => c.documentId)]).filter(Boolean) as string[]);
+  const cited = new Set(fields.flatMap((f) => f.changes.map((c) => c.documentId)).filter(Boolean) as string[]);
   const documents = Object.fromEntries(listProjectDocuments(db, String(req.params.id)).filter((d) => cited.has(d.id)).map((d) => [d.id, d.originalFilename]));
   res.json({ fields, documents });
 });

@@ -95,24 +95,6 @@ export function recordIntakeRead(db: AppDb, projectId: string, snapshot: Record<
 }
 
 /**
- * Name the document each of intake's readings came from (#483). The baseline is written when the job
- * is created, before its files are on it, so the door calls this once they are. Only rows that name
- * no document yet; a field the read gave no source for stays unmarked. Returns the rows marked.
- */
-export function stampIntakeReadDocuments(db: AppDb, projectId: string, documentFor: (field: string) => string | undefined): number {
-  const rows = db.query<{ id: string; field_name: string }>(
-    "SELECT id, field_name FROM extracted_fields WHERE project_id = ? AND source_method = ? AND notes = ''", [projectId, INTAKE_SOURCE]);
-  let n = 0;
-  for (const r of rows) {
-    const note = documentNote(documentFor(String(r.field_name)));
-    if (!note) continue;
-    db.run("UPDATE extracted_fields SET notes = ? WHERE id = ?", [note, String(r.id)]);
-    n++;
-  }
-  return n;
-}
-
-/**
  * One row per field whose value differs between `before` and `after` (a field cleared is a change to
  * ""). Returns the changed field names, sorted — never their values (the audit row carries these).
  */
@@ -181,8 +163,6 @@ export type FieldHistory = {
   field: string;
   /** What intake read; null when intake read nothing for it (or the project predates the record). */
   intakeValue: string | null;
-  /** The project document intake read it from, when the read said (#483). */
-  intakeDocumentId: string | null;
   /** The value after the last recorded change (or intake's read when nothing changed it). */
   currentValue: string;
   /** Later changes, oldest first. Repeats of the same value (pre-v92 full re-writes) are folded out. */
@@ -213,11 +193,10 @@ export function projectFieldHistory(db: AppDb, projectId: string): FieldHistory[
     const source = String(r.source_method ?? "");
     let h = byField.get(field);
     if (!h) {
-      h = { field, intakeValue: null, intakeDocumentId: null, currentValue: "", changes: [], changedByPerson: false, derivedFrom: null };
+      h = { field, intakeValue: null, currentValue: "", changes: [], changedByPerson: false, derivedFrom: null };
       byField.set(field, h);
       if (INTAKE_SOURCES.has(source)) {
         h.intakeValue = value;
-        h.intakeDocumentId = documentOfNote(r.notes);
         h.currentValue = value;
         h.derivedFrom = derivedSourceOf(r.notes);
         continue;
