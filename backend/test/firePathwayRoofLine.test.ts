@@ -85,7 +85,7 @@ await check("MUST PASS: a fire setback along the ridge is the ridge setback; one
 });
 await check("MUST EXCLUDE: a site-plan walkway beside a garage, shed or driveway is not a roof pathway", () => {
   assert.deepEqual(read("WALKWAY TO GARAGE 2'-6\""), []);
-  assert.deepEqual(read("SHED WALKWAY 1'-4\""), []);
+  assert.deepEqual(read("WALKWAY ALONG FENCE 3'-0\""), []);
   assert.deepEqual(read("CONCRETE WALKWAY 3'-0\" TO DRIVEWAY"), []);
 });
 await check("MUST PASS: a roof walkway or a fire walkway still reads as a pathway", () => {
@@ -93,9 +93,15 @@ await check("MUST PASS: a roof walkway or a fire walkway still reads as a pathwa
   assert.deepEqual(read('36" FIRE ACCESS PATHWAY'), ["pathwayWidth=36"]);
   assert.deepEqual(read('36" WALKWAY'), ["pathwayWidth=36"]);
 });
+await check("MUST PASS: a pathway on the street or driveway side of the roof is the code's own placement, not ground", () => {
+  assert.deepEqual(read('36" PATHWAY ON STREET SIDE OF ROOF'), ["pathwayWidth=36"]);
+  assert.deepEqual(read('36" PATHWAY - DRIVEWAY SIDE'), ["pathwayWidth=36"]);
+  assert.deepEqual(read('36" WALKWAY ON STREET SIDE'), ["pathwayWidth=36"]);
+  assert.deepEqual(read("Provide one 36-inch pathway on the street or driveway side of the roof."), ["pathwayWidth=36"]);
+});
 await check("MUST PASS: a value whose noun is a bare SETBACK is a setback, not the pathway word after it", () => {
-  assert.deepEqual(read('12" SETBACKS WITH FIRE PATHWAY'), ["fireSetback=12"]);
-  assert.deepEqual(read('18" SETBACKS/PATHWAYS'), ["fireSetback=18"]);
+  assert.deepEqual(read('12" SETBACKS INCLUDING FIRE PATHWAYS'), ["fireSetback=12"]);
+  assert.deepEqual(read('24" SETBACKS / ACCESS PATHWAYS'), ["fireSetback=24"]);
   assert.deepEqual(read('18" SETBACKS AT RIDGES'), ["ridgeSetback=18"], "a setback at the ridge is still the ridge's");
 });
 
@@ -122,7 +128,7 @@ await check("MUST EXCLUDE: the split form text extraction makes (\"FIRE SETBAC\"
   assert.ok(get(list, UNMEASURED));
 });
 await check("MUST EXCLUDE: a site walkway and a setback with a pathway word raise no short-pathway warning", () => {
-  const list = run("SITE PLAN: WALKWAY TO GARAGE 2'-6\". ROOF PLAN: 12\" SETBACKS WITH FIRE PATHWAY.");
+  const list = run("SITE PLAN: WALKWAY TO GARAGE 2'-6\". ROOF PLAN: 12\" SETBACKS INCLUDING FIRE PATHWAYS.");
   assert.equal(get(list, BELOW), undefined, get(list, BELOW)?.message);
 });
 await check("MUST PASS: a labelled eave-to-ridge pathway and a ridge setback that meet the rule — a pass, nothing raised", () => {
@@ -152,6 +158,9 @@ await check("MUST PASS: the finding's rule basis no longer names IRC R324.6 as t
   assert.ok(f, "a short labelled pathway is still measured");
   assert.equal(f!.severity, "warning", "a model-code line never blocks");
   assert.match(f!.ruleBasis?.source ?? "", /^model-code default \(IRC 2021 R324\.6\); ZRSC 2023's own pathway section is not on file$/);
+  const cite = f!.codeReferences[0];
+  assert.match(cite.adoptionScope ?? "", /adopts ZRSC 2023, built on the model code; this is the model code's section number/);
+  assert.match(cite.note ?? "", /^ZRSC 2023's own pathway section is not on file\. Confirm against it\./);
 });
 await check("MUST EXCLUDE: the model code adopted directly — wording unchanged", () => {
   const sources = ridgeAndPath(modelState());
@@ -159,6 +168,7 @@ await check("MUST EXCLUDE: the model code adopted directly — wording unchanged
   assert.ok(sources.every((s) => !/own pathway section/.test(s)));
   const f = get(run('18" FIRE ACCESS PATHWAY. 36" SETBACK FROM RIDGE.'), BELOW);
   assert.equal(f?.ruleBasis?.source, "IRC 2021 R324.6 default");
+  assert.doesNotMatch(f!.codeReferences[0].note ?? "", /own pathway section/);
 });
 await check("MUST EXCLUDE: the state code with the jurisdiction's own pathway rule on file — the rule decides, no default wording", () => {
   const ctx = stateCodeState({ fireSetbacks: [{ id: "fire-1", description: "Minimum 36-inch fire access pathways; arrays set back 18 inches from the ridge." }] });

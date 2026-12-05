@@ -64,7 +64,7 @@ import { COVERAGE_LIMIT_PCT, COVERAGE_LIMIT_SPRINKLERED_PCT, describePolicy, pol
 import { makeRuleBasis, weakestRuleBasis } from "../../shared/src/ruleBasis";
 import type { ReviewerRuleBasis } from "../../shared/src/types";
 import { notCheckedRecord, passRecord } from "./checkRecords";
-import { codeFamilyOf, editionsInEffect, type EditionsInEffect } from "./codeFamilies";
+import { codeFamilyOf, editionsInEffect, modelBaseOf, type EditionsInEffect } from "./codeFamilies";
 
 export interface DesignTextSource {
   label: string;
@@ -1886,13 +1886,15 @@ const ROOF_DIM_WINDOW = 60;
  *  RIDGE", "36\" FIRE SETBACK ALONG RAKES", "18\" FIRE SETBACK EACH SIDE OF HIP" (#514: the line a
  *  label sits on decides what it is; a rake or hip label is never the ridge's or the pathway's). */
 const FIRE_LABEL_NAMES_LINE = /^\s*(?:(?:from|of|to|at|along|on|@)\s+(?:the\s+|each\s+|both\s+|all\s+)?|(?:on\s+)?(?:each|both)\s+sides?\s+of\s+(?:the\s+)?)(?:ridges?|eaves?|rakes?|hips?|valleys?|gutters?|edges?|(?:property|lot)\s+lines?)\b/i;
-/** A value whose own noun is a bare SETBACK / CLEARANCE ("12\" SETBACKS WITH FIRE PATHWAY",
- *  "18\" SETBACKS/PATHWAYS"): a setback that names no roof line, not a pathway's width (#514). */
+/** A value whose own noun is a bare SETBACK / CLEARANCE ("12\" SETBACKS INCLUDING FIRE PATHWAYS",
+ *  "24\" SETBACKS / ACCESS PATHWAYS"): a setback that names no roof line, not a pathway's width (#514). */
 const SETBACK_NOUN_AFTER = /^\s*(?:set\s*-?\s*backs?|clearances?)\b/i;
 /** A walkway or path on the SITE plan (to a garage, a shed, a driveway): ground, not a roof pathway
  *  (#514: a site-plan walkway dimension was read as a short fire pathway on an approved plan). */
-const GROUND_FEATURE = /\b(?:garages?|sheds?|(?<!roof\s)decks?|fences?|drive\s?ways?|side\s?walks?|patios?|porch(?:es)?|yards?|lawns?|gates?|concrete|landscap\w*|pools?|street|curbs?|front\s+doors?)\b/i;
-const BARE_PATH_LABEL = /^(?:path(?:way)?s?|walkways?)$/i;
+// Never "street" or "driveway": the code places a pathway on the street or driveway side of the roof.
+const GROUND_FEATURE = /\b(?:garages?|sheds?|(?<!roof\s)decks?|fences?|side\s?walks?|patios?|porch(?:es)?|yards?|lawns?|gates?|concrete|landscap\w*|pools?|front\s+doors?)\b/i;
+/** Only a bare "WALKWAY" / "PATH" is ever a site feature; a "PATHWAY" is the roof's. */
+const BARE_PATH_LABEL = /^(?:paths?|walkways?)$/i;
 
 /** One fire access dimension a text states: where, which, how many inches. */
 export interface ReadRoofPlanDimension {
@@ -1952,7 +1954,7 @@ export function readRoofPlanDimensions(text: string): ReadRoofPlanDimension[] {
       if (!best || dist < best.dist) best = { kind, dist, start, end };
     }
     if (!best || best.kind === "other") continue;
-    // "12\" SETBACKS WITH FIRE PATHWAY": the value's own noun is the setback; the pathway word after
+    // "12\" SETBACKS INCLUDING FIRE PATHWAYS": the value's own noun is the setback; the pathway word after
     // it does not make it a pathway width. It reads as a setback that names no roof line.
     if (best.kind === "path" && best.start >= v.end && SETBACK_NOUN_AFTER.test(src.slice(v.end, best.start))) best = { ...best, kind: "fire" };
     out.push({
@@ -1989,7 +1991,9 @@ function fireCodeEditionYear(ctx: EffectiveCodeContext): number | null {
   for (const family of ["IRC", "IFC"]) {
     for (const a of ctx.adoptedCodes ?? []) {
       const e = profileCodeEntry(a);
-      const year = Number(e.code === family ? e.edition : e.base?.code === family ? e.base.edition : "");
+      // #340: a state code's own `basedOn` ("2021 IRC") states its base year too (policyModelYear).
+      const basedOnYear = !MODEL_CODES.has(e.code) && !e.base && modelBaseOf(a) === family ? policyModelYear(a) : "";
+      const year = Number(e.code === family ? e.edition : e.base?.code === family ? e.base.edition : basedOnYear);
       if (year >= 2000 && year < 2100) return year;
     }
   }
@@ -2004,11 +2008,15 @@ function fireCodeEditionYear(ctx: EffectiveCodeContext): number | null {
  * first such entry ("XRSC 2023"), or null where the model code itself is adopted.
  */
 function stateCodeOverModelPathways(ctx: EffectiveCodeContext): string | null {
-  for (const a of ctx.adoptedCodes ?? []) {
-    const e = profileCodeEntry(a);
-    if (MODEL_CODES.has(e.code)) continue;
-    const base = e.base?.code ?? baseModelCode(e.code);
-    if (base === "IRC" || base === "IFC") return `${e.code} ${e.edition}`;
+  // The residential code first (R324.6 is its section), then a state fire code.
+  for (const model of ["IRC", "IFC"]) {
+    for (const a of ctx.adoptedCodes ?? []) {
+      const e = profileCodeEntry(a);
+      if (MODEL_CODES.has(e.code)) continue;
+      // The entry's stated basis first (codeFamilies.modelBaseOf, the one predicate for it), then the
+      // title's base and the state-code map.
+      if ((modelBaseOf(a) ?? e.base?.code) === model) return `${e.code} ${e.edition}`;
+    }
   }
   return null;
 }
@@ -2165,7 +2173,16 @@ function roofPlanBelowFinding(lines: RoofPlanBelowLine[], codeReferences: CodeRe
 }
 
 function roofPlanRef(ctx: EffectiveCodeContext): CodeReference {
-  return ref(ctx, "R324.6", "Roof access and pathways", "Fire access pathway widths and ridge setbacks for rooftop PV; the jurisdiction may amend them.");
+  const cited = ref(ctx, "R324.6", "Roof access and pathways", "Fire access pathway widths and ridge setbacks for rooftop PV; the jurisdiction may amend them.");
+  // #340: a state code built on the model, that the residential map does not cite under its own
+  // name: the IRC number is cited as the model's, never as the governing section.
+  const stateCode = stateCodeOverModelPathways(ctx);
+  if (!stateCode || cited.code.includes(stateCode.split(" ")[0])) return cited;
+  return {
+    ...cited,
+    adoptionScope: `${ctx.ahj || ctx.state || "This jurisdiction"} adopts ${stateCode}, built on the model code; this is the model code's section number.`,
+    note: `${stateCode}'s own pathway section is not on file. Confirm against it. ${cited.note}`.trim(),
+  };
 }
 
 /** #340/#514: how a requirement answered only by setbacks that name no roof line is titled and said. */
@@ -2179,8 +2196,9 @@ export const UNLABELLED_SETBACK_NOTE = "read from an unlabelled setback (no roof
  *     (fireSetback) say how far the array stays back but not from WHICH roof line, and a setback
  *     strip is not a pathway: two agencies rejected plans whose "36\" FIRE SETBACK" legend had passed
  *     here as the pathway, and on approved plans an 18 in setback legend warned as an 18 in pathway.
- *     The requirement stays not measured, saying it was read from an unlabelled setback (#340), and
- *     the sheet goes to the one vision measurement, which can see the line each label sits on.
+ *     The requirement stays not measured, saying it was read from an unlabelled setback (#340). When
+ *     nothing else was measured the sheet goes to the one vision measurement, which can see the line
+ *     each label sits on; when the other dimension was measured, a not-checked record says why.
  */
 export function resolveRoofPlanReadings(req: RoofPlanRequiredDimension, stated: StatedRoofPlanDimension[]): { below: StatedRoofPlanDimension[]; met: StatedRoofPlanDimension[]; unresolved: string } {
   const own = stated.filter((s) => s.kind === req.kind);
@@ -3057,7 +3075,7 @@ function statedBaseEdition(entry: { title?: string; notes?: string }, model: str
  * is missed. When the entry's own title names a non-model code of the entry's edition, the entry
  * IS that code, and the model code is its base (only where the title states one).
  */
-function profileCodeEntry(a: { code: string; edition: string; title?: string; notes?: string; basedOn?: string }): {
+function profileCodeEntry(a: { code: string; edition: string; title?: string; notes?: string }): {
   code: string; edition: string; label: string; base: { code: string; edition: string } | null;
 } {
   let code = normCodeToken(a.code);
@@ -3078,13 +3096,8 @@ function profileCodeEntry(a: { code: string; edition: string; title?: string; no
     }
   }
   // A base is read only for a state code, and only one consistent with the map ("(OSSC)" is none).
-  // The entry's own `basedOn` ("2021 IRC") states it too (#340): for a state code the map does not
-  // know, it names the model; for one it knows, it counts only where it names the same model.
-  const basedOn = String(a.basedOn ?? "");
-  const basedOnModel = /\bNFPA\s*70\b/i.test(basedOn) ? "NEC" : basedOn.match(/\b(IRC|IBC|IFC|NEC|IECC|IEBC)\b/i)?.[1]?.toUpperCase();
-  const model = MODEL_CODES.has(code) ? undefined : baseModelCode(code) ?? basedOnModel;
-  const basedOnYear = model && basedOnModel === model ? basedOn.match(/\b(?:19|20)\d{2}\b/)?.[0] ?? null : null;
-  const baseEdition = model ? statedBaseEdition(a, model) ?? basedOnYear : null;
+  const model = MODEL_CODES.has(code) ? undefined : baseModelCode(code);
+  const baseEdition = model ? statedBaseEdition(a, model) : null;
   return { code, edition, label, base: model && baseEdition ? { code: model, edition: baseEdition } : null };
 }
 
