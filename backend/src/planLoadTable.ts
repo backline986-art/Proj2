@@ -72,10 +72,13 @@ const COUNT = String.raw`(?![\d.]|\s*(?:LBS?|KG|PSF|SQ|SF|FT|IN|"|'|%|W\b|KW))`;
 interface Row { field: LoadField; label: string; unit: string }
 
 const MODULE = String.raw`(?:PV\s+)?(?:MODULE|PANEL)`;
+// "MOUNTING SYSTEM WEIGHT (PER MODULE) 1.5 LBS" is the racking's share per module, not the module's
+// weight: the module-weight rows refuse a "WEIGHT PER MODULE" that a racking word opens. (Without this
+// the common template read two module weights, 50.6 and 1.5, and left the row unread.)
 const ROWS: Row[] = [
-  { field: "moduleWeightLb", label: String.raw`(?<!TOTAL\s)(?<!TOTAL\s(?:PV\s)?)${MODULE}\s+WEIGHT(?:\s+EACH)?|WEIGHT\s+OF\s+(?:EACH|INDIVIDUAL|ONE|A)\s+${MODULE}|WEIGHT\s+PER\s+${MODULE}`, unit: LB },
+  { field: "moduleWeightLb", label: String.raw`(?<!TOTAL\s)(?<!TOTAL\s(?:PV\s)?)${MODULE}\s+WEIGHT(?:\s+EACH)?|WEIGHT\s+OF\s+(?:EACH|INDIVIDUAL|ONE|A)\s+${MODULE}|(?<!(?:MOUNTING|RACKING)(?:\sSYSTEM)?\s)WEIGHT\s+PER\s+${MODULE}`, unit: LB },
   // The kilogram figure printed beside the pound one ("50.6 LBS / 22.95 KG") belongs to the same row.
-  { field: "moduleWeightKg", label: String.raw`(?:(?<!TOTAL\s)(?<!TOTAL\s(?:PV\s)?)${MODULE}\s+WEIGHT(?:\s+EACH)?|WEIGHT\s+OF\s+(?:EACH|INDIVIDUAL|ONE|A)\s+${MODULE}|WEIGHT\s+PER\s+${MODULE})(?:\s*[:=\-]?\s*\d{1,4}(?:\.\d{1,3})?${LB}\s*\/)?`, unit: KG },
+  { field: "moduleWeightKg", label: String.raw`(?:(?<!TOTAL\s)(?<!TOTAL\s(?:PV\s)?)${MODULE}\s+WEIGHT(?:\s+EACH)?|WEIGHT\s+OF\s+(?:EACH|INDIVIDUAL|ONE|A)\s+${MODULE}|(?<!(?:MOUNTING|RACKING)(?:\sSYSTEM)?\s)WEIGHT\s+PER\s+${MODULE})(?:\s*[:=\-]?\s*\d{1,4}(?:\.\d{1,3})?${LB}\s*\/)?`, unit: KG },
   { field: "moduleCount", label: String.raw`(?:TOTAL\s+)?(?:NUMBER|NO\.?|QTY\.?|QUANTITY)\s+OF\s+(?:PV\s+)?(?:MODULES|PANELS)(?:\s+IN\s+(?:THE\s+)?ARRAY)?`, unit: COUNT },
   { field: "moduleTotalLb", label: String.raw`TOTAL\s+${MODULE}S?\s+WEIGHT|TOTAL\s+WEIGHT\s+OF\s+(?:THE\s+)?(?:PV\s+)?(?:ARRAY|MODULES|PANELS)`, unit: LB },
   { field: "rackingLb", label: String.raw`(?:MOUNTING|RACKING)(?:\s+SYSTEM)?\s+WEIGHT(?!\s+PER)|WEIGHT\s+OF\s+(?:THE\s+)?(?:RACKING|MOUNTING)(?:\s+SYSTEM)?(?!\s+PER)`, unit: LB },

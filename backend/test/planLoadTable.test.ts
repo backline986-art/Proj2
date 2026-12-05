@@ -84,6 +84,14 @@ console.log("\n2. The table's own arithmetic");
 check("MUST EXCLUDE: a table that closes raises nothing", () => {
   assert.deepEqual(kinds([CLEAN_TABLE]), []);
 });
+check("the common template's racking-per-module row ('MOUNTING SYSTEM WEIGHT (PER MODULE) 3.00 LBS') is not a second module weight", () => {
+  const withPerModule = CLEAN_TABLE.replace("MOUNTING SYSTEM WEIGHT 30.00 LBS", "MOUNTING SYSTEM WEIGHT (PER MODULE) 3.00 LBS MOUNTING SYSTEM WEIGHT 30.00 LBS");
+  const t = readLoadTables(sheetsOf([withPerModule]));
+  assert.equal(t[0].values.moduleWeightLb?.value, 44, "the module weight row is read, not left unread by a 3.00 duplicate");
+  assert.equal(t[0].values.rackingLb?.value, 30);
+  assert.deepEqual(kinds([withPerModule]), []);
+  assert.deepEqual(kinds([withPerModule.replace("NUMBER OF MODULES 10", "NUMBER OF MODULES 6")]), ["module-total"], "so count x weight is checked on that template");
+});
 check("MUST PASS: count x weight != module total -> module-total", () => {
   assert.deepEqual(kinds([CLEAN_TABLE.replace("NUMBER OF MODULES 10", "NUMBER OF MODULES 6")]), ["module-total"]);
 });
