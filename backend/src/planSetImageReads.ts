@@ -209,3 +209,61 @@ export function moduleSheetReads(db: AppDb, projectId: string, planSetFile: stri
   }
   return out;
 }
+
+// WHAT AN IMAGE READ SAID ABOUT EACH PAGE'S SEAL BLOCK (#488).
+//
+// A seal is an image: the text layer showed seal wording on 2 of 2,084 stored plan-set pages, so only
+// an image read can say, page by page, whether the engineer's seal and signature are there. This is
+// that read's note, a third kind in this table under its own field prefix ("sealPage:<n>"), keyed like
+// the notes above by the plan set's bytes and the job's own org. The writer below is the only one; the
+// image read that calls it is not built yet (#488 names it), so until then no page is noted and the
+// coverage check (sealCoverage.ts) raises nothing — an unread page is never an unsealed one.
+//
+// Kept per 1-based page: one of SEAL_PAGE_VALUES. Never page text, a name or a licence number.
+const SEAL_PAGE_FIELD = "sealPage:";
+/** What the read saw in the page's seal block:
+ *    "seal+signature"   seal image and signature
+ *    "seal"             seal image, no signature seen
+ *    "signature-only"   a (digital) signature with no visible seal image: signed, NOT sealed
+ *    "empty-box"        the sheet has a seal box and it is EMPTY (read, not guessed)
+ *    "no-box"           no seal box on the page (a data sheet, a label page)
+ *    "unread"           the page was put to the read and no answer came back */
+export const SEAL_PAGE_VALUES = ["seal+signature", "seal", "signature-only", "empty-box", "no-box", "unread"] as const;
+export type SealPageValue = (typeof SEAL_PAGE_VALUES)[number];
+const isSealPageValue = (v: string): v is SealPageValue => (SEAL_PAGE_VALUES as readonly string[]).includes(v);
+
+/** Note the image read's per-page seal answers for this plan set. The only writer. A page number or a
+ *  value without the stored shape is not kept. */
+export function recordSealPageReads(db: AppDb, projectId: string, pdfBytes: Uint8Array, reads: Record<string, string>): void {
+  const org = orgOfProject(db, projectId);
+  const sha = planSetPdfSha256(pdfBytes);
+  const at = nowIso();
+  for (const [page, value] of Object.entries(reads)) {
+    if (!/^[1-9][0-9]{0,3}$/.test(page) || !isSealPageValue(value)) continue;
+    db.run("DELETE FROM plan_set_image_reads WHERE org_id = ? AND pdf_sha256 = ? AND field = ?", [org, sha, `${SEAL_PAGE_FIELD}${page}`]);
+    db.run(
+      "INSERT INTO plan_set_image_reads (org_id, pdf_sha256, field, value, sheet, read_mode, read_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      [org, sha, `${SEAL_PAGE_FIELD}${page}`, value, "", "vision", at],
+    );
+  }
+}
+
+/** THE ONE READER of that note, for the job's own newest stored plan set (by its bytes, by the job's
+ *  own org): 1-based page → what the read saw. {} when nothing was noted or the plan set has changed
+ *  since. Writes nothing. */
+export function sealPageReads(db: AppDb, projectId: string): Record<string, SealPageValue> {
+  const file = storedPlanSetFile(db, projectId);
+  const sha = file ? shaOfFile(file) : null;
+  if (!sha) return {};
+  const rows = db.query<{ field: string; value: string }>(
+    "SELECT field, value FROM plan_set_image_reads WHERE org_id = ? AND pdf_sha256 = ? AND field LIKE ?",
+    [orgOfProject(db, projectId), sha, `${SEAL_PAGE_FIELD}%`],
+  );
+  const out: Record<string, SealPageValue> = {};
+  for (const row of rows) {
+    const page = String(row.field).slice(SEAL_PAGE_FIELD.length);
+    const value = String(row.value);
+    if (/^[1-9][0-9]{0,3}$/.test(page) && isSealPageValue(value)) out[page] = value;
+  }
+  return out;
+}

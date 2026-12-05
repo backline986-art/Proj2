@@ -26,6 +26,8 @@ import { deriveJobScope, jobScopeLabel, scopeHasNewPv, storageFactGaps } from ".
 import { billCrossCheckFindings } from "./billCrossChecks";
 import { interconnectionRuleFindings } from "./utilityInterconnectionRules";
 import { planSetConsistencyFindings } from "./planSetConsistencyChecks";
+import { sealCoverageFinding } from "./sealCoverage";
+import type { SealPageValue } from "./planSetImageReads";
 import { billFieldReadOnPlan, billFieldStanding, waitingOnBillMessage, waitingOnBillTitle, type BillFieldName } from "./billFields";
 
 function payload(project: ProjectRecord, key: string): string {
@@ -158,6 +160,9 @@ export function buildReviewerReport(
      *  filing (a note), not a blocker. undefined = not read here: an unknown is not reassurance, so a
      *  missing one stays today's blocker (held on the utility filing only, gateScope). */
     billOnFile?: boolean;
+    /** What the image read of THIS job's stored plan set saw in each page's seal block
+     *  (planSetImageReads.sealPageReads, #488). undefined / {} = no such read: nothing is said. */
+    sealPageReads?: Record<string, SealPageValue>;
   } = {},
 ): ReviewerReport {
   const profile = findAhjProcessProfile(project);
@@ -204,6 +209,10 @@ export function buildReviewerReport(
   if (!standalone) findings.push(...billCrossCheckFindings(project, packageText));
   if (!standalone) findings.push(...interconnectionRuleFindings(project, utilityList, packageText, opts.uploadedDocTypes ?? []));
   addProfileFindings(project, profile, findings, opts.uploadedDocTypes ?? []);
+  // Seal coverage page by page (#488), from the stored image read of each page's seal block. An
+  // unread page is never an unsealed one; no read, no finding.
+  const sealFinding = sealCoverageFinding(opts.sealPageReads ?? {}, { stampRequired: resolvePermitPath(project).needsEngineeredDocs });
+  if (sealFinding) findings.push(sealFinding);
   addParcelJurisdictionFindings(project, profile, opts.parcelJurisdiction, findings);
   addPermitPathFindings(project, findings);
   addInstallerCallouts(project, profile, findings);
