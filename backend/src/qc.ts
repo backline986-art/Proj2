@@ -15,6 +15,7 @@ import { logger } from "./logger";
 import { documentInventory, owedMissingDocuments, requiredListCheck, sheetContentGaps } from "./requiredDocuments";
 import { startedAtLabel } from "./formAcquisitionPlan";
 import { planSetTextForProject, shippedPlanSetOutlinedPages } from "./projectDocuments";
+import { scorePage } from "./docSplitter";
 import { capturedDisconnectPart, planTextNamesAcDisconnect } from "./acDisconnectIntake";
 import { interconnectionKind, isTapInterconnection, pvOcpdDescription, readPvOutputOcpd, type InterconnectionKind, type PvOcpdReading } from "./pvOutputOcpd";
 import { planSetImageDisconnectRead } from "./planSetImageReads";
@@ -869,8 +870,9 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
     // where the gate is clear (#134).
     let disconnectPartOnPlanSet = "";
     let planSetNamesAcDisconnect = false;
+    let planSetText = "";
+    try { planSetText = clean(payload.planSetExtractedText) || planSetTextForProject(db, projectId); } catch { planSetText = ""; }
     try {
-      const planSetText = clean(payload.planSetExtractedText) || planSetTextForProject(db, projectId);
       disconnectPartOnPlanSet = capturedDisconnectPart(payload as Record<string, unknown>, planSetText);
       // An image-only plan set has no text to name it: the server's own image read of the job's
       // stored plan set answers instead (planSetImageReads, the one reader the gate uses too, #135).
@@ -893,7 +895,7 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
          createdAt],
       );
     }
-    for (const baseline of evaluateBaselineRules(baselinePayload, codeCtx, eligibility, { requirements: utilityRequirements, reportUnresearched: true, scope: scope.scope, disconnectPartOnPlanSet, planSetNamesAcDisconnect, inverterUl1741SbOnCecList: ul1741Sb?.certified === true, inverterSettingsByStandingAnswer: inverterSettingsByStandingAnswer(ul1741Sb) }, { records: jurisdictionRecords })) {
+    for (const baseline of evaluateBaselineRules(baselinePayload, codeCtx, eligibility, { requirements: utilityRequirements, reportUnresearched: true, scope: scope.scope, disconnectPartOnPlanSet, planSetNamesAcDisconnect, inverterUl1741SbOnCecList: ul1741Sb?.certified === true, inverterSettingsByStandingAnswer: inverterSettingsByStandingAnswer(ul1741Sb) }, { records: jurisdictionRecords }, { planSetText, sheetsOnFile: sheetKindsOnFile(db, projectId, planSetText) })) {
       if (baseline.qcStatus === "fail") failCount += 1;
       if (baseline.qcStatus === "fail" && !priorFails.has(baseline.ruleId)) newFailsOutsideBill += 1;
       if (baseline.qcStatus === "warning") warningCount += 1;
@@ -1170,4 +1172,25 @@ function ensureReviewItem(
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [id(), projectId, issueType, fieldName, parserValue, "", "", "pending", notes, ts, ts],
   );
+}
+
+/**
+ * The sheet kinds the job's stored documents show (#581), for the QC package checks: the doc types on
+ * file (an upload, or a part the splitter already cut), plus every kind the backend splitter's own page
+ * classifier (docSplitter.scorePage, the rule that cuts the package) files a page of the plan-set text
+ * as. The extracted text is one line per page (batchImport.extractPdfText). Reads only: nothing is cut
+ * or written here. A failed read is no evidence.
+ */
+function sheetKindsOnFile(db: AppDb, projectId: string, planSetText: string): string[] {
+  const kinds = new Set<string>();
+  try {
+    for (const row of db.query<{ doc_type: string }>("SELECT DISTINCT doc_type FROM project_documents WHERE project_id = ?", [projectId])) {
+      if (row.doc_type) kinds.add(String(row.doc_type));
+    }
+  } catch { /* no documents read */ }
+  for (const page of planSetText.split(/\n+/)) {
+    if (!page.trim()) continue;
+    try { for (const t of scorePage(page).docTypes) kinds.add(t); } catch { /* an unreadable page shows nothing */ }
+  }
+  return [...kinds];
 }

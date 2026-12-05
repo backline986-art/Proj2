@@ -163,12 +163,13 @@ check("MUST EXCLUDE: the standalone review gate and a utility with no rules say 
   assert.equal(find(job({ status: "review_only", interconnectionMethod: "Meter collar adapter" } as Partial<ProjectRecord>), l, "reviewer.utility.meter-collar-not-accepted"), undefined);
   assert.equal(find(job({ interconnectionMethod: "Meter collar adapter" }), list(), "reviewer.utility.meter-collar-not-accepted"), undefined);
 });
-check("QC never asks an interconnection rule (gates reviewer)", () => {
-  const l = list(rule({ key: "meter_collar", accepted: false, quote: COLLAR_NO }), rule({ key: "disconnect_distance_ft", limit: 10, quote: DIST }), rule({ key: "site_photos", quote: "Include photos of the site and existing equipment." }));
+check("QC never asks an interconnection rule or site photos (gates reviewer: uploads are the reviewer's to read)", () => {
+  const l = list(rule({ key: "meter_collar", accepted: false, quote: COLLAR_NO }), rule({ key: "disconnect_distance_ft", limit: 10, quote: DIST }), rule({ key: "site_photos", quote: "Include photos of the site and existing equipment." }), rule({ key: "one_line", quote: "Include a single-line diagram." }));
+  assert.deepEqual(l.requirements.find((r) => r.key === "site_photos")?.gates, ["reviewer"]);
   const results = evaluateBaselineRules({ utility: "Example Electric", state: "NV" } as never, undefined, undefined, { requirements: l } as never);
   const text = JSON.stringify(results);
-  assert.match(text, /site \/ equipment photos/, "control: QC does read this list (site photos is a package item)");
-  assert.ok(!text.match(/meter collar|disconnect distance/i), text.slice(0, 300));
+  assert.match(text, /SLD\/3-line/, "control: QC does read this list (a one-line is a package item)");
+  assert.ok(!text.match(/meter collar|disconnect distance|site \/ equipment photos/i), text.slice(0, 300));
 });
 
 console.log("\nthe lookup finds rules itself, only with their value in the words");

@@ -1,0 +1,605 @@
+{
+ "about": "Common permit and interconnection (PTI) rejection reasons in the owner's market (owner's list, 2026-12-03), each tied to the review checks that watch for it. A correction is tagged with one reason: the keyword reading suggests one when it is recorded, and a person can set it (the only way to record 'rejected in error' or 'other'). A reason with no checks is tracked only. backend/test/rejectionReasons.test.ts fails if a named check id disappears from the code or data. Names no place; the keywords are words agencies and utilities write.",
+ "asOf": "2026-12-03",
+ "reasons": [
+  {
+   "id": "permit.engineering-stamp-required",
+   "side": "permit",
+   "label": "Engineering stamp required (non-prescriptive / rafter span)",
+   "keywords": [
+    "stamp(ed)?\\s+(engineering|letter|calc)",
+    "engineer(ed|ing)?\\s+(letter|stamp|seal)\\s+(is\\s+)?required",
+    "non[-\\s]?prescriptive",
+    "rafter span",
+    "over[-\\s]?span"
+   ],
+   "checks": [
+    "city.struct.stamped-engineering-missing",
+    "city.struct.span-table-incomplete",
+    "city.struct.deck-mount-basis-missing",
+    "city.struct.tile-stamped-engineering-missing",
+    "city.struct.manufactured-home-prescriptive"
+   ]
+  },
+  {
+   "id": "permit.engineering-stamp-invalid",
+   "side": "permit",
+   "label": "Engineering stamp invalid or missing on revision",
+   "keywords": [
+    "(stamp|seal)\\s+(is\\s+)?(invalid|expired|not valid|missing on)",
+    "(wet|digital)\\s+(stamp|seal|signature)",
+    "seal(ed)?\\s+by\\s+an?\\s+engineer\\s+(licensed|registered)\\s+in"
+   ],
+   "checks": [
+    "city.struct.seal-out-of-state",
+    "reviewer.plan.revision-unmarked"
+   ]
+  },
+  {
+   "id": "permit.structural-detail",
+   "side": "permit",
+   "label": "Structural calcs, attachment or load path detail insufficient",
+   "keywords": [
+    "structural calc",
+    "attachment detail",
+    "load path",
+    "lag (screw|bolt)",
+    "dead load",
+    "uplift"
+   ],
+   "checks": [
+    "city.struct.attachment-detail-missing",
+    "city.struct.loads-missing",
+    "city.struct.framing-missing",
+    "city.struct.anchor-spacing-exceeds-ahj",
+    "city.struct.manufactured-home-load-path"
+   ]
+  },
+  {
+   "id": "permit.equipment-listing",
+   "side": "permit",
+   "label": "Equipment UL listing or spec sheets missing",
+   "keywords": [
+    "\\bUL\\s*\\d{3,4}",
+    "spec(ification)?\\s+sheets?",
+    "cut\\s+sheets?",
+    "data\\s*sheets?",
+    "listing"
+   ],
+   "checks": [
+    "city.plan.ul-listings-missing",
+    "city.elec.equipment-specs-incomplete"
+   ]
+  },
+  {
+   "id": "permit.code-year",
+   "side": "permit",
+   "label": "Wrong code year referenced",
+   "keywords": [
+    "\\b20\\d\\d\\s+(NEC|IRC|IBC|IFC|ORSC|OESC|NESC)",
+    "code (year|edition|cycle)",
+    "(current|adopted)\\s+code"
+   ],
+   "checks": [
+    "city.code.basis-mismatch",
+    "city.code.basis-unverified",
+    "city.elec.nec-edition-cited-outdated",
+    "city.code.nec-edition-unknown"
+   ]
+  },
+  {
+   "id": "permit.electrical-one-line",
+   "side": "permit",
+   "label": "Electrical / one-line errors (breaker sizing, interconnection method, service info)",
+   "keywords": [
+    "one[-\\s]?line",
+    "single[-\\s]?line",
+    "\\bSLD\\b",
+    "breaker siz",
+    "120\\s*%",
+    "busbar",
+    "conductor siz",
+    "\\bOCPD\\b",
+    "voltage drop",
+    "interconnection method"
+   ],
+   "checks": [
+    "city.elec.sizing-busbar-120",
+    "city.elec.sizing-ocpd-under-125",
+    "city.elec.wire-table-ocpd-over-ampacity",
+    "city.elec.interconnection-unclassified",
+    "city.elec.service-rating-mismatch",
+    "city.elec.panel-spaces-short"
+   ]
+  },
+  {
+   "id": "permit.plans-vs-site",
+   "side": "permit",
+   "label": "Plans don't match site conditions or existing equipment",
+   "keywords": [
+    "does not match (the )?(site|field|existing)",
+    "existing (panel|equipment|conditions)",
+    "field (verify|conditions)",
+    "as[-\\s]built"
+   ],
+   "checks": [
+    "city.elec.service-rating-mismatch",
+    "city.elec.service-location-conflict",
+    "existing-system-disclosure"
+   ]
+  },
+  {
+   "id": "permit.fire-access",
+   "side": "permit",
+   "label": "Fire setbacks / roof access pathways",
+   "keywords": [
+    "fire (setback|access|pathway)",
+    "(access|egress) pathway",
+    "ridge setback",
+    "\\b3['\u2019]?\\s*(ft|foot|feet)?\\s*pathway",
+    "\\b36\\s*(\\\"|in)"
+   ],
+   "checks": [
+    "city.fire.pathways-missing",
+    "city.fire.pathway-below-required",
+    "city.fire.pathway-unmeasured",
+    "reviewer.plan.fire-path"
+   ]
+  },
+  {
+   "id": "permit.labels-site-plan",
+   "side": "permit",
+   "label": "Labels, placards or site plan missing",
+   "keywords": [
+    "label",
+    "placard",
+    "directory",
+    "site plan"
+   ],
+   "checks": [
+    "city.elec.labels-missing",
+    "city.elec.labels-edition-missing",
+    "city.plan.site-roof-missing"
+   ]
+  },
+  {
+   "id": "permit.owner-address-mismatch",
+   "side": "permit",
+   "label": "Owner, applicant or address mismatch",
+   "keywords": [
+    "address (does not|doesn't) match",
+    "(owner|applicant) (name )?(does not|doesn't) match",
+    "wrong address",
+    "parcel"
+   ],
+   "checks": [
+    "reviewer.plan.address-differs",
+    "critical.address",
+    "critical.homeowner"
+   ]
+  },
+  {
+   "id": "permit.owner-authorization",
+   "side": "permit",
+   "label": "Owner signature or authorization missing",
+   "keywords": [
+    "owner (signature|authori[sz]ation)",
+    "letter of authori[sz]ation",
+    "\\bagent authori[sz]ation",
+    "owner[-\\s]builder",
+    "notari[sz]ed"
+   ],
+   "checks": [
+    "reviewer.profile.customer-signature"
+   ]
+  },
+  {
+   "id": "permit.missing-documents",
+   "side": "permit",
+   "label": "Missing documents or AHJ forms",
+   "keywords": [
+    "missing (document|form|application)",
+    "(provide|submit|attach|upload) (the |a )?(completed )?(form|checklist|application)",
+    "checklist"
+   ],
+   "checks": [
+    "critical.required_files",
+    "portland-submittal-docs"
+   ]
+  },
+  {
+   "id": "permit.contractor-license",
+   "side": "permit",
+   "label": "Contractor license or registration issue",
+   "keywords": [
+    "licen[cs]e",
+    "\\bCCB\\b",
+    "registration",
+    "contractor (is )?not"
+   ],
+   "checks": [
+    "client.placeholder-identifier"
+   ]
+  },
+  {
+   "id": "permit.permit-type",
+   "side": "permit",
+   "label": "Wrong permit type, or separate permit required",
+   "keywords": [
+    "separate (electrical |building )?permit",
+    "wrong permit type",
+    "(apply|applied) under",
+    "permit type"
+   ],
+   "checks": [
+    "permit.path"
+   ]
+  },
+  {
+   "id": "permit.scope-missing",
+   "side": "permit",
+   "label": "Scope missing from permit (MPU/FSU, battery, electrical upgrade)",
+   "keywords": [
+    "panel upgrade",
+    "\\bMPU\\b",
+    "service upgrade",
+    "\\bFSU\\b",
+    "add (the )?(battery|storage|ESS) to",
+    "scope of work"
+   ],
+   "checks": [
+    "critical.storage.battery_make"
+   ]
+  },
+  {
+   "id": "permit.revision-format",
+   "side": "permit",
+   "label": "Revision format (clouding, only affected sheets)",
+   "keywords": [
+    "cloud",
+    "delta",
+    "revision (block|table|format)",
+    "only (the )?(revised|affected) sheets"
+   ],
+   "checks": [
+    "reviewer.plan.revision-unmarked"
+   ]
+  },
+  {
+   "id": "permit.zoning",
+   "side": "permit",
+   "label": "Zoning / land use approval required",
+   "keywords": [
+    "zoning",
+    "land use",
+    "historic",
+    "design review",
+    "\\bHOA\\b"
+   ],
+   "checks": [],
+   "trackingOnly": true
+  },
+  {
+   "id": "permit.fees-expired",
+   "side": "permit",
+   "label": "Fees unpaid or application expired",
+   "keywords": [
+    "fee(s)? (due|unpaid|outstanding|owed)",
+    "(application|permit) (has )?expired",
+    "payment (is )?required"
+   ],
+   "checks": [],
+   "trackingOnly": true
+  },
+  {
+   "id": "permit.rejected-in-error",
+   "side": "permit",
+   "label": "Rejected in error / disputed with AHJ",
+   "keywords": [],
+   "checks": [],
+   "trackingOnly": true
+  },
+  {
+   "id": "permit.other",
+   "side": "permit",
+   "label": "Other (see notes)",
+   "keywords": [],
+   "checks": [],
+   "trackingOnly": true
+  },
+  {
+   "id": "utility.homeowner-signature",
+   "side": "utility",
+   "label": "Homeowner signature missing",
+   "keywords": [
+    "(customer|homeowner|owner) (signature|to sign)",
+    "docusign",
+    "e-?sign",
+    "not (been )?signed"
+   ],
+   "checks": [
+    "reviewer.utility.owner-signature"
+   ]
+  },
+  {
+   "id": "utility.bill",
+   "side": "utility",
+   "label": "Utility bill missing, illegible or incomplete",
+   "keywords": [
+    "(utility |electric )?bill",
+    "illegible",
+    "all pages"
+   ],
+   "checks": [
+    "reviewer.utility.account-verification",
+    "critical.account"
+   ]
+  },
+  {
+   "id": "utility.account-holder",
+   "side": "utility",
+   "label": "Account holder name mismatch",
+   "keywords": [
+    "account holder",
+    "name on (the )?(account|bill)",
+    "customer of record"
+   ],
+   "checks": [
+    "xcheck-nem-account-holder"
+   ]
+  },
+  {
+   "id": "utility.account-meter",
+   "side": "utility",
+   "label": "Account or meter number mismatch",
+   "keywords": [
+    "account (number|#|no)",
+    "meter (number|#|no)",
+    "\\bESID\\b",
+    "service agreement"
+   ],
+   "checks": [
+    "reviewer.utility.account-differs-from-bill",
+    "reviewer.utility.meter-differs-from-bill",
+    "reviewer.utility.meter-mismatch"
+   ]
+  },
+  {
+   "id": "utility.service-address",
+   "side": "utility",
+   "label": "Service address mismatch",
+   "keywords": [
+    "service address",
+    "premise address",
+    "address (does not|doesn't) match"
+   ],
+   "checks": [
+    "reviewer.utility.service-address-differs-from-bill"
+   ]
+  },
+  {
+   "id": "utility.lessor-agent",
+   "side": "utility",
+   "label": "Lessor / authorized agent info missing (TPO / lease)",
+   "keywords": [
+    "lessor",
+    "\\blease\\b",
+    "\\bPPA\\b",
+    "third[-\\s]party",
+    "authori[sz]ed agent",
+    "system owner"
+   ],
+   "checks": [
+    "reviewer.utility.third-party-owner-details-missing"
+   ]
+  },
+  {
+   "id": "utility.one-line-mismatch",
+   "side": "utility",
+   "label": "One-line doesn't match application",
+   "keywords": [
+    "one[-\\s]?line",
+    "single[-\\s]?line",
+    "\\bSLD\\b",
+    "does not match (the )?application",
+    "inverter (quantity|model)"
+   ],
+   "checks": [
+    "city.elec.dc-size-mismatch",
+    "city.elec.ac-size-mismatch",
+    "xcheck-module-math"
+   ]
+  },
+  {
+   "id": "utility.existing-system",
+   "side": "utility",
+   "label": "Existing system missing or shown incorrectly",
+   "keywords": [
+    "existing (system|solar|pv|generation)",
+    "previously (installed|approved)"
+   ],
+   "checks": [
+    "existing-system-disclosure",
+    "existing-system-nem-agreement",
+    "xcheck-combined-size"
+   ]
+  },
+  {
+   "id": "utility.storage",
+   "side": "utility",
+   "label": "Battery / storage not included or not accepted",
+   "keywords": [
+    "batter(y|ies)",
+    "storage",
+    "\\bESS\\b"
+   ],
+   "checks": [
+    "critical.storage.operating_mode",
+    "reviewer.utility.storage-mode-declaration"
+   ]
+  },
+  {
+   "id": "utility.size-limit",
+   "side": "utility",
+   "label": "System size over utility limit",
+   "keywords": [
+    "(exceeds|over) (the )?(\\d+\\s*kw|size limit|limit)",
+    "125\\s*%",
+    "annual usage",
+    "size limit"
+   ],
+   "checks": [
+    "or-nem-residential-25kw",
+    "xcheck-combined-size"
+   ]
+  },
+  {
+   "id": "utility.disconnect-location",
+   "side": "utility",
+   "label": "AC disconnect location / distance from meter",
+   "keywords": [
+    "disconnect",
+    "\\b\\d+\\s*(ft|feet|')\\s*(of|from) (the )?meter"
+   ],
+   "checks": [
+    "reviewer.utility.disconnect-too-far-from-meter",
+    "reviewer.utility.disconnect-distance-unknown",
+    "or-nem-manual-disconnect"
+   ]
+  },
+  {
+   "id": "utility.meter-base",
+   "side": "utility",
+   "label": "Meter base or service upgrade required (ringless, FSU, direct bury)",
+   "keywords": [
+    "ringless",
+    "meter (base|socket|can)",
+    "direct bur(y|ied)",
+    "service upgrade"
+   ],
+   "checks": [
+    "reviewer.utility.ringless-meter-base"
+   ]
+  },
+  {
+   "id": "utility.transformer",
+   "side": "utility",
+   "label": "Transformer upgrade required",
+   "keywords": [
+    "transformer"
+   ],
+   "checks": [
+    "reviewer.utility.transformer-review"
+   ]
+  },
+  {
+   "id": "utility.interconnection-method",
+   "side": "utility",
+   "label": "Interconnection method not accepted (meter collar, taps)",
+   "keywords": [
+    "meter collar",
+    "(socket|collar) adapter",
+    "line[-\\s]side tap",
+    "supply[-\\s]side",
+    "\\btap\\b"
+   ],
+   "checks": [
+    "reviewer.utility.meter-collar-not-accepted",
+    "reviewer.utility.line-side-tap-not-accepted",
+    "city.elec.supply-side-tap"
+   ]
+  },
+  {
+   "id": "utility.variance",
+   "side": "utility",
+   "label": "Variance required or denied",
+   "keywords": [
+    "variance",
+    "exception request"
+   ],
+   "checks": [],
+   "trackingOnly": true
+  },
+  {
+   "id": "utility.clearance-location",
+   "side": "utility",
+   "label": "Working clearance / equipment location",
+   "keywords": [
+    "clearance",
+    "working space",
+    "(equipment|inverter|battery) location",
+    "(in front of|below|above) the meter"
+   ],
+   "checks": [
+    "reviewer.utility.meter-clearance",
+    "city.ess.opening-clearance-under"
+   ]
+  },
+  {
+   "id": "utility.photos",
+   "side": "utility",
+   "label": "Meter or site photos missing or unclear",
+   "keywords": [
+    "photo",
+    "picture",
+    "image"
+   ],
+   "checks": [
+    "reviewer.utility.site-photos",
+    "pacpower-meter-photo"
+   ]
+  },
+  {
+   "id": "utility.rate-type",
+   "side": "utility",
+   "label": "Account or rate type issue (commercial, etc.)",
+   "keywords": [
+    "rate (schedule|type|code)",
+    "commercial (account|rate)",
+    "tariff"
+   ],
+   "checks": [],
+   "trackingOnly": true
+  },
+  {
+   "id": "utility.fee-unpaid",
+   "side": "utility",
+   "label": "Application fee unpaid",
+   "keywords": [
+    "(application )?fee",
+    "payment"
+   ],
+   "checks": [],
+   "trackingOnly": true
+  },
+  {
+   "id": "utility.email-verification",
+   "side": "utility",
+   "label": "Homeowner email verification pending",
+   "keywords": [
+    "verif(y|ication) (the |their )?e-?mail",
+    "e-?mail verification",
+    "confirm (the |their )?e-?mail"
+   ],
+   "checks": [
+    "reviewer.utility.homeowner-email-verification"
+   ]
+  },
+  {
+   "id": "utility.rejected-in-error",
+   "side": "utility",
+   "label": "Rejected in error / disputed with utility",
+   "keywords": [],
+   "checks": [],
+   "trackingOnly": true
+  },
+  {
+   "id": "utility.other",
+   "side": "utility",
+   "label": "Other (see notes)",
+   "keywords": [],
+   "checks": [],
+   "trackingOnly": true
+  }
+ ]
+}

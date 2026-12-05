@@ -32,6 +32,9 @@
 // (K2) personFields back to DISTINCT any human_verified row → (E5a); (K3) drop the "not a person"
 // actor names → (E5c); (K4) drop the approve route's missing lines → (E6); (K5) drop the secret's
 // revision from the hash → (E7a); (K6) drop the pending questions from the text → (E7b).
+//   (E8) the snapshot is asked directly (Helm's review of PR #571): an in-scope form input left empty
+//        is a MISSING to-do and refuses Stage with qc_results and human_review_items wiped.
+// KILL (K7): drop the snapshot loop in buildPolicyTodos → all three (E8) refusals fail.
 // KILL: drop the to-do problems from the list prepareSubmission hands automaticSubmitRefusals (its existing
 // `unacknowledgedSinceApproval` input; the pinned gate function is unchanged) → (P2a) fails.
 //
@@ -382,7 +385,7 @@ await check("(T) every data-gap QC form-input row, left empty, is a MISSING to-d
     n += 1;
     const todos = buildPolicyTodos({
       project: { parserSnapshot: {} } as never, findings: [], pendingItems: [], fieldWrites: new Map(), planSetUnreadable: null,
-      qcRows: [{ ruleId: rule.ruleId, ruleName: rule.ruleName, qcStatus: "warning", message: "" }],
+      qcRows: [{ ruleId: rule.ruleId, ruleName: rule.ruleName, qcStatus: "warning", message: "" }], scopeRuleIds: [],
     }, []);
     const t = todos.find((x) => x.field === rule.fieldName);
     assert.equal(t?.state, "missing", `${rule.ruleId}: ${JSON.stringify(todos)}`);
@@ -393,6 +396,55 @@ await check("(T) every data-gap QC form-input row, left empty, is a MISSING to-d
     }
   }
   assert.ok(n >= 20, `only ${n} form-input rows were checked`);
+});
+
+// ── (E8) the snapshot is asked directly: no QC row, no review item (Helm's review of PR #571) ──────
+await check("(E8) MUST-EXCLUDE (table-driven): with NO QC row and NO review item, every in-scope form-input row left empty is still a MISSING to-do on every filing its form belongs to; a row outside the job's scope is not", () => {
+  let n = 0;
+  for (const rule of qcFieldRules()) {
+    if (!isDataGapRule(rule.ruleId)) continue;
+    const neededBy = rowNeededBy(todoRowFor(rule.ruleId)!);
+    if (!neededBy) continue;
+    n += 1;
+    const input = { project: { parserSnapshot: {} } as never, findings: [], pendingItems: [], fieldWrites: new Map(), planSetUnreadable: null, qcRows: [] };
+    const todos = buildPolicyTodos({ ...input, scopeRuleIds: [rule.ruleId] }, []);
+    assert.equal(todos.find((x) => x.field === rule.fieldName)?.state, "missing", `${rule.ruleId} with the rows wiped: ${JSON.stringify(todos)}`);
+    for (const track of GATE_TRACKS) {
+      const fullTicks = { planSet: null, items: todos.map((x) => ({ id: x.id, contentHash: x.contentHash })) };
+      assert.equal(todoProblems(todos, fullTicks, null, track).length > 0, scopeHoldsTrack(neededBy, track), `${rule.ruleId} on ${track}`);
+    }
+    assert.deepEqual(buildPolicyTodos({ ...input, scopeRuleIds: [] }, []), [], `${rule.ruleId}: a row the job's scope does not run made a to-do`);
+  }
+  assert.ok(n >= 20, `only ${n} form-input rows were checked`);
+});
+
+for (const [label, overrides, field, name] of [
+  ["module model", { moduleModel: "" }, "moduleModel", "Module model"],
+  ["PV breaker", { pvBreaker: "" }, "pvBreaker", "PV breaker/OCPD"],
+] as const) {
+  await check(`(E8) MUST-EXCLUDE: an empty ${label} with qc_results and human_review_items WIPED is still refused at Stage, before any browser`, async () => {
+    const id = fx.newProject(overrides);
+    db.run("DELETE FROM qc_results WHERE project_id = ?", [id]);
+    db.run("DELETE FROM human_review_items WHERE project_id = ?", [id]);
+    assert.equal(todosOf(id).find((t) => t.id === `todo:field:${field}`)?.state, "missing", JSON.stringify(todosOf(id)));
+    const before = runnerCalls;
+    const err = await stageError(() => repo.prepareSubmission(db, id, "building"));
+    assert.ok(err, `Stage went through with no ${label} and no QC rows`);
+    assert.equal(err!.status, 409, err!.message);
+    assert.equal(err!.details?.formInputsMissing, true, err!.message);
+    const inputs = (err!.details?.missingRecipeInputs ?? []) as Array<{ label: string; fieldName: string | null }>;
+    assert.ok(inputs.some((i) => i.label === name && i.fieldName === field), JSON.stringify(inputs));
+    assert.equal(runnerCalls, before, "a browser run started");
+  });
+}
+
+await check("(E8) a complete job with qc_results and human_review_items WIPED gets no new to-do and still stages", async () => {
+  const id = fx.newProject();
+  db.run("DELETE FROM qc_results WHERE project_id = ?", [id]);
+  db.run("DELETE FROM human_review_items WHERE project_id = ?", [id]);
+  assert.deepEqual(todosOf(id).filter((t) => t.state === "missing"), []);
+  const err = await stageError(() => repo.prepareSubmission(db, id, "building"));
+  assert.equal(err, null, `a complete job was refused: ${err?.message}`);
 });
 
 finish("citePolicyS1Todos");

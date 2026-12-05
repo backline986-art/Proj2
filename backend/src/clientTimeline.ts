@@ -27,7 +27,7 @@ import type {
   SubmittalTrackStatus,
 } from "../../shared/src/types";
 import { addAuditLog } from "./audit";
-import { agencyTurnaround } from "./agencyEstimate";
+import { agencyStatedReviewTime, agencyTurnaround } from "./agencyEstimate";
 import { usualReviewDays } from "./clientFilingUpdate";
 import { clientUpdatesSilenced, notifyClientOfStatusChange } from "./clientNotifier";
 import { isClientMilestoneEvent, READY_FOR_ISSUE_TEXT } from "./clientUpdates";
@@ -256,20 +256,32 @@ export function buildClientTimeline(db: AppDb, project: ProjectRecord, now: Date
     steps: steps.map((s): ClientTimelineStep => {
       const current = !s.done && s.ready && !CHAIN[s.key].some((k) => doneKeys.has(k as ClientTimelineStepKey));
       // THE CLIENT'S ESTIMATE (#507): the usual days with the 9-in-10 figure and how many records it
-      // is from, only from five or more of Keelix's own records for this agency; otherwise the step
-      // says "no estimate yet". Never a pooled or state figure.
-      const quoted = current && s.typical != null;
+      // is from, only from five or more of the agency's own records: Keelix's filings, and past
+      // filings rebuilt from the imported mailbox (#507 follow-up), counted and named as such.
+      // Never a pooled or state figure. Without one, the agency's OWN stated review time from an
+      // official or person-verified page (its words, not ours), else "no estimate yet".
+      let typical: number | null = current ? s.typical : null;
       let nineInTen: number | null = null;
       let records: number | null = null;
-      if (quoted && s.estimate) {
+      let past: number | null = null;
+      let stated: { text: string; host: string } | null = null;
+      if (current && s.estimate) {
+        const who = { nem: s.estimate.nem, state, agency: s.estimate.agency, utility };
         try {
-          const t = agencyTurnaround(db, { nem: s.estimate.nem, state, agency: s.estimate.agency, utility });
-          if (t.clientMayQuote && t.firstReview) {
-            nineInTen = Math.max(1, Math.round(t.firstReview.nineInTenDays));
-            records = t.firstReview.count;
+          const t = agencyTurnaround(db, who);
+          if (t.clientMayQuote && t.clientFirstReview) {
+            typical = t.clientFirstReview.medianDays;
+            nineInTen = Math.max(1, Math.round(t.clientFirstReview.nineInTenDays));
+            records = t.clientFirstReview.count;
+            past = t.pastFilings.clientFirstReview;
           }
         } catch { /* the usual days alone */ }
+        if (typical == null) {
+          const said = agencyStatedReviewTime(db, who);
+          if (said) stated = { text: said.text, host: said.host };
+        }
       }
+      const quoted = current && typical != null;
       return {
         key: s.key,
         label: s.label,
@@ -279,10 +291,12 @@ export function buildClientTimeline(db: AppDb, project: ProjectRecord, now: Date
         detail: s.done ? s.doneDetail : s.detail,
         tookDays: s.done ? wholeDays(s.start, s.at) : null,
         daysSoFar: current ? wholeDays(s.start, nowIsoString) : null,
-        typicalDays: quoted ? Math.max(1, Math.round(s.typical!)) : null,
+        typicalDays: quoted ? Math.max(1, Math.round(typical!)) : null,
         typicalNineInTenDays: nineInTen,
         typicalRecordCount: records,
-        noEstimateYet: Boolean(current && s.estimate && !quoted),
+        typicalPastFilingCount: past,
+        noEstimateYet: Boolean(current && s.estimate && !quoted && !stated),
+        agencyStated: quoted ? null : stated,
       };
     }),
   };
