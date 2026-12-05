@@ -25,6 +25,11 @@ export const PARSE_REVIEW_KEY = "parseReview";
  *  ADVISORY_REVIEW_ISSUE_TYPES, dashboard.js the same list). */
 export const PARSE_REVIEW_ISSUE_TYPE = "Parser read needs a look";
 export const PARSE_REVIEW_FIELD = "parse_review";
+/** ONE WITHHELD READING, ON ITS OWN ITEM (#413): the value, where it was read, and a box that already
+ *  holds it, so accepting is one click (withheldReadings.ts writes and closes these). Advisory like
+ *  the item above: it never holds a gate. A field QC asks about keeps QC's own item, which carries
+ *  the same offer; this type is only for a field nothing else has an item on. */
+export const PARSE_WITHHELD_ISSUE_TYPE = "Read but not saved";
 
 const FIELD_ID = /^[A-Za-z][A-Za-z0-9_]{0,60}$/;
 /** Field ids whose READING is a secret (rule 2): the planner's own predicate, so the two cannot differ. */
@@ -34,6 +39,9 @@ const MAX = { flags: 60, flagChars: 600, values: 120, text: 300, value: 200, con
 const str = (v: unknown, cap: number): string => (typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : v && typeof v === "object" ? JSON.stringify(v) : "").replace(/\s+/g, " ").trim().slice(0, cap);
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+/** A "where it is printed" phrase as kept: "pages 1, 3 and the utility bill". Letters, digits, commas
+ *  and hyphens only, so a posted record cannot carry anything else in it. */
+const printedOnOf = (v: unknown): string => (typeof v === "string" ? v : "").replace(/[^A-Za-z0-9 ,-]/g, "").replace(/\s+/g, " ").trim().slice(0, 160);
 
 /** The job's own account / meter readings, as a scrubber: the shared redactor (the one the planner's
  *  fields go through) replaces them wherever they stand in a line, separators ignored. */
@@ -132,6 +140,9 @@ export function sanitizeParseReview(raw: unknown, payload?: ParserPayload | null
       sheet: prose(e.sheet, 60),
       excerpt: secret ? "" : prose(e.excerpt, MAX.value),
       saved: e.saved === true,
+      // Where the documents print the value (#413): page numbers and document names only, and never
+      // for a secret field (nothing about where an account / meter reading stands is kept).
+      ...(printedOnOf(secret ? "" : e.printedOn) ? { printedOn: printedOnOf(e.printedOn) } : {}),
     });
   }
   const missing = arr(r.missing).slice(0, MAX.values).map(obj)
@@ -189,11 +200,14 @@ export function visionReadLine(review: Pick<ParseReviewRecord, "visionFields"> |
 
 /** The counts normalize.ts prints in the project's parser summary. Nothing here ever reads as
  *  "clean": an empty list means the record holds none of that kind. */
-export function parseReviewSummaryLines(review: ParseReviewRecord | null | undefined): string[] {
+export function parseReviewSummaryLines(review: ParseReviewRecord | null | undefined, payload?: ParserPayload | null): string[] {
   if (!review) return [];
   const lines: string[] = [];
-  const withheld = review.uncertain.filter((u) => !u.saved).length;
-  const kept = review.uncertain.length - withheld;
+  // A reading is "withheld" only while its field still holds no value (#413): once a person accepts
+  // or enters it, the record keeps what the reader read but nothing waits on a person any more.
+  const holds = (field: string): boolean => { const v = payload?.[field]; return v != null && String(v).trim() !== ""; };
+  const withheld = review.uncertain.filter((u) => !u.saved && !holds(u.field)).length;
+  const kept = review.uncertain.filter((u) => u.saved).length;
   if (withheld) lines.push(`${withheld} value(s) read but withheld for a person to confirm`);
   if (kept) lines.push(`${kept} saved value(s) the read could not confirm`);
   if (review.conflicts.length) lines.push(`${review.conflicts.length} conflict(s) between readings`);
@@ -205,7 +219,7 @@ export function parseReviewSummaryLines(review: ParseReviewRecord | null | undef
 }
 
 /** One withheld or unconfirmed value an unattended parse hands to the record. */
-export interface UncertainRead { field: string; value: unknown; kind: string; reason: string; sheet?: string; excerpt?: string; saved: boolean }
+export interface UncertainRead { field: string; value: unknown; kind: string; reason: string; sheet?: string; excerpt?: string; saved: boolean; printedOn?: string }
 
 /** The record an UNATTENDED parse (email intake, bulk drop) leaves: built from the extraction the
  *  shared reader returned, through the same validator the Parser page's posted record takes. */
@@ -262,7 +276,7 @@ export function parseReviewNotice(review: ParseReviewRecord | null | undefined):
   const parts: string[] = [];
   const withheld = review.uncertain.filter((u) => !u.saved);
   if (withheld.length) {
-    parts.push(`Read but NOT saved (${withheld.length}) — check each against the documents and enter the right value: ${withheld.slice(0, 20).map((u) => `${u.field}${u.value ? ` = ${u.value}` : " (value not shown here)"} [${u.kind}${u.sheet ? `, ${u.sheet}` : ""}${u.reason ? `: ${u.reason}` : ""}]`).join("; ")}${withheld.length > 20 ? `; and ${withheld.length - 20} more` : ""}.`);
+    parts.push(`Read but NOT saved (${withheld.length}) — each short value has its own item to accept or correct; check the rest against the documents and enter the right value: ${withheld.slice(0, 20).map((u) => `${u.field}${u.value ? ` = ${u.value}` : " (value not shown here)"} [${u.kind}${u.sheet ? `, ${u.sheet}` : ""}${u.reason ? `: ${u.reason}` : ""}]`).join("; ")}${withheld.length > 20 ? `; and ${withheld.length - 20} more` : ""}.`);
   }
   if (review.conflicts.length) parts.push(`The documents disagree on: ${review.conflicts.slice(0, 12).map((c) => c.field).join(", ")}.`);
   if (review.pagesNotRead.length) {

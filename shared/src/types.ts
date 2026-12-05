@@ -4783,6 +4783,10 @@ export interface ParseReviewValue {
   sheet: string;
   excerpt: string;
   saved: boolean;
+  /** Where the documents print this value, found by a search of their text at the unattended door
+   *  ("pages 1, 3 and the utility bill", readingCorroboration.ts, #413). Absent when the value is
+   *  printed nowhere, is not a printed name, or is an account / meter reading (rule 2). */
+  printedOn?: string;
 }
 
 /**

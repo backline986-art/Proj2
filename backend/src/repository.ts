@@ -219,6 +219,8 @@ import { applyCachedVisionVerdicts, visionRelaxedBlockers } from "./reviewerVisi
 import { applyReviewerBlockerOverrides, auditOverrideRelaxedAtStage, findingFingerprint, hasStandingOverride, overriddenBlockers, parseReleasedOverrides, releasedOverrides, type ReleasedOverride } from "./reviewerOverrides";
 import { nowIso } from "./time";
 import { isNamedPersonWrite, newestFieldWrites, recordFieldChanges, recordIntakeRead } from "./fieldHistory";
+import { PARSE_WITHHELD_ISSUE_TYPE } from "./parseReview";
+import { withheldAnswerKey } from "./withheldReadings";
 import { isHarnessAbort, looksBotBlocked } from "./runAbort";
 import { finalSubmitEnvAllows, recipeShapeProblems, runApprovalRefusals } from "../../shared/src/portalSafety";
 import { PAGE_READ_MIN_GAP_MS } from "./agencyPageReader";
@@ -1891,7 +1893,10 @@ export function deleteProject(db: AppDb, projectId: string, deletedBy = "dashboa
 // need one, and it must never hold that project's submission.
 // An unattended parse's "read but withheld / pages not read" item (parseReview.PARSE_REVIEW_ISSUE_TYPE)
 // is for a person to look at: it shows what the read did not settle and never holds a gate.
-const ADVISORY_REVIEW_ISSUE_TYPES = new Set(["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look"]);
+// One withheld reading on its own item (parseReview.PARSE_WITHHELD_ISSUE_TYPE, #413) is the same kind
+// of thing, per field: an offer to accept what the reader read. It never holds a gate; a field QC
+// fails on has QC's own item, which does.
+const ADVISORY_REVIEW_ISSUE_TYPES = new Set(["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look", "Read but not saved"]);
 export const NON_QC_REVIEW_FIELDS: ReadonlySet<string> = new Set(["correction", "permit_status", "prepare_submission", "autopilot"]);
 export function isCriticalReviewItem(item: { status: string; fieldName: string; issueType?: string }): boolean {
   // The bill wait (qc.ts) is advisory: read at call time, not in the Set, so no import-order cycle
@@ -12888,6 +12893,13 @@ export function humanVerify(
   const value =
     input.fieldValue?.trim() ||
     (input.action === "approve" ? text(item.llm_suggested_value) || text(item.parser_value) : text(item.parser_value));
+  // A WITHHELD READING'S OWN ITEM (#413) IS ANSWERED THROUGH THE ORDINARY EDIT DOOR. Its field can be
+  // any parser key (a city, a conductor size, the micro's model), and applyVerifiedField keeps only
+  // ten columns in step with the snapshot; updateProject re-derives every column, records the change
+  // with the person's name (fieldHistory) and re-runs QC, which closes the item. The value lands on
+  // the key the reader read it under. Nothing is written for a blank answer.
+  const withheldItem = text(item.issue_type) === PARSE_WITHHELD_ISSUE_TYPE && input.action !== "reject";
+  if (withheldItem && !value) throw new HttpError(400, "Enter the value first, or dismiss the item to leave the field blank.");
 
   db.transaction(() => {
     db.run("UPDATE human_review_items SET status = ?, notes = ?, updated_at = ? WHERE id = ?", [
@@ -12897,7 +12909,7 @@ export function humanVerify(
       input.reviewItemId,
     ]);
 
-    if (input.action !== "reject" && fieldName !== "correction") {
+    if (input.action !== "reject" && fieldName !== "correction" && !withheldItem) {
       applyVerifiedField(db, projectId, oldPayload, fieldName, value);
       db.run(
         `INSERT INTO extracted_fields
@@ -12917,6 +12929,14 @@ export function humanVerify(
     });
   });
 
+  if (withheldItem) {
+    const person = text(input.verifiedBy).trim();
+    return updateProject(db, projectId, { [withheldAnswerKey(oldPayload, fieldName)]: value } as ParserPayload, {
+      // Only a NAMED person's answer is a person's (fieldHistory, #421); an unnamed click is recorded by its source.
+      ...(isNamedPersonWrite({ human_verified: 1, changed_by: person }) ? { editedBy: person } : {}),
+      changeSource: "review queue",
+    });
+  }
   if (fieldName !== "correction") {
     runQcForProject(db, projectId);
     learnFromProject(db, getProjectDetail(db, projectId).project, "human_review.updated");
@@ -12925,7 +12945,9 @@ export function humanVerify(
 }
 
 function applyVerifiedField(db: AppDb, projectId: string, stored: ParserPayload, fieldName: string, value: string): void {
-  const aliases = fieldAliases[fieldName] ?? [fieldName];
+  // The key the answer lands on: the field's first parser key, or the later key the reader's own
+  // withheld reading sits under when the first is empty and was never read (withheldAnswerKey, #413).
+  const aliases = [withheldAnswerKey(stored, fieldName)];
   // THE REVIEW QUEUE IS AN EDIT DOOR TOO (#238). Writing only `invModel` left a stored inverterModel
   // echoing the OLD value — and, now differing from its source, it read as operator-set, so every
   // later edit kept it (QC's critical.inverter_model blocker sends the operator exactly here). The

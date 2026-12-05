@@ -81,7 +81,7 @@ function confidenceSummary(payload: ParserPayload): string {
   const review = sanitizeParseReview(payload[PARSE_REVIEW_KEY], payload);
   const flagCount = Array.isArray(flags) && flags.length ? flags.length : review?.flags.length ?? 0;
   if (flagCount) lines.push(`${flagCount} parser review flag(s)`);
-  lines.push(...parseReviewSummaryLines(review));
+  lines.push(...parseReviewSummaryLines(review, payload));
   if (Array.isArray(priorities) && priorities.length) lines.push(`${priorities.length} utility/electrical priority flag(s)`);
   const readiness = str(payload, "packetReadinessText");
   if (/MISSING/i.test(readiness)) lines.push("packet readiness has missing items");
