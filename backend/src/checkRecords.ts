@@ -6,12 +6,16 @@
 // marks every line of a checklist. Each such rule now also leaves a CHECK RECORD:
 //   - passed:      severity "pass", id "<rule>.pass", the arithmetic that passed in the message;
 //   - not checked: severity "callout", id "<rule>.not-checked", saying WHY (#416), per input:
-//       "<input> is not on the plans"                      searched, absent;
+//       "<input> was not found in the plan text ..."       searched, not found (#349: the reader is a
+//                                                          regex over extracted text, so "not found"
+//                                                          is all it knows; the sheets may state it);
 //       "<input> was read but is waiting for a person"     the parse withheld its reading;
 //       "<input> could not be read"                        the reader found it and could not parse it.
 //     The 12-job intake re-run (2026-12-02) read "not on the plans" on every job for a wire table the
 //     one-line sheet carried and for a breaker rating the parse had read and withheld: the message
-//     blamed the plans for the reader's gap. A record says which of the three it is.
+//     blamed the plans for the reader's gap. A record says which of the three it is, and none of the
+//     three claims a value is absent from the sheets or tells the designer to add one the reader
+//     merely did not find (#349): "if the plan set does not state it, add it".
 // Check records are DISPLAY ONLY. They never block, never relax a finding, never go into the
 // correction notice (it lists corrections), never need an acknowledgement on the approval sheet and
 // are never sent to vision (needsVision reads warnings and blockers only). Their ids are the rule's
@@ -70,7 +74,7 @@ const words = (list: string[] | undefined): string[] => [...new Set((list ?? [])
 
 /**
  * The rule could not run. Each list names inputs in words ("the busbar rating"):
- *   - `inputs`      searched for and not on the plans;
+ *   - `inputs`      searched for and not found in the plan text (the sheets may still state them);
  *   - `unconfirmed` read by the parse but withheld for a person to confirm (parseReview);
  *   - `unread`      the reader could not read them (a table it found and could not parse, two
  *                   different values stated); the words say what was found.
@@ -92,9 +96,14 @@ export function notCheckedRecord(input: CheckInput & { inputs: string[]; unconfi
     actions.push(`A person reads ${what} from the sheets; the reader could not.`);
   }
   if (absent.length || !parts.length) {
+    // #349: a failed read is worded as a failed read. The readers are regexes over the extracted text;
+    // a value printed far from its label (a table pdf.js read column by column) is not found though it
+    // is on the sheet, so the record never says the plans lack it and never tells the designer to add
+    // it unconditionally.
     const what = absent.length ? absent.join("; ") : "an input";
-    parts.push(`${what} ${absent.length > 1 ? "are" : "is"} not on the plans`);
-    actions.push(`State ${what} on the plan set so this check can run.`);
+    const many = absent.length > 1;
+    parts.push(`${what} ${many ? "were" : "was"} not found in the plan text (the sheets may state ${many ? "them" : "it"}; a person checks)`);
+    actions.push(`A person checks the sheets for ${what}; if the plan set does not state ${many ? "them" : "it"}, add ${many ? "them" : "it"} so this check can run.`);
   }
   const reason: NotCheckedReason = unconfirmed.length ? "unconfirmed" : unread.length ? "unreadable" : "not_on_plans";
   return {
@@ -118,7 +127,7 @@ export function notCheckedRecord(input: CheckInput & { inputs: string[]; unconfi
  * THE READING A PARSE WITHHELD for `field` (#416): the intake doors keep a low-confidence value out
  * of the project and list it in parserSnapshot.parseReview.uncertain with saved:false (parseReview.ts).
  * The value is still the reading of the documents; a measured check may run on it, marked
- * unconfirmed, and a not-checked record says "read, waiting for a person", never "not on the plans".
+ * unconfirmed, and a not-checked record says "read, waiting for a person", never "not found".
  * Returns the reading as text ("" when the record lists the field without a reading, which is how an
  * account / meter field is always listed, rule 2), or null when the parse did not withhold it.
  */

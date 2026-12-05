@@ -1759,7 +1759,7 @@ export interface ApprovalSheetCheck {
   outcome: "passed" | "not_checked";
   category: ReviewerFinding["category"];
   title: string;
-  /** The arithmetic that passed, or "Not checked: <input> is not on the plans." */
+  /** The arithmetic that passed, or "Not checked: <input> was not found in the plan text (...)." */
   text: string;
   /** The rule basis in words (#683's wording), "" when the rule measured against no jurisdiction data. */
   basis: string;
@@ -3294,7 +3294,7 @@ export interface ReviewerFinding {
   roofPlanRequired?: RoofPlanRequiredDimension[];
   /** A CHECK RECORD, not a correction (review-audit draft 07): "passed" = a measured rule ran and
    *  passed (severity "pass", its arithmetic in the message); "not_checked" = it could not run because
-   *  an input is not on the plans (severity "callout"). Display only: never blocks, never relaxes,
+   *  an input was not found in or could not be read from the plan text (severity "callout"). Display only: never blocks, never relaxes,
    *  never in the correction notice, never needs an acknowledgement. Its id is the rule's id plus
    *  ".pass" / ".not-checked" (backend/src/checkRecords.ts). Absent on every other finding. */
   checkOutcome?: "passed" | "not_checked";

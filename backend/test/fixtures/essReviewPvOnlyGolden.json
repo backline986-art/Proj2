@@ -413,7 +413,7 @@
         "severity": "pass",
         "category": "electrical",
         "title": "Busbar 120 percent screen (705.12(B)(3)(2))",
-        "message": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+        "message": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
         "cityFeedback": "",
         "designTeamAction": "",
         "evidenceNeeded": [],
@@ -441,7 +441,7 @@
             "kind": "field_value",
             "label": "Recomputed from the plan's own values",
             "source": "Rule engine",
-            "excerpt": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+            "excerpt": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
             "confidence": "high",
             "pageHint": "",
             "screenshotPath": "",
@@ -603,9 +603,9 @@
         "severity": "callout",
         "category": "electrical",
         "title": "AC size against the inverters",
-        "message": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+        "message": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State the inverter's rated output per unit; the inverter quantity on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for the inverter's rated output per unit; the inverter quantity; if the plan set does not state them, add them so this check can run.",
         "evidenceNeeded": [
           "the inverter's rated output per unit",
           "the inverter quantity"
@@ -627,9 +627,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -2038,7 +2038,7 @@
         "severity": "pass",
         "category": "electrical",
         "title": "Busbar 120 percent screen (705.12)",
-        "message": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+        "message": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
         "cityFeedback": "",
         "designTeamAction": "",
         "evidenceNeeded": [],
@@ -2066,7 +2066,7 @@
             "kind": "field_value",
             "label": "Recomputed from the plan's own values",
             "source": "Rule engine",
-            "excerpt": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+            "excerpt": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
             "confidence": "high",
             "pageHint": "",
             "screenshotPath": "",
@@ -2228,9 +2228,9 @@
         "severity": "callout",
         "category": "electrical",
         "title": "AC size against the inverters",
-        "message": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+        "message": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State the inverter's rated output per unit; the inverter quantity on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for the inverter's rated output per unit; the inverter quantity; if the plan set does not state them, add them so this check can run.",
         "evidenceNeeded": [
           "the inverter's rated output per unit",
           "the inverter quantity"
@@ -2252,9 +2252,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -3490,7 +3490,7 @@
         "severity": "pass",
         "category": "electrical",
         "title": "Busbar 120 percent screen (705.12(B)(3)(2))",
-        "message": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+        "message": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
         "cityFeedback": "",
         "designTeamAction": "",
         "evidenceNeeded": [],
@@ -3518,7 +3518,7 @@
             "kind": "field_value",
             "label": "Recomputed from the plan's own values",
             "source": "Rule engine",
-            "excerpt": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+            "excerpt": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
             "confidence": "high",
             "pageHint": "",
             "screenshotPath": "",
@@ -3532,11 +3532,11 @@
         "severity": "callout",
         "category": "electrical",
         "title": "Wire table arithmetic (EGC, ampacity vs OCPD, raceway fill)",
-        "message": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+        "message": "Not checked: a wire-table header or row (conductor, OCPD, ground and raceway per tag) was not found in the plan text (the sheets may state it; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State a wire table (conductor, OCPD, ground and raceway per tag) on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for a wire-table header or row (conductor, OCPD, ground and raceway per tag); if the plan set does not state it, add it so this check can run.",
         "evidenceNeeded": [
-          "a wire table (conductor, OCPD, ground and raceway per tag)"
+          "a wire-table header or row (conductor, OCPD, ground and raceway per tag)"
         ],
         "codeReferences": [
           {
@@ -3569,9 +3569,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+            "excerpt": "Not checked: a wire-table header or row (conductor, OCPD, ground and raceway per tag) was not found in the plan text (the sheets may state it; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -3680,9 +3680,9 @@
         "severity": "callout",
         "category": "electrical",
         "title": "AC size against the inverters",
-        "message": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+        "message": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State the inverter's rated output per unit; the inverter quantity on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for the inverter's rated output per unit; the inverter quantity; if the plan set does not state them, add them so this check can run.",
         "evidenceNeeded": [
           "the inverter's rated output per unit",
           "the inverter quantity"
@@ -3704,9 +3704,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -4512,9 +4512,9 @@
         "severity": "callout",
         "category": "plan_set",
         "title": "Fire access pathway / ridge setback dimensions",
-        "message": "Not checked: the array setback from the ridge (at least 36 in) is not on the plans.",
+        "message": "Not checked: the array setback from the ridge (at least 36 in) was not found in the plan text (the sheets may state it; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State the array setback from the ridge (at least 36 in) on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for the array setback from the ridge (at least 36 in); if the plan set does not state it, add it so this check can run.",
         "evidenceNeeded": [
           "the array setback from the ridge (at least 36 in)"
         ],
@@ -4541,9 +4541,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: the array setback from the ridge (at least 36 in) is not on the plans.",
+            "excerpt": "Not checked: the array setback from the ridge (at least 36 in) was not found in the plan text (the sheets may state it; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -4987,7 +4987,7 @@
         "severity": "pass",
         "category": "electrical",
         "title": "Busbar 120 percent screen (705.12)",
-        "message": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+        "message": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
         "cityFeedback": "",
         "designTeamAction": "",
         "evidenceNeeded": [],
@@ -5015,7 +5015,7 @@
             "kind": "field_value",
             "label": "Recomputed from the plan's own values",
             "source": "Rule engine",
-            "excerpt": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+            "excerpt": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
             "confidence": "high",
             "pageHint": "",
             "screenshotPath": "",
@@ -5029,11 +5029,11 @@
         "severity": "callout",
         "category": "electrical",
         "title": "Wire table arithmetic (EGC, ampacity vs OCPD, raceway fill)",
-        "message": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+        "message": "Not checked: a wire-table header or row (conductor, OCPD, ground and raceway per tag) was not found in the plan text (the sheets may state it; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State a wire table (conductor, OCPD, ground and raceway per tag) on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for a wire-table header or row (conductor, OCPD, ground and raceway per tag); if the plan set does not state it, add it so this check can run.",
         "evidenceNeeded": [
-          "a wire table (conductor, OCPD, ground and raceway per tag)"
+          "a wire-table header or row (conductor, OCPD, ground and raceway per tag)"
         ],
         "codeReferences": [
           {
@@ -5066,9 +5066,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+            "excerpt": "Not checked: a wire-table header or row (conductor, OCPD, ground and raceway per tag) was not found in the plan text (the sheets may state it; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -5177,9 +5177,9 @@
         "severity": "callout",
         "category": "electrical",
         "title": "AC size against the inverters",
-        "message": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+        "message": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State the inverter's rated output per unit; the inverter quantity on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for the inverter's rated output per unit; the inverter quantity; if the plan set does not state them, add them so this check can run.",
         "evidenceNeeded": [
           "the inverter's rated output per unit",
           "the inverter quantity"
@@ -5201,9 +5201,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -6356,7 +6356,7 @@
         "severity": "pass",
         "category": "electrical",
         "title": "Busbar 120 percent screen (705.12(B)(3)(2))",
-        "message": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+        "message": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
         "cityFeedback": "",
         "designTeamAction": "",
         "evidenceNeeded": [],
@@ -6384,7 +6384,7 @@
             "kind": "field_value",
             "label": "Recomputed from the plan's own values",
             "source": "Rule engine",
-            "excerpt": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+            "excerpt": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
             "confidence": "high",
             "pageHint": "",
             "screenshotPath": "",
@@ -6398,11 +6398,11 @@
         "severity": "callout",
         "category": "electrical",
         "title": "Wire table arithmetic (EGC, ampacity vs OCPD, raceway fill)",
-        "message": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+        "message": "Not checked: a wire-table header or row (conductor, OCPD, ground and raceway per tag) was not found in the plan text (the sheets may state it; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State a wire table (conductor, OCPD, ground and raceway per tag) on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for a wire-table header or row (conductor, OCPD, ground and raceway per tag); if the plan set does not state it, add it so this check can run.",
         "evidenceNeeded": [
-          "a wire table (conductor, OCPD, ground and raceway per tag)"
+          "a wire-table header or row (conductor, OCPD, ground and raceway per tag)"
         ],
         "codeReferences": [
           {
@@ -6435,9 +6435,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+            "excerpt": "Not checked: a wire-table header or row (conductor, OCPD, ground and raceway per tag) was not found in the plan text (the sheets may state it; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -6546,9 +6546,9 @@
         "severity": "callout",
         "category": "electrical",
         "title": "AC size against the inverters",
-        "message": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+        "message": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State the inverter's rated output per unit; the inverter quantity on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for the inverter's rated output per unit; the inverter quantity; if the plan set does not state them, add them so this check can run.",
         "evidenceNeeded": [
           "the inverter's rated output per unit",
           "the inverter quantity"
@@ -6570,9 +6570,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -7897,7 +7897,7 @@
         "severity": "pass",
         "category": "electrical",
         "title": "Busbar 120 percent screen (705.12)",
-        "message": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+        "message": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
         "cityFeedback": "",
         "designTeamAction": "",
         "evidenceNeeded": [],
@@ -7925,7 +7925,7 @@
             "kind": "field_value",
             "label": "Recomputed from the plan's own values",
             "source": "Rule engine",
-            "excerpt": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+            "excerpt": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
             "confidence": "high",
             "pageHint": "",
             "screenshotPath": "",
@@ -7939,11 +7939,11 @@
         "severity": "callout",
         "category": "electrical",
         "title": "Wire table arithmetic (EGC, ampacity vs OCPD, raceway fill)",
-        "message": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+        "message": "Not checked: a wire-table header or row (conductor, OCPD, ground and raceway per tag) was not found in the plan text (the sheets may state it; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State a wire table (conductor, OCPD, ground and raceway per tag) on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for a wire-table header or row (conductor, OCPD, ground and raceway per tag); if the plan set does not state it, add it so this check can run.",
         "evidenceNeeded": [
-          "a wire table (conductor, OCPD, ground and raceway per tag)"
+          "a wire-table header or row (conductor, OCPD, ground and raceway per tag)"
         ],
         "codeReferences": [
           {
@@ -7976,9 +7976,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+            "excerpt": "Not checked: a wire-table header or row (conductor, OCPD, ground and raceway per tag) was not found in the plan text (the sheets may state it; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -8087,9 +8087,9 @@
         "severity": "callout",
         "category": "electrical",
         "title": "AC size against the inverters",
-        "message": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+        "message": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State the inverter's rated output per unit; the inverter quantity on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for the inverter's rated output per unit; the inverter quantity; if the plan set does not state them, add them so this check can run.",
         "evidenceNeeded": [
           "the inverter's rated output per unit",
           "the inverter quantity"
@@ -8111,9 +8111,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
