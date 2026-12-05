@@ -2279,7 +2279,7 @@ IDENTITY / SITE
 - meter: meter number/serial
 SYSTEM / EQUIPMENT
 - dcKw (number), acKw (number): system size kW DC / AC
-- interco: interconnection method as the one-line draws it (e.g. "Load-side breaker", "Supply-side tap", "Line-side tap", "Feeder tap"). Say "Feeder tap" for a tap on feeder conductors; a tap is never "backfed breaker"
+- interco: interconnection method as the one-line draws it (e.g. "Load-side breaker", "Supply-side tap", "Line-side tap", "Feeder tap"). Say "Feeder tap" for a tap on feeder conductors; a tap is never "backfed breaker". "Supply side" and "line side" name ONE method: a sheet using both words is not a conflict
 - moduleMake, moduleModel, moduleWattage (number), moduleQty (number)
 - invMake, invModel, invQty (number) — for string inverters
 - invOutputW: string-inverter rated output CURRENT in amps (number; from datasheet/SLD)

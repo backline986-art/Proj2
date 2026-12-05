@@ -39,9 +39,12 @@
   // One proposal's plain-text view (nothing escaped here — renderEditionProposals escapes every value).
   function describeProposal(p) {
     const adoption = p && p.kind === 'adoption_model';
+    // An older edition a cited source states, held back from a sourced row no person verified (#578).
+    const heldBack = !adoption && !!(p && p.heldBack);
     return {
       fingerprint: String((p && p.fingerprint) || ''),
-      title: adoption ? 'Adoption model differs from research' : 'Newer code edition found',
+      heldBack,
+      title: adoption ? 'Adoption model differs from research' : heldBack ? 'Older code edition found (cited source)' : 'Newer code edition found',
       researched: String((p && p.createdAt) || '').slice(0, 10),
       source: SOURCE_LABEL[p && p.source] || String((p && p.source) || 'research'),
       changes: ((p && Array.isArray(p.changes)) ? p.changes : []).map((c) => ({
@@ -55,7 +58,9 @@
       // the approver's name; an adoption-model one changes only the model, not the row's editions.
       approveMeans: adoption
         ? 'Approve sets the adoption model under your name; the row\'s editions are unchanged.'
-        : 'Approve re-verifies this row with the proposed editions under your name.',
+        : heldBack
+          ? 'Research never moves a code back on its own. Approve records the proposed editions under your name; the row is not marked verified.'
+          : 'Approve re-verifies this row with the proposed editions under your name.',
     };
   }
 
@@ -85,7 +90,7 @@
     return `
       <div class="edition-proposals" style="margin-top:6px;font-size:12px">
         <strong>Edition proposals awaiting a person (${shown.length})</strong>
-        <span class="muted">— this row is human-verified, so research never changes it on its own.</span>
+        <span class="muted">— ${shown.every((d) => d.heldBack) ? 'research never moves this row to an older edition on its own.' : 'this row is human-verified, so research never changes it on its own.'}</span>
         ${items}
       </div>`;
   }
