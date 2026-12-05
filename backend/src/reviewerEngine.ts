@@ -18,8 +18,6 @@ import { sourceHostOf } from "../../shared/src/officialSource";
 import { resolvePermitPath, resolveStampRequirement, hasStampedStructuralEvidence } from "./permitPath";
 import { evaluatePermitPrecedentFindings } from "./permitPrecedents";
 import { citeStateSealRule, statePrescriptiveFindings } from "./stateRules";
-import { sealCoverageFinding } from "./sealCoverage";
-import type { SealPageValue } from "./planSetImageReads";
 import type { EffectiveCodeContext } from "./codeProfiles";
 import type { ParcelJurisdictionReading } from "./parcelJurisdiction";
 import { inverterSettingsByStandingAnswer, type CecUl1741SbAnswer } from "./cecEquipment";
@@ -28,6 +26,8 @@ import { deriveJobScope, jobScopeLabel, scopeHasNewPv, storageFactGaps } from ".
 import { billCrossCheckFindings } from "./billCrossChecks";
 import { interconnectionRuleFindings } from "./utilityInterconnectionRules";
 import { planSetConsistencyFindings } from "./planSetConsistencyChecks";
+import { sealCoverageFinding } from "./sealCoverage";
+import type { SealPageValue } from "./planSetImageReads";
 import { billFieldReadOnPlan, billFieldStanding, waitingOnBillMessage, waitingOnBillTitle, type BillFieldName } from "./billFields";
 
 function payload(project: ProjectRecord, key: string): string {
@@ -209,12 +209,12 @@ export function buildReviewerReport(
   if (!standalone) findings.push(...billCrossCheckFindings(project, packageText));
   if (!standalone) findings.push(...interconnectionRuleFindings(project, utilityList, packageText, opts.uploadedDocTypes ?? []));
   addProfileFindings(project, profile, findings, opts.uploadedDocTypes ?? []);
-  addParcelJurisdictionFindings(project, profile, opts.parcelJurisdiction, findings);
-  addPermitPathFindings(project, findings);
   // Seal coverage page by page (#488), from the stored image read of each page's seal block. An
   // unread page is never an unsealed one; no read, no finding.
   const sealFinding = sealCoverageFinding(opts.sealPageReads ?? {}, { stampRequired: resolvePermitPath(project).needsEngineeredDocs });
   if (sealFinding) findings.push(sealFinding);
+  addParcelJurisdictionFindings(project, profile, opts.parcelJurisdiction, findings);
+  addPermitPathFindings(project, findings);
   addInstallerCallouts(project, profile, findings);
 
   // Deduplicate findings. Two subsystems independently check the same topics with
