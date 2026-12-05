@@ -988,6 +988,10 @@ export function evaluateDesignCodeFindings(
   /** When the job's permit was filed (the earliest sent permit submission): the code basis is judged
    *  on that day (#512). Absent = not filed: today. */
   filedAt?: string,
+  /** Each document's stored READING-ORDER text (#351, repository.designDocumentLayoutTexts). Read
+   *  ONLY by the electrical sizing and wire-table readers below; every other rule keeps reading
+   *  `documentTexts`, and no prompt builder ever sees it. */
+  layoutTexts: DesignTextSource[] = [],
 ): ReviewerFinding[] {
   const out: ReviewerFinding[] = [];
   const all = designText(project);
@@ -1993,6 +1997,7 @@ export function evaluateDesignCodeFindings(
   // unknown), and the citation is that edition's own busbar section (2014: 705.12(D)(2)(3)(b)).
   const sizingFindings = evaluateElectricalSizingFindings(project, {
     documentTexts,
+    layoutTexts,
     loadSide: loadSideBranch,
     adoptedNecEdition: necAdopted,
     busbarSection: busbarArt,
@@ -2003,6 +2008,7 @@ export function evaluateDesignCodeFindings(
   // load center spaces vs breaker poles — read from the sheets, an unclear row read as nothing.
   const wireTableFindings = evaluateWireTableFindings(project, {
     documentTexts,
+    layoutTexts,
     supplySide: saysSupplySide && !saysLoadSide,
     cite,
   });

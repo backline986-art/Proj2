@@ -165,14 +165,14 @@ check("MUST EXCLUDE: a conduit schedule with no breaker or ampacity column inven
     assert.deepEqual(readWireTableRows([{ label: "p", text }], false), [], sep);
     const rec = byId(evaluateWireTableFindings(mk({ planSetExtractedText: text })), "city.elec.wire-table.not-checked");
     assert.ok(rec);
-    assert.match(rec.message, /the OCPD rating per wire tag \(the conductor schedule on .+ lists none\) is not on the plans/);
-    assert.doesNotMatch(rec.message, /a wire table .* is not on the plans/);
+    assert.match(rec.message, /the OCPD rating per wire tag \(the conductor schedule on .+ lists none\) was not found in the plan text/);
+    assert.doesNotMatch(rec.message, /a wire-table header or row .* was not found/);
   }
 });
-check("MUST EXCLUDE: a sheet with no table still says \"not on the plans\"", () => {
+check("MUST EXCLUDE: a sheet with no table still says \"not found\" (worded as a failed read, #349)", () => {
   const rec = byId(evaluateWireTableFindings(mk({ planSetExtractedText: "SHEET NUMBER: A-1 SITE PLAN. ARRAY ON SOUTH ROOF. 36\" FIRE SETBACK FROM RIDGE." })), "city.elec.wire-table.not-checked");
   assert.ok(rec);
-  assert.equal(rec.message, "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.");
+  assert.equal(rec.message, "Not checked: a wire-table header or row (conductor, OCPD, ground and raceway per tag) was not found in the plan text (the sheets may state it; a person checks).");
   assert.equal(rec.notCheckedReason, "not_on_plans");
 });
 check("MUST EXCLUDE: a panel schedule is not the wire table (its circuits never read as tags)", () => {
@@ -215,12 +215,12 @@ check("with an ampacity column and cells that do not line up, the OCPD is a gues
 check("a single bare-number row is not a table (two rows in sequence at least)", () => {
   assert.deepEqual(readWireTableRows([{ label: "p", text: "TAG | CONDUCTORS | OCPD | GROUND 1 | (2) #10 THWN-2 | 20A | #10 EGC" }], false), []);
 });
-check("a table found but not readable says \"could not be read\", not \"not on the plans\"", () => {
+check("a table found but not readable says \"could not be read\" and names the sheet, not \"not found\"", () => {
   const text = "SHEET NUMBER: E-3 WIRE SCHEDULE TAG | CONDUCTORS | OCPD | GROUND 1 2 3 4 (2) #10 THWN-2 (3) #8 THWN-2 (3) #6 THWN-2 (3) #4 THWN-2 20A 40A 60A 80A";
   assert.equal(readWireTables([{ label: "p", text }], false).tables.length, 1);
   const rec = byId(evaluateWireTableFindings(mk({ planSetExtractedText: text })), "city.elec.wire-table.not-checked");
   assert.ok(rec);
-  assert.match(rec.message, /^Not checked: the wire table on E-3 \(no row read as one conductor size, one ground size and one OCPD per tag\) could not be read\.$/);
+  assert.match(rec.message, /^Not checked: the rows of the wire table on E-3 \(a table is on the sheet, but no row read as one conductor size, one ground size and one OCPD per tag; a person checks it\) could not be read\.$/);
   assert.equal(rec.notCheckedReason, "unreadable");
 });
 check("no sheet text at all says the text could not be read, not that the plans lack a table", () => {
@@ -246,16 +246,19 @@ check("withheldReading: a saved:false entry is withheld, a saved:true one and an
 });
 check("notCheckedRecord keeps the absent-only wording, and says each reason in its own words", () => {
   const base = { ruleId: "x.rule", category: "electrical" as const, title: "X" };
-  assert.equal(notCheckedRecord({ ...base, inputs: ["the busbar rating"] }).message, "Not checked: the busbar rating is not on the plans.");
+  assert.equal(notCheckedRecord({ ...base, inputs: ["the busbar rating"] }).message, "Not checked: the busbar rating was not found in the plan text (the sheets may state it; a person checks).");
+  // #349: the designer is never told unconditionally to add a value the reader did not find.
+  assert.equal(notCheckedRecord({ ...base, inputs: ["the busbar rating"] }).designTeamAction, "A person checks the sheets for the busbar rating; if the plan set does not state it, add it so this check can run.");
+  assert.doesNotMatch(notCheckedRecord({ ...base, inputs: ["a", "b"] }).message, /not on the plans/);
   const mixed = notCheckedRecord({ ...base, inputs: ["the busbar rating"], unconfirmed: ["the PV breaker rating"], unread: ["the wire table on E-3"] });
-  assert.equal(mixed.message, "Not checked: the PV breaker rating was read from the documents but is waiting for a person to confirm it; the wire table on E-3 could not be read; the busbar rating is not on the plans.");
+  assert.equal(mixed.message, "Not checked: the PV breaker rating was read from the documents but is waiting for a person to confirm it; the wire table on E-3 could not be read; the busbar rating was not found in the plan text (the sheets may state it; a person checks).");
   assert.equal(mixed.notCheckedReason, "unconfirmed");
   assert.deepEqual(mixed.evidenceNeeded, ["the PV breaker rating", "the wire table on E-3", "the busbar rating"]);
 });
-check("no breaker anywhere: \"not on the plans\"", () => {
+check("no breaker anywhere: \"not found in the plan text\"", () => {
   const rec = byId(sizing(BASE), "city.elec.sizing-ocpd-under-125.not-checked");
   assert.ok(rec);
-  assert.equal(rec.message, "Not checked: the PV breaker / output circuit OCPD rating is not on the plans.");
+  assert.equal(rec.message, "Not checked: the PV breaker / output circuit OCPD rating was not found in the plan text (the sheets may state it; a person checks).");
   assert.equal(rec.notCheckedReason, "not_on_plans");
 });
 check("a withheld breaker that is not one number: \"read ... waiting for a person\", never \"not on the plans\"", () => {
@@ -318,7 +321,7 @@ check("the reviewer report labels a withheld input as waiting for a person, not 
   assert.ok(rec);
   assert.equal(rec.evidenceFound?.[0]?.label, "Input read, waiting for a person to confirm");
   const absent = byId(buildReviewerReport(mk(BASE)).findings, "city.elec.sizing-ocpd-under-125.not-checked");
-  assert.equal(absent?.evidenceFound?.[0]?.label, "Input not on the plans");
+  assert.equal(absent?.evidenceFound?.[0]?.label, "Input not found in the plan text");
 });
 
 if (failures) {
