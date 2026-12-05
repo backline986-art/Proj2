@@ -124,6 +124,7 @@ import { readFeeStop, secretValuesOf, type FeeStopKind, type FeeStopReading } fr
 import { reviewComparison, scrapeReviewScreen as scrapeReviewScreenShared, typedValueCarriesSecret, typedValuesOnReview, utilityIdentifiersEnteredBySteps, withTypedValues, type ReviewMismatch, type TypedValue } from "../reviewScreenScraper";
 import { controlReadsUnanswered, pinEmptyRequiredControl, PINNED_CONTROL_ATTR, SWEPT_BLANK_ATTR, sweepEmptyRequiredControls, type EmptyRequired } from "../requiredControlSweep";
 import { openPortal } from "../browser";
+import { requiredEmptyRefusal, requiredEmptyForSummary, requiredEmptyTell } from "../requiredEmptyAtSubmit";
 import { selectWithFallback, comboboxFaceInPage, type ComboboxPick } from "../comboboxFill";
 import { fillTypeahead, LOCATION_FORWARD_WORDS, locationResultRefusal, readLocationResultBoxes, typeaheadBoxReason, typeaheadFailureLine, typeaheadHeldValue, typeaheadPortalAnswered, TypeaheadStop, type LocationResultBox } from "../typeaheadFill";
 import { typeaheadMatchMode, type TypeaheadSite } from "../typeaheadMatch";
@@ -1565,6 +1566,9 @@ export class RecipeAdapter extends BasePortalAdapter {
    *  "a photo of the meter where the system will be interconnected", which is never in a
    *  plan set, so no recipe step exists for it and no QC rule looks for it. */
   private requiredStillEmpty: string[] = [];
+  /** #568: the sweep of the page the approved final submit is on, taken just before that click
+   *  (null = not taken for this ask; "unreadable" = taken and the page could not be read). */
+  private requiredEmptyAtClick: string[] | "unreadable" | null = null;
   /** THE ANSWER TO "IS THE INFORMATION ACTUALLY SET" — counted, not assumed.
    *
    *  The review-screen check cannot answer it on every portal: PacifiCorp's run ends on a page
@@ -3740,7 +3744,10 @@ export class RecipeAdapter extends BasePortalAdapter {
         // where nothing could be compared is not a verified filing.
         // #277 — NOR IS IT ONE BESIDE A REQUIRED BOX THE REPLAY LEFT EMPTY ON PURPOSE: "no mismatch" is
         // never said then (the caller appends requiredLeftTell, naming the box).
-        const clean = this.requiredLeftByReplay.length ? " — NOT complete:" : ", no mismatch.";
+        // #568 — NOR BESIDE ANY REQUIRED BOX STILL EMPTY, recorded step or not (the caller appends
+        // requiredEmptyTell, naming it). A CAPTCHA / security-code box is a person's on every filing.
+        const clean = this.requiredLeftByReplay.length || requiredEmptyForSummary(this.requiredStillEmpty, this.requiredLeftByReplay).length
+          ? " — NOT complete:" : ", no mismatch.";
         return {
           summary: ` Review screen checked against the project: ${fields.length} field(s) read, ${confirmed} project value(s) confirmed present${clean}`,
           fieldsSeen: fields.length, confirmed, mismatches,
@@ -5173,7 +5180,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       requiredLeftEmptyByReplay: [...this.requiredLeftByReplay],
     };
     // #277 — a required box the replay left empty on purpose is named in the run's own message.
-    const leftTell = this.requiredLeftTell();
+    const leftTell = `${this.requiredLeftTell()}${requiredEmptyTell(this.requiredStillEmpty, this.requiredLeftByReplay)}`;
     // HONEST STATUS (runs-finish item 3). Live run 191e45c8 said "stopped at review" on Accela's
     // attachments page with 0 of 5 project values found, and was recorded ready-to-submit. A run
     // that ends on a page the shared reading says is NOT the review page, showing none of the
@@ -10827,6 +10834,12 @@ export class RecipeAdapter extends BasePortalAdapter {
       const unconfirmed = Array.from(this.unconfirmedDocTypes);
       if (unconfirmed.length) out.push(`the portal's attachment list never showed ${unconfirmed.join(", ")} after its Save`);
     }
+    // #568: NEVER FILE WITH A REQUIRED BOX EMPTY — any page's sweep so far, and the sweep of this page
+    // taken just before the click (an unreadable sweep refuses). Only adds a refusal.
+    {
+      const blank = requiredEmptyRefusal(this.requiredStillEmpty, this.requiredEmptyAtClick);
+      if (blank) out.push(blank);
+    }
     const burned = approvedRunBurn(ctx.runId);
     if (burned && !this.finalSubmitAttempted) out.push(`this run's approval (runId ${ctx.runId.slice(0, 40)}) was already used in this process — ${burnWords(burned)}; one approval covers one filing attempt, a new run needs a new approval`);
     return out;
@@ -11109,6 +11122,9 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (flaggedFinal) {
       // #279: synchronous, like the gate — an automatically passed information page whose proof of
       // progress is not on record refuses the approved click too (only ever adds a refusal).
+      // #568: the page's required boxes, read BEFORE the synchronous gate below (no await may sit
+      // between that check and the claim). A read that fails is "unreadable", which refuses.
+      this.requiredEmptyAtClick = await this.requiredEmptyBeforeFinalClick();
       const infoHeld = this.infoAutoApprovedClickRefusal();
       const refusals = [...this.finalSubmitRefusalsNow(), ...(infoHeld ? [infoHeld] : [])];
       if (refusals.length) {
@@ -13657,7 +13673,7 @@ export class RecipeAdapter extends BasePortalAdapter {
     );
   }
 
-  private async sweepRequired(): Promise<{ empty: EmptyRequired[]; requiredSeen: string[] }> {
+  private async sweepRequired(): Promise<{ empty: EmptyRequired[]; requiredSeen: string[]; unreadable?: true }> {
     if (!this.page) return { empty: [], requiredSeen: [] };
     const found = await sweepEmptyRequiredControls(this.page);
     for (const name of found.requiredSeen) {
@@ -14154,11 +14170,25 @@ export class RecipeAdapter extends BasePortalAdapter {
   private async emptyRequiredControls(): Promise<string[]> {
     if (!this.page) return [];
     const found = await this.sweepRequired();
-    // Carry WHY a field counted as required into the operator's report: "the portal itself
-    // flagged this" and "the label has an asterisk" warrant different amounts of trust.
-    return found.empty.map((f) => (f.why === "complaint" || f.why === "unattributed-complaint"
-      ? `${f.name} — the portal flagged this field`
-      : f.name));
+    return found.empty.map(RecipeAdapter.sweptName);
+  }
+
+  /** Carry WHY a field counted as required into the operator's report: "the portal itself
+   *  flagged this" and "the label has an asterisk" warrant different amounts of trust. */
+  private static sweptName(f: EmptyRequired): string {
+    return f.why === "complaint" || f.why === "unattributed-complaint" ? `${f.name} — the portal flagged this field` : f.name;
+  }
+
+  /** #568: THE PAGE'S EMPTY REQUIRED BOXES, JUST BEFORE THE APPROVED FINAL SUBMIT — or "unreadable"
+   *  when the sweep could not read the page (it refuses the click; never "nothing is empty"). */
+  private async requiredEmptyBeforeFinalClick(): Promise<string[] | "unreadable"> {
+    if (!this.page) return "unreadable";
+    try {
+      const found = await this.sweepRequired();
+      return found.unreadable ? "unreadable" : found.empty.map(RecipeAdapter.sweptName);
+    } catch {
+      return "unreadable";
+    }
   }
 
   /** Nothing here to fill: no visible required control is empty. A page like ACA's
