@@ -63,27 +63,38 @@ const FAMILY_PHRASE: Readonly<Record<CodeFamily, RegExp>> = {
 };
 
 /** Every place the quote names this entry's code: its own token ("NEC", "OESC"), its model code's full
- *  name, its title, or its family's "<Family> Code" phrase. Character offsets of each mention. */
-function codeMentions(q: string, entry: Pick<CodeEdition, "code"> & Partial<Pick<CodeEdition, "family" | "basedOn" | "title">>): number[] {
-  const at: number[] = [];
-  const add = (re: RegExp) => { for (const m of q.matchAll(new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`))) at.push(m.index ?? 0); };
+ *  name, its title, or its family's "<Family> Code" phrase. Spans of each mention; a mention inside a
+ *  longer one, or inside ANOTHER model code's name ("Building Code" in "International Existing Building
+ *  Code"), is dropped. */
+function codeMentions(q: string, entry: Pick<CodeEdition, "code"> & Partial<Pick<CodeEdition, "family" | "basedOn" | "title">>): Array<{ at: number; end: number }> {
+  const spansOf = (re: RegExp) => [...q.matchAll(new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`))].map((m) => ({ at: m.index ?? 0, end: (m.index ?? 0) + m[0].length }));
+  const nameRe = (name: string) => new RegExp(`(?<![A-Za-z0-9])${esc(name).replace(/\s+/g, "\\s+")}(?![A-Za-z0-9])`, "i");
+  const out: Array<{ at: number; end: number }> = [];
   // The entry's own token: the first word of its code ("IBC (Montgomery County amendments)" -> IBC).
   const token = /^[A-Za-z][A-Za-z0-9-]*(?:\s+\d+)?/.exec(str(entry.code))?.[0] ?? "";
-  if (token.replace(/[^A-Za-z]/g, "").length >= 2) add(new RegExp(`(?<![A-Za-z0-9])${esc(token)}(?![A-Za-z0-9])`, "i"));
+  if (token.replace(/[^A-Za-z]/g, "").length >= 2) out.push(...spansOf(new RegExp(`(?<![A-Za-z0-9])${esc(token)}(?![A-Za-z0-9])`, "i")));
   const model = modelBaseOf(entry);
-  for (const name of model ? MODEL_NAMES[model] ?? [] : []) add(new RegExp(`(?<![A-Za-z0-9])${esc(name).replace(/\s+/g, "\\s+")}(?![A-Za-z0-9])`, "i"));
+  for (const name of model ? MODEL_NAMES[model] ?? [] : []) out.push(...spansOf(nameRe(name)));
   const title = str(entry.title);
-  if (title.length >= 8) add(new RegExp(esc(title).replace(/\s+/g, "\\s+"), "i"));
+  if (title.length >= 8) out.push(...spansOf(new RegExp(esc(title).replace(/\s+/g, "\\s+"), "i")));
   const family = codeFamilyOf(entry);
-  if (family) add(FAMILY_PHRASE[family]);
-  return at;
+  if (family) out.push(...spansOf(FAMILY_PHRASE[family]));
+  const others = Object.entries(MODEL_NAMES).filter(([m]) => m !== model).flatMap(([, names]) => names.flatMap((n) => spansOf(nameRe(n))));
+  const inside = (a: { at: number; end: number }, b: { at: number; end: number }) => a !== b && b.at <= a.at && a.end <= b.end && (b.end - b.at) > (a.end - a.at);
+  return out.filter((m) => !out.some((o) => inside(m, o)) && !others.some((o) => inside(m, o)))
+    .filter((m, i, all) => all.findIndex((o) => o.at === m.at && o.end === m.end) === i);
 }
 
 /**
- * THE QUOTE NAMES THIS EDITION: the edition's year AND its code, bound together. At every mention of
- * the code, the nearest year in the quote (either side, within 120 characters) must be the edition's
- * own; one such mention is enough. "2024 International Building Code; 2023 National Electrical Code"
- * names NEC 2023 and IBC 2024, never NEC 2024. A year with no code, or a code with no year, is not.
+ * THE QUOTE NAMES THIS EDITION: the edition's year AND its code, bound together.
+ *   1. A year ATTACHED to a mention of the code is that mention's edition: "2020 NEC", "the 2020
+ *      edition of the NEC", "NEC 2020", "NFPA 70-2020", "NEC (2020)".
+ *   2. Else the nearest year marked as an edition ("(2020 edition)") within 120 characters is.
+ *   3. Else (no mention has either) the nearest year within 120 characters is, as before.
+ * When any mention has an attached or edition-marked year, only those decide, and they must all be
+ * one year: "adopted the NEC in 2023 (2020 edition)" names 2020, never 2023; "2023 NEC ... except
+ * 2020 NEC 705.12 retained" names two editions of one code and lands neither. "2024 International
+ * Building Code; 2023 National Electrical Code" names NEC 2023 and IBC 2024, never NEC 2024.
  */
 export function editionQuoteNames(quote: string, entry: Pick<CodeEdition, "code" | "edition"> & Partial<Pick<CodeEdition, "family" | "basedOn" | "title">>): boolean {
   const q = quoteText(quote);
@@ -95,17 +106,23 @@ export function editionQuoteNames(quote: string, entry: Pick<CodeEdition, "code"
   const years = [...q.matchAll(/(?<!\d)((?:19|20)\d{2})(?!\d)/g)]
     .map((m) => ({ at: m.index ?? 0, end: (m.index ?? 0) + m[1].length, y: m[1] }))
     .filter((y) => !spans.some((s) => y.at >= s.at && y.end <= s.end))
-    .filter((y) => !/^[-/]\d/.test(q.slice(y.end)) && !/(?:ordinance|resolution|order|bill|no\.?|number|#)\s*$/i.test(q.slice(Math.max(0, y.at - 16), y.at)));
+    .filter((y) => !/^[-/]\d/.test(q.slice(y.end)) && !/(?:ordinance|resolution|order|bill|no\.?|number|#)\s*$/i.test(q.slice(Math.max(0, y.at - 16), y.at)))
+    .map((y) => ({ ...y, marked: /^\s*(?:edition|ed\.)(?![A-Za-z])/i.test(q.slice(y.end)) }));
   if (!years.length) return false;
-  for (const at of codeMentions(q, entry)) {
-    let best: { d: number; y: string } | null = null;
-    for (const y of years) {
-      const d = y.end <= at ? at - y.end : Math.max(0, y.at - at);
-      if (!best || d < best.d) best = { d, y: y.y };
-    }
-    if (best && best.d <= 120 && best.y === year) return true;
+  const distance = (y: { at: number; end: number }, m: { at: number; end: number }) => (y.end <= m.at ? m.at - y.end : Math.max(0, y.at - m.end));
+  const strong = new Set<string>();
+  let weak = false;
+  for (const m of codeMentions(q, entry)) {
+    const attached = years.filter((y) => (y.end <= m.at && /^\s*(?:edition\s+(?:of\s+)?(?:the\s+)?)?$/i.test(q.slice(y.end, m.at)))
+      || (y.at >= m.end && /^\s*(?:[-:,(]\s*)?$/.test(q.slice(m.end, y.at))));
+    if (attached.length) { for (const y of attached) strong.add(y.y); continue; }
+    const nearest = (ys: typeof years) => ys.map((y) => ({ d: distance(y, m), y: y.y })).filter((x) => x.d <= 120).sort((a, b) => a.d - b.d)[0];
+    const marked = nearest(years.filter((y) => y.marked));
+    if (marked) { strong.add(marked.y); continue; }
+    if (nearest(years)?.y === year) weak = true;
   }
-  return false;
+  if (strong.size) return strong.size === 1 && strong.has(year);
+  return weak;
 }
 
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
@@ -177,7 +194,7 @@ function hostIsUnder(host: string, own: string): boolean {
   return o.endsWith(`.${h}`) && /\.(?:gov|mil|us)$/.test(h) && !isSharedSuffix(h) && registrableDomain(h) === h;
 }
 
-/** A suffix many jurisdictions share: "tx.us", "state.tx.us", "utah.gov", "texas.gov". */
+/** A suffix many jurisdictions share: <st>.us, state.<st>.us, and a state's own <state>.gov (utah.gov). */
 function isSharedSuffix(h: string): boolean {
   const labels = bareHost(h).split(".");
   if (/^(?:state\.)?[a-z]{2}\.us$/.test(labels.join("."))) return true;
