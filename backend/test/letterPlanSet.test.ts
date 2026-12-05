@@ -6,7 +6,8 @@
 //
 // Browser-free. Run: tsx backend/test/letterPlanSet.test.ts
 import assert from "node:assert/strict";
-import { letterPlanSetFindings, letterPlanReference, readDates, statedModuleCounts } from "../src/letterPlanSet";
+import { letterPlanSetFindings, letterPlanReference, readDates, statedModuleCounts, LETTER_PLAN_SET_FINDING_IDS } from "../src/letterPlanSet";
+import { visionMayRelax } from "../src/reviewerVision";
 import { buildReviewerReport } from "../src/reviewerEngine";
 import { loadPolicyTable, resolvePolicyRow } from "../src/checkPolicy";
 import type { ProjectRecord } from "../../shared/src/types";
@@ -111,6 +112,11 @@ check("MUST-EXCLUDE: no letter on file -> nothing (an unread side never reads as
   assert.deepEqual(letterPlanSetFindings(project(PLAN), []), []);
   assert.deepEqual(letterPlanSetFindings(project(PLAN), [{ label: "Structural letter", text: "[no text layer]" }]), []);
 });
+check("MUST-EXCLUDE: a plan set whose only dates are spec-sheet / code dates is not 'another revision'", () => {
+  const undated = PLAN.replace(" REVISIONS: REV 0 INITIAL DESIGN 3/10/26.", "").concat(" MODULE DATASHEET 01/2025 EDITION 05/15/2025. CODE EFFECTIVE 01/01/2026.");
+  const out = ids(undated, CLEAN_LETTER.replace("March 10, 2026", "03/20/2026"));
+  assert.ok(!out.includes("city.struct.letter-plan-date-mismatch"), out.join());
+});
 check("MUST-EXCLUDE: the plan set unread -> nothing", () => {
   assert.deepEqual(ids("", CLEAN_LETTER.replace("March 10, 2026", "03/20/2026")), []);
 });
@@ -139,6 +145,13 @@ check("every new id has a reading-quality WARN row citing R106.1 (it may never h
     assert.equal(row!.kind, "reading-quality");
     assert.equal(row!.defaultSeverity, "warn");
   }
+});
+
+check("a vision look at one sheet never relaxes a letter-vs-plan-set comparison", () => {
+  const out = letterPlanSetFindings(project(PLAN), letter(CLEAN_LETTER.replace("1450 Example Ave", "98 Other Rd").replace("IronRidge XR100 rails", "Unirac SolarMount rails")));
+  assert.ok(out.length >= 2, "setup: the site and racking findings (their titles name plan topics)");
+  for (const id of LETTER_PLAN_SET_FINDING_IDS) assert.equal(visionMayRelax({ id } as never), false, id);
+  for (const f of out) assert.equal(visionMayRelax(f), false, f.id);
 });
 
 console.log(`\n${total - failures}/${total} letter-vs-plan-set checks passed.`);

@@ -14,6 +14,7 @@ import { PRIOR_CORRECTION_ID } from "./ahjReviewRules";
 import { PRECEDENT_DEPARTURE_ID } from "./permitPrecedents";
 import { WIRE_TABLE_FINDING_IDS } from "./wireTableArithmetic";
 import { ESS_MEASURED_FINDING_IDS } from "./essReview";
+import { LETTER_PLAN_SET_FINDING_IDS } from "./letterPlanSet";
 import { nowIso } from "./time";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import { projectSecretValuesById } from "./projectSecrets";
@@ -175,6 +176,10 @@ export const MEASURED_FINDING_IDS: ReadonlySet<string> = new Set([
   // the battery does not make it small enough or far enough away. (Its "detail not shown" twin is
   // absence, so vision may relax that one.)
   ...ESS_MEASURED_FINDING_IDS,
+  // The engineer's letter against the plan set (letterPlanSet.ts, #447): plan date / revision, module
+  // count, brand, site address. A sheet image cannot reconcile two documents, and "site" / "racking"
+  // in their titles would map them to plan topics.
+  ...LETTER_PLAN_SET_FINDING_IDS,
 ]);
 
 /** False when the finding reports a measured result rather than missing evidence. */

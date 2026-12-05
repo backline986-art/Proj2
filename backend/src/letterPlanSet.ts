@@ -33,6 +33,16 @@
 import type { CodeReference, ProjectRecord, ReviewerFinding } from "../../shared/src/types";
 import type { DesignTextSource } from "./designCriteria";
 
+/** Every id this module emits. Each is a COMPARISON of two statements, so a vision look at one sheet
+ *  never relaxes it (reviewerVision.MEASURED_FINDING_IDS spreads this set). */
+export const LETTER_PLAN_SET_FINDING_IDS: readonly string[] = [
+  "city.struct.letter-plan-date-mismatch",
+  "city.struct.letter-earlier-revision",
+  "city.struct.letter-module-count-mismatch",
+  "city.struct.letter-equipment-mismatch",
+  "city.struct.letter-address-mismatch",
+];
+
 /** The design-document labels that ARE the engineer's letter (repository.DESIGN_DOC_LABELS). */
 export const LETTER_SOURCE_LABELS: ReadonlySet<string> = new Set(["Structural letter", "Engineering letter"]);
 
@@ -211,7 +221,9 @@ export function letterPlanSetFindings(project: ProjectRecord, documentTexts: Des
   const planDates = new Set(readDates(plan).map((d) => d.iso));
   const planRevDates = planSetRevisionDates(plan);
   const planRevs = new Set([...plan.matchAll(REV_TOKEN)].map((m) => normRev(m[1])));
-  const dateMiss = ref.dates.length > 0 && planDates.size > 0 && !ref.dates.some((d) => planDates.has(d.iso));
+  // The plan set's OWN date must be read (a date in its revision history / title block), not merely
+  // some date: a spec sheet's or a code's date says nothing about which revision this set is.
+  const dateMiss = ref.dates.length > 0 && planRevDates.length > 0 && !ref.dates.some((d) => planDates.has(d.iso));
   const revMiss = ref.revisions.length > 0 && planRevs.size > 0 && !ref.revisions.some((r) => planRevs.has(r));
   if (dateMiss || revMiss) {
     const planShown = (planRevDates.length ? planRevDates : [...planDates].sort()).slice(-3).map(human);
