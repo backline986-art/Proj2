@@ -4928,6 +4928,9 @@ export interface ClientResolution {
  * resolution rides along so the parser page can fill its (still required)
  * client picker instead of asking the coordinator to pick blind.
  */
+/** What the drop door's content look can say a file is (#412). "none" = none of the three. */
+export type IntakeLookKind = "utility_bill" | "meter_photo" | "structural_letter" | "none";
+
 export interface ParserExtractionResponse extends ParserLlmExtraction {
   clientResolution?: ClientResolution;
 }
@@ -4961,6 +4964,13 @@ export interface LLMProvider {
   orientPlanPages?(input: {
     pages: Array<{ page: number; versions: Array<{ rotate: 0 | 90 | 180 | 270; base64: string; mimeType: "image/png" | "image/jpeg" | "image/webp" }> }>;
   }): Promise<Array<{ page: number; rotate: number }>>;
+  /** THE DROP DOOR'S ONE CONTENT LOOK (#412): what each file its name does not type IS, from one
+   *  small image of it: a utility bill, the meter's face, a sealed letter, or none of these. It
+   *  reads no value and returns kinds only (1-based, in the order sent); a file it does not answer
+   *  for was not checked. Optional: a provider without it (the stub, a test double) looks at nothing. */
+  typeIntakeDocuments?(input: {
+    images: Array<{ base64: string; mimeType: "image/png" | "image/jpeg" | "image/webp" }>;
+  }): Promise<Array<{ index: number; shows: IntakeLookKind }>>;
   /** Vision-based extraction from the actual document images — accurate for account/meter numbers that OCR mangles. */
   extractProjectFieldsFromImages(input: {
     images: { kind: "utility_bill" | "meter_photo" | "plan_page"; base64: string; mimeType: "image/png" | "image/jpeg" | "image/webp" }[];

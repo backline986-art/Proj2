@@ -62,11 +62,31 @@ function imageFor(storedPath: string): { base64: string; mimeType: "image/png" |
  * QC asking a human is the correct fallback.
  */
 export async function fillAccountFieldsFromDocuments(db: AppDb, llm: LLMProvider, projectId: string): Promise<string[]> {
+  return (await readAccountFieldsFromDocuments(db, llm, projectId)).written;
+}
+
+/** What one pass of the bill reader did (#412): the chain lists every read that ran, "read, nothing
+ *  found" included, and says when a bill on file could not be opened at all. Never a value. */
+export interface BillReadOutcome {
+  /** A model read of the customer's own documents was made on this pass. */
+  ran: boolean;
+  /** The canonical fields it wrote (accountNumber / meterNumber). [] = read, nothing written. */
+  written: string[];
+  /** The kinds of document it read ("utility_bill", "meter_photo"). */
+  documents: string[];
+  /** Why no read was made although a field is still wanted and a bill or meter document is on
+   *  file. "" when there was simply nothing to do (fields present, no such document, read before). */
+  notRead: string;
+}
+const NOTHING_TO_READ: BillReadOutcome = { ran: false, written: [], documents: [], notRead: "" };
+
+/** fillAccountFieldsFromDocuments, saying what it did. Same rules, same writes. */
+export async function readAccountFieldsFromDocuments(db: AppDb, llm: LLMProvider, projectId: string): Promise<BillReadOutcome> {
   const row = db.get<{ parser_json: string; utility: string; state: string; account_number: string | null; meter_number: string | null }>(
     "SELECT parser_json, utility, state, account_number, meter_number FROM projects WHERE id = ?",
     [projectId],
   );
-  if (!row) return [];
+  if (!row) return NOTHING_TO_READ;
   const snapshot = parseJson<ParserPayload>(row.parser_json, {});
 
   // PRESENCE IS ASKED THE SAME WAY QC ASKS IT. The snapshot stores these under the QC aliases
@@ -83,7 +103,7 @@ export async function fillAccountFieldsFromDocuments(db: AppDb, llm: LLMProvider
   // Nothing to do when the operator (or an earlier read) already has these — and that means
   // NO model call at all, not a call whose answer is then discarded.
   const wanted = READABLE_FIELDS.filter((f) => !present(f));
-  if (!wanted.length) return [];
+  if (!wanted.length) return NOTHING_TO_READ;
 
   const docs = db.query<{ id: string; doc_type: string; stored_path: string }>(
     `SELECT id, doc_type, stored_path FROM project_documents
@@ -103,17 +123,24 @@ export async function fillAccountFieldsFromDocuments(db: AppDb, llm: LLMProvider
     images.push({ kind, ...img });
     documentIds.push(String(doc.id));
   }
-  if (!images.length) return [];
+  // A bill or meter document IS on file and none of it could be opened (a PDF with no image to
+  // read, a format or size the reader does not take): said, never left to read as "no bill".
+  if (!images.length) {
+    return docs.length
+      ? { ...NOTHING_TO_READ, notRead: "the bill or meter document on file is not a photo the reader can open (a PDF, another image format, or over 8 MB); a person reads it" }
+      : NOTHING_TO_READ;
+  }
 
   // THE SAME BILL IS NOT READ TWICE. A read that wrote nothing (low confidence, the number
   // simply not on the page) leaves the field empty, so presence alone would re-read the same
   // image on every chain run for the same answer. A new upload has a new id and is read.
-  if (alreadyRead(db, projectId, documentIds)) return [];
+  if (alreadyRead(db, projectId, documentIds)) return NOTHING_TO_READ;
 
   const extraction = await llm.extractProjectFieldsFromImages({ images, defaultState: row.state || undefined });
   // The stub provider returns nothing useful; treat it as "no read happened" rather than
   // letting an empty result look like a confident blank.
-  if (extraction.provider === "stub") return [];
+  if (extraction.provider === "stub") return NOTHING_TO_READ;
+  const readKinds = images.map((i) => i.kind as string);
 
   const { addAuditLog } = await import("./audit");
   const lowConfidence = extraction.lowConfidenceFields || [];
@@ -135,7 +162,7 @@ export async function fillAccountFieldsFromDocuments(db: AppDb, llm: LLMProvider
   }
   if (!written.length) {
     addAuditLog(db, projectId, "system", "bill vision", READ_NOTHING_ACTION, { fields: [], fromDocuments: images.map((i) => i.kind), documentIds });
-    return [];
+    return { ran: true, written: [], documents: readKinds, notRead: "" };
   }
 
   // Written through the real project write path: updateProject maps {account} onto the
@@ -165,14 +192,14 @@ export async function fillAccountFieldsFromDocuments(db: AppDb, llm: LLMProvider
       addAuditLog(db, projectId, "system", "bill vision", READ_NOTHING_ACTION, {
         fields: [], fromDocuments: images.map((i) => i.kind), documentIds, reason: "entered by a person while the bill was being read",
       });
-      return [];
+      return { ran: true, written: [], documents: readKinds, notRead: "" };
     }
     updateProject(db, projectId, payload, { changeSource: "bill reader" });
   } catch (err) {
     logger.warn("bill-vision", "could not save account fields read from the bill; QC will ask a human", {
       project: projectId, err: err instanceof Error ? err.message : String(err),
     });
-    return [];
+    return { ran: true, written: [], documents: readKinds, notRead: "" };
   }
   // Audited because it writes a value onto a filing: what was read, from which document kind,
   // and never the value itself (account numbers do not belong in logs).
@@ -182,7 +209,7 @@ export async function fillAccountFieldsFromDocuments(db: AppDb, llm: LLMProvider
     documentIds,
   });
   logger.info("bill-vision", "account fields read from the customer's own documents", { project: projectId, fields: written });
-  return written;
+  return { ran: true, written, documents: readKinds, notRead: "" };
 }
 
 const READ_ACTION = "project.fields_read_from_document";

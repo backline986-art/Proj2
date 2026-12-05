@@ -97,6 +97,7 @@ import { enqueueStageSteps } from "./autoStageSteps";
 import { classifyDoc, extractPdfLayoutText, extractPdfTextAndPages } from "./batchImport";
 import { planSetEvidence, type PlanSetEvidence } from "./intakeTyping";
 import { joinSlotDocuments } from "./slotText";
+import { isTextlessPdf, modelIntakeLook, type IntakeLook, type LookVerdict } from "./intakeLook";
 import { BRAND } from "./clientUpdates";
 import { clientEmailsOffFor, ensureStatusShareToken, formatProjectAddress, sendEmail, smtpConfigured, statusShareUrl } from "./clientNotifier";
 import { mapEmailText, renderEmail, type EmailContent, type EmailSection } from "./emailLayout";
@@ -143,6 +144,8 @@ export interface IntakeOptions {
   restrictToOrg?: boolean;
   /** Test doors: the model read and the mail send. Production uses extractParserFields / SMTP. */
   extract?: IntakeExtractor;
+  /** The content look for files no name types (#412). Tests pass their own; default the model's. */
+  look?: IntakeLook;
   send?: IntakeSender;
 }
 
@@ -286,6 +289,9 @@ export interface WorkingFile extends EmailIntakeFile {
   boxed?: boolean;
   /** A PDF's own evidence of being a plan set (intakeTyping.planSetEvidence). Absent on an image. */
   planEvidence?: PlanSetEvidence;
+  /** What the content look said of a file its name did not type, or why it was not looked at (#412).
+   *  Absent on a file that needed no look (boxed, named, a text PDF). */
+  looked?: LookVerdict;
 }
 
 /** One file handed to the per-job pipeline: an email's attachment, a file in one job folder of
@@ -381,8 +387,10 @@ export function intakeFileRefusal(a: IntakeJobFile, i: number): string | undefin
  *  (a second plan set left unread): lines for the parse-review record, never a reason to stop. */
 export interface SortedFiles { files: WorkingFile[]; notes: string[] }
 
-/** Sniff, refuse what no slot can take, read each PDF's text, and give every usable file a slot. */
-export async function sortAttachments(attachments: IntakeJobFile[]): Promise<SortedFiles> {
+/** Sniff, refuse what no slot can take, read each PDF's text, and give every usable file a slot.
+ *  `look` is the content look for the files no name types (#412); without one nothing looks inside,
+ *  and those files are marked NOT CHECKED rather than left to read as "no bill here". */
+export async function sortAttachments(attachments: IntakeJobFile[], look?: IntakeLook): Promise<SortedFiles> {
   const files: WorkingFile[] = [];
   const notes: string[] = [];
   for (const [i, a] of attachments.entries()) {
@@ -414,6 +422,32 @@ export async function sortAttachments(attachments: IntakeJobFile[]): Promise<Sor
     if (/meter/i.test(base(f)) && !/bill|statement/i.test(base(f))) f.docType = "meter_photo";
     else if (f.kind === "pdf" ? classifyDoc(f.name, f.pdfText) === "utility_bill" : /bill|statement|invoice|account/i.test(base(f))) f.docType = "utility_bill";
     else if (f.kind === "pdf" && /struct|engineer|stamp|letter|calc/i.test(base(f))) f.docType = "structural_letter";
+  }
+  // THE CONTENT LOOK (#412): a file no rule above could type — a photo with a camera's name, a PDF
+  // with no text layer and no telling name — is looked at once, and only such a file: a boxed file,
+  // a named one and a text PDF never reach it. It answers bill / meter face / sealed letter / none
+  // of these; "none" and "not checked" leave the file exactly where it was going (a photo; a PDF
+  // still in the running for the plan set below).
+  const unnamed = usable.filter((f) => !f.docType && !drawn.has(f) && (f.kind !== "pdf" || isTextlessPdf(f.kind, f.pdfText)));
+  if (unnamed.length) {
+    const verdicts = look ? await look(unnamed.map((f) => ({ kind: f.kind, content: f.content }))) : [];
+    unnamed.forEach((f, i) => {
+      const v: LookVerdict = verdicts[i] ?? { checked: false, why: "nothing looked inside" };
+      f.looked = v;
+      if (!v.checked || v.shows === "none") return;
+      if (v.shows === "structural_letter" && f.kind !== "pdf") {
+        // The letter slot takes a PDF (slotRefusal): a photo of a letter is said, and stays a photo.
+        notes.push(`"${f.name}" looks like an engineer's letter, but a letter must be a PDF: it was kept as a photo. Ask for the PDF.`);
+        return;
+      }
+      f.docType = v.shows;
+    });
+    const unchecked = unnamed.filter((f) => f.looked && !f.looked.checked);
+    const byWhy = new Map<string, string[]>();
+    for (const f of unchecked) { const why = f.looked && !f.looked.checked ? f.looked.why : ""; byWhy.set(why, [...(byWhy.get(why) ?? []), f.name]); }
+    for (const [why, names] of byWhy) {
+      notes.push(`NOT CHECKED for being a bill, a meter photo or a letter (${why}): ${names.slice(0, 6).map((n) => `"${n}"`).join(", ")}${names.length > 6 ? ` and ${names.length - 6} more` : ""}. Open ${names.length === 1 ? "it" : "them"} and set the type under Documents.`);
+    }
   }
   // THE PLAN SET is the PDF its own pages say is one. Of several (a set and its stamped copy), the
   // one with the most plan sheets, then the most text: the rest are kept as "other" and SAID, since
@@ -862,6 +896,11 @@ export function modelIntakeExtractor(db: AppDb, llm?: LLMProvider): IntakeExtrac
 }
 
 const MISSING_DOCS: Array<[string, string]> = [["plan_set", "The plan set (PDF)"], ["utility_bill", "The customer's utility bill (PDF or photo)"]];
+/** The bill line when no bill was typed AND some files could not be looked inside (#412): an unread
+ *  file is never worded as a missing bill. */
+export function billNotCheckedLabel(notChecked: number): string {
+  return `The customer's utility bill (PDF or photo): ${notChecked} file${notChecked === 1 ? "" : "s"} in this job could not be checked for being the bill`;
+}
 const IDENTITY_FIELDS: Array<[keyof ProjectRecord, string]> = [
   ["homeownerName", "Homeowner name"], ["utility", "Utility"], ["ahj", "Permitting jurisdiction (AHJ)"], ["systemSizeDcKw", "System size (DC kW)"],
 ];
@@ -930,10 +969,12 @@ export async function placeIntakeJob(db: AppDb, input: {
   /** The projects the message says it answers (answeredProjectIds, #540): candidates only, each
    *  held here to this client and its org. */
   answersProjectIds?: string[];
+  /** The content look for files no name types (#412). Default: the model's (intakeLook.modelIntakeLook). */
+  look?: IntakeLook;
 }): Promise<IntakeJobPlacement> {
   const { client } = input;
   const orgId = client.org_id || DEFAULT_ORG_ID;
-  const { files, notes: doorNotes } = await sortAttachments(input.files);
+  const { files, notes: doorNotes } = await sortAttachments(input.files, input.look ?? modelIntakeLook());
   const usable = files.filter((f) => !f.refused);
   if (!usable.length) return { outcome: "unsorted", reason: "no_usable_attachments", files };
 
@@ -1015,10 +1056,13 @@ export async function placeIntakeJob(db: AppDb, input: {
   try { enqueueStageSteps(db, projectId); } catch { /* the chain is a convenience, not the intake */ }
 
   const project = getProjectDetail(db, projectId).project;
+  // "BILL MISSING" IS ONLY SAID AFTER THE LOOK (#412): with files nothing could look inside, the
+  // line says those were not checked, never that the bill is not here.
+  const notChecked = usable.filter((f) => f.looked && !f.looked.checked).length;
   const docTypes = new Set(db.query<Row>("SELECT doc_type FROM project_documents WHERE project_id = ?", [projectId]).map((d) => text(d.doc_type)));
   const missing = [
     ...IDENTITY_FIELDS.filter(([k]) => project[k] == null || String(project[k]).trim() === "").map(([, label]) => label),
-    ...MISSING_DOCS.filter(([t]) => !docTypes.has(t)).map(([, label]) => label),
+    ...MISSING_DOCS.filter(([t]) => !docTypes.has(t)).map(([t, label]) => (t === "utility_bill" && notChecked ? billNotCheckedLabel(notChecked) : label)),
   ];
   const refused = files.filter((f) => f.refused).map(({ name, size, refused: why }) => ({ name, size, refused: why }));
   return { outcome: existingId ? "attached" : "created", projectId, project, files, extraction, unsure, missing, refused, viaReply };
@@ -1092,7 +1136,7 @@ async function processOne(db: AppDb, raw: Buffer, opts: IntakeOptions, result: E
   }
 
   const placed = await placeIntakeJob(db, {
-    client, files: attachments, extract: opts.extract, uploadedBy: rerun ? rerun.by : ACTOR, source: "email_intake",
+    client, files: attachments, extract: opts.extract, look: opts.look, uploadedBy: rerun ? rerun.by : ACTOR, source: "email_intake",
     otherLicenceVouched: rerun?.overridden === "plan_set_names_another_client",
     answersProjectIds: answeredProjectIds(parsed),
   });

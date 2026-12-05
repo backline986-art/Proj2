@@ -175,6 +175,9 @@ const ROWS: Row[] = [
   },
   { method: "classifyPlanPages", tasks: ["classifyPlanPages"], textFree: true, run: () => provider.classifyPlanPages({ pageImages: [{ page: 1, ...IMG }] }) },
   { method: "orientPlanPages", tasks: ["classifyPlanPages"], textFree: true, run: () => provider.orientPlanPages({ pages: [{ page: 1, versions: [{ rotate: 0, ...IMG }, { rotate: 90, ...IMG }] }] }) },
+  // The drop door's content look (#412): images and "FILE n:" labels only, kinds back. NOT an intake row:
+  // it carries no document text, so it is not (and must not be) treated as the exempt intake read.
+  { method: "typeIntakeDocuments", tasks: ["typeIntakeDocuments"], textFree: true, run: () => provider.typeIntakeDocuments({ images: [IMG, IMG] }) },
   { method: "classifyCorrection", tasks: ["classifyCorrection"], run: () => provider.classifyCorrection({ correctionText: S("Please correct"), project }) },
   { method: "draftResponse", tasks: ["draftResponse"], run: () => provider.draftResponse({ correctionText: S("Please correct"), project }) },
   { method: "visionExtract", tasks: ["visionExtract"], run: () => provider.visionExtract({ imageBase64: PNG, mimeType: "image/png", prompt: S("Read the label") }) },

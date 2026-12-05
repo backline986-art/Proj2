@@ -233,12 +233,22 @@ async function runLocalSteps(db: AppDb, projectId: string, opts: StageStepOption
   if (chainOwned) {
     step("read_bill");
     try {
-      const { fillAccountFieldsFromDocuments } = await import("./billVision");
+      const { readAccountFieldsFromDocuments } = await import("./billVision");
       const { createLLMProvider } = await import("./llm");
-      const filled = await fillAccountFieldsFromDocuments(db, createLLMProvider(), projectId);
-      if (filled.length) {
-        ran.push(`read_bill(${filled.join("+")})`);
-        logger.info("stage-auto", "read utility account fields from the bill image", { project: projectId, fields: filled });
+      const read = await readAccountFieldsFromDocuments(db, createLLMProvider(), projectId);
+      // EVERY READ THAT RAN IS LISTED (#412), not only the ones that wrote something: a read that
+      // found nothing used to leave no trace in the chain's result, so "the bill was read and the
+      // number is not on it" and "nobody opened the bill" looked the same. Field NAMES and document
+      // KINDS only: never a value (rule 2).
+      if (read.ran && read.written.length) {
+        ran.push(`read_bill(${read.written.join("+")})`);
+        logger.info("stage-auto", "read utility account fields from the bill image", { project: projectId, fields: read.written });
+      } else if (read.ran) {
+        ran.push(`read_bill(read ${read.documents.join("+") || "the documents"}: nothing found)`);
+        logger.info("stage-auto", "the bill reader ran and found nothing it could write", { project: projectId, documents: read.documents });
+      } else if (read.notRead) {
+        ran.push(`read_bill(not read: ${read.notRead})`);
+        logger.info("stage-auto", "a bill or meter document is on file and the reader could not open it", { project: projectId });
       }
     } catch (err) {
       logger.warn("stage-auto", "bill vision read failed; QC will ask a human as before", {
