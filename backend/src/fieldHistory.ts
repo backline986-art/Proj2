@@ -136,7 +136,7 @@ export function isNamedPersonWrite(row: { human_verified: unknown; changed_by: u
 }
 
 /** The newest recorded write of one field key. `order` is the write order within the project. */
-export type FieldWrite = { order: number; rowId: string; value: string; byPerson: boolean };
+export type FieldWrite = { order: number; rowId: string; value: string; byPerson: boolean; /** What made the write (source_method: "intake", "human", "dashboard", "bill reader"…). */ source: string };
 
 /**
  * THE NEWEST WRITE OF EACH FIELD KEY, in write order (created_at, then rowid: two writes in one save
@@ -144,14 +144,14 @@ export type FieldWrite = { order: number; rowId: string; value: string; byPerson
  * write is the CURRENT one — a later machine write (a bill reader, a re-parse) takes it back.
  */
 export function newestFieldWrites(db: AppDb, projectId: string): Map<string, FieldWrite> {
-  const rows = db.query<{ id: string; field_name: string; field_value: string; human_verified: number; changed_by: string | null }>(
-    `SELECT id, field_name, field_value, human_verified, changed_by
+  const rows = db.query<{ id: string; field_name: string; field_value: string; human_verified: number; changed_by: string | null; source_method: string | null }>(
+    `SELECT id, field_name, field_value, human_verified, changed_by, source_method
        FROM extracted_fields WHERE project_id = ? ORDER BY created_at, rowid`,
     [projectId],
   );
   const out = new Map<string, FieldWrite>();
   rows.forEach((r, order) => {
-    out.set(String(r.field_name), { order, rowId: String(r.id), value: String(r.field_value ?? "").trim(), byPerson: isNamedPersonWrite(r) });
+    out.set(String(r.field_name), { order, rowId: String(r.id), value: String(r.field_value ?? "").trim(), byPerson: isNamedPersonWrite(r), source: String(r.source_method ?? "") });
   });
   return out;
 }

@@ -18,11 +18,15 @@
 // 2. A READ THAT ATTACHES IS SAVED (saveAttachedReading), field by field:
 //      - a field the job has NO value for is filled, whatever arrived (a bill sent after the plans);
 //      - when the drop brought a NEW PLAN SET, a differing reading REPLACES the automatic one;
-//      - a field whose current value a NAMED PERSON wrote (fieldHistory.newestFieldWrites, #421;
-//        asked across the field's aliases) is never overwritten (hard rule 3), and neither are
-//        the fields that say who the job is for and where it files (owner, address, AHJ, utility,
-//        account, meter): a differing reading of either is listed for a person as a conflict on
-//        the parse's own record and its one advisory review item, never applied;
+//      - ONLY AN AUTOMATIC READING GIVES WAY: a differing reading replaces the current value only
+//        when the newest write of that fact (fieldHistory.newestFieldWrites, asked across the
+//        field's aliases) was one of Keelix's own reads of a document (AUTOMATIC_READ_SOURCES).
+//        A value a NAMED PERSON wrote (#421, hard rule 3) is kept, and so is any other write: a
+//        staff save with no name (sign-in off), a client's answer, a correction, or a value whose
+//        origin was never recorded. Neither are the fields that say who the job is for and where
+//        it files (owner, address, AHJ, utility, account, meter) ever re-pointed. Each differing
+//        reading not applied is listed for a person as a conflict on the parse's own record and
+//        its one advisory review item;
 //      - a field the new read does not state is left as it was (an absent reading is not a blank).
 //    The save is updateProject's (the Parser page's own re-save): one history row per changed
 //    field, each naming the document it was read from, then QC. The job says which fields changed
@@ -50,11 +54,11 @@ import fs from "node:fs";
 import type { AttachedReadingSummary, ParseReviewRecord, ParserExtractionResponse, ParserPayload } from "../../shared/src/types";
 import { addAuditLog } from "./audit";
 import type { AppDb } from "./db";
-import { newestFieldWrites, stampIntakeReadDocuments } from "./fieldHistory";
+import { INTAKE_SOURCE, newestFieldWrites, recordableFields, stampIntakeReadDocuments, type FieldWrite } from "./fieldHistory";
 import { text } from "./json";
 import { logger } from "./logger";
 import { CANONICAL_ALIAS_SOURCES, fieldAliases } from "./normalize";
-import { PARSE_REVIEW_KEY, raiseParseReviewItem, sanitizeParseReview } from "./parseReview";
+import { PARSE_REVIEW_FIELD, PARSE_REVIEW_KEY, raiseParseReviewItem, sanitizeParseReview } from "./parseReview";
 import { isPlannerSecretKey } from "./projectSecrets";
 import { nowIso } from "./time";
 
@@ -152,14 +156,23 @@ export interface AttachedReading {
   /** How many long evidence texts were replaced with the new set's wording. */
   refreshed: number;
   /** Fields whose differing reading was NOT applied, and why. */
-  kept: Array<{ field: string; why: "person" | "identity" }>;
+  kept: Array<{ field: string; why: "person" | "identity" | "not_a_read" }>;
 }
 
+/** Who last wrote a fact on the job: a named person; one of Keelix's own reads of a document; or
+ *  anything else (a staff save with no name, a client's answer, a correction, an unrecorded origin). */
+export type FieldWriter = "person" | "automatic" | "other";
+
+/** The history sources that are Keelix's own reads of a document: intake (and its pre-v92 name),
+ *  a later drop's read (this module), and the bill reader. Every other source was typed by someone. */
+export const AUTOMATIC_READ_SOURCES: ReadonlySet<string> = new Set([INTAKE_SOURCE, "regex", "revised plan set", "attached files", "bill reader"]);
+
 /** Split a read into what may be written and what a person must see. Pure: the job's stored
- *  snapshot, who wrote each field last, the read, and whether a new plan set came with it. */
+ *  snapshot, who last wrote each fact (asked with the fact's keys), the read, and whether a new
+ *  plan set came with it. */
 export function planAttachedReading(input: {
   snapshot: Record<string, unknown>;
-  personWrote: (key: string) => boolean;
+  writer: (keys: string[], heldValue: unknown) => FieldWriter;
   identity: IdentityPredicate;
   payload: ParserPayload;
   newPlanSet: boolean;
@@ -178,20 +191,24 @@ export function planAttachedReading(input: {
     // A differing reading. Without a new plan set there is nothing newer to prefer: the job's stands.
     if (!input.newPlanSet) continue;
     const identity = family.some((k) => input.identity(k));
-    const person = family.some((k) => input.personWrote(k));
-    if (identity || person) {
-      reading.kept.push({ field: key, why: person ? "person" : "identity" });
+    const writer = input.writer([key, ...family], current);
+    const person = writer === "person";
+    if (identity || writer !== "automatic") {
+      const why = person ? "person" : identity ? "identity" : "not_a_read";
+      reading.kept.push({ field: key, why });
       // Rule 2: an account / meter reading is never copied (sanitizeParseReview blanks it again).
       const secret = family.some((k) => isPlannerSecretKey(k));
       conflicts.push({
         field: key,
         readings: [
           { value: secret ? "" : shown(value), source: "revised plan set", sheet: "" },
-          { value: secret ? "" : shown(current), source: person ? "checked by a person" : "on the job", sheet: "" },
+          { value: secret ? "" : shown(current), source: person ? "checked by a person" : why === "not_a_read" ? "entered on the job" : "on the job", sheet: "" },
         ],
         note: person
           ? "The revised plan set reads a different value than the one a person checked. The person's value was kept: compare it with the new set."
-          : "The revised plan set reads a different value. Who the job is for and where it files are never changed automatically: confirm it and edit the job if the new set is right.",
+          : why === "identity"
+            ? "The revised plan set reads a different value. Who the job is for and where it files are never changed automatically: confirm it and edit the job if the new set is right."
+            : "The revised plan set reads a different value than the one entered on the job (by hand, by the client or from a correction, not read from a document). The entered value was kept: compare it with the new set.",
       });
       continue;
     }
@@ -207,7 +224,10 @@ export function planAttachedReading(input: {
 export const ATTACHED_READING_SAVED_ACTION = "project.reading_saved_from_attached_files";
 
 /** A reading's held fields in words (field name, then why), as the audit row and the drop's list say them. */
-const heldWords = (k: AttachedReading["kept"][number]): string => `${k.field} (${k.why === "person" ? "checked by a person" : "who the job is for or where it files"})`;
+const HELD_WHY: Record<AttachedReading["kept"][number]["why"], string> = {
+  person: "checked by a person", identity: "who the job is for or where it files", not_a_read: "entered on the job, not read from a document",
+};
+const heldWords = (k: AttachedReading["kept"][number]): string => `${k.field} (${HELD_WHY[k.why]})`;
 
 /** What an attaching drop changed, as the drop's list shows it (names only). */
 export function attachedReadingSummary(reading: AttachedReading): AttachedReadingSummary {
@@ -237,8 +257,17 @@ export function saveAttachedReading(db: AppDb, projectId: string, input: {
     try { snapshot = JSON.parse(text(row?.parser_json) || "{}"); } catch { snapshot = {}; }
     const writes = newestFieldWrites(db, projectId);
     const newPlanSet = Boolean(input.newPlanSetDocumentId);
+    // WHO LAST WROTE THE FACT: the newest write under any of its keys. A value the history cannot
+    // hold (a list, a text over its cap) has no row by design and was made by a read; a short value
+    // with no row has an unrecorded origin, which is not a read (an unknown is not reassurance).
+    const writer = (keys: string[], heldValue: unknown): FieldWriter => {
+      const newest = keys.map((k) => writes.get(k)).filter((w): w is FieldWrite => Boolean(w)).sort((a, b) => b.order - a.order)[0];
+      if (!newest) return recordableFields({ v: heldValue }).size ? "other" : "automatic";
+      if (newest.byPerson) return "person";
+      return AUTOMATIC_READ_SOURCES.has(newest.source) ? "automatic" : "other";
+    };
     const { edit, reading, conflicts } = planAttachedReading({
-      snapshot, personWrote: (key) => writes.get(key)?.byPerson === true, identity: input.identity, payload: input.payload, newPlanSet,
+      snapshot, writer, identity: input.identity, payload: input.payload, newPlanSet,
     });
     // THE PARSE'S OWN RECORD FOLLOWS THE PLAN SET: a new set's read replaces the record (what the old
     // set left open is about a file no longer current), with the readings a person must compare. A
@@ -255,7 +284,14 @@ export function saveAttachedReading(db: AppDb, projectId: string, input: {
     if (!Object.keys(edit).length) return reading;
     input.save(edit, { changeSource: newPlanSet ? "revised plan set" : "attached files", changeDocumentFor: input.documentFor });
     if (newPlanSet) {
-      try { raiseParseReviewItem(db, projectId, review); } catch (err) { logger.warn("attached-reading", `parse review item not raised for project ${projectId}: ${err instanceof Error ? err.message : String(err)}`); }
+      try {
+        // One item, updated in place with the new set's record; when the new set's read left nothing
+        // open, the old set's open item is closed (it is about a file no longer current).
+        if (!raiseParseReviewItem(db, projectId, review)) {
+          db.run("UPDATE human_review_items SET status = 'approved', notes = ?, updated_at = ? WHERE project_id = ? AND field_name = ? AND status = 'pending'",
+            ["Closed: the revised plan set's read left nothing open.", nowIso(), projectId, PARSE_REVIEW_FIELD]);
+        }
+      } catch (err) { logger.warn("attached-reading", `parse review item not raised for project ${projectId}: ${err instanceof Error ? err.message : String(err)}`); }
     }
     if (reading.changed.length || reading.filled.length || reading.refreshed || reading.kept.length) {
       // Field NAMES only, and the document by id: values and file names stay out of the audit trail.

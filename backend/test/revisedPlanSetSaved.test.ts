@@ -68,20 +68,23 @@ async function pdf(pages: number, first: string[]): Promise<Buffer> {
   }
   return Buffer.from(await doc.save());
 }
-const sheet = (o: { street: string; owner: string; racking: string; module: string; bus?: string }) => [
+type Sheet = { street: string; owner: string; racking: string; module: string; bus?: string; roof?: string; breaker?: string; wind?: string };
+const sheet = (o: Sheet) => [
   "PV-1 COVER SHEET  SOLAR PHOTOVOLTAIC SYSTEM", `Address: ${o.street}, Testville, OR 97301`, `Owner: ${o.owner}`,
-  `Racking: ${o.racking}`, `Module: ${o.module}`, ...(o.bus ? [`Bus: ${o.bus}`] : []),
+  `Racking: ${o.racking}`, `Module: ${o.module}`, ...(o.bus ? [`Bus: ${o.bus}`] : []), ...(o.roof ? [`Roof: ${o.roof}`] : []),
+  ...(o.breaker ? [`PV breaker: ${o.breaker}`] : []), ...(o.wind ? [`Wind: ${o.wind}`] : []),
 ];
-const REV_A = await pdf(8, sheet({ street: "41 Example Loop", owner: "Pat Example", racking: "Acme Rail", module: "ZZ-400", bus: "200" }));
-const REV_B = await pdf(9, sheet({ street: "41 Example Loop", owner: "Robin Example", racking: "Bolt Rail", module: "ZZ-410", bus: "225 LOW" }));
+// Rev A leaves one reading open (a LOW wind speed), as real reads do: the job starts with a pending item.
+const REV_A = await pdf(8, sheet({ street: "41 Example Loop", owner: "Pat Example", racking: "Acme Rail", module: "ZZ-400", bus: "200", roof: "Comp Shingle", breaker: "40", wind: "96 LOW" }));
+const REV_B = await pdf(9, sheet({ street: "41 Example Loop", owner: "Robin Example", racking: "Bolt Rail", module: "ZZ-410", bus: "225 LOW", roof: "Metal Seam", breaker: "50" }));
 // A bill's text comes out as one run: the differing racking first, the blank-filling breaker last.
 const BILL = await pdf(2, ["Your bill", "Service Address: 41 Example Loop, Testville, OR 97301", "Racking: Zed Rail", "Main breaker: 200"]);
 const OTHER = await pdf(8, sheet({ street: "52 Example Loop", owner: "Lee Example", racking: "Acme Rail", module: "ZZ-400" }));
-const NEVER_A = await pdf(8, sheet({ street: "63 Example Loop", owner: "Sam Example", racking: "Acme Rail", module: "ZZ-400" }));
+const NEVER_A = await pdf(8, sheet({ street: "63 Example Loop", owner: "Sam Example", racking: "Acme Rail", module: "ZZ-400", wind: "96 LOW" }));
 const NEVER_B = await pdf(9, sheet({ street: "63 Example Loop", owner: "Sam Example", racking: "Bolt Rail", module: "ZZ-400" }));
 
-// The model read (a fake): every labelled line of whichever document text carries it. A "LOW" bus
-// reading comes back low confidence, so the door withholds it. It sees only the documents' text.
+// The model read (a fake): every labelled line of whichever document text carries it. A reading
+// printed with "LOW" comes back low confidence, so the door withholds it. It sees only the documents' text.
 let modelReads = 0;
 const extract = async (t: { planText: string; utilityBillText: string; structuralLetterText: string }) => {
   modelReads++;
@@ -94,10 +97,12 @@ const extract = async (t: { planText: string; utilityBillText: string; structura
   put("owner", line("Owner")); put("rackingSystem", line("Racking")); put("moduleModel", line("Module"));
   // The read names the document for the racking (as a real read's evidence does); not for the rest.
   if (fields.rackingSystem && t.planText.includes("Racking:")) fields.rackingSystem.evidence = { source: "plan_set" };
-  put("mainBreaker", line("Main breaker"));
-  const bus = line("Bus");
+  put("mainBreaker", line("Main breaker")); put("roofMaterial", line("Roof")); put("pvBreaker", line("PV breaker"));
   const low: string[] = [];
-  if (bus) { put("busRating", bus.replace(/ LOW$/, "")); if (/ LOW$/.test(bus)) low.push("busRating"); }
+  for (const [key, label] of [["busRating", "Bus"], ["windSpeed", "Wind"]] as const) {
+    const raw = line(label);
+    if (raw) { put(key, raw.replace(/ LOW$/, "")); if (/ LOW$/.test(raw)) low.push(key); }
+  }
   return { provider: "claude", fields, lowConfidenceFields: low, uncertainties: low.map((field) => ({ field, kind: "conflict", reason: "two figures printed" })), notes: "" } as never;
 };
 const place = (files: Array<{ filename: string; content: Buffer; slot?: "plan_set" | "utility_bill" }>) =>
@@ -112,8 +117,16 @@ const placedA = await place([{ filename: "plans-rev-A.pdf", content: REV_A, slot
 assert.equal(placedA.outcome, "created", "setup: rev A makes the job");
 const jobId = placedA.outcome === "created" ? placedA.projectId : "";
 assert.equal(snap(jobId).rackingSystem, "Acme Rail", "setup: rev A's racking");
-// A named person corrects the module model through the editor's own save (PUT /api/projects/:id).
+// A named person corrects the module model through the editor's own save (PUT /api/projects/:id,
+// signed in). Staff with sign-in off correct the roof (the same route's save names no one: "dashboard"),
+// and the client's form answers the PV breaker (intakeRequests' save: "client form").
 repo.updateProject(db, jobId, { moduleModel: "ZZ-400 BLK" }, { editedBy: "Casey Checker" });
+repo.updateProject(db, jobId, { roofMaterial: "Concrete Tile" }, { changeSource: "dashboard" });
+repo.updateProject(db, jobId, { pvBreaker: "45" }, { changeSource: "client form" });
+const parseItemsOf = (projectId: string) => db.query<{ id: string; status: string; notes: string }>(
+  "SELECT id, status, notes FROM human_review_items WHERE project_id = ? AND field_name = 'parse_review'", [projectId]);
+assert.equal(parseItemsOf(jobId).filter((i) => i.status === "pending").length, 1, "setup: rev A left one reading open");
+const statusOf = (projectId: string) => String(db.get<{ status: string }>("SELECT status FROM projects WHERE id = ?", [projectId])?.status);
 const revAReview = repo.getReviewerReport(db, jobId);
 const revADoc = docIdOf(jobId, "plans-rev-A.pdf");
 assert.equal(revAReview.planSet?.documentId, revADoc, "setup: the review on rev A names rev A");
@@ -163,6 +176,28 @@ await check("MUST-EXCLUDE: the module model a PERSON changed on rev A keeps the 
   assert.equal(count("SELECT COUNT(*) AS n FROM human_review_items WHERE project_id = ? AND field_name = 'parse_review' AND status = 'pending'", [jobId]), 1);
 });
 
+await check("MUST-EXCLUDE: values entered on the job without a name (a staff save with sign-in off, a client's form answer) are not automatic readings: kept, and held for a person", () => {
+  assert.equal(snap(jobId).roofMaterial, "Concrete Tile");
+  assert.equal(String(snap(jobId).pvBreaker), "45");
+  const reading = placedB.outcome === "attached" ? placedB.reading : undefined;
+  assert.ok(reading!.kept.some((k) => k.field === "roofMaterial" && k.why === "not_a_read"), JSON.stringify(reading!.kept));
+  assert.ok(reading!.kept.some((k) => k.field === "pvBreaker" && k.why === "not_a_read"));
+  const review = snap(jobId).parseReview as { conflicts?: Array<{ field: string }> } | undefined;
+  assert.ok(review?.conflicts?.some((c) => c.field === "roofMaterial"));
+});
+
+await check("MUST-PASS: ONE parse-review item, now rev B's (rev A's open reading is gone, rev B's are listed)", () => {
+  const items = parseItemsOf(jobId).filter((i) => i.status === "pending");
+  assert.equal(items.length, 1);
+  assert.match(items[0].notes, /moduleModel|module model/i, items[0].notes);
+  const review = snap(jobId).parseReview as { uncertain?: Array<{ field: string }> } | undefined;
+  assert.ok(!review?.uncertain?.some((u) => u.field === "windSpeed"), "rev A's open wind reading is not rev B's");
+});
+
+await check("MUST-EXCLUDE: the attach does not move the job's status (a designer wait ends only by a person)", () => {
+  assert.equal(statusOf(jobId), "waiting_on_designer");
+});
+
 await check("MUST-EXCLUDE: the owner (who the job is for) is never re-pointed by a later read: held for a person", () => {
   assert.equal(snap(jobId).owner, "Pat Example");
   assert.equal(repo.getProjectDetail(db, jobId).project.homeownerName, "Pat Example");
@@ -187,6 +222,7 @@ await check("MUST-EXCLUDE: the audit row names fields, never values", () => {
 await check("(2) MUST-PASS: the chain reviews the job again on rev B, and the history keeps both reviews under their own files", async () => {
   const outcome = await processStageStep(db, jobId);
   assert.ok(outcome.ran.includes("reviewer_gate(revised plan set)"), `ran: ${outcome.ran.join(",")}`);
+  assert.equal(statusOf(jobId), "waiting_on_designer", "reviewed at the job's own stage, past the chain's; the status stays");
   const history = repo.reviewerReportHistory(db, jobId);
   assert.equal(history[0].planSetDocumentId, revBDoc);
   assert.equal(history[0].planSetFile, "plans-rev-B.pdf");
@@ -271,10 +307,12 @@ await check("MUST-EXCLUDE: a plan set for a different address never attaches: it
 await check("MUST-EXCLUDE: a job that never had a review recorded is not reviewed by the revised-set rule", async () => {
   const first = await place([{ filename: "never-a.pdf", content: NEVER_A, slot: "plan_set" }]);
   const neverId = first.outcome === "created" ? first.projectId : "";
+  assert.equal(parseItemsOf(neverId).filter((i) => i.status === "pending").length, 1, "setup: the first set left a reading open");
   repo.setProjectStatusByOperator(db, neverId, "waiting_on_designer", "waiting on the designer", "Sam Ops");
   const second = await place([{ filename: "never-b.pdf", content: NEVER_B, slot: "plan_set" }]);
   assert.equal(second.outcome, "attached");
   assert.equal(snap(neverId).rackingSystem, "Bolt Rail", "its reading is still saved");
+  assert.equal(parseItemsOf(neverId).filter((i) => i.status === "pending").length, 0, "the new set left nothing open: the old set's item is closed");
   const outcome = await processStageStep(db, neverId);
   assert.ok(!outcome.ran.includes("reviewer_gate(revised plan set)"), `ran: ${outcome.ran.join(",")}`);
   assert.equal(count("SELECT COUNT(*) AS n FROM audit_logs WHERE project_id = ? AND action = 'reviewer_report.generated'", [neverId]), 0);

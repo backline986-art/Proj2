@@ -3872,7 +3872,8 @@ export interface AttachedReadingSummary {
   filled: string[];
   /** Long evidence texts replaced with the new set's wording (not listed as changes). */
   refreshed: number;
-  /** Differing readings NOT applied, each with why ("checked by a person", "who the job is for or where it files"). */
+  /** Differing readings NOT applied, each with why ("checked by a person", "who the job is for or where it files",
+   *  "entered on the job, not read from a document"): only an automatic reading gives way. */
   held: string[];
 }
 
