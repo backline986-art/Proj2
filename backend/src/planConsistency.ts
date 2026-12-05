@@ -23,7 +23,7 @@ import type { PlanSheet, SheetQuote } from "./planAttachmentRead";
 
 /** One clause of a sheet: sentences end at "; " or ". " — but a decimal point has no space after it,
  *  and "NO. 2" is a number sign, so the clause keeps its number rather than ending in a bare "NO". */
-function clauses(text: string): string[] {
+export function clauses(text: string): string[] {
   return text.split(/;|(?<!\bNO)\.(?=\s|$)|(?<=\bNO)\.(?=\s*$|\s+[^\d\s])/).map((c) => c.trim()).filter(Boolean);
 }
 
@@ -41,10 +41,10 @@ function statedAt(clause: string, index: number, length: number): boolean {
   return !NEGATED_BEFORE.test(before) && !CONDITIONAL_BEFORE.test(before) && !NEGATED_AFTER.test(after);
 }
 
-interface Match { sheet: string; clause: string; index: number; text: string; groups: string[] }
+export interface Match { sheet: string; clause: string; index: number; text: string; groups: string[] }
 
 /** Every stated (not negated, not conditional) match of `re` on every sheet. */
-function statedMatches(sheets: PlanSheet[], re: RegExp): Match[] {
+export function statedMatches(sheets: PlanSheet[], re: RegExp): Match[] {
   const out: Match[] = [];
   const g = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
   for (const { sheet, text } of sheets) {
@@ -62,7 +62,7 @@ function statedMatches(sheets: PlanSheet[], re: RegExp): Match[] {
 }
 
 /** One quote per sheet and phrase: a label repeated on a sheet is one item. */
-function uniqueQuotes(ms: Array<{ sheet: string; text: string }>): SheetQuote[] {
+export function uniqueQuotes(ms: Array<{ sheet: string; text: string }>): SheetQuote[] {
   const seen = new Set<string>();
   const out: SheetQuote[] = [];
   for (const m of ms) {
