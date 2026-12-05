@@ -28,6 +28,7 @@ const UR = await import("../src/utilityRequirements");
 const { utilityRequirementReadsOf } = await import("../src/utilityRequirementsResearch");
 const { evaluateBaselineRules } = await import("../src/baselineRules");
 const { statedDisconnectDistanceFt } = await import("../src/utilityInterconnectionRules");
+const policyLive = await import("../src/checkPolicy");
 const { UTILITY_REQUIREMENT_KEYS } = await import("../../shared/src/types");
 import type { ProjectRecord, ReviewerFinding, UtilityApplicationRequirement, UtilityRequirementList } from "../../shared/src/types";
 
@@ -39,7 +40,9 @@ const check = (label: string, fn: () => void): void => {
 };
 
 const PAGE = "https://www.example-electric.example/interconnection";
-function rule(raw: Record<string, unknown>, tier: "seeded" | "official" | "verified" = "seeded"): UtilityApplicationRequirement {
+// #510 S2: a rule holds only when it may block AND is verified or official (requirementMayHold); a seeded
+// quoted rule warns (pinned below). The helper defaults to official so the rule checks keep their blockers.
+function rule(raw: Record<string, unknown>, tier: "seeded" | "official" | "verified" = "official"): UtilityApplicationRequirement {
   const item = UR.sanitizeRequirement({ sourceName: "Example Electric interconnection page", sourceUrl: PAGE, whenMissing: "blocker", ...raw }, tier);
   assert.ok(item, `sanitized ${JSON.stringify(raw)}`);
   return item!;
@@ -92,6 +95,18 @@ check("a meter collar the utility's cited rule refuses BLOCKS; uncited, it warns
   assert.match(cited?.codeReferences[0]?.note ?? "", /not accepted/);
   const uncited = find(collarJob, list(rule({ key: "meter_collar", accepted: false, quote: COLLAR_NO, whenMissing: "warning" })), "reviewer.utility.meter-collar-not-accepted");
   assert.equal(uncited?.severity, "warning");
+});
+check("#510 S2 MUST EXCLUDE: the same cited refusal on a SEEDED row warns (verified or official only) — through the check policy", () => {
+  const collarJob = job({ interconnectionMethod: "Meter collar adapter (meter socket adapter)" });
+  const seeded = find(collarJob, list(rule({ key: "meter_collar", accepted: false, quote: COLLAR_NO }, "seeded")), "reviewer.utility.meter-collar-not-accepted");
+  // The rule weighs requirementMayBlock and states the item's tier; the policy lowers it, with a record
+  // (policyFrom / policy) the approval sheet ticks and the 2b comparison reads.
+  assert.equal(seeded?.severity, "blocker", "the rule's own weight (requirementMayBlock)");
+  assert.equal(seeded?.policyFacts?.checklistTier, "seeded");
+  assert.match(seeded?.message ?? "", /not yet verified by a person or read from the utility's official page/);
+  policyLive.applyPolicyLive([seeded!], { profileKey: "", editions: [], judgingDay: "2026-12-03" });
+  assert.equal(seeded!.severity, "warning", JSON.stringify(seeded!.policy));
+  assert.equal(seeded!.policyFrom, "blocker");
 });
 check("MUST EXCLUDE: a load-side job, or a utility that accepts collars, says nothing about collars", () => {
   assert.equal(find(job(), list(rule({ key: "meter_collar", accepted: false, quote: COLLAR_NO })), "reviewer.utility.meter-collar-not-accepted"), undefined);

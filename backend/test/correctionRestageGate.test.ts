@@ -64,11 +64,13 @@ const { buildHistoricalFailureReport } = await import("../src/historicalFailures
 // #510 S1: the learned-historical gate's own count (the bare fixture's first rung is now plan-set-absent,
 // so the 409 payload no longer reaches the historical counter; the learning is read where it lands).
 const learnedMissing = (pid: string): number => {
-  // prepareSubmission's own filter: a missing checklist item tied to a learned BLOCKER cause.
+  // A missing checklist item tied to a LEARNED blocker cause: what recording a correction teaches. #510 S2:
+  // the check policy decides a learned cause by its cause's row and keyword prose never holds by itself
+  // (historicalFailures.learnedCauseSeverity), so the keywords' answer is learnedSeverity.
   const r = buildHistoricalFailureReport(db, pid, null);
   return r.checklist.filter((item) => {
     const cause = r.topRejectionCauses.find((c) => c.signature === item.sourceCauseSignature);
-    return item.status === "missing" && Boolean(cause && cause.count > 0 && cause.severity === "blocker");
+    return item.status === "missing" && Boolean(cause && cause.count > 0 && (cause.learnedSeverity ?? cause.severity) === "blocker");
   }).length;
 };
 const db = await openDatabase();

@@ -41,6 +41,7 @@ import { findingHoldScope, gateWarningScope, scopeHoldsTrack } from "./gateScope
 import { checkRuleId, isCheckRecord } from "./checkRecords";
 import { shippedPlanSet } from "./projectDocuments";
 import { MEASURED_FINDING_IDS } from "./reviewerVision";
+import { isPolicyLoweredHold } from "./policyLowered";
 import { fileSha256 } from "./structuralLetterVoid";
 
 const s = (v: unknown): string => (v == null ? "" : String(v).trim());
@@ -109,17 +110,38 @@ export function acknowledgementItems(
   ];
 }
 
+// #510 S2 (design 2b): a rule's BLOCKER the check policy lowered ("would hold once ... verified", a
+// seeded utility item, an absence check or document slot whose certainty work is pending) is an item to
+// acknowledge too. Before S2 each of these refused staging until a named person recorded an override;
+// lowered, it must not ride an automatic filing with no person's tick. One predicate with the policy's
+// own list (policyLowered.isPolicyLoweredHold); a hold lowered to a callout is listed and ticked as well.
 function reviewerItems(findings: ReviewerFinding[], track: SubmittalTrackType | null): ApprovalSheetOpenItem[] {
   return findings
-    .filter((f) => f.severity === "warning" && scopeHoldsTrack(findingHoldScope(f), track))
+    .filter((f) => (f.severity === "warning" || isPolicyLoweredHold(f)) && scopeHoldsTrack(findingHoldScope(f), track))
     .map((f) => {
       const measured = MEASURED_FINDING_IDS.has(f.id);
+      const lowered = isPolicyLoweredHold(f);
       return {
         key: `finding:${f.id}`, kind: "reviewer_warning", id: f.id, title: s(f.title),
         text: s(f.cityFeedback) || s(f.message), action: s(f.designTeamAction),
-        measured, needsAcknowledgement: measured, contentHash: findingContentHash(f),
+        measured, needsAcknowledgement: measured || lowered, contentHash: findingContentHash(f),
       };
     });
+}
+
+/**
+ * #510 S2: A LEARNED HISTORICAL CAUSE THE CHECK POLICY LOWERED (historicalFailures.learnedCauseSeverity:
+ * the keywords made it a blocker, its cause's row warns). Before S2 a missing item of such a cause refused
+ * staging; now it is an item to acknowledge before Approve & auto-submit. Built by the caller (repository:
+ * the cause, its checklist item and its hold scope) and passed in as data; this module only shapes it.
+ */
+export function learnedCauseItem(input: { itemId: string; signature: string; title: string; why: string; action: string; rootCause: string }): ApprovalSheetOpenItem {
+  return {
+    key: `learned:${input.itemId}`, kind: "reviewer_warning", id: `learned:${input.itemId}`,
+    title: `Learned from past corrections: ${s(input.title)}`, text: s(input.why) || s(input.rootCause), action: s(input.action),
+    measured: false, needsAcknowledgement: true,
+    contentHash: sha(["learned", s(input.itemId), s(input.signature), s(input.title), s(input.why), s(input.action), s(input.rootCause)]),
+  };
 }
 
 function formItems(forms: StoredTemplate[], track: SubmittalTrackType | null): ApprovalSheetOpenItem[] {
@@ -186,7 +208,7 @@ const LISTED_ITEM_BY_ITEM = new Set(["permit-requirements", "ahj-form-mapping-ve
  */
 export function openReviewItems(
   reviewerFindings: ReviewerFinding[], unverifiedForms: StoredTemplate[], gateChecks: SubmitGateCheck[], track: SubmittalTrackType | null,
-  todos: readonly PolicyTodo[] = [],
+  todos: readonly PolicyTodo[] = [], learned: readonly ApprovalSheetOpenItem[] = [],
 ): ApprovalSheetOpenItem[] {
   const findings = reviewerItems(reviewerFindings, track);
   const checks: ApprovalSheetOpenItem[] = gateChecks
@@ -201,6 +223,7 @@ export function openReviewItems(
   return [
     ...todo.filter((i) => i.missing),
     ...findings.filter((i) => i.needsAcknowledgement),
+    ...learned,
     ...formItems(unverifiedForms, track),
     ...todo.filter((i) => i.needsAcknowledgement),
     ...findings.filter((i) => !i.needsAcknowledgement),

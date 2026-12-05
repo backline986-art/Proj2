@@ -11,7 +11,8 @@
 //
 // SEVERITY (owner ruling #510, Helm's #637 bar): a plan that does what the utility's rule refuses is a
 // BLOCKER only when the rule may block (requirementMayBlock: a person's or an official item, or a seeded
-// row quoting its named source in words that name it); otherwise a warning. A rule the plan does not let
+// row quoting its named source in words that name it); otherwise a warning. Whether that blocker HOLDS
+// is the check policy's (#510 S2: the item's tier, R6), decided in applyPolicyLive. A rule the plan does not let
 // us measure is a callout that names the rule, never a hold. A transformer study, the meter clearance and
 // the email verification are information about the utility's process, never a defect: callouts or
 // warnings only.
@@ -19,7 +20,7 @@
 // Reads the job's fields and the package's own words; no model call, nothing logged (rule 2 untouched).
 // ===========================================================================
 import type { CodeReference, ProjectRecord, ReviewerFinding, UtilityApplicationRequirement, UtilityRequirementList } from "../../shared/src/types";
-import { requirementMayBlock } from "./utilityRequirements";
+import { requirementHoldNote, requirementMayBlock } from "./utilityRequirements";
 import { sourceHostOf } from "../../shared/src/officialSource";
 import { interconnectionKind } from "./pvOutputOcpd";
 
@@ -75,10 +76,28 @@ function make(
 
 /** The finding's weight when the plan does what the rule refuses: a blocker only on a rule that may block. */
 function refusedWeight(item: UtilityApplicationRequirement): ReviewerFinding["severity"] {
+  // #510 S2: the RULE stays at requirementMayBlock; the item's tier is the check policy's (its row,
+  // policyFacts.checklistTier below), so a seeded quoted rule is lowered THROUGH applyPolicyLive: it keeps
+  // policyFrom/policy, the approver ticks it, and a tier drop after Approve stops the run (design 2b).
   return requirementMayBlock(item) ? "blocker" : "warning";
 }
+
+/** The findings refusedWeight weighs: what the item's tier means is stated for the check policy. */
+const REFUSED_IDS = new Set([
+  "reviewer.utility.meter-collar-not-accepted", "reviewer.utility.line-side-tap-not-accepted", "reviewer.utility.ringless-meter-base",
+  "reviewer.utility.disconnect-too-far-from-meter", "reviewer.utility.site-photos",
+]);
+function statePolicyFacts(f: ReviewerFinding, item: UtilityApplicationRequirement): void {
+  if (!REFUSED_IDS.has(f.id)) return;
+  f.policyFacts = {
+    outcome: f.id === "reviewer.utility.site-photos" ? "absent" : "violated",
+    readings: [{ reader: "text", agrees: true }],
+    checklistTier: item.tier === "verified" || item.tier === "official" ? item.tier : "seeded",
+    requirementMayBlock: requirementMayBlock(item),
+  };
+}
 function uncitedNote(item: UtilityApplicationRequirement): string {
-  return requirementMayBlock(item) ? "" : " Not a blocker: the utility's own words for this rule are not on file as a blocking requirement. A person can record them.";
+  return requirementHoldNote(item, "rule");
 }
 
 /**
@@ -100,6 +119,7 @@ export function interconnectionRuleFindings(
 
   for (const item of list.requirements) {
     const refs = reference(u, item);
+    const first = out.length;
     switch (item.key) {
       case "meter_collar": {
         if (item.accepted !== false || !METER_COLLAR.test(all)) break;
@@ -184,6 +204,7 @@ export function interconnectionRuleFindings(
       default:
         break;
     }
+    for (const f of out.slice(first)) statePolicyFacts(f, item);
   }
   return out;
 }

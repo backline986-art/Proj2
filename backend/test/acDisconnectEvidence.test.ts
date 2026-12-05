@@ -60,7 +60,9 @@ const UTILITY = "Synthetic Valley Electric";
 const PAGE = "https://www.synthetic-valley-electric.example/customer-generation/faq";
 const QUOTE = "An AC disconnect switch is required on the customer's side of the meter. Breakers do not meet this requirement.";
 const ITEM: UtilityApplicationRequirement = {
-  key: "ac_disconnect", whenMissing: "blocker", tier: "seeded",
+  // #510 S2: a SEEDED quoted item no longer blocks (utilityRequirements.requirementMayHold: verified or
+  // official only). The item is official here, so the evidence-capture pins keep a blocker to clear.
+  key: "ac_disconnect", whenMissing: "blocker", tier: "official",
   sourceName: `${UTILITY} customer generation FAQ`, sourceUrl: PAGE, quote: QUOTE, fetchedAt: "2026-11-10T08:25:08Z",
   qc: { ruleId: "synthetic-ac-disconnect", ruleName: "{utility} AC disconnect", message: "{utility}'s application is missing: {missing}.", fieldName: "acDiscMakeModel", severity: "blocker" },
 } as UtilityApplicationRequirement;
@@ -230,6 +232,11 @@ const repo = await import("../src/repository");
 const { runQcForProject } = await import("../src/qc");
 const ufl = await import("../src/utilityFilingLookup");
 const db = await openDatabase();
+// #510 S2: the live check policy warns on a utility item until its certainty work lands (S5), while
+// QC's package screen still blocks; (f) pins the evidence reader the two share, so the policy is set
+// aside here (the strict direction: S2 only lowers).
+process.env.AUTOPILOT_TEST_SEAMS = "1";
+repo.setCheckPolicyLiveForTests(false);
 
 await check("(f) END TO END: on a stored job QC and the gate agree — blocked with the key alone, cleared when the job's plan set names the part", () => {
   // A person records the utility's item on its filing row (data only; the tier may block).
