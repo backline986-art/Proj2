@@ -1828,13 +1828,117 @@ export function extractAttachmentSpacings(text: string): StatedAttachmentSpacing
     if (!labels.length) continue;
     const last = labels[labels.length - 1];
     if (FRAMING_WORD.test(window.slice((last.index ?? 0) + last[0].length))) continue;
-    if (s.inches < 6 || s.inches > 96) continue;
     // From the attachment word to the end of the value, nothing either side: on a roof plan the
     // next characters are the title block (the homeowner's name and address).
     const from = Math.max(0, s.at - 60) + (last.index ?? 0);
+    // A PAIRED ROOF-PLANE SCHEDULE (#493): "RAFTERS SPACING (ATTACHMENT SPACING) | #1 30 18° 180°
+    // 2"X4" 24" OC (48")". The o.c. value under that header is the FRAMING spacing; the attachment
+    // spacing is the bracketed value right after it. Read as it stood, the schedule said the
+    // attachments sat at 24" (the framing's number), which hid a 48" field spacing from every
+    // comparison. Take the bracketed value, or nothing when the row gives none.
+    if (PAIRED_FRAMING_HEADER.test(src.slice(Math.max(0, from - 40), from))) {
+      const paired = PAIRED_ATTACHMENT_VALUE.exec(src.slice(s.end, s.end + 24));
+      const ft = paired?.[1] ? toNumber(paired[1]) : null;
+      const inch = paired?.[2] ? toNumber(paired[2]) : null;
+      const inches = ft != null ? ft * 12 + (inch ?? 0) : inch;
+      if (paired && inches != null && inches >= 6 && inches <= 96) {
+        out.push({ at: s.at, inches: Math.round(inches * 100) / 100, excerpt: flat(src.slice(from, s.end + paired[0].length)).slice(0, 120) });
+      }
+      continue;
+    }
+    if (s.inches < 6 || s.inches > 96) continue;
     out.push({ at: s.at, inches: Math.round(s.inches * 100) / 100, excerpt: flat(src.slice(from, s.end)).slice(0, 120) });
   }
   return out;
+}
+
+/** "RAFTERS SPACING (" / "TRUSS SIZE & SPACING (" right before an "ATTACHMENT SPACING)" label: a
+ *  schedule column pairing the framing spacing with the attachment spacing in brackets. */
+const PAIRED_FRAMING_HEADER = /\b(?:rafters?|truss(?:es)?|joists?|framing)\s+(?:size\s*(?:&|and|\/)\s*)?spacing\s*\(\s*$/i;
+/** The bracketed attachment value right after the framing value: ` (48")`, ` (4'-0")`, ` (48 IN)`. */
+const PAIRED_ATTACHMENT_VALUE = /^\s*\(\s*(?:(\d+(?:\.\d+)?)\s*(?:'|’|ft\.?)\s*-?\s*)?(?:(\d+(?:\.\d+)?)\s*(?:"|”|in\.?|inch(?:es)?))?\s*(?:o\.?\s*c\.?)?\s*\)/i;
+
+/** One attachment spacing read off the package, with what KIND of statement it is (#493). */
+export interface ClassifiedAttachmentSpacing extends StatedAttachmentSpacing {
+  /** "limit": a maximum the text sets ("NO GREATER THAN 24 IN.", "MAXIMUM ATTACHMENT SPACING 39
+   *  IN"); "stated": the spacing the design uses ("ATTACHMENTS AT 4'-0\" O.C."). */
+  role: "limit" | "stated";
+  /** The statement is tied to a roof zone or edge distance ("WITHIN 3 FT OF A ROOF EDGE", "ZONE 3",
+   *  "CORNER"), so it is not the field spacing and is compared with nothing here. */
+  zoned: boolean;
+}
+
+/** A word that makes a spacing a MAXIMUM rather than the spacing used. */
+const LIMIT_WORDS = /\b(?:max(?:imum)?\.?|allowable|no\s+greater\s+than|not\s+(?:to\s+)?exceed(?:ing)?|shall\s+not\s+exceed|not\s+more\s+than|no\s+more\s+than|up\s+to|limit(?:ed)?\s+to)\b/i;
+/** A roof-zone or edge-distance qualifier anywhere in the statement's clause. */
+const ZONE_WORDS = /\b(?:within\s+\d|edges?|corners?|eaves?|ridges?|hips?|rakes?|valleys?|perimeter|zones?\s*(?:2|3)|zone\s*(?:2|3)[a-z]?|end\s+zones?|overhangs?|cantilever)\b/i;
+/** "MAXIMUM ATTACHMENT SPACING: 39 IN", "ALLOWABLE MOUNT SPACING 17\" TO 39\"", "MAX. ANCHOR SPACING =
+ *  3'-3\"": a limit with no "o.c." after it (an engineering letter's wording). A range keeps its upper
+ *  end, which is the limit. */
+const LIMIT_NO_OC = /\b(?:max(?:imum)?\.?|allowable)\s+(?:roof\s+)?(?:attachment|mount(?:ing)?|anchor|stand-?off|support|l-?foot)\s+spacing\s*(?:is|of|=|:|-)?\s*(?:\d+(?:\.\d+)?\s*(?:"|”|in\b\.?|inch(?:es)?)?\s*(?:-|–|to)\s*)?(?:(\d+(?:\.\d+)?)\s*(?:'|’|ft\b\.?)\s*-?\s*)?(?:(\d+(?:\.\d+)?)\s*(?:"|”|in\b\.?|inch(?:es)?))?/gi;
+
+// A sentence stop: ";", a "NOTE:" heading, or a "." before a space, but never an abbreviation's dot
+// ("24 IN. OC", "3FT. OF", "O.C. IN", "NO. 10", "MAX. 48"): the edge-zone note "NO GREATER THAN 24 IN.
+// OC ... WITHIN 3FT. OF A ROOF EDGE" is ONE clause, and cutting it at "IN." would turn the zone limit
+// into a field one.
+const CLAUSE_STOP = /;|\bNOTES?\s*:-?|(?<!(?:IN|FT|O\.C|OC|NO|MAX|MIN|TYP|APPROX|EA|SQ))\.(?=\s|$)/gi;
+/** Where an o.c. value's own words end: the "o.c." and a bracketed paired value after it. */
+const VALUE_TAIL = /^.{0,30}?(?:o\.?\s*c\b\.?|on\s+cent(?:er|re))(?:\s*\([^)]{0,14}\))?/i;
+
+/**
+ * EVERY ATTACHMENT SPACING A TEXT STATES, AS A LIMIT OR AS THE SPACING USED (#493). The same reader
+ * as extractAttachmentSpacings for "o.c." values, plus an engineering letter's "MAXIMUM ATTACHMENT
+ * SPACING 39 IN".
+ *
+ * Each value is judged by its OWN words only: from the previous value (or the clause start, at most
+ * 60 characters back) to the value, and from the value to the next value or the clause end. A roof
+ * plan's text runs one statement into the next with no punctuation ("ATTACHMENTS AT 4'-0\" O.C. ...
+ * NOTE:- ATTACHMENTS SHALL BE SPACED NO GREATER THAN 24 IN. OC ... WITHIN 3FT. OF A ROOF EDGE"), and a
+ * whole-clause reading made the 48" design spacing a "limit" and the edge-zone 24" a field one.
+ * - role "limit" when a maximum word sits on the label side ("NO GREATER THAN 24", "MAX ... 39");
+ * - zoned when either side names a roof zone or an edge distance: the 24" edge-zone note beside a
+ *   48" field spacing is the ordinary design, not a contradiction.
+ */
+export function classifyAttachmentSpacings(text: string): ClassifiedAttachmentSpacing[] {
+  const src = String(text || "");
+  const raw: Array<StatedAttachmentSpacing & { end: number; fixedLimit: boolean }> = [];
+  for (const s of extractAttachmentSpacings(src)) {
+    const tail = VALUE_TAIL.exec(src.slice(s.at));
+    raw.push({ ...s, end: s.at + (tail ? tail[0].length : 8), fixedLimit: false });
+  }
+  let m: RegExpExecArray | null;
+  LIMIT_NO_OC.lastIndex = 0;
+  while ((m = LIMIT_NO_OC.exec(src))) {
+    const ft = m[1] ? toNumber(m[1]) : null;
+    const inch = m[2] ? toNumber(m[2]) : null;
+    const inches = ft != null ? ft * 12 + (inch ?? 0) : inch;
+    if (inches == null || inches < 6 || inches > 96) continue;
+    const at = m.index;
+    const len = m[0].length;
+    // Already read as an o.c. value (the same words carried "o.c." after them).
+    if (raw.some((o) => o.at >= at && o.at <= at + len + 4)) continue;
+    raw.push({ at, end: at + len, inches: Math.round(inches * 100) / 100, excerpt: flat(m[0]).slice(0, 120), fixedLimit: true });
+  }
+  raw.sort((a, b) => a.at - b.at);
+  return raw.map((r, i) => {
+    const prevEnd = i > 0 ? raw[i - 1].end : 0;
+    let before = src.slice(Math.max(prevEnd, r.at - 60, 0), r.at);
+    const stopsBefore = [...before.matchAll(CLAUSE_STOP)];
+    if (stopsBefore.length) {
+      const last = stopsBefore[stopsBefore.length - 1];
+      before = before.slice((last.index ?? 0) + last[0].length);
+    }
+    const nextAt = i + 1 < raw.length ? raw[i + 1].at : Infinity;
+    let after = src.slice(r.end, Math.min(nextAt, r.end + 80));
+    const stop = after.search(new RegExp(CLAUSE_STOP.source, "i"));
+    if (stop >= 0) after = after.slice(0, stop);
+    const { end: _end, fixedLimit, ...reading } = r;
+    return {
+      ...reading,
+      role: fixedLimit || LIMIT_WORDS.test(before) ? "limit" as const : "stated" as const,
+      zoned: ZONE_WORDS.test(`${before} ${after}`),
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------

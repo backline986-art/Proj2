@@ -133,6 +133,9 @@ export const MEASURED_FINDING_IDS: ReadonlySet<string> = new Set([
   // The stated Pg against the state minimum for the permit path (Oregon: 36 / 25 psf) is arithmetic.
   "city.struct.ground-snow-below-state-minimum",
   "city.struct.anchor-spacing-exceeds-ahj", // 48" o.c. > the jurisdiction's 24" is arithmetic
+  // The plan's spacing against a maximum the same package states (#493): a comparison of two
+  // statements. A sheet showing an attachment layout does not make 48" fit under 39".
+  "city.struct.anchor-spacing-over-stated-max",
   // The stated Vult against the prescriptive path's cap for the stated exposure is arithmetic too
   // (issue #111); a sheet showing a wind note cannot say the speed is within the cap.
   "city.struct.wind-exceeds-prescriptive-cap",

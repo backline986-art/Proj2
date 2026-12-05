@@ -1607,6 +1607,20 @@
    "evidence": []
   },
   {
+   "id": "city.struct.anchor-spacing-over-stated-max",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#493: the package contradicts itself. The design's unzoned attachment spacing exceeds an unzoned maximum stated in the same package (a sheet note or the engineering letter; never a maker's cut sheet, never parser commentary). Warn only: no jurisdiction value is involved, so it never holds; vision never relaxes it (measured).",
+   "evidence": []
+  },
+  {
    "id": "city.fire.pathway-unmeasured",
    "aliases": [],
    "idPrefixes": [],
