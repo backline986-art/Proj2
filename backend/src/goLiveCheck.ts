@@ -95,6 +95,8 @@ const settings = (env: Env, ...names: string[]): GoLiveSetting[] => names.map((n
 const offBy = (re: RegExp) => (env: Env, name: string): boolean => re.test(String(env[name] ?? "").trim());
 /** "off", "0" or "false" (any case): the common kill-switch spelling (clientNotifier, documentFetch…). */
 const offWord = offBy(/^(off|0|false)$/i);
+/** reviewFollowups.followupAutoSendOn, restated (that module pulls the repository in): "1" exactly. */
+const followupAutoSendOn = (env: Env): boolean => String(env.REVIEW_FOLLOWUP_ALLOW_SEND ?? "").trim() === "1";
 const PLACEHOLDER_KEY = "replace-with-a-long-random-secret"; // .env.example's value (preflight reads the same)
 
 // ── the environment lines ─────────────────────────────────────────────────────────────────────────
@@ -124,6 +126,17 @@ function filingLines(env: Env, authOn: boolean): GoLiveLine[] {
           ? "On: Approve & auto-submit may email an application to an authority's person-verified address, after a named person approves that run."
           : "On with sign-in off: anyone who can reach the server could approve a real application email. Turn sign-in on first.",
       settings: settings(env, "FILING_EMAIL_ALLOW_SEND"),
+    },
+    {
+      // Agency follow-ups (owner 2026-12-04, reviewFollowups.ts): not a filing; its own switch.
+      id: "review-followups", area: "filing", label: "Agency follow-up emails",
+      state: !followupAutoSendOn(env) ? "off" : authOn ? "ok" : "warn",
+      meaning: !followupAutoSendOn(env)
+        ? "Off: when a review runs past its expected time, the job is listed under Agency follow-ups and staff send the status-check email from there."
+        : authOn
+          ? "On: when a review runs past its expected time plus grace, a status-check email goes to the agency's person-verified address, once per interval, except for clients switched off."
+          : "On with sign-in off: anyone who can reach the server can verify an agency's status address. Turn sign-in on first.",
+      settings: settings(env, "REVIEW_FOLLOWUP_ALLOW_SEND", "REVIEW_FOLLOWUP_GRACE_DAYS", "REVIEW_FOLLOWUP_INTERVAL_DAYS", "REVIEW_FOLLOWUP_MAX"),
     },
     {
       id: "portal-automation", area: "filing", label: "Portal automation",

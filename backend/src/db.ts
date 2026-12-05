@@ -4276,6 +4276,62 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
     },
   },
   {
+    // v100 (automatic follow-up when an agency's review runs past its expected time; Seamus
+    // 2026-12-04). Helm renumbers at merge if the queue changes: nothing here depends on the number.
+    version: 100,
+    name: "review_followups",
+    up: (db) => {
+      // WHERE AN AGENCY ANSWERS STATUS QUESTIONS, as a NAMED PERSON verified it (reviewFollowups.ts
+      // setFollowupContact is the only writer). SHARED knowledge on purpose, like the filing-email
+      // record: one agency's address serves every tenant. Keyed by the authority (filingEmail's
+      // FilingAuthority: kind + its lookup profile key), never by a project or an org.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS agency_followup_contacts (
+          authority_kind TEXT NOT NULL,
+          profile_key TEXT NOT NULL,
+          authority_name TEXT NOT NULL DEFAULT '',
+          address TEXT NOT NULL,
+          source_url TEXT NOT NULL DEFAULT '',
+          quote TEXT NOT NULL DEFAULT '',
+          verified_by TEXT NOT NULL,
+          verified_at TEXT NOT NULL,
+          PRIMARY KEY (authority_kind, profile_key)
+        );
+        -- One row per status-check email Keelix sent (or tried to) for one filing: a child of the
+        -- project (reaches an org through it). The UNIQUE claim is what makes "one per interval"
+        -- hold across two ticks: a second claim of the same filing's same follow-up fails.
+        CREATE TABLE IF NOT EXISTS review_followup_sends (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          track TEXT NOT NULL,
+          clock_start TEXT NOT NULL,
+          sequence INTEGER NOT NULL,
+          authority_kind TEXT NOT NULL DEFAULT '',
+          authority_name TEXT NOT NULL DEFAULT '',
+          recipient TEXT NOT NULL DEFAULT '',
+          subject TEXT NOT NULL DEFAULT '',
+          body TEXT NOT NULL DEFAULT '',
+          ref_tag TEXT NOT NULL DEFAULT '',
+          message_id TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL,
+          detail TEXT NOT NULL DEFAULT '',
+          sent_by TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          sent_at TEXT,
+          UNIQUE (project_id, track, clock_start, sequence),
+          FOREIGN KEY (project_id) REFERENCES projects(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_review_followup_sends_message ON review_followup_sends(message_id);
+      `);
+      // THE PER-CLIENT SWITCH: '' = Keelix follows up with the agency on its own; 'off' = never, not
+      // even from the button. Every client ALREADY on file when this runs starts 'off' (owner
+      // 2026-12-04: no follow-up emails for the client whose work is on file today); staff turn a
+      // client on in Clients. A client added later starts on.
+      addColumnIfMissing(db, "clients", "agency_followups", "TEXT NOT NULL DEFAULT ''");
+      db.run("UPDATE clients SET agency_followups = 'off'");
+    },
+  },
+  {
     // v101 (#510 S2; main holds v100, #589). Helm renumbers at merge if the queue changes — nothing here depends on the number.
     version: 101,
     name: "run_approval_policy_lowered",
