@@ -32,6 +32,7 @@ import { microEvidenceSupersededIn } from "./normalize";
 import { engineerSealStates, stateName } from "./engineerSeal";
 import { readPlanFraming } from "./planFraming";
 import { describeQuotes, describeSnowLabelIssue, planSheets, readDeckMount, readSnowLabels, type PlanSheet, type SheetQuote } from "./planAttachmentRead";
+import { loadTableMathIssues, moduleWeightIssues, readDatasheetModuleWeight, readLoadTables, type LoadTableIssue } from "./planLoadTable";
 import { readNecEditionCitations, readOtherMethodItems, readRapidShutdownStatements, readServiceLocationConflicts, readSupplySideDisconnectRating } from "./planConsistency";
 import type { JobScope } from "../../shared/src/types";
 import { scopeHasNewPv } from "./jobScope";
@@ -1506,6 +1507,78 @@ export function evaluateDesignCodeFindings(
         evidenceNeeded: [structuralCertification ? "PE seal and signature on the engineer's structural letter" : "Stamped/sealed structural calculation or letter", "Roof dead load including tile", "Tile attachment point loads"],
         codeReferences: [...oregonWorksheetRefs, roofLoadsRef],
       }));
+    }
+  }
+
+  // THE PLAN'S WEIGHT TABLE, CHECKED AGAINST ITSELF AND THE BOUND DATA SHEET (#448; planLoadTable.ts).
+  // The dead load and point loads the screen and the engineer's letter lean on are the table's bottom
+  // lines, and the parse saves them as printed. Each finding is arithmetic on the sheet's own numbers
+  // (every input read cleanly on one sheet), so each is a WARNING naming the numbers; a table the text
+  // layer printed apart, or a value read two ways, is unread and raises nothing. Any jurisdiction.
+  if (roofMounted) {
+    const sheets = planSheets(project, documentTexts);
+    const tables = readLoadTables(sheets);
+    if (tables.length) {
+      const evidence = (issues: LoadTableIssue[], label: string): ReviewerFindingEvidence[] => issues.flatMap((i) => i.excerpts.slice(0, 3).map((excerpt) => ({
+        kind: "source_excerpt" as const, label, source: i.sheet, excerpt, confidence: "high" as const,
+        pageHint: i.sheet, screenshotPath: "", verifier: "rule_engine" as const, note: i.detail,
+      })));
+      const weightIssues = moduleWeightIssues(tables, readDatasheetModuleWeight(sheets));
+      if (weightIssues.length) {
+        const kgAsLb = weightIssues.some((i) => i.kind === "module-weight-kg-as-lb");
+        out.push({
+          ...finding({
+            id: "city.struct.module-weight-mismatch",
+            severity: "warning",
+            category: "structural",
+            title: kgAsLb ? "Weight table uses the module's kilogram weight as pounds" : "Module weight on the weight table does not match the module",
+            message: `${weightIssues.map((i) => i.detail).join(" ")} The PV dead load (psf) and the point load at each attachment are computed from this weight, so they are off by the same ratio.`,
+            cityFeedback: "Correct the module weight in the array weight / loading calculation to the listed module's weight (per its data sheet), and update the dead load (psf) and point loads that follow from it, including in the structural letter if one relies on them.",
+            designTeamAction: "Take the module weight from the module data sheet (in pounds), recompute the module total, total weight, dead load psf and point load per attachment, and correct the weight table (and the engineer's letter where it quotes them).",
+            evidenceNeeded: ["Module weight in pounds from the module data sheet", "Recomputed dead load (psf) and point load per attachment"],
+            codeReferences: [roofLoadsRef],
+          }),
+          evidenceStatus: "verified",
+          evidenceFound: evidence(weightIssues, "Module weight stated"),
+        });
+      }
+      const mathIssues = loadTableMathIssues(tables, { ballasted: Boolean(ballast) });
+      const ballastMissing = mathIssues.filter((i) => i.kind === "ballast-line-missing");
+      const arithmetic = mathIssues.filter((i) => i.kind !== "ballast-line-missing");
+      if (arithmetic.length) {
+        out.push({
+          ...finding({
+            id: "city.struct.load-table-math",
+            severity: "warning",
+            category: "structural",
+            title: "The weight table's numbers do not add up",
+            message: `${arithmetic.slice(0, 4).map((i) => i.detail).join(" ")} The dead load (psf) and the point load per attachment the design relies on come from these lines.`,
+            cityFeedback: "Correct the array weight / loading calculation so its lines agree: module count x module weight, modules + racking (+ ballast) = total weight on the roof, total weight / number of attachments = point load, total weight / array area = distributed load (psf).",
+            designTeamAction: "Recompute the weight table from the module count, the module and racking weights and the attachment count on the plans, and correct the totals, point load and psf (and the engineer's letter where it quotes them).",
+            evidenceNeeded: ["Weight table with module count, module weight, racking (and ballast) weight, total weight, attachment count, point load and psf that agree"],
+            codeReferences: [roofLoadsRef],
+          }),
+          evidenceStatus: "verified",
+          evidenceFound: evidence(arithmetic.slice(0, 4), "Weight table line"),
+        });
+      }
+      if (ballastMissing.length) {
+        out.push({
+          ...finding({
+            id: "city.struct.load-table-ballast-missing",
+            severity: "warning",
+            category: "structural",
+            title: "Ballasted array: the weight table leaves out the ballast",
+            message: `${ballastMissing[0].detail} The racking is ballasted (${ballast}), so the dead load on the roof and the loads the framing must carry include the ballast blocks; the stated dead load is not settled until they are added.`,
+            cityFeedback: "Add the ballast (block count and weight) to the array weight / loading calculation and show the total dead load on the roof including ballast, with the roof structure's capacity for it.",
+            designTeamAction: "Add a ballast line (count x block weight, from the ballast layout / racking manufacturer's calculation) to the weight table, recompute the total weight and dead load psf, and have the roof capacity checked for that load.",
+            evidenceNeeded: ["Ballast block count and weight in the weight table", "Total dead load including ballast", "Roof capacity for the ballasted dead load"],
+            codeReferences: [roofLoadsRef],
+          }),
+          evidenceStatus: "verified",
+          evidenceFound: evidence(ballastMissing, "Weight table without ballast"),
+        });
+      }
     }
   }
 

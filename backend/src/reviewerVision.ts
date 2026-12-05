@@ -136,6 +136,11 @@ export const MEASURED_FINDING_IDS: ReadonlySet<string> = new Set([
   // The stated Vult against the prescriptive path's cap for the stated exposure is arithmetic too
   // (issue #111); a sheet showing a wind note cannot say the speed is within the cap.
   "city.struct.wind-exceeds-prescriptive-cap",
+  // The plan's weight table against its own numbers and the bound module data sheet (#448,
+  // planLoadTable.ts): a sheet showing the table shows it is there, never that its numbers add up.
+  "city.struct.module-weight-mismatch",
+  "city.struct.load-table-math",
+  "city.struct.load-table-ballast-missing",
   // The listings check reads the whole package text (cut sheets included). An image showing a
   // UL mark on one sheet is not the module AND racking listing it asks for.
   "city.plan.ul-listings-missing",
