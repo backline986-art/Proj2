@@ -49,9 +49,13 @@ const made = createClient(db, { companyName: "Zzfixture Solar Co", businessEmail
 const client = intakeClientInOrg(db, made.id, DEFAULT_ORG_ID)!;
 assert.ok(client, "fixture client");
 
-/** A text plan set whose pages in `imagePages` are PICTURES carrying only a title block as text. */
+/** A text plan set whose pages in `imagePages` are PICTURES carrying only a title block as text.
+ *  Each call is a DIFFERENT file (its own subject line, metadata only): the door no longer reads the
+ *  same file twice (#483), and generated within one second two sets would be byte for byte equal. */
+let hybridSets = 0;
 async function hybridSet(pages: number, imagePages: number[]): Promise<Buffer> {
   const doc = await PDFDocument.create();
+  doc.setSubject(`fixture plan set ${++hybridSets}`);
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const cv = createCanvas(1200, 800);
   const ctx = cv.getContext("2d");
