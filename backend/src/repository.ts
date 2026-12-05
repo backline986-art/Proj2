@@ -12905,6 +12905,16 @@ export function humanVerify(
   // value with the parser's withheld reading. Refused, nothing written; the edit door is for changes.
   const heldNow = withheldItem ? heldValueFor(oldPayload, fieldName) : "";
   if (heldNow && heldNow !== value) throw new HttpError(409, "This field was given a value after this card was raised, so nothing was changed. Check the value on the project and edit it there if it needs changing.");
+  // The value is written FIRST, so a write that fails leaves the card open (never closed on a field
+  // that is still blank). Its QC run closes the card as answered; the person's verdict follows below.
+  if (withheldItem) {
+    const person = text(input.verifiedBy).trim();
+    updateProject(db, projectId, { [withheldAnswerKey(oldPayload, fieldName)]: value } as ParserPayload, {
+      // Only a NAMED person's answer is a person's (fieldHistory, #421); an unnamed click is recorded by its source.
+      ...(isNamedPersonWrite({ human_verified: 1, changed_by: person }) ? { editedBy: person } : {}),
+      changeSource: "review queue",
+    });
+  }
 
   db.transaction(() => {
     db.run("UPDATE human_review_items SET status = ?, notes = ?, updated_at = ? WHERE id = ?", [
@@ -12934,14 +12944,7 @@ export function humanVerify(
     });
   });
 
-  if (withheldItem) {
-    const person = text(input.verifiedBy).trim();
-    return updateProject(db, projectId, { [withheldAnswerKey(oldPayload, fieldName)]: value } as ParserPayload, {
-      // Only a NAMED person's answer is a person's (fieldHistory, #421); an unnamed click is recorded by its source.
-      ...(isNamedPersonWrite({ human_verified: 1, changed_by: person }) ? { editedBy: person } : {}),
-      changeSource: "review queue",
-    });
-  }
+  if (withheldItem) return getProjectDetail(db, projectId);
   if (fieldName !== "correction") {
     runQcForProject(db, projectId);
     learnFromProject(db, getProjectDetail(db, projectId).project, "human_review.updated");
