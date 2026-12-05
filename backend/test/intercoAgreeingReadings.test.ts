@@ -10,10 +10,12 @@
 //   MUST-PASS    supply-side / line-side readings (one with a 2017 "705.12(A)" excerpt) are one method:
 //                the field is saved, the job is supply side, and the service-rating callout fires through
 //                the real path (extractParserFields -> payloadFromExtraction -> createProject -> gate).
-//                Two load-side wordings agree too.
+//                The reader's note rides into the resolution.
 //   MUST-EXCLUDE supply-side against load-side readings stay withheld; a `conflicting` row with no
 //                readings listed stays withheld; a `guessed` (or mixed) row stays withheld whatever its
-//                readings; an "ambiguous" reading stays withheld; a confident read is untouched.
+//                readings; an "ambiguous" reading stays withheld; different load-side methods (tap vs
+//                breaker, main breaker vs bus) and feeder taps stay withheld (only supply side is
+//                cleared); a confident read is untouched.
 //
 // Synthetic text only: no real homeowner, address, account, meter or agency wording.
 //
@@ -123,9 +125,10 @@ await check("through the real path the job is supply side and the service-rating
   assert.ok(ids.includes(SERVICE_RATED), ids.join(","));
   assert.ok(!ids.includes("city.elec.interconnection-unclassified"), ids.join(","));
 });
-await check("two load-side wordings agree too: saved", async () => {
-  const { payload } = await intake(extraction({ value: "Load-side breaker", readings: [[{ value: "Load side breaker" }, { value: "Backfed breaker" }]] }));
-  assert.equal(payload.interco, "Load-side breaker");
+await check("the reader's note on the readings is carried into the resolution", async () => {
+  const { response } = await intake(extraction({ value: "Supply-side tap", readings: SYNONYMS }));
+  const r = (response.resolutions ?? []).find((x) => x.field === "interco");
+  assert.match(r?.how ?? "", /The reader noted: The sheets label the interconnection more than one way\./);
 });
 
 console.log("\nB. MUST-EXCLUDE: a real disagreement, or nothing to compare, stays with a person");
@@ -153,6 +156,25 @@ await check("an ambiguous reading (supply side AND load side in one) or an uncla
   assert.equal((await intake(extraction({ value: "Supply-side tap", readings: [[{ value: "Supply-side tap" }, { value: "Line side tap, load side breaker" }]] }))).payload.interco, undefined);
   assert.equal((await intake(extraction({ value: "Supply-side tap", readings: [[{ value: "Supply-side tap" }, { value: "Net metering" }]] }))).payload.interco, undefined);
   assert.equal((await intake(extraction({ value: "Net metering", readings: [[{ value: "Net metering" }, { value: "Net meter" }]] }))).payload.interco, undefined);
+});
+await check("different LOAD-SIDE methods (review of PR #592): a tap against a breaker, a main breaker against a bus: withheld", async () => {
+  // interconnectionKind puts all of these in one load-side bucket, but a tap against a backfed breaker
+  // changes the 120% busbar screen and the PV OCPD: a real disagreement for a person.
+  const pairs: Array<[string, string[]]> = [
+    ["Load-side breaker", ["Load-side tap", "Load-side breaker"]],
+    ["Backfed breaker", ["Backfed breaker", "Load side tap at main lugs"]],
+    ["Main breaker", ["Main breaker", "200A bus"]],
+    ["Load-side breaker", ["Load side breaker", "Backfed breaker"]],
+  ];
+  for (const [value, rs] of pairs) {
+    const { payload, unsure } = await intake(extraction({ value, readings: [rs.map((v) => ({ value: v }))] }));
+    assert.equal(payload.interco, undefined, `${value} vs ${rs.join(" / ")}`);
+    assert.ok(unsure.includes("interco"), `${value} vs ${rs.join(" / ")}`);
+  }
+});
+await check("feeder-tap readings are not cleared (not the supply-side case): withheld", async () => {
+  const { payload } = await intake(extraction({ value: "Feeder tap", readings: [[{ value: "Feeder tap" }, { value: "Tap on the feeders" }]] }));
+  assert.equal(payload.interco, undefined);
 });
 await check("a confident read is untouched (no resolution added)", async () => {
   const { response, payload } = await intake(extraction({ value: "Supply-side tap", low: false }));
