@@ -54,6 +54,9 @@ export interface PolicyTodoInput {
   fieldWrites: ReadonlyMap<string, FieldWrite>;
   /** Why the uploaded plan set cannot be read, or null. */
   planSetUnreadable: string | null;
+  /** The QC field rule ids this job's scope runs (qc.checksForScope of the resolved job scope): the
+   *  rows whose form inputs are asked of the snapshot itself, with or without a QC row. */
+  scopeRuleIds: readonly string[];
 }
 
 /**
@@ -118,7 +121,7 @@ export function buildPolicyTodos(input: PolicyTodoInput, lowered: Array<{ findin
   };
   // field -> why it is on the list
   const fieldReasons = new Map<string, { ruleId: string; ruleName: string; text: string; pending: boolean; read: boolean; questions: Array<{ id: string; issueType: string; notes: string }> }>();
-  const note = (rule: { fieldName: string; ruleId: string; ruleName: string }, text: string, why: "qc" | "pending" | "read" | "finding", question?: { id: string; issueType: string; notes: string }) => {
+  const note = (rule: { fieldName: string; ruleId: string; ruleName: string }, text: string, why: "qc" | "pending" | "read" | "finding" | "snapshot", question?: { id: string; issueType: string; notes: string }) => {
     if (!isDataGapRule(rule.ruleId)) return;
     const prior = fieldReasons.get(rule.fieldName) ?? { ruleId: rule.ruleId, ruleName: rule.ruleName, text: "", pending: false, read: false, questions: [] };
     if (!prior.text && text) prior.text = text;
@@ -151,6 +154,19 @@ export function buildPolicyTodos(input: PolicyTodoInput, lowered: Array<{ findin
       title: s(finding.title), text: s(finding.cityFeedback) || s(finding.message), neededBy: rowNeededBy(row),
       contentHash: sha(["todo", finding.id, s(finding.title), s(finding.message), s(finding.cityFeedback)]),
     });
+  }
+  // THE SNAPSHOT IS ASKED DIRECTLY (Helm's review of PR #571). A form input that is not on file is a
+  // MISSING to-do whether or not a QC row, a pending review item or an uncertain read happens to name
+  // it: with qc_results absent or stale the Stage refusal would otherwise disappear, and the reviewer
+  // blocker that used to be the second line is a callout since S1. Every data-gap field rule QC runs
+  // for this job's scope whose row is a form input (`neededBy`) gets QC's own answer
+  // (dataGapFieldMissing). QC rows only add the message. This only ADDS to-dos.
+  const inScope = new Set(input.scopeRuleIds);
+  for (const rule of qcFieldRules()) {
+    if (!inScope.has(rule.ruleId)) continue;
+    const row = todoRowFor(rule.ruleId, table);
+    if (!row || !rowNeededBy(row)) continue;
+    if (dataGapFieldMissing(rule.ruleId, payload)) note(rule, "", "snapshot");
   }
   const fieldTodos: PolicyTodo[] = [];
   for (const [field, why] of fieldReasons) {

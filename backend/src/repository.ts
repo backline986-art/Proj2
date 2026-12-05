@@ -203,7 +203,7 @@ import { resolveUtilityRequirements } from "./utilityRequirements";
 import { readParcelJurisdiction, type ParcelJurisdictionReading } from "./parcelJurisdiction";
 import { planSetImageDisconnectRead as planSetImageDisconnectReadOf } from "./planSetImageReads";
 import { jobInverterUl1741Sb } from "./cecEquipment";
-import { AHJ_NEAR_MISS_ISSUE_TYPE, customerBillOnFile, isDataGapReviewField, runQcForProject, WAITING_ON_BILL_ISSUE_TYPE, type QcRunOptions } from "./qc";
+import { AHJ_NEAR_MISS_ISSUE_TYPE, checksForScope, customerBillOnFile, isDataGapReviewField, runQcForProject, WAITING_ON_BILL_ISSUE_TYPE, type QcRunOptions } from "./qc";
 import { billFieldStanding } from "./billFields";
 import { resolveJobScope } from "./jobScope";
 import { loadStoredTemplates, formAllowedForPath } from "./ahjForms";
@@ -408,6 +408,8 @@ function withPolicyTodos(db: AppDb, project: ProjectRecord, report: ReviewerRepo
     report.todos = buildPolicyTodos({
       project: project as unknown as Parameters<typeof buildPolicyTodos>[0]["project"],
       findings: report.findings, qcRows, pendingItems, fieldWrites, planSetUnreadable: planSetUnreadableReason(db, project.id),
+      // The same scope QC uses (#673), so a missing form input is asked of the snapshot itself.
+      scopeRuleIds: checksForScope(resolveJobScope(db, project.id, project.parserSnapshot).scope).map((c) => c.ruleId),
     }, lowered);
   } catch (err) {
     report.findings.forEach((f, i) => { f.severity = before[i]; delete f.policyFrom; });
