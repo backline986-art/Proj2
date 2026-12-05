@@ -6284,4 +6284,7 @@ export interface ReviewFollowupItem {
   /** A pre-fill for the person to confirm: the agency's verified filing-email record. Never used on its own. */
   suggestedContact: { address: string; sourceUrl: string; quote: string; from: "filing_email" } | null;
   sends: Array<{ id: string; sequence: number; status: string; recipient: string; sentBy: string; createdAt: string; sentAt: string | null; detail: string }>;
+  /** The agency wrote about this job since our last follow-up (or, before the first, sent an approval
+   *  the tracker could not confirm): the next follow-up is HELD for a person to read it. */
+  agencyWrote: { at: string; subject: string; approval: boolean } | null;
 }
