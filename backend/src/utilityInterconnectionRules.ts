@@ -38,7 +38,13 @@ const SITE_PHOTO_WORDS = /\bsite\s+photos?\b|\bphotos?\s+of\s+the\s+(?:site|inst
 const normalizeWords = (s: string): string => ` ${str(s).toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim()} `;
 /** A placard material a utility's sentence names, and the same on the package's sheets. */
 const MATERIAL_IN_QUOTE = /\b(?:engraved|phenolic|metal(?:lic)?|embossed|aluminum|stainless(?:\s+steel)?|riveted|plastic)\b/i;
-const MATERIAL_ON_PLANS = /\b(?:ENGRAV(?:ED|ING)|PHENOLIC|METAL(?:LIC)?|EMBOSS(?:ED)?|ALUMINUM|STAINLESS|RIVET(?:ED)?|PLASTIC)\b/i;
+const MATERIAL_WORD = String.raw`(?:ENGRAV(?:ED|ING)|PHENOLIC|METAL(?:LIC)?|EMBOSS(?:ED)?|ALUMINUM|STAINLESS|RIVET(?:ED)?|PLASTIC)`;
+const LABEL_WORD = String.raw`(?:LABEL(?:S|ED|ING)?|PLACARDS?|SIGN(?:S|AGE)?|TAGS?|PLAQUES?)`;
+/** A placard material said of a label: the material word within a few words of a label word. */
+const MATERIAL_BY_LABEL = new RegExp(String.raw`\b${MATERIAL_WORD}\b[^.;]{0,60}?\b${LABEL_WORD}\b|\b${LABEL_WORD}\b[^.;]{0,60}?\b${MATERIAL_WORD}\b`, "i");
+/** A label sheet with readable label text. */
+const LABEL_PAGE = /\b(?:LABELS?|PLACARDS?|SIGNAGE)\b/i;
+const LABEL_TEXT = /\b(?:WARNING|CAUTION|DANGER)\b/i;
 
 /** The distance in feet the package states between the disconnect and the meter, or null. */
 export function statedDisconnectDistanceFt(text: string): number | null {
@@ -210,14 +216,27 @@ export function interconnectionRuleFindings(
       case "placard_wording": {
         // THE UTILITY'S PLACARD WORDS (#491): the wording its own sentence quotes, looked for in the
         // package's words (letters and digits only, so line breaks and punctuation on a label sheet do not
-        // matter). A package with no words is unread: nothing is said. A material the sentence names
-        // (engraved, phenolic, metal...) is asked too when no sheet names any placard material. WARNS only.
-        const text = normalizeWords(packageText);
-        if (text.length < 40) break;
+        // matter). A material the sentence names (engraved, phenolic, metal...) is asked too, read only on
+        // the label sheets and only beside a label word (a "STAINLESS" bolt or an "ALUMINUM" rail on the
+        // racking sheet is not a placard). WARNS only.
+        // UNREAD IS NOT ABSENT: "missing" is said only when a label sheet with readable label text is in
+        // the package (a page naming labels / placards that carries WARNING / CAUTION / DANGER text). A
+        // set whose label sheet is a picture gets a note that the wording could not be checked.
         const wordings = placardWordingsOf(item.quote);
+        if (!wordings.length) break;
+        const labelPages = str(packageText).split(/\n/).filter((p) => LABEL_PAGE.test(p) && LABEL_TEXT.test(p));
+        if (!labelPages.length) {
+          if (normalizeWords(packageText).includes(normalizeWords(wordings[0]))) break;
+          out.push(make("reviewer.utility.placard-wording-missing", "callout",
+            `${u}'s required placard wording could not be checked`,
+            `${u}'s rule asks for a placard reading ${wordings.map((w) => `"${w}"`).join(", ")}. No label sheet with readable text was found in the package (it may be a picture), so the wording could not be read.`,
+            `Confirm the label sheet carries ${u}'s placard wording ${wordings.map((w) => `"${w}"`).join(", ")}.`, refs, ["Label sheet with the utility's placard wording"]));
+          break;
+        }
+        const text = normalizeWords(packageText);
         const missing = wordings.filter((w) => !text.includes(normalizeWords(w)));
         const material = MATERIAL_IN_QUOTE.exec(item.quote)?.[0] ?? "";
-        const materialMissing = material !== "" && !MATERIAL_ON_PLANS.test(packageText);
+        const materialMissing = material !== "" && !labelPages.some((p) => MATERIAL_BY_LABEL.test(p));
         if (!missing.length && !materialMissing) break;
         const similar = /\bor\s+(?:similar|equivalent)\b/i.test(item.quote) ? " (or wording it accepts as similar)" : "";
         const parts = [

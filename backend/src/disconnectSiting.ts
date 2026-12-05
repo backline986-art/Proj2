@@ -146,7 +146,9 @@ export function readTapLocationConflict(sheets: PlanSheet[]): TapLocationConflic
 // ---------------------------------------------------------------------------------------------
 
 const GEN_DISCONNECT = /\b(?:A\.?C\.?|PV|SOLAR|UTILITY|FUSED|NON[-\s]?FUSED|FUSIBLE|NON[-\s]?FUSIBLE|DG|DER|GENERATION|VISIBLE|LOCKABLE|KNIFE[-\s]?BLADE)\s+(?:A\.?C\.?\s+)?(?:SAFETY\s+)?DISCONNECT(?:\s+SWITCH)?\b|\bAC\s+DISCO\b/;
-const ANY_DISCONNECT = /\bDISCONNECTS?\b|\bDISCO\b|\bACD\s?\d?\b|\bDISC\.?\s+SW|\bSAFETY\s+SWITCH\b|\bA\.?C\.?\s+DISC\b/;
+/** A statement of where a disconnect sits relative to other equipment. */
+const GROUPING = /\b(?:ADJACENT|NEXT\s+TO|BESIDE|GROUPED|SAME\s+WALL|WITHIN\s+\d+(?:\.\d+)?\s*(?:'|FT\b|FEET\b)|\d+(?:\.\d+)?\s*(?:'|FT\b|FEET\b)\s+(?:FROM|OF|TO)\b|WITHIN\s+SIGHT|IN\s+SIGHT\s+OF)/;
+const ANY_DISCONNECT =/\bDISCONNECTS?\b|\bDISCO\b|\bACD\s?\d?\b|\bDISC\.?\s+SW|\bSAFETY\s+SWITCH\b|\bA\.?C\.?\s+DISC\b/;
 const SITE_EQUIPMENT = /\b(?:UTILITY\s+|ELECTRIC(?:AL)?\s+)?METER\b|\bMSP\b|\bMAIN\s+(?:SERVICE\s+|ELECTRICAL\s+)?PANEL\b|\bSERVICE\s+PANEL\b/;
 
 export interface DisconnectSitingReading {
@@ -212,7 +214,9 @@ export function readGenerationPaths(sheets: PlanSheet[]): GenerationPathsReading
 // product can take one, not that the site has one.
 // ---------------------------------------------------------------------------------------------
 
-const GENERATOR = new RegExp(String.raw`(?:${EXISTING}|${NEW}|STANDBY|BACK[-\s]?UP|EMERGENCY|PORTABLE|WHOLE[-\s]HOUSE|NATURAL\s+GAS|PROPANE|GAS|DIESEL|\d{1,3}(?:\.\d+)?\s*KW)\s+(?:STANDBY\s+|BACK[-\s]?UP\s+)?GENERATOR\b(?!\s*(?:INPUT|READY|PORT|TERMINALS?|CONNECTION\s+(?:PORT|TERMINAL)|COMPATIBLE|SUPPORT))`);
+const GENERATOR = new RegExp(String.raw`(?:${EXISTING}|${NEW}|STANDBY|BACK[-\s]?UP|EMERGENCY|PORTABLE|WHOLE[-\s]HOUSE|NATURAL\s+GAS|PROPANE|GAS|DIESEL|\d{1,3}(?:\.\d+)?\s*KW)\s+(?:STANDBY\s+|BACK[-\s]?UP\s+)?GENERATOR\b(?!\s*(?:INPUT|READY|PORT|TERMINALS?|CONNECTION\s+(?:PORT|TERMINAL)|COMPATIBLE|SUPPORT|(?:AC\s+)?DISCONNECT|METER|NAMEPLATE|RATING|CAPACITY|OUTPUT))`);
+// Utility wording calls the PV system the "generator" ("(N) GENERATOR DISCONNECT", "GENERATOR METER",
+// "generator nameplate rating"): those name the PV path, never a generator on site.
 const TRANSFER_MEANS = /\bTRANSFER\s+SWITCH(?:ES)?\b|\bATS\b|\bMTS\b|\bINTERLOCK(?:ED|ING)?\b|\bBREAK[-\s]BEFORE[-\s]MAKE\b|\bOPEN[-\s]TRANSITION\b|\bNON[-\s]?PARALLEL\b/;
 
 export interface GeneratorReading { generator: SheetQuote[]; transfer: SheetQuote[] }
@@ -260,9 +264,12 @@ export function readDirectoryList(sheets: PlanSheet[]): DirectoryReading {
 
 export type DisconnectAttribute = "visible open (blade)" | "lockable" | "manual" | "load break" | "readily accessible" | "outside";
 const ATTRIBUTES: Array<{ name: DisconnectAttribute; inQuote: RegExp; onPlans: RegExp }> = [
-  { name: "visible open (blade)", inQuote: /\bvisib(?:le|ly)\b|\bvisual(?:ly)?\s+(?:open|break)|\bknife[-\s]?blade|\bblade[-\s]?(?:type|style)\b/i, onPlans: /\bVISIB(?:LE|LY)\b|\bVISUAL\s+(?:OPEN|BREAK)|\bKNIFE[-\s]?BLADE\b|\bBLADES?\b/ },
+  // "visible from the meter" is about where it is, not a visible break.
+  { name: "visible open (blade)", inQuote: /\bvisib(?:le|ly)\b(?!\s+(?:from|to|at)\b)|\bvisual(?:ly)?\s+(?:open|break)|\bknife[-\s]?blade|\bblade[-\s]?(?:type|style)\b/i, onPlans: /\bVISIB(?:LE|LY)\b|\bVISUAL\s+(?:OPEN|BREAK)|\bKNIFE[-\s]?BLADE\b|\bBLADES?\b/ },
   { name: "lockable", inQuote: /\block(?:able|ed|ing)?\b|\bpadlock/i, onPlans: /\bLOCK(?:ABLE|ED|ING|OUT)?\b|\bPAD[-\s]?LOCK/ },
-  { name: "manual", inQuote: /\bmanual(?:ly)?\b/i, onPlans: /\bMANUAL(?:LY)?\b/ },
+  // The switch's kind ("manual disconnect switch", "manually operated", "manual, lockable"), never a
+  // document's name ("the Interconnection Manual", "manual of standards").
+  { name: "manual", inQuote: /\bmanually\b|\bmanual\b(?=[\s,]+(?:(?:and|or|lockable|visible|load[-\s]?break|visible[-\s]open|ac|safety)[\s,]+){0,3}(?:disconnect|switch|operat|lockable|visible|load))/i, onPlans: /\bMANUAL(?:LY)?\b/ },
   { name: "load break", inQuote: /\bload[-\s]?break/i, onPlans: /\bLOAD[-\s]?BREAK|\bLOAD\s+BREAKING\b|\bLOAD[-\s]?RATED\b/ },
   { name: "readily accessible", inQuote: /\baccessib(?:le|ility)\b|\b24\s*\/\s*7\b|\bat\s+all\s+times\b/i, onPlans: /\bACCESSIB(?:LE|ILITY)\b|\b24\s*\/\s*7\b|\b24\s+HOURS?\b|\bAT\s+ALL\s+TIMES\b/ },
   { name: "outside", inQuote: /\boutside\b|\boutdoors?\b|\bexterior\b/i, onPlans: /\bOUTSIDE\b|\bOUTDOORS?\b|\bEXTERIOR\b|\bNEMA\s*3R?\b/ },
@@ -275,9 +282,13 @@ export function disconnectAttributesAsked(items: UtilityApplicationRequirement[]
   let item: UtilityApplicationRequirement | null = null;
   for (const it of items) {
     if (it.key !== "ac_disconnect" && it.key !== "disconnect_distance_ft") continue;
-    if (!/\bdisconnect/i.test(it.quote)) continue;
-    for (const a of ATTRIBUTES) {
-      if (a.inQuote.test(it.quote) && !asked.includes(a.name)) { asked.push(a.name); item = item ?? it; }
+    // Only the sentences (or ";" clauses) that are about the disconnect: "The meter must be accessible"
+    // asks nothing of the disconnect.
+    const aboutDisconnect = it.quote.split(/[.;](?=\s|$)/).filter((s) => /\bdisconnect/i.test(s));
+    for (const sentence of aboutDisconnect) {
+      for (const a of ATTRIBUTES) {
+        if (a.inQuote.test(sentence) && !asked.includes(a.name)) { asked.push(a.name); item = item ?? it; }
+      }
     }
   }
   return { attributes: asked, item };
@@ -364,6 +375,26 @@ export function disconnectSitingFindings(input: DisconnectSitingInput): Reviewer
     }
   }
 
+  // (1b) Supply side: no sheet says where the PV disconnect sits relative to the meter / service
+  // disconnect. A NOTE: a drawing can show the grouping without saying it in words, so the words being
+  // absent is a question, never a defect. The utility's distance rule is named when it is on file, and
+  // said to be unknown when it is not (#491).
+  if (input.supplySide) {
+    const named = uniqueQuotes(statedMatches(sheets, GEN_DISCONNECT));
+    if (named.length && !statedMatches(sheets, GROUPING).some((m) => /DISCONNECT|\bDISCO\b|\bACD\b/.test(m.clause))) {
+      const distance = input.utilityList?.requirements.find((it) => it.key === "disconnect_distance_ft" && it.limit) ?? null;
+      const ruleLine = distance
+        ? ` ${u}'s rule on file: within ${distance.limit} ft of the meter.`
+        : ` ${u}'s distance rule for the disconnect is not on file, so it is unknown.`;
+      out.push(make("reviewer.plan.supply-side-disconnect-grouping-unstated", "callout", "electrical",
+        "Where the supply-side PV disconnect sits is not stated",
+        `The sheets name ${quoted(named, 2)} on a supply-side connection, but no sheet says where it sits relative to the meter and the service disconnect (grouped beside it, same wall, or a distance).${ruleLine}`,
+        "State on the site plan and the one-line where the PV disconnect is: beside the service disconnect / meter, on which wall, and the distance where the utility sets one.",
+        distance ? utilityRef(u, distance) : [supplySideRef], ["PV disconnect location relative to the meter and service disconnect"],
+        named.slice(0, 2).map((q) => evidence(q, "Supply-side disconnect named", `Read on ${q.sheet}; no grouping or distance stated.`))));
+    }
+  }
+
   // (2) Generation disconnect on the one-line, not located on the site plan.
   const siting = readDisconnectSiting(sheets);
   if (siting.oneLineDisconnect.length && siting.sitePlanLabelled.length && !siting.sitePlanDisconnect.length) {
@@ -389,7 +420,7 @@ export function disconnectSitingFindings(input: DisconnectSitingInput): Reviewer
       ? ` ${u}'s rule on file: "${ruleItem.quote}".`
       : input.utilityList ? ` No rule from ${u} on one disconnect for all generation is on file.` : " No interconnection rules for this utility are on file.";
     out.push(make("reviewer.plan.multiple-generation-paths", "warning", "utility_nem",
-      "Two generation paths behind one billing meter",
+      "Existing and new generation on separate paths",
       `The sheets draw ${drawn}, for an existing system (${quoted(paths.existingSystem, 1)}) and the new one. Utilities commonly require one disconnect (and one generation meter) that isolates all generation on the site, existing and new.${ruleLine}`,
       "Combine the existing and new systems behind one generation disconnect (and meter, where one is required), or state on the one-line how one disconnect isolates all generation; confirm with the utility.",
       ruleItem ? utilityRef(u, ruleItem) : [], ["One-line showing one disconnect that isolates all generation"],

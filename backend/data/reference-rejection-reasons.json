@@ -471,6 +471,7 @@
     "reviewer.utility.disconnect-distance-unknown",
     "or-nem-manual-disconnect",
     "reviewer.plan.disconnect-not-on-site-plan",
+    "reviewer.plan.supply-side-disconnect-grouping-unstated",
     "reviewer.utility.disconnect-attributes-not-shown"
    ]
   },

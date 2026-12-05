@@ -12,6 +12,7 @@
 // directory that lists every source, a gateway's "generator input". Synthetic sheets only.
 //   npx tsx backend/test/disconnectSiting.test.ts
 import "./_isolate"; // FIRST
+import { REPO } from "./_isolate";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -28,6 +29,7 @@ const { buildReviewerReport } = await import("../src/reviewerEngine");
 const UR = await import("../src/utilityRequirements");
 const { utilityRequirementReadsOf } = await import("../src/utilityRequirementsResearch");
 const policyLive = await import("../src/checkPolicy");
+const { disconnectAttributesAsked } = await import("../src/disconnectSiting");
 const { resolvePolicyRow, loadPolicyTable } = policyLive;
 import type { ProjectRecord, ReviewerFinding, UtilityApplicationRequirement, UtilityRequirementList } from "../../shared/src/types";
 
@@ -145,6 +147,19 @@ check("MUST EXCLUDE: sheets that state the words; a quote that asks for no word;
   assert.equal(pick(gate(job([ONE_LINE_LOAD, SITE_LABELLED_WITH_DISCO]), list(rule({ key: "ac_disconnect", quote: PLAIN_RULE }))), "reviewer.utility.disconnect-attributes-not-shown"), undefined);
   assert.equal(pick(gate(job([ONE_LINE_LOAD, SITE_LABELLED_WITH_DISCO]), null), "reviewer.utility.disconnect-attributes-not-shown"), undefined);
 });
+check("MUST EXCLUDE: a document named 'Manual', 'visible from the meter', and 'accessible' said of the meter ask nothing of the disconnect", () => {
+  const noWords = "See the Interconnection Manual for the disconnect switch requirements; the disconnect must be visible from the meter. The meter must be accessible at all times.";
+  assert.deepEqual(disconnectAttributesAsked([rule({ key: "ac_disconnect", quote: noWords })]).attributes, []);
+  assert.equal(pick(gate(job([ONE_LINE_LOAD, SITE_LABELLED_WITH_DISCO]), list(rule({ key: "ac_disconnect", quote: noWords }))), "reviewer.utility.disconnect-attributes-not-shown"), undefined);
+});
+check("what the shipped utility records ask today (printed for the PR)", () => {
+  const seeds = JSON.parse(fs.readFileSync(path.join(REPO, "backend/data/reference-utility-application-requirements.json"), "utf8")) as { records: Array<{ displayName: string; requirements: Array<Record<string, unknown>> }> };
+  for (const r of seeds.records) {
+    const items = r.requirements.map((x) => UR.sanitizeRequirement(x, "seeded")).filter(Boolean) as UtilityApplicationRequirement[];
+    const asked = disconnectAttributesAsked(items).attributes;
+    if (asked.length) console.log(`         shipped record ${r.displayName}: ${asked.join(", ")}`);
+  }
+});
 
 console.log("\n#491 the utility's placard wording (placard_wording, data)");
 check("the kind is kept only when its sentence names a placard and quotes the wording; the lookup keeps it with no number", () => {
@@ -154,16 +169,24 @@ check("the kind is kept only when its sentence names a placard and quotes the wo
   const { reads } = utilityRequirementReadsOf([{ key: "placard_wording", sourceUrl: PAGE, quote: PLACARD_RULE }], [PAGE], true);
   assert.deepEqual(reads.map((r) => r.key), ["placard_wording"]);
 });
-check("MUST PASS: the wording and the engraved material missing from the sheets WARNS, naming both", () => {
-  const f = pick(gate(job([ONE_LINE_LOAD, SITE_LABELLED_WITH_DISCO, DIRECTORY_PV_ONLY]), list(rule({ key: "placard_wording", quote: PLACARD_RULE }))), "reviewer.utility.placard-wording-missing");
+// The racking sheet's ALUMINUM rail and STAINLESS hardware are not placard materials.
+const RACKING = "SHEET: PV-5 ATTACHMENT DETAIL ALUMINUM RAIL. STAINLESS STEEL HARDWARE. METAL FLASHING.";
+check("MUST PASS: the wording and the engraved material missing from a readable label sheet WARNS, naming both (racking metals do not count)", () => {
+  const f = pick(gate(job([ONE_LINE_LOAD, SITE_LABELLED_WITH_DISCO, DIRECTORY_PV_ONLY, RACKING]), list(rule({ key: "placard_wording", quote: PLACARD_RULE }))), "reviewer.utility.placard-wording-missing");
   assert.equal(f?.severity, "warning", JSON.stringify(f?.policy));
   assert.match(f!.message, /"MANUAL DISCONNECT FOR PARALLEL GENERATION"/);
-  assert.match(f!.message, /engraved/);
+  assert.match(f!.message, /no sheet says the placards are engraved/);
+});
+check("UNREAD IS NOT ABSENT: no label sheet with readable text -> a note that the wording could not be checked, never 'missing'", () => {
+  const f = pick(gate(job([ONE_LINE_LOAD, SITE_LABELLED_WITH_DISCO, RACKING]), list(rule({ key: "placard_wording", quote: PLACARD_RULE }))), "reviewer.utility.placard-wording-missing");
+  assert.equal(f?.severity, "callout");
+  assert.match(f!.message, /could not be read/);
+  assert.doesNotMatch(f!.message, /no sheet carries/);
 });
 check("MUST EXCLUDE: a label sheet carrying the wording (split by punctuation) and an engraved note; a package with no words", () => {
-  const labels = "SHEET: PV-4 LABELS ENGRAVED PHENOLIC PLACARD AT AC DISCONNECT: MANUAL DISCONNECT FOR / PARALLEL - GENERATION.";
-  assert.equal(pick(gate(job([ONE_LINE_LOAD, labels]), list(rule({ key: "placard_wording", quote: PLACARD_RULE }))), "reviewer.utility.placard-wording-missing"), undefined);
-  assert.equal(pick(gate(job([]), list(rule({ key: "placard_wording", quote: PLACARD_RULE }))), "reviewer.utility.placard-wording-missing"), undefined);
+  const labels = "SHEET: PV-4 LABELS WARNING: ENGRAVED PHENOLIC PLACARD AT AC DISCONNECT: MANUAL DISCONNECT FOR / PARALLEL - GENERATION.";
+  assert.equal(pick(gate(job([ONE_LINE_LOAD, labels, RACKING]), list(rule({ key: "placard_wording", quote: PLACARD_RULE }))), "reviewer.utility.placard-wording-missing"), undefined);
+  assert.equal(pick(gate(job([]), list(rule({ key: "placard_wording", quote: PLACARD_RULE }))), "reviewer.utility.placard-wording-missing")?.severity ?? "callout", "callout", "an empty package never warns");
 });
 
 console.log("\n#492 more than one generation path");
@@ -201,12 +224,31 @@ check("MUST EXCLUDE: a transfer switch drawn; a directory listing every source (
   assert.equal(pick(g, "reviewer.plan.generator-not-isolated"), undefined);
   assert.equal(pick(g, "reviewer.plan.directory-source-missing"), undefined);
 });
+check("MUST EXCLUDE: utility wording that calls the PV system the generator ('(N) GENERATOR DISCONNECT', 'GENERATOR METER')", () => {
+  const pvAsGenerator = "SHEET: PV-3 THREE LINE DIAGRAM (N) GENERATOR DISCONNECT. (N) GENERATOR METER. (E) UTILITY METER.";
+  assert.equal(pick(gate(job([pvAsGenerator])), "reviewer.plan.generator-not-isolated"), undefined);
+});
+
+console.log("\n#491 where the supply-side disconnect sits");
+check("MUST PASS: a supply-side disconnect with no grouping or distance stated -> a NOTE saying the utility's rule is unknown, or naming it", () => {
+  const onlyTap = "SHEET: PV-3 THREE LINE DIAGRAM LINE SIDE TAP AT (E) MAIN SERVICE DISCONNECT. (N) 60A FUSED AC DISCONNECT. (E) UTILITY METER.";
+  const f = pick(gate(job([onlyTap], supply)), "reviewer.plan.supply-side-disconnect-grouping-unstated");
+  assert.equal(f?.severity, "callout");
+  assert.match(f!.message, /distance rule for the disconnect is not on file, so it is unknown/);
+  const dist = rule({ key: "disconnect_distance_ft", limit: 10, quote: "The AC disconnect must be located within 10 feet of the meter." });
+  assert.match(pick(gate(job([onlyTap], supply), list(dist)), "reviewer.plan.supply-side-disconnect-grouping-unstated")?.message ?? "", /rule on file: within 10 ft/);
+});
+check("MUST EXCLUDE: disconnects drawn side by side ('NEXT TO'), a stated distance, a load-side job", () => {
+  assert.equal(pick(gate(job([ONE_LINE_TAP_DISCO, SITE_SIDE_BY_SIDE], supply)), "reviewer.plan.supply-side-disconnect-grouping-unstated"), undefined);
+  assert.equal(pick(gate(job([ONE_LINE_TAP_PANEL, SITE_TAP_DISCO], supply)), "reviewer.plan.supply-side-disconnect-grouping-unstated"), undefined);
+  assert.equal(pick(gate(job([ONE_LINE_LOAD, SITE_LABELLED_NO_DISCO])), "reviewer.plan.supply-side-disconnect-grouping-unstated"), undefined);
+});
 
 console.log("\nthe check policy");
 check("every new id has a row, and none can hold", () => {
   const table = loadPolicyTable();
   for (const id of ["reviewer.plan.tap-location-conflict", "reviewer.plan.disconnect-not-on-site-plan", "reviewer.plan.multiple-generation-paths",
-    "reviewer.plan.generator-not-isolated", "reviewer.plan.directory-source-missing", "reviewer.utility.disconnect-attributes-not-shown", "reviewer.utility.placard-wording-missing"]) {
+    "reviewer.plan.generator-not-isolated", "reviewer.plan.directory-source-missing", "reviewer.plan.supply-side-disconnect-grouping-unstated", "reviewer.utility.disconnect-attributes-not-shown", "reviewer.utility.placard-wording-missing"]) {
     const row = resolvePolicyRow(id, table);
     assert.ok(row, `row for ${id}`);
     assert.notEqual(row!.defaultSeverity, "hold", id);
