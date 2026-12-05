@@ -88,7 +88,13 @@ export function editionQuoteNames(quote: string, entry: Pick<CodeEdition, "code"
   const q = quoteText(quote);
   const year = editionYearOf(entry.edition);
   if (!q || !year) return false;
-  const years = [...q.matchAll(/(?<!\d)((?:19|20)\d{2})(?!\d)/g)].map((m) => ({ at: m.index ?? 0, end: (m.index ?? 0) + m[1].length, y: m[1] }));
+  // A year inside a stated date ("January 1, 2023") or a record number ("Ordinance 2020-15") is not an
+  // edition year: it never stands in for the edition beside a code named with no year of its own.
+  const spans = datesWithSpans(q);
+  const years = [...q.matchAll(/(?<!\d)((?:19|20)\d{2})(?!\d)/g)]
+    .map((m) => ({ at: m.index ?? 0, end: (m.index ?? 0) + m[1].length, y: m[1] }))
+    .filter((y) => !spans.some((s) => y.at >= s.at && y.end <= s.end))
+    .filter((y) => !/^[-/]\d/.test(q.slice(y.end)) && !/(?:ordinance|resolution|order|bill|no\.?|number|#)\s*$/i.test(q.slice(Math.max(0, y.at - 16), y.at)));
   if (!years.length) return false;
   for (const at of codeMentions(q, entry)) {
     let best: { d: number; y: string } | null = null;
@@ -109,17 +115,22 @@ const isoOf = (y: number, m: number, d: number): string => {
   return dt.getUTCMonth() === m - 1 ? `${y}-${pad(m)}-${pad(d)}` : "";
 };
 
-/** Every full date a quote states (ISO days): "2025-01-01", "1/1/2025", "January 1, 2025", "1 January 2025". */
-export function datesInQuote(quote: string): string[] {
-  const q = quoteText(quote);
-  const out = new Set<string>();
-  for (const m of q.matchAll(/(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)/g)) { const d = isoOf(+m[1], +m[2], +m[3]); if (d) out.add(d); }
-  for (const m of q.matchAll(/(?<![\d/])(\d{1,2})\/(\d{1,2})\/(\d{4})(?![\d/])/g)) { const d = isoOf(+m[3], +m[1], +m[2]); if (d) out.add(d); }
+/** Every full date a quote states, with where it sits: "2025-01-01", "1/1/2025", "January 1, 2025", "1 January 2025". */
+function datesWithSpans(q: string): Array<{ day: string; at: number; end: number }> {
+  const out: Array<{ day: string; at: number; end: number }> = [];
+  const push = (m: RegExpMatchArray, d: string) => { if (d) out.push({ day: d, at: m.index ?? 0, end: (m.index ?? 0) + m[0].length }); };
+  for (const m of q.matchAll(/(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)/g)) push(m, isoOf(+m[1], +m[2], +m[3]));
+  for (const m of q.matchAll(/(?<![\d/])(\d{1,2})\/(\d{1,2})\/(\d{4})(?![\d/])/g)) push(m, isoOf(+m[3], +m[1], +m[2]));
   const mon = `(${MONTHS.join("|")}|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\\.?`;
   const monthOf = (w: string) => MONTHS.findIndex((x) => x.startsWith(w.toLowerCase().replace(/\.$/, "").slice(0, 3))) + 1;
-  for (const m of q.matchAll(new RegExp(`\\b${mon}\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})(?!\\d)`, "gi"))) { const d = isoOf(+m[3], monthOf(m[1]), +m[2]); if (d) out.add(d); }
-  for (const m of q.matchAll(new RegExp(`(?<!\\d)(\\d{1,2})(?:st|nd|rd|th)?\\s+${mon}\\s+(\\d{4})(?!\\d)`, "gi"))) { const d = isoOf(+m[3], monthOf(m[2]), +m[1]); if (d) out.add(d); }
-  return [...out];
+  for (const m of q.matchAll(new RegExp(`\\b${mon}\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})(?!\\d)`, "gi"))) push(m, isoOf(+m[3], monthOf(m[1]), +m[2]));
+  for (const m of q.matchAll(new RegExp(`(?<!\\d)(\\d{1,2})(?:st|nd|rd|th)?\\s+${mon}\\s+(\\d{4})(?!\\d)`, "gi"))) push(m, isoOf(+m[3], monthOf(m[2]), +m[1]));
+  return out;
+}
+
+/** Every full date a quote states (ISO days). */
+export function datesInQuote(quote: string): string[] {
+  return [...new Set(datesWithSpans(quoteText(quote)).map((d) => d.day))];
 }
 
 /** The quote states this very day ("2025-01-01" is "January 1, 2025" on the page). */

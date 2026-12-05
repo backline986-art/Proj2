@@ -156,6 +156,22 @@ await check("(E4b) MUST-EXCLUDE: a year bound to ANOTHER code (\"2024 IBC ... 20
   assert.equal(e.official.length, 0);
   assert.match(reasonsOf(e, "NEC 2024"), /does not name NEC 2024/);
 });
+await check("(E4c) MUST-EXCLUDE: a year inside a stated date never stands in for the edition (\"Effective January 1, 2023, ... the National Electrical Code\")", async () => {
+  const url = "https://www.datevillezz.gov/codes";
+  const quote = "Effective January 1, 2023, the City enforces the National Electrical Code.";
+  serve(url, quote);
+  const e = await research("ZZ", "Dateville", [NEC("2023", url, quote, "2023-01-01")]);
+  assert.equal(e.official.length, 0, JSON.stringify(e));
+  assert.match(reasonsOf(e, "NEC 2023"), /does not name NEC 2023/);
+});
+await check("(E4d) MUST-EXCLUDE: a year inside a record number never stands in for the edition (\"Ordinance 2020-15 adopts the National Electrical Code\")", async () => {
+  const url = "https://www.ordvillezz.gov/codes";
+  const quote = "Ordinance 2020-15 adopts the National Electrical Code.";
+  serve(url, quote);
+  const e = await research("ZZ", "Ordville", [NEC("2020", url, quote)]);
+  assert.equal(e.official.length, 0, JSON.stringify(e));
+  assert.match(reasonsOf(e, "NEC 2020"), /does not name NEC 2020/);
+});
 await check("(E5) MUST-EXCLUDE: an oregon.gov page researched for a WA AHJ stays seeded", async () => {
   const url = "https://www.oregon.gov/bcd/codes-stand/Pages/electrical.aspx";
   const quote = "The 2023 National Electrical Code is adopted effective October 1, 2023.";
