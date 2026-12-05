@@ -252,10 +252,12 @@ await check("a browser that cannot start is reported as such, not as the site bl
   const { launcher, state } = makeLauncher({ onLaunch: () => { throw new Error("Missing X server or $DISPLAY"); } });
   const res = await fetchPublicDocument(`${base}/no-display.pdf`, { launcher });
   assert.equal(res.ok, false);
-  assert.equal(state.launches, 1);
+  // A display error is retried ONCE headless (PR #308 review); this launcher refuses that too.
+  assert.equal(state.launches, 2, "the headed launch, then one headless retry — no more");
   assert.equal(state.closes, 0, "there was no session to close");
   assert.match(res.reason, /could not start/i);
   assert.match(res.reason, /DISPLAY/);
+  assert.match(res.reason, /headless retry could not start either/);
 });
 
 await check("a wall that survives the window ends the ladder — there is no rung above a real browser", async () => {
