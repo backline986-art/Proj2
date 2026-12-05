@@ -192,6 +192,9 @@ export async function readImageSheetListings(
     /** The project's own secrets (projectSecretValues): painted over on every page image, or the
      *  page is withheld (rule 2, #612). */
     secrets?: readonly string[];
+    /** #622: no meter value is held, so a page with NO text layer cannot be checked for a meter
+     *  number and is withheld (the mask has nothing to key on and nothing to read). */
+    refuseTextless?: boolean;
   },
 ): Promise<ImageSheetListingRead> {
   const cap = Math.max(1, Math.floor(opts.cap ?? MAX_LISTING_VISION_PAGES));
@@ -201,6 +204,7 @@ export async function readImageSheetListings(
   const candidates: number[] = [];
   for (const page of result.titleBlockOnlyPages) {
     if (looksLikeBillOrMeterPage(pageTexts[page - 1] ?? "")) result.skipped.push({ page, reason: "withheld: its text reads as a bill or meter record" });
+    else if (opts.refuseTextless && !String(pageTexts[page - 1] ?? "").trim()) result.skipped.push({ page, reason: "withheld: it has no text layer, so it cannot be checked for a meter number that was not given" });
     else candidates.push(page);
   }
   const finish = () => {

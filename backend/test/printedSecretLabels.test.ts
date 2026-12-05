@@ -100,6 +100,12 @@ for (const text of MUST_NOT) run(`does not fire: ${JSON.stringify(text)}`, kinds
   run("nothing saved: both printed kinds unheld", unheldPrintedSecretKinds([planText], { accountNumber: "", meterNumber: "", parserSnapshot: {} }).join(",") === "meter,account");
   run("a plan that prints no label holds nothing back", unheldPrintedSecretKinds(["MAIN BREAKER 200A, BUS 225A, (E) UTILITY METER ON SOUTH WALL"], {}).length === 0);
   run("non-string texts are ignored", unheldPrintedSecretKinds([null, 42, undefined, { a: "METER # 55512340099" }], {}).length === 0);
+  // HELD IS A GATE: a non-id value under a meter-ish or account-ish key paints nothing, so it holds nothing.
+  const notIds = { accountNumber: "", meterNumber: "", parserSnapshot: { meterLocation: "south wall", meterOnPole: "false", meterMainCombo: "Yes", accountHolderType: "Residential", meterSocketRating: "200A" } };
+  run("a non-id value under a meter/account key (location, yes/no, a 200A rating) does not hold the kind",
+    heldPrintedSecretKinds(notIds).size === 0, [...heldPrintedSecretKinds(notIds)].join(","));
+  run("... so the printed meter stays unheld and the door fails closed", unheldPrintedSecretKinds([planText], notIds).join(",") === "meter,account");
+  run("a short id the mask could not find (4 digits) does not hold the kind either", !heldPrintedSecretKinds({ meterNumber: "A1234" }).has("meter"));
 }
 
 // 5. THE DOOR, UNCHANGED ------------------------------------------------------------------------

@@ -213,10 +213,21 @@ export function printedSecretLabelKinds(text: string): Set<PrintedSecretKind> {
   return out;
 }
 
-/** The identifier kinds the project holds a value of (projectKnownSecrets), i.e. can paint over. */
+/** A value the mask and the scrub can actually find in text (redactSecretValues' own gate: 5+ digits,
+ *  or 6+ characters carrying a digit). The key filter that collects secret values is broad on purpose
+ *  (any key naming a meter or an account), so "meterLocation: south wall" or "meterOnPole: false" is
+ *  collected too — harmless for a scrub, but such a value can paint nothing, so it holds nothing. */
+function maskableValue(value: string): boolean {
+  const v = value.normalize("NFKC");
+  return v.replace(/\D/g, "").length >= 5 || (v.trim().length >= 6 && /\d/.test(v));
+}
+
+/** The identifier kinds the project holds a value of that the mask can paint over (projectKnownSecrets
+ *  filtered to values the mask can find). This is a GATE: a kind counts as held only when it would
+ *  actually be masked, so a non-id value under a meter-ish key never opens it. */
 export function heldPrintedSecretKinds(project: { accountNumber?: unknown; meterNumber?: unknown; parserSnapshot?: unknown } | null | undefined): Set<PrintedSecretKind> {
   const out = new Set<PrintedSecretKind>();
-  for (const s of projectKnownSecrets(project)) if (PRINTED_KINDS.has(s.kind)) out.add(s.kind as PrintedSecretKind);
+  for (const s of projectKnownSecrets(project)) if (PRINTED_KINDS.has(s.kind) && maskableValue(s.value)) out.add(s.kind as PrintedSecretKind);
   return out;
 }
 

@@ -267,7 +267,7 @@ export async function runStandaloneReview(
         snapshot[IMAGE_SHEET_LISTING_COVERAGE_KEY] = "The plan set's sheets were not checked for listing marks by vision: the plan prints an account or meter number that was not given with this review (rule 2).";
       } else if (want.module || want.racking) {
         try {
-          const read = await withModelSecrets(knownSecrets, () => readImageSheetListings(llm instanceof StubLLMProvider ? null : llm, planset.buffer, pages, { want, secrets }));
+          const read = await withModelSecrets(knownSecrets, () => readImageSheetListings(llm instanceof StubLLMProvider ? null : llm, planset.buffer, pages, { want, secrets, refuseTextless: !meterHeld }));
           snapshot[IMAGE_SHEET_LISTING_READINGS_KEY] = JSON.stringify(read.readings);
           if (read.coverage) snapshot[IMAGE_SHEET_LISTING_COVERAGE_KEY] = read.coverage;
         } catch (err) {

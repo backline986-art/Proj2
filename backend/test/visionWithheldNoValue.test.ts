@@ -303,6 +303,20 @@ async function review(pdf: Buffer, fields: Record<string, string>, address?: str
   run("10. MUST-PASS: no meter given, no label printed → the AI pass runs with the sheets",
     r.general.length === 1 && r.general[0].images.length > 0 && !r.report.findings.some((f) => f.id === "ai.review.incomplete"), json(r.general.map((c) => c.images.length)));
 }
+{
+  // 11: no meter given and a scanned plan set (no text layer at all): no sheet, and no listing read
+  // of a text-less sheet, reaches the model; the report says the AI review did not run.
+  const r = await review(await scannedPlanSet(), {});
+  run("11. FAIL CLOSED: no meter given, scanned sheets → no request of any kind reaches the model", r.sent.length === 0, json(r.sent.map((c) => c.label)));
+  const said = r.report.findings.find((f) => f.id === "ai.review.incomplete");
+  run("11. the report says why the AI review did not run", !!said && /AI review not run \(rule 2\)/.test(said.message), json(said?.message ?? null));
+}
+{
+  // 12: a non-id value posted under a meter-ish key ("meterLocation: south wall") holds no meter: the
+  // printed meter still refuses (the held test is a gate, and a location paints nothing).
+  const r = await review(await planSet(PRINTS_METER), { meterLocation: "south wall", meterOnPole: "false" });
+  run("12. RULE 2: a non-id value under a meter key does not open the door", r.sent.length === 0, json(r.sent.map((c) => c.label)));
+}
 
 server.close();
 if (failures) { console.error(`\n${failures} failure(s)`); process.exit(1); }
