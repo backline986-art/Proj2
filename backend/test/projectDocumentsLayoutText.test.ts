@@ -57,6 +57,7 @@ const PD = await import("../src/projectDocuments");
 const { extractPdfText } = await import("../src/batchImport");
 const { designNotesDigest, buildPortalPlanner, setAutoLearnSeamsForTests } = await import("../src/autoLearn");
 const { plannerUserMessage } = await import("../src/llm");
+const { visionQuestionFor } = await import("../src/reviewerVision");
 
 let db: Db = await openDatabase();
 const client = createClient(db, {
@@ -229,7 +230,9 @@ for (const id of [planId, sldId]) await waitFor(id, (r) => !!r.extracted_text &&
   const id = await upload(pid3, "plan_set", "plans.pdf", await rotatedSheet());
   await waitFor(id, (r) => !!r.extracted_text && !!r.layout_text);
   const SENTINEL = "LAYOUTONLY-SENTINEL-Q7Z";
-  db.run("UPDATE project_documents SET layout_text = ? WHERE id = ?", [`--- PAGE 1 ---\n${SENTINEL} OPEN-CIRCUIT VOLTAGE (VOC) 45.37 VOLTS`, id]);
+  // The sentinel line also carries a readable wire table (#351): the reviewer's wire-table reader must
+  // READ the layout text (a pass record built from it) while no sentinel reaches the report.
+  db.run("UPDATE project_documents SET layout_text = ? WHERE id = ?", [`--- PAGE 1 ---\n${SENTINEL} OPEN-CIRCUIT VOLTAGE (VOC) 45.37 VOLTS\nTAG CONDUCTOR GROUND OCPD\nTAG 1 (2) #10 AWG THWN-2 CU #10 AWG EGC 20A OCPD\nTAG 2 (2) #10 AWG THWN-2 CU #10 AWG EGC 20A OCPD`, id]);
   check("premise: the sentinel is what the layout accessor returns", designDocumentLayoutTexts(db, pid3)[0]?.text.includes(SENTINEL) === true);
   const detail = getProjectDetail(db, pid3);
   const has = (v: unknown) => JSON.stringify(v ?? "").includes(SENTINEL);
@@ -237,7 +240,10 @@ for (const id of [planId, sldId]) await waitFor(id, (r) => !!r.extracted_text &&
   check("MUST-EXCLUDE: not in planSetTextForProject", !has(PD.planSetTextForProject(db, pid3)));
   check("MUST-EXCLUDE: not in designDocumentTexts", !has(designDocumentTexts(db, pid3)));
   check("MUST-EXCLUDE: not in the design digest", !has(designNotesDigest(detail.project, 100_000)));
-  check("MUST-EXCLUDE: not in the reviewer report (what the reviewer's vision prompt is built from)", !has(buildReviewerReportFor(db, detail.project)));
+  const report = buildReviewerReportFor(db, detail.project);
+  check("premise (#351): the reviewer's wire-table reader read the layout text", report.findings.some((f) => f.id === "city.elec.wire-table-egc-undersized.pass"), JSON.stringify(report.findings.map((f) => f.id)));
+  check("MUST-EXCLUDE: not in the reviewer report (what the reviewer's vision prompt is built from)", !has(report));
+  check("MUST-EXCLUDE (#351): not in any vision question the reviewer would ask", !report.findings.some((f) => visionQuestionFor(f).includes(SENTINEL)));
   let sent: Record<string, unknown> | null = null;
   setAutoLearnSeamsForTests({
     llm: () => ({

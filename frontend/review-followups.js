@@ -48,7 +48,7 @@
   }
 
   function itemHtml(it, settings) {
-    const [cls, word] = STATE[it.state] || STATE.waiting;
+    const [cls, word] = it.agencyWrote && it.state === 'due' ? ['badge-info', 'Agency replied'] : (STATE[it.state] || STATE.waiting);
     const expected = it.expected
       ? `${esc(it.daysInReview)} of ${esc(it.expected.days)} expected days (${esc(it.expected.label)}), then ${esc(it.graceDays)} days' grace`
       : `${esc(it.daysInReview)} days in review; no expected time on record`;
@@ -56,7 +56,8 @@
     const sends = (it.sends || []).map((s) =>
       `<li>#${esc(s.sequence)} ${esc(s.status)} ${esc(day(s.sentAt || s.createdAt))} to <code>${esc(s.recipient)}</code> by ${esc(s.sentBy)}${s.detail ? ` — ${esc(s.detail)}` : ''}</li>`).join('');
     // The button sends now; automatic-sending-off is the only blocker a person's click lifts.
-    const personBlockers = (it.blockers || []).filter((b) => !/^Automatic sending is off/.test(b));
+    // So is the hold on an agency reply: the person read it and still wants to follow up.
+    const personBlockers = (it.blockers || []).filter((b) => !/^Automatic sending is off/.test(b) && !/^The agency wrote/.test(b));
     const canSend = it.state === 'due' && personBlockers.length === 0;
     const send = canSend
       ? ` <button type="button" class="primary" data-rf-project="${esc(it.projectId)}" data-rf-track="${esc(it.track)}" data-rf-send="1">Send follow-up now</button>` : '';
@@ -67,7 +68,9 @@
       `<span class="badge ${cls}">${word}</span> <a href="#/project/${encodeURIComponent(it.projectId)}">${esc(it.jobLabel)}</a>` +
       ` · ${esc(it.trackLabel)} · ${esc(it.authority ? it.authority.name : 'no agency')}${it.recordNumber ? ` · record ${esc(it.recordNumber)}` : ''}` +
       `${it.clientName ? ` <span class="muted">(${esc(it.clientName)})</span>` : ''}` +
-      `<div class="muted">${expected}${due}</div>${why}${blockers}` +
+      `<div class="muted">${expected}${due}</div>${why}` +
+      (it.agencyWrote ? `<div class="rf-agency-wrote" data-rf-agency-wrote="1">Agency wrote ${esc(day(it.agencyWrote.at))}${it.agencyWrote.subject ? `: “${esc(it.agencyWrote.subject)}”` : ''}. Read it on the job before sending another.</div>` : '') +
+      blockers +
       (sends ? `<ul class="rf-sends">${sends}</ul>` : '') + send + contactHtml(it) + '</li>';
   }
 

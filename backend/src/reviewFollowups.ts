@@ -108,6 +108,11 @@ export function expectedReviewTime(db: AppDb, input: { nem: boolean; state: stri
   let stated: number | null = null;
   let statedText = "";
   try {
+    // VERIFIED ONLY (owner 2026-12-05: "let's ensure their review times are verified"; "Published
+    // review time can be auto verified"). agencyStatedReviewTime returns a time only when a person
+    // verified the lookup, or it is OFFICIAL: its page on the agency's official host and the quote,
+    // naming the value, found in the bytes Keelix read (permit and utility alike). Seeded or model-only
+    // times never start an email.
     const s = agencyStatedReviewTime(db, input);
     if (s) { stated = statedReviewDays(s.text); statedText = s.text; }
   } catch { /* none */ }
@@ -242,9 +247,27 @@ function sendsFor(db: AppDb, projectId: string, track: string, clockStart: strin
   }));
 }
 
+/** Agency notices the email tracker placed on this job (email_project_matches), newest first:
+ *  when the agency wrote (the email's own date, else when it was placed), its bucket and subject. */
+function agencyEmailsSince(db: AppDb, projectId: string, sinceIso: string): Array<{ at: string; bucket: string; subject: string }> {
+  try {
+    return db.query<Row>(
+      `SELECT COALESCE(NULLIF(occurred_at, ''), created_at) AS at, email_bucket, subject FROM email_project_matches
+        WHERE project_id = ? AND COALESCE(NULLIF(occurred_at, ''), created_at) > ? ORDER BY at DESC LIMIT 20`,
+      [projectId, sinceIso],
+    ).map((r) => ({ at: str(r.at), bucket: str(r.email_bucket), subject: str(r.subject) }));
+  } catch {
+    return [];
+  }
+}
+/** An approval notice the tracker read but could not confirm ("Reported, unconfirmed"). */
+const APPROVAL_BUCKETS = new Set(["permit_approval", "nem_approval"]);
+/** The blocker a HOLD carries; a person's Send lifts it (they read the email first). */
+export const AGENCY_WROTE_PREFIX = "The agency wrote";
+
 function itemFor(
   db: AppDb, project: ProjectRecord, clientName: string, view: TrackView, now: Date,
-  opts: { autoSend: boolean; smtp: boolean },
+  opts: { autoSend: boolean; smtp: boolean; personSend?: boolean },
 ): ReviewFollowupItem | null {
   if (!IN_REVIEW.has(view.status) || !view.submittedAt) return null;
   const submittedAt = str(view.submittedAt);
@@ -279,6 +302,16 @@ function itemFor(
     }
   }
 
+  // THE AGENCY ANSWERED (owner Q 2026-12-05, "what if they respond"): an email from the agency placed
+  // on this job since our last follow-up — or, before the first, an approval notice the tracker could
+  // not confirm — HOLDS the next follow-up for a person to read. Their reply may say approved, give a
+  // date, or ask for something; a reminder on top of it would read as not listening. Only a stop.
+  const lastSend = sends[sends.length - 1];
+  const wrote = lastSend
+    ? agencyEmailsSince(db, project.id, lastSend.createdAt)
+    : agencyEmailsSince(db, project.id, clockStart).filter((e) => APPROVAL_BUCKETS.has(e.bucket));
+  const agencyWrote = wrote.length ? { at: wrote[0].at, subject: wrote[0].subject.slice(0, 160), approval: wrote.some((e) => APPROVAL_BUCKETS.has(e.bucket)) } : null;
+
   const contactRecord = authority ? readFollowupContact(db, authority) : null;
   const contactUsable = Boolean(contactRecord) && followupContactProblems(contactRecord).length === 0;
   let suggestedContact: ReviewFollowupItem["suggestedContact"] = null;
@@ -291,9 +324,21 @@ function itemFor(
 
   const blockers: string[] = [];
   if (!authority) blockers.push(nem ? "The job names no utility." : "The job names no permit office for this track.");
-  if (!expected) blockers.push("No expected review time is on record for this agency (five of our own filings, or its published time from an official page or a checked lookup).");
+  if (!expected) {
+    // THE SAMPLE IS COLLECTED ON ITS OWN: every filing of ours that the agency finishes is timed
+    // (timelineSamples) and past filings are read from the imported mailbox; at five the agency's own
+    // figure takes over. Say how far along it is.
+    let have = 0;
+    try {
+      if (authority) have = agencyTurnaround(db, { nem, state: authority.state, agency: nem ? "" : authority.name, utility: str(project.utility) }).clientFirstReview?.count ?? 0;
+    } catch { /* 0 */ }
+    blockers.push(`No verified review time for this agency yet: it publishes none that is official or checked by a person, and Keelix has timed ${have} of the 5 filings there it needs (collected automatically as filings finish).`);
+  }
   if (clientFollowupsOff(db, project.clientId)) blockers.push(`Follow-ups are switched off for ${clientName || "this client"} (Clients, Agency follow-up emails).`);
   if (authority && !contactUsable) blockers.push(contactRecord ? `The status address on file is not usable: ${followupContactProblems(contactRecord).join("; ")}.` : "No person has verified where this agency answers status questions.");
+  if (agencyWrote && !opts.personSend) {
+    blockers.push(`${AGENCY_WROTE_PREFIX} about this job on ${agencyWrote.at.slice(0, 10)}${lastSend ? " since our last follow-up" : ""}${agencyWrote.approval ? " (it reads as an approval, not yet confirmed)" : ""}: a person reads it before another follow-up goes.`);
+  }
   if (!opts.smtp) blockers.push("The outgoing mail server is not set up (SMTP_HOST / SMTP_FROM).");
   if (!opts.autoSend) blockers.push("Automatic sending is off (REVIEW_FOLLOWUP_ALLOW_SEND): staff send from this list.");
 
@@ -316,6 +361,7 @@ function itemFor(
     contact: contactUsable && contactRecord ? { address: contactRecord.address, verifiedBy: contactRecord.verifiedBy, verifiedAt: contactRecord.verifiedAt, sourceUrl: contactRecord.sourceUrl } : null,
     suggestedContact,
     sends,
+    agencyWrote,
   };
 }
 
@@ -327,11 +373,11 @@ const defaultReadTracks = (db: AppDb): ReadTracks => (project) => getSubmittalTr
  */
 export function reviewFollowupQueue(
   db: AppDb, orgId: string | null,
-  opts: { now?: Date; readTracks?: ReadTracks; projectId?: string; smtp?: boolean; autoSend?: boolean } = {},
+  opts: { now?: Date; readTracks?: ReadTracks; projectId?: string; smtp?: boolean; autoSend?: boolean; personSend?: boolean } = {},
 ): ReviewFollowupItem[] {
   const now = opts.now ?? new Date();
   const readTracks = opts.readTracks ?? defaultReadTracks(db);
-  const flags = { autoSend: opts.autoSend ?? followupAutoSendOn(), smtp: opts.smtp ?? smtpConfigured() };
+  const flags = { autoSend: opts.autoSend ?? followupAutoSendOn(), smtp: opts.smtp ?? smtpConfigured(), personSend: Boolean(opts.personSend) };
   const out: ReviewFollowupItem[] = [];
   for (const { project, clientName } of jobsWithFilings(db, orgId, opts.projectId)) {
     let views: TrackView[];
@@ -411,7 +457,9 @@ export async function sendReviewFollowup(
   const person = opts.by.kind === "person";
   try {
     const smtp = Boolean(opts.send) || smtpConfigured();
-    const [item] = reviewFollowupQueue(db, null, { now, projectId, readTracks: opts.readTracks, smtp, autoSend: person || followupAutoSendOn() })
+    // A person's click lifts two blockers only: automatic sending off, and the hold on an agency reply
+    // (they read it). The client switch, the verified address, "due" and the cap all still hold.
+    const [item] = reviewFollowupQueue(db, null, { now, projectId, readTracks: opts.readTracks, smtp, autoSend: person || followupAutoSendOn(), personSend: person })
       .filter((i) => i.track === track);
     if (!item) return { sent: false, status: "refused", reason: "This track is not in review with a filing on record." };
     if (item.state !== "due") {
