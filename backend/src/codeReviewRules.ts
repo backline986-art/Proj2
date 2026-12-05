@@ -16,6 +16,7 @@ import { classifyRoofCovering, statedRoofDeadLoads, tileAttachmentFromText, tile
 import {
   evaluateDesignCriteriaFindings,
   evaluateFirePathwayFindings,
+  classifyAttachmentSpacings,
   extractAttachmentSpacings,
   fieldRuleBasis,
   packageTextSources,
@@ -32,6 +33,7 @@ import { INTAKE_STRUCTURE_SOURCE, readStructureFields } from "./structureTypeFie
 import { microEvidenceSupersededIn } from "./normalize";
 import { engineerSealStates, stateName } from "./engineerSeal";
 import { readPlanFraming } from "./planFraming";
+import { roofPlanUnreadFinding } from "./roofPlanRead";
 import { describeQuotes, describeSnowLabelIssue, planSheets, readDeckMount, readSnowLabels, type PlanSheet, type SheetQuote } from "./planAttachmentRead";
 import { readNecEditionCitations, readOtherMethodItems, readRapidShutdownStatements, readServiceLocationConflicts, readSupplySideDisconnectRating } from "./planConsistency";
 import type { JobScope } from "../../shared/src/types";
@@ -804,6 +806,9 @@ export const RSD_INITIATION_PATTERNS: RegExp[] = [
   /\b(?:rapid\s*shutdown|RSD)\s*(?:switch|initiator|button)\b/i,
   /690\.12\s*\(\s*C\s*\)/i,
 ];
+/** The plan's attachment spacing over a maximum the same package states (#493). */
+export const ANCHOR_SPACING_OVER_STATED_MAX_ID = "city.struct.anchor-spacing-over-stated-max";
+
 export const SPEC_SHEET_SOURCE = /\bspec(?:ification)?s?\s*sheet|\bdata\s*sheet|\bcut\s*sheet/i;
 const STAND_ALONE = /\boff.?grid\b|\bstand.?alone\s+(?:system|PV|solar)/i;
 
@@ -1359,6 +1364,11 @@ export function evaluateDesignCodeFindings(
     }));
   }
 
+  // THE ROOF PLAN DRAWING (#493): obstructions under the modules and attachment points against the
+  // framing are drawn facts the text cannot answer. One callout, for the vision pass to read the sheet
+  // (reviewerVision, roofPlanRead.applyRoofPlanRead); unread, it stays a callout that says so.
+  if (roofMounted) out.push(roofPlanUnreadFinding());
+
   // A DETAIL THAT EXISTS IS NOT A DETAIL THAT WAS READ (#336). The prescriptive screen passed a real
   // set on "attachment/racking details included" while its only attachment detail fastened into the
   // DECKING, its roof-plane schedules said TRUSS where the parse said rafter, and one sheet called the
@@ -1779,6 +1789,51 @@ export function evaluateDesignCodeFindings(
           }),
           evidenceStatus: "verified",
           evidenceFound: over.slice(0, 6).map((s) => affirmedEvidence({ source: s.source, excerpt: s.excerpt }, `Attachment spacing ${s.inches}" o.c.`, `Compared against ${who}'s ${ahjMaxSpacing}" o.c. limit.`)),
+        });
+      }
+    }
+  }
+
+  // THE PACKAGE AGAINST ITS OWN LIMIT (#493). Agencies send back "revise PV 1.1's 48-inch attachment
+  // spacing to match the engineering letter's 17-39 inch limits" and "the notes still say 4' o.c.":
+  // the design states one spacing, and a sheet or letter in the SAME package sets a smaller maximum.
+  // No jurisdiction value is involved (that is anchor-spacing-exceeds-ahj, which runs only on a
+  // profile's limit), so this runs on every roof-mounted array. Only the documents' own words count
+  // (sheetTextSources: never the parser's commentary, never a parsed field that may echo the limit),
+  // and never a maker's cut sheet: its span tables list a maximum per wind and snow case. A limit or a
+  // spacing tied to a roof zone or an edge distance ("24 IN. O.C. WITHIN 3 FT OF A ROOF EDGE") is the
+  // ordinary edge-zone design and is compared with nothing. Measured, so vision never relaxes it
+  // (reviewerVision MEASURED_FINDING_IDS); "anchor" in the id and title keeps it off the
+  // rackingAttachment topic as a second guard. A warning: the agency, or the engineer, decides which
+  // number stands.
+  if (roofMounted) {
+    const readings = sheetTextSources(project, documentTexts)
+      .filter((s) => !SPEC_SHEET_SOURCE.test(s.label))
+      .flatMap((s) => classifyAttachmentSpacings(s.text).filter((r) => !r.zoned).map((r) => ({ ...r, source: s.label })));
+    const limits = readings.filter((r) => r.role === "limit");
+    const used = readings.filter((r) => r.role === "stated");
+    if (limits.length && used.length) {
+      const tightest = limits.reduce((a, b) => (b.inches < a.inches ? b : a));
+      const over = used.filter((u) => u.inches > tightest.inches);
+      if (over.length) {
+        const widest = over.reduce((a, b) => (b.inches > a.inches ? b : a));
+        out.push({
+          ...finding({
+            id: ANCHOR_SPACING_OVER_STATED_MAX_ID,
+            severity: "warning",
+            category: "structural",
+            title: "Roof anchor spacing exceeds the maximum the package itself states",
+            message: `The design states attachments at ${widest.inches}" o.c. (${widest.source}: "${widest.excerpt}"), but the package also sets a maximum of ${tightest.inches}" (${tightest.source}: "${tightest.excerpt}"). Neither is tied to a roof zone, so the two cannot both stand.`,
+            cityFeedback: `Make the attachment spacing on the roof plan, the attachment detail and the structural notes or engineering letter agree; the package states ${widest.inches}" o.c. and a ${tightest.inches}" maximum. Show the field and edge/corner zone spacings and where each zone applies.`,
+            designTeamAction: `Revise the attachment layout and notes to ${tightest.inches}" o.c. or less, or have the engineer confirm the ${widest.inches}" spacing and correct the stated maximum; then make every sheet say the same.`,
+            evidenceNeeded: [`Attachment spacing (field and edge/corner zones) agreeing across the roof plan, attachment detail and engineering letter`, `${widest.inches}" o.c. stated (${widest.source})`, `${tightest.inches}" maximum stated (${tightest.source})`],
+            codeReferences: [ctx ? residentialCodeRef(ctx, roofLoads.section, roofLoads.title, roofLoads.note) : roofLoads],
+          }),
+          evidenceStatus: "verified",
+          evidenceFound: [
+            affirmedEvidence({ source: widest.source, excerpt: widest.excerpt }, `Attachment spacing ${widest.inches}" o.c.`, "The spacing the design states."),
+            affirmedEvidence({ source: tightest.source, excerpt: tightest.excerpt }, `Maximum ${tightest.inches}"`, "A maximum stated in the same package, tied to no roof zone."),
+          ],
         });
       }
     }

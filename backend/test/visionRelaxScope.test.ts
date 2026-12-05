@@ -17,6 +17,7 @@ import type { ProjectRecord } from "../../shared/src/types";
 import { buildReviewerReport } from "../src/reviewerEngine";
 import { buildCodeContext } from "../src/codeProfiles";
 import { visionMayRelax, MEASURED_FINDING_IDS } from "../src/reviewerVision";
+import { applyRoofPlanRead, ROOF_PLAN_UNREAD_ID } from "../src/roofPlanRead";
 
 let failures = 0;
 const check = (label: string, fn: () => void): void => {
@@ -125,6 +126,14 @@ ${letter}` });
   // Modules below an emergency escape and rescue opening with no 36 in path (review-audit draft 08).
   const eero = '36" FIRE ACCESS PATHWAY. 36" SETBACK FROM RIDGE. MODULES BELOW EERO ON ROOF PLANE 2.';
   for (const f of buildReviewerReport(mk({ planSetExtractedText: eero }), { codeContext: buildCodeContext("OR", "City of Coos Bay", null), documentTexts: [{ label: "Plan set", text: eero }] }).findings) allProducibleIds.add(f.id);
+  // The plan's 48" spacing over the engineering letter's own 39" maximum (#493).
+  const spacingDocs = [{ label: "Plan set", text: "PV ATTACHMENTS AT 48\" O.C." }, { label: "Engineer's letter", text: "MAXIMUM ATTACHMENT SPACING: 17\" TO 39\" FOR ALL ROOF ZONES." }];
+  const spacingReport = buildReviewerReport(mk({ planSetExtractedText: "PV ATTACHMENTS AT 48\" O.C." }), { codeContext: buildCodeContext("OR", "City of Coos Bay", null), documentTexts: spacingDocs });
+  for (const f of spacingReport.findings) allProducibleIds.add(f.id);
+  // The roof-plan read (#493): its warnings come from the engine's roof-plan-unread callout and a
+  // vision reading of a vent under a module and dots with no framing.
+  const unread = spacingReport.findings.find((f) => f.id === ROOF_PLAN_UNREAD_ID)!;
+  for (const f of applyRoofPlanRead(unread, { checked: true, present: true, confidence: "high", page: 2, observed: "", note: "", roofPlanRead: { obstructionsUnderModules: ["VENT"], unlabelledShapesUnderModules: 0, attachmentsDrawn: true, framingDrawn: false } })) allProducibleIds.add(f.id);
 }
 for (const id of [...MEASURED_FINDING_IDS]) {
   check(`MUST PASS: ${id} is still a real finding this engine emits`, () => {
