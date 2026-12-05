@@ -201,7 +201,7 @@ import { linkLookupRanRecently, signedInOutcome, statusReadGap, type ReadGapFact
 import { evidenceForTopic, evidenceLines, type EvidenceTopic } from "./projectEvidence";
 import { resolveUtilityRequirements } from "./utilityRequirements";
 import { readParcelJurisdiction, type ParcelJurisdictionReading } from "./parcelJurisdiction";
-import { planSetImageDisconnectRead as planSetImageDisconnectReadOf } from "./planSetImageReads";
+import { planSetImageDisconnectRead as planSetImageDisconnectReadOf, sealPageReads as sealPageReadsOf } from "./planSetImageReads";
 import { jobInverterUl1741Sb } from "./cecEquipment";
 import { AHJ_NEAR_MISS_ISSUE_TYPE, checksForScope, customerBillOnFile, isDataGapReviewField, runQcForProject, WAITING_ON_BILL_ISSUE_TYPE, type QcRunOptions } from "./qc";
 import { billFieldStanding } from "./billFields";
@@ -327,7 +327,11 @@ export function buildReviewerReportFor(db: AppDb, project: ProjectRecord): Revie
   // with none on file is a wait for the utility filing, not a blocker — the one reader QC and the gate use.
   let billOnFile: boolean | undefined;
   try { billOnFile = customerBillOnFile(db, project.id); } catch { billOnFile = undefined; }
-  return buildReviewerReport(project, { billOnFile, planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), layoutDocumentTexts: readingOrderTextsForReview(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction, filedAt });
+  // What the image read of the job's stored plan set saw in each page's seal block (#488). A failed
+  // read is no read, which says nothing.
+  let sealPageReads: ReturnType<typeof sealPageReadsOf> = {};
+  try { sealPageReads = sealPageReadsOf(db, project.id); } catch { sealPageReads = {}; }
+  return buildReviewerReport(project, { sealPageReads, billOnFile, planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), layoutDocumentTexts: readingOrderTextsForReview(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction, filedAt });
 }
 
 // WHAT HOLDS THIS FILING: ONE ANSWER (#214). The text report with the cached vision verdicts folded
