@@ -1,8 +1,8 @@
 // THE ONE-LINE'S COUNTS ADD UP (#486).
 //
 // Utilities and plan reviewers send sets back when the branch labels, the site plan and the equipment
-// total disagree ("branch 2 label states 04 micro inverters", "string count adds up to 51", "the
-// equipment list shows 9 inverters while the one-line states 10 under branches 1 and 2"). The reader
+// total disagree (a branch label's inverter count vs the drawing, string labels adding up past the
+// system's module count, the schedule's inverter total vs the branch labels). The reader
 // (branchCounts.ts) compares them; codeReviewRules words one warning naming each sheet and branch.
 //
 // Every fixture is SYNTHETIC: made-up makes ("ACME"), models and sheets. No database, no LLM, no network.
@@ -140,6 +140,11 @@ check("a withheld (uncertain) inverter total never feeds the comparison (and the
   const text = ONE_LINE("BRANCH 1 - 08 MODULES WITH 04 MICRO INVERTERS BRANCH 2 - 10 MODULES WITH 06 MICRO INVERTERS", "(18) ACME AB-400 MODULES (09) ACME D2 INVERTERS");
   assert.ok(get(run(text)), "the control (total not withheld) must fire");
   assert.equal(get(run(text, { parseReview: { uncertain: [{ field: "pvMicroQty", value: "9" }] } })), undefined);
+});
+check("a withheld total is not taken from its mirror key (pvMicroQty withheld, inverterQuantity still 9)", () => {
+  const text = ONE_LINE("BRANCH 1 - 08 MODULES WITH 04 MICRO INVERTERS BRANCH 2 - 10 MODULES WITH 06 MICRO INVERTERS", "(18) ACME AB-400 MODULES (09) ACME D2 INVERTERS");
+  assert.ok(get(run(text, { inverterQuantity: "9" })), "the control (nothing withheld) must fire");
+  assert.equal(get(run(text, { inverterQuantity: "9", parseReview: { uncertain: [{ field: "pvMicroQty", value: "9" }] } })), undefined);
 });
 check("missing totals: no field, no finding from the total comparison", () => {
   const text = ONE_LINE("BRANCH 1 - 08 MODULES WITH 04 MICRO INVERTERS BRANCH 2 - 10 MODULES WITH 06 MICRO INVERTERS", "(18) ACME AB-400 MODULES (09) ACME D2 INVERTERS");

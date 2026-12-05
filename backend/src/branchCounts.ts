@@ -2,11 +2,11 @@
 //
 // A one-line labels each microinverter branch (or string) with what is on it: "BRANCH 2 - 10 MODULES
 // WITH 05 MICRO INVERTERS". The site plan labels the same circuits again, and the equipment schedule
-// states the totals. Utilities and plan reviewers send sets back when these disagree: "the one-line
-// shows 03 micro inverters in branch 2 while the branch label states 04", "string count on the
-// three-line adds up to 51", "the equipment list shows 9 inverters while the one-line states 10 under
-// branches 1 and 2", "site plan string 5 should be 10". Nothing compared them: the parser stored one
-// total and the branch labels were never read.
+// states the totals. Utilities and plan reviewers send sets back when these disagree (paraphrased,
+// numbers made up): the drawing shows N microinverters on a branch while its label says N+1; the
+// string labels add up to more modules than the system has; the schedule says one inverter count and
+// the branch labels another; a site-plan string carries a different module count than the one-line.
+// Nothing compared them: the parser stored one total and the branch labels were never read.
 //
 // This reader is deterministic and reads only the sheets' own words (planSheets: one page per sheet,
 // upper-cased). It makes no model call and sends nothing anywhere. It compares three things:

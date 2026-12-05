@@ -2150,9 +2150,12 @@ export function evaluateDesignCodeFindings(
   // DO THE ONE-LINE'S COUNTS ADD UP? (#486) The branch labels against each other and against the
   // equipment total. The total is the parser's, never a withheld reading, and counts only where a sheet
   // prints the same number (branchCounts.ts). Cut sheets are not read, as above.
+  // A total and its mirror keys (moduleQty / moduleQuantity, pvMicroQty / inverterQuantity / invQty) are
+  // one reading: when ANY of them is withheld, the total is unread, never taken from a mirror.
   const totalOf = (keys: string[]): number | null => {
+    if (keys.some((k) => withheldReading(project.parserSnapshot as Record<string, unknown> | undefined, k) != null)) return null;
     const key = keys.find((k) => str(project, k));
-    if (!key || withheldReading(project.parserSnapshot as Record<string, unknown> | undefined, key) != null) return null;
+    if (!key) return null;
     const value = num(project, [key]);
     return value != null && Number.isInteger(value) && value > 0 ? value : null;
   };
@@ -2161,7 +2164,7 @@ export function evaluateDesignCodeFindings(
       branchCountIssues({
         sheets: planSheets(project, documentTexts.filter((d) => !SPEC_SHEET_SOURCE.test(d.label))),
         moduleTotal: totalOf(["moduleQty", "moduleQuantity"]),
-        inverterTotal: (!microEvidenceSuperseded(project) ? totalOf(["pvMicroQty"]) : null) ?? totalOf(["inverterQuantity", "invQty"]),
+        inverterTotal: totalOf(microEvidenceSuperseded(project) ? ["inverterQuantity", "invQty"] : ["pvMicroQty", "inverterQuantity", "invQty"]),
       }),
       electricalRef,
     ));
