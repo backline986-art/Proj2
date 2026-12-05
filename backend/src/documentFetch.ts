@@ -98,6 +98,35 @@ export interface FetchedDocument {
    *  which is now backed off, process-wide, for an hour. A caller stops asking that host; absent,
    *  the host's other documents may still answer. */
   refusedHost?: string;
+  /** Set whenever the browser rung ran: which window it was. "headed" on a desktop (the WAFs this
+   *  rung exists for refuse headless), "headless" on a machine with no display to open one on
+   *  (documentBrowserMode). Absent when only the plain rung ran. */
+  browserMode?: BrowserMode;
+}
+
+/** THE ONE "this address is a document" predicate (a PDF, a CivicPlus DocumentCenter / published-
+ *  document link, a Laserfiche WebLink / eDoc): re-exported by permitPlatformCatalog. The browser rung
+ *  never RENDERS such a URL as a page — it is fetched as a document (bytes), because a real window's
+ *  navigation to a PDF shows the built-in viewer shell, not the document's text (PR #308 review). */
+export const DOCUMENT_URL = /\.pdf(?:$|[?#])|showpublisheddocument|\/documentcenter\/view\/|\/weblink\/|\/edoc\//i;
+
+/** The window the browser rung opens: a real headed one, or headless where there is no display. */
+export type BrowserMode = "headed" | "headless";
+
+/**
+ * ONE ANSWER to "which window can this process open?" (2026-11-29: the lookup must work the same on
+ * a desktop and on a server with no display). DOCUMENT_FETCH_HEADLESS=1 / =0 decides when set;
+ * otherwise a Linux (or other non-Windows, non-macOS) process with neither DISPLAY nor
+ * WAYLAND_DISPLAY has no screen to open a window on, so the rung runs headless there and headed
+ * everywhere else. Headless is the fallback, not the preference: it is the mode the coosbayor.gov WAF
+ * refused (header above), and a result records which ran so a refusal can be read against it.
+ */
+export function documentBrowserMode(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): BrowserMode {
+  const forced = String(env.DOCUMENT_FETCH_HEADLESS ?? "").trim().toLowerCase();
+  if (/^(1|true|yes|on)$/.test(forced)) return "headless";
+  if (/^(0|false|no|off)$/.test(forced)) return "headed";
+  if (platform === "win32" || platform === "darwin") return "headed";
+  return String(env.DISPLAY ?? "").trim() || String(env.WAYLAND_DISPLAY ?? "").trim() ? "headed" : "headless";
 }
 
 export interface DocumentLink {
@@ -127,7 +156,9 @@ export type BrowserHopKind = "redirect" | "navigation" | "subresource";
  *  the rule stays publicUrlGuard's and a launcher only has to wire it in (#407). */
 export type BrowserHopJudge = (url: string, kind: BrowserHopKind) => Promise<string | null>;
 
-export type DocumentBrowserLauncher = (opts: { timeoutMs: number; judgeHop: BrowserHopJudge }) => Promise<DocumentBrowserSession>;
+/** `headless`: the window this process can open (documentBrowserMode) — the production launcher
+ *  opens exactly that one; an injected test launcher can read which was asked for. */
+export type DocumentBrowserLauncher = (opts: { timeoutMs: number; judgeHop: BrowserHopJudge; headless: boolean }) => Promise<DocumentBrowserSession>;
 
 export interface FetchPublicDocumentOptions {
   /** Budget for the plain-HTTP rung. Default 20s. */
@@ -136,6 +167,17 @@ export interface FetchPublicDocumentOptions {
   browserTimeoutMs?: number;
   /** Set false to forbid the browser rung entirely (also DOCUMENT_FETCH_BROWSER=0). */
   allowBrowser?: boolean;
+  /** THE CALLER'S RULE FOR WHERE A WINDOW MAY OPEN, asked of the URL asked for, every redirect hop
+   *  AND the URL that ANSWERED the plain rung — all must pass (a government link that redirects onto
+   *  a vendor's wall gets no window; nor does a vendor link that redirects onto a government wall,
+   *  since the window would navigate the vendor's URL). false: this caller would not climb there, exactly as
+   *  allowBrowser:false (the host is not stamped for it). The per-AHJ lookup passes the one official-
+   *  source predicate here, so only the authority's own pages earn the window. */
+  allowBrowserOn?: (answeringUrl: string) => boolean;
+  /** The lookup pass this read belongs to: its own window allowance (one window per walled host per
+   *  pass, recorded on open; a refused one stamps the lookup's slot, never the fee pass's). Absent:
+   *  the shared fee/harvest allowance, unchanged. */
+  windowPass?: WindowPass;
   /** Take the page's RENDERED DOM instead of the raw bytes. What link discovery wants. */
   render?: boolean;
   /** Refuse anything larger. Default 32 MB — a fee schedule is ~1 MB. */
@@ -196,6 +238,11 @@ const browserGate = pLimit(1);
 // module exists — would be lost. Nor a launch failure, an in-page throw or timeout, or a private
 // redirect: those are ours, not the site's. The host STAMPED is the one that ANSWERED: a city page
 // that 302s to a vendor object that 403s stamps the vendor, never the city.
+// THE LOOKUP'S OWN ALLOWANCE (PR #308 review): where the lookup's reader DOES climb (the authority's
+// own official pages, a `windowPass` caller) it opens at most ONE window per walled host per pass
+// (recorded when the window opens), and a window refused on one object stamps the lookup's own slot
+// (lookupRefused*), never documentRefused* — so the fee pass still has its one window. A challenge,
+// a notice or a 429 in that window is the host's answer to everyone and is stamped as before.
 // ---------------------------------------------------------------------------
 /** The owner's rule, in one constant: >= 10 s between requests to one host. agencyPageReader's
  *  PAGE_READ_MIN_GAP_MS is this value re-exported. */
@@ -214,7 +261,17 @@ interface HostRecord {
   documentRefusedAt?: number;
   documentRefusedUrl?: string;
   documentRefusedReason?: string;
+  /** THE LOOKUP'S OWN ALLOWANCE (PR #308 review): a window the per-AHJ lookup's reader opened (a
+   *  `windowPass` caller) and the site refused on one object. Withholds the LOOKUP's next window on
+   *  this host for the hour, never the fee pass's (documentRefused* above is the fee pass's slot). */
+  lookupRefusedAt?: number;
+  lookupRefusedReason?: string;
 }
+/** ONE LOOKUP PASS'S WINDOWS (PR #308 review): the hosts a window has OPENED on in this pass —
+ *  recorded when it opens, success or refusal. A walled official host gets at most one window per
+ *  pass; every later walled read on it stays plain and is listed for a person. Owned by the caller
+ *  (agencyPageReader: one per reader, i.e. one per lookup). */
+export interface WindowPass { opened: Set<string> }
 /** A refusal's scope: one document's, or the host's. */
 export type RefusalScope = "document" | "host";
 const hostRecords = new Map<string, HostRecord>();
@@ -445,6 +502,8 @@ interface HttpAttempt {
   callerRefused?: boolean;
   /** A redirect hop pointed at a host that is backed off (#130): nothing was sent to it. */
   backedOffHost?: { host: string; refusedAt: number; refusedReason: string };
+  /** Every URL the plain rung requested, first to last (the asked URL, each redirect hop). */
+  hops?: string[];
 }
 
 async function httpAttempt(
@@ -455,8 +514,10 @@ async function httpAttempt(
   // ONE deadline for the whole chain, as fetch's own redirect:"follow" had.
   const signal = AbortSignal.timeout(opts.timeoutMs);
   let current = url;
+  const hops: string[] = [];
   try {
     for (let hop = 0; ; hop++) {
+      hops.push(current);
       // ASK BEFORE EVERY REQUEST. redirect:"follow" asked nothing past the first URL, so a public
       // host answering 302 Location: http://169.254.169.254/ took the server there (#391).
       const refusal = await publicUrlRefusal(current);
@@ -518,7 +579,7 @@ async function httpAttempt(
       if (bytes.length > opts.maxBytes) {
         return { ...blank, status: res.status, contentType, server, finalUrl: current, networkError: `document is ${bytes.length} bytes, over the ${opts.maxBytes}-byte cap` };
       }
-      return { status: res.status, contentType, server, bytes, finalUrl: current };
+      return { status: res.status, contentType, server, bytes, finalUrl: current, hops };
     }
   } catch (err) {
     // A name that answered public to the check and private to the connection: the same refusal
@@ -713,13 +774,22 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
 
   const blocked = `${describeStatus(attempt.status, attempt.server)} from ${answeredBy} — the site refused an ordinary HTTP client`;
   const processForbidsWindow = process.env.DOCUMENT_FETCH_BROWSER === "0";
-  const browserAllowed = opts.allowBrowser !== false && !opts.allowUrl && !processForbidsWindow;
+  const allowOn = opts.allowBrowserOn;
+  // THE CALLER'S RULE IS ASKED OF EVERY URL THE WINDOW WOULD TOUCH (PR #308 review): the URL asked
+  // for (the window navigates it, and warms up on its origin), every redirect hop, and the landing.
+  // A third-party link that 302s onto an official wall gets no window — all must pass.
+  const climbUrls = [checked.url.toString(), ...(attempt.hops ?? []), attempt.finalUrl].filter(Boolean);
+  const notClimbable = !allowOn ? undefined : climbUrls.find((u) => { try { return allowOn(u) !== true; } catch { return true; } });
+  const callerWouldClimb = !allowOn || notClimbable === undefined;
+  const browserAllowed = opts.allowBrowser !== false && !opts.allowUrl && !processForbidsWindow && callerWouldClimb;
   if (!browserAllowed) {
     // This caller's best permitted try was refused: the verdict says so. It COUNTS against the
     // host only when the PROCESS forbids the window — nobody here will try harder — never when the
     // caller alone would not climb (see the header: the lookup's reader must not cost the fee
     // pass its one window).
-    const reason = `${blocked}, and the browser fallback is switched off (DOCUMENT_FETCH_BROWSER=0 / allowBrowser:false).`;
+    const reason = !callerWouldClimb && opts.allowBrowser !== false && !opts.allowUrl && !processForbidsWindow
+      ? `${blocked}, and this caller opens a window only on the authority's own official pages (${politeHostOf(notClimbable ?? "") || "a host on the way"} is not one).`
+      : `${blocked}, and the browser fallback is switched off (DOCUMENT_FETCH_BROWSER=0 / allowBrowser:false).`;
     const scope = processForbidsWindow ? noteRefused(answering, attempt.finalUrl, reason, "document") : "document";
     return {
       ok: false,
@@ -745,7 +815,26 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
     const scope = noteRefused(answering, attempt.finalUrl, reason, "document");
     return { ok: false, status: attempt.status, contentType: attempt.contentType, text: peek, via: "http", reason, finalUrl: attempt.finalUrl, ...refusedFields(scope, answering) };
   };
-  const withheld = windowWithheld();
+  /** THE LOOKUP'S OWN ALLOWANCE: a window already opened on this host in this pass, or a lookup
+   *  window refused here this hour. Not stamped on the host (the fee pass keeps its window); the read
+   *  is refused and says a person must check it. */
+  const pass = opts.windowPass;
+  const lookupWithheld = (): FetchedDocument | null => {
+    if (!pass) return null;
+    const hosts = [...new Set([host, answering].filter(Boolean))];
+    const used = hosts.find((h) => pass.opened.has(h));
+    let why = used ? `this lookup already opened its one window on ${used}` : "";
+    if (!why) {
+      for (const h of hosts) {
+        const r = hostRecords.get(h);
+        if (r?.lookupRefusedAt && politeness.now() - r.lookupRefusedAt <= HOST_BACK_OFF_MS) { why = `a lookup's window on ${h} was refused within the hour (${r.lookupRefusedReason ?? ""})`; break; }
+      }
+    }
+    if (!why) return null;
+    const reason = `${blocked}; ${why} — not opened again: site refused automated read — a person must check it.`;
+    return { ok: false, status: attempt.status, contentType: attempt.contentType, text: peek, via: "http", reason, finalUrl: attempt.finalUrl, siteRefused: true };
+  };
+  const withheld = lookupWithheld() ?? windowWithheld();
   if (withheld) return withheld;
 
   return browserGate(async () => {
@@ -753,8 +842,16 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
     // queued, and in that time this host may have refused somebody else's window.
     const meanwhile = hostRefusal(host) ?? hostRefusal(answering);
     if (meanwhile) return backedOffResult(hostRefusal(host) ? host : answering, meanwhile, checked.url.toString());
-    const withheldMeanwhile = windowWithheld();
+    const withheldMeanwhile = lookupWithheld() ?? windowWithheld();
     if (withheldMeanwhile) return withheldMeanwhile;
+    // THE GAP HOLDS INSIDE THE LADDER TOO (PR #308 review): >= the gap between the refused plain
+    // request and the window's first request (the warm-up or the page) on this host. ONE wait, then
+    // the window's own requests run as a browser makes them.
+    const sinceLast = Math.max(hostRecords.get(host)?.lastRequestAt ?? 0, hostRecords.get(answering)?.lastRequestAt ?? 0);
+    const gapWait = sinceLast + politeness.minGapMs - politeness.now();
+    if (gapWait > 0 && politeness.minGapMs > 0) await politeness.sleep(gapWait);
+    // Recorded as the window OPENS (success or refusal): this pass's one window on this host.
+    if (pass) { pass.opened.add(host); if (answering) pass.opened.add(answering); }
     logger.info("document-fetch", "plain fetch was refused — retrying with a real window", {
       host: checked.url.host,
       status: attempt.status,
@@ -762,10 +859,14 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
     });
     try {
       return await browserAttempt(checked.url, {
-        launcher: opts.launcher || headedChromiumLauncher,
+        // ONE RUNG, either window: the mode this process can open (documentBrowserMode), the same
+        // launcher, the same rules. Never a second fetch path.
+        launcher: opts.launcher || defaultDocumentLauncher,
+        mode: documentBrowserMode(),
         timeoutMs: opts.browserTimeoutMs ?? DEFAULT_BROWSER_TIMEOUT_MS,
         maxBytes,
-        render: opts.render === true,
+        // A DOCUMENT is never rendered as a page (PR #308 review): fetched as bytes in the page.
+        render: opts.render === true && !DOCUMENT_URL.test(checked.url.toString()) && !DOCUMENT_URL.test(attempt.finalUrl || ""),
         blocked,
         httpStatus: attempt.status,
         // The window was the one try this host gets. Refused on one object: no second window this
@@ -775,6 +876,15 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
         onSiteRefusal: (reason, finalUrl, scope) => {
           const at = finalUrl || attempt.finalUrl;
           const from = politeHostOf(at) || answering;
+          // The lookup's window refused on ONE object: its own slot, so the fee pass keeps its one
+          // window here. A challenge, a notice, a 429 is the host's answer to everyone: stamped.
+          if (pass && scope === "document" && from) {
+            const r = recordOf(from);
+            r.lookupRefusedAt = politeness.now();
+            r.lookupRefusedReason = reason.slice(0, 200);
+            logger.info("document-fetch", "the lookup's window was refused on one document — no second lookup window on this host for an hour; the fee pass keeps its own", { host: from, url: at });
+            return { scope: "document", host: from, at };
+          }
           return { scope: noteRefused(from, at, reason, scope), host: from, at };
         },
       });
@@ -787,10 +897,27 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
   });
 }
 
+/** The words a window result carries when what it saw cannot be read as the document: listed for a
+ *  person (permitProcessLookup.readsNeedingAPerson matches them), never a clean miss. */
+export const PERSON_MUST_CHECK_DOCUMENT = "a person must check this document";
+/** A Chromium PDF-viewer shell (an <embed>/<object>/<iframe> of a PDF, the pdf-viewer element) or
+ *  a page with no visible text at all. */
+export function isViewerShellOrEmpty(html: string): boolean {
+  if (/<(?:embed|object|iframe)\b[^>]*(?:type\s*=\s*["']?application\/pdf|\.pdf\b)/i.test(html) || /<pdf-viewer\b|id\s*=\s*["']?pdf-viewer/i.test(html)) return true;
+  const visible = html.replace(/<(script|style|noscript)\b[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;|&#160;/gi, " ").replace(/\s+/g, "");
+  return visible.length === 0;
+}
+
+/** A browser launch that failed because there is no display to open a window on (Chromium's
+ *  "Missing X server or $DISPLAY", "cannot open display", a Wayland connect failure). */
+export function isDisplayLaunchError(message: string): boolean {
+  return /missing x server|\$DISPLAY\b|cannot open display|could not open display|no display|wayland[^\n]{0,40}(?:connect|fail)|ozone platform/i.test(message);
+}
+
 async function browserAttempt(
   url: URL,
   cfg: {
-    launcher: DocumentBrowserLauncher; timeoutMs: number; maxBytes: number; render: boolean; blocked: string; httpStatus: number;
+    launcher: DocumentBrowserLauncher; mode: BrowserMode; timeoutMs: number; maxBytes: number; render: boolean; blocked: string; httpStatus: number;
     /** Called when the SITE refused the window (wall, challenge, notice) — not when the window
      *  could not start, threw, or was sent somewhere private. `scope` is what the refusal read as
      *  (a bare wall on one object: "document"; a challenge, a notice, a 429: "host"); the answer is
@@ -802,7 +929,10 @@ async function browserAttempt(
   const deadline = Date.now() + cfg.timeoutMs;
   const remaining = (): number => Math.max(1_000, deadline - Date.now());
   const fail = (reason: string, status = cfg.httpStatus): FetchedDocument =>
-    ({ ok: false, status, contentType: "", via: "browser", reason, finalUrl: url.toString() });
+    ({ ok: false, status, contentType: "", via: "browser", browserMode: cfg.mode, reason, finalUrl: url.toString() });
+  /** The window's own words in every reason: "a headed browser" / "a headless browser" (read when
+   *  used: a headed launch that failed for want of a display is retried headless, below). */
+  const windowWord = () => `a ${cfg.mode} browser`;
   /** The site's refusal of the window: reported like any failure, the host told, and the result
    *  carrying the verdict (siteRefused, and refusedHost when it read as the host's). */
   const refusedBySite = (kind: Exclude<Refusal, "none">, reason: string, status: number, finalUrl?: string): FetchedDocument => {
@@ -840,7 +970,7 @@ async function browserAttempt(
     const hop = refusedHops.find((h) => h.kind !== "subresource");
     if (!hop) return null;
     return {
-      ok: false, status: 0, contentType: "", via: "browser",
+      ok: false, status: 0, contentType: "", via: "browser", browserMode: cfg.mode,
       reason: `${cfg.blocked}. Refused: a real window on ${url.host} was ${hop.kind === "redirect" ? "redirected" : "sent"} to ${hop.url}. ${hop.refusal}`,
       finalUrl: hop.url,
       privateTarget: hop.url,
@@ -850,12 +980,27 @@ async function browserAttempt(
   let session: DocumentBrowserSession | null = null;
   try {
     try {
-      session = await cfg.launcher({ timeoutMs: cfg.timeoutMs, judgeHop });
+      session = await cfg.launcher({ timeoutMs: cfg.timeoutMs, judgeHop, headless: cfg.mode === "headless" });
     } catch (err) {
-      // A headed launch on a machine with no display is a real and common outcome. Say so
-      // plainly rather than reporting it as the site blocking us.
-      return fail(`${cfg.blocked}. The headed-browser fallback could not start (no display, or Chromium is not installed): `
-        + `${err instanceof Error ? err.message : String(err)}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      // A HEADED launch that failed for want of a display (a stale DISPLAY over a dropped ssh X
+      // forward, PR #308 review): retried ONCE headless — the same rung, the same rules — and the
+      // result says so. Any other launch failure, or a headless one, is reported as before.
+      if (cfg.mode === "headed" && isDisplayLaunchError(msg)) {
+        try {
+          session = await cfg.launcher({ timeoutMs: cfg.timeoutMs, judgeHop, headless: true });
+          cfg.mode = "headless";
+          cfg.blocked = `${cfg.blocked} (the headed window could not start for want of a display — retried once headless)`;
+          logger.info("document-fetch", "headed launch failed for want of a display — retried once headless", { host: url.host });
+        } catch (err2) {
+          return fail(`${cfg.blocked}. The headed-browser fallback could not start (${msg}), and the one headless retry could not start either: `
+            + `${err2 instanceof Error ? err2.message : String(err2)}`);
+        }
+      } else {
+        // A launch that fails (no display for a headed window, Chromium not installed) is a real and
+        // common outcome. Say so plainly rather than reporting it as the site blocking us.
+        return fail(`${cfg.blocked}. The ${cfg.mode}-browser fallback could not start (no display, or Chromium is not installed): ${msg}`);
+      }
     }
 
     // RENDERED MODE: the page itself is the answer (this is what link discovery wants), so
@@ -879,10 +1024,12 @@ async function browserAttempt(
         // A 404 / 500 in the window is a missing page, not the site refusing us.
         return fail(`${cfg.blocked}, and a real window was refused too (${describeStatus(status, "")}).`, status);
       }
+      // A PDF-viewer shell or an empty page is NOT a read: nothing on it is the page's text.
+      if (isViewerShellOrEmpty(html)) return fail(`${cfg.blocked}. A real window showed a PDF viewer or an empty page, not readable text — ${PERSON_MUST_CHECK_DOCUMENT}.`, status);
       const bytes = new TextEncoder().encode(html);
       return {
-        ok: true, status, contentType: "text/html", bytes, text: html, via: "browser",
-        reason: `${cfg.blocked}; a headed browser rendered it (HTTP ${status}, ${bytes.length} bytes).`,
+        ok: true, status, contentType: "text/html", bytes, text: html, via: "browser", browserMode: cfg.mode,
+        reason: `${cfg.blocked}; ${windowWord()} rendered it (HTTP ${status}, ${bytes.length} bytes).`,
         finalUrl: visited.url || url.toString(),
       };
     }
@@ -929,6 +1076,10 @@ async function browserAttempt(
     if (got.status < 200 || got.status >= 300) {
       return fail(`${cfg.blocked}, and a real window was refused too (${describeStatus(got.status, "")}).`, got.status);
     }
+    // Empty bytes, or an HTML viewer shell where a document was asked for, is not a document.
+    if (!got.bytes.length || (/html/i.test(got.contentType) && isViewerShellOrEmpty(decodeText(got.bytes, got.contentType) ?? ""))) {
+      return fail(`${cfg.blocked}. A real window got no document (${got.bytes.length} bytes of ${got.contentType || "unknown type"}) — ${PERSON_MUST_CHECK_DOCUMENT}.`, got.status);
+    }
 
     return {
       ok: true,
@@ -937,7 +1088,8 @@ async function browserAttempt(
       bytes: got.bytes,
       text: decodeText(got.bytes, got.contentType),
       via: "browser",
-      reason: `${cfg.blocked}; a headed browser retrieved it (HTTP ${got.status}, ${got.bytes.length} bytes of ${got.contentType || "unknown type"}).`,
+      browserMode: cfg.mode,
+      reason: `${cfg.blocked}; ${windowWord()} retrieved it (HTTP ${got.status}, ${got.bytes.length} bytes of ${got.contentType || "unknown type"}).`,
       finalUrl: got.url || url.toString(),
     };
   } finally {
@@ -1051,6 +1203,9 @@ export function chromiumDocumentLauncher(headless: boolean): DocumentBrowserLaun
 }
 
 export const headedChromiumLauncher: DocumentBrowserLauncher = chromiumDocumentLauncher(false);
+/** The production launcher: opens the window the ladder asks for (documentBrowserMode) — headed on a
+ *  desktop, headless on a server with no display — through the same Chromium setup and hop guard. */
+export const defaultDocumentLauncher: DocumentBrowserLauncher = (o) => chromiumDocumentLauncher(o.headless)(o);
 
 /** One request as Fetch.requestPaused reports it: at the request stage (no response fields) or
  *  at the response stage (responseStatusCode set). */
