@@ -94,6 +94,19 @@ await run("a stated review time reads as calendar days (the longer end of a rang
   assert.equal(rf.statedReviewDays("varies"), null);
 });
 
+await run("MUST NOT: a utility's stated time counts only when a person verified the lookup (no byte-confirmed tier exists there)", () => {
+  const key = utilityFilingKey(STATE, "Sample Municipal Power");
+  const payload = { reviewTime: { value: "10 business days", sourceUrl: "https://www.samplecity-zz.gov/power/solar", quote: "Allow 10 business days for review of your application.", origin: "lookup" } };
+  db.run("INSERT INTO utility_filing_lookups (profile_key, state, utility, confidence, payload_json, looked_up_at, updated_at) VALUES (?, ?, ?, 'seeded', ?, ?, ?)",
+    [key, STATE, "Sample Municipal Power", JSON.stringify(payload), T0.toISOString(), T0.toISOString()]);
+  const input = { nem: true, state: STATE, agency: "", utility: "Sample Municipal Power" };
+  assert.equal(rf.expectedReviewTime(db, input), null, "an unverified (model-quoted) utility time started the clock");
+  db.run("UPDATE utility_filing_lookups SET confidence = 'verified', verified_at = ?, verified_by = 'Pat Example' WHERE profile_key = ?", [T0.toISOString(), key]);
+  const v = rf.expectedReviewTime(db, input);
+  assert.equal(v?.days, 14);
+  assert.equal(v?.basis, "agency_stated");
+});
+
 const pid = makeProject(client.id);
 fileNem(pid, T0);
 
@@ -237,6 +250,54 @@ await run("a person's button sends a due follow-up when automatic sending is off
   assert.equal(row?.sent_by, "Pat Example");
 });
 
+// THE AGENCY ANSWERED (owner Q 2026-12-05: "What if they respond with corrections"): a reply on the job
+// since our last follow-up HOLDS the next one for a person; an unconfirmed approval holds the first.
+let mailSeq = 0;
+const placeEmail = (projectId: string, when: Date, bucket: string, subject: string) => {
+  mailSeq++;
+  db.run(
+    `INSERT INTO email_project_matches (id, project_id, source_signature, email_bucket, workflow, subject, occurred_at, created_at)
+     VALUES (?, ?, ?, ?, 'nem', ?, ?, ?)`,
+    [`epm-${mailSeq}`, projectId, `sig-${mailSeq}`, bucket, subject, when.toISOString(), when.toISOString()],
+  );
+};
+
+await run("MUST NOT: the agency wrote since our last follow-up → the next is held, listed for staff", async () => {
+  process.env.REVIEW_FOLLOWUP_ALLOW_SEND = "1";
+  const p5 = makeProject(client.id);
+  fileNem(p5, T0);
+  const sentFor = (projectId: string) => Number(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM review_followup_sends WHERE project_id = ? AND status = 'sent'", [projectId])?.n ?? 0);
+  await rf.runReviewFollowups(db, { now: at(24), send });
+  assert.equal(sentFor(p5), 1, "first follow-up did not go");
+  placeEmail(p5, at(26), "status_update", "RE: Status check — still in review, about a week");
+  await rf.runReviewFollowups(db, { now: at(31), send });
+  assert.equal(sentFor(p5), 1, "a follow-up went on top of the agency's reply");
+  const item = itemOf(p5, at(31))!;
+  assert.equal(item.state, "due");
+  assert.equal(item.agencyWrote?.at.slice(0, 10), at(26).toISOString().slice(0, 10));
+  assert.ok(item.blockers.some((b) => b.startsWith(rf.AGENCY_WROTE_PREFIX)), JSON.stringify(item.blockers));
+  // A person read it and still wants to follow up: the button lifts the hold, nothing else.
+  const r = await rf.sendReviewFollowup(db, p5, "nem", { by: { kind: "person", name: "Pat Example" }, now: at(31), send });
+  assert.equal(r.status, "sent", r.reason);
+  assert.equal(sentFor(p5), 2);
+  // Their next email after OUR newest follow-up is what holds again; the old one no longer does.
+  assert.equal(itemOf(p5, at(39))?.agencyWrote, null);
+});
+
+await run("MUST NOT: an approval the tracker could not confirm holds even the first follow-up; a plain receipt does not", async () => {
+  const p6 = makeProject(client.id);
+  fileNem(p6, T0);
+  placeEmail(p6, at(1), "status_update", "Application received");
+  assert.equal(itemOf(p6, at(24))?.agencyWrote, null, "a receipt held the first follow-up");
+  placeEmail(p6, at(20), "nem_approval", "Your interconnection application is approved");
+  await rf.runReviewFollowups(db, { now: at(24), send });
+  assert.equal(Number(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM review_followup_sends WHERE project_id = ?", [p6])?.n), 0, "a follow-up went to an agency that wrote it was approved");
+  const item = itemOf(p6, at(24))!;
+  assert.equal(item.agencyWrote?.approval, true);
+  assert.ok(item.blockers.some((b) => /reads as an approval/.test(b)), JSON.stringify(item.blockers));
+  delete process.env.REVIEW_FOLLOWUP_ALLOW_SEND;
+});
+
 await run("the list view escapes and offers Send only on a due, unblocked follow-up", () => {
   const ctx: Record<string, unknown> = { module: { exports: {} } };
   vm.runInNewContext(fs.readFileSync(path.resolve(process.cwd(), "frontend/review-followups.js"), "utf8"), ctx);
@@ -249,6 +310,13 @@ await run("the list view escapes and offers Send only on a due, unblocked follow
   assert.ok(!html.includes("<img"), "an unescaped job label");
   assert.match(html, /Automatic sending is off/);
   assert.match(html, /data-rf-send="1"/);
+  // A held follow-up says the agency wrote, and still offers the person's Send.
+  const held = { ...base, state: "due", agencyWrote: { at: "2026-11-27T00:00:00Z", subject: "<b>RE: status</b>", approval: false }, blockers: [`${rf.AGENCY_WROTE_PREFIX} about this job on 2026-11-27: a person reads it before another follow-up goes.`] };
+  const heldHtml = RF.render({ items: [held], settings: {} });
+  assert.match(heldHtml, /Agency replied/);
+  assert.match(heldHtml, /data-rf-agency-wrote="1"/);
+  assert.ok(!heldHtml.includes("<b>"), "an unescaped reply subject");
+  assert.match(heldHtml, /data-rf-send="1"/);
   const quiet = items.filter((i) => i.clientName === "Quiet Solar");
   assert.ok(quiet.length > 0);
   assert.ok(!RF.render({ items: quiet, settings: {} }).includes("data-rf-send"), "Send offered for a switched-off client");
