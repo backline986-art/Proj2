@@ -1882,6 +1882,17 @@ const ROOF_DIM_FOREIGN_GAP = /\b(?:spac(?:ed|ing)|o\.\s?c\b|scale|attachments?|r
 const CROSS_SECTION_BEFORE = /[x×]\s*$/i;
 const CROSS_SECTION_AFTER = /^\s*[x×]\s*\d/i;
 const ROOF_DIM_WINDOW = 60;
+/** A label that names a roof line NEXT, after the fire label it follows: "36\" FIRE SETBACK FROM
+ *  RIDGE", "36\" FIRE SETBACK ALONG RAKES", "18\" FIRE SETBACK EACH SIDE OF HIP" (#514: the line a
+ *  label sits on decides what it is; a rake or hip label is never the ridge's or the pathway's). */
+const FIRE_LABEL_NAMES_LINE = /^\s*(?:(?:from|of|to|at|along|on|@)\s+(?:the\s+|each\s+|both\s+|all\s+)?|(?:on\s+)?(?:each|both)\s+sides?\s+of\s+(?:the\s+)?)(?:ridges?|eaves?|rakes?|hips?|valleys?|gutters?|edges?|(?:property|lot)\s+lines?)\b/i;
+/** A value whose own noun is a bare SETBACK / CLEARANCE ("12\" SETBACKS WITH FIRE PATHWAY",
+ *  "18\" SETBACKS/PATHWAYS"): a setback that names no roof line, not a pathway's width (#514). */
+const SETBACK_NOUN_AFTER = /^\s*(?:set\s*-?\s*backs?|clearances?)\b/i;
+/** A walkway or path on the SITE plan (to a garage, a shed, a driveway): ground, not a roof pathway
+ *  (#514: a site-plan walkway dimension was read as a short fire pathway on an approved plan). */
+const GROUND_FEATURE = /\b(?:garages?|sheds?|(?<!roof\s)decks?|fences?|drive\s?ways?|side\s?walks?|patios?|porch(?:es)?|yards?|lawns?|gates?|concrete|landscap\w*|pools?|street|curbs?|front\s+doors?)\b/i;
+const BARE_PATH_LABEL = /^(?:path(?:way)?s?|walkways?)$/i;
 
 /** One fire access dimension a text states: where, which, how many inches. */
 export interface ReadRoofPlanDimension {
@@ -1927,7 +1938,9 @@ export function readRoofPlanDimensions(text: string): ReadRoofPlanDimension[] {
       if (values.some((o) => o !== v && o.at >= Math.min(end, v.end) && o.end <= Math.max(start, v.at))) continue;
       const kind = l.groups?.fire ? "fire" : l.groups?.path ? "path" : l.groups?.ridge ? "ridge" : "other";
       // "18\" FIRE SETBACK FROM RIDGE": the label names its roof line next; that line's label decides.
-      if (kind === "fire" && /^\s*(?:from|of|to|at)\s+(?:the\s+)?(?:ridges?|eaves?|rakes?|hips?|valleys?|gutters?|edges?|(?:property|lot)\s+lines?)\b/i.test(src.slice(end, end + 40))) continue;
+      if (kind === "fire" && FIRE_LABEL_NAMES_LINE.test(src.slice(end, end + 40))) continue;
+      // A bare "WALKWAY" / "PATH" beside a garage, shed, fence or driveway is the site plan's.
+      if (kind === "path" && BARE_PATH_LABEL.test(l[0].trim()) && GROUND_FEATURE.test(src.slice(Math.max(from, start - 25), Math.min(to, end + 25)))) continue;
       if (kind === "ridge" && (RIDGE_NOT_SETBACK.test(gap) || RIDGE_MEMBER_AFTER.test(src.slice(end, end + 20)))) continue;
       if (ROOF_DIM_FOREIGN_GAP.test(gap)) continue;
       // A legend entry ("12\" ROOF OVERHANG = FIRE PATHWAY"): what stands before "=" is the symbol's
@@ -1939,6 +1952,9 @@ export function readRoofPlanDimensions(text: string): ReadRoofPlanDimension[] {
       if (!best || dist < best.dist) best = { kind, dist, start, end };
     }
     if (!best || best.kind === "other") continue;
+    // "12\" SETBACKS WITH FIRE PATHWAY": the value's own noun is the setback; the pathway word after
+    // it does not make it a pathway width. It reads as a setback that names no roof line.
+    if (best.kind === "path" && best.start >= v.end && SETBACK_NOUN_AFTER.test(src.slice(v.end, best.start))) best = { ...best, kind: "fire" };
     out.push({
       at: v.at,
       kind: best.kind === "fire" ? "fireSetback" : best.kind === "path" ? "pathwayWidth" : "ridgeSetback",
@@ -1981,6 +1997,23 @@ function fireCodeEditionYear(ctx: EffectiveCodeContext): number | null {
 }
 
 /**
+ * #340: THE STATE CODE THAT STANDS IN FOR THE MODEL PATHWAY SECTION. Where the jurisdiction adopts a
+ * state residential or fire code built on the IRC / IFC (an adopted entry that is not a model code
+ * and states, or is known to have, that base), the model's R324.6 numbers are only a default: the
+ * state code's own pathway section governs, and it may renumber or change them. The label of the
+ * first such entry ("XRSC 2023"), or null where the model code itself is adopted.
+ */
+function stateCodeOverModelPathways(ctx: EffectiveCodeContext): string | null {
+  for (const a of ctx.adoptedCodes ?? []) {
+    const e = profileCodeEntry(a);
+    if (MODEL_CODES.has(e.code)) continue;
+    const base = e.base?.code ?? baseModelCode(e.code);
+    if (base === "IRC" || base === "IFC") return `${e.code} ${e.edition}`;
+  }
+  return null;
+}
+
+/**
  * WHAT THE ROOF PLAN MUST SHOW, per dimension:
  *   1. the jurisdiction's APPLIED alternative pathway policy (review-audit draft 08, fireAccess.ts:
  *      person-verified with its page, or official #683), where it covers this array (its area ceiling)
@@ -2008,6 +2041,12 @@ export function requiredRoofPlanDimensions(ctx: EffectiveCodeContext, facts: Fir
   const policyNote = policyOnFile && !policy
     ? `; ${policyOnFile.provenance} covers arrays up to ${policyOnFile.policy.arrayAreaMaxSqFt} sq ft, and ${facts?.arrayAreaSqFt != null ? `this array is ${facts.arrayAreaSqFt} sq ft` : "the array's area is not stated"}`
     : "";
+  // #340: under a state code built on the model, the model section is a default, not the governing
+  // section: said so, and the state code's own section is named as the one to confirm against.
+  const stateCode = stateCodeOverModelPathways(ctx);
+  const modelDefault = (section: string): string => stateCode
+    ? `model-code default (${edition} ${section}); ${stateCode}'s own pathway section is not on file. Confirm against it`
+    : `${edition} ${section} model-code default`;
   const out: RoofPlanRequiredDimension[] = [];
   for (const kind of ["pathwayWidth", "ridgeSetback"] as const) {
     if (policy) {
@@ -2029,12 +2068,14 @@ export function requiredRoofPlanDimensions(ctx: EffectiveCodeContext, facts: Fir
     if (best) {
       out.push({ kind, inches: best.inches, basis: "ahj", verified: prov.verified, source: `${who}'s rule "${flat(best.description).slice(0, 160)}" (${prov.text})` });
     } else if (kind === "pathwayWidth") {
-      out.push({ kind, inches: 36, basis: "model_code", verified: false, source: `${edition} R324.6.1 model-code default; no ${who} pathway width on file${policyNote}` });
+      out.push({ kind, inches: 36, basis: "model_code", verified: false, source: `${modelDefault("R324.6.1")}; no ${who} pathway width on file${policyNote}` });
     } else if (year != null && year < 2015) {
-      out.push({ kind, inches: 36, basis: "model_code", verified: false, source: `${edition} model-code default (3 ft from the ridge, IFC 2012); no ${who} ridge setback on file${policyNote}` });
+      out.push({ kind, inches: 36, basis: "model_code", verified: false, source: stateCode
+        ? `${modelDefault("R324.6, 3 ft from the ridge as in IFC 2012")}; no ${who} ridge setback on file${policyNote}`
+        : `${edition} model-code default (3 ft from the ridge, IFC 2012); no ${who} ridge setback on file${policyNote}` });
     } else {
       const limit = facts?.sprinklered ? COVERAGE_LIMIT_SPRINKLERED_PCT : COVERAGE_LIMIT_PCT;
-      const rule = `${edition} R324.6.2 / IFC 605.11.3.2.3 model-code default (18 in each side of a horizontal ridge where the array covers no more than 33% of the roof, 66% on a sprinklered dwelling; 36 in where it covers more)`;
+      const rule = `${modelDefault("R324.6.2 / IFC 605.11.3.2.3")} (18 in each side of a horizontal ridge where the array covers no more than 33% of the roof, 66% on a sprinklered dwelling; 36 in where it covers more)`;
       const sprinkler = facts?.sprinklered ? `; the dwelling is stated to be sprinklered ("${facts.sprinklered.excerpt}", ${facts.sprinklered.source})` : "";
       if (!coverage) {
         out.push({ kind, inches: 36, basis: "model_code", verified: false, source: `${rule}: roof coverage not stated on the plan, so the stricter 36 in applies${sprinkler}; no ${who} ridge setback on file${policyNote}` });
@@ -2052,7 +2093,11 @@ export function requiredRoofPlanDimensions(ctx: EffectiveCodeContext, facts: Fir
 function roofPlanRuleBasis(ctx: EffectiveCodeContext, req: RoofPlanRequiredDimension): ReviewerRuleBasis {
   if (req.basis === "model_code") {
     const year = fireCodeEditionYear(ctx);
-    return makeRuleBasis("model_code", `IRC${year != null ? ` ${year}` : ""} R324.6 default`, roofPlanRef(ctx).sourceUrl);
+    const stateCode = stateCodeOverModelPathways(ctx);
+    // #340: never IRC R324.6 as the governing section where a state code replaces it.
+    return makeRuleBasis("model_code", stateCode
+      ? `model-code default (IRC${year != null ? ` ${year}` : ""} R324.6); ${stateCode}'s own pathway section is not on file`
+      : `IRC${year != null ? ` ${year}` : ""} R324.6 default`, roofPlanRef(ctx).sourceUrl);
   }
   // The AHJ's applied alternative pathway policy (draft 08) answers with its own tier.
   return fieldRuleBasis(ctx, req.fromPolicy ? "firePathwayPolicy" : "fireSetbacks");
@@ -2123,17 +2168,19 @@ function roofPlanRef(ctx: EffectiveCodeContext): CodeReference {
   return ref(ctx, "R324.6", "Roof access and pathways", "Fire access pathway widths and ridge setbacks for rooftop PV; the jurisdiction may amend them.");
 }
 
+/** #340/#514: how a requirement answered only by setbacks that name no roof line is titled and said. */
+export const UNLABELLED_SETBACK_NOTE = "read from an unlabelled setback (no roof line named)";
+
 /**
  * WHICH OF THE PLAN'S READINGS ANSWER ONE REQUIREMENT.
- *   · Readings of the requirement's own kind (a pathway, a ridge setback): as always — any below it
- *     is short, else they meet it.
- *   · None of its kind: the plan's unqualified "FIRE SETBACK" readings (fireSetback) answer it, read
- *     the way a reviewer reads a legend that names no roof line. A pathway is the LARGEST of them
- *     (a legend of 36" and 12" draws its pathways at 36"). A ridge setback is met only when every one
- *     of them meets it, short only when even the largest is short; otherwise which one is the ridge's
- *     is not said, and the requirement stays unmeasured with that reason.
- * An unqualified reading is never a document's statement OF THAT DIMENSION, so it never blocks
- * (roofPlanBelowFinding treats it like a derived reading).
+ *   · Readings of the requirement's own kind (a pathway, a ridge setback): any below it is short,
+ *     else they meet it.
+ *   · None of its kind: NOTHING answers it (#514). The plan's unqualified "FIRE SETBACK" readings
+ *     (fireSetback) say how far the array stays back but not from WHICH roof line, and a setback
+ *     strip is not a pathway: two agencies rejected plans whose "36\" FIRE SETBACK" legend had passed
+ *     here as the pathway, and on approved plans an 18 in setback legend warned as an 18 in pathway.
+ *     The requirement stays not measured, saying it was read from an unlabelled setback (#340), and
+ *     the sheet goes to the one vision measurement, which can see the line each label sits on.
  */
 export function resolveRoofPlanReadings(req: RoofPlanRequiredDimension, stated: StatedRoofPlanDimension[]): { below: StatedRoofPlanDimension[]; met: StatedRoofPlanDimension[]; unresolved: string } {
   const own = stated.filter((s) => s.kind === req.kind);
@@ -2143,13 +2190,13 @@ export function resolveRoofPlanReadings(req: RoofPlanRequiredDimension, stated: 
   }
   const fire = stated.filter((s) => s.kind === "fireSetback");
   if (!fire.length) return { below: [], met: [], unresolved: "" };
-  const largest = Math.max(...fire.map((s) => s.inches));
-  const atLargest = fire.filter((s) => s.inches === largest);
-  if (req.kind === "pathwayWidth") return largest >= req.inches ? { below: [], met: atLargest, unresolved: "" } : { below: atLargest, met: [], unresolved: "" };
-  if (fire.every((s) => s.inches >= req.inches)) return { below: [], met: fire, unresolved: "" };
-  if (largest < req.inches) return { below: atLargest, met: [], unresolved: "" };
   const sizes = [...new Set(fire.map((s) => s.inches))].sort((a, b) => b - a).map((n) => `${n} in`).join(" and ");
-  return { below: [], met: [], unresolved: `the plan labels ${sizes} "FIRE SETBACK" without naming the roof line, so which is the ridge setback is not said` };
+  return {
+    below: [], met: [],
+    unresolved: req.kind === "pathwayWidth"
+      ? `${UNLABELLED_SETBACK_NOTE}: the plan labels ${sizes} "FIRE SETBACK" but no fire access pathway, so whether a pathway runs from the eave to the ridge on each array plane is not read from the text`
+      : `${UNLABELLED_SETBACK_NOTE}: the plan labels ${sizes} "FIRE SETBACK" without naming the roof line, so which one is the ridge setback is not said`,
+  };
 }
 
 /**
@@ -2170,13 +2217,17 @@ export function evaluateFirePathwayFindings(
   const stated = opts.roofPlanReadings ?? extractRoofPlanDimensions(project, opts.extraTexts ?? []);
   const required = requiredRoofPlanDimensions(ctx, opts.facts ?? null);
   const codeReferences = [roofPlanRef(ctx)];
-  if (!stated.length) {
+  // `untied`: dimensions WERE read, but only setbacks that name no roof line (#514), so nothing was
+  // measured. Then the callout says so (never "not dimensioned"), quotes the label, and `measured` is
+  // true: the plan does show fire setbacks, so the presence fallback (city.fire.pathways-missing) has
+  // nothing to say — its word list misses the split forms text extraction makes ("FIRE SETBAC").
+  const unmeasuredCallout = (untied: StatedRoofPlanDimension[], notes: string[]): { findings: ReviewerFinding[]; measured: boolean } => {
     const who = ctx.ahj || ctx.state || "the jurisdiction";
     const wants = required.map((r) => `${ROOF_DIM_NAME[r.kind].toLowerCase()} at least ${r.inches} in (${r.source})`);
     // What the plan DOES say about pathways, quoted from the label to the end of its clause —
     // never the characters around it (title blocks carry the homeowner's name).
-    let quote: { source: string; excerpt: string } | null = null;
-    for (const s of readSources(project, opts.extraTexts ?? [])) {
+    let quote: { source: string; excerpt: string } | null = untied.length ? { source: untied[0].source, excerpt: untied[0].excerpt } : null;
+    for (const s of quote ? [] : readSources(project, opts.extraTexts ?? [])) {
       const m = /\b(?:fire\s+access|(?:access\s+)?pathways?|ridge\s+setback|setback\s+(?:from|at)\s+(?:the\s+)?ridge)\b/i.exec(s.text);
       if (!m) continue;
       const rest = s.text.slice(m.index, m.index + 120);
@@ -2185,14 +2236,18 @@ export function evaluateFirePathwayFindings(
       break;
     }
     return {
-      measured: false,
+      measured: untied.length > 0,
       findings: [{
         ...(() => { const b = weakestRuleBasis(required.map((r) => roofPlanRuleBasis(ctx, r))); return b ? { ruleBasis: b } : {}; })(),
         id: FIRE_PATHWAY_UNMEASURED_ID,
         severity: "callout",
         category: "plan_set",
-        title: "Fire pathway width and ridge setback not dimensioned in the plan text — not measured",
-        message: `No fire access pathway width or ridge setback could be read from the package text, so neither has been measured against ${wants.join("; ")}.`
+        title: untied.length
+          ? `Fire pathway width and ridge setback ${UNLABELLED_SETBACK_NOTE} — not measured`
+          : "Fire pathway width and ridge setback not dimensioned in the plan text — not measured",
+        message: (untied.length
+          ? `The package text labels fire setbacks but ties none of them to a roof line or a pathway, so neither has been measured against ${wants.join("; ")}. ${notes.join(". ")}.`
+          : `No fire access pathway width or ridge setback could be read from the package text, so neither has been measured against ${wants.join("; ")}.`)
           + (quote ? ` The plan says: "${quote.excerpt}" (${quote.source}).` : " The package text does not mention fire access pathways at all."),
         cityFeedback: `Dimension the fire access pathways and the ridge setback on the roof plan; ${who} reviews them against ${required.map((r) => `${r.inches} in`).join(" / ")}.`,
         designTeamAction: `Confirm the roof plan dimensions ${required.map((r) => r.kind === "pathwayWidth" ? `each fire access pathway (at least ${r.inches} in)` : `the ridge setback (at least ${r.inches} in)`).join(" and ")}.`,
@@ -2200,15 +2255,18 @@ export function evaluateFirePathwayFindings(
         codeReferences,
         installerCallout: false,
         evidenceStatus: "missing",
-        evidenceFound: [quote
-          ? { kind: "source_excerpt", label: "Pathway mention without a dimension", source: quote.source, excerpt: quote.excerpt, confidence: "low", pageHint: "", screenshotPath: "", verifier: "rule_engine", note: "The plan mentions fire access, but no width or setback dimension could be read next to it." }
-          : { kind: "absence_check", label: "No pathway width or ridge setback stated", source: "Package text", excerpt: "No dimensioned fire access pathway or ridge setback in the package text.", confidence: "low", pageHint: "", screenshotPath: "", verifier: "rule_engine", note: "Absence check over the package text." }],
+        evidenceFound: [untied.length
+          ? { kind: "source_excerpt", label: "Fire setback that names no roof line", source: quote!.source, excerpt: quote!.excerpt, confidence: "low", pageHint: "", screenshotPath: "", verifier: "rule_engine", note: "A fire setback dimension is labelled, but the label names no roof line and no pathway." }
+          : quote
+            ? { kind: "source_excerpt", label: "Pathway mention without a dimension", source: quote.source, excerpt: quote.excerpt, confidence: "low", pageHint: "", screenshotPath: "", verifier: "rule_engine", note: "The plan mentions fire access, but no width or setback dimension could be read next to it." }
+            : { kind: "absence_check", label: "No pathway width or ridge setback stated", source: "Package text", excerpt: "No dimensioned fire access pathway or ridge setback in the package text.", confidence: "low", pageHint: "", screenshotPath: "", verifier: "rule_engine", note: "Absence check over the package text." }],
         roofPlanRequired: required,
       }],
     };
-  }
-  // Each requirement is answered by the plan's readings OF ITS KIND; only where the plan states none
-  // does an unqualified "FIRE SETBACK" answer it (resolveRoofPlanReadings), and it never blocks.
+  };
+  if (!stated.length) return unmeasuredCallout([], []);
+  // Each requirement is answered only by the plan's readings OF ITS KIND (resolveRoofPlanReadings);
+  // an unqualified "FIRE SETBACK" answers none, and says so.
   const lines: RoofPlanBelowLine[] = [];
   const meets: Array<{ req: RoofPlanRequiredDimension; values: StatedRoofPlanDimension[] }> = [];
   const absent: Array<{ req: RoofPlanRequiredDimension; why: string }> = [];
@@ -2219,11 +2277,11 @@ export function evaluateFirePathwayFindings(
     else absent.push({ req, why: r.unresolved });
   }
   if (!lines.length && !meets.length) {
-    // Something was read, but it answers no requirement (only an ambiguous "FIRE SETBACK"): the
-    // honest state is still "not measured", so the vision pass can make its measurement.
-    const unmeasured = evaluateFirePathwayFindings(project, ctx, { ...opts, roofPlanReadings: [] });
-    const note = absent.map((a) => a.why).filter(Boolean)[0];
-    return { measured: false, findings: unmeasured.findings.map((f) => note && f.id === FIRE_PATHWAY_UNMEASURED_ID ? { ...f, message: `${f.message} ${note}` } : f) };
+    // Something was read, but it answers no requirement (only "FIRE SETBACK"s that name no roof
+    // line): the honest state is "not measured", so the vision pass can make its measurement.
+    const untied = stated.filter((s) => s.kind === "fireSetback");
+    const notes = absent.map((a) => a.why).filter(Boolean);
+    return untied.length && notes.length ? unmeasuredCallout(untied, notes) : unmeasuredCallout([], []);
   }
   // CHECK RECORDS (review-audit draft 07): each required dimension the plan states and meets, and
   // each it does not state at all (the other one was read, so the unmeasured callout is not raised).
@@ -2238,7 +2296,10 @@ export function evaluateFirePathwayFindings(
   if (absent.length) {
     records.push(notCheckedRecord({
       ...check, title: "Fire access pathway / ridge setback dimensions", ruleBasis: weakestRuleBasis(absent.map((a) => roofPlanRuleBasis(ctx, a.req))),
-      inputs: absent.map((a) => `the ${ROOF_DIM_NAME[a.req.kind].toLowerCase()} (at least ${a.req.inches} in)${a.why ? ` — ${a.why}` : ""}`),
+      // A requirement only unlabelled setbacks speak to was read but not tied to a line: never
+      // worded "not on the plans" (#514).
+      inputs: absent.filter((a) => !a.why).map((a) => `the ${ROOF_DIM_NAME[a.req.kind].toLowerCase()} (at least ${a.req.inches} in)`),
+      unread: absent.filter((a) => a.why).map((a) => `the ${ROOF_DIM_NAME[a.req.kind].toLowerCase()} (at least ${a.req.inches} in), ${a.why}`),
     }));
   }
   const belowBasis = weakestRuleBasis(lines.map((l) => roofPlanRuleBasis(ctx, l.req)));
@@ -2996,7 +3057,7 @@ function statedBaseEdition(entry: { title?: string; notes?: string }, model: str
  * is missed. When the entry's own title names a non-model code of the entry's edition, the entry
  * IS that code, and the model code is its base (only where the title states one).
  */
-function profileCodeEntry(a: { code: string; edition: string; title?: string; notes?: string }): {
+function profileCodeEntry(a: { code: string; edition: string; title?: string; notes?: string; basedOn?: string }): {
   code: string; edition: string; label: string; base: { code: string; edition: string } | null;
 } {
   let code = normCodeToken(a.code);
@@ -3017,8 +3078,13 @@ function profileCodeEntry(a: { code: string; edition: string; title?: string; no
     }
   }
   // A base is read only for a state code, and only one consistent with the map ("(OSSC)" is none).
-  const model = MODEL_CODES.has(code) ? undefined : baseModelCode(code);
-  const baseEdition = model ? statedBaseEdition(a, model) : null;
+  // The entry's own `basedOn` ("2021 IRC") states it too (#340): for a state code the map does not
+  // know, it names the model; for one it knows, it counts only where it names the same model.
+  const basedOn = String(a.basedOn ?? "");
+  const basedOnModel = /\bNFPA\s*70\b/i.test(basedOn) ? "NEC" : basedOn.match(/\b(IRC|IBC|IFC|NEC|IECC|IEBC)\b/i)?.[1]?.toUpperCase();
+  const model = MODEL_CODES.has(code) ? undefined : baseModelCode(code) ?? basedOnModel;
+  const basedOnYear = model && basedOnModel === model ? basedOn.match(/\b(?:19|20)\d{2}\b/)?.[0] ?? null : null;
+  const baseEdition = model ? statedBaseEdition(a, model) ?? basedOnYear : null;
   return { code, edition, label, base: model && baseEdition ? { code: model, edition: baseEdition } : null };
 }
 
