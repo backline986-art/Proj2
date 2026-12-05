@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import { performance } from "node:perf_hooks";
-import type { AcroFieldForMapping, AgentRunInput, AgentRunResult, AgentToolResult, AhjFieldMapResult, AhjFormUrlResult, AhjOverlayMapResult, AhjResearchResult, CorrectionBucket, InverterSpecLookup, LLMProvider, MboxExtractedLearningRecord, ParserLlmExtraction, PortalFieldPlan, PortalFieldPlanInput, PortalFillVerification, PortalFillVerifyInput, PortalFillVisionVerifyInput, ProjectRecord, UtilityResearchResult, AiPlanReviewResult, ReviewWorkType, JurisdictionCodeProfile, JurisdictionCodeResearchResult, JurisdictionCodeResearchInput, DesignCriteriaResearchResult, ParserExtractedField, ParserFieldEvidence, ParserExtractionConflict, ParserExtractionUncertainty, ParserExtractionResolution, PlanPageIndex, CodeEdition, CodeFamily, CodeFamilyAdoptionModel, JurisdictionAdoptionModel, UpcomingCodeEdition, WebLookupResult } from "../../shared/src/types";
+import type { AcroFieldForMapping, AgentRunInput, AgentRunResult, AgentToolResult, AhjFieldMapResult, AhjFormUrlResult, AhjOverlayMapResult, AhjResearchResult, CorrectionBucket, IntakeLookKind, InverterSpecLookup, LLMProvider, MboxExtractedLearningRecord, ParserLlmExtraction, PortalFieldPlan, PortalFieldPlanInput, PortalFillVerification, PortalFillVerifyInput, PortalFillVisionVerifyInput, ProjectRecord, UtilityResearchResult, AiPlanReviewResult, ReviewWorkType, JurisdictionCodeProfile, JurisdictionCodeResearchResult, JurisdictionCodeResearchInput, DesignCriteriaResearchResult, ParserExtractedField, ParserFieldEvidence, ParserExtractionConflict, ParserExtractionUncertainty, ParserExtractionResolution, PlanPageIndex, CodeEdition, CodeFamily, CodeFamilyAdoptionModel, JurisdictionAdoptionModel, UpcomingCodeEdition, WebLookupResult } from "../../shared/src/types";
 import { RECIPE_FIELD_DESCRIPTIONS } from "./portalRecipes";
 import { RESEARCH_PORTAL_UNCONFIRMED_NOTE } from "./researchedPortalUrl";
 import { documentNameQueries, scopeResultsToState, stateScopeOf, stateScopedFormQueries } from "./formSearchScope";
@@ -12,6 +12,7 @@ import { createModelClient, ModelPayloadLeakError, projectKnownSecrets, runInMod
 import { routeFor, taskForLabel, takeAdvisorSlot, describeRoutes, BASELINE_MODEL, type LlmEffort, type LlmTask, type ResolvedRoute, type AdvisorConfig } from "./modelRouting";
 import { lookupCecInverter, lookupCecModuleMake } from "./cecEquipment";
 import { planTextForExtraction } from "./structuralIntake";
+import { slotTextForExtraction } from "./slotText";
 import { CONTRACT_PRICE_LABEL, VALUATION_BOX_LABEL } from "./valuation";
 import { parseAmendmentCheck } from "./amendmentChecks";
 import { ESS_RULES_RESEARCH_RULE, ESS_RULES_RESEARCH_SCHEMA, researchedEssRules } from "./essRulesResearch";
@@ -392,6 +393,51 @@ export function imageKindsFromResponse(raw: string, imageCount: number): Array<{
     out.push({ index, shows });
   }
   return out.sort((a, b) => a.index - b.index);
+}
+
+/**
+ * WHAT THE DROP DOOR'S CONTENT LOOK SAID EACH FILE IS ("kinds", #412), and NOTHING ELSE of its
+ * answer. Each entry is parsed on its own and only its index and its kind are taken: an index
+ * outside the files sent, a repeated index or a word that is not one of the four kinds is dropped,
+ * and so is every other key or sentence the answer carries (rule 2: if the model quoted a number
+ * off a bill despite being told not to, it stops here; it is never stored and never logged).
+ * 1-based indexes in the order the files were sent. A file with no entry was NOT answered: the
+ * caller treats it as not checked, never as "none of these".
+ */
+export function intakeLookKindsFromResponse(raw: string, fileCount: number): Array<{ index: number; shows: IntakeLookKind }> {
+  const block = /"kinds"\s*:\s*\[([^\]]*)\]/.exec(String(raw ?? ""));
+  if (!block) return [];
+  const out: Array<{ index: number; shows: IntakeLookKind }> = [];
+  for (const m of block[1].matchAll(/\{[^{}]*\}/g)) {
+    let entry: { index?: unknown; shows?: unknown };
+    try { entry = JSON.parse(m[0]) as { index?: unknown; shows?: unknown }; } catch { continue; }
+    const index = Number(entry.index);
+    const shows = String(entry.shows ?? "");
+    if (!Number.isInteger(index) || index < 1 || index > fileCount || out.some((o) => o.index === index)) continue;
+    if (shows !== "utility_bill" && shows !== "meter_photo" && shows !== "structural_letter" && shows !== "none") continue;
+    out.push({ index, shows });
+  }
+  return out.sort((a, b) => a.index - b.index);
+}
+
+/**
+ * THE READER'S WORD THAT A BILL OR LETTER SLOT HOLDS A PLAN SET ("misfiledPlanSets", #414), validated
+ * and never trusted: only the two slots a file name can fill wrongly, a whole document number from 1,
+ * each (slot, document) once, at most a handful. Anything else in the answer is dropped. [] when the
+ * read said none.
+ */
+export function misfiledPlanSetsFromAnswer(value: unknown): Array<{ slot: "utility_bill" | "structural_letter"; document: number }> {
+  const out: Array<{ slot: "utility_bill" | "structural_letter"; document: number }> = [];
+  for (const entry of Array.isArray(value) ? value : []) {
+    if (!entry || typeof entry !== "object") continue;
+    const slot = String((entry as { slot?: unknown }).slot ?? "").trim().toLowerCase();
+    const document = Number((entry as { document?: unknown }).document ?? 1);
+    if (slot !== "utility_bill" && slot !== "structural_letter") continue;
+    if (!Number.isInteger(document) || document < 1 || document > 20 || out.some((o) => o.slot === slot && o.document === document)) continue;
+    out.push({ slot, document });
+    if (out.length >= 8) break;
+  }
+  return out;
 }
 
 export class StubLLMProvider implements LLMProvider {
@@ -2265,6 +2311,8 @@ UNCERTAINTY AND CONFLICTS ARE STRUCTURED, NOT PROSE:
 - lowConfidenceFields is for values that are UNREADABLE (garbled text), GUESSED (no excerpt to cite), INFERRED (derived from something that is not the value itself, e.g. a breaker read off a 705.12 maximum calculation) or CONFLICTING (documents disagree). A value printed on a document beside its label ("Roof Height 25 ft", "PANELS WILL NOT EXTEND MORE THAN 6\" ABOVE") is STATED — it is NOT low confidence merely because no second document confirms it; if you list it anyway, its kind is "unconfirmed". Every lowConfidenceFields entry gets an "uncertainties" row with its kind and a reason.
 - Whenever two documents (or two places in one document) give DIFFERENT values for the same field — owner name on the title block vs the letter, dead load on the letter vs the plan set's array table, rafters vs trusses, "SHUTDOWN - NO" vs rapid-shutdown labels — report it in "conflicts" with EVERY reading and its source/excerpt (the structural letter's readings carry source "structural_letter"), and still put your best value in "fields". Do not bury a disagreement in notes only.
 - You are shown ONLY the documents listed below. The intake page may hold others you were not given: NEVER write that a bill, meter photo, plan set or letter was "not supplied" / "not provided" — describe only what the text you were given shows.
+- A heading may hold SEVERAL files of its kind, each under a "--- DOCUMENT n of m ---" line: they are separate documents (two letters, two bills). Read every one.
+- A MISFILED PLAN SET IS SAID AS DATA. The UTILITY_BILL and STRUCTURAL_LETTER texts were put under those headings by file name, which can be wrong. When the text under one of those two headings is plainly a full PLAN SET (a multi-sheet drawing set: sheet numbers or a sheet index, a site plan, an electrical diagram) and not a bill or an engineer's letter, add a top-level "misfiledPlanSets": [ { "slot": "UTILITY_BILL" | "STRUCTURAL_LETTER", "document": <its DOCUMENT number under that heading; 1 when the heading holds one document> } ] to the JSON, and say so in notes. Omit the key when neither is a plan set.
 
 EVIDENCE IS REQUIRED for accuracy: for every field, include an "evidence" object citing where you read it (which document, the sheet/page hint if visible, and a verbatim excerpt of AT MOST 100 CHARACTERS — just enough for a human to find the line; longer excerpts are truncated on receipt and only cost time). If you cannot cite a source, lower confidence and add the field to lowConfidenceFields.
 VALUE TYPES: almost every field is a scalar. The few documented as structured (notably pvArrays) MUST be emitted as real JSON arrays/objects, never as a stringified version of one.
@@ -2436,9 +2484,12 @@ Rules:
         parts.push(`=== PLAN_SET (SCANNED) ===\nThis plan set has NO text layer. The attached PLAN_SET PAGE images (pages ${pageImages.map((p) => p.page).join(", ")} of the set${roles || ", chosen as its likely cover/title, site plan, one-line and spec sheets"}) ARE the plan set: read them as the PLAN_SET document. Pages were turned upright where the page index showed the sheet printed sideways. For every field, evidence.source is "plan_set" and evidence.sheet names the page ("page 3") and sheet label if legible. Read the small print of tables (roof description / array table, design criteria, wire and OCPD tables, electrical calculations) closely — per-plane module count, tilt and azimuth go in pvArrays. Read only what the images show; a sheet you were not shown is not "absent".`);
       }
     }
-    if (input.utilityBillText?.trim()) parts.push(`=== UTILITY_BILL ===\n${input.utilityBillText.slice(0, 8000)}`);
-    if (input.meterText?.trim()) parts.push(`=== METER_PHOTO ===\n${input.meterText.slice(0, 2000)}`);
-    if (input.structuralLetterText?.trim()) parts.push(`=== STRUCTURAL_LETTER ===\n${input.structuralLetterText.slice(0, 12000)}`);
+    // The three bounded slots take their text from slotText.ts: the one place the bounds live, and
+    // the function parserExtraction asks how much of each document was read (#414). One file in a
+    // slot is the bytes it always was; several are each read under a "DOCUMENT n of m" line.
+    if (input.utilityBillText?.trim()) parts.push(`=== UTILITY_BILL ===\n${slotTextForExtraction("utility_bill", input.utilityBillText).text}`);
+    if (input.meterText?.trim()) parts.push(`=== METER_PHOTO ===\n${slotTextForExtraction("meter_photo", input.meterText).text}`);
+    if (input.structuralLetterText?.trim()) parts.push(`=== STRUCTURAL_LETTER ===\n${slotTextForExtraction("structural_letter", input.structuralLetterText).text}`);
     if (!parts.length) {
       return { provider: "claude", fields: {}, lowConfidenceFields: [], notes: "No document text supplied." };
     }
@@ -2564,6 +2615,44 @@ Return ONLY JSON, no prose: {"pages":[{"page":<n>,"rotate":<the D of the upright
     return Array.isArray(parsed.pages) ? (parsed.pages as Array<{ page: number; rotate: number }>) : [];
   }
 
+  /**
+   * THE DROP DOOR'S ONE CONTENT LOOK (#412, owner ruling 2026-12-02: "Yes, look inside"). A file
+   * its name does not type (a camera-named photo, a scan with no text layer) is shown ONCE, small,
+   * and the answer is one of four words per file: a utility bill, the meter's face, a sealed
+   * letter, or none of these. Before this, such a file was opened by nothing and intake said "bill
+   * missing" over a bill that was on the project.
+   *
+   * RULE 2. This is a look at the customer's own documents AT INTAKE, and it reads no value: the
+   * prompt forbids transcribing anything, the request carries no file name and no document text
+   * (images and "FILE n:" only), and the answer is parsed to the four kinds and nothing else
+   * (intakeLookKindsFromResponse): any other text in it is dropped unread, never stored, never
+   * logged (recordLlmCall keeps tokens, stop reason and latency only). It is NOT the exempt intake
+   * read (modelPayloadScan INTAKE_READ_TASKS): it has no text for the scan to exempt.
+   * Its own route (modelRouting typeIntakeDocuments, effort low): a four-way label, as the page index is.
+   */
+  async typeIntakeDocuments(input: {
+    images: Array<{ base64: string; mimeType: "image/png" | "image/jpeg" | "image/webp" }>;
+  }): Promise<Array<{ index: number; shows: IntakeLookKind }>> {
+    if (!input.images.length) return [];
+    const system = `You sort the files a solar installer dropped for ONE residential job. Each image is one file: a phone photo, a screenshot, or the first page of a scanned PDF. For EACH image say which ONE of these it is:
+
+  utility_bill       a page of the customer's electric utility bill or statement (account summary, charges, usage history)
+  meter_photo        a photograph of the electric utility METER itself: its face, dial, display or nameplate
+  structural_letter  a page of an engineer's letter or structural calculation for the job (letterhead or calculation text, usually with an engineer's seal or signature)
+  none               anything else: a roof, an attic, rafters, a house, a yard, an electrical panel or its inside, a breaker or its label, other equipment, a map or aerial screenshot, a drawing sheet or plan-set page, a permit, a contract, a datasheet, a blank or unreadable image
+
+An electrical panel, a breaker box or a disconnect is NOT the meter: it is none. A drawing sheet with an engineer's stamp is NOT a letter: it is none. When you are not sure, answer none.
+
+Do NOT read out, transcribe or repeat any number, name or address from the images. Answer with the kinds only.
+
+Return ONLY JSON of this shape, no prose, one entry per image in the order shown:
+{"kinds":[{"index":<1 for the first image, 2 for the second, ...>,"shows":"utility_bill|meter_photo|structural_letter|none"}]}`;
+    const user = `The ${input.images.length} image(s) above are files 1 to ${input.images.length} of one job, in order, each labelled with its number. Return the JSON.`;
+    const images = input.images.map((img, i) => ({ label: `FILE ${i + 1}:`, base64: img.base64, mimeType: img.mimeType }));
+    const text = await this.askLong("typeIntakeDocuments", system, user, 3000, undefined, images);
+    return intakeLookKindsFromResponse(text, input.images.length);
+  }
+
   // Shared parser for both text and vision extraction results — captures
   // value, confidence, and evidence (provenance) per field.
   private normalizeExtraction(raw: string, parseFailNote: string): ParserLlmExtraction {
@@ -2573,6 +2662,7 @@ Return ONLY JSON, no prose: {"pages":[{"page":<n>,"rotate":<the D of the upright
       lowConfidenceFields?: string[];
       uncertainties?: unknown;
       conflicts?: unknown;
+      misfiledPlanSets?: unknown;
       notes?: string;
       [FAILED]?: boolean;
     }>(raw, { fields: {}, lowConfidenceFields: [], notes: parseFailNote, [FAILED]: true });
@@ -2618,6 +2708,7 @@ Return ONLY JSON, no prose: {"pages":[{"page":<n>,"rotate":<the D of the upright
       fields[key] = { value: value as ParserExtractedField["value"], confidence, evidence };
     }
     const lowConfidenceFields = Array.isArray(parsed.lowConfidenceFields) ? parsed.lowConfidenceFields.filter((f): f is string => typeof f === "string") : [];
+    const misfiledPlanSets = misfiledPlanSetsFromAnswer(parsed.misfiledPlanSets);
     return {
       provider: "claude",
       fields,
@@ -2625,6 +2716,7 @@ Return ONLY JSON, no prose: {"pages":[{"page":<n>,"rotate":<the D of the upright
       notes: typeof parsed.notes === "string" ? parsed.notes : "",
       uncertainties: normalizeUncertainties(parsed.uncertainties),
       conflicts: normalizeConflicts(parsed.conflicts),
+      ...(misfiledPlanSets.length ? { misfiledPlanSets } : {}),
     };
   }
 

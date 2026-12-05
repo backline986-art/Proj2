@@ -4732,6 +4732,15 @@ export interface ParserLlmExtraction {
   /** Plan-set pages whose TEXT was left out of the text read because the plan text was over the
    *  prompt's character bound (whole pages dropped from the middle, #697). Absent when all fit. */
   planTextPagesNotRead?: number[];
+  /** The bill, meter or letter TEXT the reader was given only part of (its slot's character bound,
+   *  backend/src/slotText.ts): how many characters of how many. Never cut silently (#414): the
+   *  Parser page flags it and the unattended doors keep it with the project. Absent when every
+   *  supplied document was read whole. */
+  documentsPartlyRead?: Array<{ document: "utility_bill" | "meter_photo" | "structural_letter"; charsRead: number; charsTotal: number }>;
+  /** The reader's own word that the text it was handed as a BILL or a LETTER is a full plan set
+   *  (#414): the slot, and which document of that slot (1-based, the "DOCUMENT n of m" order). The
+   *  unattended doors re-type that file and read the job again, once. Absent when it said none. */
+  misfiledPlanSets?: Array<{ slot: "utility_bill" | "structural_letter"; document: number }>;
 }
 
 /** What a plan-set page is, as the page-index read names it (scannedPlanSet.ts chooses the
@@ -4810,6 +4819,10 @@ export interface ParseReviewRecord {
   /** Plan-set pages NOBODY read, each with its reason (over the image-page cap, over the text
    *  bound, text drawn as outlines, a failed render). */
   pagesNotRead: Array<{ page: number; reason: string }>;
+  /** What the DOOR itself did with the files that a person must be told (#414): a document only
+   *  partly read, no plan set among the files, a second plan set left unread, a file re-typed on the
+   *  reader's word. The door's own sentences, never the model's. Absent on older records. */
+  doorNotes?: string[];
 }
 
 export interface ParserExtractionResolution {
@@ -4913,6 +4926,9 @@ export interface ClientResolution {
   explanation: string;
 }
 
+/** What the drop door's content look can say a file is (#412). "none" = none of the three. */
+export type IntakeLookKind = "utility_bill" | "meter_photo" | "structural_letter" | "none";
+
 /**
  * The `/api/parser/llm-extract` response. The extraction is unchanged; the
  * resolution rides along so the parser page can fill its (still required)
@@ -4951,6 +4967,13 @@ export interface LLMProvider {
   orientPlanPages?(input: {
     pages: Array<{ page: number; versions: Array<{ rotate: 0 | 90 | 180 | 270; base64: string; mimeType: "image/png" | "image/jpeg" | "image/webp" }> }>;
   }): Promise<Array<{ page: number; rotate: number }>>;
+  /** THE DROP DOOR'S ONE CONTENT LOOK (#412): what each file its name does not type IS, from one
+   *  small image of it: a utility bill, the meter's face, a sealed letter, or none of these. It
+   *  reads no value and returns kinds only (1-based, in the order sent); a file it does not answer
+   *  for was not checked. Optional: a provider without it (the stub, a test double) looks at nothing. */
+  typeIntakeDocuments?(input: {
+    images: Array<{ base64: string; mimeType: "image/png" | "image/jpeg" | "image/webp" }>;
+  }): Promise<Array<{ index: number; shows: IntakeLookKind }>>;
   /** Vision-based extraction from the actual document images — accurate for account/meter numbers that OCR mangles. */
   extractProjectFieldsFromImages(input: {
     images: { kind: "utility_bill" | "meter_photo" | "plan_page"; base64: string; mimeType: "image/png" | "image/jpeg" | "image/webp" }[];

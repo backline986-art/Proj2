@@ -94,7 +94,10 @@ import { PARSE_REVIEW_KEY, parseReviewFromExtraction, raiseParseReviewItem, type
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import { addAuditLog } from "./audit";
 import { enqueueStageSteps } from "./autoStageSteps";
-import { classifyDoc, extractPdfLayoutText, extractPdfText } from "./batchImport";
+import { classifyDoc, extractPdfLayoutText, extractPdfTextAndPages } from "./batchImport";
+import { planSetEvidence, type PlanSetEvidence } from "./intakeTyping";
+import { joinSlotDocuments } from "./slotText";
+import { isTextlessPdf, modelIntakeLook, type IntakeLook, type LookVerdict } from "./intakeLook";
 import { BRAND } from "./clientUpdates";
 import { clientEmailsOffFor, ensureStatusShareToken, formatProjectAddress, sendEmail, smtpConfigured, statusShareUrl } from "./clientNotifier";
 import { mapEmailText, renderEmail, type EmailContent, type EmailSection } from "./emailLayout";
@@ -141,6 +144,8 @@ export interface IntakeOptions {
   restrictToOrg?: boolean;
   /** Test doors: the model read and the mail send. Production uses extractParserFields / SMTP. */
   extract?: IntakeExtractor;
+  /** The content look for files no name types (#412). Tests pass their own; default the model's. */
+  look?: IntakeLook;
   send?: IntakeSender;
 }
 
@@ -279,6 +284,14 @@ export interface WorkingFile extends EmailIntakeFile {
   content: Buffer;
   kind: string;
   pdfText: string;
+  /** Placed by the box a person put it in: nothing typed later (its pages, its name, the reader's
+   *  word) moves it. */
+  boxed?: boolean;
+  /** A PDF's own evidence of being a plan set (intakeTyping.planSetEvidence). Absent on an image. */
+  planEvidence?: PlanSetEvidence;
+  /** What the content look said of a file its name did not type, or why it was not looked at (#412).
+   *  Absent on a file that needed no look (boxed, named, a text PDF). */
+  looked?: LookVerdict;
 }
 
 /** One file handed to the per-job pipeline: an email's attachment, a file in one job folder of
@@ -315,14 +328,16 @@ function realAttachments(parsed: ParsedMail): Attachment[] {
   return (parsed.attachments ?? []).filter((a) => !(a.related || (a.contentDisposition === "inline" && a.cid && /^image\//i.test(a.contentType || ""))));
 }
 
-async function pdfTextOf(content: Buffer): Promise<string> {
+/** A PDF's text (as extractPdfText gives it) and each page's own text, from one parse. */
+async function pdfTextOf(content: Buffer): Promise<{ text: string; pages: string[] }> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "email-intake-"));
   try {
     const file = path.join(dir, "doc.pdf");
     fs.writeFileSync(file, content);
-    return await extractPdfText(file, INTAKE_PDF_MAX_PAGES);
+    const { text, pages } = await extractPdfTextAndPages(file, INTAKE_PDF_MAX_PAGES);
+    return { text, pages };
   } catch {
-    return ""; // an encrypted or broken PDF reads as a scan: kept, never parsed
+    return { text: "", pages: [] }; // an encrypted or broken PDF reads as a scan: kept, never parsed
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -368,9 +383,16 @@ export function intakeFileRefusal(a: IntakeJobFile, i: number): string | undefin
   return undefined;
 }
 
-/** Sniff, refuse what no slot can take, read each PDF's text, and give every usable file a slot. */
-async function sortAttachments(attachments: IntakeJobFile[]): Promise<WorkingFile[]> {
+/** The job's files, each with its slot, and what the door did with them that a person must be told
+ *  (a second plan set left unread): lines for the parse-review record, never a reason to stop. */
+export interface SortedFiles { files: WorkingFile[]; notes: string[] }
+
+/** Sniff, refuse what no slot can take, read each PDF's text, and give every usable file a slot.
+ *  `look` is the content look for the files no name types (#412); without one nothing looks inside,
+ *  and those files are marked NOT CHECKED rather than left to read as "no bill here". */
+export async function sortAttachments(attachments: IntakeJobFile[], look?: IntakeLook): Promise<SortedFiles> {
   const files: WorkingFile[] = [];
+  const notes: string[] = [];
   for (const [i, a] of attachments.entries()) {
     const name = (a.filename || `attachment-${i + 1}`).trim().slice(0, 200);
     const content = Buffer.isBuffer(a.content) ? a.content : Buffer.from(a.content ?? []);
@@ -378,29 +400,123 @@ async function sortAttachments(attachments: IntakeJobFile[]): Promise<WorkingFil
     const f: WorkingFile = { name, size: content.length, content, kind, pdfText: "" };
     const refused = intakeFileRefusal(a, i);
     if (refused) f.refused = refused;
-    else if (kind === "pdf") f.pdfText = await pdfTextOf(content);
+    else if (kind === "pdf") {
+      const read = await pdfTextOf(content);
+      f.pdfText = read.text;
+      f.planEvidence = planSetEvidence(read.pages);
+    }
     // The box the client put it in IS its slot: no guess from the name overrides a person's choice.
-    if (!f.refused && a.slot) f.docType = a.slot;
+    if (!f.refused && a.slot) { f.docType = a.slot; f.boxed = true; }
     files.push(f);
   }
   const usable = files.filter((f) => !f.refused);
   const base = (f: WorkingFile) => path.basename(f.name, path.extname(f.name));
+  // A PLAN SET IS KNOWN BY ITS OWN PAGES, BEFORE ANY NAME OR PHRASE IS READ (#414). A set named
+  // "…Stamped_Plans.pdf" went to the letter slot on its name, and a set whose cover prints "METER
+  // NUMBER" went to the bill slot on that phrase (7 of 19 real sets, whatever the name), and the
+  // whole plan read was lost with nothing said. A PDF holding a set's core (its sheet index, or a
+  // one-line and a site plan among its sheets) takes none of the name rules below.
+  const drawn = new Set(usable.filter((f) => !f.docType && f.kind === "pdf" && f.planEvidence?.isPlanSet));
   for (const f of usable) {
-    if (f.docType) continue; // placed by its box
+    if (f.docType || drawn.has(f)) continue; // placed by its box, or a plan set by its own pages
     if (/meter/i.test(base(f)) && !/bill|statement/i.test(base(f))) f.docType = "meter_photo";
     else if (f.kind === "pdf" ? classifyDoc(f.name, f.pdfText) === "utility_bill" : /bill|statement|invoice|account/i.test(base(f))) f.docType = "utility_bill";
     else if (f.kind === "pdf" && /struct|engineer|stamp|letter|calc/i.test(base(f))) f.docType = "structural_letter";
   }
-  // THE PLAN SET is the PDF with the most text among those not yet placed (a scan has none: then
-  // the largest one). Every other PDF is kept as "other"; an image nobody named stays a "photo" —
-  // guessing a photo is the bill would hand a meter shot to the bill reader.
-  const pdfs = usable.filter((f) => f.kind === "pdf" && !f.docType);
+  // THE CONTENT LOOK (#412): a file no rule above could type — a photo with a camera's name, a PDF
+  // with no text layer and no telling name — is looked at once, and only such a file: a boxed file,
+  // a named one and a text PDF never reach it. It answers bill / meter face / sealed letter / none
+  // of these; "none" and "not checked" leave the file exactly where it was going (a photo; a PDF
+  // still in the running for the plan set below).
+  const unnamed = usable.filter((f) => !f.docType && !drawn.has(f) && (f.kind !== "pdf" || isTextlessPdf(f.kind, f.pdfText)));
+  if (unnamed.length) {
+    const verdicts = look ? await look(unnamed.map((f) => ({ kind: f.kind, content: f.content }))) : [];
+    unnamed.forEach((f, i) => {
+      const v: LookVerdict = verdicts[i] ?? { checked: false, why: "nothing looked inside" };
+      f.looked = v;
+      if (!v.checked || v.shows === "none") return;
+      if (v.shows === "structural_letter" && f.kind !== "pdf") {
+        // The letter slot takes a PDF (slotRefusal): a photo of a letter is said, and stays a photo.
+        notes.push(`"${f.name}" looks like an engineer's letter, but a letter must be a PDF: it was kept as a photo. Ask for the PDF.`);
+        return;
+      }
+      f.docType = v.shows;
+    });
+    const unchecked = unnamed.filter((f) => f.looked && !f.looked.checked);
+    const byWhy = new Map<string, string[]>();
+    for (const f of unchecked) { const why = f.looked && !f.looked.checked ? f.looked.why : ""; byWhy.set(why, [...(byWhy.get(why) ?? []), f.name]); }
+    for (const [why, names] of byWhy) {
+      notes.push(`NOT CHECKED for being a bill, a meter photo or a letter (${why}): ${names.slice(0, 6).map((n) => `"${n}"`).join(", ")}${names.length > 6 ? ` and ${names.length - 6} more` : ""}. Open ${names.length === 1 ? "it" : "them"} and set the type under Documents.`);
+    }
+  }
+  // THE PLAN SET is the PDF its own pages say is one. Of several (a set and its stamped copy), the
+  // one with the most plan sheets, then the most text: the rest are kept as "other" and SAID, since
+  // which of two sets ships is a person's call. With none, it is as before: the PDF with the most
+  // text among those not yet placed (a scan has none: then the largest one). Every other PDF is kept
+  // as "other"; an image nobody named stays a "photo" — guessing a photo is the bill would hand a
+  // meter shot to the bill reader.
+  const mostText = (a: WorkingFile, b: WorkingFile) => b.pdfText.length - a.pdfText.length || b.size - a.size;
+  const pdfs = usable.filter((f) => f.kind === "pdf" && !f.docType && !drawn.has(f));
+  // ONE LOOK NEVER TAKES AWAY THE JOB'S ONLY PLAN SET (#412). A scan with no text layer that the look
+  // read as a bill or a letter was, before the look, the job's plan set when no other PDF could be
+  // (the largest unplaced PDF), so everything that looks for the plan set (the split, the reviewer's
+  // vision checks, the plan-set-absent gate) found it. The look sees its first page only, so with no
+  // other candidate the scan stays the plan set, and the look's word is SAID for a person.
+  const lookTyped = usable.filter((f) => f.kind === "pdf" && f.looked?.checked && f.docType && f.docType !== "plan_set" && !f.boxed);
+  const kept = !usable.some((f) => f.docType === "plan_set") && !drawn.size && !pdfs.length
+    ? [...lookTyped].sort(mostText)[0] : undefined;
+  if (kept) {
+    const said = kept.docType === "utility_bill" ? "a utility bill" : kept.docType === "meter_photo" ? "a meter photo" : "an engineer's letter";
+    kept.docType = undefined;
+    pdfs.push(kept);
+    notes.push(`"${kept.name}" has no text layer and its first page looks like ${said}, but it is the only file that can be this job's plan set, so it was kept as the plan set. If it is not the plan set, set its type under Documents and upload the plan set.`);
+  }
   const plan = usable.some((f) => f.docType === "plan_set") ? undefined // a client named their plan set
-    : pdfs.sort((a, b) => b.pdfText.length - a.pdfText.length || b.size - a.size)[0];
+    : [...drawn].sort((a, b) => (b.planEvidence?.sheetPages ?? 0) - (a.planEvidence?.sheetPages ?? 0) || mostText(a, b))[0] ?? pdfs.sort(mostText)[0];
   if (plan) plan.docType = "plan_set";
+  const read = usable.find((f) => f.docType === "plan_set");
+  for (const f of drawn) {
+    if (f === plan) continue;
+    notes.push(`A second plan set is among the files ("${f.name}"). It was kept on the job but NOT read: the plan set that was read is "${read?.name ?? ""}". If the wrong one was read, set each file's type under Documents.`);
+  }
   for (const f of usable) if (!f.docType) f.docType = f.kind === "pdf" ? "other" : "photo";
-  return files;
+  return { files, notes };
 }
+
+/**
+ * THE READER SAYS A SLOT HOLDS A PLAN SET (#414). A set whose pages the door could not tell (sheet
+ * names it does not know, a thin text layer) can still go to the letter or bill slot on its file
+ * name; the model reading that slot then wrote "this is a full plan set" in its notes and nothing
+ * acted on it. It now says so as data (misfiledPlanSets), and the file is re-typed: the plan set
+ * when the job has none, else kept as "other" (two plan sets: which ships is a person's call).
+ * Returns whether anything moved, so the caller reads the job again, ONCE. A file a person put in a
+ * box is never moved, and only a PDF can be a plan set.
+ */
+function retypeOnTheReadersWord(usable: WorkingFile[], said: ParserExtractionResponse["misfiledPlanSets"], notes: string[]): boolean {
+  const moved: WorkingFile[] = [];
+  for (const m of said ?? []) {
+    // The slot's documents as joinSlotDocuments numbered them: its files that have text, in order.
+    const f = usable.filter((x) => x.docType === m.slot && x.pdfText.trim())[m.document - 1];
+    if (f && f.kind === "pdf" && !f.boxed && !moved.includes(f)) moved.push(f);
+  }
+  if (!moved.length) return false;
+  const best = usable.some((f) => f.docType === "plan_set") ? undefined
+    : [...moved].sort((a, b) => b.pdfText.length - a.pdfText.length || b.size - a.size)[0];
+  for (const f of moved) {
+    const was = f.docType === "utility_bill" ? "a utility bill" : "a structural letter";
+    if (f === best) {
+      f.docType = "plan_set";
+      notes.push(`"${f.name}" was first typed ${was}. The reader said its content is a plan set, so it was re-typed as the plan set and the job was read again.`);
+    } else {
+      f.docType = "other";
+      notes.push(`"${f.name}" was first typed ${was}. The reader said its content is a plan set. This job already has a plan set, so the file was kept as "other" and left out of the second read: set each file's type under Documents if the wrong one was read.`);
+    }
+  }
+  return true;
+}
+
+/** Said when a job is created with no plan set among its files (#414): never a silent empty read. */
+export const NO_PLAN_SET_NOTE = "No plan set is among this job's files: nothing was read as a plan set. Upload the plan set under Documents.";
 
 // ---------------------------------------------------------------------------
 // The parse → project payload.
@@ -794,6 +910,11 @@ export function modelIntakeExtractor(db: AppDb, llm?: LLMProvider): IntakeExtrac
 }
 
 const MISSING_DOCS: Array<[string, string]> = [["plan_set", "The plan set (PDF)"], ["utility_bill", "The customer's utility bill (PDF or photo)"]];
+/** The bill line when no bill was typed AND some files could not be looked inside (#412): an unread
+ *  file is never worded as a missing bill. */
+export function billNotCheckedLabel(notChecked: number): string {
+  return `The customer's utility bill (PDF or photo): ${notChecked} file${notChecked === 1 ? "" : "s"} in this job could not be checked for being the bill`;
+}
 const IDENTITY_FIELDS: Array<[keyof ProjectRecord, string]> = [
   ["homeownerName", "Homeowner name"], ["utility", "Utility"], ["ahj", "Permitting jurisdiction (AHJ)"], ["systemSizeDcKw", "System size (DC kW)"],
 ];
@@ -862,26 +983,38 @@ export async function placeIntakeJob(db: AppDb, input: {
   /** The projects the message says it answers (answeredProjectIds, #540): candidates only, each
    *  held here to this client and its org. */
   answersProjectIds?: string[];
+  /** The content look for files no name types (#412). Default: the model's (intakeLook.modelIntakeLook). */
+  look?: IntakeLook;
 }): Promise<IntakeJobPlacement> {
   const { client } = input;
   const orgId = client.org_id || DEFAULT_ORG_ID;
-  const files = await sortAttachments(input.files);
+  const { files, notes: doorNotes } = await sortAttachments(input.files, input.look ?? modelIntakeLook());
   const usable = files.filter((f) => !f.refused);
   if (!usable.length) return { outcome: "unsorted", reason: "no_usable_attachments", files };
 
   // THE PARSE: the documents' own text only — never the email body (rule 2).
-  const textOf = (docType: string) => usable.find((f) => f.docType === docType)?.pdfText ?? "";
-  // The plan set goes to the model page-marked and in READING ORDER (planLayoutTextOf): rows as the
-  // sheet is displayed, whatever its rotation and whatever order the drawing tool wrote its text in.
-  const planFile = usable.find((f) => f.docType === "plan_set" && f.kind === "pdf");
-  const planLayout = planFile && planFile.pdfText.trim() ? await planLayoutTextOf(planFile.content) : null;
-  const texts = { planText: planLayout ? planLayout.text : textOf("plan_set"), utilityBillText: textOf("utility_bill"), structuralLetterText: textOf("structural_letter") };
-  let extraction: ParserExtractionResponse | null = null;
-  if (texts.planText.trim() || texts.utilityBillText.trim() || texts.structuralLetterText.trim()) {
-    // The plan set's own bytes ride beside the text: its image-only pages (datasheets pasted in as
-    // pictures) are read by vision and merged under the text read, exactly as the Parser page does.
-    extraction = await (input.extract ?? modelIntakeExtractor(db))(texts, orgId, planFile && texts.planText.trim() ? { planSetPdf: planFile.content } : undefined);
-  }
+  // EVERY file of a type is read, not just the first (#414): two letters in one folder go to the
+  // reader as "DOCUMENT 1 of 2" and "DOCUMENT 2 of 2" of the one slot (slotText.joinSlotDocuments).
+  const slotText = (docType: string) => joinSlotDocuments(usable.filter((f) => f.docType === docType).map((f) => f.pdfText));
+  const readJob = async () => {
+    // The plan set goes to the model page-marked and in READING ORDER (planLayoutTextOf): rows as the
+    // sheet is displayed, whatever its rotation and whatever order the drawing tool wrote its text in.
+    const plan = usable.find((f) => f.docType === "plan_set" && f.kind === "pdf");
+    const layout = plan && plan.pdfText.trim() ? await planLayoutTextOf(plan.content) : null;
+    const texts = { planText: layout ? layout.text : usable.find((f) => f.docType === "plan_set")?.pdfText ?? "", utilityBillText: slotText("utility_bill"), structuralLetterText: slotText("structural_letter") };
+    let read: ParserExtractionResponse | null = null;
+    if (texts.planText.trim() || texts.utilityBillText.trim() || texts.structuralLetterText.trim()) {
+      // The plan set's own bytes ride beside the text: its image-only pages (datasheets pasted in as
+      // pictures) are read by vision and merged under the text read, exactly as the Parser page does.
+      read = await (input.extract ?? modelIntakeExtractor(db))(texts, orgId, plan && texts.planText.trim() ? { planSetPdf: plan.content } : undefined);
+    }
+    return { layout, read };
+  };
+  let { layout: planLayout, read: extraction } = await readJob();
+  // The reader's own word that a bill or letter slot holds a plan set re-types the file and reads the
+  // job again, ONCE: the second read's word is not asked, so this cannot loop.
+  if (retypeOnTheReadersWord(usable, extraction?.misfiledPlanSets, doorNotes)) ({ layout: planLayout, read: extraction } = await readJob());
+  if (!usable.some((f) => f.docType === "plan_set")) doorNotes.push(NO_PLAN_SET_NOTE);
   const resolution = extraction?.clientResolution;
   if (resolution?.decision === "auto_assign" && resolution.clientId && resolution.clientId !== client.id
     && !input.otherLicenceVouched) {
@@ -897,7 +1030,7 @@ export async function placeIntakeJob(db: AppDb, input: {
     ? Array.from({ length: planLayout.pageCount - planLayout.pagesRead }, (_, i) => planLayout.pagesRead + 1 + i).filter((p) => !visionRead.has(p))
       .map((page) => ({ page, reason: `past the first ${planLayout.pagesRead} pages; text not read` }))
     : [];
-  const parseReview = parseReviewFromExtraction(input.source, extraction, uncertain, payload, pastCap);
+  const parseReview = parseReviewFromExtraction(input.source, extraction, uncertain, payload, pastCap, doorNotes);
   if (parseReview) payload[PARSE_REVIEW_KEY] = parseReview;
   const probe = normalizeProject("probe", payload);
 
@@ -937,10 +1070,13 @@ export async function placeIntakeJob(db: AppDb, input: {
   try { enqueueStageSteps(db, projectId); } catch { /* the chain is a convenience, not the intake */ }
 
   const project = getProjectDetail(db, projectId).project;
+  // "BILL MISSING" IS ONLY SAID AFTER THE LOOK (#412): with files nothing could look inside, the
+  // line says those were not checked, never that the bill is not here.
+  const notChecked = usable.filter((f) => f.looked && !f.looked.checked).length;
   const docTypes = new Set(db.query<Row>("SELECT doc_type FROM project_documents WHERE project_id = ?", [projectId]).map((d) => text(d.doc_type)));
   const missing = [
     ...IDENTITY_FIELDS.filter(([k]) => project[k] == null || String(project[k]).trim() === "").map(([, label]) => label),
-    ...MISSING_DOCS.filter(([t]) => !docTypes.has(t)).map(([, label]) => label),
+    ...MISSING_DOCS.filter(([t]) => !docTypes.has(t)).map(([t, label]) => (t === "utility_bill" && notChecked ? billNotCheckedLabel(notChecked) : label)),
   ];
   const refused = files.filter((f) => f.refused).map(({ name, size, refused: why }) => ({ name, size, refused: why }));
   return { outcome: existingId ? "attached" : "created", projectId, project, files, extraction, unsure, missing, refused, viaReply };
@@ -1014,7 +1150,7 @@ async function processOne(db: AppDb, raw: Buffer, opts: IntakeOptions, result: E
   }
 
   const placed = await placeIntakeJob(db, {
-    client, files: attachments, extract: opts.extract, uploadedBy: rerun ? rerun.by : ACTOR, source: "email_intake",
+    client, files: attachments, extract: opts.extract, look: opts.look, uploadedBy: rerun ? rerun.by : ACTOR, source: "email_intake",
     otherLicenceVouched: rerun?.overridden === "plan_set_names_another_client",
     answersProjectIds: answeredProjectIds(parsed),
   });

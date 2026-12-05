@@ -7,6 +7,7 @@ import type { EvidenceTopic } from "./projectEvidence";
 import { extractPdfPages } from "./batchImport";
 import { text as s } from "./json";
 import { pdfjsDocumentOptions } from "./pdfjsOptions";
+import { DOC_TYPE_ALIASES } from "./projectDocuments";
 import { isOutlinedPdfjsPage, OUTLINED_TEXT_WHY, type OperatorListLike } from "./outlinedTextPages";
 import { paintMaskRegions, planSecretMask, VisionPageWithheldError, type MaskAnnotation, type MaskRegion, type MaskTextItem, type PdfQuad, type SecretMaskPlan } from "./visionPageMask";
 
@@ -52,8 +53,15 @@ async function getPdfjs(): Promise<PdfjsRenderModule> {
 }
 
 
-// Find the best plan-set PDF for a project: the full plan set first, then a
-// standalone SLD, the permit application, then any stored PDF. Path or null.
+// Find the best plan-set PDF for a project: the full plan set first (under any name it is filed as),
+// then a standalone SLD, the permit application, the issued permit. Path, or null: NO PLAN SET.
+//
+// NEVER "ANY STORED PDF" (#414). The ladder used to end on the newest PDF of any type, so a project
+// whose plan set was typed as a letter or a bill had its reviewer vision checks, its evidence crops
+// and its gate identity (reviewerVision.planSetIdentity) run on the structural letter: 13 vision
+// calls on one real job inspected the wrong document and answered about it. With no plan document
+// the answer is null, and every caller already treats null as "no plan set": no vision pass, no
+// crop, identity "none".
 export function findPlanSetPdf(db: AppDb, projectId: string): string | null {
   const rows = db.query<Record<string, unknown>>(
     "SELECT doc_type, stored_path, content_type, original_filename FROM project_documents WHERE project_id = ? ORDER BY uploaded_at DESC",
@@ -76,7 +84,10 @@ export function findPlanSetPdf(db: AppDb, projectId: string): string | null {
   // electrical 3-line. The full plan set is a superset of every split; page
   // selection narrows within it. "sld" stays as the fallback for the project whose
   // ONLY document is a standalone SLD upload.
-  return byType("plan_set") || byType("sld") || byType("permit_application") || byType("issued_permit") || (rows.find(isPdf) ? s(rows.find(isPdf)!.stored_path) : null);
+  // The names a plan set is filed under (projectDocuments.DOC_TYPE_ALIASES.plan_set: the one list)
+  // count as the plan set here too; before, such a set was only ever found by the any-PDF rung.
+  const planSet = ["plan_set", ...DOC_TYPE_ALIASES.plan_set].map(byType).find(Boolean);
+  return planSet || byType("sld") || byType("permit_application") || byType("issued_permit") || null;
 }
 
 // Find a stored document by its doc_type (e.g. "meter_photo", "utility_bill").

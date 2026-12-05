@@ -113,6 +113,17 @@ export async function extractPdfPagesCounted(filePath: string, maxPages = 60): P
   return { pages, pageCount: Math.max(meta.pageCount, pages.length) };
 }
 
+/** extractPdfText AND extractPdfPagesCounted from ONE parse of the file: the document's text exactly
+ *  as extractPdfText gives it, beside each page's own text and the document's page count. For a
+ *  door that must judge what a file IS from its pages before it reads it (#414): a second parse of
+ *  a 40-page plan set would cost the drop seconds per file for the same bytes. */
+export async function extractPdfTextAndPages(filePath: string, maxPages = 60): Promise<{ text: string; pages: string[]; pageCount: number }> {
+  const meta = { pageCount: 0 };
+  const raw = await withPdfPages(filePath, maxPages, onePageLine, meta);
+  const tidy = (s: string) => s.replace(/\s{3,}/g, "  ").trim();
+  return { text: tidy(raw.join("\n")), pages: raw.map(tidy), pageCount: Math.max(meta.pageCount, raw.length) };
+}
+
 // THE PAGE'S OWN LINES, for a reader that reasons about "the same line" (#260). pdf.js marks the
 // item that ends a line (`hasEOL`, from its own position test); that boundary is "\n", every other
 // boundary the " " it always was, so text within a line is what onePageLine gives. OPT-IN: a reader

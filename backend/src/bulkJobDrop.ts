@@ -40,6 +40,7 @@ import { addAuditLog } from "./audit";
 import { batchUploadRoot, extractZipToWorkdir, folderScanJobAllowed, folderWithinRoot, mayScanFolder, zipNamesManifest } from "./batchZip";
 import { HttpError } from "./httpError";
 import { intakeClientInOrg, placeIntakeJob, type IntakeClient, type IntakeExtractor } from "./emailIntake";
+import type { IntakeLook } from "./intakeLook";
 import { enqueueJob, type JobRecord } from "./jobQueue";
 import { assignDroppedJob } from "./jobAssignee";
 import { text } from "./json";
@@ -253,7 +254,7 @@ export function setBulkDropExtractorForTests(fn: IntakeExtractor | null): void {
 
 /** Run one job folder through the per-job pipeline. Throws (the queue retries, then fails it) only
  *  when the folder could not be read at all or the pipeline itself broke. */
-export async function runBulkJobFolder(db: AppDb, job: Pick<JobRecord, "id" | "orgId" | "payload">, opts: { extract?: IntakeExtractor } = {}): Promise<FolderJobResult> {
+export async function runBulkJobFolder(db: AppDb, job: Pick<JobRecord, "id" | "orgId" | "payload">, opts: { extract?: IntakeExtractor; look?: IntakeLook } = {}): Promise<FolderJobResult> {
   const p = job.payload as { batchId?: unknown; folder?: unknown; folderPath?: unknown; clientId?: unknown; startedBy?: unknown; assignUserId?: unknown };
   const batchId = text(p.batchId);
   const folder = text(p.folder);
@@ -267,7 +268,7 @@ export async function runBulkJobFolder(db: AppDb, job: Pick<JobRecord, "id" | "o
   }
   const files = folderFiles(folderPath).map((f) => ({ filename: path.basename(f), content: fs.readFileSync(f) }));
   const by = text(p.startedBy) || ACTOR;
-  const placed = await placeIntakeJob(db, { client, files, extract: opts.extract ?? extractSeam ?? undefined, uploadedBy: by, source: "bulk_drop" });
+  const placed = await placeIntakeJob(db, { client, files, extract: opts.extract ?? extractSeam ?? undefined, look: opts.look, uploadedBy: by, source: "bulk_drop" });
   const fileViews: EmailIntakeFile[] = placed.files.map(({ name, size, docType, refused }) => ({ name, size, ...(refused ? { refused } : { docType }) }));
   if (placed.outcome === "unsorted") {
     logger.info("bulk-drop", `folder unsorted: ${placed.reason}`, { batchId, files: files.length });
