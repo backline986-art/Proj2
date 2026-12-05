@@ -33,6 +33,12 @@ const { openDatabase } = await import("../src/db");
 const { createClient } = await import("../src/clients");
 const { saveProjectDocument } = await import("../src/projectDocuments");
 const repo = await import("../src/repository");
+// #510 S2: the vehicles here (a service-rating conflict, a structural design-criteria conflict, a DC-size
+// mismatch) are reading-quality rows the live check policy reads as warnings (a conflict does not say
+// which side is wrong). This suite pins WHICH filing a reviewer blocker holds (gateScope), so the policy
+// is set aside (the strict direction: S2 only lowers).
+process.env.AUTOPILOT_TEST_SEAMS = "1";
+repo.setCheckPolicyLiveForTests(false);
 const gate = await import("../src/pvWorksheetGate");
 const { reviewerBlockerList } = await import("../src/nextStep");
 

@@ -29,6 +29,10 @@ delete process.env.ANTHROPIC_API_KEY;
 
 const { openDatabase } = await import("../src/db");
 const repo = await import("../src/repository");
+// #510 S2: this suite pins which findings a job's scope keeps; its vehicles include absence and calc-missing blockers the live
+// check policy now reads as warnings. The policy is set aside (the strict direction: S2 only lowers).
+process.env.AUTOPILOT_TEST_SEAMS = "1";
+repo.setCheckPolicyLiveForTests(false);
 const { buildReviewerReport } = await import("../src/reviewerEngine");
 const { setPersonJobScope } = await import("../src/jobScope");
 const { documentInventory } = await import("../src/requiredDocuments");

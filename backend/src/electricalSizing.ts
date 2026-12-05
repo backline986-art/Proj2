@@ -22,7 +22,7 @@
 // Every message prints the arithmetic so a reviewer can redo it by hand. Every finding id here is
 // in reviewerVision's MEASURED_FINDING_IDS: a picture of the SLD says the calc is on the sheet,
 // never that it passes.
-import type { CodeReference, ElectricalSizingInput, ElectricalSizingInputKey, ProjectRecord, ReviewerFinding } from "../../shared/src/types";
+import type { CodeReference, ElectricalSizingInput, ElectricalSizingInputKey, PolicyFindingFacts, ProjectRecord, ReviewerFinding } from "../../shared/src/types";
 import { sheetTextSources, type DesignTextSource } from "./designCriteria";
 import { dcDcConverterEvidence, essOutputCurrent, nextStandardOcpd, table6907AFactor } from "./iowaPvWorksheet";
 import { batteryStatus } from "./batteryServiceFeeder";
@@ -222,21 +222,57 @@ function withheldNumber(project: ProjectRecord, key: string): number | null {
 function statedValues(project: ProjectRecord, sheetText: string, key: ElectricalSizingInputKey): number[] {
   // THE PV OUTPUT OCPD IS STATED BY METHOD (#415): on a supply-side / feeder tap the PV disconnect's
   // fuses are the device the sheets state; "30A/2P PV BREAKER" (the pole count between) is stated too.
+  // A PV INVERTER'S OUTPUT CURRENT is never read off a line that names the battery (#510 S2): the
+  // generic "MAX CONTINUOUS OUTPUT CURRENT" label also heads the ESS inverter's own current, and since
+  // a differing stated value now makes the input a conflict, the battery's 48 A must not read as a
+  // second value for the micros' 1.21 A. The ESS current is its own input (essOnBus).
+  const pvOutput = key === "invOutputW" || key === "pvMicroOutputW";
+  const text = pvOutput ? sheetText.split(/[\n;]|\.(?=\s|$)/).filter((seg) => !ESS_SEGMENT.test(seg)).join(". ") : sheetText;
   return [
-    ...(READERS[key]?.(sheetText) ?? []),
+    ...(READERS[key]?.(text) ?? []),
     ...(key === "pvBreaker" ? statedPvOcpdAmps(sheetText, interconnectionKind(`${project.interconnectionMethod ?? ""}\n${String(project.parserSnapshot?.interco ?? "")}`)) : []),
   ];
 }
 
+// #510 S2, NO DIFFERING STATED VALUE: the parser's value is document-stated only when the sheets
+// state it AND no sheet states a different value under the same label. Before, ANY matching stated
+// value confirmed it, so a set printing "BUS RATING 200A" on one sheet and "BUS RATING 225A" on
+// another read as a stated 200 A bus and could block. A conflict is for a person: the check runs on
+// the parser's value and only warns. The readers that state the value (the parse, the sheet text
+// under its label) go with it for the check policy's two-reader test (checkPolicy R9).
 function readInput(project: ProjectRecord, sheetText: string, key: ElectricalSizingInputKey): ElectricalSizingInput | null {
   const parsed = snapshotNumber(project, key);
   const stated = statedValues(project, sheetText, key);
-  if (parsed != null) return { key, value: parsed, documentStated: stated.some((v) => same(v, parsed)) };
+  if (parsed != null) {
+    const matches = stated.some((v) => same(v, parsed));
+    const conflict = stated.some((v) => !same(v, parsed));
+    return {
+      key, value: parsed, documentStated: matches && !conflict, ...(conflict ? { conflict: true } : {}),
+      readers: matches && !conflict ? ["parser", "sheet"] : ["parser"],
+    };
+  }
   const distinct = [...new Set(stated)];
-  if (distinct.length === 1) return { key, value: distinct[0], documentStated: true };
+  if (distinct.length === 1) return { key, value: distinct[0], documentStated: true, readers: ["sheet"] };
   if (distinct.length > 1) return null;
   const withheld = withheldNumber(project, key);
-  return withheld != null ? { key, value: withheld, documentStated: false, unconfirmed: true } : null;
+  return withheld != null ? { key, value: withheld, documentStated: false, unconfirmed: true, readers: ["withheld"] } : null;
+}
+
+/** #510 S2: a sizing finding's own facts for the check policy: a violation of the arithmetic, each
+ *  input with the readers that state it and whether a sheet states another value. */
+function sizingFacts(inputs: ElectricalSizingInput[]): PolicyFindingFacts {
+  return {
+    outcome: "violated",
+    readings: [
+      { reader: "parser" as const, agrees: inputs.some((i) => (i.readers ?? []).includes("parser")) },
+      { reader: "sheet" as const, agrees: inputs.every((i) => i.documentStated) },
+    ].filter((r) => r.agrees),
+    inputs: inputs.map((i) => ({
+      key: i.key,
+      readers: i.readers ?? (i.documentStated ? ["sheet"] : i.unconfirmed ? ["withheld"] : ["parser"]),
+      ...(i.conflict ? { conflict: true } : {}),
+    })),
+  };
 }
 
 /**
@@ -353,7 +389,10 @@ function outputCurrent(project: ProjectRecord, sheetText: string, micro: boolean
     const model = String(project.parserSnapshot?.[micro ? "pvMicroModel" : "invModel"] ?? "").trim().split(/\s+/)[0] ?? "";
     const escaped = model.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const qtyStated = escaped.length >= 3 && new RegExp(String.raw`(?:\(\s*${qty}\s*\)|\b${qty}\s*(?:X\b|PCS\b)?)\s*(?:NEW\s+)?(?:[A-Z][\w.&-]*\s+){0,2}${escaped}`, "i").test(sheetText);
-    inputs.push({ key: qtyKey, value: qty, documentStated: qtyStated, ...(qtyWithheld != null && !qtyStated ? { unconfirmed: true } : {}) });
+    inputs.push({
+      key: qtyKey, value: qty, documentStated: qtyStated, ...(qtyWithheld != null && !qtyStated ? { unconfirmed: true } : {}),
+      readers: [...(qtyParsed != null ? ["parser" as const] : qtyWithheld != null ? ["withheld" as const] : []), ...(qtyStated ? ["sheet" as const] : [])],
+    });
   }
   const calc = qty === 1 ? `${fmt(unit.value)} A${tag(unit)}` : `${qty}${tag(inputs[1])} x ${fmt(unit.value)} A${tag(unit)} = ${fmt(amps)} A`;
   return { amps, inputs, calc };
@@ -403,7 +442,7 @@ function essOnBus(project: ProjectRecord, sheetText: string, micro: boolean): Es
   const kw = snapshotNumber(project, "batteryOutputKw");
   const statedAmps = [...sheetText.matchAll(ESS_AMPS)].some((m) => same(Number(m[1]), ess.amps));
   const statedKw = !str("iaPvEssOutputA") && kw != null && [...sheetText.matchAll(ESS_KW)].some((m) => same(Number(m[1]), kw));
-  return { kind: "added", input: { key: "essOutputA", value: ess.amps, documentStated: statedAmps || statedKw }, source: ess.source };
+  return { kind: "added", input: { key: "essOutputA", value: ess.amps, documentStated: statedAmps || statedKw, readers: statedAmps || statedKw ? ["parser", "sheet"] : ["parser"] }, source: ess.source };
 }
 
 export function evaluateElectricalSizingFindings(project: ProjectRecord, opts: ElectricalSizingOptions = {}): ReviewerFinding[] {
@@ -493,7 +532,7 @@ export function evaluateElectricalSizingFindings(project: ProjectRecord, opts: E
             : " Measured on the PV breaker rating because the inverter output current is not stated; 125 percent of that current is the 2017+ NEC test and may pass.";
         out.push(finding({
           id: "city.elec.sizing-busbar-120",
-          severity: severityOf(used),
+          severity: severityOf(used), policyFacts: sizingFacts(used),
           // "Load-side" in the title maps the finding to the SLD topic (reviewerEngine.topicForFinding),
           // so the report keeps the one-line's crop slot the retired load-side-over-120 carried. The
           // id is in MEASURED_FINDING_IDS, so vision still never relaxes it.
@@ -522,7 +561,10 @@ export function evaluateElectricalSizingFindings(project: ProjectRecord, opts: E
   const conductor = conductorRaw ? parseConductor(conductorRaw) : null;
   const conductorInput = (c: ParsedConductor): ElectricalSizingInput => {
     const documentStated = conductorStatedAsOutputCircuit(c, sheetText);
-    return { key: "acConductor", value: 0, documentStated, ...(conductorWithheld && !documentStated ? { unconfirmed: true } : {}) };
+    return {
+      key: "acConductor", value: 0, documentStated, ...(conductorWithheld && !documentStated ? { unconfirmed: true } : {}),
+      readers: [conductorWithheld ? "withheld" as const : "parser" as const, ...(documentStated ? ["sheet" as const] : [])],
+    };
   };
   const pvInverter = micro || stringInverter;
   const ocpdCheck = { ruleId: "city.elec.sizing-ocpd-under-125", category: "electrical" as const, title: "Inverter output OCPD at least 125 percent of the output current (690.9(B))", codeReferences: [cite("NEC", ocpdRef)], ruleBasis: necBasis(ocpdRef) };
@@ -542,7 +584,7 @@ export function evaluateElectricalSizingFindings(project: ProjectRecord, opts: E
       const used = [breaker, ...current.inputs];
       out.push(finding({
         id: "city.elec.sizing-ocpd-under-125",
-        severity: severityOf(used),
+        severity: severityOf(used), policyFacts: sizingFacts(used),
         title: "Inverter output OCPD below 125 percent of the output current",
         message: `690.9(B): inverter output current ${current.calc}; 1.25 x ${fmt(current.amps)} A = ${fmt(minOcpd)} A minimum OCPD (next standard size ${nextStandardOcpd(minOcpd) ?? "> 400"} A), but the PV breaker is ${fmt(breaker.value)} A${tag(breaker)}.${provenance(used)}`,
         cityFeedback: "The PV output circuit overcurrent device is smaller than 125 percent of the inverter's continuous output current. Resize the OCPD (and the conductors with it) and update the SLD.",
@@ -591,7 +633,7 @@ export function evaluateElectricalSizingFindings(project: ProjectRecord, opts: E
       ];
       out.push(finding({
         id: "city.elec.sizing-ocpd-over-ampacity",
-        severity: severityOf(used),
+        severity: severityOf(used), policyFacts: sizingFacts(used),
         title: "Inverter output OCPD larger than the conductor's corrected ampacity",
         message: `310.15 / 240.4: ${steps.join(" ")}; largest permitted OCPD ${fmt(maxOcpd)} A${small != null && small <= nextUp ? ` (240.4(D) small-conductor limit)` : nextUp > ampacity + 1e-9 ? " (240.4(B) next standard size up)" : ""}, but the PV breaker is ${fmt(breaker.value)} A${tag(breaker)}.${provenance(used)}`,
         cityFeedback: "The PV output circuit conductors are not protected by the overcurrent device shown once ambient and conduit-fill corrections are applied. Upsize the conductors or show the correction basis that supports them.",
@@ -650,7 +692,7 @@ export function evaluateElectricalSizingFindings(project: ProjectRecord, opts: E
             : `Table 690.7(A) factor ${factor} at ${fmt(low.value, 1)} C`;
           out.push(finding({
             id: "city.elec.sizing-string-voc",
-            severity: severityOf(used),
+            severity: severityOf(used), policyFacts: sizingFacts(used),
             title: micro ? "Module cold-weather Voc above the microinverter's maximum DC input" : "String voltage at the design low temperature exceeds the limit",
             message: `690.7(A): ${fmt(voc.value)} V Voc${tag(voc)} x ${factorText}${micro ? "" : ` x ${fmt(series, 0)} modules in series${tag(perString as ElectricalSizingInput)}`} = ${fmt(maxV, 1)} V at ${fmt(low.value, 1)} C${tag(low)}, above the ${exceeded.map((l) => `${fmt(l.v, 0)} V ${l.what}`).join(" and the ")}.${provenance(used)}`,
             cityFeedback: micro

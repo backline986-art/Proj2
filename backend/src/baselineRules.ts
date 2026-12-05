@@ -797,6 +797,10 @@ function utilityRequirementResults(payload: ParserPayload, state: string, utilit
     // On a job that adds no modules the generic "inverter spec" is worded as what it is there (the battery
     // inverter / PCS); a record's own, different wording stays as written.
     held.missing.push(item.key === "inverter_spec" && !newPv && label === QC_LABEL.inverter_spec ? "battery inverter / PCS spec" : label);
+    // #510 S2: a QC result is not a reviewer finding, so the check policy cannot lower it with a record
+    // (policyFrom / policy), an approver's tick or the 2b comparison after Approve. Until it can, the QC
+    // screen keeps the may-block bar it had (requirementMayBlock); the tier is decided on the reviewer's
+    // twin of the same item, through the policy.
     if (item.qc?.severity === "blocker" && requirementMayBlock(item)) held.block = true;
     groups.set(qc.ruleId, held);
   });

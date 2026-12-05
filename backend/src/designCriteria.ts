@@ -36,9 +36,12 @@
 // ---------------------------------------------------------------------------
 import type {
   CodeEdition,
+  CodeFamily,
   CodeReference,
   FireAccessFacts,
+  JurisdictionCodeProfile,
   JurisdictionCriterionKey,
+  PolicyFindingFacts,
   JurisdictionDesignCriteria,
   ProjectRecord,
   ReviewerFinding,
@@ -2091,6 +2094,8 @@ function roofPlanBelowFinding(lines: RoofPlanBelowLine[], codeReferences: CodeRe
     ...(ruleBasis ? { ruleBasis } : {}),
     id: FIRE_PATHWAY_BELOW_ID,
     severity: blocks ? "blocker" : "warning",
+    // #510 S2: the required width's own tier — a model-code default never holds (R6).
+    policyFacts: ruleBarFacts(blocks, blocks ? "verified" : lines.every((l) => l.req.basis === "model_code") ? "model" : "seeded"),
     category: "plan_set",
     title: "Fire access pathway / ridge setback below the required dimension",
     message: `${text.join(". ")}.`,
@@ -2844,6 +2849,64 @@ const RESIDENTIAL_SECTIONS_SAME_AS_IRC: Readonly<Record<string, "all" | Readonly
   "FBC-R": new Set(["R301.1.3", "R324.3.1"]),
 };
 
+/**
+ * #510 S2, THE CHECK POLICY'S EDITION READS (checkPolicy.policyAgencyFor). Three answers about one
+ * adopted-code entry, kept here beside the residential section map so there is one source for them:
+ *  - policyModelYear: the MODEL-code year whose section numbers the entry prints. A model code: its own
+ *    edition. A state code: the year of its recorded base ("basedOn", else the title's "based on the
+ *    2021 IRC"); none recorded = "" (the policy then reads every cite as "not mapped"). Never the state
+ *    code's own year: the 2023 ORSC prints the 2021 IRC's numbers.
+ *  - stateCodeSectionsSameAsModel: a state code's sections known to carry the model's own number.
+ *    Residential: RESIDENTIAL_SECTIONS_SAME_AS_IRC (absent = none). Electrical: all (a state electrical
+ *    code, e.g. the OESC, is the NEC with amendments and keeps its numbering: necEditions.adoptedNecEdition
+ *    already reads one by its NEC year). Any other family: none. undefined = a model code.
+ *  - adoptedEditionTier: the tier of THIS entry's family, from the layer that supplied it (the state's
+ *    row for an inherited entry, the AHJ's own otherwise), never the merged row confidence: a verified
+ *    state edition under a seeded city row is verified. "official" where the row is not person-verified
+ *    and an official citation backs the family (S6 lands those).
+ */
+/**
+ * #510 S2: THE FACTS A RULE WITH ITS OWN CERTAINTY BAR STATES (design criteria, ground snow, fire
+ * pathway width, ESS limits, amendments, the code basis). These rules already block only when a
+ * document states the value unambiguously, every reading agrees, and the value they compared against
+ * is from a verified or official source (#683): that is their row's `certaintyRequired`, met today.
+ * `meetsBar` = the rule computed a blocker on that bar; the policy then adds what the rule does not
+ * check (the edition of each cited family: verified or official, dated, its section mapped). A rule
+ * that only warned states the tier it compared against, so the policy says why it stays a warning.
+ * "verified" stands for the rule's own verified-or-official bar.
+ */
+export function ruleBarFacts(meetsBar: boolean, valueTier: PolicyFindingFacts["valueTier"] = meetsBar ? "verified" : "seeded"): PolicyFindingFacts {
+  return meetsBar
+    ? { outcome: "violated", readings: [{ reader: "text", agrees: true }], ruleCertain: true, valueTier }
+    : { outcome: "unclear", readings: [], valueTier };
+}
+
+export function policyModelYear(entry: Pick<CodeEdition, "code" | "edition"> & Partial<Pick<CodeEdition, "basedOn" | "title">>): string {
+  const own = normCodeToken(entry.code);
+  const year = (s: unknown): string => String(s ?? "").match(/\b(?:19|20)\d{2}\b/)?.[0] ?? "";
+  if (MODEL_CODES.has(own)) return year(entry.edition);
+  const based = year(entry.basedOn) || year(String(entry.title ?? "").match(/\bbased on (?:the )?((?:19|20)\d{2})\b/i)?.[1]);
+  return based;
+}
+
+export function stateCodeSectionsSameAsModel(entry: Pick<CodeEdition, "code"> & Partial<Pick<CodeEdition, "family" | "basedOn" | "title">>, family: CodeFamily | undefined): "all" | string[] | undefined {
+  const own = normCodeToken(entry.code);
+  if (MODEL_CODES.has(own)) return undefined;
+  if (family === "electrical") return "all";
+  if (family === "residential") {
+    const same = RESIDENTIAL_SECTIONS_SAME_AS_IRC[own];
+    return same === "all" ? "all" : same ? [...same] : [];
+  }
+  return [];
+}
+
+export function adoptedEditionTier(profile: JurisdictionCodeProfile, entry: CodeEdition, family: CodeFamily | undefined): "verified" | "official" | "seeded" {
+  const layer = profile.fieldSources?.[entry.inheritedFrom === "state" ? "adoptedCodes.state" : "adoptedCodes.ahj"]?.confidence ?? profile.confidence;
+  if (layer === "verified") return "verified";
+  if (layer === "official") return "official";
+  return family && officialCitationFor(profile.citations, `adoptedCodes.${family}`) ? "official" : "seeded";
+}
+
 const IRC_FALLBACK_URL = "https://codes.iccsafe.org/content/IRC2021P1/chapter-3-building-planning";
 
 function ref(ctx: EffectiveCodeContext, section: string, title: string, note: string): CodeReference {
@@ -3136,6 +3199,7 @@ function groundSnowMinimumFinding(
     // A BLOCKER only on an UNAMBIGUOUS reading (readGroundSnow): the minimum never fires from a
     // number the extractor itself was unsure of, nor from one the package contradicts elsewhere.
     severity: path && prov.verified && documentStates && !ambiguous ? "blocker" : "warning",
+    policyFacts: ruleBarFacts(Boolean(path && prov.verified && documentStates && !ambiguous)),
     category: "structural",
     title: "Ground snow load below the state's minimum",
     message: `${line}.${notes ? ` ${notes}` : ""} Minimum from the ${prov.text}. The site-specific Pg may be higher than the minimum; it is never lower.`,
@@ -3484,6 +3548,7 @@ export function evaluateDesignCriteriaFindings(
       ruleBasis: weakestRuleBasis(belowFields.map((f) => fieldRuleBasis(ctx, f))) ?? undefined,
       id: "city.struct.design-criteria-below-ahj",
       severity: belowBlocks || moreBlocks ? "blocker" : "warning",
+      policyFacts: ruleBarFacts(Boolean(belowBlocks || moreBlocks)),
       category: "structural",
       title: "Design criteria below the jurisdiction's requirement",
       message: `${belowLines.join(". ")}. AHJ value from the ${belowProvenance}.${approvedDesignsNote(ctx, [
@@ -3721,13 +3786,50 @@ export function evaluateDesignCriteriaFindings(
     // another reading of the same code in the package matches the profile — not every reading
     // disagrees. These never block; they land as a callout naming the weak reading.
     const weakLines = new Set<string>();
+    // #510 S2, PER-FAMILY PROVENANCE: lines whose compared editions are each verified or official in the
+    // LAYER that supplied them (adoptedEditionTier), never the merged ctx.verified: a verified state
+    // edition under a seeded city row (Oregon: a city row seeded for its design criteria) is verified.
+    const trustedLines = new Set<string>();
+    const familyTrusted = (rows: CodeEdition[]): boolean => !!ctx.profile && rows.length > 0
+      && rows.every((r) => { const t = adoptedEditionTier(ctx.profile!, r, codeFamilyOf(r)); return t === "verified" || t === "official"; });
     // Lines whose plan edition is NEWER than every edition the verified profile records for the
     // compared code (#597): these never block; they ask a person to check the profile.
     const newer = new Set<string>();
     // `against`: the profile editions the line was compared with (the newer-than test reads them).
-    const report = (key: string, line: string, rows: CodeEdition[], compared: { code: string; edition: string }, against: string[], graceVia?: { code: string; edition: string }, weakWhy?: string): void => {
+    // A STANDALONE MODEL-CODE LINE ("2023 NEC") is the base of the state code built on it (review of PR
+    // #573, the C15206 shape): a separate model-code row with its own passed mandatory date (NEC 2026,
+    // mandatory 2026-10-01) must not hold a plan whose state code built on that model is still accepted
+    // (OESC 2023 until 2027-04-01). Only while that state code's phase-in allows it on the judging day:
+    //   · PROVEN pairing — the plan prints "OESC 2023 BASED ON 2023 NEC", or a profile row records the
+    //     state edition's base as the plan's model edition: the model line is in grace with it.
+    //   · INFERRED pairing — the plan prints a state code of that model ("2023 OESC") in its phase-in, and
+    //     no row records which model edition that state edition is based on (a state code is never built
+    //     on a model newer than itself): whether the model line is accepted is UNKNOWN — a warning, never
+    //     a hold, and never the phase-in's reassurance. A recorded base that differs decides (it holds).
+    const sameYearOrOlder = (model: string, state: string): boolean => /^\d{4}$/.test(model) && /^\d{4}$/.test(state) && Number(model) <= Number(state);
+    const modelLinePairing = (compared: { code: string; edition: string }): { proven?: { code: string; edition: string }; inferred?: { code: string; edition: string } } => {
+      const model = normCodeToken(compared.code);
+      if (!MODEL_CODES.has(model)) return {};
+      const planPair = stated.codeBasis.find((o) => o.baseCode && normCodeToken(o.baseCode) === model && o.baseEdition === compared.edition && graceFor(o));
+      if (planPair) return { proven: { code: planPair.code, edition: planPair.edition } };
+      // A row's recorded base: its title/notes (profileCodeEntry), else its basedOn ("2023 NEC").
+      const rowBase = (a: (typeof profileEntries)[number]): { code: string; edition: string } | null => {
+        if (a.base) return a.base;
+        const own = baseModelCode(a.code);
+        const year = own ? policyModelYear(a.row) : "";
+        return own && year ? { code: own, edition: year } : null;
+      };
+      const rowPair = profileEntries.find((a) => rowBase(a)?.code === model && rowBase(a)!.edition === compared.edition && graceFor({ code: a.code, edition: a.edition }));
+      if (rowPair) return { proven: { code: rowPair.code, edition: rowPair.edition } };
+      const inferred = stated.codeBasis.find((o) => !o.baseCode && baseModelCode(normCodeToken(o.code)) === model && sameYearOrOlder(compared.edition, o.edition)
+        && graceFor(o) && !profileEntries.some((a) => a.code === normCodeToken(o.code) && a.edition === o.edition && rowBase(a)));
+      return inferred ? { inferred: { code: inferred.code, edition: inferred.edition } } : {};
+    };
+    const report = (key: string, line: string, rows: CodeEdition[], compared: { code: string; edition: string }, against: string[], pairedVia?: { code: string; edition: string }, weakWhy?: string): void => {
       if (seen.has(key)) return;
       seen.add(key);
+      const pairing = pairedVia ? {} : modelLinePairing(compared);
+      const graceVia = pairedVia ?? pairing.proven;
       for (const r of rows) comparedRows.add(r);
       const due = upcomingFor(compared);
       const grace = due ? null : graceFor(compared) ?? (graceVia ? graceFor(graceVia) : null);
@@ -3743,7 +3845,9 @@ export function evaluateDesignCriteriaFindings(
         const via = graceVia ? sunsetOf(graceVia) : own;
         return via.state !== "none" ? via : sunsetOf(compared, rows);
       })();
-      const passed = sunset?.state === "passed";
+      // An inferred pairing (above) turns a passed date into "unknown": the plan's state code is still accepted.
+      const inferredVia = sunset?.state === "passed" ? pairing.inferred : undefined;
+      const passed = sunset?.state === "passed" && !inferredVia;
       const before = grace?.status === "previous_in_effect";
       const base = weakWhy ? `${line} — ${weakWhy}` : line;
       const text = due
@@ -3751,7 +3855,8 @@ export function evaluateDesignCriteriaFindings(
         : before ? `${base} — the plan's edition is the one in effect ${onDay}: ${grace!.note.replace(/\.$/, "")}`
         : grace ? `${base} — still allowed during the phase-in: ${grace.note.replace(/\.$/, "")}`
           : isNewer ? `${base} — newer than the profile on file: if ${who} has adopted ${compared.code} ${compared.edition}, the profile is out of date (check the profile)`
-            : passed ? `${base} — the recorded edition has been mandatory since ${sunset!.window!.mandatoryDate} (judged ${onDay})`
+            : inferredVia ? `${base} — the plan's ${inferredVia.code} ${inferredVia.edition} is still allowed during its phase-in, and which ${compared.code} edition ${inferredVia.code} ${inferredVia.edition} is based on is not on file, so whether ${who} still accepts ${compared.code} ${compared.edition} ${onDay} is unknown`
+            : passed ?`${base} — the recorded edition has been mandatory since ${sunset!.window!.mandatoryDate} (judged ${onDay})`
               : `${base} — ${sunset?.state === "not_recorded"
                 ? "no mandatory date is on file for the recorded edition"
                 : sunset?.window ? sunset.window.note.replace(/\.$/, "") : "the profile records no effective or mandatory date for this code"}, so whether ${who} still accepts ${compared.code} ${compared.edition} ${onDay} is unknown`;
@@ -3761,6 +3866,7 @@ export function evaluateDesignCriteriaFindings(
       if (sunset) (passed ? sunsetPassed : endUnknown).add(text);
       if (isNewer) newer.add(text);
       if (weakWhy) weakLines.add(text);
+      if (familyTrusted(rows)) trustedLines.add(text);
       lines.push(text);
     };
     /** Why a line cannot block: the reading is weak, or another sheet's reading of the code agrees with the profile. */
@@ -3815,7 +3921,9 @@ export function evaluateDesignCriteriaFindings(
       // package (one line newer, one older) blocks on the older line, and says the newer one is not it.
       // #512: a line blocks only past a RECORDED mandatory date (sunsetPassed); a line whose end
       // date is not on file warns (endUnknown).
-      const blocks = ctx.verified && lines.some((l) => sunsetPassed.has(l) && !weakLines.has(l));
+      // #510 S2: the compared family must be verified or official PER FAMILY (trustedLines), not the
+      // merged row (critique 10); past its recorded mandatory date (R8, #512) and not a weak reading.
+      const blocks = lines.some((l) => trustedLines.has(l) && sunsetPassed.has(l) && !weakLines.has(l));
       const allowedNow = (l: string): boolean => inGrace.has(l) || beforeEffective.has(l);
       const beforeOnly = beforeEffective.size === lines.length;
       const graceOnly = !beforeOnly && lines.every(allowedNow);
@@ -3831,6 +3939,7 @@ export function evaluateDesignCriteriaFindings(
         ruleBasis: fieldRuleBasis(ctx, "adoptedCodes"),
         id: "city.code.basis-mismatch",
         severity: blocks ? "blocker" : graceOnly || beforeOnly || weakOnly ? "callout" : "warning",
+        policyFacts: ruleBarFacts(blocks),
         category: "plan_set",
         title: beforeOnly
           ? "Plan's code basis is the edition still in effect — the recorded edition takes effect later"
@@ -3870,7 +3979,8 @@ export function evaluateDesignCriteriaFindings(
           ? `The plan's governing-codes block cites a newer edition than the code profile on file for ${who} — no change to the plan is asked while the profile is checked.`
           : unknownLed
           ? `Confirm with ${who} whether the plan's code editions are still accepted before changing the plan's governing-codes block — no mandatory date for the new edition is on file.`
-          : ctx.verified
+          // #510 S2: a hold on the compared family's own verified edition asks for the change too.
+          : blocks || ctx.verified
           ? `Update the plan's governing-codes block to the code editions currently adopted by ${who}.`
           : `Confirm with ${who} which code editions are currently adopted before changing the plan's governing-codes block — the editions on file are unverified.`,
         designTeamAction: newerOnly
@@ -3881,7 +3991,7 @@ export function evaluateDesignCriteriaFindings(
           .filter((code) => profileEntries.some((a) => a.code === normCodeToken(code)))
           .slice(0, 4)
           .map((code) => ctx.citationFor(code, "Adopted edition", `${code} as adopted by ${who}`)),
-        installerCallout: ctx.verified && !graceOnly && !beforeOnly && !weakOnly && !newerOnly && !unknownLed,
+        installerCallout: (blocks || ctx.verified) && !graceOnly && !beforeOnly && !weakOnly && !newerOnly && !unknownLed,
         evidenceStatus: "verified",
         evidenceFound: stated.codeBasis.slice(0, 12).map((b) => ({
           kind: "source_excerpt" as const,

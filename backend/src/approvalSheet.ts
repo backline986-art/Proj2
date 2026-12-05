@@ -55,7 +55,7 @@ import { submissionDocumentsByType } from "./submissionDocuments";
 import { readPaymentQuote } from "./submissionFees";
 import { nemFiledWithPermit } from "./utilityFilingLookup";
 import { resolveValuation } from "./valuation";
-import { getSubmitGateReport, reviewerGateReportFor } from "./repository";
+import { getSubmitGateReport, loweredLearnedCauseItems, reviewerGateReportFor } from "./repository";
 import { personVerifiedFilingDoor } from "./submittalTracks";
 import { authorityForTrack } from "./filingEmail";
 import { separateCounterFor } from "./ahjRowCitations";
@@ -487,7 +487,8 @@ export function buildApprovalSheet(db: AppDb, project: ProjectRecord, track: Sub
   const gateFindings = gateReport.findings;
   // #510 S1: the staff to-dos of this filing ride the same list (a form input to confirm is ticked; one
   // still missing is shown first and can only be entered).
-  const openItems = openReviewItems(gateFindings, unverifiedFormMappings(db, project), gateChecks, track, gateReport.todos ?? []);
+  // #510 S2: the learned historical causes the check policy lowered are ticked here too.
+  const openItems = openReviewItems(gateFindings, unverifiedFormMappings(db, project), gateChecks, track, gateReport.todos ?? [], loweredLearnedCauseItems(db, project.id, track));
   for (const i of openItems) {
     i.title = scrub(i.title);
     i.text = scrub(i.text);

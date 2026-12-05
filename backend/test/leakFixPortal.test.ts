@@ -236,7 +236,9 @@ await check("MUST-PASS: QC and the reviewer no longer tell a PG&E job its Pacifi
   assert.ok(!rules.some((r) => /^pacpower-|^pge-/.test(r)), rules.join(","));
 });
 await check("MUST-EXCLUDE: the real Pacific Power / PGE jobs keep their utility checks", () => {
-  assert.ok(buildReviewerReport(pac_or).findings.some((f) => f.id === "reviewer.utility.pacpower-meter-photo"));
+  // #510 S2: the meter-photo item is seeded and quoted, so it warns now (requirementMayHold), and the
+  // reviewer folds a warning into its dedupe twin, the core meter finding: either one stands for it.
+  assert.ok(buildReviewerReport(pac_or).findings.some((f) => f.id === "reviewer.utility.pacpower-meter-photo" || f.id === "reviewer.core.meter"));
   const rules = evaluateBaselineRules({ state: "OR", utility: "Pacific Power" } as never).map((r) => r.ruleId);
   assert.ok(rules.includes("pacpower-meter-photo"), rules.join(","));
   assert.ok(evaluateBaselineRules({ state: "OR", utility: "PGE" } as never).some((r) => r.ruleId === "pge-powerclerk-docs"));

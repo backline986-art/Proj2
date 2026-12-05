@@ -49,6 +49,11 @@ delete process.env.ANTHROPIC_API_KEY;
 const { openDatabase, DEFAULT_ORG_ID } = await import("../src/db");
 const { createClient } = await import("../src/clients");
 const { createProject, getProjectDetail, reviewerGateReportFor } = await import("../src/repository");
+// #510 S2: this suite pins the override route on a rule blocker of a bare project; those vehicles (absence checks) are rows the live check policy now
+// reads as warnings. The policy is set aside (the strict direction: S2 only lowers).
+process.env.AUTOPILOT_TEST_SEAMS = "1";
+process.env.CHECK_POLICY_LIVE = "0"; // the spawned server reads the same opt-in
+(await import("../src/checkPolicy")).setCheckPolicyLiveForTests(false);
 const { createApiKey } = await import("../src/auth");
 const db = await openDatabase();
 const apiKey = createApiKey(db, DEFAULT_ORG_ID, "override-route key").key;
