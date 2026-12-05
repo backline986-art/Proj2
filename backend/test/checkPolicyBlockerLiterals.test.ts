@@ -23,12 +23,16 @@ const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "sr
  *  4th is the keywords' own severity when a test sets the policy aside (the strict direction).
  *  Review of PR #573: policyLowered.ts (2) is the policy's own "was a blocker, lowered" predicate moved out of
  *  checkPolicy.ts (6 -> 4); repository.ts +2 READ a learned cause's lowering (loweredLearnedCauseItems) to
- *  make it an item to tick. None is a new hold door. */
+ *  make it an item to tick. None is a new hold door.
+ *  #484: reviewerEngine.ts +2 is reviewerBlockerFindings, the one "which findings hold" filter that replaced
+ *  nine copies (repository.ts 80 -> 72, nextStep.ts 2 -> 1), and the `plan-set-absent` OUTSIDE row a report
+ *  that reviewed nothing (no plan set on file) holds under: the Stage precondition already listed in
+ *  checkPolicy.ts as an outside row, not a new hold door. */
 const PINNED: Readonly<Record<string, number>> = {
   "ahjReviewRules.ts": 1, "amendmentChecks.ts": 1, "baselineRules.ts": 4, "checkPolicy.ts": 4, "codeReviewRules.ts": 17,
   "designCriteria.ts": 5, "electricalSizing.ts": 1, "eligibilityLimits.ts": 1, "essReview.ts": 1, "historicalFailures.ts": 4,
-  "jurisdictionQcRules.ts": 4, "nextStep.ts": 2, "policyLowered.ts": 2, "policyTodos.ts": 1, "pvWorksheetGate.ts": 8, "qc.ts": 32, "repository.ts": 80,
-  "reviewSubject.ts": 1, "reviewerEngine.ts": 16, "reviewerOverrides.ts": 10, "reviewerVision.ts": 3, "runTriage.ts": 4,
+  "jurisdictionQcRules.ts": 4, "nextStep.ts": 1, "policyLowered.ts": 2, "policyTodos.ts": 1, "pvWorksheetGate.ts": 8, "qc.ts": 32, "repository.ts": 72,
+  "reviewSubject.ts": 1, "reviewerEngine.ts": 18, "reviewerOverrides.ts": 10, "reviewerVision.ts": 3, "runTriage.ts": 4,
   "server.ts": 1, "smoke.ts": 2, "stateRules.ts": 1, "utilityInterconnectionRules.ts": 1, "utilityRequirements.ts": 7,
   "utilityRequirementsResearch.ts": 1, "validation.ts": 2,
 };

@@ -35,6 +35,9 @@ const check = (name: string, ok: boolean, detail = ""): void => {
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "reviewer-override-route-"));
 const dbPath = path.join(tmpDir, "test.sqlite");
+// #484: this suite's jobs stand for jobs whose plan set is on file (they upload no document), so the
+// review runs on them as it did before the no-plan-set guard. A test seam only (repository.ts).
+process.env.AUTOPILOT_TEST_SEAMS = "1"; process.env.REVIEW_PRESUMES_PLAN_SET = "1";
 process.env.AUTOPILOT_DB_PATH = dbPath;
 process.env.PROJECT_DOCS_DIR = path.join(tmpDir, "docs");
 process.env.PORTAL_PROFILES_DIR = path.join(tmpDir, "profiles");
