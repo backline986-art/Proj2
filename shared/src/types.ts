@@ -2303,6 +2303,10 @@ export interface JurisdictionEditionProposal {
   proposedCodes: CodeEdition[];
   adoptionModel?: JurisdictionAdoptionModel;
   upcoming?: UpcomingCodeEdition[];
+  /** An OLDER edition a research's own source states, held back from a sourced row that is NOT
+   *  human-verified (#578): research never moves a family backwards on its own, so a person decides.
+   *  Approving records the editions on the row without marking it verified. */
+  heldBack?: boolean;
 }
 
 /** A person's decision on a pending edition proposal (#172): POST /api/code-profiles/proposals/
