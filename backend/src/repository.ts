@@ -193,7 +193,7 @@ import {
 } from "./knowledgeBase";
 import { canonicalAliasForVerifiedField, canonicalizeSnapshot, compactAlnum, divergedAliases, existingSystemFromSnapshot, fieldAliases, mergeEditOverSnapshot, MICRO_SUPERSEDED_KEY, normalizeProject, recordMicroSupersession, normalizeTokens, TRACK_ISSUER_SNAPSHOT_KEYS, withTrackIssuers } from "./normalize";
 import {
-  checkSpreadMs, classificationDrift, classifyPermitStatusText, effectiveCheckDays, extractStatusDate, isAuthWallText, isNemApprovalOutcome, nextCheckIso, outcomeTrack, portalStatedStatus,
+  checkSpreadMs, classificationDrift, classifyPermitStatusText, statusReadingContextFor, effectiveCheckDays, extractStatusDate, isAuthWallText, isNemApprovalOutcome, nextCheckIso, outcomeTrack, portalStatedStatus, powerClerkStageOf, stageRefusesApproval,
   readingMayFinishTrack, shouldRecordStatusCheck, shouldSkipEmptyRead, trackKind, UNCONFIRMED_READING_LABEL,
   type PermitStatusClassification, type ReadingProvenance, type TrackKind,
 } from "./permitMonitor";
@@ -830,6 +830,13 @@ function mapPermitStatusCheck(row: Row): PermitStatusCheck {
     rawStatusText: text(row.raw_status_text),
     // The portal record's own status words, verbatim (a reading of the portal, not of an email).
     portalStatedStatus: ["portal", "public_url", "manual"].includes(text(row.source)) ? portalStatedStatus(text(row.raw_status_text)) : "",
+    utilityStage: ["portal", "public_url", "manual"].includes(text(row.source)) && trackKind(text(row.target_type), text(row.permit_type)) === "nem"
+      ? powerClerkStageOf(text(row.raw_status_text))
+      : "",
+    // A stage that may never be recorded as approval (a correction or a stop): the card hides its button.
+    utilityStageRefusesApproval: ["portal", "public_url", "manual"].includes(text(row.source)) && trackKind(text(row.target_type), text(row.permit_type)) === "nem"
+      ? stageRefusesApproval(powerClerkStageOf(text(row.raw_status_text)))
+      : false,
     statusLabel: text(row.status_label),
     outcome: text(row.outcome) as PermitCheckOutcome,
     confidence: Number(row.confidence ?? 0),
@@ -7838,7 +7845,11 @@ export async function recordPermitStatusCheck(
   // guessed into the utility's queue.
   const track: TrackKind | null = target ? trackKind(text(target.target_type), text(target.permit_type)) : (input.track ?? null);
   // WHAT THE TEXT SAYS — the classifier's verdict on the words. Not yet what gets written.
-  const read = classifyPermitStatusText(rawStatusText, track ?? "permit");
+  // THE JOB'S UTILITY'S OWN WORD on what a portal stage means (utilityStageMeanings.ts): a person
+  // recorded that, at this utility, a stage the platform vocabulary reads as "waiting" is the
+  // approval. Only a utility reading asks; the drift check below re-reads with the same context.
+  const readingContext = track === "nem" ? statusReadingContextFor(db, projectId) : undefined;
+  const read = classifyPermitStatusText(rawStatusText, track ?? "permit", readingContext);
   // Previous outcome/label BEFORE this check updates the target — the client is notified only
   // when the outcome actually CHANGES (never re-sent on every poll of a settled status), and the
   // same pair decides whether this check is a row at all. Both must be read here, above the
@@ -7922,7 +7933,7 @@ export async function recordPermitStatusCheck(
     )
     : null;
   const baselineStale = newestRow
-    ? classificationDrift({ outcome: text(newestRow.outcome), statusLabel: text(newestRow.status_label), rawStatusText: text(newestRow.raw_status_text) }, track ?? "permit").stale
+    ? classificationDrift({ outcome: text(newestRow.outcome), statusLabel: text(newestRow.status_label), rawStatusText: text(newestRow.raw_status_text) }, track ?? "permit", readingContext).stale
     : false;
   const recordCheck = shouldRecordStatusCheck(
     target ? { outcome: previousOutcome, statusLabel: previousStatusLabel, stale: baselineStale } : null,
