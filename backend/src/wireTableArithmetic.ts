@@ -30,7 +30,7 @@
 // MEASURED_FINDING_IDS: a picture of the table shows it is there, never that it adds up.
 import type { CodeReference, ProjectRecord, ReviewerFinding } from "../../shared/src/types";
 import type { DesignTextSource } from "./designCriteria";
-import { AMPACITY, fillAdjustment, parseConductor, SMALL_CONDUCTOR_MAX, type ParsedConductor } from "./electricalSizing";
+import { AMPACITY, copiesReplacedText, fillAdjustment, parseConductor, readingOrderDocuments, SMALL_CONDUCTOR_MAX, type ParsedConductor } from "./electricalSizing";
 import { nextStandardOcpd } from "./iowaPvWorksheet";
 import { sheetIdOf } from "./planAttachmentRead";
 import { notCheckedRecord, passRecord } from "./checkRecords";
@@ -212,6 +212,7 @@ function readRaceway(row: string): Array<{ tradeSize: string; raceway: string }>
 const SUPPLY_ROW = /\bTAP\b|\bLINE[-\s]?SIDE\b|\bSUPPLY[-\s]?SIDE\b|\bSERVICE\s+(?:ENTRANCE\s+)?CONDUCTORS?\b|\bPOINT\s+OF\s+INTERCONNECTION\b|\bPOI\b/;
 
 const TAG_MARK = /\b(?:WIRE\s+|CONDUCTOR\s+|CIRCUIT\s+)?TAG\s*(?:NO\.?\s*|#\s*)?(\d{1,2})\b\s*[:.)\-–]?/g;
+const TAG_MARK_ONE = new RegExp(TAG_MARK.source);
 // A row ends at the next tag, a notes block, a sentence break, a line break (¶, layout text only),
 // or 260 characters.
 const ROW_END = /\bNOTES?\b|¶|(?<!\b(?:IN|NO|SCH|MAX|MIN))\.\s/;
@@ -234,8 +235,10 @@ type Column = "tag" | "conductor" | "ground" | "ocpd" | "amps" | "raceway";
 // never the OCPD.
 const HEADER_WORDS: Array<[Column, RegExp]> = [
   ["ground", /^(?:EQUIP(?:MENT)?\.?\s+GROUND(?:ING)?(?:\s+CONDUCTOR)?|GROUND(?:ING)?(?:\s+CONDUCTOR)?|EGC|GND|GRD|EQUIP(?:MENT)?\.?\s*GROUND)\b/],
-  ["amps", /^(?:AMPACITY|DERATED|(?:CONT(?:INUOUS|\.)?\s+)?CURRENT|I\s?MAX|ISC|125\s*%)\b/],
-  ["ocpd", /^(?:OCPD|OVERCURRENT|BREAKER|FUSES?|CB)\b/],
+  // One column per phrase: "DERATED AMPACITY" is one column, so the amp columns can be counted (#352).
+  // A bare "AMP" heading ("WIRE AMP", "SIZE-TYPE-AMP") is an amp column too.
+  ["amps", /^(?:DERATED(?:\s+AMPACITY)?|(?:CONDUCTOR\s+|WIRE\s+)?AMPACITY|(?:MAX(?:IMUM|\.)?\s+)?(?:CONT(?:INUOUS|\.)?\s+)?CURRENT|I\s?MAX|ISC|125\s*%|AMPS?)\b/],
+  ["ocpd", /^(?:OCPD|OCP|OVERCURRENT|BREAKER|FUSES?|CB)\b/],
   ["raceway", /^(?:CONDUIT|RACEWAY)\b/],
   ["conductor", /^(?:CONDUCTORS?|WIRES?|CABLES?|PHASE)\b/],
   ["tag", /^(?:TAG|ID|CKT|NO\.|WIRE\s+NO)\b|^#(?=\s|\||$)/],
@@ -249,22 +252,30 @@ const PANEL_TITLE = /\b(?:PANEL(?:BOARD)?\s+SCHEDULE|LOAD\s+(?:CALC(?:ULATION)?S
 
 interface Header {
   columns: Column[];
+  /** Every OCPD or amp column, in the order the header prints them, one entry per column (#352): a
+   *  row whose amp values are exactly as many is read by position. */
+  ampOrder: Array<"ocpd" | "amps">;
   /** The header's cells, each by the column word it holds (null: none), when "|" separates them. */
   cells: Array<Column | null> | null;
 }
 
-/** The column a run of header text names first, or null. */
-function columnsIn(text: string): Column[] {
-  const columns: Column[] = [];
+/** Every column word a run of header text names, in order, repeats included. */
+function columnWordsIn(text: string): Column[] {
+  const words: Column[] = [];
   for (let i = 0; i < text.length; i++) {
     if (i > 0 && /[A-Z0-9]/.test(text[i - 1]) && text[i] !== "#") continue;
     const rest = text.slice(i);
     const hit = HEADER_WORDS.find(([, re]) => re.test(rest));
     if (!hit) continue;
-    if (!columns.includes(hit[0])) columns.push(hit[0]);
+    words.push(hit[0]);
     i += (hit[1].exec(rest)?.[0].length ?? 1) - 1;
   }
-  return columns;
+  return words;
+}
+
+/** The columns a run of header text names, each once, in order of first appearance. */
+function columnsIn(text: string): Column[] {
+  return [...new Set(columnWordsIn(text))];
 }
 
 // What ends a header looking back from a row: a conductor callout, an amp value or a sentence.
@@ -296,13 +307,52 @@ function headerBefore(page: string, at: number): Header | null {
   // Each cell by the LAST column word in it: a title run into the first cell ("WIRE TABLE TAG") is
   // the tag cell, "CONDUCTOR AMPACITY" is the ampacity cell.
   const cells = region.includes("|") ? region.split("|").map((c) => columnsIn(c).at(-1) ?? null) : null;
-  return { columns, cells };
+  const ampOrder = columnWordsIn(region).filter((c): c is "ocpd" | "amps" => c === "ocpd" || c === "amps");
+  return { columns, cells, ampOrder };
+}
+
+/**
+ * THE WIRE-TABLE HEADER DETECTOR (#349), exported for any reader that must know a wire table is on a
+ * sheet before it reads rows under it: the header standing right before `at` in `text` names what the
+ * conductors are (WIRE / CONDUCTOR / GROUND) AND at least one other column (TAG, OCP / OCPD, CONDUIT,
+ * AMPACITY / DERATED / CURRENT / AMP). A panel schedule or load table is never one. Returns the
+ * columns it names, or null.
+ */
+// The header words #349 names: a wire / conductor column with an OCP(D) column and a de-rate /
+// ampacity column, or a "WIRE TAG #" column. Read within one printed line (reading-order text) or a
+// 160-character window (stream text), so words scattered over a sheet never add up to a header.
+const HEADER_WIRE = /\b(?:WIRES?|CONDUCTORS?)\b/;
+const HEADER_OCP = /\bOCPD?\b|\bOVERCURRENT\b/;
+const HEADER_DERATE = /\bDE-?\s?RATE(?:D|S)?\b|\bAMPACITY\b/;
+const HEADER_TAG_COLUMN = /\bWIRE\s+TAG\s*(?:#|NO\.?)(?!\s*\d)/;
+
+/**
+ * Is a wire table's HEADER printed in this text (#349)? WIRE (or CONDUCTOR) with OCP / OCPD and
+ * DE-RATE / AMPACITY / DERATED, or a "WIRE TAG #" column, within one line or a short window. A panel
+ * schedule's header never counts. Exported: it tells a not-checked record "a table is on the sheet
+ * but its rows could not be read" apart from "no table was found".
+ */
+export function hasWireTableHeader(text: string): boolean {
+  // A line break (a stored layout text's own, or "¶" from pagesOf) ends a printed line.
+  const page = normalisePage(String(text ?? "").replace(/^--- PAGE \d+ ---$/gm, "").trim().replace(/\n+/g, " ¶ "));
+  const windows = page.includes("¶")
+    ? page.split("¶")
+    : Array.from({ length: Math.max(1, Math.ceil(page.length / 80)) }, (_, i) => page.slice(i * 80, i * 80 + 160));
+  return windows.some((w) => !PANEL_HEADER.test(w) && !PANEL_TITLE.test(w)
+    && (HEADER_TAG_COLUMN.test(w) || (HEADER_WIRE.test(w) && HEADER_OCP.test(w) && HEADER_DERATE.test(w))));
+}
+
+export function wireTableHeaderBefore(text: string, at = text.length): Column[] | null {
+  const page = normalisePage(text.slice(0, at)).trimEnd();
+  return headerBefore(page, page.length)?.columns ?? null;
 }
 
 // --- reading one row ------------------------------------------------------------------------------
 
 // A bare amp value in a cell: "20A", "20 A", "20 AMPS". Never a conductor size or a quantity.
 const BARE_AMPS = /(?<![#\/\d.(])\b(\d{2,4})\s*A(?:MPS?)?\b(?!\s*(?:IC|AIC|KAIC)\b)/g;
+// Any amp value, decimals included ("36.4A"), for counting a row's amp cells against the header's.
+const AMP_VALUE = /(?<![#\/\d.(])\b(\d{1,4}(?:\.\d{1,3})?)\s*A(?:MPS?)?\b(?!\s*(?:IC|AIC|KAIC)\b)/g;
 
 /** The text of the row's cell under the header's `column`, or null when the cells do not line up. */
 function cellUnder(row: string, header: Header, column: Column): string | null {
@@ -318,7 +368,10 @@ function cellUnder(row: string, header: Header, column: Column): string | null {
 }
 
 /** One row's values, or null when the row does not state ONE phase size, ONE ground size and ONE OCPD. */
-function readRow(row: string, tag: string, sheet: string, header: Header | null, supplySideProject: boolean): WireTableRow | null {
+/** `line`: the row is one line of reading-order text (#352), so its values stand in the header's
+ *  column order. Pdf.js stream text is never read by position: a "row" there is the span between two
+ *  tags, and a table written column by column interleaves its columns in it. */
+function readRow(row: string, tag: string, sheet: string, header: Header | null, supplySideProject: boolean, line = false): WireTableRow | null {
   const callouts = readCallouts(row);
   let phases = callouts.filter((c) => c.role === "phase");
   let grounds = callouts.filter((c) => c.role === "ground");
@@ -332,6 +385,14 @@ function readRow(row: string, tag: string, sheet: string, header: Header | null,
     if (row.includes("|") && cellOf(phases[0]) !== cellOf(phases[1])) {
       grounds = [{ ...phases[1], role: "ground" }];
       phases = [phases[0]];
+    } else if (line && !row.includes("|") && !phases[1].conductor.insulation && (phases[1].qty == null || phases[1].qty === 1)) {
+      // IN THE HEADER'S COLUMN ORDER, NO SEPARATORS (#352): reading-order text puts a row's cells on
+      // one line with spaces between ("1 2 #10 THWN-2 ... #10 CU 50 FT"). The later callout stands in
+      // the ground column only when it names no insulation and no count above one, the way a ground
+      // is printed; a second insulated or counted conductor is a second phase size, and the row stays
+      // unread.
+      grounds = [{ ...phases[1], role: "ground" }];
+      phases = [phases[0]];
     }
   }
   let ocpd = readOcpd(row);
@@ -343,6 +404,14 @@ function readRow(row: string, tag: string, sheet: string, header: Header | null,
   if (ocpdCell != null) {
     const bare = [...ocpdCell.matchAll(BARE_AMPS)].map((m) => Number(m[1])).filter((v) => v >= 10 && v <= 1200);
     ocpd = [...new Set(bare)];
+  }
+  // BY POSITION, NO SEPARATORS (#352): under a header with an OCPD column and amp columns, a row that
+  // prints exactly one amp value per amp column (in the header's order) takes the OCPD column's value.
+  // One value more or fewer is a guess: nothing is read.
+  if (line && !ocpd.length && ocpdCell == null && header && header.ampOrder.filter((c) => c === "ocpd").length === 1 && header.columns.includes("amps") && !row.includes("|")) {
+    const values = [...row.matchAll(AMP_VALUE)].map((m) => Number(m[1]));
+    const v = values.length === header.ampOrder.length ? values[header.ampOrder.indexOf("ocpd")] : NaN;
+    if (Number.isInteger(v) && v >= 10 && v <= 1200) ocpd = [v];
   }
   if (!ocpd.length && header?.columns.includes("ocpd") && !header.columns.includes("amps")) {
     const bare = [...row.matchAll(BARE_AMPS)]
@@ -398,7 +467,7 @@ function normalisePage(text: string): string {
 export interface WireTablesRead {
   rows: WireTableRow[];
   /** Every table the sheets show (a header, or "TAG n" rows), read or not: the not-checked record
-   *  says "could not be read" for these and "not on the plans" only when there are none. */
+   *  says "could not be read" for these and "not found in the plan text" only when there are none. */
   tables: Array<{ sheet: string; ocpdStated: boolean }>;
 }
 
@@ -410,6 +479,8 @@ export function readWireTables(pages: Array<{ label: string; text: string }>, su
   for (const { label, text } of pages) {
     const page = normalisePage(text);
     const sheet = sheetOf(page) || label;
+    // Reading-order text (a layout page, rows ending at "¶"): each row is one printed line.
+    const layout = page.includes("¶");
     // (1) "TAG n" rows. The header before the first mark, when there is one, names the columns.
     const marks = [...page.matchAll(TAG_MARK)];
     const markHeader = marks.length ? headerBefore(page, marks[0].index ?? 0) : null;
@@ -420,7 +491,7 @@ export function readWireTables(pages: Array<{ label: string; text: string }>, su
       const cut = ROW_END.exec(row);
       if (cut) row = row.slice(0, cut.index);
       if (readOcpd(row).length) markOcpd = true;
-      keep(readRow(row, mark[1], sheet, markHeader, supplySideProject));
+      keep(readRow(row, mark[1], sheet, markHeader, supplySideProject, layout));
     });
     if (marks.length) tables.push({ sheet, ocpdStated: markOcpd });
     // (2) Bare-number rows under a header: the tags run in sequence (n, n+1, ...), at least two rows.
@@ -454,7 +525,7 @@ export function readWireTables(pages: Array<{ label: string; text: string }>, su
           const row = rowText(t.end, rows[k + 1].at);
           lengths.push(row.length);
           if (readOcpd(row).length) ocpdStated = true;
-          keep(readRow(row, String(t.value), sheet, header, supplySideProject));
+          keep(readRow(row, String(t.value), sheet, header, supplySideProject, layout));
           return;
         }
         // THE LAST ROW has no next tag to end it, and the sheet's next words (a note, "GROUNDING
@@ -467,13 +538,45 @@ export function readWireTables(pages: Array<{ label: string; text: string }>, su
         let stop = t.end + longest + 4;
         while (stop < page.length && /\S/.test(page[stop])) stop++; // never cut a word in two
         const narrow = rowText(t.end, stop);
-        keep(readRow(wide, String(t.value), sheet, header, supplySideProject) ?? readRow(narrow, String(t.value), sheet, header, supplySideProject));
+        keep(readRow(wide, String(t.value), sheet, header, supplySideProject, layout) ?? readRow(narrow, String(t.value), sheet, header, supplySideProject, layout));
       });
       tables.push({ sheet, ocpdStated });
       after = rows[rows.length - 1].at;
     }
+    // (2b) ROWS WITH NO INDEX AT ALL (#352): a WIRE / OCP / ... / WIRE SIZE-TYPE-AMP table names each
+    // row by its circuit ("DC STRINGS", "INVERTER OUTPUT"), not a number. Only in reading-order text,
+    // where a row is a line: under a detected header, each following line that is not already a TAG
+    // or numbered row is read on its own, and a line that does not state one phase size, one ground
+    // size and one OCPD is skipped. The run ends at a notes block, a table title, or a line with no
+    // conductor callout. Such a row is named by its place under the header ("Row 2").
+    if (layout) {
+      const lines: Array<{ at: number; text: string }> = [];
+      let at = 0;
+      for (const part of page.split("¶")) { lines.push({ at, text: part }); at += part.length + 1; }
+      const numbered = (t: string) => /^\s*\d{1,2}\b/.test(t) || TAG_MARK_ONE.test(t);
+      const hasCallout = (t: string) => new RegExp(CALLOUT.source).test(t);
+      for (let i = 0; i + 1 < lines.length; i++) {
+        if (hasCallout(lines[i].text) || !hasCallout(lines[i + 1].text) || numbered(lines[i + 1].text)) continue;
+        const header = headerBefore(page, lines[i + 1].at);
+        if (!header) continue;
+        let k = 0;
+        let read = 0;
+        let ocpdStated = header.columns.includes("ocpd");
+        let j = i + 1;
+        for (; j < lines.length; j++) {
+          const line = lines[j].text;
+          if (!hasCallout(line) || numbered(line) || /\bNOTES?\b/.test(line) || TABLE_TITLE.test(line)) break;
+          k++;
+          if (readOcpd(line).length) ocpdStated = true;
+          const row = readRow(line, `row ${k}`, sheet, header, supplySideProject, true);
+          if (row) { read++; keep(row); }
+        }
+        if (k) tables.push({ sheet, ocpdStated: ocpdStated || read > 0 });
+        i = j - 1;
+      }
+    }
     // (3) A header with no row read under it still says a table is there.
-    if (!tables.some((t) => t.sheet === sheet) && TABLE_TITLE.test(page)) tables.push({ sheet, ocpdStated: /\bOCPD\b|\bOVERCURRENT\b|\bBREAKER\b|\bFUSE/.test(page) });
+    if (!tables.some((t) => t.sheet === sheet) && (TABLE_TITLE.test(page) || hasWireTableHeader(page))) tables.push({ sheet, ocpdStated: /\bOCPD?\b|\bOVERCURRENT\b|\bBREAKER\b|\bFUSE/.test(page) });
   }
   const rows: WireTableRow[] = [];
   for (const reads of byTag.values()) {
@@ -481,7 +584,9 @@ export function readWireTables(pages: Array<{ label: string; text: string }>, su
     // The same tag read twice with different values: a second table or a revision. Not a guess.
     if (new Set(reads.map(key)).size === 1) rows.push(reads[0]);
   }
-  return { rows: rows.sort((a, b) => Number(a.tag) - Number(b.tag)), tables };
+  // Printed tags in number order, then rows with no tag in their order under the header.
+  const order = (r: WireTableRow) => (/^row /.test(r.tag) ? 1000 + Number(r.tag.slice(4)) : Number(r.tag));
+  return { rows: rows.sort((a, b) => order(a) - order(b)), tables };
 }
 
 // A wire / conductor / conduit schedule's title, for a table no row of which could be read.
@@ -537,6 +642,10 @@ function readPanelSpaces(pages: Array<{ label: string; text: string }>): PanelRe
 export interface WireTableOptions {
   /** Per-document texts (one per uploaded document); the snapshot's plan-set text is read too. */
   documentTexts?: DesignTextSource[];
+  /** Each document's stored READING-ORDER text (#351, repository.designDocumentLayoutTexts), read in
+   *  place of its stream text where present: a table written column by column reads as rows there.
+   *  Deterministic readers only, never a prompt. */
+  layoutTexts?: DesignTextSource[];
   /** The interconnection classifies as SUPPLY (line) side only — the tap's bonding jumper is then
    *  sized by 250.102(C)(1) on a row the table names as the tap. */
   supplySide?: boolean;
@@ -544,7 +653,8 @@ export interface WireTableOptions {
 }
 
 const desc = (c: ParsedConductor): string => `#${c.size} ${c.material}${c.insulation ? ` ${c.insulation}` : ""}`;
-const where = (r: WireTableRow): string => `Tag ${r.tag}${r.sheet ? ` (${r.sheet})` : ""}`;
+// A row read with no printed tag (#352) is named by its place under the header: "Row 2".
+const where = (r: WireTableRow): string => `${/^row /.test(r.tag) ? `Row ${r.tag.slice(4)}` : `Tag ${r.tag}`}${r.sheet ? ` (${r.sheet})` : ""}`;
 const fmt = (n: number, d = 3): string => String(Math.round(n * 10 ** d) / 10 ** d);
 
 function finding(input: Omit<ReviewerFinding, "category" | "installerCallout">): ReviewerFinding {
@@ -556,10 +666,14 @@ const PAGE_MARKER = /^--- PAGE \d+ ---$/m;
 
 /** The sheet texts, split into pages. pdf.js text is one line per page; a layout text's pages are
  *  cut at their markers and keep each line break as "¶", a row's end (#416). */
-function pagesOf(project: ProjectRecord, documentTexts: DesignTextSource[]): Array<{ label: string; text: string }> {
+function pagesOf(project: ProjectRecord, documentTexts: DesignTextSource[], layoutTexts?: DesignTextSource[]): Array<{ label: string; text: string }> {
+  // A document's reading-order text replaces its stream text (#351); the snapshot's copy of a
+  // replaced stream text is left out, so a sheet is not read twice in two orders.
+  const { docs, replaced } = readingOrderDocuments(documentTexts, layoutTexts);
+  const planSetText = String(project.parserSnapshot?.planSetExtractedText ?? "");
   const sources = [
-    ...documentTexts.map((d) => ({ label: d.label, text: String(d.text ?? "") })),
-    { label: "Uploaded plan-set document text", text: String(project.parserSnapshot?.planSetExtractedText ?? "") },
+    ...docs.map((d) => ({ label: d.label, text: String(d.text ?? "") })),
+    ...(replaced.length && copiesReplacedText(planSetText, replaced) ? [] : [{ label: "Uploaded plan-set document text", text: planSetText }]),
   ];
   return sources.flatMap((s) => (PAGE_MARKER.test(s.text)
     ? s.text.split(/^--- PAGE \d+ ---$/m).map((page) => page.trim().split(/\n+/).join(" ¶ "))
@@ -571,19 +685,20 @@ export function evaluateWireTableFindings(project: ProjectRecord, opts: WireTabl
   // CHECK RECORDS (review-audit draft 07, checkRecords.ts): each table check that ran clean, and one
   // "not checked" when no wire table row could be read at all. Display only.
   const basis = (ref: CodeReference) => { const c = cite("NEC", ref); return makeRuleBasis("model_code", `NEC ${c.section}`, c.sourceUrl); };
-  const pages = pagesOf(project, opts.documentTexts ?? []);
+  const pages = pagesOf(project, opts.documentTexts ?? [], opts.layoutTexts);
   const { rows, tables } = pages.length ? readWireTables(pages, opts.supplySide === true) : { rows: [], tables: [] };
   if (!rows.length) {
-    // WHY NO ROW (#416): "not on the plans" only when the sheets were read and show no table. A table
-    // the reader found and could not read, or no sheet text at all, is "could not be read"; a table
-    // that lists no OCPD for any tag (a conduit-only schedule) is missing that input, said as such.
+    // WHY NO ROW (#416, #349): "not found in the plan text" only when the sheets were read and no table
+    // header or row was found. A table the reader found (a header) and could not read, or no sheet text
+    // at all, is "could not be read" and names the sheet; a table that lists no OCPD for any tag (a
+    // conduit-only schedule) is missing that input, said as such.
     const sheets = [...new Set(tables.map((t) => t.sheet))].slice(0, 4).join(", ");
     const gap = !pages.length
       ? { inputs: [], unread: ["the plan-set sheet text (no text was extracted to look for a wire table in)"] }
       : !tables.length
-        ? { inputs: ["a wire table (conductor, OCPD, ground and raceway per tag)"] }
+        ? { inputs: ["a wire-table header or row (conductor, OCPD, ground and raceway per tag)"] }
         : tables.some((t) => t.ocpdStated)
-          ? { inputs: [], unread: [`the wire table on ${sheets} (no row read as one conductor size, one ground size and one OCPD per tag)`] }
+          ? { inputs: [], unread: [`the rows of the wire table on ${sheets} (a table is on the sheet, but no row read as one conductor size, one ground size and one OCPD per tag; a person checks it)`] }
           : { inputs: [`the OCPD rating per wire tag (the conductor schedule on ${sheets} lists none)`] };
     return [notCheckedRecord({
       ruleId: "city.elec.wire-table", category: "electrical", title: "Wire table arithmetic (EGC, ampacity vs OCPD, raceway fill)",
