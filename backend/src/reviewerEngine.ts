@@ -399,7 +399,7 @@ function notReviewedReport(projectId: string, profile: AhjProcessProfile | null)
  * has no findings, and "no blockers" must never read as a clean gate: such a report answers with ONE
  * hold, its own line, under the `plan-set-absent` id (the Stage precondition's own row, an outside
  * row of the check policy: never lowered, never relaxed). Every other report answers with its
- * blocker findings, exactly as `findings.filter(severity === "blocker")` did.
+ * blocker findings, exactly as the severity filter it replaced did.
  */
 export function reviewerBlockerFindings(report: Pick<ReviewerReport, "findings" | "notReviewed">): ReviewerFinding[] {
   const blockers = report.findings.filter((item) => item.severity === "blocker");
