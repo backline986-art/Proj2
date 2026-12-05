@@ -877,7 +877,9 @@ export function saveResearchedCodeProfile(
   const landed = landResearchedEditions(db, scopeResearchToLayer(db, profile, opts.families), opts.editionPages ?? []);
   const merged = existing ? mergeResearchIntoRow(mapRow(existing), landed.profile) : landed.profile;
   const saved = upsert(db, merged, { confidence: "seeded" });
-  const report = editionLandingReport(saved, landed);
+  // Judged on the row as stored (a layered read may show the state's edition in place of a stored one).
+  const ownRow = db.get<Row>("SELECT * FROM jurisdiction_code_profiles WHERE profile_key = ?", [codeProfileKey(merged)]);
+  const report = editionLandingReport(ownRow ? mapRow(ownRow) : saved, landed);
   if (report.official.length || report.kept.length) {
     addAuditLog(db, null, "system", "code research", "code_profile.editions_landed", { profileKey: saved.key, official: report.official, kept: report.kept });
   }
@@ -895,19 +897,19 @@ export interface EditionLandingReport {
   kept: string[];
 }
 
-function editionLandingReport(saved: JurisdictionCodeProfile, landed: { profile: JurisdictionCodeProfile; landings: Map<CodeEdition, EditionLanding> }): EditionLandingReport {
+function editionLandingReport(row: JurisdictionCodeProfile, landed: { profile: JurisdictionCodeProfile; landings: Map<CodeEdition, EditionLanding> }): EditionLandingReport {
   const official: EditionLandingReport["official"] = [];
   const seeded: EditionLandingReport["seeded"] = [];
   const label = (c: CodeEdition) => `${c.code} ${c.edition}`.trim();
-  const onRow = (c: CodeEdition) => saved.adoptedCodes.some((s) => s.code === c.code && String(s.edition) === String(c.edition) && String(s.sourceUrl ?? "") === String(c.sourceUrl ?? ""));
+  const onRow = (c: CodeEdition) => row.adoptedCodes.some((s) => s.code === c.code && String(s.edition) === String(c.edition) && String(s.sourceUrl ?? "") === String(c.sourceUrl ?? ""));
   for (const [c, l] of landed.landings) {
     if (!onRow(c)) { seeded.push({ edition: label(c), reasons: [...l.reasons, "not stored: the row kept what it holds for this family"].filter((r, i, a) => a.indexOf(r) === i) }); continue; }
     if (l.tier === "official") official.push({ edition: label(c), host: l.host, effectiveDate: l.effectiveDate, mandatoryDate: l.mandatoryDate });
     else seeded.push({ edition: label(c), reasons: l.reasons });
   }
   const incoming = new Set([...landed.landings.keys()].map((c) => `${label(c)}|${c.sourceUrl ?? ""}`));
-  const kept = saved.adoptedCodes.filter((c) => c.officialSource && !incoming.has(`${label(c)}|${c.sourceUrl ?? ""}`)).map((c) => `${label(c)} (from ${c.officialSource!.host})`);
-  return { profileKey: saved.key, official, seeded, kept };
+  const kept = row.adoptedCodes.filter((c) => c.officialSource && !incoming.has(`${label(c)}|${c.sourceUrl ?? ""}`)).map((c) => `${label(c)} (from ${c.officialSource!.host})`);
+  return { profileKey: row.key, official, seeded, kept };
 }
 
 /**
