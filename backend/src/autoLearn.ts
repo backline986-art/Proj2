@@ -28,7 +28,7 @@ import type { AppDb } from "./db";
 import type { InfoPageIncident, LearnTargetRecordType, PortalRecipe, ProjectRecord, RecipeStep } from "../../shared/src/types";
 import { FINAL_SUBMIT_GATE_SENTENCE, redactSecretValues } from "../../shared/src/portalSafety";
 import { INFO_PAGE_PASS_EXPIRED, infoPageJobValues } from "../../shared/src/infoPagePass";
-import { isPlannerSecretKey, projectSecretValues } from "./projectSecrets";
+import { dropSecretFields, isPlannerSecretKey, projectSecretValues, redactFieldValues } from "./projectSecrets";
 import { perJobAnswerKeyFor, perJobControlOfField } from "../../shared/src/perJobQuestions";
 import { parseHasBattery } from "../../shared/src/batteryControls";
 import { recipeSequenceProblems, recipeSequenceSentence } from "../../shared/src/recipeSequence";
@@ -726,22 +726,10 @@ export function buildPortalPlanner(
   // value filter then erased under EVERY key: live on Placeholder's NEM, two learns in a row
   // left the required Email boxes blank because homeownerEmail had been silently deleted as
   // "a secret". The account NUMBER stays under its own keys and stays stripped.
-  const isSecretKey = isPlannerSecretKey;
-  const secretValues = new Set<string>();
-  const addSecret = (v: unknown) => {
-    const s = v == null ? "" : String(v).trim();
-    if (s.length >= 4) secretValues.add(s);
-  };
-  addSecret(project.accountNumber);
-  addSecret(project.meterNumber);
-  for (const [k, v] of Object.entries(fieldValues)) {
-    if (isSecretKey(k)) addSecret(v);
-  }
-  for (const [k, v] of Object.entries(fieldValues)) {
-    if (isSecretKey(k)) continue;
-    if (v && secretValues.has(String(v).trim())) continue;
-    if (v) projectFields[k] = v;
-  }
+  // ONE filter (projectSecrets.dropSecretFields, #622): "Suggest bindings" sends the same map
+  // through it, so the two builders cannot disagree on what a secret field is.
+  const { fields: keptFields, secrets: allSecrets } = dropSecretFields(project, fieldValues);
+  Object.assign(projectFields, keptFields);
   // Provide today's date so the planner can compute time-relative values
   // (e.g. estimated commissioning date = today + 28 days).
   projectFields["todayDate"] = new Date().toISOString().slice(0, 10);
@@ -780,10 +768,7 @@ export function buildPortalPlanner(
   // (c) EMBEDDED filter — the last pass over everything the planner will send: a secret
   //     inside ANY field's text (the design digest above all; a description or note that
   //     quotes the meter) is redacted in place. The digest redacts at its source too.
-  const allSecrets = [...secretValues, ...projectSecretValues(project)];
-  for (const [k, v] of Object.entries(projectFields)) {
-    if (typeof v === "string" && v) projectFields[k] = redactSecretValues(v, allSecrets);
-  }
+  Object.assign(projectFields, redactFieldValues(projectFields, allSecrets));
 
   let jurisdictionContext = "";
   if (opts.scopeType === "ahj") {

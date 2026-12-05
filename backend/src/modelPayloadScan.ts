@@ -54,22 +54,15 @@ import { addAuditLog } from "./audit";
 import { currentLlmContext, llmCallStoreDb } from "./llmAccounting";
 import { logger } from "./logger";
 import { taskForLabel } from "./modelRouting";
-import { isPlannerSecretKey } from "./projectSecrets";
+import { DOOR_PRINTED_ID_SOURCES, projectKnownSecrets, type KnownSecret, type SecretKind } from "./projectSecrets";
+
+// Which values are secrets, and of which kind, is the leaf module's answer (projectSecrets.ts, #622):
+// re-exported so this module's callers keep their imports.
+export { projectKnownSecrets, secretKindForKey } from "./projectSecrets";
+export type { KnownSecret, SecretKind } from "./projectSecrets";
 
 export const REDACTED = "[redacted]";
 export const MODEL_PAYLOAD_AUDIT_ACTION = "model_payload_redacted";
-
-/** The KIND of a secret — what the audit row names. Never the value. */
-export type SecretKind =
-  | "account"
-  | "meter"
-  | "utility-id"
-  | "ssn"
-  | "portal-password"
-  | "password"
-  | "credential-token";
-
-export interface KnownSecret { kind: SecretKind; value: string }
 
 /** The kinds the intake read exists to find. Nothing else is ever exempt. */
 export const INTAKE_READABLE_KINDS: ReadonlySet<SecretKind> = new Set<SecretKind>(["account", "meter", "utility-id"]);
@@ -109,33 +102,6 @@ export function withModelSecrets<T>(secrets: KnownSecret[], fn: () => T): T {
 // ---------------------------------------------------------------------------------------------
 // Known values
 // ---------------------------------------------------------------------------------------------
-
-/** Which kind a parser/field key's value is (the key already passed isPlannerSecretKey). */
-export function secretKindForKey(key: string): SecretKind {
-  if (/ssn|social/i.test(key)) return "ssn";
-  if (/passw/i.test(key)) return "portal-password";
-  if (/meter/i.test(key)) return "meter";
-  if (/\besi\b|esiid|service\s*agreement|agreement|application/i.test(key)) return "utility-id";
-  return "account";
-}
-
-/** Every secret on a project, with its kind: the canonical account/meter plus every parser-snapshot
- *  value under a secret key (the same set projectSecretValues returns, kinds added). */
-export function projectKnownSecrets(project: { accountNumber?: unknown; meterNumber?: unknown; parserSnapshot?: unknown } | null | undefined): KnownSecret[] {
-  if (!project) return [];
-  const out: KnownSecret[] = [];
-  const add = (kind: SecretKind, v: unknown) => {
-    const s = v == null ? "" : String(v).trim();
-    if (s.length >= 4) out.push({ kind, value: s });
-  };
-  add("account", project.accountNumber);
-  add("meter", project.meterNumber);
-  const snap = (project.parserSnapshot || {}) as Record<string, unknown>;
-  for (const [k, v] of Object.entries(snap)) {
-    if ((typeof v === "string" || typeof v === "number") && isPlannerSecretKey(k)) add(secretKindForKey(k), v);
-  }
-  return out;
-}
 
 /** Decrypted portal-credential blobs, keyed by the ciphertext itself (a re-saved password is a new
  *  key). scrypt costs tens of ms per blob, and a learn run makes 18-80 model calls, so each blob is
@@ -212,18 +178,15 @@ function processKnownSecrets(env: NodeJS.ProcessEnv = process.env): KnownSecret[
 // Secret-shaped patterns. Each keeps its label (prefix group `p`) and replaces the value (`v`).
 // ---------------------------------------------------------------------------------------------
 
-/** 5+ digits with single separators between them (space, dash, dot) — an identifier, not "240 V". */
-const ID_VALUE = "(?<v>[0-9](?:[ .\\-\\u2010-\\u2015\\u2212]?[0-9]){4,}[A-Za-z]?)";
-const LABEL_TAIL = "\\s*(?:number|num|no\\.?|#|id|serial)?\\s*[:#.]?\\s*";
-
 interface ShapePattern { kind: SecretKind; re: RegExp; check?: (v: string) => boolean }
 const hasDigits = (n: number) => (v: string) => (v.match(/[0-9]/g) ?? []).length >= n;
 
 export const SECRET_SHAPED_PATTERNS: readonly ShapePattern[] = [
-  // Labelled utility identifiers. Meter needs a qualifier ("meter 200A" is a rating, not an id).
-  { kind: "utility-id", re: new RegExp(`(?<p>\\b(?:esi\\s*-?\\s*id|esiid|service\\s+agreement(?:\\s+id)?|sa\\s*(?:id|#|no\\.?|number))\\s*[:#.]?\\s*)${ID_VALUE}`, "gi"), check: hasDigits(5) },
-  { kind: "account", re: new RegExp(`(?<p>\\b(?:account|acct)\\b${LABEL_TAIL})${ID_VALUE}`, "gi"), check: hasDigits(5) },
-  { kind: "meter", re: new RegExp(`(?<p>\\bmeter\\s*(?:number|num|no\\.?|#|serial|id)\\s*[:#.]?\\s*|\\bmeter\\s*:\\s*)${ID_VALUE}`, "gi"), check: hasDigits(5) },
+  // Labelled utility identifiers (utility id, account, meter): a label, then 5+ digits with single
+  // separators. Meter needs a qualifier ("meter 200A" is a rating, not an id). ONE source,
+  // projectSecrets.DOOR_PRINTED_ID_SOURCES (#622), which also feeds the "does this text print one?"
+  // test the vision doors fail closed on.
+  ...DOOR_PRINTED_ID_SOURCES.map(({ kind, source }): ShapePattern => ({ kind, re: new RegExp(source, "gi"), check: hasDigits(5) })),
   // SSN: labelled (any 9 digits), or the unlabelled 3-2-4 dashed shape outside the never-issued ranges.
   { kind: "ssn", re: /(?<p>\b(?:ssn|social\s+security(?:\s+(?:number|no\.?|#))?)\s*[:#.]?\s*)(?<v>\d{3}[- ]?\d{2}[- ]?\d{4})\b/gi },
   { kind: "ssn", re: /(?<p>(?<![\d-]))(?<v>(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4})(?![\d-])/g },
