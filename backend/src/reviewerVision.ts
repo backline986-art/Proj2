@@ -402,14 +402,35 @@ ${wants}
 
 Report only dimensions written on the sheet (a dimension string, a callout or a note such as 36" FIRE ACCESS PATHWAY or 18" SETBACK FROM RIDGE). Do not estimate from the drawing's scale. If the sheet states several pathway widths, report the NARROWEST. Hip/valley and eave clearances are not pathway widths. Convert feet to inches (3'-0" = 36).
 
+Tie every label to the roof line it is drawn on BEFORE you report it:
+- A ridge setback is a dimension drawn at the RIDGE line (the horizontal peak). A "FIRE SETBACK" label drawn along a hip, valley, rake or eave is NOT the ridge setback, even when its number is 18"; report it only in "observed", naming its line.
+- A pathway width is the width of a clear path that runs from the eave (the lowest roof edge) up to the ridge on an array plane. A strip along a rake counts only where it runs from eave to ridge; the distance from the array to a rake or eave is not a pathway width.
+- If you cannot tell which roof line a label sits on, report null for it.
+
 Return ONLY JSON:
 {
   "pathwayWidthIn": <number or null if no pathway width is stated>,
   "ridgeSetbackIn": <number or null if no ridge setback is stated>,
+  "pathwayEaveToRidge": "yes"|"no"|"unclear" (is a clear path from the eave to the ridge shown on EACH array plane?),
+  "accessPointShown": "yes"|"no"|"unclear" (is the firefighter access point / ladder location marked?),
+  "pathNearServiceEquipment": "<where the path sits relative to the service equipment (meter, main panel), as drawn, or empty>",
   "confidence": "high"|"medium"|"low",
-  "observed": "<the exact dimension strings you read, and where on the sheet>"
+  "observed": "<the exact dimension strings you read, the roof line each sits on, and where on the sheet>"
 }`;
 }
+
+/** Which question a MEASUREMENT verdict answers (#514): its prompt's hash, stamped when it is cached.
+ *  The roof-line rules above were added after verdicts that read a hip label as the ridge setback
+ *  were cached; a verdict without this stamp (or for another prompt) answers nothing, and the full
+ *  pass measures again — an old wrong-line reading never replays. */
+export function measurementQuestionFor(finding: ReviewerFinding): string {
+  return `measure:${crypto.createHash("sha1").update(measurePrompt(finding)).digest("hex").slice(0, 16)}`;
+}
+const answersMeasurement = (verdict: ReviewerVisionVerdict | null, finding: ReviewerFinding): verdict is ReviewerVisionVerdict =>
+  Boolean(verdict?.checked) && verdict!.question === measurementQuestionFor(finding);
+
+/** A yes/no/unclear fact the measurement reports in words, never as a number (#514). */
+const factOf = (raw: unknown): string => (raw === "yes" || raw === "no" ? raw : "unclear");
 
 function inchesOf(raw: unknown): number | null {
   const n = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() ? Number(raw) : NaN;
@@ -443,10 +464,14 @@ async function measureOne(llm: LLMProvider, pdfPath: string, pages: string[], fi
     measured.pathwayWidthIn != null ? `pathway ${measured.pathwayWidthIn} in` : "",
     measured.ridgeSetbackIn != null ? `ridge setback ${measured.ridgeSetbackIn} in` : "",
   ].filter(Boolean).join(", ");
+  // Facts, reported as facts: whether the path runs eave to ridge, the access point, and where the
+  // path sits relative to the service equipment (which side an agency prefers is its own setting).
+  const near = typeof raw.pathNearServiceEquipment === "string" ? raw.pathNearServiceEquipment.trim().slice(0, 200) : "";
+  const facts = `Eave-to-ridge path on each array plane: ${factOf(raw.pathwayEaveToRidge)}. Access point marked: ${factOf(raw.accessPointShown)}.${near ? ` Path relative to the service equipment: ${near}.` : ""}`;
   const note = present
-    ? `Vision measured on the plan sheet (page ${page}, ${confidence} confidence): ${read}\n${observed}`.trim()
-    : `Vision read no pathway width or ridge setback on the plan sheet (page ${page}, ${confidence} confidence)\n${observed}`.trim();
-  return { checked: true, present, confidence, page, observed, note, measured };
+    ? `Vision measured on the plan sheet (page ${page}, ${confidence} confidence): ${read}\n${facts}\n${observed}`.trim()
+    : `Vision read no pathway width or ridge setback on the plan sheet (page ${page}, ${confidence} confidence)\n${facts}\n${observed}`.trim();
+  return { checked: true, present, confidence, page, observed, note, measured, question: measurementQuestionFor(finding) };
 }
 
 const isMeasurementTarget = (finding: ReviewerFinding): boolean =>
@@ -508,7 +533,7 @@ export function applyCachedVisionVerdicts(db: AppDb, report: ReviewerReport, opt
   const findings = report.findings.map((finding) => {
     if (isMeasurementTarget(finding)) {
       const measured = readCache(db, report.projectId, finding.id, sig, before);
-      if (!measured || !measured.checked) return withheldNote(finding);
+      if (!answersMeasurement(measured, finding)) return withheldNote(finding);
       changed = true;
       return applyRoofPlanMeasurement(finding, measured);
     }
@@ -564,7 +589,9 @@ export async function applyVisionToReviewerReport(
   const findings: ReviewerFinding[] = [];
   for (const finding of report.findings) {
     if (isMeasurementTarget(finding)) {
-      let measured = readCache(db, report.projectId, finding.id, sig);
+      const cachedMeasure = readCache(db, report.projectId, finding.id, sig);
+      // A verdict for another question (an older prompt, another requirement) is no verdict.
+      let measured = answersMeasurement(cachedMeasure, finding) ? cachedMeasure : null;
       if (!measured && budget > 0) {
         budget -= 1;
         measured = await measureOne(llm, pdfPath, pages, finding, secrets, refuseTextless);

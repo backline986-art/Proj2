@@ -1,7 +1,7 @@
 import type { AhjProcessProfile, CodeReference, ProjectRecord, ReviewerFinding, ReviewerFindingEvidence, ReviewerReport, StatePermitRule, UtilityApplicationRequirement, UtilityRequirementKey, UtilityRequirementList } from "../../shared/src/types";
 import { isCheckRecord } from "./checkRecords";
 import { looksLikeEmail } from "../../shared/src/emailAddress";
-import { evaluateDesignCodeFindings, mountKindForProject, isMlpeDesignForProject } from "./codeReviewRules";
+import { evaluateDesignCodeFindings, mountKindForProject, isMlpeDesignForProject, SPEC_SHEET_SOURCE } from "./codeReviewRules";
 import { pvWorksheetFindings, serviceRatingConsistencyFindings, type PvWorksheetGateInput } from "./pvWorksheetGate";
 import { extractRoofPlanDimensions, type DesignTextSource } from "./designCriteria";
 import { findAhjProcessProfile } from "./processProfiles";
@@ -25,7 +25,12 @@ import type { JobScope } from "../../shared/src/types";
 import { deriveJobScope, jobScopeLabel, scopeHasNewPv, storageFactGaps } from "./jobScope";
 import { billCrossCheckFindings } from "./billCrossChecks";
 import { interconnectionRuleFindings } from "./utilityInterconnectionRules";
+import { disconnectSitingFindings } from "./disconnectSiting";
+import { planSheets } from "./planAttachmentRead";
+import { interconnectionKind } from "./pvOutputOcpd";
 import { planSetConsistencyFindings } from "./planSetConsistencyChecks";
+import { sealCoverageFinding } from "./sealCoverage";
+import type { SealPageValue } from "./planSetImageReads";
 import { billFieldReadOnPlan, billFieldStanding, waitingOnBillMessage, waitingOnBillTitle, type BillFieldName } from "./billFields";
 
 function payload(project: ProjectRecord, key: string): string {
@@ -161,6 +166,9 @@ export function buildReviewerReport(
      *  filing (a note), not a blocker. undefined = not read here: an unknown is not reassurance, so a
      *  missing one stays today's blocker (held on the utility filing only, gateScope). */
     billOnFile?: boolean;
+    /** What the image read of THIS job's stored plan set saw in each page's seal block
+     *  (planSetImageReads.sealPageReads, #488). undefined / {} = no such read: nothing is said. */
+    sealPageReads?: Record<string, SealPageValue>;
   } = {},
 ): ReviewerReport {
   const profile = findAhjProcessProfile(project);
@@ -206,7 +214,21 @@ export function buildReviewerReport(
   const packageText = [String(project.parserSnapshot?.planSetExtractedText ?? ""), ...(opts.documentTexts ?? []).map((d) => d.text)].join("\n");
   if (!standalone) findings.push(...billCrossCheckFindings(project, packageText));
   if (!standalone) findings.push(...interconnectionRuleFindings(project, utilityList, packageText, opts.uploadedDocTypes ?? []));
+  // Where the disconnects sit and every power source at the site (#491, #492): the designer's sheets
+  // (spec / data sheets left out), the gate's one interconnection predicate, the one battery predicate,
+  // and the utility's own disconnect words from its record (the standalone gate files with no utility).
+  findings.push(...disconnectSitingFindings({
+    sheets: planSheets(project, (opts.documentTexts ?? []).filter((d) => !SPEC_SHEET_SOURCE.test(d.label))),
+    supplySide: interconnectionKind([project.interconnectionMethod, (project.parserSnapshot as Record<string, unknown> | undefined)?.interco].map((v) => String(v ?? "")).join("\n")) === "supply-side",
+    battery: batteryStatus(project.parserSnapshot as Record<string, unknown> | undefined) === "yes",
+    utilityList: standalone ? null : utilityList,
+    utilityName: String(project.utility ?? ""),
+  }));
   addProfileFindings(project, profile, findings, opts.uploadedDocTypes ?? []);
+  // Seal coverage page by page (#488), from the stored image read of each page's seal block. An
+  // unread page is never an unsealed one; no read, no finding.
+  const sealFinding = sealCoverageFinding(opts.sealPageReads ?? {}, { stampRequired: resolvePermitPath(project).needsEngineeredDocs });
+  if (sealFinding) findings.push(sealFinding);
   addParcelJurisdictionFindings(project, profile, opts.parcelJurisdiction, findings);
   addPermitPathFindings(project, findings);
   addInstallerCallouts(project, profile, findings);
@@ -1253,6 +1275,7 @@ const REQUIREMENT_WORDS: Record<UtilityRequirementKey, RequirementWords> = {
   transformer_review_kw: genericWords("transformer review rule"),
   meter_clearance_in: genericWords("meter clearance rule"),
   homeowner_email_verification: genericWords("homeowner email verification"),
+  placard_wording: genericWords("placard wording rule"),
 };
 
 /** The item's citation as the finding shows it — only when its row quotes the source (an uncited item

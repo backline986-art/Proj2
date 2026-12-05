@@ -12,6 +12,8 @@ import { id } from "./ids";
 import { parseJson } from "./json";
 import { fieldAliases, parserField } from "./normalize";
 import { logger } from "./logger";
+import { PARSE_WITHHELD_ISSUE_TYPE } from "./parseReview";
+import { syncWithheldReadingItems } from "./withheldReadings";
 import { documentInventory, owedMissingDocuments, requiredListCheck, sheetContentGaps } from "./requiredDocuments";
 import { startedAtLabel } from "./formAcquisitionPlan";
 import { planSetTextForProject, shippedPlanSetOutlinedPages } from "./projectDocuments";
@@ -1050,6 +1052,14 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
     addAuditLog(db, projectId, "system", "qc gate", QC_STATUS_WRITTEN_ACTION, { from: currentStatus, to: nextStatus });
   });
 
+  // EVERY WITHHELD READING HAS AN ITEM THAT OFFERS IT (#413): a pending item QC filed above on the
+  // field takes the reader's value into its empty box; a withheld reading nothing else asks about gets
+  // an advisory item of its own, and one whose field has since been given a value is closed. After the
+  // verdict on purpose (these items never count toward it) and best-effort: it must never break QC.
+  try { syncWithheldReadingItems(db, projectId, payload); } catch (err) {
+    logger.warn("qc", "withheld-reading items not synced", { projectId, err: err instanceof Error ? err.message : String(err) });
+  }
+
   // THE FEE THIS FILING WILL COST, ASKED AT QC — the same day-the-plan-set-lands
   // moment the document demands above moved to. If the fee table cannot answer for
   // a track this project files, queue background research (a JOB, like
@@ -1128,9 +1138,12 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
 // Auto-resolve a still-pending review item for a check that now passes. Only
 // touches 'pending' rows — an explicit human approve/edit/reject is left alone.
 function resolvePendingReviewItem(db: AppDb, projectId: string, fieldName: string): void {
+  // Never a withheld reading's own item (#413): that one is not this check's question. QC passing on
+  // the field (an alias answered it, or the row is optional) does not answer whether the reader's
+  // withheld value is right; withheldReadings.syncWithheldReadingItems closes it once the field holds one.
   db.run(
-    "UPDATE human_review_items SET status = 'approved', notes = 'Auto-resolved: QC check passed.', updated_at = ? WHERE project_id = ? AND field_name = ? AND status = 'pending'",
-    [nowIso(), projectId, fieldName],
+    "UPDATE human_review_items SET status = 'approved', notes = 'Auto-resolved: QC check passed.', updated_at = ? WHERE project_id = ? AND field_name = ? AND status = 'pending' AND issue_type != ?",
+    [nowIso(), projectId, fieldName, PARSE_WITHHELD_ISSUE_TYPE],
   );
 }
 
@@ -1146,20 +1159,30 @@ function ensureReviewItem(
   // Dedupe against ANY existing item for this field — not just pending ones.
   // If the coordinator already approved/edited/rejected this field, re-running
   // QC must NOT resurrect it as a new pending item (that trapped the submit gate).
-  const existing = db.get<{ id: string; status: string }>(
-    `SELECT id, status FROM human_review_items
+  // (The reader's withheld reading reaches this item's box after the verdict, from ONE writer:
+  // withheldReadings.syncWithheldReadingItems, #413.)
+  const existing = db.get<{ id: string; status: string; issue_type: string }>(
+    `SELECT id, status, issue_type FROM human_review_items
      WHERE project_id = ? AND field_name = ?
      LIMIT 1`,
     [projectId, fieldName],
   );
   if (existing) {
+    // A WITHHELD READING'S OWN ITEM GIVES WAY TO QC'S (#413). It is advisory and was filed because
+    // nothing else asked about the field; now this check does, so the row becomes this check's item
+    // (its type, its message, and with them its hold on the gate) and keeps the offer it carries.
+    // A dismissed one comes back only for a still-failing blocker, like any other resolved item.
+    const adopt = existing.issue_type === PARSE_WITHHELD_ISSUE_TYPE && (existing.status === "pending" || reopenIfResolved);
     // Exception: a BLOCKER that is STILL failing after being approved/edited/rejected
     // means the field is still empty — re-open it so it's fixable again instead of
     // silently trapping progress. (A rejected REQUIRED blocker would otherwise wedge
     // the whole project with no way to enter a value.) Re-opening also refreshes the
     // shown value to whatever is currently on file so a saved-but-still-failing entry
     // isn't blanked. Warnings are never churned — rejecting a warning is a valid skip.
-    if (reopenIfResolved && existing.status !== "pending") {
+    const reopen = reopenIfResolved && existing.status !== "pending";
+    if (adopt) {
+      db.run("UPDATE human_review_items SET status = 'pending', issue_type = ?, parser_value = ?, notes = ?, updated_at = ? WHERE id = ?", [issueType, parserValue, notes, nowIso(), existing.id]);
+    } else if (reopen) {
       db.run("UPDATE human_review_items SET status = 'pending', parser_value = ?, notes = ?, updated_at = ? WHERE id = ?", [parserValue, notes, nowIso(), existing.id]);
     }
     return;

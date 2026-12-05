@@ -1349,23 +1349,26 @@ export type UtilityRequirementKey =
   // ringless_meter_base. `limit`: disconnect_distance_ft (feet from the meter), transformer_review_kw (AC
   // kW above which the utility studies the transformer), meter_clearance_in (inches clear at the meter).
   // homeowner_email_verification: the utility emails the homeowner to verify after filing.
+  // placard_wording (#491): the placard / label wording the utility requires (at the meter, at the AC
+  // disconnect), as the quoted words inside its own sentence; the value IS the quote's quoted text.
   | "meter_collar"
   | "line_side_tap"
   | "ringless_meter_base"
   | "disconnect_distance_ft"
   | "transformer_review_kw"
   | "meter_clearance_in"
-  | "homeowner_email_verification";
+  | "homeowner_email_verification"
+  | "placard_wording";
 export const UTILITY_REQUIREMENT_KEYS: readonly UtilityRequirementKey[] = [
   "account_verification", "meter_photo", "inverter_settings", "inverter_listing_ul1741sb", "one_line",
   "site_plan", "ac_disconnect", "storage_mode_declaration", "owner_signature", "module_spec", "inverter_spec",
   "site_photos", "meter_collar", "line_side_tap", "ringless_meter_base", "disconnect_distance_ft",
-  "transformer_review_kw", "meter_clearance_in", "homeowner_email_verification",
+  "transformer_review_kw", "meter_clearance_in", "homeowner_email_verification", "placard_wording",
 ];
 /** The interconnection-rule kinds: a value the utility states, never a package item (reviewer gate only). */
 export const UTILITY_INTERCONNECTION_RULE_KEYS: readonly UtilityRequirementKey[] = [
   "meter_collar", "line_side_tap", "ringless_meter_base", "disconnect_distance_ft",
-  "transformer_review_kw", "meter_clearance_in", "homeowner_email_verification",
+  "transformer_review_kw", "meter_clearance_in", "homeowner_email_verification", "placard_wording",
 ];
 /** Which gate reads an item: the reviewer gate (reviewerEngine), the QC baseline (baselineRules), or both. */
 export type UtilityRequirementGate = "reviewer" | "qc";
@@ -4783,6 +4786,10 @@ export interface ParseReviewValue {
   sheet: string;
   excerpt: string;
   saved: boolean;
+  /** Where the documents print this value, found by a search of their text at the unattended door
+   *  ("pages 1, 3 and the utility bill", readingCorroboration.ts, #413). Absent when the value is
+   *  printed nowhere, is not a printed name, or is an account / meter reading (rule 2). */
+  printedOn?: string;
 }
 
 /**
