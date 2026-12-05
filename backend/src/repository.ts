@@ -12937,7 +12937,8 @@ function applyVerifiedField(db: AppDb, projectId: string, stored: ParserPayload,
   // verified value. The verified value itself is the edit, so nothing derived overwrites it — and
   // when the field is (or primarily feeds) a canonical alias, that alias is part of the edit too, so
   // a diverged stored copy can't outvote the person (canonicalAliasForVerifiedField).
-  const canonicalKey = canonicalAliasForVerifiedField(fieldName, aliases[0]);
+  // (Not when the alias has a withheld reading of its OWN and the person verified only its source, #445.)
+  const canonicalKey = canonicalAliasForVerifiedField(fieldName, aliases[0], stored);
   const edit: ParserPayload = { [aliases[0]]: value, ...(canonicalKey ? { [canonicalKey]: value } : {}) };
   const payload = canonicalizeSnapshot(mergeEditOverSnapshot(stored, edit));
   // A person verified the inverter model: record it, so the reader can tell their word from the

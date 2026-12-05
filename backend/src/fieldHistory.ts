@@ -16,8 +16,10 @@
 // `intakeFieldAccuracy` returns counts only (field names and numbers, no values) so a back-test can
 // be shared without customer data.
 
+import type { ParserPayload } from "../../shared/src/types";
 import type { AppDb } from "./db";
 import { id } from "./ids";
+import { derivedAliasSources } from "./normalize";
 import { nowIso } from "./time";
 
 /** Longer values are narratives (plan-set text, notes), not fields: they are not recorded. */
@@ -53,15 +55,29 @@ export function recordableFields(snapshot: Record<string, unknown> | null | unde
 
 const INSERT = `INSERT INTO extracted_fields
   (id, project_id, field_name, field_value, previous_value, source_file_id, source_method, confidence, human_verified, changed_by, notes, created_at)
-  VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, '', ?)`;
+  VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?)`;
+
+// A VALUE NOBODY READ FOR THIS FIELD IS MARKED AS SUCH (#445). The alias table (normalize.ts
+// CANONICAL_ALIAS_SOURCES) fills a canonical key from a different field: main service rating from the
+// bus rating, inverter model from the micro's. Its row here said "intake" like a real read, so a
+// borrowed number could not be told from one the reader took off the sheet. The row's note now says
+// which field it came from, in these words; a field's own read carries no note.
+const DERIVED_NOTE = "derived from ";
+const derivedNote = (source: string | undefined): string => (source ? `${DERIVED_NOTE}${source}` : "");
+/** The source field named by a history row's note, or null when the row is not a derivation. */
+const derivedSourceOf = (notes: unknown): string | null => {
+  const text = String(notes ?? "");
+  return text.startsWith(DERIVED_NOTE) && /^[A-Za-z][A-Za-z0-9_]*$/.test(text.slice(DERIVED_NOTE.length)) ? text.slice(DERIVED_NOTE.length) : null;
+};
 
 /** The baseline: every field intake read, as it read it. Blank values are not a read. */
 export function recordIntakeRead(db: AppDb, projectId: string, snapshot: Record<string, unknown>): number {
   const ts = nowIso();
+  const derived = derivedAliasSources(snapshot as ParserPayload);
   let n = 0;
   for (const [field, value] of recordableFields(snapshot)) {
     if (!value) continue;
-    db.run(INSERT, [id(), projectId, field, value, null, INTAKE_SOURCE, 0, "", ts]);
+    db.run(INSERT, [id(), projectId, field, value, null, INTAKE_SOURCE, 0, "", derivedNote(derived.get(field)), ts]);
     n++;
   }
   return n;
@@ -83,6 +99,8 @@ export function recordFieldChanges(
   const person = String(by.person ?? "").trim().slice(0, 120);
   const source = person ? "human" : String(by.source ?? "").trim().slice(0, 60) || "system";
   const ts = nowIso();
+  // A canonical key that moved because its SOURCE was edited is still a derivation (#445).
+  const derived = derivedAliasSources((after ?? {}) as ParserPayload);
   const changed: string[] = [];
   for (const field of new Set([...was.keys(), ...now.keys()])) {
     const from = was.get(field) ?? "";
@@ -91,7 +109,7 @@ export function recordFieldChanges(
     // A field that only grew past the narrative cap, or a non-scalar, is absent from `now` but
     // still in the snapshot: not a clear, so not recorded.
     if (!now.has(field) && after && Object.prototype.hasOwnProperty.call(after, field) && fieldText(after[field]) !== "") continue;
-    db.run(INSERT, [id(), projectId, field, to, from || null, source, person ? 1 : 0, person, ts]);
+    db.run(INSERT, [id(), projectId, field, to, from || null, source, person ? 1 : 0, person, to ? derivedNote(derived.get(field)) : "", ts]);
     changed.push(field);
   }
   return changed.sort();
@@ -138,17 +156,20 @@ export type FieldHistory = {
   changes: FieldChange[];
   /** A named person changed it at least once. */
   changedByPerson: boolean;
+  /** The field the CURRENT value was derived from (the alias table, #445), or null when the value is
+   *  this field's own read or a person's entry. */
+  derivedFrom: string | null;
 };
 
 type Row = {
   field_name: string; field_value: string; previous_value: string | null; source_method: string;
-  changed_by: string | null; created_at: string;
+  changed_by: string | null; created_at: string; notes: string | null;
 };
 
 /** Per field: intake's read, then each change after it. Staff view: values are shown as stored. */
 export function projectFieldHistory(db: AppDb, projectId: string): FieldHistory[] {
   const rows = db.query<Row>(
-    `SELECT field_name, field_value, previous_value, source_method, changed_by, created_at
+    `SELECT field_name, field_value, previous_value, source_method, changed_by, created_at, notes
        FROM extracted_fields WHERE project_id = ? ORDER BY created_at, rowid`,
     [projectId],
   );
@@ -159,11 +180,12 @@ export function projectFieldHistory(db: AppDb, projectId: string): FieldHistory[
     const source = String(r.source_method ?? "");
     let h = byField.get(field);
     if (!h) {
-      h = { field, intakeValue: null, currentValue: "", changes: [], changedByPerson: false };
+      h = { field, intakeValue: null, currentValue: "", changes: [], changedByPerson: false, derivedFrom: null };
       byField.set(field, h);
       if (INTAKE_SOURCES.has(source)) {
         h.intakeValue = value;
         h.currentValue = value;
+        h.derivedFrom = derivedSourceOf(r.notes);
         continue;
       }
     }
@@ -173,6 +195,7 @@ export function projectFieldHistory(db: AppDb, projectId: string): FieldHistory[
     h.changes.push({ at: String(r.created_at), from: r.previous_value ?? (known ? h.currentValue : null), to: value, source, by });
     if (source === "human") h.changedByPerson = true;
     h.currentValue = value;
+    h.derivedFrom = value ? derivedSourceOf(r.notes) : null;
   }
   return [...byField.values()].sort((a, b) => a.field.localeCompare(b.field));
 }
