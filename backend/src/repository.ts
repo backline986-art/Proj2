@@ -354,21 +354,34 @@ function reviewedPlanSet(db: AppDb, projectId: string): ReviewedPlanSet | null {
 export function reviewerReportHistory(db: AppDb, projectId: string, limit = 50): ReviewerReportHistoryEntry[] {
   const names = new Map(db.query<Row>("SELECT id, original_filename FROM project_documents WHERE project_id = ?", [projectId])
     .map((d) => [text(d.id), text(d.original_filename)] as const));
-  return db.query<Row>(
-    "SELECT details, created_at FROM audit_logs WHERE project_id = ? AND action = 'reviewer_report.generated' ORDER BY created_at DESC, rowid DESC LIMIT ?",
-    [projectId, Math.max(1, Math.min(200, Math.floor(limit) || 50))],
-  ).map((row) => {
+  const out: ReviewerReportHistoryEntry[] = [];
+  const cap = Math.max(1, Math.min(200, Math.floor(limit) || 50));
+  // A review is recorded on every read of the gate (a page view records one), so runs in a row with
+  // the same plan set and the same counts are ONE entry: its newest time, and how many runs it folds.
+  for (const row of db.query<Row>(
+    "SELECT details, created_at FROM audit_logs WHERE project_id = ? AND action = 'reviewer_report.generated' ORDER BY created_at DESC, rowid DESC LIMIT 5000",
+    [projectId],
+  )) {
     const d = parseJson<Record<string, unknown>>(text(row.details), {});
     const planSetDocumentId = text(d.planSetDocumentId) || null;
-    return {
+    const entry: ReviewerReportHistoryEntry = {
       at: text(row.created_at),
       blockerCount: Number(d.blockerCount) || 0,
       warningCount: Number(d.warningCount) || 0,
       planSetDocumentId,
       planSetFile: planSetDocumentId ? names.get(planSetDocumentId) ?? null : null,
       trigger: text(d.trigger),
+      runs: 1,
     };
-  });
+    const last = out[out.length - 1];
+    if (last && last.planSetDocumentId === entry.planSetDocumentId && last.blockerCount === entry.blockerCount && last.warningCount === entry.warningCount) {
+      last.runs += 1;
+      continue;
+    }
+    if (out.length >= cap) break;
+    out.push(entry);
+  }
+  return out;
 }
 
 // WHAT HOLDS THIS FILING: ONE ANSWER (#214). The text report with the cached vision verdicts folded

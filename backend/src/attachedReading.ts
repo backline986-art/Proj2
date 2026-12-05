@@ -28,21 +28,25 @@
 //    (audit row, names only; the drop's list).
 //
 // "CHANGED" MEANS THE READING DIFFERS, not that a person compared the two sets. Measured offline on
-// 12 jobs read twice from the same files by two code ages (815 readings, 2026-12-05): 67% the same,
-// 13% long evidence texts reworded (replaced, counted as `refreshed`, never listed as changes), 6%
-// short fields that differ, 14% newly filled, 2 identity readings held. So a revised set's list can
-// name a few fields the designer did not touch; each row keeps the value before it.
+// 19 plan sets each read twice by two code ages (2026-12-02 and 2026-12-03; 1,315 readings of the
+// newer read, 2026-12-05): 956 the same (73%), 151 long evidence texts reworded (11%: replaced,
+// counted as `refreshed`, never listed as changes), 27 short fields that differ (2%, about 1.4 per
+// job), 177 newly filled (13%), 1 identity reading held. So a revised set's list can name a field
+// the designer did not touch; each history row keeps the value before it. The save writes only
+// what the door's own read would have saved on a new job (the same withheld payload): of the newer
+// read's 183 withheld readings, the 2 it saved are values the new-job save had saved too.
 //
-// THE PLAN REVIEW FOLLOWS THE PLAN SET. Stages stay in order: the local chain re-splits, QC
-// re-judges, and the review runs on the new set when the job is at the review's own stage. A job
-// already past it (filed, in corrections) is reviewed here against the new set, so the newest review
-// is never the old set's. Every review is recorded with the plan set it was made from
-// (repository: ReviewerReport.planSet, the reviewer_report.generated row), and the earlier ones stay
-// in the job's history under their own file.
+// THE PLAN REVIEW FOLLOWS THE PLAN SET (reviewOwedOnPlanSet, asked by the local chain). Stages stay
+// in order: the chain the door queues re-splits the new set, QC re-judges it, and only then, when QC
+// did not fail, a job whose newest recorded review is OLDER than the plan set it ships is reviewed
+// again, at whatever stage it is (at ready_to_stage the chain's own gate step does it, with vision).
+// A job that never had a review recorded is left to the chain's normal stages. Every review is
+// recorded with the plan set it was made from (repository: ReviewerReport.planSet, the
+// reviewer_report.generated row), and the earlier ones stay in the job's history under their own file.
 // ---------------------------------------------------------------------------
 import crypto from "node:crypto";
 import fs from "node:fs";
-import type { ParseReviewRecord, ParserExtractionResponse, ParserPayload } from "../../shared/src/types";
+import type { AttachedReadingSummary, ParseReviewRecord, ParserExtractionResponse, ParserPayload } from "../../shared/src/types";
 import { addAuditLog } from "./audit";
 import type { AppDb } from "./db";
 import { newestFieldWrites, stampIntakeReadDocuments } from "./fieldHistory";
@@ -100,7 +104,9 @@ export function sameFilesOnJob(db: AppDb, input: { orgId: string; clientId: stri
 export type IdentityPredicate = (key: string) => boolean;
 
 /** Every key that carries the same fact as `key`: its canonical name and that name's other parser
- *  keys (normalize.fieldAliases), and a derived canonical key with its sources (CANONICAL_ALIAS_SOURCES).
+ *  keys (normalize.fieldAliases), and a derived canonical key with its PRIMARY source only
+ *  (CANONICAL_ALIAS_SOURCES): a fallback source is another fact (mainBreaker is not mainServiceRating,
+ *  which derives from busRating first: normalize.canonicalAliasForVerifiedField draws the same line).
  *  A person's verify is recorded under the canonical name, a drop's read under the parser key. */
 export function relatedFieldKeys(key: string): string[] {
   const out = new Set<string>([key]);
@@ -108,7 +114,7 @@ export function relatedFieldKeys(key: string): string[] {
     if (canonical === key || aliases.includes(key)) { out.add(canonical); for (const a of aliases) out.add(a); }
   }
   for (const [canonical, sources] of CANONICAL_ALIAS_SOURCES) {
-    if (canonical === key || sources.includes(key)) { out.add(canonical); for (const s of sources) out.add(s); }
+    if (canonical === key || sources[0] === key) { out.add(canonical); out.add(sources[0]); }
   }
   // The Parser page's Racking box is saved under both names (emailIntake.payloadFromExtraction).
   if (key === "racking" || key === "rackingSystem") { out.add("racking"); out.add("rackingSystem"); }
@@ -198,6 +204,14 @@ export function planAttachedReading(input: {
 
 export const ATTACHED_READING_SAVED_ACTION = "project.reading_saved_from_attached_files";
 
+/** A reading's held fields in words (field name, then why), as the audit row and the drop's list say them. */
+const heldWords = (k: AttachedReading["kept"][number]): string => `${k.field} (${k.why === "person" ? "checked by a person" : "who the job is for or where it files"})`;
+
+/** What an attaching drop changed, as the drop's list shows it (names only). */
+export function attachedReadingSummary(reading: AttachedReading): AttachedReadingSummary {
+  return { changed: [...reading.changed], filled: [...reading.filled], refreshed: reading.refreshed, held: reading.kept.map(heldWords) };
+}
+
 /**
  * Save what a drop that ATTACHED read, on the job it attached to. `newPlanSetDocumentId`: the plan
  * set this drop put on the job (null when it brought none: then only blanks are filled). `save` is
@@ -245,7 +259,7 @@ export function saveAttachedReading(db: AppDb, projectId: string, input: {
       // Field NAMES only, and the document by id: values and file names stay out of the audit trail.
       addAuditLog(db, projectId, "system", input.door, ATTACHED_READING_SAVED_ACTION, {
         planSetDocumentId: input.newPlanSetDocumentId, changed: reading.changed, filled: reading.filled, refreshed: reading.refreshed,
-        kept: reading.kept.map((k) => `${k.field} (${k.why === "person" ? "checked by a person" : "identity"})`),
+        kept: reading.kept.map(heldWords),
       });
     }
     return reading;
@@ -274,6 +288,8 @@ export function beginDropRead(db: AppDb, input: { orgId: string; clientId: strin
 }
 
 const SLOT_OF_SOURCE: Record<string, string> = { plan_set: "plan_set", utility_bill: "utility_bill", meter_photo: "meter_photo", structural_letter: "structural_letter" };
+/** The slots whose TEXT the door's read is given (placeIntakeJob's `texts`). */
+const TEXT_READ_SLOTS: ReadonlySet<string> = new Set(["plan_set", "utility_bill", "structural_letter"]);
 
 /**
  * After the drop's files are on the job: save what an ATTACHING drop read (rule 2 above), or, on a
@@ -289,9 +305,6 @@ export function finishDropRead(db: AppDb, projectId: string, read: DropRead, inp
   door: string;
   identity: IdentityPredicate;
   save: (edit: ParserPayload, opts: { changeSource: string; changeDocumentFor: (field: string) => string | undefined }) => void;
-  /** Runs the plan review now (repository.getReviewerReport): only for a job already past the
-   *  review's own stage, where the local chain will not run it. */
-  reviewNow: () => void;
 }): AttachedReading | null {
   // This drop's files as they stand on the job (the newest row of the same slot, name and size).
   const docOfSlot = new Map<string, string>();
@@ -307,14 +320,16 @@ export function finishDropRead(db: AppDb, projectId: string, read: DropRead, inp
     if (f.docType === "plan_set" && text(row.uploaded_at) >= read.startedAt) newPlanSetDocumentId = text(row.id);
   }
   // The document a field was read from: the read's own evidence names the slot (plan set, bill,
-  // letter, meter photo); a field it gives no evidence for names none (an unknown is not a file).
+  // letter, meter photo). A field it gives no evidence for names the drop's one text document when
+  // there was only one (the read saw no other file's text); otherwise none (an unknown is not a file).
+  const textDocs = [...docOfSlot.entries()].filter(([slot]) => TEXT_READ_SLOTS.has(slot)).map(([, doc]) => doc);
   const documentFor = (field: string): string | undefined => {
     for (const key of [field, ...relatedFieldKeys(field)]) {
       const slot = SLOT_OF_SOURCE[String(input.extraction?.fields?.[key]?.evidence?.source ?? "")];
       const doc = slot ? docOfSlot.get(slot) : undefined;
       if (doc) return doc;
     }
-    return undefined;
+    return textDocs.length === 1 ? textDocs[0] : undefined;
   };
   if (!input.attached) {
     try { stampIntakeReadDocuments(db, projectId, documentFor); } catch (err) {
@@ -322,18 +337,25 @@ export function finishDropRead(db: AppDb, projectId: string, read: DropRead, inp
     }
     return null;
   }
-  const reading = saveAttachedReading(db, projectId, {
+  // The review of the new set is the chain's (reviewOwedOnPlanSet): the door queues it after the files
+  // are on the job, so the set is split and QC re-judges it first.
+  return saveAttachedReading(db, projectId, {
     payload: input.payload, parseReview: input.parseReview, newPlanSetDocumentId, door: input.door, identity: input.identity, documentFor, save: input.save,
   });
-  // THE REVIEW FOLLOWS THE PLAN SET. A job the local chain owns is reviewed by the chain, after QC
-  // (stages stay in order). One already past it gets its review against the new set here.
-  if (newPlanSetDocumentId) {
-    const status = text(db.get<Row>("SELECT status FROM projects WHERE id = ?", [projectId])?.status);
-    if (!["parsed", "qc_failed", "qc_passed", "ready_to_stage"].includes(status)) {
-      try { input.reviewNow(); } catch (err) {
-        logger.warn("attached-reading", `the plan review was not re-run on the revised set for project ${projectId}: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-  }
-  return reading;
+}
+
+// ── 3. the review follows the plan set ─────────────────────────────────────────────────────────
+
+/**
+ * IS A PLAN REVIEW OWED ON THE PLAN SET THIS JOB SHIPS? Yes when a review was recorded on the job
+ * before (reviewer_report.generated) and the newest one is older than the plan set the job ships now
+ * (projectDocuments.shippedPlanSet: the one "newest plan set" rule; a set a person named is stamped
+ * as new too). No when no review was ever recorded (the chain's normal stages decide), and no when no
+ * plan set is on file. The local chain asks it after QC, so the stages stay in order. Reads only.
+ */
+export function reviewOwedOnPlanSet(db: AppDb, projectId: string, shipped: { uploadedAt: string } | null): boolean {
+  if (!shipped?.uploadedAt) return false;
+  const newest = text(db.get<Row>(
+    "SELECT MAX(created_at) AS t FROM audit_logs WHERE project_id = ? AND action = 'reviewer_report.generated'", [projectId])?.t);
+  return Boolean(newest) && newest < shipped.uploadedAt;
 }

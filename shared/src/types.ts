@@ -3350,6 +3350,9 @@ export interface ReviewerReportHistoryEntry {
   planSetFile: string | null;
   /** What ran it when it was not the chain or the button (a lookup landing, a revised plan set). */
   trigger: string;
+  /** How many recorded runs in a row this entry folds (same plan set, same counts): a review is
+   *  recorded on every read of the gate. */
+  runs: number;
 }
 
 /** #510 S1: one staff to-do (a Keelix data or knowledge gap), never a plan-review hold. */
@@ -3855,6 +3858,22 @@ export interface BulkDropFolderView {
   files: EmailIntakeFile[];
   /** What the new project still needs (identity fields, a plan set or bill), in words. */
   missing: string[];
+  /** #483: what this folder's read changed on the job it was added to. */
+  reading?: AttachedReadingSummary;
+  /** #483: every file was already on that job: nothing was read, nothing changed. */
+  sameFiles?: boolean;
+}
+
+/** #483: what a later drop's read changed on the job it was added to. Field NAMES only, never values. */
+export interface AttachedReadingSummary {
+  /** Fields whose automatic reading the new plan set replaced. */
+  changed: string[];
+  /** Fields the job had no value for, now filled. */
+  filled: string[];
+  /** Long evidence texts replaced with the new set's wording (not listed as changes). */
+  refreshed: number;
+  /** Differing readings NOT applied, each with why ("checked by a person", "who the job is for or where it files"). */
+  held: string[];
 }
 
 export interface BulkDropView {

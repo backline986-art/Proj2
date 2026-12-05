@@ -34,8 +34,9 @@ import path from "node:path";
 import type { AppDb } from "./db";
 import { DEFAULT_ORG_ID } from "./db";
 import type {
-  BulkDropFolderStatus, BulkDropFolderView, BulkDropPreview, BulkDropView, EmailIntakeFile,
+  AttachedReadingSummary, BulkDropFolderStatus, BulkDropFolderView, BulkDropPreview, BulkDropView, EmailIntakeFile,
 } from "../../shared/src/types";
+import { attachedReadingSummary } from "./attachedReading";
 import { addAuditLog } from "./audit";
 import { batchUploadRoot, extractZipToWorkdir, folderScanJobAllowed, folderWithinRoot, mayScanFolder, zipNamesManifest } from "./batchZip";
 import { HttpError } from "./httpError";
@@ -242,6 +243,10 @@ export interface FolderJobResult extends Record<string, unknown> {
   projectId: string | null;
   files: EmailIntakeFile[];
   missing: string[];
+  /** #483: what this folder's read changed on the job it was added to (field names only). */
+  reading?: AttachedReadingSummary;
+  /** #483: every file was already on that job: nothing was read, nothing changed. */
+  sameFiles?: boolean;
 }
 
 /** The model read, replaceable in tests only (the queue runs the real one: extractParserFields). */
@@ -285,7 +290,10 @@ export async function runBulkJobFolder(db: AppDb, job: Pick<JobRecord, "id" | "o
   } catch (err) {
     logger.warn("bulk-drop", `could not assign the dropped job: ${err instanceof Error ? err.message : String(err)}`, { batchId });
   }
-  return { batchId, folder, status: placed.outcome, reason: "", projectId: placed.projectId, files: fileViews, missing: placed.missing };
+  return {
+    batchId, folder, status: placed.outcome, reason: "", projectId: placed.projectId, files: fileViews, missing: placed.missing,
+    ...(placed.reading ? { reading: attachedReadingSummary(placed.reading) } : {}), ...(placed.sameFiles ? { sameFiles: true } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -315,6 +323,8 @@ function folderView(row: Row): BulkDropFolderView {
     projectId: text(result.projectId) || null,
     files: Array.isArray(result.files) ? result.files as EmailIntakeFile[] : [],
     missing: Array.isArray(result.missing) ? (result.missing as unknown[]).map(String) : [],
+    ...(result.reading && typeof result.reading === "object" ? { reading: result.reading as AttachedReadingSummary } : {}),
+    ...(result.sameFiles === true ? { sameFiles: true } : {}),
   };
 }
 
