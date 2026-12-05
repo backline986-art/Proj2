@@ -2280,6 +2280,30 @@
    "evidence": []
   },
   {
+   "id": "city.struct.seal-coverage",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "per-page seal read from the page image; a page counts as unsealed only when its box was read empty; the agency's sheet rule on file",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#488: pages whose seal box was read empty or only signed, on a set sealed elsewhere (or sealed nowhere on a stamp-required path). Warn only: which sheets an agency wants sealed is not on file per agency, and an unread page is never unsealed.",
+   "evidence": []
+  },
+  {
    "id": "city.elec.pvws-arith",
    "aliases": [
     "city.elec.pvws-circuit-current",

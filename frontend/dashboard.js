@@ -4173,7 +4173,7 @@ async function applyStatusOverride() {
 // are MIRRORED here because this file cannot import them — backend/test/submitSeam.test.ts
 // fails the moment they drift from repository.ts.
 const NON_QC_REVIEW_FIELDS = ["correction", "permit_status", "prepare_submission", "autopilot"];
-const ADVISORY_REVIEW_ISSUE_TYPES = ["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look"];
+const ADVISORY_REVIEW_ISSUE_TYPES = ["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look", "Read but not saved"];
 function reviewItemBuckets(items) {
   const out = { qc: [], reading: [], notice: [] };
   for (const it of items || []) {
@@ -8732,7 +8732,9 @@ const REVIEW_NEXT_LINE = {
   // required question the run left blank), so it says what to do before the filing goes in.
   runNote: "Check this on the portal before you submit. Dismissing it only clears this note.",
   // An unattended parse left values unsaved or pages unread: there IS something to do.
-  parseReview: "Check each one against the documents and enter the right value on the project. Dismissing it only clears this card.",
+  parseReview: "Each short value has its own card to accept or correct. Check the rest against the documents and enter the right value on the project. Dismissing it only clears this card.",
+  // ONE withheld reading on its own card (#413): the box already holds what the parser read.
+  withheld: "Accept saves the value in the box to the project and re-runs QC. Correct it first if the documents say otherwise. Dismiss leaves the field blank.",
 };
 const REVIEW_ADVISORY_TITLES = { "Run triage": "Note from the last portal run", "Parser read needs a look": "The parser did not read everything" };
 
@@ -8857,14 +8859,19 @@ function reviewCardHtml(itemIn, ctxIn) {
   const item = noteQuestion ? { ...itemIn, portalQuestion: noteQuestion } : itemIn;
   const isQuestion = !!(item.portalQuestion && item.portalQuestion.key);
   const answeredOnFile = isQuestion && pending && !!(ctx.answeredQuestions && ctx.answeredQuestions[String(item.id)]);
-  const isAdvisory = !isQuestion && ADVISORY_REVIEW_ISSUE_TYPES.includes(item.issueType || "");
-  const isInverter = !isQuestion && !isAdvisory && item.fieldName === "inverterOutput";
+  // A WITHHELD READING'S OWN CARD (#413): advisory (it never holds a gate), but unlike a notice it has
+  // an answer, and the box already holds it: the value the parser read and did not save.
+  // (The type's name is the backend's parseReview.PARSE_WITHHELD_ISSUE_TYPE; it is also in the advisory list above.)
+  const isWithheld = !isQuestion && item.issueType === "Read but not saved";
+  const isAdvisory = !isQuestion && !isWithheld && ADVISORY_REVIEW_ISSUE_TYPES.includes(item.issueType || "");
+  const isInverter = !isQuestion && !isAdvisory && !isWithheld && item.fieldName === "inverterOutput";
   const isCorrection = item.fieldName === "correction";
   const isWarning = REVIEW_WARNING_FIELDS.has(item.fieldName);
   const label = isQuestion ? "Portal question for this job"
-    : isAdvisory ? (REVIEW_ADVISORY_TITLES[item.issueType] || reviewLabel(item))
-      : isInverter ? "Inverter output current (A)" : reviewLabel(item);
-  const tone = !pending ? "pass" : (isAdvisory || isWarning || answeredOnFile) ? "info" : "warning";
+    : isWithheld ? `${(REVIEW_FIELD_LABELS[item.fieldName] || [])[0] || camelToTitle(item.fieldName) || "A value"}: read, not saved`
+      : isAdvisory ? (REVIEW_ADVISORY_TITLES[item.issueType] || reviewLabel(item))
+        : isInverter ? "Inverter output current (A)" : reviewLabel(item);
+  const tone = !pending ? "pass" : (isAdvisory || isWithheld || isWarning || answeredOnFile) ? "info" : "warning";
   const next = (kind) => (pending ? `<p class="muted review-next" style="margin:6px 0 0;font-size:12px">${esc(REVIEW_NEXT_LINE[kind])}</p>` : "");
   let body = "";
   if (isQuestion) {
@@ -8877,6 +8884,19 @@ function reviewCardHtml(itemIn, ctxIn) {
       ${item.issueType !== "Run triage" && item.sourceExcerpt ? `<p style="margin:0 0 4px"><strong>Source:</strong> ${esc(item.sourceExcerpt)}</p>` : ""}
       ${pending ? `<div class="actions"><button class="secondary" data-review-action="reject" data-review-id="${esc(item.id)}"><i data-lucide="check"></i><span>Dismiss</span></button></div>` : ""}
       ${next(item.issueType === "Run triage" ? "runNote" : item.issueType === "Parser read needs a look" ? "parseReview" : "advisory")}`;
+  } else if (isWithheld) {
+    body = `
+      <p style="margin:0 0 4px">${esc(reviewNotesDisplay(item))}</p>
+      ${item.sourceExcerpt ? `<p style="margin:0 0 4px"><strong>Source:</strong> ${esc(item.sourceExcerpt)}</p>` : ""}
+      ${pending ? `
+        <div class="review-actions">
+          <input id="review-${esc(item.id)}" value="${esc(item.llmSuggestedValue || "")}" placeholder="Enter the value from the documents, then Accept" />
+          <div class="actions">
+            <button class="secondary" data-review-action="reject" data-review-id="${esc(item.id)}"><i data-lucide="x"></i><span>Dismiss</span></button>
+            <button class="primary" data-review-action="edit" data-review-id="${esc(item.id)}"><i data-lucide="check"></i><span>Accept</span></button>
+          </div>
+        </div>
+        ${next("withheld")}` : ""}`;
   } else if (isInverter && pending) {
     body = inverterOutputBodyHtml(item, ctx) + next("inverter");
   } else {
@@ -8914,11 +8934,14 @@ function reviewCardHtml(itemIn, ctxIn) {
 // read could not vouch for, the documents' disagreements, and the plan-set pages nobody read, with
 // the reason for each. Every string is escaped; the record is validated server-side but it began
 // as model and page text. "" when the project carries no record.
-function parseReviewPanelHtml(review) {
+function parseReviewPanelHtml(review, snapshot) {
   if (!review || typeof review !== "object") return "";
   const list = (v) => (Array.isArray(v) ? v : []);
   const uncertain = list(review.uncertain);
-  const withheld = uncertain.filter((u) => u && !u.saved);
+  // "Read but not saved" means the field is STILL empty (#413): once a person accepts or enters the
+  // value, the reading is no longer waiting on anyone (the record keeps what the parser read).
+  const holds = (field) => { const v = snapshot ? snapshot[field] : null; return v != null && String(v).trim() !== ""; };
+  const withheld = uncertain.filter((u) => u && !u.saved && !holds(u.field));
   const kept = uncertain.filter((u) => u && u.saved);
   const conflicts = list(review.conflicts);
   const unread = list(review.pagesNotRead);
@@ -8932,7 +8955,7 @@ function parseReviewPanelHtml(review) {
   const total = withheld.length + kept.length + conflicts.length + unread.length + missing.length + vision.length;
   if (!total && !flags.length) return "";
   const door = { parser_page: "the Parser page", email_intake: "email intake", bulk_drop: "a bulk drop", client_portal: "the client's portal page" }[review.door] || "intake";
-  const valueLine = (u) => `<li><strong>${esc(u.field)}</strong>${u.value ? `: ${esc(u.value)}` : ""} <span class="muted">${esc([u.kind, u.sheet, u.reason].filter(Boolean).join(" · "))}</span></li>`;
+  const valueLine = (u) => `<li><strong>${esc(u.field)}</strong>${u.value ? `: ${esc(u.value)}` : ""} <span class="muted">${esc([u.kind, u.sheet, u.printedOn ? "printed on " + u.printedOn : "", u.reason].filter(Boolean).join(" · "))}</span></li>`;
   const section = (title, rows) => (rows.length ? `<p style="margin:8px 0 2px"><strong>${esc(title)}</strong></p><ul style="margin:0 0 4px 18px;padding:0">${rows.join("")}</ul>` : "");
   const byReason = {};
   for (const p of unread) { const why = String((p && p.reason) || "not read"); (byReason[why] = byReason[why] || []).push(p.page); }
@@ -8946,7 +8969,7 @@ function parseReviewPanelHtml(review) {
   ].filter(Boolean).join(" · ") || plural(flags.length, "review note");
   return `<details class="item" data-parse-review style="margin-bottom:.6rem"${withheld.length || unread.length ? " open" : ""}>
     <summary style="cursor:pointer"><strong>What the parser did not settle</strong> <span class="muted">(${esc(door)}) ${esc(summary)}</span></summary>
-    ${section("Read but NOT saved: check each against the documents, then enter it", withheld.map(valueLine))}
+    ${section("Read but NOT saved: accept each short value on its own card, or check it against the documents and enter it", withheld.map(valueLine))}
     ${section("Plan-set pages nobody read", Object.keys(byReason).map((why) => `<li>Page${byReason[why].length === 1 ? "" : "s"} ${esc(byReason[why].join(", "))} <span class="muted">${esc(why)}</span></li>`))}
     ${section("The documents disagree", conflicts.map((c) => `<li><strong>${esc(c.field)}</strong>: ${esc(list(c.readings).map((r) => [r.value, r.sheet || r.source].filter(Boolean).join(" on ")).join(" vs "))} <span class="muted">${esc(c.note || "")}</span></li>`))}
     ${section("Saved as read, not confirmed", kept.map(valueLine))}
@@ -8989,7 +9012,7 @@ function renderReview() {
 
   // What the parse itself did not settle (saved with the project by every intake door): shown here
   // whether or not a review item exists, so "no review items" never reads as "everything was read".
-  const parseHtml = parseReviewPanelHtml((project.parserSnapshot || {}).parseReview);
+  const parseHtml = parseReviewPanelHtml((project.parserSnapshot || {}).parseReview, project.parserSnapshot || {});
   $("reviewItems").innerHTML = parseHtml + ((pending.length || resolved.length)
     ? `<div class="stack">${pendingHtml}</div>${resolvedHtml}`
     : `<p class="muted">No human review items.</p>`);
