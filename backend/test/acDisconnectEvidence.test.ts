@@ -237,6 +237,9 @@ const db = await openDatabase();
 // aside here (the strict direction: S2 only lowers).
 process.env.AUTOPILOT_TEST_SEAMS = "1";
 repo.setCheckPolicyLiveForTests(false);
+// #484: these stored jobs carry their plan set as text on the snapshot and upload no document; they
+// stand for jobs whose plan set is on file, so the review runs on them.
+repo.setReviewPresumesPlanSetForTests(true);
 
 await check("(f) END TO END: on a stored job QC and the gate agree — blocked with the key alone, cleared when the job's plan set names the part", () => {
   // A person records the utility's item on its filing row (data only; the tier may block).

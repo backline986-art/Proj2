@@ -214,7 +214,7 @@ import { submissionDocumentsByType, uploadDocumentGuard } from "./submissionDocu
 import { disciplineFor } from "./docDiscipline";
 import { resolvePermitPath, usStateCode } from "./permitPath";
 import { bcd5952FailedRows } from "./bcdChecklistFacts";
-import { buildReviewerReport, renderReviewerReportHtml } from "./reviewerEngine";
+import { buildReviewerReport, noPlanSetReviewerReport, renderReviewerReportHtml, reviewerBlockerFindings } from "./reviewerEngine";
 import type { PvWorksheetGateInput } from "./pvWorksheetGate";
 import { resolveEffectiveCodeContext, ensureCodeProfilesResearched, ownCodeProfileRow, resolvePermitPathForProject, recordApprovedDesignObservation, isStructuralPermitTrack, getCodeProfile, codeProfileKey } from "./codeProfiles";
 import { applyCachedVisionVerdicts, visionRelaxedBlockers } from "./reviewerVision";
@@ -274,12 +274,28 @@ function stageFailureText(result: unknown): string {
   ].filter(Boolean).join(" | ");
 }
 
+// #484 TEST SEAM. A suite whose stored fixture job STANDS FOR a job with its plan set on file — it
+// pins how a rule reads the job's fields, or a plan text the fixture writes on the snapshot, and
+// uploads no document — may presume the plan set, so the review runs on it as it did before the
+// guard below. Off is the production behaviour and the default; like every seam here it refuses
+// unless the process opted in explicitly (a suite that boots a REAL server process sets it through
+// the environment, under the same opt-in). noPlanSetReview.test pins the guard itself.
+let reviewPresumesPlanSet = process.env.AUTOPILOT_TEST_SEAMS === "1" && process.env.REVIEW_PRESUMES_PLAN_SET === "1";
+export function setReviewPresumesPlanSetForTests(on: boolean): void {
+  if (process.env.AUTOPILOT_TEST_SEAMS !== "1") throw new Error("setReviewPresumesPlanSetForTests needs AUTOPILOT_TEST_SEAMS=1 — it is a test seam only.");
+  reviewPresumesPlanSet = on;
+}
+
 // Reviewer report with the jurisdiction's adopted-codes context resolved from the DB.
 // Single chokepoint so every internal caller reviews against the same per-AHJ data
 // (Oregon resolves to the verified seed profile — identical behavior to the legacy
 // constants; other jurisdictions get their recorded limits/citations or model-code
 // defaults with "verify locally" phrasing).
 export function buildReviewerReportFor(db: AppDb, project: ProjectRecord): ReviewerReport {
+  // NO PLAN DOCUMENT ON FILE: NOTHING IS REVIEWED (#484). The `plan-set-absent` gate row's own answer
+  // (planDocumentUploaded), so the gate and the review cannot disagree about it. Asked first: a job
+  // with nothing to review queues no code research and reads nothing else.
+  if (!reviewPresumesPlanSet && !planDocumentUploaded(db, project.id)) return noPlanSetReviewerReport(project);
   let codeContext = resolveEffectiveCodeContext(db, project.state, project.ahj);
   // AUTONOMY: the internal gate self-onboards too — reviewing a project in an
   // un-profiled jurisdiction queues background code research for its layers. What it just queued
@@ -2046,7 +2062,7 @@ function operationDrafts(db: AppDb, detail: ProjectDetail): OperationStepDraft[]
   const pendingCorrections = detail.humanReviewItems.filter((item) => item.status === "pending" && item.fieldName === "correction").length;
   const qcFails = detail.qcResults.filter((item) => item.qcStatus === "fail").length;
   const qcWarnings = detail.qcResults.filter((item) => item.qcStatus === "warning").length;
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker").length;
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport).length;
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning").length;
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing").length;
   const learnedHistoricalBlockers = historicalReport.checklist.filter((item) => {
@@ -2544,7 +2560,7 @@ function operationsBriefOnce(db: AppDb, projectId: string): OperationsBrief {
   const qcWarnings = detail.qcResults.filter((item) => item.qcStatus === "warning");
   const pendingCritical = detail.humanReviewItems.filter(isCriticalReviewItem);
   const pendingCorrections = detail.humanReviewItems.filter((item) => item.status === "pending" && item.fieldName === "correction");
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker");
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport);
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning");
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing");
   const openCorrections = detail.corrections.filter((correction) => !correction.closedAt && !correction.resubmitted);
@@ -3185,7 +3201,7 @@ export function getLiveProjectReadinessReport(db: AppDb, projectId: string): Liv
     return item.status === "missing" && Boolean(cause && cause.count > 0 && cause.severity === "blocker");
   });
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing");
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker");
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport);
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning");
   const criticalFields: Array<[string, unknown]> = [
     ["Homeowner", project.homeownerName],
@@ -3481,7 +3497,7 @@ function projectProcessMapOnce(db: AppDb, projectId: string): ProjectProcessMap 
   const pendingCritical = detail.humanReviewItems.filter(isCriticalReviewItem).length;
   const qcFails = detail.qcResults.filter((item) => item.qcStatus === "fail").length;
   const qcWarnings = detail.qcResults.filter((item) => item.qcStatus === "warning").length;
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker");
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport);
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning");
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing");
   const learnedHistoricalBlockers = historicalMissing.filter((item) => {
@@ -3877,7 +3893,11 @@ function installerActionPacketOnce(db: AppDb, projectId: string): InstallerActio
     relatedId: project.id,
   });
 
-  for (const finding of reviewerReport.findings.filter((item) => item.severity === "blocker" || item.installerCallout).slice(0, 20)) {
+  // A report that reviewed nothing (#484) has no findings: its one line is the action, never "no actions".
+  const reviewerActions = reviewerReport.notReviewed
+    ? reviewerBlockerFindings(reviewerReport)
+    : reviewerReport.findings.filter((item) => item.severity === "blocker" || item.installerCallout);
+  for (const finding of reviewerActions.slice(0, 20)) {
     add({
       id: `reviewer:${finding.id}`,
       category: categoryFromReviewer(finding.category),
@@ -4157,7 +4177,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
   // #510 S1: the staff to-dos (Keelix's data and knowledge gaps), and whether any plan document is on file.
   const gateTodos = reviewerReport.todos ?? [];
   const planSetAbsent = !planDocumentUploaded(db, projectId);
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker");
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport);
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning");
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing");
   const learnedHistoricalBlockers = historicalMissing.filter((item) => {
@@ -6111,7 +6131,7 @@ export function runProjectWorkflow(db: AppDb, projectId: string): ProjectWorkflo
   const qcFails = detail.qcResults.filter((item) => item.qcStatus === "fail").length;
   const qcWarnings = detail.qcResults.filter((item) => item.qcStatus === "warning").length;
   const pendingReview = detail.humanReviewItems.filter(isCriticalReviewItem).length;
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker").length;
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport).length;
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning").length;
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing").length;
   const learnedHistoricalBlockers = historicalReport.checklist.filter((item) => {
@@ -6429,7 +6449,8 @@ const REVIEWER_GATE_RECORDABLE_STATUSES = new Set(["qc_passed", "ready_to_stage"
 function recordReviewerGateVerdict(db: AppDb, projectId: string, report: ReviewerReport): void {
   const row = db.get<Row>("SELECT status, stage_detail FROM projects WHERE id = ?", [projectId]);
   if (!row || !REVIEWER_GATE_RECORDABLE_STATUSES.has(text(row.status))) return;
-  const clean = !report.findings.some((finding) => finding.severity === "blocker");
+  // A report that reviewed nothing (no plan set on file, #484) has no blockers and is NOT clean.
+  const clean = reviewerBlockerFindings(report).length === 0;
   const stored = text(row.stage_detail);
   const next: StageDetail = clean ? "reviewer_gate_approved" : "";
   if (!clean && stored !== "reviewer_gate_approved") return; // nothing of ours to retract
@@ -6448,6 +6469,8 @@ export function getReviewerReport(db: AppDb, projectId: string): ReviewerReport 
     warningCount: report.findings.filter((item) => item.severity === "warning").length,
     installerCalloutCount: report.installerCallouts.length,
     matchedProfile: report.matchedProcessProfile ? `${report.matchedProcessProfile.state}:${report.matchedProcessProfile.ahj}` : null,
+    // #484: a row for a report that reviewed nothing says so; its zero counts are not a clean review.
+    ...(report.notReviewed ? { notReviewed: report.notReviewed.reason } : {}),
   });
   recordReviewerGateVerdict(db, projectId, report);
   return report;
@@ -11047,8 +11070,8 @@ export async function prepareSubmission(
   // ONLY THE FINDINGS THAT HOLD THIS FILING (gateScope — the answer the gate, Stage and Approve
   // read): a structural conflict does not refuse the utility's application or the separate
   // electrical permit. A trackless stage (null) is held by every finding.
-  const reviewerBlockers = reviewerReport.findings.filter((finding) => finding.severity === "blocker"
-    && scopeHoldsTrack(findingHoldScope(finding), track ?? null));
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport)
+    .filter((finding) => scopeHoldsTrack(findingHoldScope(finding), track ?? null));
   // The blockers that hold this filing only because a cached vision verdict relaxed them.
   const visionRelaxed = visionRelaxedBlockers(reviewerReport).filter((finding) => scopeHoldsTrack(findingHoldScope(finding), track ?? null));
   // The blockers that hold this filing only because a named person overrode them (#640).

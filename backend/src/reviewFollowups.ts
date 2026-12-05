@@ -108,13 +108,13 @@ export function expectedReviewTime(db: AppDb, input: { nem: boolean; state: stri
   let stated: number | null = null;
   let statedText = "";
   try {
-    // VERIFIED ONLY (owner 2026-12-05: "let's ensure their review times are verified"). A permit
-    // office's stated time already needs a person's verify or an OFFICIAL tier (government page, quote
-    // confirmed in the bytes Keelix read). A utility lookup stamps no such tier: its "official" answer
-    // is only a government host with the model's quote, never confirmed in the page. So for a utility
-    // only a person-verified lookup counts here. Seeded / model-only times never start an email.
+    // VERIFIED ONLY (owner 2026-12-05: "let's ensure their review times are verified"; "Published
+    // review time can be auto verified"). agencyStatedReviewTime returns a time only when a person
+    // verified the lookup, or it is OFFICIAL: its page on the agency's official host and the quote,
+    // naming the value, found in the bytes Keelix read (permit and utility alike). Seeded or model-only
+    // times never start an email.
     const s = agencyStatedReviewTime(db, input);
-    if (s && (s.basis === "verified" || !input.nem)) { stated = statedReviewDays(s.text); statedText = s.text; }
+    if (s) { stated = statedReviewDays(s.text); statedText = s.text; }
   } catch { /* none */ }
   if (own == null && stated == null) return null;
   if (own != null && stated != null) {

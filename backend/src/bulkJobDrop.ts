@@ -45,6 +45,9 @@ import { enqueueJob, type JobRecord } from "./jobQueue";
 import { assignDroppedJob } from "./jobAssignee";
 import { text } from "./json";
 import { logger } from "./logger";
+import { enqueueStageSteps } from "./autoStageSteps";
+import { namePlanSetDocument } from "./planSetChoice";
+import { planDocumentUploaded } from "./projectDocuments";
 
 type Row = Record<string, unknown>;
 const ACTOR = "bulk job drop";
@@ -259,7 +262,7 @@ export function setBulkDropExtractorForTests(fn: IntakeExtractor | null): void {
 /** Run one job folder through the per-job pipeline. Throws (the queue retries, then fails it) only
  *  when the folder could not be read at all or the pipeline itself broke. */
 export async function runBulkJobFolder(db: AppDb, job: Pick<JobRecord, "id" | "orgId" | "payload">, opts: { extract?: IntakeExtractor } = {}): Promise<FolderJobResult> {
-  const p = job.payload as { batchId?: unknown; folder?: unknown; folderPath?: unknown; clientId?: unknown; startedBy?: unknown; assignUserId?: unknown };
+  const p = job.payload as { batchId?: unknown; folder?: unknown; folderPath?: unknown; clientId?: unknown; startedBy?: unknown; assignUserId?: unknown; planSetFile?: unknown };
   const batchId = text(p.batchId);
   const folder = text(p.folder);
   const folderPath = text(p.folderPath);
@@ -270,10 +273,18 @@ export async function runBulkJobFolder(db: AppDb, job: Pick<JobRecord, "id" | "o
   if (!folderScanJobAllowed(job.payload, job.orgId || DEFAULT_ORG_ID) || !fs.existsSync(folderPath)) {
     throw new Error(`Job folder not found: ${folder}`);
   }
-  const files = folderFiles(folderPath).map((f) => ({ filename: path.basename(f), content: fs.readFileSync(f) }));
+  // THE FILE A PERSON NAMED THE PLAN SET (#484, nameDropPlanSet) goes in as its slot: the pipeline's
+  // own "a person's choice beats the guess" door (IntakeJobFile.slot), nothing new.
+  const planSetFile = text(p.planSetFile);
+  const files = folderFiles(folderPath).map((f) => ({
+    filename: path.basename(f), content: fs.readFileSync(f),
+    ...(planSetFile && path.basename(f) === planSetFile ? { slot: "plan_set" as const } : {}),
+  }));
   const by = text(p.startedBy) || ACTOR;
   const placed = await placeIntakeJob(db, { client, files, extract: opts.extract ?? extractSeam ?? undefined, uploadedBy: by, source: "bulk_drop" });
-  const fileViews: EmailIntakeFile[] = placed.files.map(({ name, size, docType, refused }) => ({ name, size, ...(refused ? { refused } : { docType }) }));
+  const fileViews: EmailIntakeFile[] = placed.files.map(({ name, size, docType, refused, planSetQuestion }) => ({
+    name, size, ...(refused ? { refused } : { docType }), ...(planSetQuestion ? { planSetQuestion } : {}),
+  }));
   if (placed.outcome === "unsorted") {
     logger.info("bulk-drop", `folder unsorted: ${placed.reason}`, { batchId, files: files.length });
     return { batchId, folder, status: "unsorted", reason: placed.reason, projectId: null, files: fileViews, missing: [] };
@@ -297,8 +308,81 @@ export async function runBulkJobFolder(db: AppDb, job: Pick<JobRecord, "id" | "o
 }
 
 // ---------------------------------------------------------------------------
+// "This file is the plan set" (#484): a person's answer to the door's question, for one folder.
+// ---------------------------------------------------------------------------
+
+/**
+ * A PERSON NAMES ONE FOLDER'S PLAN SET, AND THAT CHOICE WINS. The folder is found by its drop and
+ * name among the CALLER's org's folder jobs (rule 6: another org's drop is a 404).
+ *   - Its job is on file: the document is RETYPED on that job (planSetChoice.namePlanSetDocument;
+ *     never the same bytes filed a second time under a second type) and the local chain is queued,
+ *     so the set is split, QC re-judges and the plan review can run.
+ *   - It was not placed (no address could be read without its plan set): the folder is read again
+ *     with that file in the plan-set slot, the pipeline's own door for a person's choice.
+ * A folder still waiting or being read is refused (409): its outcome is not known yet.
+ */
+export function nameDropPlanSet(
+  db: AppDb, scope: DropScope, body: { batchId?: unknown; folder?: unknown; file?: unknown }, by: string,
+): { status: "retyped" | "requeued"; projectId: string | null } {
+  const batchId = text(body.batchId).trim();
+  const folder = text(body.folder);
+  const file = text(body.file);
+  if (!batchId || !folder || !file) throw new HttpError(400, "Name the drop, the job folder and the file.");
+  const rows = db.query<Row>(
+    `SELECT id, org_id, payload, status, result FROM job_queue
+     WHERE job_type = 'bulk_job_folder' AND json_extract(payload, '$.batchId') = ?${scope.crossOrg ? "" : " AND org_id = ?"}
+     ORDER BY created_at DESC, rowid DESC`,
+    scope.crossOrg ? [batchId] : [batchId, scope.orgId],
+  );
+  const payloadOf = (r: Row): Row => { try { return JSON.parse(text(r.payload) || "{}"); } catch { return {}; } };
+  const row = rows.find((r) => text(payloadOf(r).folder) === folder);
+  if (!row) throw new HttpError(404, "That job folder was not found.");
+  if (text(row.status) === "pending" || text(row.status) === "running") {
+    throw new HttpError(409, "This folder is still being read. Name its plan set once it is done.");
+  }
+  let result: Row = {};
+  try { result = row.result ? JSON.parse(text(row.result)) : {}; } catch { result = {}; }
+  const listed = Array.isArray(result.files) ? (result.files as Array<{ name?: unknown; refused?: unknown }>) : [];
+  if (!listed.some((f) => text(f?.name) === file && !f?.refused)) throw new HttpError(404, "That file is not one of this folder's usable files.");
+  const person = by || "operator";
+  const orgId = text(row.org_id) || DEFAULT_ORG_ID;
+  const projectId = text(result.projectId);
+  if (projectId) {
+    // The job this folder made, in the folder job's own org, and the file as this door filed it.
+    const doc = db.get<Row>(
+      `SELECT d.id FROM project_documents d JOIN projects p ON p.id = d.project_id
+       WHERE d.project_id = ? AND p.org_id = ? AND d.original_filename = ? AND d.source = 'bulk_drop'
+       ORDER BY d.uploaded_at DESC, d.rowid DESC LIMIT 1`,
+      [projectId, orgId, file],
+    );
+    if (!doc) throw new HttpError(404, "That file is no longer on the job.");
+    namePlanSetDocument(db, projectId, text(doc.id), person);
+    try { enqueueStageSteps(db, projectId); } catch { /* the chain is a convenience, not the choice */ }
+    return { status: "retyped", projectId };
+  }
+  // RULE 6: reading a folder again is a new read of a server path. A drop an OPERATOR queued from a
+  // folder outside the org's upload root (scanAs "operator") is read again only by an operator: a
+  // tenant's request must never re-trigger a read outside its own root. The runner re-confines every
+  // other folder itself (folderScanJobAllowed).
+  const payload = payloadOf(row);
+  if (text(payload.scanAs) === "operator" && !scope.crossOrg) throw new HttpError(404, "That job folder was not found.");
+  enqueueJob(db, "bulk_job_folder", { ...payload, planSetFile: file, startedBy: person }, { priority: FOLDER_JOB_PRIORITY, maxRetries: 2, orgId });
+  addAuditLog(db, null, "human", person, "bulk_drop.plan_set_named", { batchId, requeued: true });
+  return { status: "requeued", projectId: null };
+}
+
+// ---------------------------------------------------------------------------
 // The list (progress and per-folder outcome).
 // ---------------------------------------------------------------------------
+
+/** The door's plan-set question stands only while the job has no plan document on file (the
+ *  reviewer's own predicate): once a person named or uploaded one, it has been answered. */
+function openQuestions(db: AppDb, projectId: string | null, files: EmailIntakeFile[]): EmailIntakeFile[] {
+  if (!projectId || !files.some((f) => f.planSetQuestion)) return files;
+  let answered = false;
+  try { answered = planDocumentUploaded(db, projectId); } catch { answered = false; }
+  return answered ? files.map(({ planSetQuestion: _asked, ...f }) => f) : files;
+}
 
 function folderView(row: Row): BulkDropFolderView {
   let payload: Row = {};
@@ -328,12 +412,25 @@ function folderView(row: Row): BulkDropFolderView {
   };
 }
 
+/** One row per folder: a folder read again with a person's plan-set choice (nameDropPlanSet) shows
+ *  its newest read, not both. `rows` arrive newest first. */
+function newestPerFolder(rows: Row[]): Row[] {
+  const seen = new Set<string>();
+  return rows.filter((r) => {
+    let folder = "";
+    try { folder = text(JSON.parse(text(r.payload) || "{}").folder); } catch { folder = ""; }
+    if (seen.has(folder)) return false;
+    seen.add(folder);
+    return true;
+  });
+}
+
 /** The latest drops with every folder's outcome. `orgFilter` null reads every org (superadmin). */
 export function listBulkDrops(db: AppDb, orgFilter: string | null, limit = 10): BulkDropView[] {
   const where = orgFilter === null ? "" : " AND org_id = ?";
   const rows = db.query<Row>(
     `SELECT id, org_id, payload, status, result, error, retry_count, created_at FROM job_queue
-     WHERE job_type = 'bulk_job_folder'${where} ORDER BY created_at DESC LIMIT 5000`,
+     WHERE job_type = 'bulk_job_folder'${where} ORDER BY created_at DESC, rowid DESC LIMIT 5000`,
     orgFilter === null ? [] : [orgFilter],
   );
   const byBatch = new Map<string, Row[]>();
@@ -350,13 +447,13 @@ export function listBulkDrops(db: AppDb, orgFilter: string | null, limit = 10): 
   const names = new Map<string, string>();
   return [...byBatch.entries()].map(([batchId, batchRows]) => {
     const folderOf = (r: Row): string => { try { return text(JSON.parse(text(r.payload) || "{}").folder); } catch { return ""; } };
-    const ordered = [...batchRows].sort((a, b) => folderOf(a).localeCompare(folderOf(b), undefined, { numeric: true, sensitivity: "base" }));
+    const ordered = newestPerFolder(batchRows).sort((a, b) => folderOf(a).localeCompare(folderOf(b), undefined, { numeric: true, sensitivity: "base" }));
     let first: Row = {};
     try { first = JSON.parse(text(ordered[0].payload) || "{}"); } catch { first = {}; }
     const createdAt = batchRows.map((r) => text(r.created_at)).sort()[0] || "";
     const clientId = text(first.clientId);
     if (!names.has(clientId)) names.set(clientId, text(db.get<Row>("SELECT company_name FROM clients WHERE id = ?", [clientId])?.company_name));
-    const folders = ordered.map(folderView);
+    const folders = ordered.map(folderView).map((f) => ({ ...f, files: openQuestions(db, f.projectId, f.files) }));
     const counts: Record<BulkDropFolderStatus, number> = { queued: 0, running: 0, created: 0, attached: 0, unsorted: 0 };
     for (const f of folders) counts[f.status] += 1;
     return {
