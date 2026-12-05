@@ -176,6 +176,36 @@ const report = (projectId: string) => ({
   projectId, generatedAt: new Date().toISOString(), matchedProcessProfile: null, findings: [FINDING], installerCallouts: [],
   finalSubmitGate: { mustShowAhjPreviewWindow: true, finalSubmitButtonAloneIsEnough: false, requirements: [] },
 });
+// The one MEASUREMENT vision makes (city.fire.pathway-unmeasured): its own path (measureOne) and its
+// own cache rule on the read path (answersMeasurement), so it is pinned on its own.
+const MEASURE_FINDING = {
+  id: "city.fire.pathway-unmeasured", severity: "warning" as const, category: "plan_set" as const,
+  title: "Fire access pathway width not stated", message: "No pathway width or ridge setback could be read from the package text.",
+  cityFeedback: "State the fire access pathway width.", designTeamAction: "Dimension the pathways.",
+  evidenceNeeded: [], codeReferences: [], installerCallout: false,
+  roofPlanRequired: [{ kind: "pathwayWidth" as const, inches: 36, basis: "ahj" as const, verified: false }],
+};
+const measureReport = (projectId: string) => ({ ...report(projectId), findings: [MEASURE_FINDING] });
+async function passMeasure(projectId: string) {
+  const from = captured.length;
+  const out = await applyVisionToReviewerReport(db, llm, measureReport(projectId) as never);
+  const sent = captured.slice(from);
+  return { finding: out.findings[0], images: sent.flatMap((c) => c.images) };
+}
+/** Two sheets: page 1 a picture only (no text layer), page 2 electrical notes with no meter label. */
+async function mixedPlanSet(): Promise<Buffer> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const cv = createCanvas(1200, 800);
+  const ctx = cv.getContext("2d");
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, 1200, 800); ctx.fillStyle = "#000"; ctx.font = "30px sans-serif";
+  ctx.fillText("SCANNED SHEET", 40, 80);
+  const png = await doc.embedPng(cv.toBuffer("image/png"));
+  doc.addPage([1224, 792]).drawImage(png, { x: 0, y: 0, width: 1224, height: 792 });
+  const notes = doc.addPage([1224, 792]);
+  ["PV-4 ELECTRICAL NOTES", "MAIN BREAKER 200A   BUS RATING 225A", "ALL CONDUCTORS COPPER THWN-2"].forEach((t, i) => notes.drawText(t, { x: 40, y: 700 - i * 40, size: 14, font }));
+  return Buffer.from(await doc.save());
+}
 const cacheRows = (projectId: string) => db.get<{ c: number }>("SELECT COUNT(*) AS c FROM reviewer_vision_cache WHERE project_id = ?", [projectId])!.c;
 async function pass(projectId: string) {
   const from = captured.length;
@@ -203,6 +233,11 @@ const PRINTS_METER = `(E) UTILITY METER #${METER} ON SOUTH WALL`;
   const packet = renderReviewerReportHtml(getProjectDetail(db, p.id).project, gate as never);
   run("1. the printable packet shows the note too, never as a vision pass",
     packet.includes("Not checked by picture") && !packet.includes("Vision-verified on the plan sheet"));
+  const m = await passMeasure(p.id);
+  run("1. the roof-plan MEASUREMENT is refused too: no image, and the finding says why",
+    m.images.length === 0 && isVisionWithheld(m.finding.visionVerification) && m.finding.severity === "warning", json({ images: m.images.length, v: m.finding.visionVerification }));
+  run("1. ... and the gate's read path says it for the measurement",
+    isVisionWithheld(applyCachedVisionVerdicts(db, measureReport(p.id) as never).findings[0].visionVerification));
 
   // 2: a person saves the meter through the real update path; the next pass sends the sheet, masked.
   updateProject(db, p.id, { meter: METER } as never);
@@ -248,6 +283,11 @@ const PRINTS_METER = `(E) UTILITY METER #${METER} ON SOUTH WALL`;
   run("6. FAIL CLOSED: no meter held and no text layer → the sheet is not sent", r.images.length === 0, json(r.images.length));
   run("6. ... and staff read why", /no text layer/.test(r.finding.visionVerification?.note ?? "") && isVisionWithheld(applyCachedVisionVerdicts(db, report(blank.id) as never).findings[0].visionVerification),
     json(r.finding.visionVerification));
+  // The measurement's own text-less arm (measureOne): some sheets have text, the one it picks has none.
+  const mixed = await projectWith(await mixedPlanSet());
+  const mm = await passMeasure(mixed.id);
+  run("6. FAIL CLOSED: the measurement's sheet has no text layer and no meter is held → not sent, and the finding says why",
+    mm.images.length === 0 && /Not sent to vision \(page 1\): the page has no text layer/.test(mm.finding.visionVerification?.note ?? ""), json({ images: mm.images.length, v: mm.finding.visionVerification }));
   const held = await projectWith(await scannedPlanSet(), { meterNumber: METER });
   const rh = await pass(held.id);
   run("6. meter saved: a scanned sheet still goes (unmaskable pixels on a held value are #622 part B)", rh.images.length > 0, json(rh.images.length));
