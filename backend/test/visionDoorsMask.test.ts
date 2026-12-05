@@ -29,7 +29,7 @@ process.env.SKIP_CODE_RESEARCH = "1";
 const { openDatabase } = await import("../src/db");
 const { createProject, getProjectDetail } = await import("../src/repository");
 const { saveProjectDocument } = await import("../src/projectDocuments");
-const { openPdfForVisionRender } = await import("../src/pageImages");
+const { openPdfForVisionRender, renderPdfPageForVision } = await import("../src/pageImages");
 const { VisionPageWithheldError } = await import("../src/visionPageMask");
 const { ensureModuleListingAgency } = await import("../src/moduleListing");
 const { readImageSheetListings } = await import("../src/imageSheetListings");
@@ -266,7 +266,23 @@ async function checkDoor(door: string, send: (pdf: Buffer, secrets: string[]) =>
     await runStandaloneReview(db, "default", subject(secrets.length ? { meterNumber: secrets[0] } : {}), { buffer: pdf, filename: "set.pdf" }, { llm: llm as unknown as LLMProvider });
     return images;
   };
-  await checkDoor("reviewSubject (AI second opinion)", send);
+  // #622: this door no longer sends the PRINTED sheet when the subject gives no meter (its text shows
+  // "UTILITY METER: <digits>", a number nothing could paint over) — that unmasked send WAS the leak,
+  // and checkDoor used it as its picture of where the digits fall. The same picture comes from the
+  // renderer itself now (the door's own scale, no secrets), and the refusal is pinned beside it.
+  const sendOrPlain = async (pdf: Buffer, secrets: string[]) => {
+    if (pdf !== PRINTED || secrets.length) return send(pdf, secrets);
+    const file = write(pdf, "plain");
+    const out: Buffer[] = [];
+    for (let p = 1; p <= 3; p++) {
+      const image = await renderPdfPageForVision(file, p, [], 1.4);
+      if (image.ok) out.push(image.png);
+    }
+    return out;
+  };
+  await checkDoor("reviewSubject (AI second opinion)", sendOrPlain);
+  const refused = await send(PRINTED, []);
+  run("reviewSubject: #622 RULE 2: the sheet prints a meter number and none was given → no sheet is sent", refused.length === 0, json(refused.length));
 }
 
 if (failures) { console.error(`\n${failures} failure(s)`); process.exit(1); }
