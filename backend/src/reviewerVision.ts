@@ -14,6 +14,7 @@ import { PRIOR_CORRECTION_ID } from "./ahjReviewRules";
 import { PRECEDENT_DEPARTURE_ID } from "./permitPrecedents";
 import { WIRE_TABLE_FINDING_IDS } from "./wireTableArithmetic";
 import { ESS_MEASURED_FINDING_IDS } from "./essReview";
+import { applyRoofPlanRead, attachmentPlanElsewhere, parseRoofPlanRead, ROOF_PLAN_READ_FINDING_IDS, ROOF_PLAN_UNREAD_ID, roofPlanReadPrompt, roofPlanReadQuestion } from "./roofPlanRead";
 import { nowIso } from "./time";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import { projectSecretValuesById } from "./projectSecrets";
@@ -178,6 +179,9 @@ export const MEASURED_FINDING_IDS: ReadonlySet<string> = new Set([
   // the battery does not make it small enough or far enough away. (Its "detail not shown" twin is
   // absence, so vision may relax that one.)
   ...ESS_MEASURED_FINDING_IDS,
+  // What the roof plan DRAWS under the modules and the attachment points (roofPlanRead.ts, #493): a
+  // reading of the drawing, already made by vision. "Is it on the sheet?" must not relax it.
+  ...ROOF_PLAN_READ_FINDING_IDS,
 ]);
 
 /** False when the finding reports a measured result rather than missing evidence. */
@@ -370,6 +374,45 @@ async function measureOne(llm: LLMProvider, pdfPath: string, pages: string[], fi
 const isMeasurementTarget = (finding: ReviewerFinding): boolean =>
   finding.id === FIRE_PATHWAY_UNMEASURED_ID && !!finding.roofPlanRequired?.length;
 
+// THE ROOF-PLAN READ (#493): what the roof plan DRAWS under the modules and under the attachment
+// points (roofPlanRead.ts). One call, on the single best-scored roof/site plan page, from its OWN
+// budget of one per pass (ROOF_PLAN_READ_CHECKS), asked after the relax checks. It never takes a slot
+// from a relax check (which could turn a relaxed finding back into a hold); sharing the slots starved
+// it, since a first pass on an ordinary job spends all MAX_VISION_CHECKS on relax checks. So a pass
+// makes at most MAX_VISION_CHECKS + 1 calls, once per plan-set version (the verdict is cached, with
+// the question it answered; a cached read of a different prompt is no read).
+export const ROOF_PLAN_READ_CHECKS = 1;
+const isRoofPlanReadTarget = (finding: ReviewerFinding): boolean => finding.id === ROOF_PLAN_UNREAD_ID;
+
+function roofPlanReadAnswers(verdict: ReviewerVisionVerdict | null): verdict is ReviewerVisionVerdict {
+  return !!verdict && verdict.checked && verdict.question === roofPlanReadQuestion();
+}
+
+async function readRoofPlanOne(llm: LLMProvider, pdfPath: string, pages: string[], secrets: string[] = []): Promise<ReviewerVisionVerdict> {
+  const question = roofPlanReadQuestion();
+  const page = selectTopPagesForTopic(pages, "siteRoofPlan", "", "", 1)[0] ?? 1;
+  let base64: string;
+  try {
+    const image = await renderPdfPageForVision(pdfPath, page, secrets);
+    if (!image.ok) return { checked: false, present: false, confidence: "low", page, observed: "", note: notSentNote(page, image.reason), question };
+    base64 = image.png.toString("base64");
+  } catch {
+    return { checked: false, present: false, confidence: "low", page, observed: "", note: "Could not render the roof plan page for a vision read.", question };
+  }
+  let raw: Record<string, unknown>;
+  try {
+    raw = await llm.visionExtract({ imageBase64: base64, mimeType: "image/png", prompt: roofPlanReadPrompt() });
+  } catch (err) {
+    return { checked: false, present: false, confidence: "low", page, observed: "", note: `Vision call failed: ${(err as Error).message || String(err)}`, question };
+  }
+  const roofPlanRead = parseRoofPlanRead(raw, attachmentPlanElsewhere(pages, page));
+  const confidence = raw.confidence === "high" || raw.confidence === "medium" || raw.confidence === "low" ? raw.confidence : "low";
+  const observed = typeof raw.observed === "string" ? raw.observed : "";
+  const present = roofPlanRead.obstructionsUnderModules != null || roofPlanRead.attachmentsDrawn != null;
+  const note = `Vision read the roof plan drawing (page ${page}, ${confidence} confidence)\n${observed}`.trim();
+  return { checked: true, present, confidence, page, observed, note, roofPlanRead, question };
+}
+
 // Apply a verdict to a finding: vision confirmation upgrades the evidence status
 // and relaxes a text-derived WARNING or BLOCKER to a non-blocking callout when the
 // required items are confirmed present on the sheet (never the reverse — vision
@@ -414,18 +457,24 @@ export function applyCachedVisionVerdicts(db: AppDb, report: ReviewerReport, opt
   const sig = sourceSig(pdfPath);
   const before = opts.verdictsWrittenBefore;
   let changed = false;
-  const findings = report.findings.map((finding) => {
+  const findings = report.findings.flatMap((finding): ReviewerFinding[] => {
+    if (isRoofPlanReadTarget(finding)) {
+      const read = readCache(db, report.projectId, finding.id, sig, before);
+      if (!roofPlanReadAnswers(read)) return [finding];
+      changed = true;
+      return applyRoofPlanRead(finding, read);
+    }
     if (isMeasurementTarget(finding)) {
       const measured = readCache(db, report.projectId, finding.id, sig, before);
-      if (!measured || !measured.checked) return finding;
+      if (!measured || !measured.checked) return [finding];
       changed = true;
-      return applyRoofPlanMeasurement(finding, measured);
+      return [applyRoofPlanMeasurement(finding, measured)];
     }
-    if (!needsVision(finding)) return finding;
+    if (!needsVision(finding)) return [finding];
     const cached = readCache(db, report.projectId, finding.id, sig, before);
-    if (!cached || !cached.checked || !answersQuestion(cached, finding)) return finding;
+    if (!cached || !cached.checked || !answersQuestion(cached, finding)) return [finding];
     changed = true;
-    return applyVerdict(finding, cached);
+    return [applyVerdict(finding, cached)];
   });
   if (!changed) return report;
   return { ...report, findings, installerCallouts: findings.filter((item) => item.installerCallout) };
@@ -467,7 +516,18 @@ export async function applyVisionToReviewerReport(
 
   let budget = opts.cacheOnly || loaded === null ? 0 : MAX_VISION_CHECKS;
   const findings: ReviewerFinding[] = [];
+  // The roof-plan read is asked after the relax checks, from its own budget (see readRoofPlanOne).
+  let roofPlanTarget: { at: number; finding: ReviewerFinding } | null = null;
   for (const finding of report.findings) {
+    if (isRoofPlanReadTarget(finding)) {
+      const read = readCache(db, report.projectId, finding.id, sig);
+      if (roofPlanReadAnswers(read)) findings.push(...applyRoofPlanRead(finding, read));
+      else {
+        roofPlanTarget = { at: findings.length, finding };
+        findings.push(finding);
+      }
+      continue;
+    }
     if (isMeasurementTarget(finding)) {
       let measured = readCache(db, report.projectId, finding.id, sig);
       if (!measured && budget > 0) {
@@ -497,6 +557,13 @@ export async function applyVisionToReviewerReport(
       if (verdict.checked) writeCache(db, report.projectId, finding.id, sig, verdict);
     }
     findings.push(verdict ? applyVerdict(finding, verdict) : finding);
+  }
+  const roofPlanBudget = opts.cacheOnly || loaded === null ? 0 : ROOF_PLAN_READ_CHECKS;
+  if (roofPlanTarget && roofPlanBudget > 0) {
+    const read = await readRoofPlanOne(llm, pdfPath, pages, secrets);
+    if (read.checked) writeCache(db, report.projectId, roofPlanTarget.finding.id, sig, read);
+    // An unchecked read (not sent, render or call failed) is not cached; the finding says why.
+    findings.splice(roofPlanTarget.at, 1, ...applyRoofPlanRead(roofPlanTarget.finding, read));
   }
 
   return {

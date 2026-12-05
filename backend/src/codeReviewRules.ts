@@ -32,6 +32,7 @@ import { readBallastedRacking } from "./ballastRacking";
 import { microEvidenceSupersededIn } from "./normalize";
 import { engineerSealStates, stateName } from "./engineerSeal";
 import { readPlanFraming } from "./planFraming";
+import { roofPlanUnreadFinding } from "./roofPlanRead";
 import { describeQuotes, describeSnowLabelIssue, planSheets, readDeckMount, readSnowLabels, type PlanSheet, type SheetQuote } from "./planAttachmentRead";
 import { readNecEditionCitations, readOtherMethodItems, readRapidShutdownStatements, readServiceLocationConflicts, readSupplySideDisconnectRating } from "./planConsistency";
 import type { JobScope } from "../../shared/src/types";
@@ -1371,6 +1372,11 @@ export function evaluateDesignCodeFindings(
       codeReferences: [roofLoadsRef],
     }));
   }
+
+  // THE ROOF PLAN DRAWING (#493): obstructions under the modules and attachment points against the
+  // framing are drawn facts the text cannot answer. One callout, for the vision pass to read the sheet
+  // (reviewerVision, roofPlanRead.applyRoofPlanRead); unread, it stays a callout that says so.
+  if (roofMounted) out.push(roofPlanUnreadFinding());
 
   // A DETAIL THAT EXISTS IS NOT A DETAIL THAT WAS READ (#336). The prescriptive screen passed a real
   // set on "attachment/racking details included" while its only attachment detail fastened into the
