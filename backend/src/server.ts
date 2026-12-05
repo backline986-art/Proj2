@@ -75,7 +75,7 @@ import type { RequestScope } from "./scope";
 import { DEFAULT_ORG_ID } from "./db";
 import { ensureStatusShareToken, statusShareUrl } from "./clientNotifier";
 import { sendInstallerHandoff } from "./installerHandoff";
-import { listCodeProfiles, listRowlessDesignLookups, getCodeProfile, saveResearchedCodeProfile, essRulesOutcome, saveVerifiedCodeProfile, codeProfileKey, applyEditionProposal, dismissEditionProposal } from "./codeProfiles";
+import { listCodeProfiles, listRowlessDesignLookups, getCodeProfile, saveResearchedCodeProfile, essRulesOutcome, editionPagesFor, saveVerifiedCodeProfile, codeProfileKey, applyEditionProposal, dismissEditionProposal } from "./codeProfiles";
 import { applyCorrectionApproval } from "./correctionAgent";
 import { runStandaloneReview, getReviewSubmission, listReviewSubmissions, reviewSubjectToProject } from "./reviewSubject";
 import { renderReviewerReportHtml } from "./reviewerEngine";
@@ -1370,7 +1370,10 @@ app.post("/api/code-profiles/research", asyncHandler(async (req, res) => {
   const { createLLMProvider } = await import("./llm");
   const llm = createLLMProvider();
   const research = await llm.researchJurisdictionCodes({ ahj: b.ahj, state: b.state });
-  const saved = saveResearchedCodeProfile(db, research.profile);
+  // #510 S6: an edition read on the jurisdiction's own official page lands official (the same landing
+  // as the code_research job); everything else seeded.
+  const editionPages = research.webGrounded ? await editionPagesFor(db, research.profile, undefined) : { pages: [], log: [] };
+  const saved = saveResearchedCodeProfile(db, research.profile, { editionPages: editionPages.pages });
   addAuditLog(db, null, "llm", "code-profile research", "code_profile.researched", {
     key: codeProfileKey(b), state: b.state, ahj: b.ahj, webGrounded: research.webGrounded,
   });
