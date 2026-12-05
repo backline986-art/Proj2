@@ -57,6 +57,13 @@ export function reviewFieldFor(parserKey: string): string {
 /** The parser keys a review field's answer may land on, in the queue's own order. */
 const keysOf = (fieldName: string): string[] => fieldAliases[fieldName] ?? [fieldName];
 
+/** What the field holds now under any of its keys ("" when every one is empty): once this is not
+ *  blank, the offer to accept the parser's withheld reading is over. */
+export function heldValueFor(snapshot: ParserPayload | null | undefined, fieldName: string): string {
+  for (const key of [...new Set([...keysOf(fieldName), fieldName])]) if (!blank(snapshot, key)) return text(snapshot![key]);
+  return "";
+}
+
 /**
  * WHERE AN ANSWER TO THIS REVIEW FIELD LANDS. The queue writes a field's first parser key (inverter
  * model -> invModel). When that key is empty and was never read, and the reader's withheld reading
@@ -148,7 +155,7 @@ export function syncWithheldReadingItems(db: AppDb, projectId: string, snapshot:
     "SELECT id, field_name FROM human_review_items WHERE project_id = ? AND issue_type = ? AND status = 'pending'", [projectId, PARSE_WITHHELD_ISSUE_TYPE]);
   for (const item of mine) {
     if (openFields.has(String(item.field_name))) continue;
-    const answered = keysOf(String(item.field_name)).some((k) => !blank(snapshot, k)) || !blank(snapshot, String(item.field_name));
+    const answered = heldValueFor(snapshot, String(item.field_name)) !== "";
     db.run("UPDATE human_review_items SET status = 'approved', notes = ?, updated_at = ? WHERE id = ?",
       [answered ? "Auto-resolved: the field holds a value now." : "Auto-resolved: a later read no longer lists this reading as withheld.", ts, item.id]);
     closed++;

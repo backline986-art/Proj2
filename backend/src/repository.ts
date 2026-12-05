@@ -220,7 +220,7 @@ import { applyReviewerBlockerOverrides, auditOverrideRelaxedAtStage, findingFing
 import { nowIso } from "./time";
 import { isNamedPersonWrite, newestFieldWrites, recordFieldChanges, recordIntakeRead } from "./fieldHistory";
 import { PARSE_WITHHELD_ISSUE_TYPE } from "./parseReview";
-import { withheldAnswerKey } from "./withheldReadings";
+import { heldValueFor, withheldAnswerKey } from "./withheldReadings";
 import { isHarnessAbort, looksBotBlocked } from "./runAbort";
 import { finalSubmitEnvAllows, recipeShapeProblems, runApprovalRefusals } from "../../shared/src/portalSafety";
 import { PAGE_READ_MIN_GAP_MS } from "./agencyPageReader";
@@ -12900,6 +12900,11 @@ export function humanVerify(
   // the key the reader read it under. Nothing is written for a blank answer.
   const withheldItem = text(item.issue_type) === PARSE_WITHHELD_ISSUE_TYPE && input.action !== "reject";
   if (withheldItem && !value) throw new HttpError(400, "Enter the value first, or dismiss the item to leave the field blank.");
+  // A STALE CARD NEVER OVERWRITES. The offer is for an EMPTY field: when any door has given the field
+  // a value since the card was raised (a person's edit, a later read), accepting would replace that
+  // value with the parser's withheld reading. Refused, nothing written; the edit door is for changes.
+  const heldNow = withheldItem ? heldValueFor(oldPayload, fieldName) : "";
+  if (heldNow && heldNow !== value) throw new HttpError(409, "This field was given a value after this card was raised, so nothing was changed. Check the value on the project and edit it there if it needs changing.");
 
   db.transaction(() => {
     db.run("UPDATE human_review_items SET status = ?, notes = ?, updated_at = ? WHERE id = ?", [
