@@ -84,7 +84,7 @@ function namesTheState(names: string[], st2: string): boolean {
   });
 }
 /** A domain label that IS a state's own ("oregon", "wa", "newyork") — the state code, or "". */
-function stateCodeOfLabel(label: string): string {
+export function stateCodeOfLabel(label: string): string {
   const l = String(label ?? "").toLowerCase().replace(/-/g, "");
   return Object.keys(STATE_NAMES).find((c) => l === c || l === STATE_NAMES[c].replace(/ /g, "")) ?? "";
 }
