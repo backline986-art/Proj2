@@ -91,6 +91,7 @@ import type {
   LLMProvider, ParserExtractionResponse, ParserPayload, ProjectRecord,
 } from "../../shared/src/types";
 import { PARSE_REVIEW_KEY, parseReviewFromExtraction, raiseParseReviewItem, type UncertainRead } from "./parseReview";
+import { disagreeingReadings, documentPlaces, listedReadingsAgree, placesPhrase, readingBacking, type IntakeDocumentTexts } from "./readingCorroboration";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import { addAuditLog } from "./audit";
 import { enqueueStageSteps } from "./autoStageSteps";
@@ -109,6 +110,7 @@ import { text } from "./json";
 import { logger } from "./logger";
 import { fieldAliases, normalizeProject, normalizeTokens } from "./normalize";
 import { saveProjectDocument } from "./projectDocuments";
+import { askAboutPlanSet, personNamedPlanSetFiles, withReadSourceFlag } from "./planSetChoice";
 import { isPlannerSecretKey, projectSecretValuesById } from "./projectSecrets";
 import { createProject, getProjectDetail } from "./repository";
 import { INTAKE_FIELD_LABELS, createIntakeRequest, missingIntakeFields } from "./intakeRequests";
@@ -459,34 +461,57 @@ export const withheldWhenLow = (key: string): boolean => IDENTITY_AND_ROUTING_FI
  * as a value PRINTED beside its label and merely not repeated on a second document — stated, not
  * guessed. It is saved and still listed (`saved: true`). A low-confidence field with no uncertainty
  * row, or with any other kind, stays withheld.
+ * ONE MORE IS KEPT (#413, owner ruling 2026-12-02): a reading a SECOND SOURCE BACKS. The answer comes
+ * from the documents' own text (readingCorroboration.ts), not from the model's label for its own
+ * confidence, which is what made the same evidence save on one job and withhold on the next: an
+ * equipment name or model that is printed in the reader's own excerpt and on a second page, the bill
+ * or the letter, with no different value anywhere, is saved and listed with where it is printed.
+ * Without `documents` (a caller that holds no text) nothing is backed and the rule above stands alone.
  * NEVER FOR WHO AND WHERE (withheldWhenLow): the owner, the address, the AHJ, the utility, the
  * account and the meter decide which job this is and where its filings go. The kind is the model's
  * own label, and nothing here checks it against the page (the Parser page does, with a person
  * looking). So a low-confidence one of these is ALWAYS withheld, whatever its kind — a job with no
  * address then lands unsorted for a person, as it always did — and its reading still goes to
- * `uncertain` for the record.
+ * `uncertain` for the record. Being printed on every sheet does not change that (the ruling keeps
+ * these strict): where it is printed is recorded, and the review item offers the value for one click.
  */
 
-export function payloadFromExtraction(extraction: Pick<ParserExtractionResponse, "fields" | "lowConfidenceFields" | "uncertainties">): { payload: ParserPayload; unsure: string[]; uncertain: UncertainRead[] } {
+export function payloadFromExtraction(
+  extraction: Pick<ParserExtractionResponse, "fields" | "lowConfidenceFields" | "uncertainties" | "conflicts">,
+  /** The documents' own text, as this door read it: where a second printing of a reading is looked for. */
+  documents?: IntakeDocumentTexts | null,
+): { payload: ParserPayload; unsure: string[]; uncertain: UncertainRead[] } {
   const payload: ParserPayload = {};
   const unsure: string[] = [];
   const uncertain: UncertainRead[] = [];
   const low = new Set(extraction.lowConfidenceFields ?? []);
+  const places = documentPlaces(documents);
   for (const [key, field] of Object.entries(extraction.fields ?? {})) {
     if (!PARSER_PROJECT_FIELDS.has(key)) continue;
     const value = field?.value;
     if (value == null || value === "" || (Array.isArray(value) && !value.length)) continue;
     if (low.has(key)) {
       const rows = (extraction.uncertainties ?? []).filter((u) => u?.field === key);
-      const statedOnly = !withheldWhenLow(key) && rows.length > 0 && rows.every((u) => u.kind === "unconfirmed");
+      const identity = withheldWhenLow(key);
+      const statedOnly = !identity && rows.length > 0 && rows.every((u) => u.kind === "unconfirmed");
+      const excerpt = field?.evidence?.excerpt;
+      // An account / meter reading is never searched for or described (rule 2): it has no backing.
+      const backing = isPlannerSecretKey(key) ? null : readingBacking(key, { value, excerpt }, places);
+      // Two different values on the documents go to a person, whatever else is printed twice. A
+      // "conflicting" label with nothing listed to compare is still a disagreement nobody checked.
+      const disagree = disagreeingReadings(extraction.conflicts, key, value).length > 0
+        || (rows.some((u) => u.kind === "conflicting") && !listedReadingsAgree(extraction.conflicts, key, value));
+      const backed = !identity && !disagree && Boolean(backing?.backed);
+      const saved = statedOnly || backed;
       uncertain.push({
         field: key, value,
         kind: rows.find((u) => u.kind !== "unconfirmed")?.kind ?? rows[0]?.kind ?? "unsure",
         reason: rows.map((u) => u.reason).filter(Boolean).join(" ") || "the read marked this value low confidence and gave no reason",
-        sheet: field?.evidence?.sheet, excerpt: field?.evidence?.excerpt,
-        saved: statedOnly,
+        sheet: field?.evidence?.sheet, excerpt,
+        saved,
+        ...(backing?.printedOn.length ? { printedOn: placesPhrase(backing.printedOn) } : {}),
       });
-      if (!statedOnly) { unsure.push(key); continue; }
+      if (!saved) { unsure.push(key); continue; }
     }
     payload[key] = value as ParserPayload[string];
   }
@@ -661,6 +686,7 @@ function keepFiles(rowId: string, attachments: IntakeJobFile[], working: Working
     const out: StoredFile = {
       name, size: content.length, ...(a.slot ? { slot: a.slot } : {}),
       ...(w?.docType ? { docType: w.docType } : {}), ...(w?.refused ? { refused: w.refused } : {}),
+      ...(w?.planSetQuestion ? { planSetQuestion: w.planSetQuestion } : {}),
     };
     if (content.length && content.length <= maxFileBytes()) {
       const stored = path.join(dir, `${i + 1}-${safeName(name)}`);
@@ -868,6 +894,8 @@ export async function placeIntakeJob(db: AppDb, input: {
   const files = await sortAttachments(input.files);
   const usable = files.filter((f) => !f.refused);
   if (!usable.length) return { outcome: "unsorted", reason: "no_usable_attachments", files };
+  // "IS THIS THE PLAN SET?" (#484, planSetChoice.ts): asked of the typed files, set on the file.
+  const planSetAsk = await askAboutPlanSet(files);
 
   // THE PARSE: the documents' own text only — never the email body (rule 2).
   const textOf = (docType: string) => usable.find((f) => f.docType === docType)?.pdfText ?? "";
@@ -887,7 +915,7 @@ export async function placeIntakeJob(db: AppDb, input: {
     && !input.otherLicenceVouched) {
     return { outcome: "unsorted", reason: "plan_set_names_another_client", files };
   }
-  const { payload, unsure, uncertain } = extraction ? payloadFromExtraction(extraction) : { payload: {} as ParserPayload, unsure: [], uncertain: [] };
+  const { payload, unsure, uncertain } = extraction ? payloadFromExtraction(extraction, texts) : { payload: {} as ParserPayload, unsure: [], uncertain: [] };
   // WHAT THIS PARSE DID NOT SETTLE, saved with the project it creates: the withheld readings, the
   // conflicts, and the plan-set pages nobody read (over the image-page cap, outlined text, over the
   // text bound). The door is the caller's own source ("email_intake", "bulk_drop").
@@ -897,7 +925,8 @@ export async function placeIntakeJob(db: AppDb, input: {
     ? Array.from({ length: planLayout.pageCount - planLayout.pagesRead }, (_, i) => planLayout.pagesRead + 1 + i).filter((p) => !visionRead.has(p))
       .map((page) => ({ page, reason: `past the first ${planLayout.pagesRead} pages; text not read` }))
     : [];
-  const parseReview = parseReviewFromExtraction(input.source, extraction, uncertain, payload, pastCap);
+  // No plan set among the files: the record's first line names the file and slot the fields came from (#484).
+  const parseReview = withReadSourceFlag(parseReviewFromExtraction(input.source, extraction, uncertain, payload, pastCap), input.source, planSetAsk);
   if (parseReview) payload[PARSE_REVIEW_KEY] = parseReview;
   const probe = normalizeProject("probe", payload);
 
@@ -924,8 +953,10 @@ export async function placeIntakeJob(db: AppDb, input: {
     db.query<Row>("SELECT doc_type, original_filename, size_bytes FROM project_documents WHERE project_id = ?", [projectId])
       .map((d) => `${text(d.doc_type)}|${text(d.original_filename)}|${Number(d.size_bytes)}`),
   );
+  // A file a person named the plan set on this job is never filed again under the door's guess (#484).
+  const namedPlanSets = personNamedPlanSetFiles(db, projectId);
   for (const f of usable) {
-    if (existingDocs.has(`${f.docType}|${f.name}|${f.size}`)) continue;
+    if (existingDocs.has(`${f.docType}|${f.name}|${f.size}`) || namedPlanSets.has(`${f.name}|${f.size}`)) continue;
     try {
       saveProjectDocument(db, projectId, { filename: f.name, docType: f.docType, contentType: f.kind === "pdf" ? "application/pdf" : `image/${f.kind}`, buffer: f.content, source: input.source, uploadedBy: input.uploadedBy });
     } catch (err) {
@@ -1051,7 +1082,7 @@ async function processOne(db: AppDb, raw: Buffer, opts: IntakeOptions, result: E
   }
 
   const status: EmailIntakeStatus = existingId ? "attached" : "created";
-  const placedFiles = files.map(({ name, size, docType, refused: why }) => ({ name, size, ...(why ? { refused: why } : { docType }) }));
+  const placedFiles = files.map(({ name, size, docType, refused: why, planSetQuestion }) => ({ name, size, ...(why ? { refused: why } : { docType }), ...(planSetQuestion ? { planSetQuestion } : {}) }));
   const fields = { orgId, clientId: client.id, projectId, status, reason: "" as const, replyStatus, files: placedFiles };
   const item = rerun ? updateRow(db, { ...fields, id: rowId }) : insertRow(db, { ...base, ...fields });
   // Placed: the files are on the project now, so the kept copies (and the raw message) go.

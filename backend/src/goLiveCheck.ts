@@ -497,8 +497,9 @@ function testOnlyLines(env: Env): GoLiveLine[] {
     { id: "test-seams", area: "test", label: "Test seams",
       state: seams ? "red" : "ok",
       meaning: seams ? "On: test hooks that can replace safety checks are installable. Remove AUTOPILOT_TEST_SEAMS." : "Off.",
-      // CHECK_POLICY_LIVE=0 sets the #510 check policy aside, read only under AUTOPILOT_TEST_SEAMS=1 (checkPolicy.ts).
-      settings: settings(env, "AUTOPILOT_TEST_SEAMS", "CHECK_POLICY_LIVE") },
+      // CHECK_POLICY_LIVE=0 sets the #510 check policy aside, and REVIEW_PRESUMES_PLAN_SET=1 lets a fixture job
+      // with no plan document be reviewed (#484, repository.ts); both read only under AUTOPILOT_TEST_SEAMS=1.
+      settings: settings(env, "AUTOPILOT_TEST_SEAMS", "CHECK_POLICY_LIVE", "REVIEW_PRESUMES_PLAN_SET") },
     { id: "seed-installer", area: "test", label: "Test installer seed",
       state: seed ? "warn" : "ok",
       meaning: seed ? "On: a fresh database gains a pre-filled test installer." : "Off.",

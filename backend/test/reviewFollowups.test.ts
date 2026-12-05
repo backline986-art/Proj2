@@ -94,6 +94,76 @@ await run("a stated review time reads as calendar days (the longer end of a rang
   assert.equal(rf.statedReviewDays("varies"), null);
 });
 
+await run("a utility's stated time counts when a person verified it, or OFFICIAL (quote found in Keelix's own read); never a model's quote alone", () => {
+  const key = utilityFilingKey(STATE, "Sample Municipal Power");
+  const payload = { reviewTime: { value: "10 business days", sourceUrl: "https://www.samplecity-zz.gov/power/solar", quote: "Allow 10 business days for review of your application.", origin: "lookup" } };
+  db.run("INSERT INTO utility_filing_lookups (profile_key, state, utility, confidence, payload_json, looked_up_at, updated_at) VALUES (?, ?, ?, 'seeded', ?, ?, ?)",
+    [key, STATE, "Sample Municipal Power", JSON.stringify(payload), T0.toISOString(), T0.toISOString()]);
+  const input = { nem: true, state: STATE, agency: "", utility: "Sample Municipal Power" };
+  assert.equal(rf.expectedReviewTime(db, input), null, "an unverified (model-quoted) utility time started the clock");
+  // Stamped official by the lookup's own read (fetchedAt), on a government host: counts without a person.
+  const stampedPayload = { reviewTime: { ...payload.reviewTime, tier: "official", fetchedAt: new Date(Date.now() - 5 * DAY).toISOString(), boundBy: "names_utility" } };
+  db.run("UPDATE utility_filing_lookups SET payload_json = ? WHERE profile_key = ?", [JSON.stringify(stampedPayload), key]);
+  assert.equal(rf.expectedReviewTime(db, input)?.days, 14, "an official utility time did not count");
+  // A tier on a host that is not official today counts for nothing.
+  const offHost = { reviewTime: { ...stampedPayload.reviewTime, sourceUrl: "https://www.sample-power-co.test/solar" } };
+  db.run("UPDATE utility_filing_lookups SET payload_json = ? WHERE profile_key = ?", [JSON.stringify(offHost), key]);
+  assert.equal(rf.expectedReviewTime(db, input), null, "a tier on a non-official host counted");
+  db.run("UPDATE utility_filing_lookups SET payload_json = ? WHERE profile_key = ?", [JSON.stringify(payload), key]);
+  db.run("UPDATE utility_filing_lookups SET confidence = 'verified', verified_at = ?, verified_by = 'Pat Example' WHERE profile_key = ?", [T0.toISOString(), key]);
+  const v = rf.expectedReviewTime(db, input);
+  assert.equal(v?.days, 14);
+  assert.equal(v?.basis, "agency_stated");
+});
+
+await run("the utility lookup stamps its review time official only when its own read holds the quote AND the page is bound to THIS utility", async () => {
+  const { stampOfficialReviewTime } = await import("../src/utilityFilingLookup");
+  const ctx = { utility: "Sample Municipal Power", state: STATE, ownHosts: [] as string[] };
+  const rt = { value: "10 business days", sourceUrl: "https://www.samplecity-zz.gov/power/solar", quote: "Allow 10 business days for review of your application.", origin: "lookup" as const };
+  const readerWith = (text: string) => ({ read: async (url: string) => ({ ok: true, url, finalUrl: url, text, links: [] }) }) as never;
+  const ours = "Sample Municipal Power net metering. Allow 10 business days for review of your application. Thanks.";
+  const yes = await stampOfficialReviewTime(rt, ctx, readerWith(ours));
+  assert.equal(yes.tier, "official");
+  assert.equal(yes.boundBy, "names_utility");
+  assert.ok(yes.fetchedAt);
+  assert.equal((await stampOfficialReviewTime(rt, ctx, readerWith("Sample Municipal Power. Call us."))).tier, undefined, "stamped with the quote missing from the page");
+  // MUST EXCLUDE (Helm's probe): another utility's .gov page with the same words.
+  const elsewhere = await stampOfficialReviewTime({ ...rt, value: "20 business days", quote: "Applications are reviewed within 20 business days." }, ctx,
+    readerWith("City of Elsewhere Light and Power. Applications are reviewed within 20 business days."));
+  assert.equal(elsewhere.tier, undefined, "another city's utility page landed official");
+  // MUST EXCLUDE: a state regulator page naming a DIFFERENT utility beside the quote.
+  const regulator = await stampOfficialReviewTime({ ...rt, sourceUrl: "https://puc.state.zz.gov/solar" }, ctx,
+    readerWith("Brightwater Valley Electric: Allow 10 business days for review of your application."));
+  assert.equal(regulator.tier, undefined, "a regulator page about another utility landed official");
+  // MUST EXCLUDE: a state's .us host for another state.
+  const otherState = await stampOfficialReviewTime({ ...rt, sourceUrl: "https://www.ci.sampleton.wa.us/power" }, ctx, readerWith(ours));
+  assert.equal(otherState.tier, undefined, "another state's .us page landed official");
+  // MUST EXCLUDE: a quote that denies the time.
+  const denied = await stampOfficialReviewTime({ ...rt, quote: "Applications are no longer reviewed within 10 business days." }, ctx,
+    readerWith("Sample Municipal Power. Applications are no longer reviewed within 10 business days."));
+  assert.equal(denied.tier, undefined, "a denied time landed official");
+  // Not a government host and not the utility's own: never.
+  assert.equal((await stampOfficialReviewTime({ ...rt, sourceUrl: "https://www.sample-power-co.test/solar" }, ctx, readerWith(ours))).tier, undefined);
+  // The utility's own recorded host: bound by the host.
+  const own = await stampOfficialReviewTime({ ...rt, sourceUrl: "https://www.sample-power-co.test/solar" }, { ...ctx, ownHosts: ["www.sample-power-co.test"] }, readerWith("Allow 10 business days for review of your application."));
+  assert.equal(own.boundBy, "own_host");
+  const smuggled = await stampOfficialReviewTime({ ...rt, tier: "official", boundBy: "own_host" } as never, ctx, null);
+  assert.equal(smuggled.tier, undefined, "a tier arriving without a read survived");
+});
+
+await run("on read: a stamp holds only while bound, fresh and not denied", async () => {
+  const { officialReviewTimeHolds, OFFICIAL_REVIEW_TIME_MAX_AGE_DAYS } = await import("../src/utilityFilingLookup");
+  const now = new Date("2026-12-05T00:00:00Z");
+  const base = { value: "10 business days", sourceUrl: "https://www.samplecity-zz.gov/power/solar", quote: "Allow 10 business days for review.", origin: "lookup" as const, tier: "official" as const, fetchedAt: "2026-11-01T00:00:00Z" };
+  const input = { utility: "Sample Municipal Power", state: STATE, ownHosts: [] as string[], now };
+  assert.equal(officialReviewTimeHolds({ ...base, boundBy: "names_utility" }, input), true);
+  assert.equal(officialReviewTimeHolds(base, input), false, "a government page with no binding held");
+  assert.equal(officialReviewTimeHolds({ ...base, boundBy: "own_host" }, input), false, "an own-host binding held on a host that is not the utility's own today");
+  const old = new Date(now.getTime() - (OFFICIAL_REVIEW_TIME_MAX_AGE_DAYS + 1) * DAY).toISOString();
+  assert.equal(officialReviewTimeHolds({ ...base, boundBy: "names_utility", fetchedAt: old }, input), false, "a stale stamp held");
+  assert.equal(officialReviewTimeHolds({ ...base, boundBy: "names_utility", quote: "Not reviewed within 10 business days any more." }, input), false, "a denied quote held");
+});
+
 const pid = makeProject(client.id);
 fileNem(pid, T0);
 
@@ -237,6 +307,54 @@ await run("a person's button sends a due follow-up when automatic sending is off
   assert.equal(row?.sent_by, "Pat Example");
 });
 
+// THE AGENCY ANSWERED (owner Q 2026-12-05: "What if they respond with corrections"): a reply on the job
+// since our last follow-up HOLDS the next one for a person; an unconfirmed approval holds the first.
+let mailSeq = 0;
+const placeEmail = (projectId: string, when: Date, bucket: string, subject: string) => {
+  mailSeq++;
+  db.run(
+    `INSERT INTO email_project_matches (id, project_id, source_signature, email_bucket, workflow, subject, occurred_at, created_at)
+     VALUES (?, ?, ?, ?, 'nem', ?, ?, ?)`,
+    [`epm-${mailSeq}`, projectId, `sig-${mailSeq}`, bucket, subject, when.toISOString(), when.toISOString()],
+  );
+};
+
+await run("MUST NOT: the agency wrote since our last follow-up → the next is held, listed for staff", async () => {
+  process.env.REVIEW_FOLLOWUP_ALLOW_SEND = "1";
+  const p5 = makeProject(client.id);
+  fileNem(p5, T0);
+  const sentFor = (projectId: string) => Number(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM review_followup_sends WHERE project_id = ? AND status = 'sent'", [projectId])?.n ?? 0);
+  await rf.runReviewFollowups(db, { now: at(24), send });
+  assert.equal(sentFor(p5), 1, "first follow-up did not go");
+  placeEmail(p5, at(26), "status_update", "RE: Status check — still in review, about a week");
+  await rf.runReviewFollowups(db, { now: at(31), send });
+  assert.equal(sentFor(p5), 1, "a follow-up went on top of the agency's reply");
+  const item = itemOf(p5, at(31))!;
+  assert.equal(item.state, "due");
+  assert.equal(item.agencyWrote?.at.slice(0, 10), at(26).toISOString().slice(0, 10));
+  assert.ok(item.blockers.some((b) => b.startsWith(rf.AGENCY_WROTE_PREFIX)), JSON.stringify(item.blockers));
+  // A person read it and still wants to follow up: the button lifts the hold, nothing else.
+  const r = await rf.sendReviewFollowup(db, p5, "nem", { by: { kind: "person", name: "Pat Example" }, now: at(31), send });
+  assert.equal(r.status, "sent", r.reason);
+  assert.equal(sentFor(p5), 2);
+  // Their next email after OUR newest follow-up is what holds again; the old one no longer does.
+  assert.equal(itemOf(p5, at(39))?.agencyWrote, null);
+});
+
+await run("MUST NOT: an approval the tracker could not confirm holds even the first follow-up; a plain receipt does not", async () => {
+  const p6 = makeProject(client.id);
+  fileNem(p6, T0);
+  placeEmail(p6, at(1), "status_update", "Application received");
+  assert.equal(itemOf(p6, at(24))?.agencyWrote, null, "a receipt held the first follow-up");
+  placeEmail(p6, at(20), "nem_approval", "Your interconnection application is approved");
+  await rf.runReviewFollowups(db, { now: at(24), send });
+  assert.equal(Number(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM review_followup_sends WHERE project_id = ?", [p6])?.n), 0, "a follow-up went to an agency that wrote it was approved");
+  const item = itemOf(p6, at(24))!;
+  assert.equal(item.agencyWrote?.approval, true);
+  assert.ok(item.blockers.some((b) => /reads as an approval/.test(b)), JSON.stringify(item.blockers));
+  delete process.env.REVIEW_FOLLOWUP_ALLOW_SEND;
+});
+
 await run("the list view escapes and offers Send only on a due, unblocked follow-up", () => {
   const ctx: Record<string, unknown> = { module: { exports: {} } };
   vm.runInNewContext(fs.readFileSync(path.resolve(process.cwd(), "frontend/review-followups.js"), "utf8"), ctx);
@@ -249,6 +367,13 @@ await run("the list view escapes and offers Send only on a due, unblocked follow
   assert.ok(!html.includes("<img"), "an unescaped job label");
   assert.match(html, /Automatic sending is off/);
   assert.match(html, /data-rf-send="1"/);
+  // A held follow-up says the agency wrote, and still offers the person's Send.
+  const held = { ...base, state: "due", agencyWrote: { at: "2026-11-27T00:00:00Z", subject: "<b>RE: status</b>", approval: false }, blockers: [`${rf.AGENCY_WROTE_PREFIX} about this job on 2026-11-27: a person reads it before another follow-up goes.`] };
+  const heldHtml = RF.render({ items: [held], settings: {} });
+  assert.match(heldHtml, /Agency replied/);
+  assert.match(heldHtml, /data-rf-agency-wrote="1"/);
+  assert.ok(!heldHtml.includes("<b>"), "an unescaped reply subject");
+  assert.match(heldHtml, /data-rf-send="1"/);
   const quiet = items.filter((i) => i.clientName === "Quiet Solar");
   assert.ok(quiet.length > 0);
   assert.ok(!RF.render({ items: quiet, settings: {} }).includes("data-rf-send"), "Send offered for a switched-off client");
