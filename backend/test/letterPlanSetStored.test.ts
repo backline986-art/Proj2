@@ -1,9 +1,12 @@
 // THE LETTER CHECK THROUGH THE REAL WRITE PATH (#447).
 //
 // letterPlanSet.test.ts injects the letter's label and the plan-set text by hand. This one stores a
-// real engineer's letter PDF as `structural_letter` with saveProjectDocument (the upload path), waits
-// for its text extraction, and reads the gate's own report (buildReviewerReportFor): the label the
-// repository gives the document must be one the module reads as a letter. Made-up project.
+// real plan-set PDF as `plan_set` and a real engineer's letter PDF as `structural_letter` with
+// saveProjectDocument (the upload path), waits for their text extraction, and reads the gate's own
+// report (buildReviewerReportFor). Both sides are real: the label the repository gives the letter must
+// be one the module reads as a letter, and the plan side must not be the overlay that already holds
+// the letter (planSetTextForProject joins every plan-family document, the letter included).
+// Made-up project.
 //
 // Scratch DB. Run: tsx backend/test/letterPlanSetStored.test.ts
 import "./_isolate";
@@ -15,7 +18,7 @@ const { db, repo } = fx;
 const { PDFDocument, StandardFonts } = await import("pdf-lib");
 const docs = await import("../src/projectDocuments");
 
-async function letterPdf(lines: string[]): Promise<Buffer> {
+async function textPdf(lines: string[]): Promise<Buffer> {
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const page = pdf.addPage([612, 792]);
@@ -23,18 +26,26 @@ async function letterPdf(lines: string[]): Promise<Buffer> {
   return Buffer.from(await pdf.save());
 }
 
-const PLAN = "PV-1 COVER SHEET. 20 MODULES. RACKING: IRONRIDGE XR100 RAIL. REV 0 INITIAL DESIGN 3/10/26. PV-2 ROOF PLAN.";
+const PLAN = ["PV-1 COVER SHEET. 20 MODULES.", "RACKING: IRONRIDGE XR100 RAIL.", "REV 0 INITIAL DESIGN 3/10/26.", "PV-2 ROOF PLAN."];
 
 async function projectWithLetter(letterLines: string[]): Promise<string> {
-  const id = fx.newProject({ planSetExtractedText: PLAN, moduleQty: "20" } as never);
+  const id = fx.newProject({ moduleQty: "20" } as never);
+  // The fixture's placeholder plan set is older; the real one below is the job's plan set.
+  db.run("UPDATE project_documents SET uploaded_at = '2000-01-01T00:00:00.000Z' WHERE project_id = ?", [id]);
   docs.saveProjectDocument(db, id, {
-    docType: "structural_letter", filename: "engineer-letter.pdf", contentType: "application/pdf", buffer: await letterPdf(letterLines), source: "upload",
+    docType: "plan_set", filename: "plan-set.pdf", contentType: "application/pdf", buffer: await textPdf(PLAN), source: "upload",
+  });
+  docs.saveProjectDocument(db, id, {
+    docType: "structural_letter", filename: "engineer-letter.pdf", contentType: "application/pdf", buffer: await textPdf(letterLines), source: "upload",
   });
   const deadline = Date.now() + 20_000;
-  while (db.get("SELECT 1 FROM project_documents WHERE project_id = ? AND doc_type = 'structural_letter' AND extracted_text = ''", [id])) {
+  while (db.get("SELECT 1 FROM project_documents WHERE project_id = ? AND content_type LIKE '%pdf%' AND extracted_text = ''", [id])) {
     if (Date.now() > deadline) throw new Error("letter text extraction did not land within 20 s");
     await new Promise((r) => setTimeout(r, 50));
   }
+  const snap = repo.getProjectDetail(db, id).project.parserSnapshot as Record<string, unknown>;
+  assert.match(String(snap.planSetExtractedText ?? ""), /INITIAL DESIGN/, "setup: the gate reads the stored plan set's text");
+  assert.match(String(snap.planSetExtractedText ?? ""), /structure is adequate/, "setup: the overlay holds the letter too — the trap this test pins");
   return id;
 }
 const ids = (projectId: string) => repo.buildReviewerReportFor(db, repo.getProjectDetail(db, projectId).project).findings.map((f) => f.id);

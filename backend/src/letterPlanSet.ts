@@ -209,8 +209,16 @@ const human = (iso: string): string => { const [y, m, d] = iso.split("-"); retur
 /** The letter-vs-plan-set findings. `documentTexts`: one source per uploaded design document
  *  (repository.designDocumentTexts); only the letter sources are read as letters. */
 export function letterPlanSetFindings(project: ProjectRecord, documentTexts: DesignTextSource[]): ReviewerFinding[] {
-  const letters = documentTexts.filter((d) => LETTER_SOURCE_LABELS.has(d.label) && s(d.text).trim() && s(d.text) !== "[no text layer]");
-  const plan = snap(project, "planSetExtractedText");
+  const readable = (d: DesignTextSource) => s(d.text).trim() !== "" && s(d.text) !== "[no text layer]";
+  const letters = documentTexts.filter((d) => LETTER_SOURCE_LABELS.has(d.label) && readable(d));
+  // THE PLAN SIDE NEVER CONTAINS THE LETTER. On a stored job planSetExtractedText is the overlay of
+  // every plan-family document (projectDocuments.planSetTextForProject), the letter included, so the
+  // letter's own date, count and brands would always be "in the plan set". Read the plan side from the
+  // other design documents; with none, from the snapshot text with each letter's text taken out.
+  const others = documentTexts.filter((d) => !LETTER_SOURCE_LABELS.has(d.label) && readable(d)).map((d) => s(d.text));
+  const plan = others.length
+    ? others.join("\n")
+    : letters.reduce((text, l) => text.split(s(l.text)).join("\n"), snap(project, "planSetExtractedText"));
   if (!letters.length || !plan.trim()) return [];
   const out: ReviewerFinding[] = [];
   const letterText = letters.map((l) => s(l.text)).join("\n");
