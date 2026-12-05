@@ -459,8 +459,9 @@ export async function sortAttachments(attachments: IntakeJobFile[], look?: Intak
   const pdfs = usable.filter((f) => f.kind === "pdf" && !f.docType && !drawn.has(f));
   // ONE LOOK NEVER TAKES AWAY THE JOB'S ONLY PLAN SET (#412). A scan with no text layer that the look
   // read as a bill or a letter was, before the look, the job's plan set when no other PDF could be
-  // (the largest unplaced PDF), and was read as one (by its page images). The look sees its first page
-  // only, so with no other candidate it stays the plan set, and the look's word is SAID for a person.
+  // (the largest unplaced PDF), so everything that looks for the plan set (the split, the reviewer's
+  // vision checks, the plan-set-absent gate) found it. The look sees its first page only, so with no
+  // other candidate the scan stays the plan set, and the look's word is SAID for a person.
   const lookTyped = usable.filter((f) => f.kind === "pdf" && f.looked?.checked && f.docType && f.docType !== "plan_set" && !f.boxed);
   const kept = !usable.some((f) => f.docType === "plan_set") && !drawn.size && !pdfs.length
     ? [...lookTyped].sort(mostText)[0] : undefined;

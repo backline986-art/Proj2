@@ -16,6 +16,9 @@
 //                - "could not look" is never "none of these": no model, a failed call, a file the
 //                  answer skipped and a file past the cap are each NOT CHECKED, said on the project,
 //                  and the missing-bill line says "could not be checked", not that the bill is missing;
+//                - a damaged JPEG, a HEIC, a damaged WebP, a GIF and an over-size photo are NOT
+//                  CHECKED without being decoded (the native decoder ends the process on such files);
+//                - a bill nobody can open adds no "read" to the chain's result, on any pass;
 //                - the look takes kinds only: any other text in its answer is dropped unread;
 //                - one look never takes away the job's only plan set: a lone text-less PDF it
 //                  reads as a bill or a letter stays the plan set, and the look's word is said.
@@ -41,7 +44,8 @@ delete process.env.EMAIL_INTAKE_ADDRESS;
 const { openDatabase, DEFAULT_ORG_ID } = await import("../src/db");
 const { createClient } = await import("../src/clients");
 const { placeIntakeJob, intakeClientInOrg, billNotCheckedLabel, sortAttachments } = await import("../src/emailIntake");
-const { modelIntakeLook, MAX_LOOK_FILES, isTextlessPdf } = await import("../src/intakeLook");
+const { modelIntakeLook, MAX_LOOK_FILES, isTextlessPdf, photoPixelSize, LOOK_MAX_IMAGE_BYTES } = await import("../src/intakeLook");
+const { processStageStep } = await import("../src/autoStageSteps");
 const { readAccountFieldsFromDocuments, fillAccountFieldsFromDocuments } = await import("../src/billVision");
 const { intakeLookKindsFromResponse, StubLLMProvider } = await import("../src/llm");
 const { getProjectDetail } = await import("../src/repository");
@@ -167,14 +171,51 @@ await check("(1a) MUST-PASS: IMG_0001.jpg is typed utility bill, IMG_0002.jpg me
   assert.deepEqual(doorNotes(job1), [], "everything was looked at: nothing to say");
 });
 
-await check("(1b) the look is cheap: every file goes as one small JPEG (1,024 px at most on its long edge), never the phone's full picture", async () => {
-  for (const img of lookA.shown[0]) {
+await check("(1b) a photo goes as it came (its own bytes and media type, never decoded on the server); a scan's first page goes as one small JPEG", async () => {
+  const shown = lookA.shown[0];
+  for (const img of shown.slice(0, 4)) {
     assert.equal(img.mimeType, "image/jpeg");
-    const bytes = Buffer.from(img.base64, "base64");
-    const decoded = await loadImage(bytes);
-    assert.ok(Math.max(decoded.width, decoded.height) <= 1024, `long edge ${Math.max(decoded.width, decoded.height)}`);
-    assert.ok(bytes.length < 400_000, `a small image, not ${bytes.length} bytes`);
+    assert.deepEqual(photoPixelSize("jpeg", Buffer.from(img.base64, "base64")), { width: 2400, height: 1800 }, "the phone's photo, as it came");
   }
+  assert.equal(shown[4].mimeType, "image/png", "a PNG screenshot goes as a PNG");
+  assert.deepEqual(photoPixelSize("png", Buffer.from(shown[4].base64, "base64")), { width: 1600, height: 900 });
+  assert.equal(shown[5].mimeType, "image/jpeg", "the text-less PDF's first page, drawn");
+  const page = await loadImage(Buffer.from(shown[5].base64, "base64")); // the test's own render, not a stranger's file
+  assert.ok(Math.max(page.width, page.height) <= 1024, `long edge ${Math.max(page.width, page.height)}`);
+});
+
+await check("(1e) MUST-EXCLUDE: a damaged JPEG, a HEIC, a damaged WebP, a GIF and an over-size photo are NOT CHECKED, each with its reason, WITHOUT being decoded (the native decoder ends the process on such files); the good photo beside them is still looked at", async () => {
+  const look = lookLlm(["utility_bill"]);
+  const damagedJpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(4000, 7)]);
+  const fakeHeic = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypheic"), Buffer.from([0, 0, 0, 0]), Buffer.from("mif1heic"), Buffer.alloc(4000, 7)]);
+  const damagedWebp = Buffer.concat([Buffer.from("RIFF"), Buffer.from([0, 0, 0, 0]), Buffer.from("WEBPVP8 "), Buffer.alloc(4000, 7)]);
+  const gif = Buffer.concat([Buffer.from("GIF89a"), Buffer.alloc(4000, 7)]);
+  const huge = Buffer.concat([photo("a photo padded past the limit", 800, 600), Buffer.alloc(LOOK_MAX_IMAGE_BYTES, 0)]);
+  const sorted = await sortAttachments([
+    { filename: "plans.pdf", content: await planSet("213 Test St") },
+    { filename: "IMG_0090.jpg", content: damagedJpeg },
+    { filename: "IMG_0091.heic", content: fakeHeic },
+    { filename: "IMG_0092.webp", content: damagedWebp },
+    { filename: "IMG_0093.gif", content: gif },
+    { filename: "IMG_0094.jpg", content: huge },
+    { filename: "IMG_0095.jpg", content: photo("the good photo: a bill") },
+  ], modelIntakeLook(look as never));
+  const looked = (name: string) => sorted.files.find((f) => f.name === name)?.looked;
+  assert.deepEqual(looked("IMG_0090.jpg"), { checked: false, why: "the photo's header could not be read (a damaged or mislabelled file)" });
+  assert.deepEqual(looked("IMG_0091.heic"), { checked: false, why: "a HEIC photo, a format the look does not take" });
+  assert.deepEqual(looked("IMG_0092.webp"), { checked: false, why: "the photo's header could not be read (a damaged or mislabelled file)" });
+  assert.deepEqual(looked("IMG_0093.gif"), { checked: false, why: "a GIF photo, a format the look does not take" });
+  assert.deepEqual(looked("IMG_0094.jpg"), { checked: false, why: "over 5 MB, more than the look takes" });
+  assert.equal(look.shown.length, 1);
+  assert.equal(look.shown[0].length, 1, "only the good photo was sent");
+  assert.equal(sorted.files.find((f) => f.name === "IMG_0095.jpg")?.docType, "utility_bill");
+  for (const name of ["IMG_0090.jpg", "IMG_0091.heic", "IMG_0092.webp", "IMG_0093.gif", "IMG_0094.jpg"]) assert.equal(sorted.files.find((f) => f.name === name)?.docType, "photo", `${name} stays a photo`);
+  assert.match(sorted.notes.join(" "), /NOT CHECKED for being a bill, a meter photo or a letter \(a HEIC photo, a format the look does not take\): "IMG_0091\.heic"/);
+  // The header reader itself, on files it must read (MUST-PASS) — made by the test, never decoded here.
+  const cv = createCanvas(640, 480); cv.getContext("2d").fillRect(0, 0, 10, 10);
+  assert.deepEqual(photoPixelSize("webp", cv.toBuffer("image/webp")), { width: 640, height: 480 });
+  assert.deepEqual(photoPixelSize("png", cv.toBuffer("image/png")), { width: 640, height: 480 });
+  assert.deepEqual(photoPixelSize("jpeg", cv.toBuffer("image/jpeg", 80)), { width: 640, height: 480 });
 });
 
 await check("(1c) MUST-PASS: the bill reader then fills the account and the meter from those two files, and is shown nothing else", async () => {
@@ -209,6 +250,16 @@ await check("(1d) every read that ran is reported, including \"read, nothing fou
   assert.equal(notRead.ran, false);
   assert.match(notRead.notRead, /is a PDF or a file the photo reader cannot open/, "said: the reader takes photos, and this bill is a scanned PDF");
   assert.equal(bill.shown.length, 0);
+
+  // MUST-EXCLUDE, through the chain itself, twice: a bill nobody can open is not a read, so it adds
+  // nothing to the chain's result (each save runs the chain; a line here would repeat on every pass).
+  process.env.AUTO_STAGE_STEPS = "1";
+  try {
+    for (const pass of [1, 2]) {
+      const outcome = await processStageStep(db, scanned.projectId);
+      assert.ok(!outcome.ran.some((r) => r.startsWith("read_bill")), `pass ${pass}: ${JSON.stringify(outcome.ran)}`);
+    }
+  } finally { process.env.AUTO_STAGE_STEPS = "0"; }
 });
 
 // --- (2) what never reaches the look --------------------------------------------------------------------

@@ -247,8 +247,9 @@ async function runLocalSteps(db: AppDb, projectId: string, opts: StageStepOption
         ran.push(`read_bill(read ${read.documents.join("+") || "the documents"}: nothing found)`);
         logger.info("stage-auto", "the bill reader ran and found nothing it could write", { project: projectId, documents: read.documents });
       } else if (read.notRead) {
-        ran.push(`read_bill(not read: ${read.notRead})`);
-        logger.info("stage-auto", "a bill or meter document is on file and the reader could not open it", { project: projectId });
+        // NOT A READ, so not in the chain's result: it would repeat on every pass (each save runs the
+        // chain) and announce "Pipeline ran automatically" over a chain that did nothing. Logged.
+        logger.info("stage-auto", `a bill or meter document is on file and the photo reader could not open it: ${read.notRead}`, { project: projectId });
       }
     } catch (err) {
       logger.warn("stage-auto", "bill vision read failed; QC will ask a human as before", {

@@ -19,7 +19,8 @@
 //             - the account and meter are in NO request body after they were read, and in no request
 //               at all outside the two intake-read builders (separator-blind);
 //             - neither value is in any log line, nor in any table but the project's own record;
-//             - the chain's result lists the read by field NAME ("read_bill(accountNumber+meterNumber)").
+//             - the chain's result lists the read by field NAME ("read_bill(accountNumber+meterNumber)"),
+//               and a read that found nothing ("read_bill(read utility_bill: nothing found)") once.
 // Kill-checked by leaking on purpose (see the PR): log the look's raw answer; name the VALUE in the
 // chain's result.
 //
@@ -79,16 +80,22 @@ const kindOf = (body: Record<string, unknown>): Captured["kind"] => {
   return sys.includes(LOOK) ? "look" : sys.includes(BILL_READ) ? "bill_read" : sys.includes(TEXT_READ) ? "text_read" : "other";
 };
 const f = (value: unknown, source = "plan_set") => ({ value, confidence: 0.97, evidence: { source, sheet: "PV-0", excerpt: "synthetic" } });
-function answer(kind: Captured["kind"]): string {
+/** How many image blocks a request carries. */
+const imageCount = (body: Record<string, unknown>): number => ((body.messages as Array<{ content?: unknown }>) ?? [])
+  .flatMap((m) => (Array.isArray(m.content) ? m.content as Array<{ type?: string }> : [])).filter((b) => b.type === "image").length;
+function answer(kind: Captured["kind"], body: Record<string, unknown>): string {
   if (kind === "look") {
     // A model that ignored "do not transcribe": stray digits in extra keys and in prose.
     return JSON.stringify({ kinds: [{ index: 1, shows: "utility_bill", account: STRAY_ACCOUNT, note: `meter ${STRAY_METER}` }, { index: 2, shows: "meter_photo", serial: STRAY_METER }], notes: `File 1 is a bill for account ${STRAY_ACCOUNT}; file 2 shows meter ${STRAY_METER}.` });
   }
   if (kind === "bill_read") {
+    // The second job's lone bill photo: read, and nothing on it (the "nothing found" line).
+    if (imageCount(body) === 1) return JSON.stringify({ fields: {}, lowConfidenceFields: [], imageKinds: [{ index: 1, shows: "utility_bill" }], notes: "" });
     return JSON.stringify({ fields: { account: f(ACCOUNT_PRINTED, "utility_bill"), meter: f(METER, "meter_photo") }, lowConfidenceFields: [], imageKinds: [{ index: 1, shows: "utility_bill" }, { index: 2, shows: "meter_photo" }], notes: "" });
   }
   if (kind === "text_read") {
-    return JSON.stringify({ fields: { street: f("301 Test St"), city: f("Testville"), state: f("OR"), zip: f("97301"), owner: f("Pat Example"), utility: f("Example Power"), ahj: f("City of Testville"), dcKw: f(6.4) }, lowConfidenceFields: [], notes: "" });
+    const street = /Address: ([0-9]+ Test St),/.exec(JSON.stringify(body))?.[1] ?? "301 Test St";
+    return JSON.stringify({ fields: { street: f(street), city: f("Testville"), state: f("OR"), zip: f("97301"), owner: f("Pat Example"), utility: f("Example Power"), ahj: f("City of Testville"), dcKw: f(6.4) }, lowConfidenceFields: [], notes: "" });
   }
   return "{}";
 }
@@ -103,7 +110,7 @@ const server = http.createServer((req, res) => {
     if (url.includes("count_tokens")) { captured.push({ at: captured.length, kind: kindOf(body), body }); res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ input_tokens: 100 })); return; }
     const kind = kindOf(body);
     captured.push({ at: captured.length, kind, body });
-    const text = answer(kind);
+    const text = answer(kind, body);
     const message = { id: "msg_stub", type: "message", role: "assistant", model: "claude-opus-5", content: [] as unknown[], stop_reason: null as string | null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 0 } };
     if (!body.stream) {
       res.writeHead(200, { "content-type": "application/json" });
@@ -145,11 +152,11 @@ function photo(words: string): Buffer {
   ctx.fillText(words, 60, 160);
   return cv.toBuffer("image/jpeg", 80);
 }
-async function planSet(): Promise<Buffer> {
+async function planSet(street = "301 Test St"): Promise<Buffer> {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const pages = [
-    ["PV-0 COVER SHEET", "SOLAR PHOTOVOLTAIC SYSTEM", "Address: 301 Test St, Testville, OR 97301", "SHEET INDEX", "PV-0 COVER SHEET", "PV-1 SITE PLAN", "E-1 ELECTRICAL DIAGRAM", "E-2 LABELS"],
+    ["PV-0 COVER SHEET", "SOLAR PHOTOVOLTAIC SYSTEM", `Address: ${street}, Testville, OR 97301`, "SHEET INDEX", "PV-0 COVER SHEET", "PV-1 SITE PLAN", "E-1 ELECTRICAL DIAGRAM", "E-2 LABELS"],
     ["SITE PLAN", "SHEET NUMBER: PV-1"], ["ELECTRICAL LINE DIAGRAM", "SHEET NUMBER: E-1"], ["WARNING LABELS", "SHEET NUMBER: E-2"],
   ];
   for (const lines of pages) {
@@ -241,7 +248,8 @@ const imageDataOf = (body: Record<string, unknown>): string[] => ((body.messages
 
 await check("RULE 2: the bill and meter PICTURES go only to the look and the bill read — no other request carries them (the text checks cannot see an image)", () => {
   const intakeImages = new Set(captured.filter((c) => c.kind === "look" || c.kind === "bill_read").flatMap((c) => imageDataOf(c.body)));
-  assert.ok(intakeImages.size >= 4, `the look's two small copies and the bill read's two photos (${intakeImages.size}) — the check would prove nothing`);
+  // The look sends each photo as it came, so its two images and the bill read's two are the same two.
+  assert.ok(intakeImages.size >= 2, `the bill and the meter photo (${intakeImages.size}) — the check would prove nothing`);
   for (const c of captured) {
     if (c.kind === "look" || c.kind === "bill_read") continue;
     assert.ok(!imageDataOf(c.body).some((d) => intakeImages.has(d)), `request #${c.at} (${c.kind}) carried a picture of the bill or the meter`);
@@ -293,6 +301,22 @@ await check("RULE 2: neither value is in any table but the project's own record 
     assert.ok(tables.includes("projects"), `${what} is not on the project — the check would prove nothing`);
     assert.deepEqual(tables.filter((t) => !OWN_RECORD.has(t)), [], `${what} is stored outside the project's own record`);
   }
+});
+
+// --- a second job: a bill photo the reader finds nothing on ------------------------------------------------
+const placed2 = await placeIntakeJob(db, {
+  client, uploadedBy: "tester", source: "bulk_drop",
+  files: [{ filename: "plans.pdf", content: await planSet("302 Test St") }, { filename: "IMG_0003.jpg", content: photo("a bill too blurred to read") }],
+});
+const project2 = placed2.outcome === "created" ? placed2.projectId : "";
+const pass1 = project2 ? await runWithLlmContext({ projectId: project2, jobId: "job-chain-2a", orgId: DEFAULT_ORG_ID }, () => processStageStep(db, project2)) : { ran: [] as string[] };
+const pass2 = project2 ? await runWithLlmContext({ projectId: project2, jobId: "job-chain-2b", orgId: DEFAULT_ORG_ID }, () => processStageStep(db, project2)) : { ran: [] as string[] };
+
+await check("the chain lists a read that found nothing (\"read_bill(read utility_bill: nothing found)\"), and does not read the same bill again on the next pass", () => {
+  assert.equal(placed2.outcome, "created", "a second job");
+  assert.equal(placed2.files.find((x) => x.name === "IMG_0003.jpg")?.docType, "utility_bill");
+  assert.ok(pass1.ran.includes("read_bill(read utility_bill: nothing found)"), `pass 1: ${JSON.stringify(pass1.ran)}`);
+  assert.ok(!pass2.ran.some((r) => r.startsWith("read_bill")), `pass 2 read again: ${JSON.stringify(pass2.ran)}`);
 });
 
 server.close();
