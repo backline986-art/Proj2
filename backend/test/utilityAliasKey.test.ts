@@ -35,7 +35,8 @@ const { openDatabase } = await import("../src/db");
 const UK = await import("../src/utilityKey");
 const UFL = await import("../src/utilityFilingLookup");
 const KB = await import("../src/knowledgeBase");
-const { utilityStageMeanings } = await import("../src/utilityStageMeanings");
+const { utilityStageMeanings, recordUtilityStageMeaning, withdrawUtilityStageMeaning } = await import("../src/utilityStageMeanings");
+const UR = await import("../src/utilityRequirements");
 const { projectsDroppedFor } = await import("../src/nemTrackDrop");
 
 const db = await openDatabase();
@@ -101,6 +102,13 @@ process.env.UTILITY_ALIASES_REFERENCE_PATH = noAliases;
 assert.ok(save("OR", BRAND, "Seeded Guess Portal").saved);
 assert.ok(save("OR", COMPANY, "Verified Customer Generation Portal", PERSON).saved);
 assert.equal(rowCount("OR", BRAND) + rowCount("OR", COMPANY), 2, "the split fixture holds two rows");
+// A person's records made on the SEEDED row (the one that is not the group's lookup row), through the
+// real writers, while the two spellings were still two keys.
+const STAGE = "Example Stage Awaiting Signatures";
+assert.ok(recordUtilityStageMeaning(db, { state: "OR", utility: BRAND }, { stage: STAGE, meaning: "approved", verifiedBy: PERSON }).saved);
+assert.ok(UR.recordUtilityApplicationRequirements(db, { state: "OR", utility: BRAND }, {
+  verifiedBy: PERSON, requirements: [{ key: "ac_disconnect", whenMissing: "blocker", sourceUrl: "https://utility.example.gov/solar", quote: "An AC disconnect is required." }],
+} as never).saved);
 delete process.env.UTILITY_ALIASES_REFERENCE_PATH;
 
 await check("MUST-PASS: a lookup verified under 'PacifiCorp' is found for a job reading 'Pacific Power' (seeded own-spelling row present)", () => {
@@ -132,6 +140,17 @@ await check("a seeded lookup lands on the row its group already has (one row per
   assert.equal(rowCount("CA", BRAND), 1);
   assert.equal(UFL.getUtilityFilingLookup(db, "CA", COMPANY)?.filing.value?.name, "Second Seeded");
   assert.equal(UFL.getUtilityFilingLookup(db, "CA", COMPANY)?.utility, BRAND);
+});
+
+await check("a person's records on the other row of a legacy split are still read under BOTH spellings, and edited where they live", () => {
+  for (const u of [BRAND, COMPANY]) {
+    assert.deepEqual(utilityStageMeanings(db, "OR", u).records.map((r) => r.stage), [STAGE], `stage meaning under ${u}`);
+    assert.deepEqual(UR.filingRowRequirements(db, "OR", u).requirements.map((r) => r.key), ["ac_disconnect"], `requirement under ${u}`);
+  }
+  assert.equal(withdrawUtilityStageMeaning(db, { state: "OR", utility: COMPANY }, STAGE).withdrawn, true);
+  assert.deepEqual(utilityStageMeanings(db, "OR", BRAND).records, [], "withdrawn under one spelling, gone under the other");
+  assert.ok(recordUtilityStageMeaning(db, { state: "OR", utility: COMPANY }, { stage: STAGE, meaning: "approved", verifiedBy: PERSON }).saved);
+  assert.deepEqual(utilityStageMeanings(db, "OR", BRAND).records.map((r) => r.stage), [STAGE]);
 });
 
 await check("readers keyed on the row follow it: stage meanings and the with-permit batch", () => {
@@ -190,6 +209,29 @@ await check("MUST-EXCLUDE KB: RMP keeps its own row in Utah; no group state read
   assert.equal(KB.findKnowledgeForLearn(db, { state: "UT", utility: RMP }).utility?.portalName, "RMP Seeded");
   assert.equal(KB.utilityKnowledgeRow(db, "OR", RMP), null);
 });
+
+await check("MUST-PASS KB channel: the NEM track's portal comes from the verified row under the other spelling (rule 5 still judges it)", () => {
+  // CA: the lookup row is seeded with no URL, so the track consults the utility's own KB row.
+  const tenant = "https://pacificorpnetmetering.powerclerk.com/MvcAccount/Login";
+  process.env.UTILITY_ALIASES_REFERENCE_PATH = noAliases;
+  KB.importSeededUtilityKnowledge(db, { state: "CA", utility: BRAND, portalName: "Seeded CA Door", portalUrl: "https://pacificorpnetmetering.powerclerk.com/", sourceLabel: "invented sheet" });
+  KB.saveVerifiedUtilityProfile(db, { state: "CA", utility: COMPANY, portalName: "Verified CA Door", portalUrl: tenant, verifiedBy: PERSON });
+  delete process.env.UTILITY_ALIASES_REFERENCE_PATH;
+  const p = UFL.utilityTrackPresentation(db, { state: "CA", utility: BRAND });
+  assert.equal(p.basis, "verified", p.channel);
+  assert.equal(p.portalUrl, tenant);
+  const other = UFL.utilityTrackPresentation(db, { state: "ID", utility: COMPANY });
+  assert.notEqual(other.basis, "verified", "an Idaho job reads nothing of the California rows");
+});
+
+// BASE BEHAVIOUR, REPORTED (not changed here): the KB's fuzzy step and the recipe alias fallback ask
+// utilityIdentity.sameUtilityEntity, whose one identity includes Rocky Mountain Power.
+{
+  const orRmp = KB.findKnowledgeForLearn(db, { state: "OR", utility: RMP }).utility;
+  KB.saveVerifiedUtilityProfile(db, { state: "WY", utility: COMPANY, portalName: "WY Company Verified", verifiedBy: PERSON });
+  const wyRmp = KB.findKnowledgeForLearn(db, { state: "WY", utility: RMP }).utility;
+  console.log(`  info - KB fuzzy step (base): RMP/OR -> ${orRmp ? `${orRmp.utility}/${orRmp.state}` : "none"}; RMP/WY with no own row -> ${wyRmp ? `${wyRmp.utility}/${wyRmp.state}` : "none"}`);
+}
 
 console.log(`\n${passed}/${passed + failures} passed`);
 if (failures) {

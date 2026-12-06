@@ -554,7 +554,7 @@ export function statusReadingContextFor(db: AppDb, projectId: string): StatusRea
     if (!project || !normalizeUtilityName(utility)) return NO_READING_CONTEXT;
     const row = db.get<{ stage_meanings_json?: string }>(
       "SELECT stage_meanings_json FROM utility_filing_lookups WHERE profile_key = ?",
-      [resolvedUtilityFilingKey(db, String(project.state ?? ""), utility)],
+      [resolvedUtilityFilingKey(db, String(project.state ?? ""), utility, "stage_meanings_json")],
     );
     const utilityStages = parseStageMeanings(row?.stage_meanings_json);
     return utilityStages.length ? { utility, utilityStages } : NO_READING_CONTEXT;

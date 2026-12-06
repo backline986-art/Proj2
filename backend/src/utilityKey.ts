@@ -84,26 +84,43 @@ export function utilityFilingKeys(state: string, utility: string): string[] {
 
 /**
  * WHICH OF AN ALIAS GROUP'S ROWS A JOB READS — the one rule for every table keyed by utility name.
- * `keys` is the job's own key first, then its siblings'; `rows` the ones that exist. A row a PERSON
- * verified wins (its own spelling's before a sibling's), then the job's own spelling's row, then the
- * first sibling's; with none, the job's own key (where a new row starts).
+ * `keys` is the job's own key first, then its siblings'; `rows` the ones that exist. The existing keys
+ * in reading order: rows a PERSON verified first (its own spelling's before a sibling's), then the
+ * rest (the job's own spelling's first).
  */
-export function pickAliasKey(keys: readonly string[], rows: ReadonlyArray<{ key: string; verified: boolean }>): string {
+export function aliasKeyOrder(keys: readonly string[], rows: ReadonlyArray<{ key: string; verified: boolean }>): string[] {
   const has = (k: string, verifiedOnly: boolean) => rows.some((r) => r.key === k && (!verifiedOnly || r.verified));
-  return keys.find((k) => has(k, true)) ?? keys.find((k) => has(k, false)) ?? keys[0] ?? "";
+  const verified = keys.filter((k) => has(k, true));
+  return [...verified, ...keys.filter((k) => !verified.includes(k) && has(k, false))];
+}
+/** The row a job reads: the first in aliasKeyOrder; with none, the job's own key (where a new row starts). */
+export function pickAliasKey(keys: readonly string[], rows: ReadonlyArray<{ key: string; verified: boolean }>): string {
+  return aliasKeyOrder(keys, rows)[0] ?? keys[0] ?? "";
 }
 
+/** The per-utility records a named person keeps on the filing row, each in its own column. */
+export type UtilityFilingRecordColumn = "stage_meanings_json" | "application_requirements_json" | "storage_modes_json";
+const RECORD_COLUMNS: ReadonlySet<string> = new Set<UtilityFilingRecordColumn>(["stage_meanings_json", "application_requirements_json", "storage_modes_json"]);
+
 interface RowReader { query<T = Record<string, unknown>>(sql: string, params?: Array<string | number | null>): T[] }
-/** The utility_filing_lookups key this job reads and writes (pickAliasKey over its alias group). A read;
- *  a table that cannot be read answers the job's own key. */
-export function resolvedUtilityFilingKey(db: RowReader, state: string, utility: string): string {
+/**
+ * The utility_filing_lookups key this job reads and writes (pickAliasKey over its alias group). With a
+ * record `column`, the first row in that order whose column holds a record — so a record a person made
+ * on a row that is not the group's lookup row (the legacy split: a seeded row under one spelling, a
+ * verified one under the other) is still read, and edited where it lives; with none, the lookup row.
+ * A read; a table (or column) that cannot be read answers the job's own key.
+ */
+export function resolvedUtilityFilingKey(db: RowReader, state: string, utility: string, column?: UtilityFilingRecordColumn): string {
   const keys = utilityFilingKeys(state, utility);
   if (keys.length < 2) return keys[0];
+  const col = column && RECORD_COLUMNS.has(column) ? column : "";
   try {
-    const rows = db.query<{ profile_key: string; verified_at: string | null }>(
-      `SELECT profile_key, verified_at FROM utility_filing_lookups WHERE profile_key IN (${keys.map(() => "?").join(", ")})`, keys,
+    const rows = db.query<{ profile_key: string; verified_at: string | null; record?: string | null }>(
+      `SELECT profile_key, verified_at${col ? `, ${col} AS record` : ""} FROM utility_filing_lookups WHERE profile_key IN (${keys.map(() => "?").join(", ")})`, keys,
     );
-    return pickAliasKey(keys, rows.map((r) => ({ key: str(r.profile_key), verified: Boolean(str(r.verified_at)) })));
+    const order = aliasKeyOrder(keys, rows.map((r) => ({ key: str(r.profile_key), verified: Boolean(str(r.verified_at)) })));
+    const withRecord = col ? order.find((k) => str(rows.find((r) => str(r.profile_key) === k)?.record)) : undefined;
+    return withRecord ?? order[0] ?? keys[0];
   } catch {
     return keys[0];
   }
