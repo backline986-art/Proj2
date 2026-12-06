@@ -65,7 +65,9 @@ import type {
   ProjectWorkflow,
   QcResult,
   ReviewerFinding,
+  ReviewedPlanSet,
   ReviewerReport,
+  ReviewerReportHistoryEntry,
   StageDetail,
   SubmissionRecord,
   SubmitGateCheck,
@@ -97,7 +99,7 @@ import { installerHandoffNoteBody, sendInstallerHandoff } from "./installerHando
 // detectPlatform moved with the target INSERT into submittalTracks.ts's ensureCheckTarget; the
 // card's Edit (updatePermitCheckTarget) re-detects with the same function when the URL changes.
 import { accelaModulesForNumber, detectPlatform, publicPermitStatusCheck, searchAccelaRecordByNumber } from "./publicPermitStatus";
-import { planDocumentUploaded, planSetTextForProject, planSetUnreadableReason, projectDocsByType, readingOrderTextOfRow, shippedPlanSetOutlinedPages, startMissingExtraction, DOCS_DIR, PLAN_TEXT_DOC_TYPES } from "./projectDocuments";
+import { planDocumentUploaded, shippedPlanSet, planSetTextForProject, planSetUnreadableReason, projectDocsByType, readingOrderTextOfRow, shippedPlanSetOutlinedPages, startMissingExtraction, DOCS_DIR, PLAN_TEXT_DOC_TYPES } from "./projectDocuments";
 import { activeStructuralLetterConfirmation, structuralLetterState } from "./structuralLetter";
 import { statePermitRulesFor } from "./stateRules";
 import type { DesignTextSource } from "./designCriteria";
@@ -349,7 +351,62 @@ export function buildReviewerReportFor(db: AppDb, project: ProjectRecord): Revie
   // read is no read, which says nothing.
   let sealPageReads: ReturnType<typeof sealPageReadsOf> = {};
   try { sealPageReads = sealPageReadsOf(db, project.id); } catch { sealPageReads = {}; }
-  return buildReviewerReport(project, { sealPageReads, billOnFile, planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), layoutDocumentTexts: readingOrderTextsForReview(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction, filedAt });
+  const report = buildReviewerReport(project, { sealPageReads, billOnFile, planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), layoutDocumentTexts: readingOrderTextsForReview(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction, filedAt });
+  // THE PLAN SET THIS REVIEW WAS MADE FROM (#483): a revised set on the same job gets its own review,
+  // and the earlier one stays in the history under its own file.
+  report.planSet = reviewedPlanSet(db, project.id);
+  return report;
+}
+
+/** The plan set the job ships right now (the one "newest plan set" rule), as a review names it. */
+function reviewedPlanSet(db: AppDb, projectId: string): ReviewedPlanSet | null {
+  try {
+    const shipped = shippedPlanSet(db, projectId);
+    if (!shipped) return null;
+    const name = text(db.get<Row>("SELECT original_filename FROM project_documents WHERE id = ?", [shipped.id])?.original_filename);
+    return { documentId: shipped.id, filename: name, uploadedAt: shipped.uploadedAt };
+  } catch { return null; }
+}
+
+/**
+ * EVERY RECORDED RUN OF THE PLAN REVIEW ON THIS JOB, newest first, each with the plan set it was made
+ * from (#483). The audit trail keeps the document's id (never a file name); the name is read from the
+ * job's documents now, so a set since deleted reads as "no longer on the job". Reads only.
+ */
+export function reviewerReportHistory(db: AppDb, projectId: string, limit = 50): ReviewerReportHistoryEntry[] {
+  const names = new Map(db.query<Row>("SELECT id, original_filename FROM project_documents WHERE project_id = ?", [projectId])
+    .map((d) => [text(d.id), text(d.original_filename)] as const));
+  const out: ReviewerReportHistoryEntry[] = [];
+  const cap = Math.max(1, Math.min(200, Math.floor(limit) || 50));
+  // A review is recorded on every read of the gate (a page view records one), so runs in a row with
+  // the same plan set and the same counts are ONE entry: its newest time, and how many runs it folds.
+  for (const row of db.query<Row>(
+    "SELECT details, created_at FROM audit_logs WHERE project_id = ? AND action = 'reviewer_report.generated' ORDER BY created_at DESC, rowid DESC LIMIT 5000",
+    [projectId],
+  )) {
+    const d = parseJson<Record<string, unknown>>(text(row.details), {});
+    const planSetDocumentId = text(d.planSetDocumentId) || null;
+    const entry: ReviewerReportHistoryEntry = {
+      at: text(row.created_at),
+      blockerCount: Number(d.blockerCount) || 0,
+      warningCount: Number(d.warningCount) || 0,
+      planSetDocumentId,
+      planSetFile: planSetDocumentId ? names.get(planSetDocumentId) ?? null : null,
+      trigger: text(d.trigger),
+      runs: 1,
+      // A run that reviewed nothing (no plan set on file, #484) says so: its zero counts are no pass.
+      ...(text(d.notReviewed) ? { notReviewed: text(d.notReviewed) } : {}),
+    };
+    const last = out[out.length - 1];
+    if (last && last.planSetDocumentId === entry.planSetDocumentId && last.blockerCount === entry.blockerCount && last.warningCount === entry.warningCount
+      && last.notReviewed === entry.notReviewed) {
+      last.runs += 1;
+      continue;
+    }
+    if (out.length >= cap) break;
+    out.push(entry);
+  }
+  return out;
 }
 
 // WHAT HOLDS THIS FILING: ONE ANSWER (#214). The text report with the cached vision verdicts folded
@@ -1208,8 +1265,10 @@ export function updateProject(
    *  is written. Omitted (the parser, API keys, internal callers), the save is unconditional, as before.
    *  editedBy: the signed-in person who saved it (PUT /api/projects/:id); omitted, the history says
    *  "front-end parser" as before. changeSource: what made the change when no person did ("client form",
-   *  "bill reader"…), recorded on each changed field's history row (fieldHistory.ts). */
-  options: { humanInverterEdit?: boolean; expectedVersion?: number; editedBy?: string; changeSource?: string } = {},
+   *  "bill reader"…), recorded on each changed field's history row (fieldHistory.ts).
+   *  changeDocumentFor: the project document a changed field's new value was read from (#483), when
+   *  a read of a file made the change; never set for a person's edit. */
+  options: { humanInverterEdit?: boolean; expectedVersion?: number; editedBy?: string; changeSource?: string; changeDocumentFor?: (field: string) => string | undefined } = {},
 ): ProjectDetail {
   const existing = getProjectDetail(db, projectId).project;
   // Drop the non-persistent plan-set text overlay (re-derived from project_documents
@@ -1312,7 +1371,7 @@ export function updateProject(
     // One history row per field this save CHANGED, naming who (fieldHistory.ts). Only a named
     // person's change counts as human-verified; a re-sent snapshot that changed nothing records nothing.
     const changed = recordFieldChanges(db, projectId, storedBefore, project.parserSnapshot as Record<string, unknown>, {
-      person: editedBy, source: options.changeSource || "front-end parser",
+      person: editedBy, source: options.changeSource || "front-end parser", documentFor: options.changeDocumentFor,
     });
     // Field NAMES only: values (account numbers among them) stay out of the audit trail.
     addAuditLog(db, projectId, editedBy ? "human" : "system", editedBy || options.changeSource || "front-end parser", "project.updated_from_parser_snapshot", {
@@ -6408,6 +6467,7 @@ export function getReviewerReport(db: AppDb, projectId: string): ReviewerReport 
   // shows, so a plain GET no longer overwrites a vision-cleared verdict with the text-only one.
   const report = reviewerGateReportFor(db, detail.project);
   addAuditLog(db, projectId, "system", "ahj reviewer gate", "reviewer_report.generated", {
+    planSetDocumentId: report.planSet?.documentId ?? null,
     blockerCount: report.findings.filter((item) => item.severity === "blocker").length,
     warningCount: report.findings.filter((item) => item.severity === "warning").length,
     installerCalloutCount: report.installerCallouts.length,
@@ -6485,6 +6545,7 @@ export async function rejudgeReviewerGatesAfterLookup(
       const report = reviewerGateReportFor(db, detail.project);
       addAuditLog(db, projectId, "system", "ahj reviewer gate", "reviewer_report.generated", {
         trigger,
+        planSetDocumentId: report.planSet?.documentId ?? null,
         blockerCount: report.findings.filter((item) => item.severity === "blocker").length,
         warningCount: report.findings.filter((item) => item.severity === "warning").length,
         installerCalloutCount: report.installerCallouts.length,
@@ -6523,6 +6584,7 @@ export async function rejudgeReviewerGateForProject(db: AppDb, projectId: string
   const report = reviewerGateReportFor(db, detail.project);
   addAuditLog(db, projectId, "system", "ahj reviewer gate", "reviewer_report.generated", {
     trigger,
+    planSetDocumentId: report.planSet?.documentId ?? null,
     blockerCount: report.findings.filter((item) => item.severity === "blocker").length,
     warningCount: report.findings.filter((item) => item.severity === "warning").length,
     installerCalloutCount: report.installerCallouts.length,
