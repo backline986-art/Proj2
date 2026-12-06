@@ -1724,12 +1724,12 @@
    "idPrefixes": [],
    "kind": "reading-quality",
    "lane": "plan",
-   "defaultSeverity": "warn",
+   "defaultSeverity": "note",
    "cites": [],
    "certaintyRequired": "n/a",
    "certaintyToday": false,
    "slice": 2,
-   "notes": "#493: a labelled roof obstruction (vent, pipe, skylight) drawn inside a module outline, read by vision at medium/high confidence. A reading of a drawing: warn at most, never a hold; vision never relaxes it (measured).",
+   "notes": "#493: a labelled roof obstruction (vent, pipe, skylight) drawn inside a module outline, read by vision at medium/high confidence. A reading of a drawing: warn at most, never a hold; vision never relaxes it (measured). NOTE until it is scored on held-out data: on 103 stored plan sets (Wave 2 score, 2026-12-05) it fired on 15 of 65 approved first time and 3 of 38 corrected. Minted by the vision read after the live policy runs, so roofPlanRead.ts sets this level itself; roofPlanAttachmentRead.test pins the two together.",
    "evidence": []
   },
   {

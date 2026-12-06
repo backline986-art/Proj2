@@ -13,6 +13,7 @@
 import "./_isolate";
 import assert from "node:assert/strict";
 import type { JurisdictionCodeProfile, ProjectRecord, ReviewerFinding, ReviewerVisionVerdict, RoofPlanAttachmentRead } from "../../shared/src/types";
+import { loadPolicyTable, resolvePolicyRow } from "../src/checkPolicy";
 import { buildCodeContext } from "../src/codeProfiles";
 import { evaluateDesignCodeFindings } from "../src/codeReviewRules";
 import { classifyAttachmentSpacings, extractAttachmentSpacings, type DesignTextSource } from "../src/designCriteria";
@@ -151,11 +152,11 @@ check("ROOF PLAN: after the full reviewer engine, the 'not yet read' callout nev
   assert.ok(f, "raised through the engine");
   assert.notEqual(f.evidenceStatus, "verified");
 });
-check("ROOF PLAN MUST-PASS: a vent drawn inside a module outline -> ONE warning naming the vent and the page", () => {
+check("ROOF PLAN MUST-PASS: a vent drawn inside a module outline -> ONE note (callout) naming the vent and the page", () => {
   const out = applyRoofPlanRead(unreadFinding(), verdict({ obstructionsUnderModules: ["PLUMBING VENT"] }));
   const hits = out.filter((f) => f.id === OBSTRUCTION_UNDER_MODULES_ID);
   assert.equal(hits.length, 1);
-  assert.equal(hits[0].severity, "warning");
+  assert.equal(hits[0].severity, "callout", "a note until the check is scored on held-out data");
   assert.match(hits[0].message, /PLUMBING VENT/);
   assert.match(hits[0].message, /page 3/);
   assert.ok(!out.some((f) => f.id === ROOF_PLAN_UNREAD_ID), "a full read replaces the callout");
@@ -201,9 +202,9 @@ check("ROOF PLAN MUST-EXCLUDE: unread fields (null) are 'could not be read', and
   assert.match(failed[0].message, /could not be read/);
   for (const f of [...nulls, ...failed]) assert.doesNotMatch(f.message, MISSING_WORDS);
 });
-check("ROOF PLAN MUST-EXCLUDE: a vent read but attachments unread -> the vent warning AND the callout for what was not read", () => {
+check("ROOF PLAN MUST-EXCLUDE: a vent read but attachments unread -> the vent note AND the callout for what was not read", () => {
   const out = applyRoofPlanRead(unreadFinding(), verdict({ obstructionsUnderModules: ["SKYLIGHT"], attachmentsDrawn: null, framingDrawn: null }));
-  assert.deepEqual(ids(out).sort(), [`${OBSTRUCTION_UNDER_MODULES_ID}:warning`, `${ROOF_PLAN_UNREAD_ID}:callout`].sort());
+  assert.deepEqual(ids(out).sort(), [`${OBSTRUCTION_UNDER_MODULES_ID}:callout`, `${ROOF_PLAN_UNREAD_ID}:callout`].sort());
   assert.match(out.find((f) => f.id === ROOF_PLAN_UNREAD_ID)!.title, /could not be read for attachment points/);
 });
 check("ROOF PLAN: the model's JSON is shaped tri-state; a sheet it says is not a roof plan answers nothing", () => {
@@ -222,6 +223,33 @@ check("ROOF PLAN: another sheet titled as an attachment / framing plan is found 
 check("ROOF PLAN: the read's warnings are measured (vision's 'is it on the sheet?' never relaxes them)", () => {
   for (const id of [OBSTRUCTION_UNDER_MODULES_ID, ATTACHMENTS_NOT_ON_FRAMING_ID]) assert.equal(visionMayRelax({ id } as ReviewerFinding), false, id);
 });
+
+// THE LEVEL IS THE CHECK-POLICY ROW'S. The roof-plan read mints its findings AFTER the live check policy
+// runs (repository: withPolicyLive, then the vision verdicts), so the table cannot lower them; the level
+// is set in roofPlanRead.ts. These read the REAL reference-check-policy.json, so the table and the code
+// cannot drift apart: the obstruction check is a note there until it is scored on held-out data.
+{
+  const LIVE: Record<string, string> = { hold: "blocker", warn: "warning", note: "callout" };
+  const table = loadPolicyTable();
+  const emitted = (id: string): string | undefined => applyRoofPlanRead(unreadFinding(), verdict({
+    obstructionsUnderModules: ["ROOF VENT"], attachmentsDrawn: true, framingDrawn: false, unlabelledShapesUnderModules: 1,
+  })).find((f) => f.id === id)?.severity;
+  check("ROOF PLAN POLICY MUST-PASS: the obstruction row is a note in the real table, and the read emits it as a callout", () => {
+    assert.equal(resolvePolicyRow(OBSTRUCTION_UNDER_MODULES_ID, table)?.defaultSeverity, "note");
+    assert.equal(emitted(OBSTRUCTION_UNDER_MODULES_ID), "callout");
+  });
+  check("ROOF PLAN POLICY MUST-EXCLUDE: 'attachments not shown against framing' is still a warning, in the table and as emitted", () => {
+    assert.equal(resolvePolicyRow(ATTACHMENTS_NOT_ON_FRAMING_ID, table)?.defaultSeverity, "warn");
+    assert.equal(emitted(ATTACHMENTS_NOT_ON_FRAMING_ID), "warning");
+  });
+  check("ROOF PLAN POLICY: every finding the read can mint is emitted at exactly its row's level", () => {
+    for (const id of [OBSTRUCTION_UNDER_MODULES_ID, ATTACHMENTS_NOT_ON_FRAMING_ID, ROOF_PLAN_SHAPE_UNDER_MODULES_ID]) {
+      const row = resolvePolicyRow(id, table);
+      assert.ok(row, `${id} has a row in reference-check-policy.json`);
+      assert.equal(emitted(id), LIVE[row.defaultSeverity], `${id}: the table says ${row.defaultSeverity}`);
+    }
+  });
+}
 
 console.log(`\n${passed} passed, ${failures} failed, of ${passed + failures} roof-plan attachment checks`);
 if (failures) process.exit(1);

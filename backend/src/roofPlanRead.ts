@@ -135,9 +135,15 @@ function visionEvidence(verdict: ReviewerVisionVerdict, label: string): Reviewer
 
 /**
  * THE ROOF-PLAN READ, APPLIED. Returns the findings that replace city.struct.roof-plan-unread:
- * a warning per positive drawn fact read at medium/high confidence, a callout question for unlabelled
+ * one finding per positive drawn fact read at medium/high confidence (attachments off the framing a
+ * warning, an obstruction under the modules a note, see below), a callout question for unlabelled
  * shapes, and the callout itself (with the verdict attached, worded "could not be read") whenever the
  * read answers nothing. Never a blocker, never a relaxation.
+ *
+ * THE LEVEL IS THE CHECK-POLICY ROW'S. These findings are minted by the vision read, which runs AFTER
+ * the live check policy (repository: withPolicyLive, then the vision verdicts), so the table cannot
+ * lower them; the level is set here and roofPlanAttachmentRead.test pins it to the row in
+ * reference-check-policy.json. Change both together.
  */
 export function applyRoofPlanRead(finding: ReviewerFinding, verdict: ReviewerVisionVerdict): ReviewerFinding[] {
   const read = verdict.roofPlanRead as (RoofPlanAttachmentRead & { attachmentPlanElsewhere?: boolean }) | undefined;
@@ -154,9 +160,11 @@ export function applyRoofPlanRead(finding: ReviewerFinding, verdict: ReviewerVis
   const out: ReviewerFinding[] = [];
   const obstructions = read.obstructionsUnderModules ?? null;
   if (obstructions && obstructions.length) {
+    // A NOTE until it is scored on held-out data: measured on 103 stored plan sets it fired on 15 of
+    // 65 approved first time and 3 of 38 corrected, more often on the sets agencies passed.
     out.push({
       id: OBSTRUCTION_UNDER_MODULES_ID,
-      severity: "warning",
+      severity: "callout",
       category: "structural",
       title: "Roof obstruction drawn inside a module outline",
       message: `The roof plan (page ${verdict.page}) draws ${obstructions.join(", ")} inside a module outline. A vent, pipe or skylight under a module is either covered by the array or mis-drawn; the agency will ask which.`,

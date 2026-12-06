@@ -81,22 +81,22 @@ await check("MUST PASS: the Stub provider never asks (no misleading reads withou
   await applyVisionToReviewerReport(db, new StubLLMProvider(), report);
   assert.equal(allCalls, 0);
 });
-await check("MUST PASS: the vision pass reads the roof plan ONCE and reports the vent as a warning, within the per-pass cap", async () => {
+await check("MUST PASS: the vision pass reads the roof plan ONCE and reports the vent as a note (callout), within the per-pass cap", async () => {
   const out = await applyVisionToReviewerReport(db, fakeLlm, report);
   assert.equal(roofCalls, 1);
   assert.equal(allCalls - roofCalls, 8, "the relax checks still get every one of their 8 slots");
   assert.ok(allCalls <= 8 + ROOF_PLAN_READ_CHECKS, `${allCalls} vision calls in one pass, over MAX_VISION_CHECKS (8) + the roof-plan read`);
   const f = out.findings.find((x) => x.id === OBSTRUCTION_UNDER_MODULES_ID);
-  assert.equal(f?.severity, "warning");
+  assert.equal(f?.severity, "callout");
   assert.deepEqual(f?.visionVerification?.roofPlanRead?.obstructionsUnderModules, ["PLUMBING VENT"]);
   assert.ok(!out.findings.some((x) => x.id === ROOF_PLAN_UNREAD_ID));
 });
 await check("MUST PASS: cached, the next pass, cacheOnly and the submit gate's synchronous read all apply it with no new call", async () => {
   const again = await applyVisionToReviewerReport(db, fakeLlm, report);
-  assert.equal(again.findings.find((x) => x.id === OBSTRUCTION_UNDER_MODULES_ID)?.severity, "warning");
+  assert.equal(again.findings.find((x) => x.id === OBSTRUCTION_UNDER_MODULES_ID)?.severity, "callout");
   const cachedOnly = await applyVisionToReviewerReport(db, fakeLlm, report, { cacheOnly: true });
-  assert.equal(cachedOnly.findings.find((x) => x.id === OBSTRUCTION_UNDER_MODULES_ID)?.severity, "warning");
-  assert.equal(applyCachedVisionVerdicts(db, report).findings.find((x) => x.id === OBSTRUCTION_UNDER_MODULES_ID)?.severity, "warning");
+  assert.equal(cachedOnly.findings.find((x) => x.id === OBSTRUCTION_UNDER_MODULES_ID)?.severity, "callout");
+  assert.equal(applyCachedVisionVerdicts(db, report).findings.find((x) => x.id === OBSTRUCTION_UNDER_MODULES_ID)?.severity, "callout");
   assert.equal(roofCalls, 1);
 });
 await check("MUST EXCLUDE: a cached read of a DIFFERENT prompt is no read (stale question)", () => {
