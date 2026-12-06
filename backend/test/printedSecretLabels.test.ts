@@ -6,11 +6,16 @@
 //      plus "METER NO. <digits>"), with the right kind — including the shapes the model door's
 //      pattern lets through: a letter-prefixed id, a dash after the label, a bare label, MTR #,
 //      METER S/N, a label row over a value row, fullwidth digits, ACCT: A1234-…, CUSTOMER NO.,
-//      PREMISE ID.
+//      PREMISE ID; and the label variants the prover found (METER-ID, METER/ID, METER_ID, METER S#,
+//      MTR-ID, METRE NO., ACCOUNT-NO, ACCT-#).
 //   2. MUST NOT FIRE on what is never a meter/account: a breaker or bus rating, a voltage, a zip,
 //      a phone number, a permit or record number, an address number, a date, a wattage, and notes
-//      that only name the meter (UTILITY METER ON SOUTH WALL, METER NOTES, METER NO CHANGE).
-//   3. NEVER NARROWER THAN THE DOOR: whatever the model door's no-value pattern redacts, this fires on.
+//      that only name the meter (UTILITY METER ON SOUTH WALL, METER NOTES, METER NO CHANGE) — also
+//      when an address, phone, zip or record number follows a bare METER on the same line (a page's
+//      text is one line) or the next, and on the word SAID. 2b: a number the job itself states under
+//      a non-secret field (its phone, its house number) is never read as a bare id.
+//   3. NEVER NARROWER THAN THE DOOR: whatever the model door's no-value pattern redacts, this fires on —
+//      except a non-id number after a bare-word label (ACCOUNT 503-555-0142), pinned as such.
 //   4. HELD IS PER KIND: an account saved does not cover a meter the plan prints.
 //   5. The door's own redaction is unchanged by the move (its three utility-id rows still match the
 //      same strings, and still pass the letter-prefixed and dashed shapes — widening it is part B).
@@ -53,6 +58,23 @@ const MUST_FIRE: Array<[string, string]> = [
   ["SERVICE AGREEMENT NO. 7012345678", "utility-id"],
   ["tied to exterior utility meter #80 000 1234, new PV AC disconnect within 10' of the meter", "meter"],
   ["METER SERIAL 55512340099", "meter"],
+  // Label variants (#622 prover): a separator between the word and its qualifier, S#, METRE.
+  ["METER-ID 55512340099", "meter"],
+  ["METER/ID 55512340099", "meter"],
+  ["METER_ID 55512340099", "meter"],
+  ["METER S# 55512340099", "meter"],
+  ["MTR-ID 1234567", "meter"],
+  ["METRE NO. 55512340099", "meter"],
+  ["ACCOUNT-NO 4400111122", "account"],
+  ["ACCT-# 4400111122", "account"],
+  ["SA ID 7012345678", "utility-id"],
+  ["SA-ID 7012345678", "utility-id"],
+  // The bare word still reads an id-shaped number after it.
+  ["(E) UTILITY METER 555123 ON SOUTH WALL", "meter"],
+  ["UTILITY METER G12345", "meter"],
+  ["(E) UTILITY METER 80 000 1234", "meter"],
+  ["METER: 55512340099", "meter"],
+  ["UTILITY METER:\n55512340099", "meter"],
 ];
 for (const [text, want] of MUST_FIRE) run(`fires (${want}): ${JSON.stringify(text.slice(0, 60))}`, kinds(text) === want, `got "${kinds(text)}"`);
 
@@ -67,8 +89,43 @@ const MUST_NOT: string[] = [
   "MODULE 410 W x 24", "TAKE INTO ACCOUNT 2 LAYERS OF ROOFING", "ACCOUNT FOR 3 STRINGS",
   "ACCOUNT HOLDER: SAM EXAMPLE", "PERIMETER 12345 MM", "DIAMETER 12345", "METER IDENTIFICATION TAG REQUIRED",
   "UTILITY: EXAMPLE POWER CO. METER SOCKET 200A", "CUSTOMER NAME: SAM EXAMPLE",
+  // "SAID" is not "SA ID" (#622 prover E4 / L7).
+  "INSTALL PER SAID MANUFACTURER INSTRUCTIONS", "SAID", "as said, the conduit runs", "ALL WORK SHALL COMPLY WITH SAID CODE. SAID 12345",
+  // A number after a BARE word that is not an id (#622 prover E1-E3), in the form a page's text takes
+  // (one line per page: pdf.js items joined by a space) and across a line break (a narrative).
+  "(E) UTILITY METER\n12345 SW TEST ST", "(E) UTILITY METER 12345 SW TEST ST",
+  "AC DISCONNECT WITHIN 10 FT OF UTILITY METER 12345 SW TEST ST",
+  "UTILITY METER\n503-555-0142 (24 HR)", "UTILITY METER 503-555-0142 (24 HR)", "CALL BEFORE PULLING METER - 503 555 0142",
+  "UTILITY METER 1-800-555-0100", "ACCOUNT 503-555-0142", "UTILITY METER:\n503-555-0142",
+  "LOCATE UTILITY METER\n97401", "LOCATE UTILITY METER 97401", "UTILITY METER 97401-1234", "UTILITY METER: 97401",
+  "UTILITY METER\n2026-001665", "UTILITY METER 2026-001665", "TAKE INTO ACCOUNT 12345 SQ FT",
+  "UTILITY METER 123456 SW EXAMPLE ST", "UTILITY METER 123456 NORTH EXAMPLE AVE",
+  // A bare word's number on the NEXT line is the next callout, never read as its id.
+  "(E) UTILITY METER\n55512340099",
+  // The variants' neighbours: a separator before a word that is not a qualifier.
+  "METER-SOCKET 200A", "METER/MAIN COMBO 200A", "METER_MAIN 200A", "METRE RUN 12 M", "ACCOUNT-HOLDER: SAM EXAMPLE",
+  "UTILITY METER-NO CHANGE", "SAFETY ID TAG", "SA-IDAHO POWER", "SAN DIEGO NO. 2",
 ];
 for (const text of MUST_NOT) run(`does not fire: ${JSON.stringify(text)}`, kinds(text) === "", `got "${kinds(text)}"`);
+
+// 2b. A NUMBER THE JOB STATES UNDER A NON-SECRET FIELD is never read as a bare id; the same number with
+// nothing stating it still is (so the guard, not the shape, decides these rows).
+{
+  const blank = { accountNumber: "", meterNumber: "" };
+  const phoneLine = "UTILITY METER 5415550100";
+  run("stated: the job's own phone after a bare METER is not a meter", unheldPrintedSecretKinds([phoneLine], { ...blank, parserSnapshot: { homeownerPhone: "(541) 555-0100" } }).length === 0);
+  run("stated: ... and with nothing stating it, the same line fires", unheldPrintedSecretKinds([phoneLine], { ...blank, parserSnapshot: {} }).join(",") === "meter");
+  const houseLine = "(E) UTILITY METER 123456";
+  run("stated: the job's own 6-digit house number (projects.project_address) is not a meter", unheldPrintedSecretKinds([houseLine], { ...blank, projectAddress: "123456 Example Rd", parserSnapshot: {} }).length === 0);
+  run("stated: ... the parser's street key states it too", unheldPrintedSecretKinds([houseLine], { ...blank, parserSnapshot: { street: "123456 Example Rd" } }).length === 0);
+  run("stated: ... and with nothing stating it, the same line fires", unheldPrintedSecretKinds([houseLine], { ...blank, parserSnapshot: {} }).join(",") === "meter");
+  // Never a stated number: a narrative (it quotes the sheet), a value of the wrong shape, a field name.
+  const idLine = "(E) UTILITY METER 55512340099";
+  run("stated: a narrative (…Text) quoting the id never states it", unheldPrintedSecretKinds([idLine], { ...blank, parserSnapshot: { sitePlanNotesText: "55512340099" } }).join(",") === "meter");
+  run("stated: a phone key holding an 11-digit id that is not phone-shaped never states it", unheldPrintedSecretKinds([idLine], { ...blank, parserSnapshot: { homeownerPhone: "55512340099" } }).join(",") === "meter");
+  run("stated: an address whose leading number is longer than a house number never states it", unheldPrintedSecretKinds([idLine], { ...blank, projectAddress: "55512340099 Example Rd", parserSnapshot: {} }).join(",") === "meter");
+  run("stated: a field name is never undone by a stated number (METER # <the job's zip>)", unheldPrintedSecretKinds(["METER # 97401"], { ...blank, zip: "97401", parserSnapshot: {} }).join(",") === "meter");
+}
 
 // 3. NEVER NARROWER THAN THE DOOR ---------------------------------------------------------------
 {
@@ -84,6 +141,12 @@ for (const text of MUST_NOT) run(`does not fire: ${JSON.stringify(text)}`, kinds
   for (const s of samples) {
     const door = doorRedacts(s);
     run(`door redacts ${JSON.stringify(s)} → the label test fires on it too`, door !== "" && door.split(",").every((k) => kinds(s).split(",").includes(k)), `door "${door}" label "${kinds(s)}"`);
+  }
+  // The one exception: a door shape whose label is a bare word, followed by a number that is not an
+  // id. The door still redacts it in text (unchanged until part B); nothing is withheld for it.
+  for (const s of ["ACCOUNT 503-555-0142", "UTILITY METER: 97401", "UTILITY METER:\n503-555-0142", "AS SAID 12345"]) {
+    run(`bare-word door shape with a non-id number ${JSON.stringify(s)}: the door redacts, the label test does not fire`,
+      doorRedacts(s) !== "" && kinds(s) === "", `door "${doorRedacts(s)}" label "${kinds(s)}"`);
   }
 }
 
