@@ -126,6 +126,15 @@ ${letter}` });
   const eero = '36" FIRE ACCESS PATHWAY. 36" SETBACK FROM RIDGE. MODULES BELOW EERO ON ROOF PLANE 2.';
   for (const f of buildReviewerReport(mk({ planSetExtractedText: eero }), { codeContext: buildCodeContext("OR", "City of Coos Bay", null), documentTexts: [{ label: "Plan set", text: eero }] }).findings) allProducibleIds.add(f.id);
 }
+// The one-line's branch labels adding up to more inverters than the equipment total (branchCounts.ts, #486):
+// branches of 4 and 6 microinverters against a printed and parsed total of 9. Synthetic sheets.
+{
+  const sheets = [
+    'SHEET: PV 1.0 SITE PLAN. ROOF #01 CIRCUIT #1 - 08 MODULES WITH 04 MICROINVERTERS CIRCUIT #2 - 10 MODULES WITH 05 MICROINVERTERS',
+    "SHEET: E 1.0 ONE-LINE DIAGRAM. (N) 125A COMBINER PANEL. BRANCH 1 - 08 MODULES WITH 04 MICRO INVERTERS BRANCH 2 - 10 MODULES WITH 06 MICRO INVERTERS (18) ACME AB-400 MODULES (09) ACME D2 [240V] INVERTERS",
+  ].join("\n");
+  for (const f of buildReviewerReport(mk({ moduleQty: "18", pvMicroQty: "9", pvMicroModel: "ACME D2", planSetExtractedText: sheets })).findings) allProducibleIds.add(f.id);
+}
 for (const id of [...MEASURED_FINDING_IDS]) {
   check(`MUST PASS: ${id} is still a real finding this engine emits`, () => {
     assert.ok(allProducibleIds.has(id),
