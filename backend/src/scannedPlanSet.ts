@@ -37,7 +37,7 @@ import type {
   ParserLlmExtraction, PlanPageClass, PlanPageIndex, PlanSheetKind,
 } from "../../shared/src/types";
 import { VisionPageWithheldError } from "./visionPageMask";
-import { printedSecretLabelKinds } from "./projectSecrets";
+import { pagePrintsSecretLabel } from "./projectSecrets";
 import { OUTLINED_TEXT_WHY, outlinedPagesReport, outlinedTextPagesOfPdf } from "./outlinedTextPages";
 
 /** At most this many DISTINCT pages are read by vision per read (one image per page). */
@@ -360,7 +360,8 @@ async function readPageIndex(
  *  meter (an account/meter number label, the bill's money words) is withheld BEFORE anything is
  *  rendered — whatever spec-sheet title it also carries. Broad on purpose: a datasheet withheld by
  *  mistake only stays undecided (a person decides, as before #79); a bill sent by mistake is a breach.
- *  #622: the LABEL half is the one shared predicate (projectSecrets.printedSecretLabelKinds), which
+ *  #622: the LABEL half is the one shared predicate (projectSecrets.pagePrintsSecretLabel: the predicate, plus the bare
+ *  qualifier forms this page rule always took, so it is never narrower), which
  *  also takes the prints the old label regex here passed (METER - <id>, UTILITY METER <id>, MTR #,
  *  METER S/N, ACCT: A1234-…, CUSTOMER NO., PREMISE ID); the bill's and the meter record's own words
  *  stay here. */
@@ -371,7 +372,7 @@ const BILL_OR_METER_WORDS = new RegExp([
 ].join("|"), "i");
 export function looksLikeBillOrMeterPage(text: string): boolean {
   const t = String(text ?? "");
-  return printedSecretLabelKinds(t).size > 0 || BILL_OR_METER_WORDS.test(t);
+  return pagePrintsSecretLabel(t) || BILL_OR_METER_WORDS.test(t);
 }
 
 /** Datasheet kinds that DECIDE an undecided spec page: module / inverter / battery go into those parts

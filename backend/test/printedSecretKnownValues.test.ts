@@ -168,6 +168,8 @@ const LAYOUTS: Array<{ key: string; text: string; id: string; kind: Kind }> = [
   { key: "R-voltage-after", text: "METER # 55512340099 240 V SERVICE", id: "55512340099", kind: "meter" },
   { key: "R-small-after", text: "METER #44 512 340 1 PH", id: "44 512 340", kind: "meter" },
   { key: "U-esi", text: "ESI ID 10443720001234567", id: "10443720001234567", kind: "utility-id" },
+  { key: "U-esi-hash", text: "ESI # 10443720001234567", id: "10443720001234567", kind: "utility-id" },
+  { key: "U-esi-number", text: "ESI NUMBER: 10443720001234567", id: "10443720001234567", kind: "utility-id" },
   { key: "U-sa", text: "SA # 7012345678", id: "7012345678", kind: "utility-id" },
   { key: "U-service-agreement", text: "SERVICE AGREEMENT NO. 7012345678", id: "7012345678", kind: "utility-id" },
 ];
@@ -235,17 +237,24 @@ for (const [what, text] of MUST_NOT) {
     let out = t;
     for (const re of OLD) out = out.replace(re, (m: string, ...a: unknown[]) => {
       const g = a[a.length - 1] as { p: string; v: string };
-      return (g.v.replace(/[0-9]/g, "").length > 1 || (g.v.match(/[0-9]/g) ?? []).length < 5) ? m : g.p + MARK.repeat(g.v.length);
+      // The door's only check was 5+ digits (hasDigits(5)); compared with the real scanText at a796fd79
+      // on this corpus ("ACCOUNT 503-555-0142" -> "ACCOUNT [redacted]", "#44 512 340" redacted).
+      return (g.v.match(/[0-9]/g) ?? []).length < 5 ? m : g.p + MARK.repeat(g.v.length);
     });
     return out;
   };
   const newMarks = (t: string) => PS.redactPrintedSecretIds(t, { replace: (id) => MARK.repeat(id.length) });
-  const EXCEPTIONS = new Set(["AS SAID 12345", "TAKE INTO ACCOUNT 12345 SQ FT", "ALL WORK SHALL COMPLY WITH SAID CODE. SAID 12345"]);
-  // The old door's run swallowed a rating printed after the id ("… 240 V"): the new reading masks the
-  // whole id and stops before the rating. Narrower only by the rating, which is a must-not.
-  const RATING_TAIL = new Map([["METER # 55512340099 240 V SERVICE", `METER # ${MARK.repeat(11)} 240 V SERVICE`]]);
+  const EXCEPTIONS = new Set(["ACCOUNT 503-555-0142", "AS SAID 12345", "TAKE INTO ACCOUNT 12345 SQ FT", "ALL WORK SHALL COMPLY WITH SAID CODE. SAID 12345"]);
+  // The old door's digit run swallowed a rating printed after the id ("… 200A", "… 240 V", "… 1 PH"):
+  // the new reading masks the whole id and stops before the rating. Narrower only by the rating, a
+  // must-not.
+  const RATING_TAIL = new Map([
+    ["METER # 55512340099 200A MAIN", `METER # ${MARK.repeat(11)} 200A MAIN`],
+    ["METER # 55512340099 240 V SERVICE", `METER # ${MARK.repeat(11)} 240 V SERVICE`],
+    ["METER #44 512 340 1 PH", `METER #${MARK.repeat(10)} 1 PH`],
+  ]);
   const corpus = [
-    ...LAYOUTS.map((l) => l.text), ...MUST_NOT.map(([, t]) => t), ...EXCEPTIONS, "ACCOUNT 503-555-0142",
+    ...LAYOUTS.map((l) => l.text), ...MUST_NOT.map(([, t]) => t), ...EXCEPTIONS,
     "meter # 55512340099", "Meter: 55512340099", "account 1234567890", "acct no. 12 345 678", "ESIID 10443720001234567",
     "service agreement id 7012345678", "sa no. 7012345678", "meter serial 12345-67890", "METER ID 1 2 3 4 5",
     "account # 4400-1111-22 and meter # 80 000 1234", "UTILITY METER:\n503-555-0142", "ACCOUNT: 123-456-7890",
@@ -264,6 +273,27 @@ for (const [what, text] of MUST_NOT) {
   }
   run("3. ... and the named exceptions are exactly what the old door over-redacted (a phone or zip after a bare word, SAID)",
     [...EXCEPTIONS].every((t) => oldMarks(t) !== t && newMarks(t) === t));
+}
+
+// ── 3b. THE PAGE WITHHOLD (spec-page index) IS NEVER NARROWER THAN ITS OLD LABEL RULE ───────────────────
+{
+  // The label half of scannedPlanSet's page rule as it stood before part B, frozen here. The page is
+  // withheld before rendering, so a page the old rule withheld must still be withheld.
+  const OLD_PAGE = /\b(?:ACCOUNT|ACCT|METER|SERVICE\s+AGREEMENT|SA|ESI)\s*(?:NUMBER|NO\b|NO\.|#|ID\b)|\bESI\s*-?\s*ID\b/i;
+  const { looksLikeBillOrMeterPage } = await import("../src/scannedPlanSet");
+  const labels = ["ACCOUNT", "ACCT", "METER", "SERVICE AGREEMENT", "SA", "ESI", "MTR", "CUSTOMER", "PREMISE"];
+  const quals = ["NUMBER", "NO", "NO.", "#", "ID", " NUMBER", " NO", " NO.", " #", " ID", "-ID", " NO:", " NUMBER:"];
+  const tails = ["", " ", " SEE BILL", " 12345678", " A1234567", "\nNEXT"];
+  let oldFires = 0;
+  const missed: string[] = [];
+  for (const l of labels) for (const q of quals) for (const t of tails) {
+    const page = `MODULE DATASHEET ${l}${q}${t}`;
+    if (!OLD_PAGE.test(page)) continue;
+    oldFires++;
+    if (!looksLikeBillOrMeterPage(page)) missed.push(page);
+  }
+  run(`3b. every generated page the old page rule withheld is still withheld (${oldFires} pages)`, oldFires > 300 && missed.length === 0, json(missed.slice(0, 8)));
+  run("3b. ... and a datasheet with no label is not", !looksLikeBillOrMeterPage("MODULE DATASHEET 400 W 21.3% EFFICIENCY UL 61730"));
 }
 
 // ── 4. A BLANK-METER JOB PER SHAPE, THROUGH EACH BUILDER ─────────────────────────────────────────────
@@ -291,17 +321,26 @@ async function planSetPdf(lines: string[]): Promise<Buffer> {
   ["PV-1 SITE PLAN", "ROOF ACCESS PATHWAY 36 IN", "12345 SW EXAMPLE ST ANYTOWN OR 97401"].forEach((t, i) => site.drawText(t, { x: 40, y: 700 - i * 40, size: 14, font }));
   return Buffer.from(await doc.save());
 }
-async function blankJob(shape: (typeof SHAPES)[number]) {
+/** Two sheets whose text layers are thin (a scan with a sheet number on it): under 40 letters and digits. */
+async function thinPlanSetPdf(): Promise<Buffer> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (const t of ["E-1", "PV-1"]) doc.addPage([1224, 792]).drawText(t, { x: 40, y: 740, size: 12, font });
+  return Buffer.from(await doc.save());
+}
+async function blankJob(shape: (typeof SHAPES)[number], opts: { meter?: string; account?: string; thin?: boolean } = {}) {
   const line = shape.line(shape.id);
-  // Withheld at intake: the meter and account are blank. The narratives quote the line, and a second
-  // mention of the same id WITHOUT its label (only a known value can find that one).
+  // Withheld at intake: the meter and account are blank (unless a control row saves one). The
+  // narratives quote the line, and a second mention of the same id WITHOUT its label (only a known
+  // value can find that one).
   const p = createProject(db, {
     owner: `Known Owner ${++n}`, street: "12345 SW Example St", city: "Anytown", state: "OR", zip: "97401",
-    ahj: "Known City", utility: "Known Power", dcKw: "7.6", meter: "", account: "",
+    ahj: "Known City", utility: "Known Power", dcKw: "7.6", meter: opts.meter ?? "", account: opts.account ?? "",
     sitePlanNotesText: `${line}, AC DISCONNECT WITHIN 10 FT OF THE METER. ${MUST_NOT_LINE}.`,
     electricalCalcText: `MAIN PANEL FED FROM SERVICE ${shape.id} VIA THE AC DISCONNECT; BACKUP NONE.`,
   } as never).project;
-  saveProjectDocument(db, p.id, { docType: "plan_set", filename: `plan-${n}.pdf`, contentType: "application/pdf", buffer: await planSetPdf([line, MUST_NOT_LINE]), source: "upload" });
+  const buffer = opts.thin ? await thinPlanSetPdf() : await planSetPdf([line, MUST_NOT_LINE]);
+  saveProjectDocument(db, p.id, { docType: "plan_set", filename: `plan-${n}.pdf`, contentType: "application/pdf", buffer, source: "upload" });
   for (let i = 0; i < 100; i++) {
     const row = db.get<{ extracted_text: string }>("SELECT extracted_text FROM project_documents WHERE project_id = ?", [p.id]);
     if (row?.extracted_text) break;
@@ -379,6 +418,56 @@ for (const shape of SHAPES) {
   strict(false);
   const sent = runWithLlmContext({ projectId: job.id }, () => scanModelRequest({ messages: [{ role: "user", content: `Please verify ${shape.id} on sheet E-1.` }] }));
   run(`4. ${shape.key}: the model door's context knows the printed id (an unlabeled mention is redacted)`, !carries(json(sent), shape.id), json(sent));
+  strict(STRICT === "1");
+}
+
+// ── 4b. CONTROL S (saved = printed), STATE D (saved ≠ printed), A THIN SHEET ON A METER-HELD JOB ──────
+// S must keep working exactly as before part B (the sheets go masked, the planner keeps its fields);
+// D must paint the PRINTED id, not only the saved one; the image door is asserted by mask region
+// COUNT against the blank job's (a painted 5-digit prefix alone would not match it).
+for (const shape of SHAPES.filter((s) => ["L1", "L2", "L5"].includes(s.key))) {
+  const blank = await blankJob(shape);
+  const blankKnown = PS.projectSecretValuesById(db, blank.id) ?? [];
+  const blankPage = await renderPdfPageForVision(findPlanSetPdf(db, blank.id)!, 1, blankKnown);
+  const blankRegions = blankPage.ok ? blankPage.masked : -1;
+  for (const [state, saved] of [["S", shape.id], ["D", "H99912345"]] as Array<[string, string]>) {
+    const job = await blankJob(shape, { meter: saved, account: "1234567890" });
+    const project = getProjectDetail(db, job.id).project;
+    run(`4b. ${shape.key}-${state}: setup — the meter is saved as ${state === "S" ? "the printed id" : "another number"}`, String(project.meterNumber) === saved);
+    const known = PS.projectSecretValuesById(db, job.id) ?? [];
+    run(`4b. ${shape.key}-${state}: the known values hold the saved meter AND the printed id`,
+      known.includes(saved) && known.some((v) => digitsOf(v) === digitsOf(shape.id)), json(known));
+    const pdf = findPlanSetPdf(db, job.id)!;
+    const page = await renderPdfPageForVision(pdf, 1, known);
+    run(`4b. ${shape.key}-${state}: image door — the same mask region count as the blank job's (${blankRegions})`,
+      page.ok && blankRegions > 0 && page.masked === blankRegions, json(page.ok ? page.masked : page.reason));
+    const digest = designNotesDigest(project, 2000);
+    run(`4b. ${shape.key}-${state}: the digest carries neither id and keeps the must-not numbers`,
+      !carries(digest, shape.id) && !carries(digest, saved) && MUST_SURVIVE.every((k) => digest.includes(k)), json(digest));
+    const { projectFields } = buildPortalPlanner(db, project, { portalType: "accela", scopeType: "ahj" });
+    const fieldsJson = json(projectFields);
+    run(`4b. ${shape.key}-${state}: the planner keeps its fields (utility, AHJ, address, size) and no id`,
+      /Known Power/.test(fieldsJson) && /Known City/.test(fieldsJson) && /12345 SW Example St/i.test(fieldsJson) && !carries(fieldsJson, shape.id) && !carries(fieldsJson, saved) && !carries(fieldsJson, "1234567890"),
+      fieldsJson.slice(0, 300));
+    strict(true);
+    const from = captured.length;
+    await applyVisionToReviewerReport(db, llm, gateReport(job.id) as never);
+    const images = captured.slice(from).flatMap((c) => c.images);
+    const plain = await renderPdfPageToPng(pdf, 1, 1.6);
+    run(`4b. ${shape.key}-${state}: the vision pass still sends the sheets, masked (never the plain render)`,
+      images.length > 0 && images.every((img) => !img.equals(plain)), json(images.length));
+    strict(STRICT === "1");
+  }
+  // A scanned set on a job that HOLDS the meter: the mask finds ids only in a text layer, so these
+  // sheets are never sent, whatever is saved, and the finding says why.
+  const thin = await blankJob(shape, { meter: shape.id, account: "1234567890", thin: true });
+  strict(true);
+  const from = captured.length;
+  const out = await applyVisionToReviewerReport(db, llm, gateReport(thin.id) as never);
+  const images = captured.slice(from).flatMap((c) => c.images);
+  const note = json(out.findings[0].visionVerification ?? {});
+  run(`4b. ${shape.key}: a thin-text plan set on a meter-held job sends no sheet`, images.length === 0, json(images.length));
+  run(`4b. ${shape.key}: ... and the finding says why (no usable text layer)`, /no usable text layer/.test(note), note.slice(0, 240));
   strict(STRICT === "1");
 }
 

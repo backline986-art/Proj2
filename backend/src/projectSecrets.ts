@@ -211,7 +211,7 @@ export const DOOR_PRINTED_ID_SOURCES: ReadonlyArray<{ kind: PrintedSecretKind; s
 // A LABEL. A text "prints" a kind when it shows:
 //   1. A FIELD NAME: the kind's word with a qualifier — METER #, METER# -, METER NO., METER NUMBER,
 //      MTR #, METER S/N, METER S#, METER SERIAL, METER-ID, METER/ID, METER_ID, METRE NO., ACCOUNT NO.,
-//      ACCOUNT-NO, ACCT #, ACCT-#, CUSTOMER NO., ESI ID, SA #, SA ID, SERVICE AGREEMENT NO., PREMISE ID.
+//      ACCOUNT-NO, ACCT #, ACCT-#, CUSTOMER NO., ESI ID, ESI #, ESI NO., ESI NUMBER, SA #, SA ID, SERVICE AGREEMENT NO., PREMISE ID.
 //      A field name says an id of that kind is printed there, whatever the id looks like: a letter
 //      prefix (METER #G…), a dash after the label, the value in the next table row. One separator
 //      (space, - _ / .) may stand between the word and its qualifier. A word qualifier must END there:
@@ -253,7 +253,7 @@ const WORD_SEP = "\\s*[\\-_/.]?\\s*";
 const FIELD_NAME: ReadonlyArray<{ kind: PrintedSecretKind; re: RegExp }> = [
   { kind: "meter", re: new RegExp(`\\b(?:meter|metre|mtr)${WORD_SEP}${QUALIFIER}`, "gi") },
   { kind: "account", re: new RegExp(`\\b(?:account|acct|customer)${WORD_SEP}${QUALIFIER}`, "gi") },
-  { kind: "utility-id", re: new RegExp(`\\b(?:esi${WORD_SEP}id(?![a-z])|esiid(?![a-z])|sa(?:\\s*#|(?:\\s+|\\s*[\\-_/.]\\s*)${QUALIFIER})|(?:service\\s+agreement|premise)${WORD_SEP}${QUALIFIER})`, "gi") },
+  { kind: "utility-id", re: new RegExp(`\\b(?:esi${WORD_SEP}${QUALIFIER}|esiid(?![a-z])|sa(?:\\s*#|(?:\\s+|\\s*[\\-_/.]\\s*)${QUALIFIER})|(?:service\\s+agreement|premise)${WORD_SEP}${QUALIFIER})`, "gi") },
 ];
 const FIELD_NAME_ONE: ReadonlyMap<PrintedSecretKind, RegExp> = new Map(FIELD_NAME.map(({ kind, re }) => [kind, new RegExp(re.source, "i")]));
 /** After a bare word: spaces and tabs (never a line break) and at most one of : # . - */
@@ -472,6 +472,18 @@ export function redactPrintedSecretIds(
     out = out.slice(0, s.start) + (opts.replace ? opts.replace(id, s.kind) : "[redacted]") + out.slice(s.end);
   }
   return out;
+}
+
+/** A PAGE THAT MAY PRINT A LABEL, for a door that withholds a whole page before it is rendered (the
+ *  spec-page index, scannedPlanSet.looksLikeBillOrMeterPage). The shared predicate, plus the bare
+ *  label forms the page rule took before #622 and keeps: a qualifier with nothing after it (METER NO,
+ *  ACCOUNT NO SEE BILL), and the run-together SA / ESI forms (SANO, ESINUMBER). Broader than
+ *  findPrintedSecrets on purpose and only here: a page withheld by mistake stays undecided for a
+ *  person, so this never narrows; it never rewrites text and never refuses a whole project. */
+const PAGE_LABEL_BROAD = /\b(?:ACCOUNT|ACCT|METER|SERVICE\s+AGREEMENT|SA|ESI)\s*(?:NUMBER|NO\b|NO\.|#|ID\b)|\bESI\s*-?\s*ID\b/i;
+export function pagePrintsSecretLabel(text: unknown): boolean {
+  const t = typeof text === "string" ? text : "";
+  return Boolean(t) && (printedSecretLabelKinds(t).size > 0 || PAGE_LABEL_BROAD.test(t));
 }
 
 /** The forms of a hit's id that may become a KNOWN VALUE of the project: 5+ digits, and never a
