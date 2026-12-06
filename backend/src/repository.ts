@@ -201,7 +201,7 @@ import { linkLookupRanRecently, signedInOutcome, statusReadGap, type ReadGapFact
 import { evidenceForTopic, evidenceLines, type EvidenceTopic } from "./projectEvidence";
 import { resolveUtilityRequirements } from "./utilityRequirements";
 import { readParcelJurisdiction, type ParcelJurisdictionReading } from "./parcelJurisdiction";
-import { planSetImageDisconnectRead as planSetImageDisconnectReadOf } from "./planSetImageReads";
+import { planSetImageDisconnectRead as planSetImageDisconnectReadOf, sealPageReads as sealPageReadsOf } from "./planSetImageReads";
 import { jobInverterUl1741Sb } from "./cecEquipment";
 import { AHJ_NEAR_MISS_ISSUE_TYPE, checksForScope, customerBillOnFile, isDataGapReviewField, runQcForProject, WAITING_ON_BILL_ISSUE_TYPE, type QcRunOptions } from "./qc";
 import { billFieldStanding } from "./billFields";
@@ -212,13 +212,15 @@ import { submissionDocumentsByType, uploadDocumentGuard } from "./submissionDocu
 import { disciplineFor } from "./docDiscipline";
 import { resolvePermitPath, usStateCode } from "./permitPath";
 import { bcd5952FailedRows } from "./bcdChecklistFacts";
-import { buildReviewerReport, renderReviewerReportHtml } from "./reviewerEngine";
+import { buildReviewerReport, noPlanSetReviewerReport, renderReviewerReportHtml, reviewerBlockerFindings } from "./reviewerEngine";
 import type { PvWorksheetGateInput } from "./pvWorksheetGate";
 import { resolveEffectiveCodeContext, ensureCodeProfilesResearched, ownCodeProfileRow, resolvePermitPathForProject, recordApprovedDesignObservation, isStructuralPermitTrack, getCodeProfile, codeProfileKey } from "./codeProfiles";
 import { applyCachedVisionVerdicts, visionRelaxedBlockers } from "./reviewerVision";
 import { applyReviewerBlockerOverrides, auditOverrideRelaxedAtStage, findingFingerprint, hasStandingOverride, overriddenBlockers, parseReleasedOverrides, releasedOverrides, type ReleasedOverride } from "./reviewerOverrides";
 import { nowIso } from "./time";
 import { isNamedPersonWrite, newestFieldWrites, recordFieldChanges, recordIntakeRead } from "./fieldHistory";
+import { PARSE_WITHHELD_ISSUE_TYPE } from "./parseReview";
+import { heldValueFor, withheldAnswerKey } from "./withheldReadings";
 import { isHarnessAbort, looksBotBlocked } from "./runAbort";
 import { finalSubmitEnvAllows, recipeShapeProblems, runApprovalRefusals } from "../../shared/src/portalSafety";
 import { PAGE_READ_MIN_GAP_MS } from "./agencyPageReader";
@@ -270,12 +272,28 @@ function stageFailureText(result: unknown): string {
   ].filter(Boolean).join(" | ");
 }
 
+// #484 TEST SEAM. A suite whose stored fixture job STANDS FOR a job with its plan set on file — it
+// pins how a rule reads the job's fields, or a plan text the fixture writes on the snapshot, and
+// uploads no document — may presume the plan set, so the review runs on it as it did before the
+// guard below. Off is the production behaviour and the default; like every seam here it refuses
+// unless the process opted in explicitly (a suite that boots a REAL server process sets it through
+// the environment, under the same opt-in). noPlanSetReview.test pins the guard itself.
+let reviewPresumesPlanSet = process.env.AUTOPILOT_TEST_SEAMS === "1" && process.env.REVIEW_PRESUMES_PLAN_SET === "1";
+export function setReviewPresumesPlanSetForTests(on: boolean): void {
+  if (process.env.AUTOPILOT_TEST_SEAMS !== "1") throw new Error("setReviewPresumesPlanSetForTests needs AUTOPILOT_TEST_SEAMS=1 — it is a test seam only.");
+  reviewPresumesPlanSet = on;
+}
+
 // Reviewer report with the jurisdiction's adopted-codes context resolved from the DB.
 // Single chokepoint so every internal caller reviews against the same per-AHJ data
 // (Oregon resolves to the verified seed profile — identical behavior to the legacy
 // constants; other jurisdictions get their recorded limits/citations or model-code
 // defaults with "verify locally" phrasing).
 export function buildReviewerReportFor(db: AppDb, project: ProjectRecord): ReviewerReport {
+  // NO PLAN DOCUMENT ON FILE: NOTHING IS REVIEWED (#484). The `plan-set-absent` gate row's own answer
+  // (planDocumentUploaded), so the gate and the review cannot disagree about it. Asked first: a job
+  // with nothing to review queues no code research and reads nothing else.
+  if (!reviewPresumesPlanSet && !planDocumentUploaded(db, project.id)) return noPlanSetReviewerReport(project);
   let codeContext = resolveEffectiveCodeContext(db, project.state, project.ahj);
   // AUTONOMY: the internal gate self-onboards too — reviewing a project in an
   // un-profiled jurisdiction queues background code research for its layers. What it just queued
@@ -327,7 +345,11 @@ export function buildReviewerReportFor(db: AppDb, project: ProjectRecord): Revie
   // with none on file is a wait for the utility filing, not a blocker — the one reader QC and the gate use.
   let billOnFile: boolean | undefined;
   try { billOnFile = customerBillOnFile(db, project.id); } catch { billOnFile = undefined; }
-  return buildReviewerReport(project, { billOnFile, planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction, filedAt });
+  // What the image read of the job's stored plan set saw in each page's seal block (#488). A failed
+  // read is no read, which says nothing.
+  let sealPageReads: ReturnType<typeof sealPageReadsOf> = {};
+  try { sealPageReads = sealPageReadsOf(db, project.id); } catch { sealPageReads = {}; }
+  return buildReviewerReport(project, { sealPageReads, billOnFile, planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), layoutDocumentTexts: readingOrderTextsForReview(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction, filedAt });
 }
 
 // WHAT HOLDS THIS FILING: ONE ANSWER (#214). The text report with the cached vision verdicts folded
@@ -535,6 +557,12 @@ const DESIGN_DOC_LABELS: Record<string, string> = {
 };
 export function designDocumentTexts(db: AppDb, projectId: string): DesignTextSource[] {
   return designDocumentRows(db, projectId, false).map(({ docType, row }) => ({ label: DESIGN_DOC_LABELS[docType] ?? docType, text: text(row.extracted_text) }));
+}
+
+/** designDocumentLayoutTexts as the reviewer's two deterministic readers take it (#351): label and
+ *  text only. A failed read is no layout text, which reads every document as before. */
+function readingOrderTextsForReview(db: AppDb, projectId: string): DesignTextSource[] {
+  try { return designDocumentLayoutTexts(db, projectId).map(({ label, text }) => ({ label, text })); } catch { return []; }
 }
 
 /** The same documents as designDocumentTexts, each one's READING-ORDER text (#350, layout_text: a
@@ -1885,7 +1913,10 @@ export function deleteProject(db: AppDb, projectId: string, deletedBy = "dashboa
 // need one, and it must never hold that project's submission.
 // An unattended parse's "read but withheld / pages not read" item (parseReview.PARSE_REVIEW_ISSUE_TYPE)
 // is for a person to look at: it shows what the read did not settle and never holds a gate.
-const ADVISORY_REVIEW_ISSUE_TYPES = new Set(["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look"]);
+// One withheld reading on its own item (parseReview.PARSE_WITHHELD_ISSUE_TYPE, #413) is the same kind
+// of thing, per field: an offer to accept what the reader read. It never holds a gate; a field QC
+// fails on has QC's own item, which does.
+const ADVISORY_REVIEW_ISSUE_TYPES = new Set(["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look", "Read but not saved"]);
 export const NON_QC_REVIEW_FIELDS: ReadonlySet<string> = new Set(["correction", "permit_status", "prepare_submission", "autopilot"]);
 export function isCriticalReviewItem(item: { status: string; fieldName: string; issueType?: string }): boolean {
   // The bill wait (qc.ts) is advisory: read at call time, not in the Set, so no import-order cycle
@@ -1975,7 +2006,7 @@ function operationDrafts(db: AppDb, detail: ProjectDetail): OperationStepDraft[]
   const pendingCorrections = detail.humanReviewItems.filter((item) => item.status === "pending" && item.fieldName === "correction").length;
   const qcFails = detail.qcResults.filter((item) => item.qcStatus === "fail").length;
   const qcWarnings = detail.qcResults.filter((item) => item.qcStatus === "warning").length;
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker").length;
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport).length;
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning").length;
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing").length;
   const learnedHistoricalBlockers = historicalReport.checklist.filter((item) => {
@@ -2473,7 +2504,7 @@ function operationsBriefOnce(db: AppDb, projectId: string): OperationsBrief {
   const qcWarnings = detail.qcResults.filter((item) => item.qcStatus === "warning");
   const pendingCritical = detail.humanReviewItems.filter(isCriticalReviewItem);
   const pendingCorrections = detail.humanReviewItems.filter((item) => item.status === "pending" && item.fieldName === "correction");
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker");
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport);
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning");
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing");
   const openCorrections = detail.corrections.filter((correction) => !correction.closedAt && !correction.resubmitted);
@@ -3114,7 +3145,7 @@ export function getLiveProjectReadinessReport(db: AppDb, projectId: string): Liv
     return item.status === "missing" && Boolean(cause && cause.count > 0 && cause.severity === "blocker");
   });
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing");
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker");
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport);
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning");
   const criticalFields: Array<[string, unknown]> = [
     ["Homeowner", project.homeownerName],
@@ -3410,7 +3441,7 @@ function projectProcessMapOnce(db: AppDb, projectId: string): ProjectProcessMap 
   const pendingCritical = detail.humanReviewItems.filter(isCriticalReviewItem).length;
   const qcFails = detail.qcResults.filter((item) => item.qcStatus === "fail").length;
   const qcWarnings = detail.qcResults.filter((item) => item.qcStatus === "warning").length;
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker");
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport);
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning");
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing");
   const learnedHistoricalBlockers = historicalMissing.filter((item) => {
@@ -3806,7 +3837,11 @@ function installerActionPacketOnce(db: AppDb, projectId: string): InstallerActio
     relatedId: project.id,
   });
 
-  for (const finding of reviewerReport.findings.filter((item) => item.severity === "blocker" || item.installerCallout).slice(0, 20)) {
+  // A report that reviewed nothing (#484) has no findings: its one line is the action, never "no actions".
+  const reviewerActions = reviewerReport.notReviewed
+    ? reviewerBlockerFindings(reviewerReport)
+    : reviewerReport.findings.filter((item) => item.severity === "blocker" || item.installerCallout);
+  for (const finding of reviewerActions.slice(0, 20)) {
     add({
       id: `reviewer:${finding.id}`,
       category: categoryFromReviewer(finding.category),
@@ -4086,7 +4121,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
   // #510 S1: the staff to-dos (Keelix's data and knowledge gaps), and whether any plan document is on file.
   const gateTodos = reviewerReport.todos ?? [];
   const planSetAbsent = !planDocumentUploaded(db, projectId);
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker");
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport);
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning");
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing");
   const learnedHistoricalBlockers = historicalMissing.filter((item) => {
@@ -6040,7 +6075,7 @@ export function runProjectWorkflow(db: AppDb, projectId: string): ProjectWorkflo
   const qcFails = detail.qcResults.filter((item) => item.qcStatus === "fail").length;
   const qcWarnings = detail.qcResults.filter((item) => item.qcStatus === "warning").length;
   const pendingReview = detail.humanReviewItems.filter(isCriticalReviewItem).length;
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker").length;
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport).length;
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning").length;
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing").length;
   const learnedHistoricalBlockers = historicalReport.checklist.filter((item) => {
@@ -6358,7 +6393,8 @@ const REVIEWER_GATE_RECORDABLE_STATUSES = new Set(["qc_passed", "ready_to_stage"
 function recordReviewerGateVerdict(db: AppDb, projectId: string, report: ReviewerReport): void {
   const row = db.get<Row>("SELECT status, stage_detail FROM projects WHERE id = ?", [projectId]);
   if (!row || !REVIEWER_GATE_RECORDABLE_STATUSES.has(text(row.status))) return;
-  const clean = !report.findings.some((finding) => finding.severity === "blocker");
+  // A report that reviewed nothing (no plan set on file, #484) has no blockers and is NOT clean.
+  const clean = reviewerBlockerFindings(report).length === 0;
   const stored = text(row.stage_detail);
   const next: StageDetail = clean ? "reviewer_gate_approved" : "";
   if (!clean && stored !== "reviewer_gate_approved") return; // nothing of ours to retract
@@ -6376,6 +6412,8 @@ export function getReviewerReport(db: AppDb, projectId: string): ReviewerReport 
     warningCount: report.findings.filter((item) => item.severity === "warning").length,
     installerCalloutCount: report.installerCallouts.length,
     matchedProfile: report.matchedProcessProfile ? `${report.matchedProcessProfile.state}:${report.matchedProcessProfile.ahj}` : null,
+    // #484: a row for a report that reviewed nothing says so; its zero counts are not a clean review.
+    ...(report.notReviewed ? { notReviewed: report.notReviewed.reason } : {}),
   });
   recordReviewerGateVerdict(db, projectId, report);
   return report;
@@ -10973,8 +11011,8 @@ export async function prepareSubmission(
   // ONLY THE FINDINGS THAT HOLD THIS FILING (gateScope — the answer the gate, Stage and Approve
   // read): a structural conflict does not refuse the utility's application or the separate
   // electrical permit. A trackless stage (null) is held by every finding.
-  const reviewerBlockers = reviewerReport.findings.filter((finding) => finding.severity === "blocker"
-    && scopeHoldsTrack(findingHoldScope(finding), track ?? null));
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport)
+    .filter((finding) => scopeHoldsTrack(findingHoldScope(finding), track ?? null));
   // The blockers that hold this filing only because a cached vision verdict relaxed them.
   const visionRelaxed = visionRelaxedBlockers(reviewerReport).filter((finding) => scopeHoldsTrack(findingHoldScope(finding), track ?? null));
   // The blockers that hold this filing only because a named person overrode them (#640).
@@ -12882,6 +12920,28 @@ export function humanVerify(
   const value =
     input.fieldValue?.trim() ||
     (input.action === "approve" ? text(item.llm_suggested_value) || text(item.parser_value) : text(item.parser_value));
+  // A WITHHELD READING'S OWN ITEM (#413) IS ANSWERED THROUGH THE ORDINARY EDIT DOOR. Its field can be
+  // any parser key (a city, a conductor size, the micro's model), and applyVerifiedField keeps only
+  // ten columns in step with the snapshot; updateProject re-derives every column, records the change
+  // with the person's name (fieldHistory) and re-runs QC, which closes the item. The value lands on
+  // the key the reader read it under. Nothing is written for a blank answer.
+  const withheldItem = text(item.issue_type) === PARSE_WITHHELD_ISSUE_TYPE && input.action !== "reject";
+  if (withheldItem && !value) throw new HttpError(400, "Enter the value first, or dismiss the item to leave the field blank.");
+  // A STALE CARD NEVER OVERWRITES. The offer is for an EMPTY field: when any door has given the field
+  // a value since the card was raised (a person's edit, a later read), accepting would replace that
+  // value with the parser's withheld reading. Refused, nothing written; the edit door is for changes.
+  const heldNow = withheldItem ? heldValueFor(oldPayload, fieldName) : "";
+  if (heldNow && heldNow !== value) throw new HttpError(409, "This field was given a value after this card was raised, so nothing was changed. Check the value on the project and edit it there if it needs changing.");
+  // The value is written FIRST, so a write that fails leaves the card open (never closed on a field
+  // that is still blank). Its QC run closes the card as answered; the person's verdict follows below.
+  if (withheldItem) {
+    const person = text(input.verifiedBy).trim();
+    updateProject(db, projectId, { [withheldAnswerKey(oldPayload, fieldName)]: value } as ParserPayload, {
+      // Only a NAMED person's answer is a person's (fieldHistory, #421); an unnamed click is recorded by its source.
+      ...(isNamedPersonWrite({ human_verified: 1, changed_by: person }) ? { editedBy: person } : {}),
+      changeSource: "review queue",
+    });
+  }
 
   db.transaction(() => {
     db.run("UPDATE human_review_items SET status = ?, notes = ?, updated_at = ? WHERE id = ?", [
@@ -12891,7 +12951,7 @@ export function humanVerify(
       input.reviewItemId,
     ]);
 
-    if (input.action !== "reject" && fieldName !== "correction") {
+    if (input.action !== "reject" && fieldName !== "correction" && !withheldItem) {
       applyVerifiedField(db, projectId, oldPayload, fieldName, value);
       db.run(
         `INSERT INTO extracted_fields
@@ -12911,6 +12971,7 @@ export function humanVerify(
     });
   });
 
+  if (withheldItem) return getProjectDetail(db, projectId);
   if (fieldName !== "correction") {
     runQcForProject(db, projectId);
     learnFromProject(db, getProjectDetail(db, projectId).project, "human_review.updated");
@@ -12919,7 +12980,9 @@ export function humanVerify(
 }
 
 function applyVerifiedField(db: AppDb, projectId: string, stored: ParserPayload, fieldName: string, value: string): void {
-  const aliases = fieldAliases[fieldName] ?? [fieldName];
+  // The key the answer lands on: the field's first parser key, or the later key the reader's own
+  // withheld reading sits under when the first is empty and was never read (withheldAnswerKey, #413).
+  const aliases = [withheldAnswerKey(stored, fieldName)];
   // THE REVIEW QUEUE IS AN EDIT DOOR TOO (#238). Writing only `invModel` left a stored inverterModel
   // echoing the OLD value — and, now differing from its source, it read as operator-set, so every
   // later edit kept it (QC's critical.inverter_model blocker sends the operator exactly here). The
@@ -12927,7 +12990,8 @@ function applyVerifiedField(db: AppDb, projectId: string, stored: ParserPayload,
   // verified value. The verified value itself is the edit, so nothing derived overwrites it — and
   // when the field is (or primarily feeds) a canonical alias, that alias is part of the edit too, so
   // a diverged stored copy can't outvote the person (canonicalAliasForVerifiedField).
-  const canonicalKey = canonicalAliasForVerifiedField(fieldName, aliases[0]);
+  // (Not when the alias has a withheld reading of its OWN and the person verified only its source, #445.)
+  const canonicalKey = canonicalAliasForVerifiedField(fieldName, aliases[0], stored);
   const edit: ParserPayload = { [aliases[0]]: value, ...(canonicalKey ? { [canonicalKey]: value } : {}) };
   const payload = canonicalizeSnapshot(mergeEditOverSnapshot(stored, edit));
   // A person verified the inverter model: record it, so the reader can tell their word from the
