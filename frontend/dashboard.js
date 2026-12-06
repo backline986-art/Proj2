@@ -8228,7 +8228,10 @@ function renderCodeRefs(refs = []) {
 
 function renderVisionVerdict(finding) {
   const v = finding.visionVerification;
-  if (!v || !v.checked) return "";
+  if (!v) return "";
+  // UNCHECKED: vision did not look, and the note says why (#622: the plan prints a meter/account
+  // number Keelix has not saved, so no sheet was sent). Never styled as a pass.
+  if (!v.checked) return v.note ? `<div class="evidence-card warning"><p>${esc(v.note)}</p></div>` : "";
   const cls = v.present ? "pass" : "warning";
   const icon = v.present ? "✓ Vision-verified on the sheet" : "⚠ Vision could not confirm on the sheet";
   // The left rule used to be an inline `border-left:3px solid var(--ok,#1a7f37)`.

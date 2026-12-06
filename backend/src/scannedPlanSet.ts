@@ -37,6 +37,7 @@ import type {
   ParserLlmExtraction, PlanPageClass, PlanPageIndex, PlanSheetKind,
 } from "../../shared/src/types";
 import { VisionPageWithheldError } from "./visionPageMask";
+import { pagePrintsSecretLabel } from "./projectSecrets";
 import { OUTLINED_TEXT_WHY, outlinedPagesReport, outlinedTextPagesOfPdf } from "./outlinedTextPages";
 
 /** At most this many DISTINCT pages are read by vision per read (one image per page). */
@@ -358,15 +359,20 @@ async function readPageIndex(
  *  images of EQUIPMENT DATASHEETS go to the page-index read, so a page that reads as a bill or a
  *  meter (an account/meter number label, the bill's money words) is withheld BEFORE anything is
  *  rendered — whatever spec-sheet title it also carries. Broad on purpose: a datasheet withheld by
- *  mistake only stays undecided (a person decides, as before #79); a bill sent by mistake is a breach. */
-const BILL_OR_METER_PAGE = new RegExp([
-  String.raw`\b(?:ACCOUNT|ACCT|METER|SERVICE\s+AGREEMENT|SA|ESI)\s*(?:NUMBER|NO\b|NO\.|#|ID\b)`,
-  String.raw`\bESI\s*-?\s*ID\b`, String.raw`\bMETER\s+(?:READ(?:ING)?S?|PHOTO)\b`, String.raw`\bUTILITY\s+BILL\b`,
+ *  mistake only stays undecided (a person decides, as before #79); a bill sent by mistake is a breach.
+ *  #622: the LABEL half is the one shared predicate (projectSecrets.pagePrintsSecretLabel: the predicate, plus the bare
+ *  qualifier forms this page rule always took, so it is never narrower), which
+ *  also takes the prints the old label regex here passed (METER - <id>, UTILITY METER <id>, MTR #,
+ *  METER S/N, ACCT: A1234-…, CUSTOMER NO., PREMISE ID); the bill's and the meter record's own words
+ *  stay here. */
+const BILL_OR_METER_WORDS = new RegExp([
+  String.raw`\bMETER\s+(?:READ(?:ING)?S?|PHOTO)\b`, String.raw`\bUTILITY\s+BILL\b`,
   String.raw`\bAMOUNT\s+DUE\b`, String.raw`\bBILLING\s+PERIOD\b`, String.raw`\bPREVIOUS\s+BALANCE\b`,
   String.raw`\bCURRENT\s+CHARGES\b`, String.raw`\bSTATEMENT\s+DATE\b`, String.raw`\bkWh\s+USED\b`,
 ].join("|"), "i");
 export function looksLikeBillOrMeterPage(text: string): boolean {
-  return BILL_OR_METER_PAGE.test(String(text ?? ""));
+  const t = String(text ?? "");
+  return pagePrintsSecretLabel(t) || BILL_OR_METER_WORDS.test(t);
 }
 
 /** Datasheet kinds that DECIDE an undecided spec page: module / inverter / battery go into those parts

@@ -50,14 +50,33 @@ export async function ensureModuleListingAgency(
   const pdfPath = String(row.stored_path ?? "");
   if (!pdfPath || !/pdf/i.test(`${row.content_type ?? ""} ${pdfPath}`)) return { agency: "", quote: "", source: "none" };
   // RULE 2 (#612): a datasheet split out of the plan set can carry the plan's title block, meter
-  // number included. Each page goes through the same mask as the reviewer's vision door.
-  const { renderPdfPageForVision } = await import("./pageImages");
-  const { projectSecretValues } = await import("./projectSecrets");
-  const secrets = projectSecretValues(project);
+  // number included. Each page goes through the same mask as the reviewer's vision door, with the same
+  // refusals (#622 part B): the project's secrets unreadable → nothing is sent; the plan prints a label
+  // whose id cannot be read, of a kind the project saved no value of → nothing is sent
+  // (reviewerVision.visionWithheldFor); a page with no usable text layer → that page is not sent (the
+  // mask finds a number only in the text layer). None of these stamps "looked": nothing was looked at.
+  const { renderPdfPageForVision, findPlanSetPdf } = await import("./pageImages");
+  const { printedSecretValues, projectSecretValues, projectSecretValuesById, statedNonSecretNumbers } = await import("./projectSecrets");
+  const { hasUsableTextLayer } = await import("./outlinedTextPages");
+  const { extractPdfPages } = await import("./batchImport");
+  const { visionWithheldFor } = await import("./reviewerVision");
+  const loaded = projectSecretValuesById(db, project.id);
+  if (loaded === null) return { agency: "", quote: "", source: "none", withheld: ["the project's account and meter numbers could not be read, so no page was sent to vision (rule 2)"] };
+  let pageTexts: string[] = [];
+  try { pageTexts = await extractPdfPages(pdfPath, 2); } catch { pageTexts = []; }
+  const refused = visionWithheldFor(db, project.id, findPlanSetPdf(db, project.id), pageTexts);
+  if (refused) return { agency: "", quote: "", source: "none", withheld: [refused] };
+  // The ids these pages' own text prints are known values too (the stored texts are read by id).
+  const secrets = [...new Set([...loaded, ...projectSecretValues(project), ...printedSecretValues(pageTexts, statedNonSecretNumbers(project)).map((s) => s.value)])];
   const withheld: string[] = [];
   let found: { agency: string; quote: string } = { agency: "", quote: "" };
   for (const page of [1, 2]) {
     let png: Buffer;
+    if (page > Math.max(1, pageTexts.length)) break;
+    if (!hasUsableTextLayer(pageTexts[page - 1])) {
+      withheld.push(`page ${page}: the page has no usable text layer (under 40 letters and digits), so an account or meter number on it could not be found or painted over (rule 2)`);
+      continue;
+    }
     try {
       const image = await renderPdfPageForVision(pdfPath, page, secrets);
       if (!image.ok) { withheld.push(`page ${page}: ${image.reason}`); continue; }
