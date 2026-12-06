@@ -114,6 +114,8 @@ import { saveProjectDocument } from "./projectDocuments";
 import { askAboutPlanSet, personNamedPlanSetFiles, withReadSourceFlag } from "./planSetChoice";
 import { isPlannerSecretKey, projectSecretValuesById } from "./projectSecrets";
 import { createProject, getProjectDetail, updateProject } from "./repository";
+import { runQcForProject } from "./qc";
+import { billFieldConflictReadings, recordBillFieldReadings } from "./billFieldReadings";
 import { INTAKE_FIELD_LABELS, createIntakeRequest, missingIntakeFields } from "./intakeRequests";
 import { alertStaffOnUnsortedIntake } from "./staffAlerts";
 import { PORTAL_UPLOAD_KEY_PREFIX, PORTAL_UPLOAD_SENDER } from "./portalUploadRows";
@@ -951,6 +953,7 @@ export async function placeIntakeJob(db: AppDb, input: {
   // CREATE, or ATTACH to the same job sent again.
   const existingId = replyTarget ?? recentProjectAtAddress(db, orgId, client.id, probe);
   let projectId: string;
+  let keptReadings = 0;
   if (existingId) {
     projectId = existingId;
   } else {
@@ -958,6 +961,11 @@ export async function placeIntakeJob(db: AppDb, input: {
     // One advisory review-queue item names what was withheld and what was not read (it never holds a
     // gate). An attach that brings a new plan set raises its own (attachedReading.saveAttachedReading).
     try { raiseParseReviewItem(db, projectId, parseReview); } catch (err) { logger.warn("email-intake", `parse review item not raised for project ${projectId}: ${err instanceof Error ? err.message : String(err)}`); }
+    // THE ACCOUNT / METER READINGS THE DOCUMENTS DISAGREE ON (#423) are kept for staff in their own
+    // store (billFieldReadings.ts), taken from the read itself: the parse-review record blanks them
+    // (rule 2) and the field holds neither. Only on CREATE, like the item above. The log line names
+    // the project only, never a reading.
+    try { keptReadings = recordBillFieldReadings(db, projectId, billFieldConflictReadings(extraction?.conflicts)); } catch { logger.warn("email-intake", `the disagreeing account / meter readings were not kept for project ${projectId}`); }
   }
   const existingDocs = new Set(
     db.query<Row>("SELECT doc_type, original_filename, size_bytes FROM project_documents WHERE project_id = ?", [projectId])
@@ -984,6 +992,9 @@ export async function placeIntakeJob(db: AppDb, input: {
     identity: (key) => IDENTITY_AND_ROUTING_FIELDS.has(key),
     save: (edit, opts) => { updateProject(db, projectId, edit, opts); },
   });
+  // QC ran at create, before the readings above were kept and before the bill was on file: judged
+  // again so the field's item says "two different numbers" from the start, not "missing" (#423).
+  if (keptReadings) { try { runQcForProject(db, projectId); } catch { /* the chain's own QC step judges it again */ } }
   // The chain is queued after the files are on the project, so its first step sees the plan set.
   try { enqueueStageSteps(db, projectId); } catch { /* the chain is a convenience, not the intake */ }
 

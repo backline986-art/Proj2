@@ -4360,6 +4360,36 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
       addColumnIfMissing(db, "utility_filing_lookups", "stage_meanings_json", "TEXT NOT NULL DEFAULT ''");
     },
   },
+  {
+    // v103 (#423; main holds v102). Helm renumbers at merge if the queue changes — nothing here depends on the number.
+    version: 103,
+    name: "bill_field_readings",
+    up: (db) => {
+      // THE READINGS OF AN ACCOUNT / METER NUMBER THE DOCUMENTS DISAGREE ON, KEPT FOR STAFF (#423,
+      // billFieldReadings.ts). When the plan set and the bill print two different meter numbers the
+      // parse saves neither, and its review record blanks both (rule 2). They live HERE instead, one
+      // row per distinct reading, with the document and sheet it was read on: shown to staff on the
+      // field's review item so a person picks one, and fed to the secret scrubbers so neither reaches
+      // a model. Nothing that builds a prompt, a log line or the project detail reads this table.
+      // A child of the project (reaches an org through projects.org_id, no org_id here). Created here,
+      // never lazily: QC and the reviewer read it, and reads write nothing.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS bill_field_readings (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          field TEXT NOT NULL,
+          value TEXT NOT NULL,
+          value_key TEXT NOT NULL,
+          source TEXT NOT NULL DEFAULT '',
+          sheet TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          UNIQUE (project_id, field, value_key),
+          FOREIGN KEY (project_id) REFERENCES projects(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_bill_field_readings_project ON bill_field_readings(project_id, field);
+      `);
+    },
+  },
 ];
 
 /** v47 was edited in place while #218 was open (Helm's review at 0116f98a): a DB that ran an earlier

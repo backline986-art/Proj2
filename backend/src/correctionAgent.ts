@@ -14,7 +14,8 @@ import type { AppDb } from "./db";
 import type { AgentToolDef, CorrectionBucket, CorrectionReadingOrigin, JurisdictionCriteriaProposal, JurisdictionReviewRuleProposal, ProjectDetail, ProjectRecord } from "../../shared/src/types";
 import { createLLMProvider } from "./llm";
 import { getProjectDetail, applyCorrectionProposals } from "./repository";
-import { designNotesDigest, projectSecretValues } from "./autoLearn";
+import { designNotesDigest } from "./autoLearn";
+import { projectSecretValuesWithReadings } from "./projectSecrets";
 import { assigneeForBucket, humanizeBucket } from "./corrections";
 import { relearnCorrection, isLearningExcluded, isLearnableCorrectionBucket } from "./knowledgeBase";
 import { extractAhjRequiredCriteria } from "./designCriteria";
@@ -449,7 +450,8 @@ function projectPrivacy(db: AppDb, projectId: string): { who: { homeownerName: s
   try { project = getProjectDetail(db, projectId).project; } catch { project = null; }
   return {
     who: { homeownerName: project?.homeownerName ?? "", projectAddress: project?.projectAddress ?? "" },
-    secrets: project ? projectSecretValues(project) : [],
+    // (#423: with the readings the documents disagreed on, which the project row does not hold.)
+    secrets: project ? projectSecretValuesWithReadings(db, project) : [],
   };
 }
 //

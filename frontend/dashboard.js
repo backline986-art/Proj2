@@ -1246,6 +1246,12 @@ async function loadPortalQuestions() {
   await loadProjectResource("portalQuestions", "portal-questions");
 }
 
+// THE ACCOUNT / METER READINGS THE DOCUMENTS DISAGREE ON (#423): staff see both on the field's review
+// card and pick one. Only the open disagreements come back (the field is still blank).
+async function loadBillFieldReadings() {
+  await loadProjectResource("billFieldReadings", "bill-field-readings");
+}
+
 function renderPortalQuestionChip() {
   const row = document.querySelector(".intake-link-row");
   if (!row) return;
@@ -2655,6 +2661,7 @@ async function selectProject(projectId) {
   state.feeReceipts = [];
   state.feeSheet = null;
   state.portalQuestions = null;
+  state.billFieldReadings = null;
   $("emptyState").hidden = true;
   $("detailView").hidden = false;
   clearMessage();
@@ -2677,7 +2684,7 @@ async function selectProject(projectId) {
   await Promise.allSettled([
     loadSubmitGate(), loadLiveReadiness(), loadProjectTimelineSynced(),
     loadProcessMap(), loadProjectDocuments(),
-    loadSubmittalTracks(), loadPaymentQuotes(), loadFeeSheet(), loadPortalQuestions(),
+    loadSubmittalTracks(), loadPaymentQuotes(), loadFeeSheet(), loadPortalQuestions(), loadBillFieldReadings(),
     loadStageResults(), loadCorrectionNotice(),
     loadStaleReadings(),
     loadNextStep(projectId),
@@ -8866,6 +8873,25 @@ function portalQuestionBodyHtml(item, ctx) {
       <div class="actions"><button class="primary" data-portal-answer="${esc(id)}" data-portal-key="${esc(q.key)}"><i data-lucide="check"></i><span>Save answer</span></button>${dismiss}</div>`;
 }
 
+// TWO DIFFERENT ACCOUNT / METER NUMBERS, BOTH SHOWN (#423). The documents disagreed, so intake saved
+// neither; the readings are kept for staff (GET /bill-field-readings) and shown here with where each was
+// read. "Use this one" answers the card through the ordinary edit (human-verify), so the pick is the
+// named person's, like a typed value. Every string is escaped.
+const BILL_READING_SOURCES = { plan_set: "plan set", utility_bill: "utility bill", meter_photo: "meter photo", structural_letter: "structural letter" };
+function billReadingsPickHtml(item, readings) {
+  const name = item.fieldName === "accountNumber" ? "account number" : "meter number";
+  const rows = (Array.isArray(readings) ? readings : []).map((r) => {
+    const where = [BILL_READING_SOURCES[r.source] || "document", r.sheet || ""].filter(Boolean).join(", ");
+    return `<li style="margin:0 0 4px"><strong>${esc(r.value)}</strong> <span class="muted">(${esc(where)})</span>
+        <button class="secondary" data-bill-pick="${esc(item.id)}" data-value="${esc(r.value)}"><i data-lucide="check"></i><span>Use this one</span></button></li>`;
+  }).join("");
+  if (!rows) return "";
+  return `<div class="bill-readings" data-bill-readings="${esc(item.fieldName)}" style="margin:0 0 6px">
+      <p style="margin:0 0 4px"><strong>The documents print two different ${esc(name)}s.</strong> Neither was saved. Pick the one for this service address:</p>
+      <ul style="margin:0 0 4px 18px;padding:0">${rows}</ul>
+    </div>`;
+}
+
 /**
  * One Human Review card. `ctx`: { project, snapshot, inverterLookup, noteQuestions, answeredQuestions }
  * — the selected project, its parser snapshot, the last inverter lookup this page made (or null), the
@@ -8897,6 +8923,9 @@ function reviewCardHtml(itemIn, ctxIn) {
         : isInverter ? "Inverter output current (A)" : reviewLabel(item);
   const tone = !pending ? "pass" : (isAdvisory || isWithheld || isWarning || answeredOnFile) ? "info" : "warning";
   const next = (kind) => (pending ? `<p class="muted review-next" style="margin:6px 0 0;font-size:12px">${esc(REVIEW_NEXT_LINE[kind])}</p>` : "");
+  // The two readings the documents disagree on, for an account / meter card (#423): called only when the
+  // page loaded some for this field, so a card nothing disagrees on is unchanged.
+  const billPicks = pending && ctx.billFieldReadings && ctx.billFieldReadings[item.fieldName] ? billReadingsPickHtml(item, ctx.billFieldReadings[item.fieldName]) : "";
   let body = "";
   if (isQuestion) {
     body = portalQuestionBodyHtml(item, ctx) + next(answeredOnFile ? "questionAnswered" : "question");
@@ -8905,6 +8934,7 @@ function reviewCardHtml(itemIn, ctxIn) {
     // cause and suggested fix live in the run's triage note (project notes), never in a box here.
     const text = item.issueType === "Run triage" ? (item.sourceExcerpt || "The last portal run flagged something for the team.") : reviewNotesDisplay(item);
     body = `<p style="margin:0 0 4px">${esc(text)}</p>
+      ${billPicks}
       ${item.issueType !== "Run triage" && item.sourceExcerpt ? `<p style="margin:0 0 4px"><strong>Source:</strong> ${esc(item.sourceExcerpt)}</p>` : ""}
       ${pending ? `<div class="actions"><button class="secondary" data-review-action="reject" data-review-id="${esc(item.id)}"><i data-lucide="check"></i><span>Dismiss</span></button></div>` : ""}
       ${next(item.issueType === "Run triage" ? "runNote" : item.issueType === "Parser read needs a look" ? "parseReview" : "advisory")}`;
@@ -8935,6 +8965,7 @@ function reviewCardHtml(itemIn, ctxIn) {
     body = `
       <p style="margin:0 0 4px">${esc(reviewNotesDisplay(item))}</p>
       ${context.length ? `<p style="margin:0 0 4px">${context.join("<br>")}</p>` : ""}
+      ${billPicks}
       ${item.sourceExcerpt ? `<p style="margin:0 0 4px"><strong>Source:</strong> ${esc(item.sourceExcerpt)}</p>` : ""}
       ${isCorrection ? correctionReviewBodyHtml(item) : ""}
       ${pending && !isCorrection ? `
@@ -9026,7 +9057,12 @@ function renderReview() {
   for (const a of (state.portalQuestions && state.portalQuestions.answeredItems) || []) {
     if (a && a.itemId && String(a.answer || "").trim()) answeredQuestions[String(a.itemId)] = String(a.answer).trim();
   }
-  const ctx = { project, snapshot: project.parserSnapshot || {}, inverterLookup: lookup, noteQuestions, answeredQuestions };
+  // The account / meter readings the documents disagree on, by field (#423; the route's open ones only).
+  const billFieldReadings = {};
+  for (const c of (state.billFieldReadings && state.billFieldReadings.conflicts) || []) {
+    if (c && c.field && Array.isArray(c.readings) && c.readings.length >= 2) billFieldReadings[c.field] = c.readings;
+  }
+  const ctx = { project, snapshot: project.parserSnapshot || {}, inverterLookup: lookup, noteQuestions, answeredQuestions, billFieldReadings };
   const reviewCard = (item) => reviewCardHtml(item, ctx);
 
   const pendingHtml = pending.map(reviewCard).join("");
@@ -9043,6 +9079,9 @@ function renderReview() {
 
   $("reviewItems").querySelectorAll("button[data-review-action]").forEach((button) => {
     button.addEventListener("click", () => updateReview(button.dataset.reviewId, button.dataset.reviewAction));
+  });
+  $("reviewItems").querySelectorAll("button[data-bill-pick]").forEach((button) => {
+    button.addEventListener("click", () => updateReview(button.dataset.billPick, "edit", button.dataset.value));
   });
   $("reviewItems").querySelectorAll("button[data-inverter-confirm]").forEach((button) => {
     button.addEventListener("click", () => updateReview(button.dataset.inverterConfirm, "approve", button.dataset.value));
