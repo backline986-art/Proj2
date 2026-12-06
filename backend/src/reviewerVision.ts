@@ -86,11 +86,15 @@ function readCache(db: AppDb, projectId: string, findingId: string, sig: string,
       [projectId, findingId, sig, writtenBefore],
     );
   if (!row) return null;
+  let verdict: ReviewerVisionVerdict;
   try {
-    return JSON.parse(row.verdict) as ReviewerVisionVerdict;
+    verdict = JSON.parse(row.verdict) as ReviewerVisionVerdict;
   } catch {
     return null;
   }
+  // #622: a row cached before writes were scrubbed (or before an id became known) is scrubbed on the
+  // way out too, with what the project holds NOW; nothing is written back (reads write nothing).
+  return scrubVisionVerdict(verdict, projectSecretValuesById(db, projectId) ?? []);
 }
 
 /** RULE 2 FOR THE STORED ANSWER (#622): the vision model's own words (observed, note) can quote what
