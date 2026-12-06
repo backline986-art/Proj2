@@ -56,8 +56,8 @@ export async function ensureModuleListingAgency(
   // (reviewerVision.visionWithheldFor); a page with no usable text layer → that page is not sent (the
   // mask finds a number only in the text layer). None of these stamps "looked": nothing was looked at.
   const { renderPdfPageForVision, findPlanSetPdf } = await import("./pageImages");
-  const { printedSecretValues, projectSecretValues, projectSecretValuesById, statedNonSecretNumbers } = await import("./projectSecrets");
-  const { hasUsableTextLayer } = await import("./outlinedTextPages");
+  const { printedKindsNotSaved, printedSecretValues, projectSecretValues, projectSecretValuesById, projectStoredTexts, statedNonSecretNumbers } = await import("./projectSecrets");
+  const { TEXTLESS_PAGE_WHY, visionSheetGate } = await import("./visionSheetGate");
   const { extractPdfPages } = await import("./batchImport");
   const { visionWithheldFor } = await import("./reviewerVision");
   const loaded = projectSecretValuesById(db, project.id);
@@ -68,13 +68,21 @@ export async function ensureModuleListingAgency(
   if (refused) return { agency: "", quote: "", source: "none", withheld: [refused] };
   // The ids these pages' own text prints are known values too (the stored texts are read by id).
   const secrets = [...new Set([...loaded, ...projectSecretValues(project), ...printedSecretValues(pageTexts, statedNonSecretNumbers(project)).map((s) => s.value)])];
+  // #622: the one per-sheet answer (visionSheetGate) for each page of this document.
+  const { DESIGN_NOTE_SOURCES } = await import("../../shared/src/exportLimiting");
+  const gate = await visionSheetGate(pdfPath, pageTexts, printedKindsNotSaved([...projectStoredTexts(db, project.id), ...DESIGN_NOTE_SOURCES.map((key) => snap[key]), ...pageTexts], project));
   const withheld: string[] = [];
   let found: { agency: string; quote: string } = { agency: "", quote: "" };
   for (const page of [1, 2]) {
     let png: Buffer;
     if (page > Math.max(1, pageTexts.length)) break;
-    if (!hasUsableTextLayer(pageTexts[page - 1])) {
+    const refusedWhy = gate.why(page);
+    if (refusedWhy === TEXTLESS_PAGE_WHY) {
       withheld.push(`page ${page}: the page has no usable text layer (under 40 letters and digits), so an account or meter number on it could not be found or painted over (rule 2)`);
+      continue;
+    }
+    if (refusedWhy) {
+      withheld.push(`page ${page}: ${refusedWhy} (rule 2)`);
       continue;
     }
     try {

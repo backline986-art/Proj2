@@ -21,8 +21,8 @@ import { runReviewPack, reviewPackFor } from "./reviewPacks";
 import { createLLMProvider, StubLLMProvider } from "./llm";
 import { extractPdfPagesCounted } from "./batchImport";
 import { renderPdfPageForVision } from "./pageImages";
-import { hasUsableTextLayer } from "./outlinedTextPages";
-import { printedSecretKindsInWords, printedSecretValues, projectKnownSecrets, redactPrintedSecretIds, statedNonSecretNumbers, unheldPrintedSecretKinds, type KnownSecret } from "./projectSecrets";
+import { TEXTLESS_PAGE_WHY, visionSheetGate, type VisionSheetGate } from "./visionSheetGate";
+import { printedKindsNotSaved, printedSecretKindsInWords, printedSecretValues, projectKnownSecrets, redactPrintedSecretIds, statedNonSecretNumbers, unheldPrintedSecretKinds, type KnownSecret } from "./projectSecrets";
 import { withModelSecrets } from "./modelPayloadScan";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import { DESIGN_NOTE_SOURCES } from "../../shared/src/exportLimiting";
@@ -225,6 +225,7 @@ export async function runStandaloneReview(
   addPrintedIds([extractedText]);
   let aiWithheld = withheldWhy([extractedText, ...DESIGN_NOTE_SOURCES.map((key) => snapshot[key])]);
   let sheetsNotSent = 0;
+  let sheetGate: VisionSheetGate | null = null;
   if (planset && planset.buffer.length > 0) {
     fs.mkdirSync(REVIEW_FILES_DIR(), { recursive: true });
     plansetPath = path.join(REVIEW_FILES_DIR(), `${submissionId}.pdf`);
@@ -246,10 +247,14 @@ export async function runStandaloneReview(
       const renderCount = aiWithheld ? 0 : Math.min(pages.length || 1, REVIEW_AI_PAGE_IMAGES);
       // RULE 2 (#612): each sheet through the reviewer's mask; a sheet carrying a secret it cannot
       // paint over is not sent (the AI pass then sees fewer sheets, never the number).
+      // #622: the one per-sheet answer (visionSheetGate): no usable text layer, or mostly picture while
+      // the plan prints a label of a kind the subject gave no value of → that sheet is not sent.
+      sheetGate = await visionSheetGate(planset.buffer, pages, printedKindsNotSaved([extractedText, fullText, ...DESIGN_NOTE_SOURCES.map((key) => snapshot[key])], project));
       for (let p = 1; p <= renderCount; p++) {
-        if (!hasUsableTextLayer(pages[p - 1])) {
+        const refusedWhy = sheetGate.why(p);
+        if (refusedWhy) {
           sheetsNotSent++;
-          logger.warn("review", `plan sheet ${p} not sent to the AI review: it has no usable text layer, so an account or meter number on it could not be found or painted over`);
+          logger.warn("review", `plan sheet ${p} not sent to the AI review: ${refusedWhy === TEXTLESS_PAGE_WHY ? "it has no usable text layer, so an account or meter number on it could not be found or painted over" : "it is mostly a picture and the plan prints an account or meter number that was not given, which the picture may carry"}`);
           continue;
         }
         try {
@@ -278,7 +283,9 @@ export async function runStandaloneReview(
         snapshot[IMAGE_SHEET_LISTING_COVERAGE_KEY] = "The plan set's sheets were not checked for listing marks by vision: the plan prints an account or meter number that was not given with this review (rule 2).";
       } else if (want.module || want.racking) {
         try {
-          const read = await withModelSecrets(knownSecrets, () => readImageSheetListings(llm instanceof StubLLMProvider ? null : llm, planset.buffer, pages, { want, secrets, refuseTextless: true }));
+          // The gate is set beside the page texts above; were it missing, every kind counts as unsaved.
+          const gate = sheetGate ?? await visionSheetGate(null, pages, ["meter", "account", "utility-id"]);
+          const read = await withModelSecrets(knownSecrets, () => readImageSheetListings(llm instanceof StubLLMProvider ? null : llm, planset.buffer, pages, { want, secrets, sheetGate: gate }));
           snapshot[IMAGE_SHEET_LISTING_READINGS_KEY] = JSON.stringify(read.readings);
           if (read.coverage) snapshot[IMAGE_SHEET_LISTING_COVERAGE_KEY] = read.coverage;
         } catch (err) {

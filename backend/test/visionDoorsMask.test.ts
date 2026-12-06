@@ -293,7 +293,9 @@ async function checkDoor(door: string, send: (pdf: Buffer, secrets: string[]) =>
   };
   await checkDoor("reviewSubject (AI second opinion)", sendOrPlain);
   // #622 part B: none given, the sheet's text prints the id under "UTILITY METER:" — a known value now, so
-  // the sheets go with it painted over (no pixel of it shows), where part A refused them.
+  // the TEXT sheets go with it painted over (no pixel of it shows), where part A refused them. Sheet 3 is
+  // title block + a pasted picture (mostly picture) and none was given, so it is not sent at all
+  // (visionSheetGate: the picture could carry the id where no text layer places it).
   const given = await send(PRINTED, []);
   const [plainRef, twinRef] = await Promise.all([sendOrPlain(PRINTED, []), send(ABSENT, [])]);
   let worstGiven = { secret: 0, visible: 0 };
@@ -301,8 +303,8 @@ async function checkDoor(door: string, send: (pdf: Buffer, secrets: string[]) =>
     const l = await leak(given[k], plainRef[k], twinRef[k]);
     if (l.secret < 0 || l.visible > worstGiven.visible || worstGiven.secret === 0) worstGiven = l;
   }
-  run("reviewSubject: #622 part B: none given, the sheet prints a readable meter id → the sheets go, no pixel of it shows",
-    given.length > 0 && given.length === plainRef.length && worstGiven.secret > 30 && worstGiven.visible === 0, json({ sent: given.length, worstGiven }));
+  run("reviewSubject: #622 part B: none given, the sheet prints a readable meter id → the text sheets go, no pixel of it shows; the picture sheet is not sent",
+    given.length > 0 && given.length === plainRef.length - 1 && worstGiven.secret > 30 && worstGiven.visible === 0, json({ sent: given.length, worstGiven }));
 }
 
 if (failures) { console.error(`\n${failures} failure(s)`); process.exit(1); }

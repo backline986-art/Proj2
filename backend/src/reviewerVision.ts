@@ -21,7 +21,8 @@ import { LETTER_PLAN_SET_FINDING_IDS } from "./letterPlanSet";
 import { nowIso } from "./time";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import { DESIGN_NOTE_SOURCES } from "../../shared/src/exportLimiting";
-import { printedSecretKindsInWords, printedSecretValues, projectSecretValuesById, redactPrintedSecretIds, statedNonSecretNumbers, unheldPrintedSecretKinds } from "./projectSecrets";
+import { printedKindsNotSaved, printedSecretKindsInWords, printedSecretValues, projectSecretValuesById, redactPrintedSecretIds, statedNonSecretNumbers, unheldPrintedSecretKinds } from "./projectSecrets";
+import { visionSheetGate, type VisionSheetGate } from "./visionSheetGate";
 
 // ---------------------------------------------------------------------------
 // AHJ Reviewer Gate — vision verification pass.
@@ -307,9 +308,12 @@ function isNotSent(verdict: ReviewerVisionVerdict): boolean {
 // Refusal 1 is left for a label whose id cannot be read (METER # TBD, a label row over its value row)
 // on a project that saved no value of its kind. Refusal 2 holds WHATEVER is held: the mask finds ids
 // in the text layer, and a sheet without one can print the meter in pixels nothing can find.
+// Refusal 3 (per sheet, visionSheetGate): a sheet that is MOSTLY PICTURE (scannedPlanSet.imageOnlyPages)
+// is not sent while the plan prints a label of a kind the project saved no value of
+// (projectSecrets.printedKindsNotSaved) — the text's copy of the id is masked, the picture's is not.
+// Refusals 2 and 3 are the one per-sheet answer every vision door asks (visionSheetGate.why).
 const NOT_CHECKED_PREFIX = "Not checked by picture";
 const NO_TEXT_LAYER_MARK = "[no text layer]";
-const TEXTLESS_PAGE_WHY = "the page has no usable text layer (under 40 letters and digits), so Keelix cannot find, or paint over, a meter or account number printed on it";
 
 /** Why no sheet of this project may go to a vision model now — the sentence staff read — or null.
  *  Reads the project row and the plan set's stored text (the gate's read path calls it on every
@@ -318,19 +322,9 @@ export function visionWithheldFor(db: AppDb, projectId: string, pdfPath: string 
   const project = projectSecretsRow(db, projectId);
   // No row (or an unreadable one): the pass already refuses when the project's secrets cannot be read.
   if (!project) return null;
-  let planText = "";
-  try {
-    if (pdfPath) {
-      planText = String(db.get<{ extracted_text: string }>(
-        "SELECT extracted_text FROM project_documents WHERE project_id = ? AND stored_path = ? ORDER BY uploaded_at DESC LIMIT 1",
-        [projectId, pdfPath])?.extracted_text ?? "");
-    }
-  } catch {
-    planText = "";
-  }
-  const snap = project.parserSnapshot;
-  const narratives = DESIGN_NOTE_SOURCES.map((key) => snap[key]);
-  const unheld = unheldPrintedSecretKinds([planText, ...narratives, ...pageTexts], project);
+  const stored = storedVisionTexts(db, projectId, pdfPath, project);
+  const planText = String(stored[0] ?? "");
+  const unheld = unheldPrintedSecretKinds([...stored, ...pageTexts], project);
   if (unheld.length) {
     return `${NOT_CHECKED_PREFIX}: the plan prints a label for ${printedSecretKindsInWords(unheld)} whose value Keelix cannot read from the text and has not saved, so no sheet of this plan set was sent to vision (rule 2). Save it on the project and run the gate again, or check this item on the sheet yourself.`;
   }
@@ -342,6 +336,23 @@ export function visionWithheldFor(db: AppDb, projectId: string, pdfPath: string 
     return `${NOT_CHECKED_PREFIX}: the plan set has no usable text layer (under 40 letters and digits on every sheet), so Keelix cannot find, or paint over, a meter or account number printed on a sheet; no sheet was sent to vision (rule 2). Check this item on the sheet yourself, or upload a plan set with a text layer and run the gate again.`;
   }
   return null;
+}
+
+/** The texts the vision refusals read beside a pass's page texts: the plan set's stored text (first,
+ *  "" when none) and the narratives intake wrote from it (DESIGN_NOTE_SOURCES). Reads only. */
+function storedVisionTexts(db: AppDb, projectId: string, pdfPath: string | null, project: { parserSnapshot: Record<string, unknown> } | null): unknown[] {
+  let planText = "";
+  try {
+    if (pdfPath) {
+      planText = String(db.get<{ extracted_text: string }>(
+        "SELECT extracted_text FROM project_documents WHERE project_id = ? AND stored_path = ? ORDER BY uploaded_at DESC LIMIT 1",
+        [projectId, pdfPath])?.extracted_text ?? "");
+    }
+  } catch {
+    planText = "";
+  }
+  const snap = project?.parserSnapshot ?? {};
+  return [planText, ...DESIGN_NOTE_SOURCES.map((key) => snap[key])];
 }
 
 /** The project's account, meter and parser snapshot (what holds its secret values), plus its address
@@ -375,7 +386,7 @@ async function verifyOne(
   finding: ReviewerFinding,
   topic: EvidenceTopic,
   secrets: string[] = [],
-  refuseTextless = false,
+  gate: VisionSheetGate | null = null,
 ): Promise<ReviewerVisionVerdict> {
   const ev = finding.evidenceFound?.[0];
   const hint = ev?.pageHint || "";
@@ -397,8 +408,9 @@ async function verifyOne(
   const skipped: string[] = [];
   for (const page of candidates) {
     // #622 refusal 2: no meter value held, and this sheet has no usable text to tell what it prints.
-    if (refuseTextless && !hasUsableTextLayer(pages[page - 1])) {
-      skipped.push(notSentNote(page, TEXTLESS_PAGE_WHY));
+    const refusedWhy = gate?.why(page);
+    if (refusedWhy) {
+      skipped.push(notSentNote(page, refusedWhy));
       continue;
     }
     let base64: string;
@@ -484,10 +496,11 @@ function inchesOf(raw: unknown): number | null {
   return Number.isFinite(n) && n > 0 && n <= 240 ? n : null;
 }
 
-async function measureOne(llm: LLMProvider, pdfPath: string, pages: string[], finding: ReviewerFinding, secrets: string[] = [], refuseTextless = false): Promise<ReviewerVisionVerdict> {
+async function measureOne(llm: LLMProvider, pdfPath: string, pages: string[], finding: ReviewerFinding, secrets: string[] = [], gate: VisionSheetGate | null = null): Promise<ReviewerVisionVerdict> {
   const page = selectTopPagesForTopic(pages, "firePathway", "", "", 1)[0] ?? 1;
-  if (refuseTextless && !hasUsableTextLayer(pages[page - 1])) {
-    return { checked: false, present: false, confidence: "low", page, observed: "", note: notSentNote(page, TEXTLESS_PAGE_WHY) };
+  const refusedWhy = gate?.why(page);
+  if (refusedWhy) {
+    return { checked: false, present: false, confidence: "low", page, observed: "", note: notSentNote(page, refusedWhy) };
   }
   let base64: string;
   try {
@@ -538,11 +551,12 @@ function roofPlanReadAnswers(verdict: ReviewerVisionVerdict | null): verdict is 
   return !!verdict && verdict.checked && verdict.question === roofPlanReadQuestion();
 }
 
-async function readRoofPlanOne(llm: LLMProvider, pdfPath: string, pages: string[], secrets: string[] = []): Promise<ReviewerVisionVerdict> {
+async function readRoofPlanOne(llm: LLMProvider, pdfPath: string, pages: string[], secrets: string[], gate: VisionSheetGate): Promise<ReviewerVisionVerdict> {
   const question = roofPlanReadQuestion();
   const page = selectTopPagesForTopic(pages, "siteRoofPlan", "", "", 1)[0] ?? 1;
-  // #622 refusal 2, as every other vision door here: a sheet with no usable text layer is never sent.
-  if (!hasUsableTextLayer(pages[page - 1])) return { checked: false, present: false, confidence: "low", page, observed: "", note: notSentNote(page, TEXTLESS_PAGE_WHY), question };
+  // #622, as every other vision door here: the one per-sheet answer (visionSheetGate).
+  const refusedWhy = gate.why(page);
+  if (refusedWhy) return { checked: false, present: false, confidence: "low", page, observed: "", note: notSentNote(page, refusedWhy), question };
   let base64: string;
   try {
     const image = await renderPdfPageForVision(pdfPath, page, secrets);
@@ -681,7 +695,9 @@ export async function applyVisionToReviewerReport(
   // any sheet (refusal 1); a sheet without a usable text layer → never sent (refusal 2), whatever is
   // held. See visionWithheldFor.
   const withheld = loaded === null ? null : visionWithheldFor(db, report.projectId, pdfPath, pages);
-  const refuseTextless = true;
+  // Per sheet (visionSheetGate): no usable text layer → never sent; mostly picture → not sent while
+  // the plan prints a label of a kind the project saved no value of (the picture may carry the id).
+  const gate = await visionSheetGate(pdfPath, pages, printedKindsNotSaved([...storedVisionTexts(db, report.projectId, pdfPath, row), ...pages], row));
 
   let budget = opts.cacheOnly || loaded === null || withheld ? 0 : MAX_VISION_CHECKS;
   const findings: ReviewerFinding[] = [];
@@ -703,7 +719,7 @@ export async function applyVisionToReviewerReport(
       let measured = answersMeasurement(cachedMeasure, finding) ? cachedMeasure : null;
       if (!measured && budget > 0) {
         budget -= 1;
-        measured = scrubVisionVerdict(await measureOne(llm, pdfPath, pages, finding, secrets, refuseTextless), secrets);
+        measured = scrubVisionVerdict(await measureOne(llm, pdfPath, pages, finding, secrets, gate), secrets);
         if (measured.checked) writeCache(db, report.projectId, finding.id, sig, measured);
         // Not cached, so the next pass asks again; this pass's finding says why nothing was read.
         else if (isNotSent(measured)) {
@@ -725,7 +741,7 @@ export async function applyVisionToReviewerReport(
     let verdict = cached && answersQuestion(cached, finding) ? cached : null;
     if (!verdict && budget > 0) {
       budget -= 1;
-      verdict = { ...scrubVisionVerdict(await verifyOne(llm, pdfPath, pages, finding, topic, secrets, refuseTextless), secrets), question: visionQuestionFor(finding) };
+      verdict = { ...scrubVisionVerdict(await verifyOne(llm, pdfPath, pages, finding, topic, secrets, gate), secrets), question: visionQuestionFor(finding) };
       if (verdict.checked) writeCache(db, report.projectId, finding.id, sig, verdict);
     }
     if (!verdict && withheld) verdict = withheldVerdict(withheld);
@@ -737,7 +753,7 @@ export async function applyVisionToReviewerReport(
   if (roofPlanTarget && withheld) {
     findings.splice(roofPlanTarget.at, 1, { ...roofPlanTarget.finding, visionVerification: withheldVerdict(withheld) });
   } else if (roofPlanTarget && roofPlanBudget > 0) {
-    const read = scrubVisionVerdict(await readRoofPlanOne(llm, pdfPath, pages, secrets), secrets);
+    const read = scrubVisionVerdict(await readRoofPlanOne(llm, pdfPath, pages, secrets, gate), secrets);
     if (read.checked) writeCache(db, report.projectId, roofPlanTarget.finding.id, sig, read);
     // An unchecked read (not sent, render or call failed) is not cached; the finding says why.
     findings.splice(roofPlanTarget.at, 1, ...applyRoofPlanRead(roofPlanTarget.finding, read));

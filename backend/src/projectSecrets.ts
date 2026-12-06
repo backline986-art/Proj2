@@ -620,6 +620,27 @@ export function unheldPrintedSecretKinds(
   return (["meter", "account", "utility-id"] as PrintedSecretKind[]).filter((k) => unheld.has(k));
 }
 
+/** The kinds `texts` print a label of AT ALL (an id read, an id that cannot be read, or a value an
+ *  earlier pass masked) that the project has SAVED no value of (heldPrintedSecretKinds). Wider than
+ *  unheldPrintedSecretKinds on purpose: a read id covers the TEXT that prints it (the mask finds it
+ *  there), never a copy of it drawn in a picture, where no text layer places it. So this is the
+ *  question for a sheet that is mostly picture (visionSheetGate): the plan says the number exists,
+ *  nobody saved it, and the picture may carry it. A saved value of the kind answers "no" exactly as it
+ *  always did (the sheets of a saved-meter job go as they did before #622 part B). */
+export function printedKindsNotSaved(
+  texts: readonly unknown[],
+  project: { accountNumber?: unknown; meterNumber?: unknown; parserSnapshot?: unknown; projectAddress?: unknown; zip?: unknown } | null | undefined,
+): PrintedSecretKind[] {
+  const held = heldPrintedSecretKinds(project);
+  const stated = statedNonSecretNumbers(project);
+  const printed = new Set<PrintedSecretKind>();
+  for (const t of texts) {
+    if (typeof t !== "string" || !t) continue;
+    for (const hit of findPrintedSecrets(t, { stated })) if (!held.has(hit.kind)) printed.add(hit.kind);
+  }
+  return (["meter", "account", "utility-id"] as PrintedSecretKind[]).filter((k) => printed.has(k));
+}
+
 /** "a meter number", "a meter number or an account number": how staff read the kinds. */
 export function printedSecretKindsInWords(kinds: readonly PrintedSecretKind[]): string {
   const words: Record<PrintedSecretKind, string> = { meter: "a meter number", account: "an account number", "utility-id": "a utility id (ESI / service agreement)" };
