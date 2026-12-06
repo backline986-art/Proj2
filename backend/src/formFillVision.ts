@@ -20,6 +20,7 @@ import { PDFDocument, PDFTextField } from "pdf-lib";
 import type { LLMProvider } from "../../shared/src/types";
 import { isSecretLikeFieldName } from "../../shared/src/infoPagePass";
 import { openPdfForVisionRender } from "./pageImages";
+import { printedSecretLabelKinds } from "./projectSecrets";
 import { calibrateCaptionSide, captionsForRect, extractLabels, primaryCaption, captionAgreesWithName, type LabelItem } from "./formTextLayer";
 import { partyOfWords, sectionHeaders, sectionTitleOf, slotTokens } from "./formFillSlots";
 
@@ -181,6 +182,16 @@ function sensitivePages(items: LabelItem[]): Map<number, string> {
   const out = new Map<number, string>();
   for (const i of items) {
     if (!out.has(i.page) && isSecretLikeFieldName(i.str)) out.set(i.page, i.str.trim().slice(0, 60));
+  }
+  // #622: the page's text as one line, through the one shared predicate for a printed account /
+  // meter / utility-id label (METER #, ACCT: A1234-…, PREMISE ID…), which a word-by-word field-name
+  // test reads only when the label is one item. The reason names the kind, never the number.
+  const byPage = new Map<number, string[]>();
+  for (const i of items) byPage.set(i.page, [...(byPage.get(i.page) ?? []), i.str]);
+  for (const [page, strs] of byPage) {
+    if (out.has(page)) continue;
+    const kinds = [...printedSecretLabelKinds(strs.join(" "))];
+    if (kinds.length) out.set(page, `${kinds.join(" / ")} label`);
   }
   return out;
 }

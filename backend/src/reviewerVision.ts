@@ -18,7 +18,7 @@ import { ESS_MEASURED_FINDING_IDS } from "./essReview";
 import { nowIso } from "./time";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import { DESIGN_NOTE_SOURCES } from "../../shared/src/exportLimiting";
-import { heldPrintedSecretKinds, printedSecretKindsInWords, projectSecretValuesById, unheldPrintedSecretKinds } from "./projectSecrets";
+import { printedSecretKindsInWords, printedSecretValues, projectSecretValuesById, redactPrintedSecretIds, statedNonSecretNumbers, unheldPrintedSecretKinds } from "./projectSecrets";
 
 // ---------------------------------------------------------------------------
 // AHJ Reviewer Gate — vision verification pass.
@@ -89,7 +89,20 @@ function readCache(db: AppDb, projectId: string, findingId: string, sig: string,
   }
 }
 
-function writeCache(db: AppDb, projectId: string, findingId: string, sig: string, verdict: ReviewerVisionVerdict): void {
+/** RULE 2 FOR THE STORED ANSWER (#622): the vision model's own words (observed, note) can quote what
+ *  it read off a sheet. Scrubbed with every secret the project holds (projectSecretValuesById: the saved
+ *  ones and every id its own text prints) and then by the shared predicate, BEFORE it is cached or
+ *  shown — the pass scrubs the verdict it returns the same way, so the first view and the cached one
+ *  match. The measured numbers (inches) are not text and stay. */
+export function scrubVisionVerdict(verdict: ReviewerVisionVerdict, secrets: readonly string[]): ReviewerVisionVerdict {
+  const scrub = (t: string) => (t ? redactPrintedSecretIds(redactSecretValues(t, secrets)) : t);
+  const observed = scrub(verdict.observed);
+  const note = scrub(verdict.note);
+  return observed === verdict.observed && note === verdict.note ? verdict : { ...verdict, observed, note };
+}
+
+function writeCache(db: AppDb, projectId: string, findingId: string, sig: string, raw: ReviewerVisionVerdict): void {
+  const verdict = scrubVisionVerdict(raw, projectSecretValuesById(db, projectId) ?? []);
   db.run(
     `INSERT INTO reviewer_vision_cache (project_id, finding_id, source_sig, verdict, created_at)
      VALUES (?, ?, ?, ?, ?)
@@ -199,7 +212,7 @@ function needsVision(finding: ReviewerFinding): EvidenceTopic | null {
 // (visionQuestionFor) reads the unscrubbed prompt — it never leaves the process — so a cached
 // verdict still answers the same question.
 function visionPrompt(finding: ReviewerFinding, secrets: string[] = []): string {
-  const scrub = (text: string) => redactSecretValues(text, secrets);
+  const scrub = (text: string) => redactPrintedSecretIds(redactSecretValues(text, secrets));
   const items = (finding.evidenceNeeded || []).slice(0, 8).map((x) => `- ${scrub(x)}`).join("\n");
   return `You are a solar plan reviewer inspecting a single sheet from a residential PV permit plan set (image attached).
 
@@ -253,23 +266,29 @@ function isNotSent(verdict: ReviewerVisionVerdict): boolean {
 // render, byte for byte, whatever it printed — and one real answer quoted the number back. Two
 // refusals close that; both read only what is stored, so the gate's read path says the same thing:
 //   1. The plan set's text, or a narrative intake wrote from it (DESIGN_NOTE_SOURCES), prints an
-//      account / meter / utility-id label (projectSecrets.printedSecretLabelKinds, the one test) of a
-//      kind the project holds no value of: NO sheet of this project goes to vision. Project-wide, not
-//      per sheet: a label says the number exists, and nothing says it is printed only beside that
-//      label (a table row, a narrative intake wrote from a scanned sheet, a photo of the meter).
-//   2. The project holds no meter value and a sheet has no USABLE text layer — fewer than 40 letters
-//      and digits, the repo's one bar (outlinedTextPages.hasUsableTextLayer): a scan, or a picture
-//      with a short title on it. Nothing can tell what that sheet prints, so it is not sent (per
-//      sheet in the pass; project-wide when every page is like that — in the pass's page texts, or
-//      on the read path in the stored text, one line per page, or its "[no text layer]" marker).
+//      account / meter / utility-id label (projectSecrets.findPrintedSecrets, the one test) whose id
+//      cannot be read, of a kind the project saved no value of (unheldPrintedSecretKinds): NO sheet of
+//      this project goes to vision. Project-wide, not per sheet: a label says the number exists, and
+//      nothing says it is printed only beside that label (a table row, a narrative intake wrote from a
+//      scanned sheet, a photo of the meter).
+//   2. A sheet has no USABLE text layer — fewer than 40 letters and digits, the repo's one bar
+//      (outlinedTextPages.hasUsableTextLayer): a scan, or a picture with a short title on it. Nothing
+//      can find what that sheet prints, so it is not sent (per sheet in the pass; project-wide when
+//      every page is like that — in the pass's page texts, or on the read path in the stored text,
+//      one line per page, or its "[no text layer]" marker). Part A applied this only when no meter was
+//      saved; part B applies it always (a saved value cannot be painted where no text layer places it).
 // A finding vision would have looked at keeps the text rule's severity and evidence and carries an
 // UNCHECKED verdict whose note says why (never cached, never a pass). Saving the value on the project
 // lifts refusal 1 at the next pass, and the sheets then go masked.
-// Not covered here (#622 part B): a project holding a DIFFERENT number than the plan prints, and a
-// scanned sheet on a project that holds the meter (the mask cannot paint pixels a text layer lacks).
+// PART B (#622): every id the project's own text prints under a label is a KNOWN value of the project
+// now (projectSecrets.printedSecretValues), so a label whose id was read no longer refuses: the mask
+// paints that id on every sheet that prints it — for a blank, a withheld, or a different saved number.
+// Refusal 1 is left for a label whose id cannot be read (METER # TBD, a label row over its value row)
+// on a project that saved no value of its kind. Refusal 2 holds WHATEVER is held: the mask finds ids
+// in the text layer, and a sheet without one can print the meter in pixels nothing can find.
 const NOT_CHECKED_PREFIX = "Not checked by picture";
 const NO_TEXT_LAYER_MARK = "[no text layer]";
-const TEXTLESS_PAGE_WHY = "the page has no usable text layer (under 40 letters and digits), so Keelix cannot tell whether it prints a meter number it has not saved";
+const TEXTLESS_PAGE_WHY = "the page has no usable text layer (under 40 letters and digits), so Keelix cannot find, or paint over, a meter or account number printed on it";
 
 /** Why no sheet of this project may go to a vision model now — the sentence staff read — or null.
  *  Reads the project row and the plan set's stored text (the gate's read path calls it on every
@@ -292,14 +311,14 @@ export function visionWithheldFor(db: AppDb, projectId: string, pdfPath: string 
   const narratives = DESIGN_NOTE_SOURCES.map((key) => snap[key]);
   const unheld = unheldPrintedSecretKinds([planText, ...narratives, ...pageTexts], project);
   if (unheld.length) {
-    return `${NOT_CHECKED_PREFIX}: the plan prints ${printedSecretKindsInWords(unheld)} Keelix has not saved, so no sheet of this plan set was sent to vision (rule 2). Save it on the project and run the gate again, or check this item on the sheet yourself.`;
+    return `${NOT_CHECKED_PREFIX}: the plan prints a label for ${printedSecretKindsInWords(unheld)} whose value Keelix cannot read from the text and has not saved, so no sheet of this plan set was sent to vision (rule 2). Save it on the project and run the gate again, or check this item on the sheet yourself.`;
   }
   // The stored text is one line per page (extractPdfText), "[no text layer]" when there was none.
   const storedPages = planText.trim() ? planText.split("\n") : [];
   const noTextLayer = (storedPages.length > 0 && storedPages.every((t) => t.trim() === NO_TEXT_LAYER_MARK || !hasUsableTextLayer(t)))
     || (pageTexts.length > 0 && pageTexts.every((t) => !hasUsableTextLayer(t)));
-  if (noTextLayer && !heldPrintedSecretKinds(project).has("meter")) {
-    return `${NOT_CHECKED_PREFIX}: the plan set has no usable text layer (under 40 letters and digits on every sheet), so Keelix cannot tell whether a sheet prints a meter number it has not saved; no sheet was sent to vision (rule 2). Save the meter number on the project and run the gate again, or check this item on the sheet yourself.`;
+  if (noTextLayer) {
+    return `${NOT_CHECKED_PREFIX}: the plan set has no usable text layer (under 40 letters and digits on every sheet), so Keelix cannot find, or paint over, a meter or account number printed on a sheet; no sheet was sent to vision (rule 2). Check this item on the sheet yourself, or upload a plan set with a text layer and run the gate again.`;
   }
   return null;
 }
@@ -586,11 +605,15 @@ export async function applyVisionToReviewerReport(
   const sig = sourceSig(pdfPath);
   // Secrets unknown → cached verdicts only, never a new prompt.
   const loaded = projectSecretValuesById(db, report.projectId);
-  const secrets = loaded ?? [];
-  // #622: a printed id the project holds no value of → no new prompt for any sheet (refusal 1);
-  // no meter value held → no sheet without a text layer (refusal 2). See visionWithheldFor.
+  // #622 part B: the ids the sheets' own text prints are known values too (the stored text is read by
+  // projectSecretValuesById; these pages are the file the pass renders, read just now).
+  const row = projectSecretsRow(db, report.projectId);
+  const secrets = [...new Set([...(loaded ?? []), ...printedSecretValues(pages, statedNonSecretNumbers(row)).map((s) => s.value)])];
+  // #622: a label whose id cannot be read, of a kind the project saved no value of → no new prompt for
+  // any sheet (refusal 1); a sheet without a usable text layer → never sent (refusal 2), whatever is
+  // held. See visionWithheldFor.
   const withheld = loaded === null ? null : visionWithheldFor(db, report.projectId, pdfPath, pages);
-  const refuseTextless = !heldPrintedSecretKinds(projectSecretsRow(db, report.projectId)).has("meter");
+  const refuseTextless = true;
 
   let budget = opts.cacheOnly || loaded === null || withheld ? 0 : MAX_VISION_CHECKS;
   const findings: ReviewerFinding[] = [];
@@ -601,7 +624,7 @@ export async function applyVisionToReviewerReport(
       let measured = answersMeasurement(cachedMeasure, finding) ? cachedMeasure : null;
       if (!measured && budget > 0) {
         budget -= 1;
-        measured = await measureOne(llm, pdfPath, pages, finding, secrets, refuseTextless);
+        measured = scrubVisionVerdict(await measureOne(llm, pdfPath, pages, finding, secrets, refuseTextless), secrets);
         if (measured.checked) writeCache(db, report.projectId, finding.id, sig, measured);
         // Not cached, so the next pass asks again; this pass's finding says why nothing was read.
         else if (isNotSent(measured)) {
@@ -623,7 +646,7 @@ export async function applyVisionToReviewerReport(
     let verdict = cached && answersQuestion(cached, finding) ? cached : null;
     if (!verdict && budget > 0) {
       budget -= 1;
-      verdict = { ...(await verifyOne(llm, pdfPath, pages, finding, topic, secrets, refuseTextless)), question: visionQuestionFor(finding) };
+      verdict = { ...scrubVisionVerdict(await verifyOne(llm, pdfPath, pages, finding, topic, secrets, refuseTextless), secrets), question: visionQuestionFor(finding) };
       if (verdict.checked) writeCache(db, report.projectId, finding.id, sig, verdict);
     }
     if (!verdict && withheld) verdict = withheldVerdict(withheld);

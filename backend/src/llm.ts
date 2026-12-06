@@ -9,6 +9,8 @@ import { documentNameQueries, scopeResultsToState, stateScopeOf, stateScopedForm
 import { logger } from "./logger";
 import { persistLlmCall } from "./llmAccounting";
 import { createModelClient, ModelPayloadLeakError, projectKnownSecrets, runInModelCallScope, withIntakeDocumentRead, withModelSecrets } from "./modelPayloadScan";
+import { printedSecretValues, redactPrintedSecretIds, statedNonSecretNumbers } from "./projectSecrets";
+import { redactDigitRuns } from "../../shared/src/portalSafety";
 import { routeFor, taskForLabel, takeAdvisorSlot, describeRoutes, BASELINE_MODEL, type LlmEffort, type LlmTask, type ResolvedRoute, type AdvisorConfig } from "./modelRouting";
 import { lookupCecInverter, lookupCecModuleMake } from "./cecEquipment";
 import { planTextForExtraction } from "./structuralIntake";
@@ -34,6 +36,14 @@ const fallbackRecordModel = (): string => (process.env.AUTOPILOT_LLM_MODEL || BA
 /** A safety classifier declined the request (HTTP 200, stop_reason "refusal"). A NAMED failure: its
  *  content is not an answer, empty or otherwise, and re-sending the same bytes to the same model is
  *  refused the same way — callers must not read it as "nothing found" and must not retry it as-is. */
+/** The secrets a correction-text call runs with (#622): the project's own (saved, and every id its
+ *  text prints under a label) plus every id the correction text itself prints under one, so a later
+ *  mention of the same id without its label is redacted at the door too. */
+function correctionModelSecrets(input: { correctionText: string; project?: ProjectRecord }) {
+  const stated = statedNonSecretNumbers(input.project);
+  return [...projectKnownSecrets(input.project), ...printedSecretValues([input.correctionText], stated)];
+}
+
 export class LlmRefusalError extends Error {
   readonly label: string;
   readonly model: string;
@@ -2586,8 +2596,12 @@ Return ONLY JSON, no prose: {"pages":[{"page":<n>,"rotate":<the D of the upright
       // Say WHAT came back. Without a sample of the response there is no way to tell a
       // truncation from a refusal from an upstream error, and the operator is left with an
       // unactionable "could not parse". Redacted and capped — this text can contain
-      // project data.
-      const sample = String(raw || "").trim().slice(0, 200).replace(/\b\d[\d-]{6,}\b/g, "[redacted]") || "(empty response)";
+      // project data. RULE 2 (#622): the intake answer is never logged, so the sample keeps no id at
+      // all — every printed id under a label (the shared predicate, letters and dashes included) and
+      // then EVERY run of 5+ digits, separators ignored (an answer is JSON: "meter": {"value": …}
+      // carries no label the predicate reads, and a grouped "44 512 340" is one run). Redacted before
+      // the cap, so a cap cannot cut an id the rules would have matched whole.
+      const sample = redactDigitRuns(redactPrintedSecretIds(String(raw || "").trim().slice(0, 2000))).slice(0, 200) || "(empty response)";
       throw new LlmUnreadableResponseError(`${parseFailNote} The model's response could not be read as JSON — the document was NOT parsed. Response began: ${sample}`, null);
     }
 
@@ -2698,9 +2712,11 @@ CRITICAL accuracy rules:
   }
 
   /** The project object a caller hands in is a source of known secrets too: the payload scan matches
-   *  its account/meter in the correction text even outside a job's context. */
+   *  its account/meter in the correction text even outside a job's context — and (#622) every id the
+   *  project's text or the correction itself prints under a label, so the same id quoted again later
+   *  in the letter without its label is found too. */
   classifyCorrection(input: { correctionText: string; project?: ProjectRecord }): Promise<{ bucket: CorrectionBucket; confidence: number; notes: string }> {
-    return withModelSecrets(projectKnownSecrets(input.project), () => this.classifyCorrectionScoped(input));
+    return withModelSecrets(correctionModelSecrets(input), () => this.classifyCorrectionScoped(input));
   }
 
   private async classifyCorrectionScoped(input: { correctionText: string; project?: ProjectRecord }): Promise<{ bucket: CorrectionBucket; confidence: number; notes: string }> {
@@ -2751,7 +2767,7 @@ Return JSON: {"bucket": "<bucket>", "confidence": 0.0-1.0, "notes": "<brief reas
   }
 
   draftResponse(input: { correctionText: string; project?: ProjectRecord }): Promise<{ draft: string; confidence: number }> {
-    return withModelSecrets(projectKnownSecrets(input.project), () => this.draftResponseScoped(input));
+    return withModelSecrets(correctionModelSecrets(input), () => this.draftResponseScoped(input));
   }
 
   private async draftResponseScoped(input: { correctionText: string; project?: ProjectRecord }): Promise<{ draft: string; confidence: number }> {

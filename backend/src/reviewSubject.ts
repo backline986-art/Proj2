@@ -22,7 +22,7 @@ import { createLLMProvider, StubLLMProvider } from "./llm";
 import { extractPdfPagesCounted } from "./batchImport";
 import { renderPdfPageForVision } from "./pageImages";
 import { hasUsableTextLayer } from "./outlinedTextPages";
-import { heldPrintedSecretKinds, printedSecretKindsInWords, projectKnownSecrets, projectSecretValues, unheldPrintedSecretKinds } from "./projectSecrets";
+import { printedSecretKindsInWords, printedSecretValues, projectKnownSecrets, redactPrintedSecretIds, statedNonSecretNumbers, unheldPrintedSecretKinds, type KnownSecret } from "./projectSecrets";
 import { withModelSecrets } from "./modelPayloadScan";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import { DESIGN_NOTE_SOURCES } from "../../shared/src/exportLimiting";
@@ -182,11 +182,18 @@ export async function runStandaloneReview(
   // next review runs against seeded adopted-code data without anyone asking.
   if (!ctx.verified) ensureCodeProfilesResearched(db, subject.state, subject.ahj);
   const project = reviewSubjectToProject(subject, submissionId);
-  // The subject's own account/meter (and any parser alias): what no page image may show (rule 2).
-  const secrets = projectSecretValues(project);
-  // The same values with their kinds: every model call below runs with them in scope, so the
-  // door's value scan (modelPayloadScan) knows them on this route too — it has no project context.
-  const knownSecrets = projectKnownSecrets(project);
+  // The subject's own account/meter (and any parser alias), and every id its own text prints under a
+  // label (#622 part B; the plan set's text is added once it is read below): what no page image may
+  // show and no text may carry (rule 2). Every model call below runs with them in scope, so the door's
+  // value scan (modelPayloadScan) knows them on this route too — it has no project context.
+  const knownSecrets: KnownSecret[] = projectKnownSecrets(project);
+  const secrets: string[] = [...new Set(knownSecrets.map((k) => k.value))];
+  const addPrintedIds = (texts: readonly unknown[]) => {
+    for (const k of printedSecretValues(texts, statedNonSecretNumbers(project))) {
+      if (!knownSecrets.some((x) => x.kind === k.kind && x.value === k.value)) knownSecrets.push(k);
+      if (!secrets.includes(k.value)) secrets.push(k.value);
+    }
+  };
   const snapshot = project.parserSnapshot as Record<string, string>;
   // What the title-block-only-sheet read found is written by that read alone, never by the caller.
   delete snapshot[IMAGE_SHEET_LISTING_READINGS_KEY];
@@ -195,26 +202,27 @@ export async function runStandaloneReview(
   const pack = reviewPackFor(subject.workType);
 
   // RULE 2 WHEN THE SUBJECT HOLDS NO VALUE TO MASK WITH (#622). The sheet mask and the text scrub are
-  // keyed on the account/meter the subject posts. A plan set that prints a meter, account or utility
-  // id label of a kind the subject did NOT post (projectSecrets.unheldPrintedSecretKinds, the one
-  // test) sends nothing to the AI pass: no sheet and no text, because neither can be cleaned of a
-  // number nobody gave us. The report says the AI review did not run and why (runReviewPack).
+  // keyed on values: the account/meter the subject posts, and (part B) every id the plan prints under
+  // a label, which is read off its text. A plan set that prints a meter, account or utility-id label
+  // whose id cannot be read, of a kind the subject did NOT post (projectSecrets.unheldPrintedSecretKinds,
+  // the one test), sends nothing to the AI pass: no sheet and no text, because neither can be cleaned of
+  // a number nobody can find. The report says the AI review did not run and why (runReviewPack).
   const withheldWhy = (texts: readonly unknown[]): string | undefined => {
     const unheld = unheldPrintedSecretKinds(texts, project);
     return unheld.length
-      ? `AI review not run (rule 2): the plan prints ${printedSecretKindsInWords(unheld)} that was not given with this review, so none of its sheets or text were sent to the AI pass. Give it with the review (it is used only to mask it), or have a person read the sheets.`
+      ? `AI review not run (rule 2): the plan prints a label for ${printedSecretKindsInWords(unheld)} whose value cannot be read from its text and was not given with this review, so none of its sheets or text were sent to the AI pass. Give it with the review (it is used only to mask it), or have a person read the sheets.`
       : undefined;
   };
   // A sheet with no usable text layer (under 40 letters and digits: outlinedTextPages.hasUsableTextLayer)
-  // cannot be checked for a meter number: sent only when the subject gave one (and even then it cannot
-  // be painted over — #622 part B).
-  const meterHeld = heldPrintedSecretKinds(project).has("meter");
+  // is never sent (#622 part B): the mask finds a number in the text layer, and that sheet has none to
+  // find it in, whatever the subject gave.
 
   // Persist the plan set (if provided) so the report's evidence can be revisited.
   let plansetPath = "";
   let pageImagesBase64: string[] = [];
   let extractedText = subject.fields?.splitPagesText ? String(subject.fields.splitPagesText) : "";
   let unreadPages: { read: number; total: number | null } | null = null;
+  addPrintedIds([extractedText]);
   let aiWithheld = withheldWhy([extractedText, ...DESIGN_NOTE_SOURCES.map((key) => snapshot[key])]);
   let sheetsNotSent = 0;
   if (planset && planset.buffer.length > 0) {
@@ -232,15 +240,16 @@ export async function runStandaloneReview(
       if (!extractedText) extractedText = fullText.slice(0, REVIEW_AI_TEXT_CHARS);
       // The solar pack's plan-text checks read splitPagesText — every page of it.
       if (fullText && !snapshot.splitPagesText) snapshot.splitPagesText = fullText;
+      addPrintedIds([fullText, ...pages]);
       aiWithheld = aiWithheld ?? withheldWhy([fullText]);
       // Render the first sheets for the AI vision pass (intake triage).
       const renderCount = aiWithheld ? 0 : Math.min(pages.length || 1, REVIEW_AI_PAGE_IMAGES);
       // RULE 2 (#612): each sheet through the reviewer's mask; a sheet carrying a secret it cannot
       // paint over is not sent (the AI pass then sees fewer sheets, never the number).
       for (let p = 1; p <= renderCount; p++) {
-        if (!meterHeld && !hasUsableTextLayer(pages[p - 1])) {
+        if (!hasUsableTextLayer(pages[p - 1])) {
           sheetsNotSent++;
-          logger.warn("review", `plan sheet ${p} not sent to the AI review: it has no usable text layer, so it cannot be checked for a meter number that was not given`);
+          logger.warn("review", `plan sheet ${p} not sent to the AI review: it has no usable text layer, so an account or meter number on it could not be found or painted over`);
           continue;
         }
         try {
@@ -269,7 +278,7 @@ export async function runStandaloneReview(
         snapshot[IMAGE_SHEET_LISTING_COVERAGE_KEY] = "The plan set's sheets were not checked for listing marks by vision: the plan prints an account or meter number that was not given with this review (rule 2).";
       } else if (want.module || want.racking) {
         try {
-          const read = await withModelSecrets(knownSecrets, () => readImageSheetListings(llm instanceof StubLLMProvider ? null : llm, planset.buffer, pages, { want, secrets, refuseTextless: !meterHeld }));
+          const read = await withModelSecrets(knownSecrets, () => readImageSheetListings(llm instanceof StubLLMProvider ? null : llm, planset.buffer, pages, { want, secrets, refuseTextless: true }));
           snapshot[IMAGE_SHEET_LISTING_READINGS_KEY] = JSON.stringify(read.readings);
           if (read.coverage) snapshot[IMAGE_SHEET_LISTING_COVERAGE_KEY] = read.coverage;
         } catch (err) {
@@ -285,7 +294,7 @@ export async function runStandaloneReview(
   // Every sheet the solar pack would have shown the AI pass was refused for rule 2: say so, rather
   // than leave an AI section that reads as if the review ran and found nothing.
   if (!aiWithheld && pack.deterministic && sheetsNotSent > 0 && pageImagesBase64.length === 0) {
-    aiWithheld = "AI review not run (rule 2): none of the plan set's first sheets could be sent without risking an account or meter number (a sheet with no usable text layer while no meter number was given, or a number that could not be painted over). Have a person read the sheets.";
+    aiWithheld = "AI review not run (rule 2): none of the plan set's first sheets could be sent without risking an account or meter number (a sheet with no usable text layer, or a number that could not be painted over). Have a person read the sheets.";
   }
   if (aiWithheld) {
     pageImagesBase64 = [];
@@ -293,7 +302,8 @@ export async function runStandaloneReview(
   }
   // The plan text the AI pass reads, scrubbed of the subject's own account/meter (#622): the mask
   // covered the sheets and nothing covered the text. The call runs with the same values in scope.
-  extractedText = redactSecretValues(extractedText, secrets);
+  // Then every id still printed under a label (the shared predicate, part B).
+  extractedText = redactPrintedSecretIds(redactSecretValues(extractedText, secrets), { stated: statedNonSecretNumbers(project) });
 
   const { report, ai } = await withModelSecrets(knownSecrets, () => runReviewPack({
     workType: subject.workType,

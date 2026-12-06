@@ -28,7 +28,7 @@ import type { AppDb } from "./db";
 import type { InfoPageIncident, LearnTargetRecordType, PortalRecipe, ProjectRecord, RecipeStep } from "../../shared/src/types";
 import { FINAL_SUBMIT_GATE_SENTENCE, redactSecretValues } from "../../shared/src/portalSafety";
 import { INFO_PAGE_PASS_EXPIRED, infoPageJobValues } from "../../shared/src/infoPagePass";
-import { dropSecretFields, isPlannerSecretKey, projectSecretValues, redactFieldValues } from "./projectSecrets";
+import { dropSecretFields, isPlannerSecretKey, projectSecretValues, redactFieldValues, redactPrintedSecretIds, statedNonSecretNumbers } from "./projectSecrets";
 import { perJobAnswerKeyFor, perJobControlOfField } from "../../shared/src/perJobQuestions";
 import { parseHasBattery } from "../../shared/src/batteryControls";
 import { recipeSequenceProblems, recipeSequenceSentence } from "../../shared/src/recipeSequence";
@@ -172,12 +172,16 @@ function digestLines(project: ProjectRecord, maxChars: number, matches: (line: s
   const seen = new Set<string>();
   const out: string[] = [];
   let total = 0;
+  const stated = statedNonSecretNumbers(project);
   for (const key of sources) {
     const text = typeof snap[key] === "string" ? (snap[key] as string) : "";
     if (!text) continue;
     // Redact the WHOLE text before it is split or capped: a split on '.' or a cap that cut a
-    // secret in half would leave pieces the full pattern no longer matches.
-    for (const rawLine of redactSecretValues(text, secrets).split(/[\n.;]+/)) {
+    // secret in half would leave pieces the full pattern no longer matches. First every known value
+    // (the saved ones and every id the project's text prints: projectSecretValues), then every id
+    // still printed under a label (the shared predicate, #622): "METER NO. <digits>" is one id here,
+    // where the '.' split would have handed the door the digits with no label beside them.
+    for (const rawLine of redactPrintedSecretIds(redactSecretValues(text, secrets), { stated }).split(/[\n.;]+/)) {
       const line = rawLine.replace(/\s+/g, " ").trim();
       if (line.length < 8 || line.length > 220) continue;
       if (!matches(line)) continue;

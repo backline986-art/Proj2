@@ -54,7 +54,7 @@ import { addAuditLog } from "./audit";
 import { currentLlmContext, llmCallStoreDb } from "./llmAccounting";
 import { logger } from "./logger";
 import { taskForLabel } from "./modelRouting";
-import { DOOR_PRINTED_ID_SOURCES, projectKnownSecrets, type KnownSecret, type SecretKind } from "./projectSecrets";
+import { projectKnownSecrets, projectStoredTexts, redactPrintedSecretIds, statedNonSecretNumbers, type KnownSecret, type SecretKind } from "./projectSecrets";
 
 // Which values are secrets, and of which kind, is the leaf module's answer (projectSecrets.ts, #622):
 // re-exported so this module's callers keep their imports.
@@ -132,21 +132,28 @@ function credentialSecretValues(blob: string): string[] {
 /** Test seam: forget decrypted credentials (a test that rotates SESSION_ENCRYPTION_KEY). */
 export function clearModelScanCredentialCache(): void { credentialCache.clear(); }
 
-/** The job's and tenant's known secrets, read from the job/route context (llmAccounting). */
-function contextKnownSecrets(): KnownSecret[] {
+/** The job's and tenant's known secrets, read from the job/route context (llmAccounting), and the
+ *  numbers the job states under non-secret fields (never read as a printed id by the fallback). */
+function contextKnownSecrets(): { known: KnownSecret[]; stated: Set<string> } {
   const ctx = currentLlmContext();
   const db = llmCallStoreDb();
-  if (!ctx || !db) return [];
+  const stated = new Set<string>();
+  if (!ctx || !db) return { known: [], stated };
   const out: KnownSecret[] = [];
   try {
     let clientIds: string[] = [];
     if (ctx.projectId) {
-      const row = db.get<{ account_number: string; meter_number: string; parser_json: string; client_id: string | null }>(
-        "SELECT account_number, meter_number, parser_json, client_id FROM projects WHERE id = ?", [ctx.projectId]);
+      const row = db.get<{ account_number: string; meter_number: string; parser_json: string; client_id: string | null; project_address: string; zip: string }>(
+        "SELECT account_number, meter_number, parser_json, client_id, project_address, zip FROM projects WHERE id = ?", [ctx.projectId]);
       if (row) {
         let parserSnapshot: unknown = {};
         try { parserSnapshot = row.parser_json ? JSON.parse(row.parser_json) : {}; } catch { parserSnapshot = {}; }
-        out.push(...projectKnownSecrets({ accountNumber: row.account_number, meterNumber: row.meter_number, parserSnapshot }));
+        const project = { accountNumber: row.account_number, meterNumber: row.meter_number, parserSnapshot, projectAddress: row.project_address, zip: row.zip };
+        // #622: the ids the project's own stored text prints (its documents, its corrections and the
+        // portal records they came from) are known values too, so an id printed away from its label
+        // in a prompt is still found.
+        out.push(...projectKnownSecrets(project, { texts: projectStoredTexts(db, ctx.projectId) }));
+        for (const n of statedNonSecretNumbers(project)) stated.add(n);
         if (row.client_id) clientIds = [row.client_id];
       }
     } else if (ctx.orgId) {
@@ -160,7 +167,7 @@ function contextKnownSecrets(): KnownSecret[] {
   } catch (err) {
     logger.warn("llm", "model payload scan could not read the job's known secrets — pattern scan only", { err: err instanceof Error ? err.message : String(err) });
   }
-  return out;
+  return { known: out, stated };
 }
 
 /** The process's own secrets: env values whose NAME says they are one. */
@@ -179,14 +186,11 @@ function processKnownSecrets(env: NodeJS.ProcessEnv = process.env): KnownSecret[
 // ---------------------------------------------------------------------------------------------
 
 interface ShapePattern { kind: SecretKind; re: RegExp; check?: (v: string) => boolean }
-const hasDigits = (n: number) => (v: string) => (v.match(/[0-9]/g) ?? []).length >= n;
 
+// Labelled utility identifiers (utility id, account, meter) are NOT a pattern here: scanText asks the
+// one shared predicate, projectSecrets.redactPrintedSecretIds (#622 part B) — a label, any punctuation
+// including a dash, an id that may start with letters, separators ignored, fullwidth digits counted.
 export const SECRET_SHAPED_PATTERNS: readonly ShapePattern[] = [
-  // Labelled utility identifiers (utility id, account, meter): a label, then 5+ digits with single
-  // separators. Meter needs a qualifier ("meter 200A" is a rating, not an id). ONE source,
-  // projectSecrets.DOOR_PRINTED_ID_SOURCES (#622), which also feeds the "does this text print one?"
-  // test the vision doors fail closed on.
-  ...DOOR_PRINTED_ID_SOURCES.map(({ kind, source }): ShapePattern => ({ kind, re: new RegExp(source, "gi"), check: hasDigits(5) })),
   // SSN: labelled (any 9 digits), or the unlabelled 3-2-4 dashed shape outside the never-issued ranges.
   { kind: "ssn", re: /(?<p>\b(?:ssn|social\s+security(?:\s+(?:number|no\.?|#))?)\s*[:#.]?\s*)(?<v>\d{3}[- ]?\d{2}[- ]?\d{4})\b/gi },
   { kind: "ssn", re: /(?<p>(?<![\d-]))(?<v>(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4})(?![\d-])/g },
@@ -220,8 +224,10 @@ const bump = (hits: Hits, kind: SecretKind) => hits.set(kind, (hits.get(kind) ??
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Scan one text: known values first (redactSecretValues' matching, plus an exact literal for a
- *  stored password), then the secret-shaped patterns. `exempt` kinds are left as they are. */
-export function scanText(text: string, known: readonly KnownSecret[], exempt: ReadonlySet<SecretKind>, hits: Hits): string {
+ *  stored password), then every id the text prints under an account / meter / utility-id label (the
+ *  shared predicate; `stated` = numbers the job states, never read as a bare id), then the other
+ *  secret-shaped patterns. `exempt` kinds are left as they are. */
+export function scanText(text: string, known: readonly KnownSecret[], exempt: ReadonlySet<SecretKind>, hits: Hits, stated: ReadonlySet<string> = new Set()): string {
   if (!text) return text;
   let out = text;
   const byKind = new Map<SecretKind, string[]>();
@@ -242,6 +248,7 @@ export function scanText(text: string, known: readonly KnownSecret[], exempt: Re
       }
     }
   }
+  out = redactPrintedSecretIds(out, { stated, exempt, replace: () => REDACTED, onHit: (kind) => bump(hits, kind) });
   for (const pat of SECRET_SHAPED_PATTERNS) {
     if (exempt.has(pat.kind)) continue;
     out = out.replace(pat.re, (m: string, ...args: unknown[]) => {
@@ -274,11 +281,11 @@ const BLOCK_STRUCTURAL_KEYS = new Set(["type", "id", "tool_use_id", "name", "med
 type Where = Set<string>;
 
 class Walker {
-  constructor(private known: readonly KnownSecret[], private exempt: ReadonlySet<SecretKind>, readonly hits: Hits, readonly where: Where) {}
+  constructor(private known: readonly KnownSecret[], private exempt: ReadonlySet<SecretKind>, readonly hits: Hits, readonly where: Where, private stated: ReadonlySet<string> = new Set()) {}
 
   private text(s: string, at: string): string {
     const before = this.total();
-    const out = scanText(s, this.known, this.exempt, this.hits);
+    const out = scanText(s, this.known, this.exempt, this.hits, this.stated);
     if (this.total() > before) this.where.add(at);
     return out;
   }
@@ -380,13 +387,14 @@ export function scanModelRequest<P>(params: P): P {
   const task = taskForLabel(rawLabel);
   const intakeRead = sc.purpose === INTAKE_DOCUMENT_READ && task !== null && INTAKE_READ_TASKS.has(task);
   const exempt: ReadonlySet<SecretKind> = intakeRead ? INTAKE_READABLE_KINDS : new Set<SecretKind>();
-  const known = [...contextKnownSecrets(), ...(sc.secrets ?? []), ...processKnownSecrets()];
+  const ctxSecrets = contextKnownSecrets();
+  const known = [...ctxSecrets.known, ...(sc.secrets ?? []), ...processKnownSecrets()];
   // A label can be built from caller data (fee research names the AHJ in it): it is scrubbed too
   // before it is written anywhere, so the audit row never carries a value through the builder's name.
   const label = scanText(rawLabel, known, new Set<SecretKind>(), new Map());
   const hits: Hits = new Map();
   const where: Where = new Set();
-  const w = new Walker(known, exempt, hits, where);
+  const w = new Walker(known, exempt, hits, where, ctxSecrets.stated);
 
   const p = params as Record<string, unknown>;
   const out: Record<string, unknown> = { ...p };

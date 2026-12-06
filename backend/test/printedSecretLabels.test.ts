@@ -23,7 +23,7 @@
 // Browser-free, no database. Run: tsx backend/test/printedSecretLabels.test.ts
 import "./_isolate";
 
-const { printedSecretLabelKinds, unheldPrintedSecretKinds, heldPrintedSecretKinds, DOOR_PRINTED_ID_SOURCES } = await import("../src/projectSecrets");
+const { printedSecretLabelKinds, unheldPrintedSecretKinds, heldPrintedSecretKinds, DOOR_PRINTED_ID_SOURCES, printedSecretValues, statedNonSecretNumbers } = await import("../src/projectSecrets");
 const { scanText } = await import("../src/modelPayloadScan");
 
 let failures = 0;
@@ -120,20 +120,35 @@ for (const text of MUST_NOT) run(`does not fire: ${JSON.stringify(text)}`, kinds
 // 2b. A NUMBER THE JOB STATES UNDER A NON-SECRET FIELD is never read as a bare id; the same number with
 // nothing stating it still is (so the guard, not the shape, decides these rows).
 {
+  // Part B: an id that is read becomes a KNOWN value (printedSecretValues), so these rows ask the
+  // label test itself (with the job's stated numbers) and the value list, not the vision refusal.
+  type P = { accountNumber?: string; meterNumber?: string; projectAddress?: string; zip?: string; parserSnapshot?: Record<string, unknown> };
+  const fires = (line: string, p: P) => [...printedSecretLabelKinds(line, { stated: statedNonSecretNumbers(p) })].sort().join(",");
+  const known = (line: string, p: P) => printedSecretValues([line], statedNonSecretNumbers(p)).map((s) => s.value);
   const blank = { accountNumber: "", meterNumber: "" };
   const phoneLine = "UTILITY METER 5415550100";
-  run("stated: the job's own phone after a bare METER is not a meter", unheldPrintedSecretKinds([phoneLine], { ...blank, parserSnapshot: { homeownerPhone: "(541) 555-0100" } }).length === 0);
-  run("stated: ... and with nothing stating it, the same line fires", unheldPrintedSecretKinds([phoneLine], { ...blank, parserSnapshot: {} }).join(",") === "meter");
+  const phoneJob = { ...blank, parserSnapshot: { homeownerPhone: "(541) 555-0100" } };
+  run("stated: the job's own phone after a bare METER is not a meter", fires(phoneLine, phoneJob) === "" && known(phoneLine, phoneJob).length === 0 && unheldPrintedSecretKinds([phoneLine], phoneJob).length === 0);
+  run("stated: ... and with nothing stating it, the same line fires and the id is a known value", fires(phoneLine, { ...blank, parserSnapshot: {} }) === "meter" && known(phoneLine, { ...blank, parserSnapshot: {} }).includes("5415550100"));
   const houseLine = "(E) UTILITY METER 123456";
-  run("stated: the job's own 6-digit house number (projects.project_address) is not a meter", unheldPrintedSecretKinds([houseLine], { ...blank, projectAddress: "123456 Example Rd", parserSnapshot: {} }).length === 0);
-  run("stated: ... the parser's street key states it too", unheldPrintedSecretKinds([houseLine], { ...blank, parserSnapshot: { street: "123456 Example Rd" } }).length === 0);
-  run("stated: ... and with nothing stating it, the same line fires", unheldPrintedSecretKinds([houseLine], { ...blank, parserSnapshot: {} }).join(",") === "meter");
+  run("stated: the job's own 6-digit house number (projects.project_address) is not a meter", fires(houseLine, { ...blank, projectAddress: "123456 Example Rd", parserSnapshot: {} }) === "" && known(houseLine, { ...blank, projectAddress: "123456 Example Rd", parserSnapshot: {} }).length === 0);
+  run("stated: ... the parser's street key states it too", fires(houseLine, { ...blank, parserSnapshot: { street: "123456 Example Rd" } }) === "");
+  run("stated: ... and with nothing stating it, the same line fires", fires(houseLine, { ...blank, parserSnapshot: {} }) === "meter" && known(houseLine, { ...blank, parserSnapshot: {} }).includes("123456"));
   // Never a stated number: a narrative (it quotes the sheet), a value of the wrong shape, a field name.
   const idLine = "(E) UTILITY METER 55512340099";
-  run("stated: a narrative (…Text) quoting the id never states it", unheldPrintedSecretKinds([idLine], { ...blank, parserSnapshot: { sitePlanNotesText: "55512340099" } }).join(",") === "meter");
-  run("stated: a phone key holding an 11-digit id that is not phone-shaped never states it", unheldPrintedSecretKinds([idLine], { ...blank, parserSnapshot: { homeownerPhone: "55512340099" } }).join(",") === "meter");
-  run("stated: an address whose leading number is longer than a house number never states it", unheldPrintedSecretKinds([idLine], { ...blank, projectAddress: "55512340099 Example Rd", parserSnapshot: {} }).join(",") === "meter");
-  run("stated: a field name is never undone by a stated number (METER # <the job's zip>)", unheldPrintedSecretKinds(["METER # 97401"], { ...blank, zip: "97401", parserSnapshot: {} }).join(",") === "meter");
+  for (const [label, p] of [
+    ["a narrative (…Text) quoting the id never states it", { ...blank, parserSnapshot: { sitePlanNotesText: "55512340099" } }],
+    ["a phone key holding an 11-digit id that is not phone-shaped never states it", { ...blank, parserSnapshot: { homeownerPhone: "55512340099" } }],
+    ["an address whose leading number is longer than a house number never states it", { ...blank, projectAddress: "55512340099 Example Rd", parserSnapshot: {} }],
+  ] as Array<[string, P]>) {
+    run(`stated: ${label}`, fires(idLine, p) === "meter" && known(idLine, p).includes("55512340099"), `fires "${fires(idLine, p)}" known ${JSON.stringify(known(idLine, p))}`);
+  }
+  // A field name is never undone by a stated number: METER # <the job's zip> still fires; the zip is
+  // never a known value (it would be painted out of the address), so the label has no value and the
+  // vision doors fail closed on it.
+  const zipJob = { ...blank, zip: "97401", parserSnapshot: {} };
+  run("stated: METER # <the job's zip> fires, is never a known value, and stays unheld (fails closed)",
+    fires("METER # 97401", zipJob) === "meter" && known("METER # 97401", zipJob).length === 0 && unheldPrintedSecretKinds(["METER # 97401"], zipJob).join(",") === "meter");
 }
 
 // 3. NEVER NARROWER THAN THE DOOR ---------------------------------------------------------------
@@ -152,11 +167,11 @@ for (const text of MUST_NOT) run(`does not fire: ${JSON.stringify(text)}`, kinds
     run(`door redacts ${JSON.stringify(s)} → the label test fires on it too`, door !== "" && door.split(",").every((k) => kinds(s).split(",").includes(k)), `door "${door}" label "${kinds(s)}"`);
   }
   // The one exception: a door shape whose label is a bare word (no qualifier, no ":" or "#"), followed
-  // by a number that is not an id. The door still redacts it in text (unchanged until part B); nothing
-  // is withheld for it.
+  // by a number that is not an id. Since part B the door asks the same predicate, so it no longer
+  // redacts these either (a phone after a bare ACCOUNT, the word SAID): one answer at every door.
   for (const s of ["ACCOUNT 503-555-0142", "AS SAID 12345"]) {
-    run(`bare-word door shape with a non-id number ${JSON.stringify(s)}: the door redacts, the label test does not fire`,
-      doorRedacts(s) !== "" && kinds(s) === "", `door "${doorRedacts(s)}" label "${kinds(s)}"`);
+    run(`bare-word door shape with a non-id number ${JSON.stringify(s)}: neither the door nor the label test takes it`,
+      doorRedacts(s) === "" && kinds(s) === "", `door "${doorRedacts(s)}" label "${kinds(s)}"`);
   }
   // ... and never a label with ":" (the door's "METER:" shape): it fires whatever the number looks like.
   for (const s of ["UTILITY METER: 97401", "UTILITY METER:\n503-555-0142", "ACCOUNT: 123-456-7890", "ACCT: 2012-345678"]) {
@@ -168,11 +183,19 @@ for (const text of MUST_NOT) run(`does not fire: ${JSON.stringify(text)}`, kinds
 
 // 4. HELD IS PER KIND ---------------------------------------------------------------------------
 {
-  const planText = "(E) UTILITY METER #G66612340 ON SOUTH WALL. UTILITY ACCOUNT # 1234567890";
+  // Labels whose id cannot be read (part B: a read id is a known value and covers its own printing).
+  const planText = "(E) UTILITY METER # TBD ON SOUTH WALL. UTILITY ACCOUNT # SEE BILL";
   const accountOnly = { accountNumber: "1234567890", meterNumber: "", parserSnapshot: {} };
   run("account saved, meter blank: the meter is unheld", unheldPrintedSecretKinds([planText], accountOnly).join(",") === "meter");
   const both = { accountNumber: "1234567890", meterNumber: "G66612340", parserSnapshot: {} };
   run("account and meter saved (control S): nothing unheld", unheldPrintedSecretKinds([planText], both).length === 0);
+  const readable = "(E) UTILITY METER #G66612340 ON SOUTH WALL. UTILITY ACCOUNT # 1234567890";
+  run("part B: nothing saved, but each label's id is read → each is a known value, nothing unheld",
+    unheldPrintedSecretKinds([readable], { accountNumber: "", meterNumber: "", parserSnapshot: {} }).length === 0
+    && printedSecretValues([readable]).map((s) => `${s.kind}:${s.value}`).join(",") === "meter:G66612340,account:1234567890",
+    JSON.stringify(printedSecretValues([readable])));
+  run("part B: a read id covers ITS label only — a second meter label with no readable id stays unheld",
+    unheldPrintedSecretKinds([`${readable} METER NUMBER  MAIN PANEL RATING`], { accountNumber: "", meterNumber: "", parserSnapshot: {} }).join(",") === "meter");
   const meterAlias = { accountNumber: "", meterNumber: "", parserSnapshot: { ubMeterNumber: "G66612340", utilityAccountNumber: "1234567890" } };
   run("a parser alias key holds the kind (ubMeterNumber → meter, utilityAccountNumber → account)",
     [...heldPrintedSecretKinds(meterAlias)].sort().join(",") === "account,meter");
@@ -193,9 +216,9 @@ for (const text of MUST_NOT) run(`does not fire: ${JSON.stringify(text)}`, kinds
   const redacted = (t: string) => scanText(t, [], new Set(), new Map());
   run("door still redacts the canonical print", !redacted("UTILITY METER # 55512340099").includes("55512340099"));
   run("door still leaves a rating alone", redacted("METER 200A, MAIN BREAKER 200A") === "METER 200A, MAIN BREAKER 200A");
-  // Part B widens the door; until then these pass it, which is why the vision doors must not rely on it.
-  run("door (unchanged in part A) still passes a letter-prefixed id — the label test is what catches it",
-    redacted("METER #G66612340").includes("G66612340") && kinds("METER #G66612340") === "meter");
+  // Part B moved the door onto the one predicate: the letter-prefixed id no longer passes it.
+  run("part B: the door redacts a letter-prefixed id (the shape that used to pass it)",
+    redacted("METER #G66612340") === "METER #[redacted]" && kinds("METER #G66612340") === "meter", redacted("METER #G66612340"));
 }
 
 if (failures) { console.error(`\n${failures} failure(s)`); process.exit(1); }
