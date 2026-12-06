@@ -2681,8 +2681,9 @@ async function runMboxImport(
     if (evidence) noticeEvidence.push(evidence);
     try {
       agencyAsks.addAgencyAskTally(askTally, agencyAsks.learnAgencyReviewAsks(db, {
-        state, ahj, utility, workflow: record.workflow, from, date, body, bodyFromAttachment,
-      }, { ownSites }));
+        state, ahj, utility, workflow: record.workflow, date, body, bodyFromAttachment,
+        fromOwnSite: noticeSystems.sitesNamedIn(from).some((site) => ownSites.has(site)),
+      }));
     } catch (err) {
       // A candidate is never worth the import: the message's record and example are already written.
       logger.warn("knowledge", `agency review asks not recorded: ${err instanceof Error ? err.message : String(err)}`);
@@ -2793,7 +2794,8 @@ async function relearnMboxMessages(
   // An already-imported mailbox teaches its agencies' review asks here (#430): a plain re-import
   // skips every message as a duplicate. Idempotent: a notice read twice moves no date.
   const agencyAsks = await import("./agencyReviewAsks");
-  const ownSites = (await import("./noticeSystems")).ownSitesOf(db);
+  const noticeSystems = await import("./noticeSystems");
+  const ownSites = noticeSystems.ownSitesOf(db);
   const result: MboxRelearnResult = {
     messagesScanned: 0, matched: 0, notImported: 0, bucketChanged: 0,
     failureExamplesBefore: 0, failureExamplesAfter: 0, byCategory: {}, profilesRebuilt: 0, dryRun,
@@ -2844,8 +2846,8 @@ async function relearnMboxMessages(
     if (record.type !== "spam_irrelevant") {
       agencyAsks.addAgencyAskTally(result.agencyAsks, agencyAsks.learnAgencyReviewAsks(db, {
         state: text(row.state), ahj: text(row.jurisdiction), utility: text(row.utility), workflow: record.workflow,
-        from, date, body, bodyFromAttachment,
-      }, { dryRun, ownSites }));
+        date, body, bodyFromAttachment, fromOwnSite: noticeSystems.sitesNamedIn(from).some((site) => ownSites.has(site)),
+      }, { dryRun }));
     }
     if (dryRun) continue;
     db.transaction(() => {

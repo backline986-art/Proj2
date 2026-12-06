@@ -224,7 +224,7 @@ await check("MUST EXCLUDE: the learner writes NOTHING outside agency_review_asks
   const dump = () => tables.map((t) => `${t}:${snapshot(`SELECT * FROM "${t}"`)}`).join("\n");
   const before = dump();
   const t = AA.learnAgencyReviewAsks?.(db, {
-    state: "NM", ahj: AGENCY, workflow: "permit", from: "Quillmoor Permits <noreply@accela.com>", date: "Mon, 04 May 2026 09:00:00 -0600",
+    state: "NM", ahj: AGENCY, workflow: "permit", date: "Mon, 04 May 2026 09:00:00 -0600",
     body: "Status: Corrections Required\nComment: Provide grounding and bonding details on the one-line.",
   });
   assert.equal(t?.rules, 1);

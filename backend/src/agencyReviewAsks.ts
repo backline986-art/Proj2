@@ -35,16 +35,15 @@
 // email tracker imports every polled batch), and a re-read of an already-imported mailbox through
 // relearnMboxMessages. An agency teaches only when the importer knows its state and name, the
 // message is not a utility's (NEM) notice, it carries a parseable Date header, and it is not our
-// own outgoing mail (a sender on our or a client's own site, or the gate's pre-submittal notice,
-// which prints "Comment:" lines of its own). Only the newest message is read: a quoted earlier
-// notice is not this message's ask.
+// own outgoing mail (a sender on our or a client's own site — the caller asks noticeSystems, the
+// one answer — or the gate's pre-submittal notice, which prints "Comment:" lines of its own). Only
+// the newest message is read: a quoted earlier notice is not this message's ask.
 //
 // Deterministic: no model call, no network. Nothing here is sent to a prompt (rule 2).
 import type { AgencyAskTally, AgencyReviewAsk, CorrectionBucket, ReviewerFinding } from "../../shared/src/types";
 import { codeProfileKey, sameJurisdictionName, ahjLooksLikeHostname, type EffectiveCodeContext } from "./codeProfiles";
 import type { AppDb } from "./db";
 import { currentMessageText } from "./mimeText";
-import { cleanAgency, sitesNamedIn } from "./noticeSystems";
 import { nowIso } from "./time";
 import { usStateCode } from "./usState";
 
@@ -271,9 +270,11 @@ export interface AgencyNoticeInput {
   ahj: string;
   utility?: string;
   workflow?: string;
-  /** The decoded From header and the raw Date header. */
-  from: string;
+  /** The raw Date header: the candidate's date. */
   date: string;
+  /** The sender is on our or a client's own site (the caller asks noticeSystems.ownSitesOf /
+   *  sitesNamedIn, the one answer to "is this mail ours"): never an agency's ask. */
+  fromOwnSite?: boolean;
   /** The decoded body; an attached notice's text when bodyFromAttachment (a letter: read whole). */
   body: string;
   bodyFromAttachment?: boolean;
@@ -281,9 +282,17 @@ export interface AgencyNoticeInput {
 
 interface Agency { state: string; ahj: string; profileKey: string; seenAt: string }
 
-function agencyThatTeaches(input: AgencyNoticeInput, text: string, ownSites: ReadonlySet<string>): Agency | null {
+/** An agency name a shared row may carry: the shape noticeSystems.cleanAgency and the mail fee
+ *  observations require (3-120 characters, no 3+ digit run, no "@" or "#"), so a record number,
+ *  a street number or an address never rides in as the agency. */
+function agencyName(name: unknown): string {
+  const a = String(name ?? "").replace(/\s+/g, " ").trim();
+  return a.length >= 3 && a.length <= 120 && !/\d{3,}/.test(a) && !/[@#]/.test(a) ? a : "";
+}
+
+function agencyThatTeaches(input: AgencyNoticeInput, text: string): Agency | null {
   const state = usStateCode(input.state);
-  const ahj = cleanAgency(input.ahj);
+  const ahj = agencyName(input.ahj);
   if (!state || !ahj || ahjLooksLikeHostname(ahj)) return null;
   const utility = String(input.utility || "").trim().toLowerCase();
   if (utility && ahj.toLowerCase() === utility) return null;
@@ -291,8 +300,7 @@ function agencyThatTeaches(input: AgencyNoticeInput, text: string, ownSites: Rea
   if (String(input.workflow || "").trim().toLowerCase() === "nem") return null;
   const at = Date.parse(String(input.date || ""));
   if (!Number.isFinite(at)) return null;
-  if (OWN_NOTICE.test(text)) return null;
-  if (sitesNamedIn(input.from).some((site) => ownSites.has(site))) return null;
+  if (OWN_NOTICE.test(text) || input.fromOwnSite) return null;
   return { state, ahj, profileKey: codeProfileKey({ state, ahj }), seenAt: new Date(at).toISOString() };
 }
 
@@ -333,18 +341,13 @@ function upsertCandidate(db: AppDb, agency: Agency, ask: AgencyAskReading): bool
 /**
  * Learn one notice's comments: a candidate row per (agency, kind, topic), seeded, dated by the
  * notice. Idempotent (the same notice twice moves no date). dryRun: read and count, write nothing.
- * `ownSites`: our and our clients' own sites (noticeSystems.ownSitesOf), whose mail never teaches.
  */
-export function learnAgencyReviewAsks(
-  db: AppDb,
-  input: AgencyNoticeInput,
-  opts: { dryRun?: boolean; ownSites?: ReadonlySet<string> } = {},
-): AgencyAskTally {
+export function learnAgencyReviewAsks(db: AppDb, input: AgencyNoticeInput, opts: { dryRun?: boolean } = {}): AgencyAskTally {
   const tally = emptyAgencyAskTally();
   const text = input.bodyFromAttachment ? String(input.body || "") : currentMessageText(input.body);
   const comments = noticeCommentsOf(text);
   if (!comments.length) return tally;
-  const agency = agencyThatTeaches(input, text, opts.ownSites ?? new Set());
+  const agency = agencyThatTeaches(input, text);
   if (!agency) { tally.skipped = comments.length; return tally; }
   tally.comments = comments.length;
   const found = new Map<string, AgencyAskReading>();
