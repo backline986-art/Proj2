@@ -5,7 +5,8 @@
 //
 //   (Y1, Y3, Y4) MUST-EXCLUDE: an adoption year beside the code is not the edition when an edition year
 //                is stated; a quote naming two editions of one code lands neither.
-//   (Y2, Y5, Y6) MUST-PASS: the stated / attached edition year wins; a multi-code list lands each
+//   (Y7)         MUST-EXCLUDE: a year that says WHEN ("in 2026", "since January 2024") never binds.
+//   (Y2, Y5, Y6, Y8) MUST-PASS: the stated / attached edition year wins; a multi-code list lands each
 //                code's own year ("Existing Building Code" is not the Building Code).
 //
 //   npx tsx backend/test/editionQuoteBinding.test.ts
@@ -55,6 +56,14 @@ check("(Y6) MUST-PASS: a multi-code list lands each code's own year, and \"Exist
   assert.equal(editionQuoteNames(q, { family: "residential", code: "IRC", edition: "2021" }), true);
   assert.equal(editionQuoteNames(q, NEC("2020", "", "")), true);
   assert.equal(editionQuoteNames(q, NEC("2021", "", "")), false);
+});
+check("(Y7) MUST-EXCLUDE: a year that says WHEN (\"adopted the NEC in 2026\", \"since January 2024\") is never the edition", () => {
+  assert.equal(editionQuoteNames("The City adopted the National Electrical Code in 2026.", NEC("2026", "", "")), false);
+  assert.equal(editionQuoteNames("The NEC has been enforced since January 2024.", NEC("2024", "", "")), false);
+  assert.equal(land(NEC("2026", "https://www.harrowgateme.gov/codes", "The City adopted the National Electrical Code in 2026."), "ME", "Harrowgate").tier, "seeded");
+});
+check("(Y8) MUST-PASS: a year with no attachment that is not a WHEN still binds as the nearest (\"the NEC currently enforced is the 2023 version\")", () => {
+  assert.equal(editionQuoteNames("The National Electrical Code currently enforced is the 2023 version.", NEC("2023", "", "")), true);
 });
 
 console.log(`\nedition quote binding: ${passed} passed, ${failures} failed of ${passed + failures}`);

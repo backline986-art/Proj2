@@ -870,7 +870,10 @@ export function saveResearchedCodeProfile(
     return getCodeProfile(db, profile)!;
   }
   if (!isResearch) {
-    return upsert(db, existing ? keepCorrectionCitedValues(mapRow({ ...existing, profile_key: key }), profile) : profile, { confidence: "seeded" });
+    // #510 S6: an edition-research citation is written only by landEdition on the research path; one an
+    // import carries is dropped, so no stored citation vouches for its own host or tier.
+    const imported = { ...profile, citations: (profile.citations ?? []).filter((c) => c.kind !== "edition_research") };
+    return upsert(db, existing ? keepCorrectionCitedValues(mapRow({ ...existing, profile_key: key }), imported) : imported, { confidence: "seeded" });
   }
   // #510 S6: each edition that survived the scope lands official or seeded (landEdition), before the
   // merge decides whether it may replace what the row holds.

@@ -9,14 +9,16 @@
 // Driven through the real landing function (landEdition) and the real read (officialEditionSourceOf).
 // Pure: no DB, no network. The host is a Maine locality's own .us host, so only the quote decides.
 //
-//   (N1..N10) MUST-EXCLUDE: has not adopted, hasn't been adopted, is considering adoption of, repealed,
+//   (N1..N13) MUST-EXCLUDE: has not adopted, hasn't been adopted, is considering adoption of, repealed,
 //             superseded by, a draft (with an effective date recorded), proposed (with an effective
 //             date recorded), no longer in effect, in effect only until a date already past, and a
-//             negation split from the code by an abbreviation ("has not, as of Jan. 1, 2025, adopted").
-//   (A1..A7)  MUST-PASS: "adopted the 2023 NEC effective ...", "the 2023 edition of the NEC is in
+//             negation split from the code by an abbreviation ("has not, as of Jan. 1, 2025, adopted"),
+//             "has been replaced", "failed to adopt", and a bare list item under a refusing heading.
+//   (A1..A8)  MUST-PASS: "adopted the 2023 NEC effective ...", "the 2023 edition of the NEC is in
 //             effect", "repeals Ordinance No. 2019-4 and adopts the 2023 NEC", "adopted without
 //             amendments", "supersedes all prior editions", a not-in-force word in ANOTHER code's
-//             sentence, and "not effective until <date>" with that date recorded as the effective date.
+//             sentence, "not effective until <date>" with that date recorded as the effective date, and
+//             a PART of the code left out ("Annex H is not adopted").
 //   (R1/R2)   the read side: a stored official citation whose quote says "has not adopted" backs
 //             nothing; the same citation with an affirming quote does.
 //
@@ -82,6 +84,16 @@ check("(N10) MUST-EXCLUDE: a negation the abbreviation \"Jan.\" would split from
   seededFor(NEC("2023", "The City has not, as of Jan. 1, 2025, adopted the 2023 NEC."), /not in force: it is not adopted/);
 });
 
+check("(N11) MUST-EXCLUDE: \"The 2020 NEC has been replaced.\" (no \"by\")", () => {
+  seededFor(NEC("2020", "The 2020 NEC has been replaced."), /repealed, superseded or no longer in effect \("has been replaced"\)/);
+});
+check("(N12) MUST-EXCLUDE: \"Council failed to adopt the 2023 NEC.\"", () => {
+  seededFor(NEC("2023", "Council failed to adopt the 2023 NEC."), /not in force: it is not adopted/);
+});
+check("(N13) MUST-EXCLUDE: a bare list item under a heading that refuses it (\"The following codes have not been adopted. 2023 NEC.\")", () => {
+  seededFor(NEC("2023", "The following codes have not been adopted. 2023 NEC."), /not in force: it is not adopted/);
+});
+
 // ── (A) ordinary affirming wording still lands official ───────────────────────────────────────────
 check("(A1) MUST-PASS: \"The City adopted the 2023 NEC effective January 1, 2024.\"", () => {
   officialFor(NEC("2023", "The City adopted the 2023 NEC effective January 1, 2024.", "2024-01-01"));
@@ -106,6 +118,11 @@ check("(A6) MUST-PASS: a not-in-force word in ANOTHER code's sentence does not t
 check("(A7) MUST-PASS: \"not effective until <date>\" lands with that date as the effective date (the policy waits)", () => {
   officialFor(NEC("2026", "The 2026 NEC is not effective until July 1, 2027.", "2027-07-01"));
   seededFor(NEC("2026", "The 2026 NEC is not effective until July 1, 2027."), /future/);
+});
+
+check("(A8) MUST-PASS: a PART of the code left out (\"except that Annex H is not adopted\") is an amendment, not a refusal", () => {
+  officialFor(NEC("2023", "The 2023 NEC is adopted, except that Annex H is not adopted."));
+  officialFor(NEC("2023", "The City adopted the 2023 NEC. Sections 210.8 and 230.67 are not adopted."));
 });
 
 // ── (R) the read side answers with the same predicate ─────────────────────────────────────────────

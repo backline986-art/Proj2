@@ -19,6 +19,8 @@
 //   (b)  R3 MUST-PASS: a same-host official read of a NEWER edition lands, even worded so #595's own
 //           "does the quote state it" check would not see it (a lower-case quote): the official landing
 //           states it. The held edition becomes its previous edition.
+//        R7 MUST-EXCLUDE: that bypass never carries a quote that names only WHEN ("adopted the NEC in
+//           2026"): such a year never binds as the edition, so it lands seeded and #595 keeps the row.
 //   (c)  R4 MUST-PASS: the report's official dates are the row's (the stored entry's backed dates), not
 //           the read's.
 //        R5 MUST-PASS: a seeded read of an official entry the row keeps is reported as KEPT, never as
@@ -143,6 +145,19 @@ await check("(R3) MUST-PASS: a same-host official read of a NEWER edition lands,
   assert.equal(now?.officialSource?.host, "www.newervillezz.gov");
   assert.equal(now?.previousEdition, "2020");
   assert.equal(entryOf("Newerville", "2020"), undefined);
+});
+
+await check("(R7) MUST-EXCLUDE: a same-host read that names only WHEN (\"adopted the NEC in 2026\") never lands NEC 2026 over the held official NEC 2023", async () => {
+  // #595's own wording check refuses this quote; an official landing must not be the way around it.
+  const A = "https://www.whenvillezz.gov/codes";
+  await holdOfficial2023("Whenville", A);
+  const B = "https://www.whenvillezz.gov/news";
+  const q = "The City adopted the National Electrical Code in 2026.";
+  serve(B, q);
+  const e = await research("Whenville", [NEC("2026", B, q)]);
+  assert.equal(e.official.length, 0, JSON.stringify(e));
+  assert.equal(entryOf("Whenville", "2026"), undefined);
+  assert.equal(entryOf("Whenville", "2023")?.officialSource?.host, "www.whenvillezz.gov");
 });
 
 // ── (c) the landing report says what is on the row ─────────────────────────────────────────────────

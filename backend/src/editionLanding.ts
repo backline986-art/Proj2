@@ -119,7 +119,13 @@ function boundMentions(q: string, entry: EditionNamed): Span[] {
     .map((m) => ({ at: m.index ?? 0, end: (m.index ?? 0) + m[1].length, y: m[1] }))
     .filter((y) => !spans.some((s) => y.at >= s.at && y.end <= s.end))
     .filter((y) => !/^[-/]\d/.test(q.slice(y.end)) && !/(?:ordinance|resolution|order|bill|no\.?|number|#)\s*$/i.test(q.slice(Math.max(0, y.at - 16), y.at)))
-    .map((y) => ({ ...y, marked: /^\s*(?:edition|ed\.)(?![A-Za-z])/i.test(q.slice(y.end)) }));
+    .map((y) => ({
+      ...y,
+      marked: /^\s*(?:edition|ed\.)(?![A-Za-z])/i.test(q.slice(y.end)),
+      // "adopted the NEC in 2026", "since January 2024": a year that says WHEN, not which edition. It
+      // never binds as the nearest year (an attached or edition-marked year still decides).
+      when: /(?:\b(?:in|since|during|from|by|on|until|till|through|thru|after|before|as\s+of|effective|beginning|starting)|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?)\s*,?\s*$/i.test(q.slice(Math.max(0, y.at - 20), y.at)),
+    }));
   if (!years.length) return [];
   const distance = (y: Span, m: Span) => (y.end <= m.at ? m.at - y.end : Math.max(0, y.at - m.end));
   const strong: Array<{ m: Span; y: string }> = [];
@@ -131,7 +137,7 @@ function boundMentions(q: string, entry: EditionNamed): Span[] {
     const nearest = (ys: typeof years) => ys.map((y) => ({ d: distance(y, m), y: y.y })).filter((x) => x.d <= 120).sort((a, b) => a.d - b.d)[0];
     const marked = nearest(years.filter((y) => y.marked));
     if (marked) { strong.push({ m, y: marked.y }); continue; }
-    if (nearest(years)?.y === year) weak.push(m);
+    if (nearest(years.filter((y) => !y.when))?.y === year) weak.push(m);
   }
   if (strong.length) {
     const named = new Set(strong.map((s) => s.y));
@@ -176,12 +182,15 @@ function sentenceSpans(q: string): Span[] {
 const AFFIRMING_REPLACEMENT: readonly RegExp[] = [
   /\b(?:repeal|rescind|supersede|replace)(?:s|d|ed|ing)?(?:\s+and\s+replac(?:es|ed|ing))?\s+(?:the\s+)?(?:former\s+|prior\s+|previous\s+|existing\s+)?(?:ordinances?|resolutions?|chapters?|sections?|titles?|articles?)\b(?:\bno\.|[^.;]){0,80}?\band\s+(?:hereby\s+)?(?=adopt|enact)/gi,
   /\b(?:supersed|replac)(?:es|ing)\s+(?:all\s+|any\s+)?(?:prior|previous|earlier|older|former)\s+(?:editions?|versions?|codes?|adoptions?)\b/gi,
+  // A PART of the code left out of an adoption ("Annex H is not adopted", "Sections 210.8 and 230.67
+  // are not adopted"): an amendment, not a refusal of the edition.
+  /\b(?:articles?|sections?|annex(?:es)?|appendix|appendices|chapters?|parts?|tables?)\s+[\w.()-]+(?:(?:\s*,\s*|\s+(?:and|or)\s+)[\w.()-]+)*\s+(?:is|are)\s+(?:hereby\s+)?not\s+(?:adopted|enforced|in\s+effect)\b/gi,
 ];
 
 /** Wording that says an edition is not (or no longer, or not yet) in force, with what it says. */
 const NOT_IN_FORCE: ReadonlyArray<{ re: RegExp; says: string }> = [
-  { says: "it is not adopted or not in force", re: /\b(?:not|never)\s+(?:yet\s+)?(?:been\s+|be\s+)?(?:the\s+)?(?:currently\s+)?(?:adopt\w*|in\s+(?:effect|force)|effective|enforced?|appl(?:y|ies|ied|icable)|in\s+use|used|accepted|recogni[sz]ed)\b(?!\s+(?:until|before)\b)|\b(?:not|never)\b.{0,40}?\badopt\w*|n['’]t\s+(?:yet\s+)?(?:been\s+)?(?:adopt\w*|in\s+(?:effect|force)|enforced?|appl(?:y|ies|ied))\b|\b(?:has|have)\s+yet\s+to\b|\byet\s+to\s+be\b|\bdeclin\w*\s+to\s+adopt\b|\breject\w*\b/i },
-  { says: "it is repealed, superseded or no longer in effect", re: /\brepeal\w*|\brescind\w*|\brevok\w*|\bsupersed\w*|\breplaced\s+by\b|\bno\s+longer\b|\bexpired?\b|\bsunset\w*|\bwithdrawn\b|\bvoid(?:ed)?\b|\bobsolete\b|\bformerly\b|\bout\s+of\s+(?:effect|force)\b/i },
+  { says: "it is not adopted or not in force", re: /\b(?:not|never)\s+(?:yet\s+)?(?:been\s+|be\s+)?(?:the\s+)?(?:currently\s+)?(?:adopt\w*|in\s+(?:effect|force)|effective|enforced?|appl(?:y|ies|ied|icable)|in\s+use|used|accepted|recogni[sz]ed)\b(?!\s+(?:until|before)\b)|\b(?:not|never)\b.{0,40}?\badopt\w*|n['’]t\s+(?:yet\s+)?(?:been\s+)?(?:adopt\w*|in\s+(?:effect|force)|enforced?|appl(?:y|ies|ied))\b|\b(?:has|have)\s+yet\s+to\b|\byet\s+to\s+be\b|\bdeclin\w*\s+to\s+adopt\b|\bfail\w*\s+to\s+(?:adopt|pass|approve)\b|\bvot\w*\s+(?:down|against)\b|\breject\w*\b/i },
+  { says: "it is repealed, superseded or no longer in effect", re: /\brepeal\w*|\brescind\w*|\brevok\w*|\bsupersed\w*|\breplaced\s+by\b|\b(?:has|have|had)\s+been\s+replaced\b|\b(?:is|are|was|were)\s+(?:being\s+)?replaced\b|\bno\s+longer\b|\bexpired?\b|\bsunset\w*|\bwithdrawn\b|\bvoid(?:ed)?\b|\bobsolete\b|\bformerly\b|\bout\s+of\s+(?:effect|force)\b/i },
   { says: "it is under consideration, a draft or proposed", re: /\bconsider\w*|\bunder\s+(?:review|consideration|discussion)\b|\bpublic\s+(?:hearing|comment)\b|\bfirst\s+reading\b|\bpending\s+(?:adoption|approval|council|review|final)\b|\bdraft\w*|\bpropos\w*|\btentative\w*|\bupcoming\b|\banticipat\w*|\bexpected\s+to\b|\b(?:plans?|planning|intends?|intending|seeks?|seeking)\s+to\s+adopt\b|\b(?:will|shall|would|to)\s+be\s+adopted\b|\b(?:will|would)\s+adopt\b/i },
 ];
 /** Wording that the adoption takes effect LATER: it affirms only with the effective date it names. */
@@ -203,9 +212,14 @@ export function editionQuoteAffirms(quote: string, entry: EditionNamed & Partial
   if (!bound.length) return { affirms: false, reason: `the quote does not name ${label} (its year bound to the code)` };
   const day = /^\d{4}-\d{2}-\d{2}/.test(str(asOf)) ? str(asOf).slice(0, 10) : "";
   const eff = /^\d{4}-\d{2}-\d{2}/.test(str(entry.effectiveDate)) ? str(entry.effectiveDate).slice(0, 10) : "";
-  const sentences = sentenceSpans(q).filter((s) => bound.some((m) => m.at >= s.at && m.at < s.end));
-  for (const s of sentences) {
-    const raw = q.slice(s.at, s.end);
+  const all = sentenceSpans(q);
+  const sentences = all.map((s, i) => ({ s, i })).filter(({ s }) => bound.some((m) => m.at >= s.at && m.at < s.end));
+  for (const { s, i } of sentences) {
+    // A BARE ITEM ("2023 NEC.", "Electrical: 2023 NEC.") takes its meaning from the line before it
+    // ("The following codes have not been adopted. 2023 NEC."): that sentence is judged with it.
+    const bare = q.slice(s.at, s.end).trim().split(/\s+/).length <= 6 && i > 0;
+    const from = bare ? all[i - 1].at : s.at;
+    const raw = q.slice(from, s.end);
     const words = AFFIRMING_REPLACEMENT.reduce((t, re) => t.replace(re, (w) => " ".repeat(w.length)), raw);
     for (const n of NOT_IN_FORCE) {
       const hit = n.re.exec(words);

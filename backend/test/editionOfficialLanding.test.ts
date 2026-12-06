@@ -17,6 +17,7 @@
 //   (L1/L2) the read side is per layer and per entry: the state row's official cite never lifts the
 //        AHJ's seeded entry of the same family, and the AHJ's never lifts the state's.
 //   (S1) a stored stamp is never trusted: an "officialSource" written into a row's payload is dropped.
+//   (S2) an edition citation an import carries is dropped: only the research landing writes one.
 //
 // Invented jurisdictions; government hosts are invented subdomains. Kill-checks (PR body): drop the
 // jurisdiction test and (E6) fails; skip the bytes check and (E2) fails.
@@ -291,6 +292,20 @@ await check("(S1) MUST-EXCLUDE: an officialSource written into a row's payload i
   db.run("INSERT INTO jurisdiction_code_profiles (profile_key, state, ahj, confidence, payload_json, researched_at, verified_at, verified_by, updated_at) VALUES (?, ?, ?, 'seeded', ?, NULL, NULL, NULL, ?)", [key, "ZZ", "Forgedville", JSON.stringify(payload), new Date().toISOString()]);
   assert.equal(entryOf("ZZ", "Forgedville", "NEC", "2020")?.officialSource, undefined);
   assert.equal(busbarFinding("Forgedville")?.severity, "warning");
+});
+await check("(S2) MUST-EXCLUDE: an edition citation an IMPORT carries is dropped (only the research landing writes one), even one vouching for its own host", () => {
+  // Review of #594: the read trusts the own host a citation records, so no save path but the landing
+  // may write one. This import's citation claims example.com as its own authority.
+  const url = "https://example.com/importville";
+  const quote = "The City adopted the 2023 National Electrical Code.";
+  cp.saveResearchedCodeProfile(db, blank("ZZ", "Importville", {
+    adoptedCodes: [NEC("2023", url, quote)],
+    citations: [{ label: "Adopted edition: NEC 2023", kind: "edition_research", field: "adoptedCodes.electrical", sourceUrl: url, quote, at: "2026-12-01T00:00:00.000Z", tier: "official", fetchedAt: "2026-12-01T00:00:00.000Z", authorityHost: "example.com" }],
+  }));
+  const row = cp.ownCodeProfileRow(db, "ZZ", "Importville")!.profile;
+  assert.deepEqual(row.adoptedCodes.map((c) => `${c.code} ${c.edition}`), ["NEC 2023"], "the import itself saved (setup)");
+  assert.equal(row.citations.some((c) => c.kind === "edition_research"), false, "the import's edition citation was stored");
+  assert.equal(entryOf("ZZ", "Importville", "NEC", "2023")?.officialSource, undefined);
 });
 
 finish("edition official landing");
