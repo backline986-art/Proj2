@@ -3207,6 +3207,20 @@ export interface ReviewerFindingEvidence {
 
 // Result of a Claude vision pass that looked at the actual rendered plan-set
 // sheet to confirm/deny a finding whose text-only evidence was weak or missing.
+/** What one roof plan sheet draws under and around the modules, read by vision (#493). null on any
+ *  field = the sheet does not let the reader say (never "no"). */
+export interface RoofPlanAttachmentRead {
+  /** Labelled roof obstructions (vent, pipe, skylight, chimney, fan, hatch...) drawn INSIDE a module
+   *  outline, as the legend or a callout names them. [] = every drawn obstruction is clear. */
+  obstructionsUnderModules: string[] | null;
+  /** Unlabelled shapes drawn inside a module outline (a question, not a finding of fact). */
+  unlabelledShapesUnderModules: number | null;
+  /** Attachment points are drawn on this sheet. */
+  attachmentsDrawn: boolean | null;
+  /** Framing members (rafters / trusses) or metal-roof seams are drawn under those attachment points. */
+  framingDrawn: boolean | null;
+}
+
 export interface ReviewerVisionVerdict {
   checked: boolean;
   present: boolean;
@@ -3217,6 +3231,9 @@ export interface ReviewerVisionVerdict {
   /** A MEASUREMENT verdict (city.fire.pathway-unmeasured): the dimensions the sheet states, in
    *  inches, null where it states none. Absent on an ordinary "is it on the sheet?" verdict. */
   measured?: { pathwayWidthIn: number | null; ridgeSetbackIn: number | null };
+  /** A ROOF-PLAN READ verdict (city.struct.roof-plan-unread, #493): what the roof plan sheet DRAWS
+   *  under and around the modules. Every field is tri-state: null = the sheet could not answer it. */
+  roofPlanRead?: RoofPlanAttachmentRead;
   /** Which question this verdict answers: a hash of the exact prompt the model was asked
    *  (reviewerVision.visionQuestionFor). A cached verdict relaxes a finding only while the finding
    *  still asks that same question; absent on rows written before #214, which therefore never relax. */
