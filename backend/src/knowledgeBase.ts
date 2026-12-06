@@ -3,6 +3,7 @@ import { currentMessageText, decodeEncodedWords, decodeMimeBody, mimeAttachments
 import fs from "node:fs";
 import readline from "node:readline";
 import type {
+  AgencyAskTally,
   AhjProcessProfile,
   CitedFact,
   CommonCorrectionPattern,
@@ -2561,6 +2562,10 @@ async function runMboxImport(
   const noticeSystems = await import("./noticeSystems");
   // The importer's and its clients' own domains: their systems' mail is never an agency's (rule 6).
   const ownSites = noticeSystems.ownSitesOf(db);
+  // What each agency's notices asked for in their "Comment:" lines (#430): seeded candidates, read
+  // only from messages this import records (a duplicate was read when it was first imported).
+  const agencyAsks = await import("./agencyReviewAsks");
+  const askTally = agencyAsks.emptyAgencyAskTally();
 
   for await (const raw of rawMessages) {
     messagesScanned += 1;
@@ -2674,6 +2679,14 @@ async function runMboxImport(
     const recipients = [parsed.headers.to, parsed.headers.cc, parsed.headers["delivered-to"], parsed.headers["x-original-to"]].filter(Boolean).join(", ");
     const evidence = noticeSystems.noticeEvidenceOf({ state, agency: ahj, workflow: record.workflow, from, to: recipients, body: parsed.decodedBody || parsed.rawBody, date }, ownSites);
     if (evidence) noticeEvidence.push(evidence);
+    try {
+      agencyAsks.addAgencyAskTally(askTally, agencyAsks.learnAgencyReviewAsks(db, {
+        state, ahj, utility, workflow: record.workflow, from, date, body, bodyFromAttachment,
+      }, { ownSites }));
+    } catch (err) {
+      // A candidate is never worth the import: the message's record and example are already written.
+      logger.warn("knowledge", `agency review asks not recorded: ${err instanceof Error ? err.message : String(err)}`);
+    }
 
     if (facts.correction) {
       insertHistoricalFailureExample(db, {
@@ -2711,6 +2724,7 @@ async function runMboxImport(
     attachmentNoticesUnreadable,
     bucketCounts,
     ...(noticeSystemResult ? { noticeSystems: noticeSystemResult } : {}),
+    agencyAsks: askTally,
     extractedRecords,
   };
 }
@@ -2747,6 +2761,9 @@ export type MboxRelearnResult = {
   byCategory: Record<string, number>;
   profilesRebuilt: number;
   dryRun: boolean;
+  /** The agencies' review asks read from the matched messages' "Comment:" lines (#430); on a dry run
+   *  counted, nothing written. */
+  agencyAsks: AgencyAskTally;
 };
 
 /**
@@ -2773,9 +2790,14 @@ async function relearnMboxMessages(
 ): Promise<MboxRelearnResult> {
   const dryRun = Boolean(input.dryRun);
   const labels = db.query<Row>("SELECT DISTINCT source_label FROM mbox_learning_records").map((r) => text(r.source_label));
+  // An already-imported mailbox teaches its agencies' review asks here (#430): a plain re-import
+  // skips every message as a duplicate. Idempotent: a notice read twice moves no date.
+  const agencyAsks = await import("./agencyReviewAsks");
+  const ownSites = (await import("./noticeSystems")).ownSitesOf(db);
   const result: MboxRelearnResult = {
     messagesScanned: 0, matched: 0, notImported: 0, bucketChanged: 0,
     failureExamplesBefore: 0, failureExamplesAfter: 0, byCategory: {}, profilesRebuilt: 0, dryRun,
+    agencyAsks: agencyAsks.emptyAgencyAskTally(),
   };
   const touched = new Set<string>();
   const relearnSenders = buildSenderPrefilter({ knownHosts: knowledgePortalHosts(db) });
@@ -2818,6 +2840,12 @@ async function relearnMboxMessages(
       result.failureExamplesAfter += 1;
       const key = text(record.correctionSubcategory);
       result.byCategory[key] = (result.byCategory[key] ?? 0) + 1;
+    }
+    if (record.type !== "spam_irrelevant") {
+      agencyAsks.addAgencyAskTally(result.agencyAsks, agencyAsks.learnAgencyReviewAsks(db, {
+        state: text(row.state), ahj: text(row.jurisdiction), utility: text(row.utility), workflow: record.workflow,
+        from, date, body, bodyFromAttachment,
+      }, { dryRun, ownSites }));
     }
     if (dryRun) continue;
     db.transaction(() => {

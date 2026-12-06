@@ -3946,6 +3946,20 @@
    "evidence": []
   },
   {
+   "id": "city.ahj.agency-asked-before",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Added with #430: what this agency asked earlier applications for in its notices' review comments (seeded candidates from agency mail). A note only: never compared with the plan, never a warning or a hold.",
+   "evidence": []
+  },
+  {
    "id": "cec.listing",
    "aliases": [
     "cec.module_listed",
