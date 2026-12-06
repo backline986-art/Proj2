@@ -257,6 +257,56 @@ export function hasStampedStructuralEvidence(project: PermitPathInputs): boolean
   return affirmed;
 }
 
+/** Upload types that ARE the stamped engineering. `structural` is deliberately absent: that is the
+ *  framing sheet cut out of the plan set, which a design HAS while still owing the sealed
+ *  calculation (codeReviewRules' Portland note). */
+export const STAMPED_ENGINEERING_DOC_TYPES: readonly string[] = ["structural_letter", "stamped_plans", "engineering_letter"];
+
+/**
+ * IS STAMPED ENGINEERING IN THE PACKAGE? ONE ANSWER (#419).
+ *
+ * Two rules used to answer this differently: the code rules looked only at uploaded document types,
+ * the permit-path finding and the engineered-documents worksheet only at the parser's reading of the
+ * plan set. One report could then hold "no stamped engineering in the package" beside "a stamped
+ * letter was detected", and say the letter was "not yet in the uploaded files" while a correctly
+ * typed letter sat on the project. Every caller now reads this one function, and the answer says
+ * HOW it knows, because the tiers do not carry the same authority:
+ *
+ *   "document"  a file typed as the sealed letter / stamped plans is attached.
+ *   "confirmed" a named person confirmed a `structural` document is the engineer's sealed letter
+ *               (#198). Only its seal, an image, is left to verify.
+ *   "plan-set"  the parser's assessment of the plan set says a sealed report / stamp is in it
+ *               (hasStampedStructuralEvidence). A READING, not a credit: owner ruling 2026-10-08
+ *               (structuralLetter.ts) keeps the stamped-engineering hold until a person confirms, so
+ *               this tier never releases city.struct.stamped-engineering-missing. It only changes
+ *               what the report SAYS (read in the plan set, confirm it) so no two lines disagree.
+ *   "none"      nothing above.
+ *
+ * Precedence runs in that order. A scanned letter typed "other" is not read here (a content look is
+ * #412's question); it stays "none" until a person types or confirms it.
+ */
+export type StampedEngineeringTier = "document" | "confirmed" | "plan-set" | "none";
+export interface StampedEngineeringAnswer {
+  tier: StampedEngineeringTier;
+  /** A file or a person stands behind it: document | confirmed. */
+  onFile: boolean;
+  /** The parser read a seal in the plan set (independent of the tier that won). */
+  readInPlanSet: boolean;
+  /** The attached type that answered "document". */
+  docType?: string;
+}
+export function stampedEngineeringInPackage(
+  project: PermitPathInputs,
+  opts: { uploadedDocTypes?: readonly string[]; confirmation?: { confirmedBy: string; confirmedAt: string } | null } = {},
+): StampedEngineeringAnswer {
+  const readInPlanSet = hasStampedStructuralEvidence(project);
+  const docType = (opts.uploadedDocTypes ?? []).map(String).find((t) => STAMPED_ENGINEERING_DOC_TYPES.includes(t));
+  if (docType) return { tier: "document", onFile: true, readInPlanSet, docType };
+  if (opts.confirmation) return { tier: "confirmed", onFile: true, readInPlanSet };
+  if (readInPlanSet) return { tier: "plan-set", onFile: false, readInPlanSet };
+  return { tier: "none", onFile: false, readInPlanSet };
+}
+
 // WHICH STRUCTURAL PAGES LOOK LIKE THE ENGINEER'S LETTER — A SUGGESTION, NEVER A CREDIT (#198).
 //
 // Owner ruling 2026-10-08 (on #218): text matching only SUGGESTS; a named person's one-click
