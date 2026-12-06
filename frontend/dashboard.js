@@ -8391,6 +8391,25 @@ async function reviewerOverrideAction(action, btn) {
  * recommended action). Full evidence + code anchors stay, one fold down, so the
  * card stays readable without losing provenance.
  */
+/** EVERY REVIEW OF THIS JOB, EACH UNDER THE PLAN SET IT WAS MADE FROM (#483): loaded when opened. */
+function wireReviewHistory(root) {
+  const box = root?.querySelector("[data-review-history]");
+  if (!box || !state.selectedProjectId) return;
+  const projectId = state.selectedProjectId;
+  box.addEventListener("toggle", async () => {
+    if (!box.open || box.dataset.loaded) return;
+    box.dataset.loaded = "1";
+    const body = box.querySelector("div");
+    try {
+      const out = await api(`/api/projects/${projectId}/reviewer-report/history`);
+      const reviews = out.reviews || [];
+      body.innerHTML = reviews.length
+        ? `<ul>${reviews.map((r) => `<li>${esc(new Date(r.at).toLocaleString())}: ${r.notReviewed ? "not reviewed (no plan set on file)" : `${esc(String(r.blockerCount))} blocker / ${esc(String(r.warningCount))} warn, from ${r.planSetFile ? `"${esc(r.planSetFile)}"` : r.planSetDocumentId ? "a plan set no longer on the job" : "a plan set not recorded"}`}${r.runs > 1 ? ` (${esc(String(r.runs))} runs)` : ""}${r.trigger ? ` · ${esc(r.trigger)}` : ""}</li>`).join("")}</ul>`
+        : "No review has been recorded on this job yet.";
+    } catch (err) { body.textContent = err.message || "Could not load the earlier reviews."; }
+  });
+}
+
 function renderReviewerGate() {
   ensureKeelixDetailStyles();
   const report = state.reviewerReport;
@@ -8487,6 +8506,8 @@ function renderReviewerGate() {
         <div class="kx-preflight-foot">
           Keelix identifies potential issues for review. Final code interpretation and project approval remain with the applicable authority and responsible project professionals.
           ${profile ? ` Matched profile: ${esc(profile.state)} / ${esc(profile.ahj)} / ${esc(profile.submissionMethod)}.` : " No seeded AHJ process profile matched."}
+          ${report.planSet ? ` Reviewed from the plan set "${esc(report.planSet.filename)}" (on file since ${esc(new Date(report.planSet.uploadedAt).toLocaleString())}).` : ""}
+          <details class="review-history" data-review-history><summary>Earlier reviews of this job</summary><div class="muted">Loading…</div></details>
         </div>
       </div>
       <article class="item ${submitButtonEnough ? "info" : "warning"}">
@@ -8496,6 +8517,7 @@ function renderReviewerGate() {
     </div>
   `;
   wireParcelAcceptance($("reviewerGate"));
+  wireReviewHistory($("reviewerGate"));
   // Note: installer callouts are a subset of the findings rendered above (each
   // carries installerCallout=true), so they're intentionally NOT shown again as a
   // separate block — that was duplicating the city-style correction comments.
@@ -12454,6 +12476,16 @@ function renderJobDropPreview(preview, source) {
 
 const JOB_DROP_STATUS_TEXT = { queued: "Waiting", running: "Reading…", created: "Project created", attached: "Added to the project at that address", unsorted: "Needs a person" };
 
+/** What a later drop's read changed on the job it was added to (#483), in one line: field names only. */
+function attachedReadingLine(r) {
+  const words = (keys) => keys.map((k) => String(k).replace(/[A-Z]/g, (c) => ` ${c.toLowerCase()}`).trim()).join(", ");
+  const parts = [];
+  if ((r.changed || []).length) parts.push(`changed from the new plan set: ${words(r.changed)}`);
+  if ((r.filled || []).length) parts.push(`filled where the job had nothing: ${words(r.filled)}`);
+  if ((r.held || []).length) parts.push(`not changed, for a person to compare: ${r.held.join(", ")}`);
+  return parts.length ? `Read and saved: ${parts.join("; ")}.` : "Read: nothing on the job changed.";
+}
+
 async function loadJobDrops() {
   const list = $("jobDropList");
   if (!list) return;
@@ -12468,6 +12500,9 @@ async function loadJobDrops() {
         parts.push(" (", open, ")");
       }
       if (f.reasonText) parts.push(jobDropEl("div", { className: "muted", textContent: f.reasonText }));
+      // WHAT A LATER DROP DID TO THE JOB (#483): names only, never values.
+      if (f.sameFiles) parts.push(jobDropEl("div", { className: "muted", textContent: "These files are already on the job: nothing was read and nothing changed." }));
+      if (f.reading) parts.push(jobDropEl("div", { className: "muted", textContent: attachedReadingLine(f.reading) }));
       if ((f.missing || []).length) parts.push(jobDropEl("div", { className: "muted", textContent: `Still needed: ${f.missing.join(", ")}` }));
       const refused = (f.files || []).filter((x) => x.refused);
       if (refused.length) parts.push(jobDropEl("div", { className: "muted", textContent: `Not used: ${refused.map((x) => `${x.name} (${x.refused})`).join("; ")}` }));

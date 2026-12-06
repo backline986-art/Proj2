@@ -1677,6 +1677,126 @@
    "evidence": []
   },
   {
+   "id": "city.struct.letter-plan-date-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#447: The letter names plans dated X / revision R and the plan set carries neither. Read only when both sides are read (letter: a date right after plans dated; plan set: any date). Warn only: a drifted letter is for a person to reconcile; an unread side raises nothing.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.letter-earlier-revision",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#447: The letter plan date is in the set but the set carries a later revision date. A revision may not touch the structure, so it asks a person to confirm. Warn only: a drifted letter is for a person to reconcile; an unread side raises nothing.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.letter-module-count-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#447: The letter states one module count that differs from the job and appears nowhere in the plan set. Warn only: a drifted letter is for a person to reconcile; an unread side raises nothing.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.letter-equipment-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#447: The letter names racking / module brands and none of them is one the plan set names. Warn only: a drifted letter is for a person to reconcile; an unread side raises nothing.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.letter-address-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#447: The letter project/site address line names another house number than the job. Warn only: a drifted letter is for a person to reconcile; an unread side raises nothing.",
+   "evidence": []
+  },
+  {
    "id": "city.struct.anchor-spacing-unchecked",
    "aliases": [],
    "idPrefixes": [],
@@ -3058,6 +3178,78 @@
    "certaintyToday": false,
    "slice": 2,
    "notes": "Cite was R301.2 (critique 8): dead loads are R301.4.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.module-weight-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R301.4",
+      "2021": "R301.4",
+      "2024": "R301.4"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#448: the weight table's module weight against its own kg figure / the bound module data sheet (planLoadTable.ts). Arithmetic on the sheet's own numbers; warn. A hold would need the data sheet read by vision to agree (not built).",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.load-table-math",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R301.4",
+      "2021": "R301.4",
+      "2024": "R301.4"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#448: the weight table's own arithmetic (count x weight, modules + racking + ballast = total, total / attachments, total / area). A modules-only point load is said only when it leaves out ballast (the racking-only template is approved first time on most stored sets). Warn.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.load-table-ballast-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R301.4",
+      "2021": "R301.4",
+      "2024": "R301.4"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#448: a ballasted array (ballastRacking verdict ballasted) whose weight table has no ballast line. Warn.",
    "evidence": []
   },
   {
