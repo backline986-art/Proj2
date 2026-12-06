@@ -126,6 +126,12 @@ ${letter}` });
   const eero = '36" FIRE ACCESS PATHWAY. 36" SETBACK FROM RIDGE. MODULES BELOW EERO ON ROOF PLANE 2.';
   for (const f of buildReviewerReport(mk({ planSetExtractedText: eero }), { codeContext: buildCodeContext("OR", "City of Coos Bay", null), documentTexts: [{ label: "Plan set", text: eero }] }).findings) allProducibleIds.add(f.id);
 }
+// An attachment detail that fastens into the decking with no deck-mount basis, on the prescriptive
+// screen (#336, #487). Synthetic sheet.
+{
+  const deck = "SHEET: S 1.1 ATTACHMENT DETAIL. ROOF HOOK, DECK MOUNT. (4) WOOD SCREW. PENETRATE INTO DECKING.";
+  for (const f of buildReviewerReport(mk({ permitPath: "prescriptive", planSetExtractedText: deck })).findings) allProducibleIds.add(f.id);
+}
 for (const id of [...MEASURED_FINDING_IDS]) {
   check(`MUST PASS: ${id} is still a real finding this engine emits`, () => {
     assert.ok(allProducibleIds.has(id),

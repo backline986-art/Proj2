@@ -175,6 +175,12 @@ export const MEASURED_FINDING_IDS: ReadonlySet<string> = new Set([
   // the battery does not make it small enough or far enough away. (Its "detail not shown" twin is
   // absence, so vision may relax that one.)
   ...ESS_MEASURED_FINDING_IDS,
+  // WHAT THE DETAIL FASTENS INTO, not whether a detail exists (#336, #487). The deck-mount finding is
+  // raised only when the attachment detail IS on the sheets and reads as fastening into the decking
+  // with no deck-mount basis. The picture check answers "is an attachment detail present?" (always yes
+  // here, since the finding quotes it), so a "present" verdict relaxed a read deck mount to a callout
+  // (four stored sets on the Wave 2 score). A sheet showing the detail is not a basis for it.
+  "city.struct.deck-mount-basis-missing",
 ]);
 
 /** False when the finding reports a measured result rather than missing evidence. */
