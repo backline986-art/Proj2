@@ -8770,7 +8770,9 @@ const PLAUSIBLE_OUTPUT_AMPS = 100;
 // A value above it is most likely the watt rating: asked before it is saved, never refused (#424).
 // true = save it. A plausible value (or no number) is never asked about.
 function confirmOutputAmps(value) {
-  const n = Number.parseFloat(String(value || "").replace(/,/g, "").replace(/[^0-9.\-]/g, ""));
+  // The first number stated, never digits joined across words (shared/outputAmps.implausibleOutputAmps).
+  const m = String(value || "").replace(/(\d),(?=\d{3}(?!\d))/g, "$1").match(/-?\d+(?:\.\d+)?/);
+  const n = m ? Number.parseFloat(m[0]) : Number.NaN;
   if (!Number.isFinite(n) || n <= PLAUSIBLE_OUTPUT_AMPS) return true;
   return window.confirm(`${n} A is more than any residential inverter puts out (${PLAUSIBLE_OUTPUT_AMPS} A). It may be the watt rating. The output current is in amps, from the datasheet. Save ${n} A anyway?`);
 }

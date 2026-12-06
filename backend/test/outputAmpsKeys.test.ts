@@ -126,7 +126,7 @@ await check("P1: sizing results are unchanged — QC rows, reviewer findings, el
 
 // --- P2: every write lands on the amps key ---------------------------------------------------------------
 
-await check("P2: a new job, a stale page's old-key edit (it wins) and a review answer all land on invOutputA", () => {
+await check("P2: a new job, a stale page's old-key edit (it wins) and a review answer all land on invOutputA", async () => {
   assert.equal(rawSnap(newJob.id).invOutputA, "32");
   const legacyCreate = repo.createProject(db, { ...OLD, street: "101 Test St" } as never).project;
   assert.equal(rawSnap(legacyCreate.id).invOutputA, "32", "an old-key payload is saved under the amps key");
@@ -134,9 +134,20 @@ await check("P2: a new job, a stale page's old-key edit (it wins) and a review a
   repo.updateProject(db, newJob.id, { invOutputW: "31.7" } as never);
   assert.equal(rawSnap(newJob.id).invOutputA, "31.7", "a stale page's edit under the old name is an edit of the amps key");
   assert.ok(!("invOutputW" in rawSnap(newJob.id)));
+  // A person checked the value under the OLD name before the rename (#421: a named person's write).
+  // A row of that history can only have been written by the code before #424, so it is put in as it was.
+  db.run(`INSERT INTO extracted_fields (id, project_id, field_name, field_value, previous_value, source_file_id, source_method, confidence, human_verified, changed_by, notes, created_at)
+    VALUES ('zz-old-check', ?, 'invOutputW', '32', NULL, NULL, 'human', NULL, 1, 'Zz Staffer', '', ?)`, [oldJob.id, new Date().toISOString()]);
+  const rowsBefore = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM extracted_fields WHERE project_id = ? AND field_name IN ('invOutputA','invOutputW')", [oldJob.id])!.n;
   repo.updateProject(db, oldJob.id, { pvBreaker: "40A" } as never);
   assert.equal(rawSnap(oldJob.id).invOutputA, "32", "an unrelated edit migrates an old row");
   assert.ok(!("invOutputW" in rawSnap(oldJob.id)));
+  assert.equal(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM extracted_fields WHERE project_id = ? AND field_name IN ('invOutputA','invOutputW')", [oldJob.id])!.n, rowsBefore,
+    "the move is a rename, not a change: no history row is written for it");
+  const { newestFieldWrites } = await import("../src/fieldHistory");
+  const writes = newestFieldWrites(db, oldJob.id);
+  const newest = ["invOutputA", "invOutputW"].map((k) => writes.get(k)).filter(Boolean).sort((a, b) => b!.order - a!.order)[0];
+  assert.ok(newest?.byPerson && newest.value === String(rawSnap(oldJob.id).invOutputA), "the person's check is still the newest write, and still the value on file");
   // A person CLEARING the amps on a row still under the old name: the old value does not come back.
   const cleared = repo.createProject(db, { ...NEW, street: "105 Test St" } as never).project;
   db.run("UPDATE projects SET parser_json = ? WHERE id = ?", [JSON.stringify({ ...rawSnap(cleared.id), invOutputA: undefined, invOutputW: "32" }), cleared.id]);
@@ -171,10 +182,18 @@ await check("P2: the intake read and the parser page write the amps keys; the re
 
 // --- P3: the replay map and the planner --------------------------------------------------------------------
 
-await check("P3: the replay map carries the amps under both names; the planner is offered only the amps key", () => {
+await check("P3: the replay map carries the amps under both names; the planner and the binder use only the amps key", async () => {
   const v = resolveRecipeFieldValues(db, repo.getProjectDetail(db, oldJob.id).project, "accela", "electrical");
   assert.equal(v.invOutputA, "32");
   assert.equal(v.invOutputW, "32", "a recipe recorded against the old name still fills the same amps");
+  // The save-time binder (a learn's recorded literal, a person's patch) sees the same amps under both
+  // names and binds the amps key: never an ambiguity that would force the recipe to a draft, and the old
+  // name is never a new binding. (A pin of today's binder behaviour with the map this PR emits.)
+  const { convertLiteralsToBoundFields } = await import("../src/portalRecipes");
+  const bound = convertLiteralsToBoundFields([{ action: "fill", selector: { label: "Inverter output current" }, value: "32", note: "Inverter output current" } as never], v);
+  assert.equal(bound.steps[0].field, "invOutputA", JSON.stringify(bound));
+  assert.equal(bound.steps[0].value, undefined, "no frozen literal");
+  assert.deepEqual(bound.ambiguous, []);
   const view = autoLearn.plannerFieldView(v);
   assert.equal(view.invOutputA, "32");
   assert.ok(!("invOutputW" in view) && !("pvMicroOutputW" in view), "the planner never sees the old name");
@@ -240,6 +259,18 @@ await check("X1: the replay adapter never types the amps into a watts box (eithe
   assert.deepEqual(await typed("invOutputA", "Inverter output"), ["32"], "no unit on the label: fills as before");
 });
 
+await check("X1: the pre-run replay binder blanks a watts box bound to an amps key and says so; an amps box keeps its binding", async () => {
+  const { bindRecipeForReplay, REPLAY_BLANK_FIELD } = await import("../src/recipeReplayBinding");
+  const detail = repo.getProjectDetail(db, oldJob.id).project;
+  const r = bindRecipeForReplay({
+    steps: [{ action: "fill", selector: { label: "Inverter Output (W)" }, field: "invOutputW", note: "Inverter Output (W)" }, { action: "fill", selector: { label: "Inverter output current (A)" }, field: "invOutputA", note: "Inverter output current (A)" }] as never,
+    project: { ...detail, clientId: detail.clientId }, fieldValues: resolveRecipeFieldValues(db, detail, "accela", "electrical"), track: "electrical", borrowed: null, agency: null,
+  });
+  assert.equal(r.steps[0].field, REPLAY_BLANK_FIELD, JSON.stringify(r.steps[0]));
+  assert.match(String(r.steps[0].operatorItem ?? ""), /asks for power .*in amps — left blank for a person/);
+  assert.equal(r.steps[1].field, "invOutputA");
+});
+
 await check("X1: the AHJ form filler leaves a watts field blank and names it; the amps field fills", async () => {
   const doc = await PDFDocument.create();
   const page = doc.addPage([612, 792]);
@@ -275,6 +306,8 @@ await check("P4: 290 A is questioned by QC (a warning that it may be the watt ra
   assert.equal(db.get<{ qc_status: string }>("SELECT qc_status FROM qc_results WHERE project_id = ? AND rule_id = 'critical.inverter_output' ORDER BY rowid DESC LIMIT 1", [plausible.id])!.qc_status, "pass", "32 A passes");
   assert.equal(amps.implausibleOutputAmps("100"), null, "the bound itself is plausible");
   assert.equal(amps.implausibleOutputAmps("290 W"), 290);
+  assert.equal(amps.implausibleOutputAmps("1,200 W"), 1200);
+  assert.equal(amps.implausibleOutputAmps("20 x 1.21 A"), null, "the first number, never digits joined across words");
 });
 
 await check("P4: the dashboard asks before saving an implausible current, with the shared bound", () => {
@@ -286,6 +319,7 @@ await check("P4: the dashboard asks before saving an implausible current, with t
   const asked: string[] = [];
   const confirmOutputAmps = new Function("window", "PLAUSIBLE_OUTPUT_AMPS", `${fn}\nreturn confirmOutputAmps;`)({ confirm: (m: string) => { asked.push(m); return false; } }, bound) as (v: string) => boolean;
   assert.equal(confirmOutputAmps("32"), true);
+  assert.equal(confirmOutputAmps("20 x 1.21 A"), true, "the first number, never digits joined across words");
   assert.equal(asked.length, 0, "a plausible value is never asked about");
   assert.equal(confirmOutputAmps("290"), false, "declined: not saved");
   assert.match(asked[0], /290 A is more than any residential inverter puts out/);

@@ -108,7 +108,10 @@ export const PLAUSIBLE_OUTPUT_AMPS = 100;
 /** The number an output-current value states, when it is ABOVE what any residential inverter puts out
  *  (it is most likely the watt rating). null = plausible, or not a number. */
 export function implausibleOutputAmps(value: unknown): number | null {
-  const n = Number.parseFloat(String(value ?? "").replace(/,/g, "").replace(/[^0-9.\-]/g, ""));
+  // The FIRST number stated ("290 W" -> 290, "1,200" -> 1200): digits are never joined across words,
+  // so "20 x 1.21 A" reads 20, never 201.21.
+  const m = String(value ?? "").replace(/(\d),(?=\d{3}(?!\d))/g, "$1").match(/-?\d+(?:\.\d+)?/);
+  const n = m ? Number.parseFloat(m[0]) : Number.NaN;
   return Number.isFinite(n) && n > PLAUSIBLE_OUTPUT_AMPS ? n : null;
 }
 
