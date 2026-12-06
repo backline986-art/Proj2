@@ -35,7 +35,8 @@ import { detectPlatform } from "./publicPermitStatus";
 import { NEM_APPROVAL_OUTCOME, isNemApprovalOutcome, trackKind } from "./permitMonitor";
 import { HttpError } from "./httpError";
 import { isInformationalPageUrl, isUtilityPlatformUrl, portalHostOf, recipeDisciplineForTrack, trackSafeUrl } from "./portalChannel";
-import { classifyChannelWords, normalizeAhjName, permitAnswerForTrackFrom, permitChannelLabel, permitProcessFor, projectForTrack, trackIssuer } from "./permitProcess";
+import { ahjNameCore, classifyChannelWords, normalizeAhjName, permitAnswerForTrackFrom, permitChannelLabel, permitProcessFor, projectForTrack, trackIssuer } from "./permitProcess";
+import { agencyNameKey, sameAgencyName } from "./agencyName";
 import { statewideDecisionFor, statewideUrlRefusal } from "./statewideEvidence";
 import { getUtilityFilingLookup, nemFiledWithPermit, utilityFeesAndReviewSentence, utilityTrackPresentation, type NemFiledWithPermit } from "./utilityFilingLookup";
 import { shippedRecordFor } from "./utilityRequirements";
@@ -267,25 +268,68 @@ function kbAhjRow(db: AppDb | null, project: ProjectRecord): Row | null {
   }
 }
 
-/** A PERSON'S VERIFIED PORTAL for this AHJ (same state, the AHJ's exact normalized name, ANY utility
- *  column — the verified Corvallis row is keyed "or|city of corvallis|pacificorp", and a utility filter
- *  hid it from the card while the stage's own KB read found it), when it fits this track and is not
- *  an information page. "" otherwise. */
+/** IS A VERIFIED ROW SAVED UNDER `rowAhj` THE JOB'S AGENCY `jobAhj` BY ANOTHER SPELLING (#646)?
+ *  A person verified the door under "Portland"; the job's AHJ reads "City of Portland". The KB's
+ *  one agency-name predicate (agencyName.sameAgencyName) says so, held to three further bounds,
+ *  because this answer is the final-submit gate's door (personVerifiedFilingDoor):
+ *   - the distinctive core is the same (permitProcess.ahjNameCore): agencyNameKey drops trailing
+ *     department words, so "Liberty Center" keys as "liberty" — a different place from Liberty;
+ *   - a county / township / parish never bridges by dropping its type word: a bare "Marion" is
+ *     not Marion County, nor the reverse. Only the keys being EQUAL ("County of Marin" / "Marin
+ *     County") match such a name; a bare name bridges only to a municipal one (city / town /
+ *     village / borough);
+ *   - the state is the caller's (verifiedAhjPortalUrl): both states present and equal. */
+function verifiedRowNamesJobAgency(rowAhj: string, jobAhj: string): boolean {
+  if (!sameAgencyName(rowAhj, jobAhj)) return false;
+  const coreA = ahjNameCore(rowAhj);
+  if (!coreA || coreA !== ahjNameCore(jobAhj)) return false;
+  const ka = agencyNameKey(rowAhj);
+  const kb = agencyNameKey(jobAhj);
+  const nonMunicipal = (k: string) => /\b(?:county|township|parish)$/.test(k);
+  if ((nonMunicipal(ka) || nonMunicipal(kb)) && ka !== kb) return false;
+  return true;
+}
+
+/** A PERSON'S VERIFIED PORTAL for this AHJ (same state, the AHJ's name, ANY utility column — the
+ *  verified Corvallis row is keyed "or|city of corvallis|pacificorp", and a utility filter hid it
+ *  from the card while the stage's own KB read found it), when it fits this track and is not an
+ *  information page. "" otherwise.
+ *  THE NAME, TWO WAYS, IN ORDER (#646 — a door verified under "Portland" counted for no job at
+ *  "City of Portland"): the AHJ's exact normalized name first, exactly as before (a blank-state row
+ *  still answers that); only when no exact row gives a usable door, a row naming the same agency by
+ *  another spelling (verifiedRowNamesJobAgency) — and that wider match is held to the job's state
+ *  strictly (a row and a job that both carry it, equal: a blank-state row and a stateless job never
+ *  bridge; Portland, ME is never an Oregon job's door), and to one door: wider rows that name
+ *  different URLs answer nothing (a person settles it). Only rows a person verified are read, so no seeded,
+ *  researched or learned row gains authority from the wider match. Every candidate still passes the
+ *  track's host predicate (trackSafeUrl, hard rule 5) and the information-page test. */
 function verifiedAhjPortalUrl(db: AppDb | null, project: ProjectRecord, track: SubmittalTrackType): string {
   if (!db || !(project.ahj || "").trim()) return "";
   try {
     const key = normalizeAhjName(project.ahj);
+    const jobState = (project.state || "").trim().toUpperCase();
     const rows = db.query<Row>(
-      `SELECT ahj, portal_url, portal_name FROM permit_utility_knowledge
+      `SELECT ahj, state, portal_url, portal_name FROM permit_utility_knowledge
         WHERE ahj IS NOT NULL AND ahj != '' AND verified_at IS NOT NULL AND verified_at != ''
           AND (state = '' OR UPPER(state) = UPPER(?)) ORDER BY updated_at DESC`,
       [project.state || ""],
-    ).filter((r) => normalizeAhjName(s(r.ahj)) === key);
-    for (const r of rows) {
+    );
+    const usable = (r: Row): string => {
       for (const u of [s(r.portal_url).trim(), s(r.portal_name).trim()]) {
         if (/^https?:\/\/\S+$/i.test(u) && trackSafeUrl(track, u) && !isInformationalPageUrl(u)) return u;
       }
+      return "";
+    };
+    for (const r of rows.filter((r) => normalizeAhjName(s(r.ahj)) === key)) {
+      const u = usable(r);
+      if (u) return u;
     }
+    if (!jobState) return "";
+    const wider = rows
+      .filter((r) => s(r.state).trim().toUpperCase() === jobState && normalizeAhjName(s(r.ahj)) !== key && verifiedRowNamesJobAgency(s(r.ahj), project.ahj))
+      .map(usable)
+      .filter(Boolean);
+    if (wider.length && new Set(wider).size === 1) return wider[0];
   } catch { /* table missing on an old schema */ }
   return "";
 }
