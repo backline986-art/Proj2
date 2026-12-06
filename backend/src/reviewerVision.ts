@@ -268,6 +268,7 @@ function isNotSent(verdict: ReviewerVisionVerdict): boolean {
 // Not covered here (#622 part B): a project holding a DIFFERENT number than the plan prints, and a
 // scanned sheet on a project that holds the meter (the mask cannot paint pixels a text layer lacks).
 const NOT_CHECKED_PREFIX = "Not checked by picture";
+const NO_TEXT_LAYER_MARK = "[no text layer]";
 const TEXTLESS_PAGE_WHY = "the page has no usable text layer (under 40 letters and digits), so Keelix cannot tell whether it prints a meter number it has not saved";
 
 /** Why no sheet of this project may go to a vision model now — the sentence staff read — or null.
@@ -295,7 +296,7 @@ export function visionWithheldFor(db: AppDb, projectId: string, pdfPath: string 
   }
   // The stored text is one line per page (extractPdfText), "[no text layer]" when there was none.
   const storedPages = planText.trim() ? planText.split("\n") : [];
-  const noTextLayer = (storedPages.length > 0 && storedPages.every((t) => !hasUsableTextLayer(t)))
+  const noTextLayer = (storedPages.length > 0 && storedPages.every((t) => t.trim() === NO_TEXT_LAYER_MARK || !hasUsableTextLayer(t)))
     || (pageTexts.length > 0 && pageTexts.every((t) => !hasUsableTextLayer(t)));
   if (noTextLayer && !heldPrintedSecretKinds(project).has("meter")) {
     return `${NOT_CHECKED_PREFIX}: the plan set has no usable text layer (under 40 letters and digits on every sheet), so Keelix cannot tell whether a sheet prints a meter number it has not saved; no sheet was sent to vision (rule 2). Save the meter number on the project and run the gate again, or check this item on the sheet yourself.`;
