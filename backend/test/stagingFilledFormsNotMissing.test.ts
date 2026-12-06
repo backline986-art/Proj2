@@ -9,10 +9,14 @@
 // Owner ruling 2026-12-02: never hold a job for something an agency would not hold it for. Must-pass:
 // an application the portal run enters, and a form Stage can fetch now (downloads on), are pass rows.
 // Must-exclude (Helm review on PR #534): with form downloads switched OFF on the server Stage cannot
-// fetch the form and staging will stop on it, so QC still says it as an error row on the day the plan
-// set lands (turn downloads on or attach it); a form Stage cannot produce (the permit path unknown,
-// no blank anywhere) still asks a person and names the input; a file the client supplies still shows
-// as missing; the submit gate's own hold is unchanged.
+// fetch the form and staging will stop on it, so QC still says it on the day the plan set lands (turn
+// downloads on or attach it); a form Stage cannot produce (the permit path unknown, no blank anywhere)
+// still asks a person and names the input; a file the client supplies still shows as missing; the
+// submit gate's own hold is unchanged.
+// #580 (Helm triage 2026-12-05) SUPERSEDES the "error row" half of that, deliberately: such a form is
+// said as a WARNING row, a to-do on the approval sheet, never severity error (a plan-review hold); it
+// still names the switch, the source, the blank or the permit path. Approve & auto-submit refuses while
+// it is open (keelixFormTodos.test.ts); the client's own file is still an error row.
 //
 //   npx tsx backend/test/stagingFilledFormsNotMissing.test.ts
 import "./_isolate"; // FIRST: temp cwd so filled/ docs/ never land in the repo's backend/data
@@ -100,19 +104,21 @@ const gateOf = (pid: string) => {
 // A city that uses the Oregon state checklist and no shipped profile (made-up name).
 const CITY = "Brookfield";
 
-console.log("MUST-EXCLUDE — downloads switched off: a form with a known free source is still an error row someone acts on");
+console.log("MUST-EXCLUDE — downloads switched off: a form with a known free source is still a row someone acts on (#580: a to-do, never an error)");
 process.env.DOCUMENT_FETCH = "off";
 const pidChecklist = await planSetOnlyJob(CITY, true);
 await check("the job resolved the PRESCRIPTIVE path (the checklist is that path's form)", () => {
   assert.equal(resolvePermitPath(repo.getProjectDetail(db, pidChecklist).project).path, "prescriptive");
 });
-await check("plan set only, downloads off: the state checklist is a warning/error row naming the switch and its source", () => {
+await check("plan set only, downloads off: the state checklist is a warning row (#580: an approval-sheet to-do) naming the switch and its source", () => {
   const r = rowOf(qcDocRows(pidChecklist), "docs.solar_checklist");
   assert.equal(r.qc_status, "warning", r.message);
-  assert.equal(r.severity, "error");
-  assert.match(r.message, /form downloads are switched off on this server: turn them on or attach it/);
+  assert.equal(r.severity, "warning");
+  assert.match(r.message, /a to-do on the approval sheet, not a plan-review hold/);
+  assert.match(r.message, /form downloads are switched off on this server/);
+  assert.match(r.message, /Turn form downloads on for this server .* or attach the filled form/);
   assert.match(r.message, /oregon\.gov\/bcd\/Formslibrary\/5952\.pdf/);
-  assert.match(r.message, /Staging will refuse without it/);
+  assert.match(r.message, /Stage stops and names it if it still cannot produce it/);
   assert.doesNotMatch(r.message, /filled at staging/);
 });
 await check("downloads off: the checklist still counts as owed (no 'every document is attached' pass row)", () => {
@@ -159,11 +165,11 @@ await check("building and electrical applications: pass rows, nothing to attach"
 
 console.log("MUST-EXCLUDE — an AHJ's own curated application with downloads off (Coos Bay electrical seed)");
 const pidCoos = await planSetOnlyJob("Coos Bay", true);
-await check("electrical application: an error row naming the switch and its source", () => {
+await check("electrical application: a warning row (#580: an approval-sheet to-do) naming the switch and its source", () => {
   const r = rowOf(qcDocRows(pidCoos), "docs.electrical_application");
   assert.equal(r.qc_status, "warning", r.message);
-  assert.equal(r.severity, "error");
-  assert.match(r.message, /switched off on this server: turn them on or attach it \(Stage downloads it from https:\/\//);
+  assert.equal(r.severity, "warning");
+  assert.match(r.message, /switched off on this server \(Stage downloads it from https:\/\/.*Turn form downloads on for this server/);
 });
 await check("downloads on: the same electrical application is a pass row, not an error", () => {
   delete process.env.DOCUMENT_FETCH;
@@ -174,19 +180,21 @@ await check("downloads on: the same electrical application is a pass row, not an
 });
 
 console.log("MUST-EXCLUDE — a form Stage cannot produce still asks a person, naming the input");
-await check("Coos Bay, no free building-application source and no research: an error naming the missing blank", () => {
+await check("Coos Bay, no free building-application source and no research: a warning (#580: a to-do) naming the missing blank and how to get it", () => {
   const r = rowOf(qcDocRows(pidCoos), "docs.building_application");
   assert.equal(r.qc_status, "warning");
-  assert.equal(r.severity, "error");
+  assert.equal(r.severity, "warning");
   assert.match(r.message, /cannot yet\. Missing: a fillable blank/);
+  assert.match(r.message, /Find the official form \(App Docs → Find missing official forms\) or upload the blank\./);
 });
 const pidUnknown = await planSetOnlyJob("Coos Bay", false);
 await check("the permit path unknown (needed to pick the forms): the electrical application still asks, naming the permit path", () => {
   assert.equal(resolvePermitPath(repo.getProjectDetail(db, pidUnknown).project).path, "unknown");
   const r = rowOf(qcDocRows(pidUnknown), "docs.electrical_application");
   assert.equal(r.qc_status, "warning");
-  assert.equal(r.severity, "error");
+  assert.equal(r.severity, "warning");
   assert.match(r.message, /Missing: the permit path/);
+  assert.match(r.message, /Set the permit path \(Manual entry → Permit path\)/);
   const { g } = gateOf(pidUnknown);
   // #510 S1: a to-do (keelixForms), not owed; the hold still names the input.
   assert.equal(g.formHolds.get(g.keelixForms.find((d) => d.docType === "electrical_application")!)?.kind, "path_unknown");

@@ -15,8 +15,8 @@ import { fieldAliases, parserField } from "./normalize";
 import { logger } from "./logger";
 import { PARSE_WITHHELD_ISSUE_TYPE } from "./parseReview";
 import { syncWithheldReadingItems } from "./withheldReadings";
-import { documentInventory, owedMissingDocuments, requiredListCheck, sheetContentGaps } from "./requiredDocuments";
-import { startedAtLabel } from "./formAcquisitionPlan";
+import { documentInventory, keelixFormGapWords, owedMissingDocuments, requiredListCheck, sheetContentGaps } from "./requiredDocuments";
+import { formDeadLinks, startedAtLabel } from "./formAcquisitionPlan";
 import { planSetTextForProject, shippedPlanSetOutlinedPages } from "./projectDocuments";
 import { scorePage } from "./docSplitter";
 import { capturedDisconnectPart, planTextNamesAcDisconnect } from "./acDisconnectIntake";
@@ -690,9 +690,30 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
       // lands, naming the input: form downloads switched off on this server (Stage cannot fetch it, so
       // staging will stop on it: turn them on or attach it), the permit path, or a blank. It counts
       // in clientOwed like any owed file. The gate's own hold is unchanged (owedMissingDocuments).
+      //
+      // #580 (Helm triage 2026-12-05): A FORM KEELIX FILLS THAT STAGE CANNOT PRODUCE NOW is a to-do on
+      // the approval sheet, never a QC error and never a plan-review hold: missing it is a gap in
+      // Keelix's paperwork, not a defect in the plan set (the accuracy re-score found the three forms
+      // holding 28 of 36 held plan sets the agencies approved first time). It is still said here, as a
+      // warning on the day the plan set lands, naming why and what a person does, in the sheet's own
+      // words (keelixFormGapWords). Approve & auto-submit refuses while it is open, and Stage still
+      // stops and names it after its own fill. A form type the policy table does not put in the to-do
+      // lane is said as before, and a file a person supplies (`owed`) is unchanged.
+      const formDeadLinkUrls = gateDocs.keelixForms.length ? formDeadLinks(db, qcProject) : [];
       for (const d of [...gateDocs.owed, ...gateDocs.keelixForms]) {
         const hold = gateDocs.formHolds.get(d);
         warningCount += 1;
+        if (hold && todoRowFor(`docs.${d.docType}`)) {
+          const words = keelixFormGapWords(d, hold, formDeadLinkUrls);
+          db.run(
+            `INSERT INTO qc_results (id, project_id, qc_status, rule_id, rule_name, message, severity, created_at)
+             VALUES (?, ?, 'warning', ?, 'Required document', ?, 'warning', ?)`,
+            [id(), projectId, `docs.${d.docType}`,
+              `${d.label}${where}: a to-do on the approval sheet, not a plan-review hold. ${words.reason} ${String(d.why || "")} ${words.action} Approve & auto-submit refuses until it is resolved, and Stage stops and names it if it still cannot produce it.`.replace(/\s+/g, " ").trim(),
+              createdAt],
+          );
+          continue;
+        }
         if (hold?.kind === "downloads_off") {
           say("warning", "error", d.docType, d.label,
             `Keelix fills this at staging, but form downloads are switched off on this server: turn them on or attach it${hold.sourceUrl ? ` (Stage downloads it from ${hold.sourceUrl})` : ""}. ${String(d.why || "")} Staging will refuse without it.`.replace(/\s+/g, " "));
