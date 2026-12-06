@@ -171,6 +171,7 @@ import {
   getReviewerReport,
   getReviewerReportWithVision,
   getReviewerReportHtml,
+  reviewerReportHistory,
   readStageResults,
   humanVerify,
   suggestReviewValues,
@@ -2136,7 +2137,19 @@ app.get("/api/projects/:id/llm-usage", (req, res) => {
 app.get("/api/projects/:id/field-history", (req, res) => {
   const exists = db.get<{ id: string }>("SELECT id FROM projects WHERE id = ?", [String(req.params.id)]);
   if (!exists) throw new HttpError(404, "Project not found.");
-  res.json({ fields: projectFieldHistory(db, String(req.params.id)) });
+  const fields = projectFieldHistory(db, String(req.params.id));
+  // WHICH FILE EACH READING CAME FROM (#483): the history names documents by id; their file names are
+  // read from the job's own documents here (a document since deleted has no name to show).
+  const cited = new Set(fields.flatMap((f) => f.changes.map((c) => c.documentId)).filter(Boolean) as string[]);
+  const documents = Object.fromEntries(listProjectDocuments(db, String(req.params.id)).filter((d) => cited.has(d.id)).map((d) => [d.id, d.originalFilename]));
+  res.json({ fields, documents });
+});
+// Every recorded run of the plan review on this job, each with the plan set it was made from (#483).
+// Reads only. Under /api/projects/:id, so the project scope guard applies.
+app.get("/api/projects/:id/reviewer-report/history", (req, res) => {
+  const exists = db.get<{ id: string }>("SELECT id FROM projects WHERE id = ?", [String(req.params.id)]);
+  if (!exists) throw new HttpError(404, "Project not found.");
+  res.json({ reviews: reviewerReportHistory(db, String(req.params.id)) });
 });
 
 app.get("/api/projects/:id/historical-failures", (req, res) => {
