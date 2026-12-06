@@ -15,11 +15,15 @@
 // locality's own .us host and the quote is in the bytes, so only the words decide.
 //
 //   (F1..F30) MUST-EXCLUDE, quote alone: the review's phrasings, plus wording no list names (F30).
+//   (F32..F41) MUST-EXCLUDE: affirming wording with a condition before it, a negation after it, or a
+//             question ("If approved by voters, the City adopts...", "...the City adopts the 2023 NEC
+//             failed.", "in effect in Portland, not in Harrowgate", "Has the City adopted...?").
 //   (P1..P5)  MUST-EXCLUDE, page around the quote: a negating sentence, a "Draft Ordinance" label, a
 //             "PROPOSED CODE CHANGES." heading sentence, a heading line above, a status cell after.
 //   (A1..A8)  MUST-PASS: enforces, currently adopted, became effective, adopted effective <date>,
 //             as amended is adopted, applies to permits, shall comply, and a quote whose page sentence
 //             is the same affirming sentence under an ordinary heading.
+//   (A9)      MUST-PASS: the affirming sentence wraps across a line break on the page.
 //
 //   npx tsx backend/test/editionFailClosed.test.ts
 import assert from "node:assert/strict";
@@ -86,6 +90,20 @@ check("(F31) MUST-EXCLUDE: the refusal for wording no list names says nothing af
   assert.match(landQuote("A task force is studying the 2023 NEC.").reasons.join(" | "), /does not say NEC 2023 is adopted or in force/);
 });
 
+const TAKEN_BACK = [
+  "If approved by voters, the City adopts the 2023 NEC.",
+  "Once the state acts, the 2023 NEC applies in Harrowgate.",
+  "Subject to Council approval, the City adopts the 2023 NEC.",
+  "The motion that the City adopts the 2023 NEC failed.",
+  "The ordinance by which the City adopts the 2023 NEC did not pass.",
+  "The 2023 NEC is in effect in Portland, not in Harrowgate.",
+  "Has the City adopted the 2023 NEC?",
+  "Is the 2023 NEC in effect? Please call the building office during business hours to ask.",
+  "Contingent on state approval, the 2023 NEC is in effect.",
+  "Should the state act, the City adopts the 2023 NEC.",
+];
+TAKEN_BACK.forEach((q, i) => check(`(F${i + 32}) MUST-EXCLUDE: ${JSON.stringify(q)}`, () => seeded(landQuote(q))));
+
 // ── (P) the page around the quote says it is not in force: seeded ──────────────────────────────────
 check("(P1) MUST-EXCLUDE: page \"Council has not yet decided whether the City adopts the 2023 NEC.\", quote its tail", () => {
   const l = landOnPage("<p>Council has not yet decided whether the City adopts the 2023 NEC.</p>", "the City adopts the 2023 NEC.");
@@ -118,6 +136,10 @@ const MUST_PASS = [
 MUST_PASS.forEach((q, i) => check(`(A${i + 1}) MUST-PASS: ${JSON.stringify(q)}`, () => official(landQuote(q))));
 check("(A8) MUST-PASS: the affirming sentence under an ordinary heading line, quoted as a fragment", () => {
   official(landOnPage("<h2>Adopted codes</h2>\n<p>Effective January 1, 2024, the City adopts the 2023 NEC with local amendments.</p>", "the City adopts the 2023 NEC"));
+});
+
+check("(A9) MUST-PASS: the affirming sentence wraps across a line break on the page; the quote is the collapsed text", () => {
+  official(landOnPage("<p>Building Division.</p>\n<p>Effective January 1, 2024, the City adopts the\n2023 National Electrical Code with local amendments.</p>", "the City adopts the 2023 National Electrical Code"));
 });
 
 console.log(`\neditionFailClosed: ${passed}/${passed + failures} passed`);

@@ -209,6 +209,11 @@ const UNTIL_WORD = /\b(?:until|till|through|thru)\b/gi;
  * past "enforced" / "applied" and "takes / goes into effect" are not here: everything else is seeded.
  */
 const AFFIRMS = /\b(?:hereby\s+)?adopt(?:s|ed)\b|\benforces\b|\b(?:is|are|was|were|been|being|currently)\s+enforced\b|\bin\s+(?:effect|force)\b|\bbecame\s+effective\b|\btook\s+effect\b|\b(?:is|are)\s+(?:now\s+)?(?:effective|applicable|in\s+use)\b|\bapplies\b|\bgoverns\b|\b(?:shall|must)\s+(?:comply|conform|meet|be\s+(?:designed|installed|constructed|built|in\s+accordance))\b|\bsupersed(?:es|ing)\s+(?:all\s+|any\s+)?(?:prior|previous|earlier|older|former)\s+(?:editions?|versions?|codes?|adoptions?)\b/gi;
+/** Anywhere in the sentence that names the edition, wording that takes an affirmation back or makes it
+ *  conditional. Over-refusal is the safe side: such a sentence lands seeded for a person to read. */
+const SENTENCE_UNDONE = /\b(?:not|never|nor|neither)\b|n['’]t\b|\bno\b(?!\.?\s*\d)|\bfail(?:s|ed|ure)?\b|\b(?:if|unless|once|whether|should|upon|when|whenever|provided\s+that|providing\s+that|subject\s+to|contingent|conditional\w*|conditioned)\b/i;
+/** "not effective until <date>": blanked only when that date is the edition's recorded effective date. */
+const NOT_UNTIL = /\bnot\s+(?:be\s+)?(?:effective|in\s+(?:effect|force)|enforced)\s+(?:until|before)\b/gi;
 /** "effective <full date>": affirming wording when the date is stated right after it. */
 const EFFECTIVE_LEAD = /\beffective\s+(?:on\s+|as\s+of\s+|from\s+|beginning\s+)?$/i;
 /** Wording before an affirming word in its clause that takes the affirmation back: a negation, a
@@ -294,6 +299,13 @@ export function editionQuoteAffirms(quote: string, entry: EditionNamed & Partial
       if (!y && /^thr/i.test(u[0])) continue; // "through the portal", "adopted through Ordinance 12"
       return { affirms: false, reason: `the quote says ${label} applies only until ${y || "an event"} ("${u[0]}${after.slice(0, 30).trimEnd()}")` };
     }
+    // A NEGATION, CONDITION OR QUESTION ANYWHERE in the sentence (#594 review round 3): "If approved by
+    // voters, the City adopts...", "The motion that the City adopts ... failed", "in effect in Portland,
+    // not in Harrowgate", "Has the City adopted...?". Only plain affirming wording lands official; a
+    // stated "not effective until <date>" is blanked only when that date is the recorded effective date.
+    const scan = eff && quoteNamesDate(raw, eff) ? words.replace(NOT_UNTIL, (w) => " ".repeat(w.length)) : words;
+    const undone = SENTENCE_UNDONE.exec(scan) ?? /\?/.exec(scan);
+    if (undone) return { affirms: false, reason: `the quote's sentence for ${label} carries a negation, condition or question ("${undone[0].trim()}"): only plain affirming wording lands official` };
     // FAIL-CLOSED (#594 review round 3): the sentence (with the line before a bare item) must AFFIRM
     // the adoption in present or past wording; a recorded effective date stated with "takes effect"
     // counts. Anything else is seeded.
