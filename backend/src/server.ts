@@ -999,7 +999,10 @@ app.post("/api/projects/:id/filled-forms/:formId/verify-vision", asyncHandler(as
   }
   if (!intended.length) throw new HttpError(422, "Nothing to verify: no filled values could be read from this form.");
   const { createLLMProvider } = await import("./llm");
-  try { res.json(await verifyFilledForm(createLLMProvider(), filled, intended)); }
+  // #622: the project's own values (saved and printed in its stored texts) are painted over on every
+  // page image; unreadable → nothing is sent.
+  const { projectSecretValuesById } = await import("./projectSecrets");
+  try { res.json(await verifyFilledForm(createLLMProvider(), filled, intended, { secrets: projectSecretValuesById(db, projectId) })); }
   catch (err) { throw normalizeLlmError(err); }
 }));
 

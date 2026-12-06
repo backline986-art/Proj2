@@ -178,10 +178,14 @@ export async function intendedFromOverlay(blank: Uint8Array, filled: Uint8Array)
 }
 
 /** The printed words of each page that make it a page not to send (rule 2). */
-function sensitivePages(items: LabelItem[]): Map<number, string> {
+function sensitivePages(items: ReadonlyArray<Pick<LabelItem, "page" | "str">>): Map<number, string> {
   const out = new Map<number, string>();
   for (const i of items) {
-    if (!out.has(i.page) && isSecretLikeFieldName(i.str)) out.set(i.page, i.str.trim().slice(0, 60));
+    if (!out.has(i.page) && isSecretLikeFieldName(i.str)) {
+      // A caption is quoted; a value (it may carry the number) is named by its kind only.
+      const quote = i.str.trim().slice(0, 60);
+      out.set(i.page, /\d/.test(quote) ? `${[...printedSecretLabelKinds(i.str)].join(" / ") || "secret field"} label` : quote);
+    }
   }
   // #622: the page's text as one line, through the one shared predicate for a printed account /
   // meter / utility-id label (METER #, ACCT: A1234-…, PREMISE ID…), which a word-by-word field-name
@@ -205,19 +209,36 @@ export async function verifyFilledForm(
   llm: Pick<LLMProvider, "visionExtract">,
   filled: Uint8Array,
   intended: IntendedValue[],
-  opts: { provider?: string } = {},
+  /** `secrets`: the project's own account / meter values (projectSecretValuesById), painted over on
+   *  every page image (rule 2); null = they could not be read, so nothing is sent. Omitted (the
+   *  stateless tool, no project) = none known; the printed-label screen still applies. */
+  opts: { provider?: string; secrets?: readonly string[] | null } = {},
 ): Promise<FillVerifyReport> {
   const report: FillVerifyReport = { provider: opts.provider ?? "", calls: 0, checkedPages: [], skippedPages: [], rows: [], unexpected: [] };
   const pages = [...new Set(intended.filter((r) => r.value.trim()).map((r) => r.page))].sort((a, b) => a - b);
   if (!pages.length) return report;
+  if (opts.secrets === null) {
+    for (const page of pages) {
+      report.skippedPages.push({ page, reason: "not sent: the project's account and meter numbers could not be read (rule 2)" });
+      report.rows.push(...intended.filter((r) => r.page === page).map((w): FillReadRow => ({ page, label: w.label, intended: w.value, read: "", readUnder: "", verdict: "not checked" })));
+    }
+    return report;
+  }
   const items = await extractLabels(filled);
-  const secret = sensitivePages(items);
   let flat = filled;
   try {
     const doc = await PDFDocument.load(filled, { ignoreEncryption: true });
     if (doc.getForm().getFields().length) { doc.getForm().flatten(); flat = await doc.save(); }
   } catch { /* render as it is: an overlay fill already shows its values */ }
-  const pdf = await openPdfForVisionRender(flat);
+  // #622: the screen reads what the page will SHOW — its printed captions, the values flattened into
+  // it, and each intended value with its label — so a value that prints "UTILITY METER #…" in a
+  // free-text field withholds its page as a caption would.
+  let flatItems: Array<Pick<LabelItem, "page" | "str">> = [];
+  if (flat !== filled) {
+    try { flatItems = await extractLabels(flat); } catch { flatItems = []; }
+  }
+  const secret = sensitivePages([...items, ...flatItems, ...intended.map((r) => ({ page: r.page, str: `${r.label} ${r.value}` }))]);
+  const pdf = await openPdfForVisionRender(flat, { secrets: opts.secrets ?? [] });
   try {
     for (const page of pages) {
       const want = intended.filter((r) => r.page === page);
