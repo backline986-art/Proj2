@@ -1,5 +1,6 @@
 import type { AppDb } from "./db";
 import { BILL_FIELDS, billFieldReadOnPlan, billFieldStanding, customerBillOnFile, isBillField, waitingOnBillMessage, type BillFieldStanding } from "./billFields";
+import { conflictingReadingsMessage, openBillFieldConflicts } from "./billFieldReadings";
 import { officialSourceWords, sourceHostOf } from "../../shared/src/officialSource";
 import { cecListing, cecTableCount, inverterSettingsByStandingAnswer, jobInverterForCec, jobInverterUl1741Sb, type CecUl1741SbAnswer } from "./cecEquipment";
 import { evaluateBaselineRules } from "./baselineRules";
@@ -245,6 +246,14 @@ export { AHJ_NEAR_MISS_ISSUE_TYPE };
 
 /** A utility bill or a meter photo is on file for this project (billFields.ts, the one reader). */
 export { customerBillOnFile };
+
+/** The documents that print two different values for this bill field while it is still blank
+ *  (billFieldReadings.openBillFieldConflicts, #423): presence and the documents' names only, never a
+ *  reading. null = no open disagreement (or the store could not be read: today's words stand). */
+function billConflictSources(ctx: QcContext, field: string): string[] | null {
+  if (!isBillField(field)) return null;
+  try { return openBillFieldConflicts(ctx.db, ctx.projectId)[field] ?? null; } catch { return null; }
+}
 
 /** The bill field's standing through the one predicate (billFields.billFieldStanding). */
 function billStanding(check: Check, value: string, ctx: QcContext): BillFieldStanding | null {
@@ -529,6 +538,10 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
 
       const standing = raw === "warning" && check.severity === "blocker" ? billStanding(check, "", ctx) : null;
       const waitingOnBill = standing?.state === "waiting_on_bill";
+      // THE DOCUMENTS PRINT TWO DIFFERENT NUMBERS (#423): the same verdict and severity as before (this
+      // changes the words, never the gating), but the item says so and names the documents, instead of
+      // "enter the meter number" as if nothing had been read. Both readings are on the item for staff.
+      const conflictSources = qcStatus !== "pass" ? billConflictSources(ctx, check.fieldName) : null;
       // critical.ahj warning = the near-miss question (statusFor returns "warning" for ahj on nothing else).
       const ahjNearMiss = check.fieldName === "ahj" && raw === "warning" ? ctx.ahjNearMiss : null;
       const message = qcStatus === "pass"
@@ -536,6 +549,7 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
           ? "Permit path: standard structural review — this jurisdiction files one building application, so there is no path choice to confirm."
           : pvKind && isTapInterconnection(pvKind) ? `PV output overcurrent device present (${pvOcpdDescription(pvKind)}).`
             : `${check.ruleName} present.`)
+        : conflictSources && isBillField(check.fieldName) ? conflictingReadingsMessage(check.fieldName, conflictSources, waitingOnBill)
         : standing?.state === "waiting_on_bill" && isBillField(check.fieldName) ? waitingOnBillMessage(check.fieldName, standing.readOnPlan)
           : ahjNearMiss ? ahjNearMissMessage(ctx.ahj, ctx.city, ctx.state, ahjNearMiss)
             : pvStated && pvKind ? pvOcpdStatedMessage(pvStated, pvKind)

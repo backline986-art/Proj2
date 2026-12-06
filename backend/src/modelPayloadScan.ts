@@ -55,6 +55,7 @@ import { currentLlmContext, llmCallStoreDb } from "./llmAccounting";
 import { logger } from "./logger";
 import { taskForLabel } from "./modelRouting";
 import { isPlannerSecretKey } from "./projectSecrets";
+import { storedBillFieldReadingsByKind } from "./billFieldReadings";
 
 export const REDACTED = "[redacted]";
 export const MODEL_PAYLOAD_AUDIT_ACTION = "model_payload_redacted";
@@ -181,6 +182,10 @@ function contextKnownSecrets(): KnownSecret[] {
         let parserSnapshot: unknown = {};
         try { parserSnapshot = row.parser_json ? JSON.parse(row.parser_json) : {}; } catch { parserSnapshot = {}; }
         out.push(...projectKnownSecrets({ accountNumber: row.account_number, meterNumber: row.meter_number, parserSnapshot }));
+        // The account / meter readings the documents DISAGREED on (#423): the parse saved neither, so
+        // nothing on the row names them. Kept for staff in their own table; known here so a reading
+        // printed in any model-bound text is redacted like the job's own number.
+        for (const r of storedBillFieldReadingsByKind(db, ctx.projectId)) out.push(r);
         if (row.client_id) clientIds = [row.client_id];
       }
     } else if (ctx.orgId) {

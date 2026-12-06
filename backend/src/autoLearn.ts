@@ -28,7 +28,7 @@ import type { AppDb } from "./db";
 import type { InfoPageIncident, LearnTargetRecordType, PortalRecipe, ProjectRecord, RecipeStep } from "../../shared/src/types";
 import { FINAL_SUBMIT_GATE_SENTENCE, redactSecretValues } from "../../shared/src/portalSafety";
 import { INFO_PAGE_PASS_EXPIRED, infoPageJobValues } from "../../shared/src/infoPagePass";
-import { isPlannerSecretKey, projectSecretValues } from "./projectSecrets";
+import { isPlannerSecretKey, projectSecretValues, projectSecretValuesWithReadings } from "./projectSecrets";
 import { perJobAnswerKeyFor, perJobControlOfField } from "../../shared/src/perJobQuestions";
 import { parseHasBattery } from "../../shared/src/batteryControls";
 import { recipeSequenceProblems, recipeSequenceSentence } from "../../shared/src/recipeSequence";
@@ -780,7 +780,8 @@ export function buildPortalPlanner(
   // (c) EMBEDDED filter — the last pass over everything the planner will send: a secret
   //     inside ANY field's text (the design digest above all; a description or note that
   //     quotes the meter) is redacted in place. The digest redacts at its source too.
-  const allSecrets = [...secretValues, ...projectSecretValues(project)];
+  // (#423: with the readings the documents disagreed on, which the project row does not hold.)
+  const allSecrets = [...secretValues, ...projectSecretValuesWithReadings(db, project)];
   for (const [k, v] of Object.entries(projectFields)) {
     if (typeof v === "string" && v) projectFields[k] = redactSecretValues(v, allSecrets);
   }

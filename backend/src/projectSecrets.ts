@@ -4,6 +4,7 @@
 // Playwright / llm / portalRecipes graph into every reader and made an import cycle (#260 review).
 import type { ProjectRecord } from "../../shared/src/types";
 import type { AppDb } from "./db";
+import { storedBillFieldReadingValues } from "./billFieldReadings";
 
 // Which parser/field keys hold a secret. ONE predicate for the planner's key filter and for
 // collecting the values to redact from free text. Who HOLDS the account (ubAccountHolder*) is
@@ -31,15 +32,29 @@ export function projectSecretValues(project: Pick<ProjectRecord, "accountNumber"
   return [...out];
 }
 
-/** The same values read straight off the project row, for a caller that holds only the id.
- *  null when the row or its parser snapshot cannot be read — the caller fails closed. */
+/** projectSecretValues PLUS the account / meter readings the documents disagreed on (billFieldReadings,
+ *  #423), for a caller that holds the project and the db: the planner's embedded filter, the staging
+ *  captures, a shared rule row. A failed read of the readings adds none (the model door's scan reads
+ *  them again, modelPayloadScan.contextKnownSecrets). */
+export function projectSecretValuesWithReadings(db: AppDb, project: Pick<ProjectRecord, "id" | "accountNumber" | "meterNumber" | "parserSnapshot">): string[] {
+  const own = projectSecretValues(project);
+  let readings: string[] = [];
+  try { readings = storedBillFieldReadingValues(db, project.id); } catch { readings = []; }
+  return [...new Set([...own, ...readings])];
+}
+
+/** The same values read straight off the project row, for a caller that holds only the id, PLUS every
+ *  account / meter reading the documents disagreed on (billFieldReadings, #423): the parse saved
+ *  neither, so nothing on the row names them, and a value-keyed scrub needs the value.
+ *  null when the row, its parser snapshot or the readings cannot be read — the caller fails closed. */
 export function projectSecretValuesById(db: AppDb, projectId: string): string[] | null {
   try {
     const row = db.get<{ account_number: string; meter_number: string; parser_json: string }>(
       "SELECT account_number, meter_number, parser_json FROM projects WHERE id = ?", [projectId]);
     if (!row) return null;
     const parserSnapshot = row.parser_json ? JSON.parse(row.parser_json) : {};
-    return projectSecretValues({ accountNumber: row.account_number, meterNumber: row.meter_number, parserSnapshot });
+    const own = projectSecretValues({ accountNumber: row.account_number, meterNumber: row.meter_number, parserSnapshot });
+    return [...new Set([...own, ...storedBillFieldReadingValues(db, projectId)])];
   } catch {
     return null;
   }

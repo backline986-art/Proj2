@@ -118,6 +118,7 @@ import { buildAuthUrl, exchangeCodeForTokens, gmailStatus, pollGmail } from "./g
 import { imapStatus, pollImap, upsertImapSource } from "./emailPoller";
 import { projectFieldHistory } from "./fieldHistory";
 import { answerPortalQuestions, createIntakeRequest, getIntakeRequestPublic, submitIntakeRequest, portalQuestionStatus } from "./intakeRequests";
+import { billFieldReadingsForStaff } from "./billFieldReadings";
 import { createCredentialRequest, getCredentialRequestPublic, listCredentialRequests, submitCredentialRequest } from "./credentialRequests";
 import {
   addOnboardingFile, decideOnboardingProposals, getOnboardingFile, getOnboardingPublic, listOnboardingProposals, mintOnboardingLink,
@@ -1206,6 +1207,16 @@ app.post("/api/projects/:id/intake-request", asyncHandler(async (req, res) => {
 // "N portal questions unanswered" blocker chip next to the readiness indicators.
 app.get("/api/projects/:id/portal-questions", asyncHandler(async (req, res) => {
   res.json(await portalQuestionStatus(db, String(req.params.id)));
+}));
+
+// THE ACCOUNT / METER READINGS THE DOCUMENTS DISAGREE ON, FOR STAFF (#423, billFieldReadings.ts). The
+// Human Review card on the field fetches them so a person sees both numbers, each with where it was
+// read, and picks one (the pick is the ordinary /human-verify edit). Only open disagreements (the
+// field still blank). Under /api/projects/:id, so the project scope guard applies (another org's
+// project is a 404). Values are in the body only: never logged, never cached by the browser.
+app.get("/api/projects/:id/bill-field-readings", asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json({ conflicts: billFieldReadingsForStaff(db, String(req.params.id)) });
 }));
 
 // The parser page is the intake surface: answers posted here get the SAME rigid validation

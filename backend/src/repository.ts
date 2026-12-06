@@ -147,7 +147,7 @@ import { nemTrackDropFor } from "./utilityStorageModes";
 import { nemFiledWithPermit } from "./utilityFilingLookup";
 import { recordStagedReview, supersedeStagedReviews, takeStagedReviewCapture } from "./stagedReviews";
 import { saveSubmissionConfirmation } from "./submissionConfirmation";
-import { projectSecretValues, projectSecretValuesById } from "./projectSecrets";
+import { projectSecretValues, projectSecretValuesById, projectSecretValuesWithReadings } from "./projectSecrets";
 import { lastUnreadableByTarget, scrubUnreadableReason, UNREADABLE_AUDIT_ACTION } from "./lastUnreadable";
 import { earliestSubmittedAt, recordTimelineSample, trackForTarget } from "./timelineSamples";
 import { agencyStatedReviewTime, turnaroundForProfiles, turnaroundStaffLine } from "./agencyEstimate";
@@ -205,6 +205,7 @@ import { planSetImageDisconnectRead as planSetImageDisconnectReadOf, sealPageRea
 import { jobInverterUl1741Sb } from "./cecEquipment";
 import { AHJ_NEAR_MISS_ISSUE_TYPE, checksForScope, customerBillOnFile, isDataGapReviewField, runQcForProject, WAITING_ON_BILL_ISSUE_TYPE, type QcRunOptions } from "./qc";
 import { billFieldStanding } from "./billFields";
+import { openBillFieldConflicts } from "./billFieldReadings";
 import { resolveJobScope } from "./jobScope";
 import { loadStoredTemplates, formAllowedForPath } from "./ahjForms";
 import { acknowledgementItems, acknowledgementProblems, learnedCauseItem, planSetBinding, readAcknowledgements, todoItems, todoProblems, unverifiedFormMappings } from "./approvalReviewItems";
@@ -345,11 +346,15 @@ export function buildReviewerReportFor(db: AppDb, project: ProjectRecord): Revie
   // with none on file is a wait for the utility filing, not a blocker — the one reader QC and the gate use.
   let billOnFile: boolean | undefined;
   try { billOnFile = customerBillOnFile(db, project.id); } catch { billOnFile = undefined; }
+  // The account / meter readings the documents DISAGREE on, still unpicked (#423): presence and the
+  // documents' names only. A failed read is no answer, which words the finding as before.
+  let billFieldConflicts: ReturnType<typeof openBillFieldConflicts> | undefined;
+  try { billFieldConflicts = openBillFieldConflicts(db, project.id, project); } catch { billFieldConflicts = undefined; }
   // What the image read of the job's stored plan set saw in each page's seal block (#488). A failed
   // read is no read, which says nothing.
   let sealPageReads: ReturnType<typeof sealPageReadsOf> = {};
   try { sealPageReads = sealPageReadsOf(db, project.id); } catch { sealPageReads = {}; }
-  return buildReviewerReport(project, { sealPageReads, billOnFile, planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), layoutDocumentTexts: readingOrderTextsForReview(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction, filedAt });
+  return buildReviewerReport(project, { sealPageReads, billOnFile, billFieldConflicts, planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), layoutDocumentTexts: readingOrderTextsForReview(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction, filedAt });
 }
 
 // WHAT HOLDS THIS FILING: ONE ANSWER (#214). The text report with the cached vision verdicts folded
@@ -1830,6 +1835,8 @@ export function deleteProject(db: AppDb, projectId: string, deletedBy = "dashboa
     deleteProjectInfoPages(db, projectId);
     db.run("DELETE FROM submissions WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM human_review_items WHERE project_id = ?", [projectId]);
+    // The account / meter readings the documents disagreed on (migration v103, #423) carry the same FK.
+    db.run("DELETE FROM bill_field_readings WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM corrections WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM qc_results WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM extracted_fields WHERE project_id = ?", [projectId]);
@@ -12027,7 +12034,7 @@ export async function prepareSubmission(
       // STAGED_REVIEW_WALK=0 turns the walk off (the Stage then runs exactly as before #436): it is a
       // second tab GETting each step page of a live draft, so an operator can stop it without a deploy.
       const stagedReview = track === "nem" && !resolvedAutoSubmit && process.env.STAGED_REVIEW_WALK !== "0"
-        ? { secrets: projectSecretValues(stagedProject) }
+        ? { secrets: projectSecretValuesWithReadings(db, stagedProject) }
         : null;
       if (stagedReview) stagedReviewFor = { recipeId: recipe.id, stepsSignature: replayStepsSig };
       // #340 — THIS REPLAY CAN BE STOPPED: a person's cancel (POST /api/portal-runs/:id/cancel) aborts
@@ -12042,8 +12049,8 @@ export async function prepareSubmission(
         ? openRunFixCapture(db, {
             runId, projectId, recipeId: recipe.id, recipeVersion: Number(recipe.version ?? 0), stepsSignature: replayStepsSig,
             originalIndex: replayBinding.originalIndex,
-            fields: secretFreeFields(boundValues, projectSecretValues(stagedProject)),
-            secretValues: projectSecretValues(stagedProject),
+            fields: secretFreeFields(boundValues, projectSecretValuesWithReadings(db, stagedProject)),
+            secretValues: projectSecretValuesWithReadings(db, stagedProject),
             accountNumber: stagedProject.accountNumber, meterNumber: stagedProject.meterNumber,
             clientId: portalProject.clientId ?? null,
             permitPath: track === "nem" ? null : resolvePermitPath(portalProject).path,
@@ -12678,7 +12685,7 @@ export async function prepareSubmission(
       if (stagedCapture && stagedReviewFor && track === "nem" && runStatus === "awaiting_human_submit" && !clicked) {
         recordStagedReview(db, {
           runId, projectId, track: "nem", recipeId: stagedReviewFor.recipeId, stepsSignature: stagedReviewFor.stepsSignature,
-          capture: stagedCapture, secrets: projectSecretValues(stagedProject),
+          capture: stagedCapture, secrets: projectSecretValuesWithReadings(db, stagedProject),
         });
       }
 
