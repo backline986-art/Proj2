@@ -152,7 +152,7 @@ function contextKnownSecrets(): { known: KnownSecret[]; stated: Set<string> } {
         // #622: the ids the project's own stored text prints (its documents, its corrections and the
         // portal records they came from) are known values too, so an id printed away from its label
         // in a prompt is still found.
-        out.push(...projectKnownSecrets(project, { texts: projectStoredTexts(db, ctx.projectId) }));
+        out.push(...projectKnownSecrets(project, { texts: projectStoredTexts(db, ctx.projectId), stored: false }));
         for (const n of statedNonSecretNumbers(project)) stated.add(n);
         if (row.client_id) clientIds = [row.client_id];
       }

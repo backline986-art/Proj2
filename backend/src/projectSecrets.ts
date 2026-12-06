@@ -5,6 +5,7 @@
 import type { ProjectRecord } from "../../shared/src/types";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import type { AppDb } from "./db";
+import { llmCallStoreDb } from "./llmAccounting";
 
 // Which parser/field keys hold a secret. ONE predicate for the planner's key filter and for
 // collecting the values to redact from free text. Who HOLDS the account (ubAccountHolder*) is
@@ -18,10 +19,10 @@ export function isPlannerSecretKey(k: string): boolean {
 /** What the secret list is read from: the saved account/meter, the parser snapshot (its secret keys'
  *  values, and its texts, which may print an id), and the address and zip (numbers the job states,
  *  never read as a printed id). */
-export type SecretSource = { accountNumber?: unknown; meterNumber?: unknown; parserSnapshot?: unknown; projectAddress?: unknown; zip?: unknown };
+export type SecretSource = { id?: unknown; accountNumber?: unknown; meterNumber?: unknown; parserSnapshot?: unknown; projectAddress?: unknown; zip?: unknown };
 
 /** Every known secret on the project, as the values to scrub: projectKnownSecrets without the kinds. */
-export function projectSecretValues(project: SecretSource | null | undefined, opts: { texts?: readonly unknown[] } = {}): string[] {
+export function projectSecretValues(project: SecretSource | null | undefined, opts: KnownSecretOpts = {}): string[] {
   return [...new Set(projectKnownSecrets(project, opts).map((s) => s.value))];
 }
 
@@ -42,7 +43,7 @@ export function projectKnownSecretsById(db: AppDb, projectId: string): KnownSecr
     const parserSnapshot = row.parser_json ? JSON.parse(row.parser_json) : {};
     return projectKnownSecrets(
       { accountNumber: row.account_number, meterNumber: row.meter_number, parserSnapshot, projectAddress: row.project_address, zip: row.zip },
-      { texts: projectStoredTexts(db, projectId) },
+      { texts: projectStoredTexts(db, projectId), stored: false },
     );
   } catch {
     return null;
@@ -119,12 +120,34 @@ export function savedKnownSecrets(project: SecretSource | null | undefined): Kno
  *  whose meter was withheld or never read, or saved as another number than the plan prints, still
  *  holds the printed one here, so every door keyed on these values (the image mask, the planner's
  *  filter, the digest, the emails, the model door's context) finds it. */
-export function projectKnownSecrets(project: SecretSource | null | undefined, opts: { texts?: readonly unknown[] } = {}): KnownSecret[] {
+/** `texts`: more texts the caller read for the project. `stored: false`: the caller already passed the
+ *  project's stored texts (projectKnownSecretsById, the model door) — do not read them again. */
+export type KnownSecretOpts = { texts?: readonly unknown[]; stored?: boolean };
+
+/** THE PROJECT'S STORED TEXTS, read through the process's own database (#622). A builder that holds only
+ *  the project RECORD (the reviewer evidence, the emails, the approval sheet, a spread copy of the
+ *  record) still learns an id that is labelled only in a correction, a portal record or a document and
+ *  quoted bare in a narrative. Keyed by the record's id, so a copy keeps it; a record with no id or no
+ *  row (a preview never saved) has none. A read that fails adds nothing (the record's own values and
+ *  the model door's context read still apply) and says so in the log. */
+function storedTextsFor(project: SecretSource): string[] {
+  const id = typeof project.id === "string" ? project.id : "";
+  const db = id ? llmCallStoreDb() : null;
+  if (!db) return [];
+  try {
+    return projectStoredTexts(db, id);
+  } catch (err) {
+    console.warn(`[project-secrets] stored texts unreadable for project ${id} (rule 2): ${err instanceof Error ? err.message : String(err)}`);
+    return [];
+  }
+}
+
+export function projectKnownSecrets(project: SecretSource | null | undefined, opts: KnownSecretOpts = {}): KnownSecret[] {
   if (!project) return [];
   const out = savedKnownSecrets(project);
   const seen = new Set(out.map((s) => `${s.kind}|${s.value}`));
   const snap = (project.parserSnapshot || {}) as Record<string, unknown>;
-  const texts = [...Object.values(snap).filter((v) => typeof v === "string" && v.length >= 8), ...(opts.texts ?? [])];
+  const texts = [...Object.values(snap).filter((v) => typeof v === "string" && v.length >= 8), ...(opts.texts ?? []), ...(opts.stored === false ? [] : storedTextsFor(project))];
   for (const s of printedSecretValues(texts, statedNonSecretNumbers(project))) {
     const key = `${s.kind}|${s.value}`;
     if (!seen.has(key)) { seen.add(key); out.push(s); }

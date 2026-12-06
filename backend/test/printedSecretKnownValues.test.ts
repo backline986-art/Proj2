@@ -699,14 +699,21 @@ for (const [what, raw] of [
     sitePlanNotesText: `AC DISCONNECT WITHIN 10 FT OF SERVICE ${ID} ON THE SOUTH WALL. ${MUST_NOT_LINE}.`,
     electricalCalcText: `AC DISCONNECT FED FROM SERVICE ${ID}; BACKUP NONE.`,
   } as never).project;
-  addManualCorrection(db, p.id, `CONDITIONS: 1. UTILITY METER # ${ID} MUST BE SHOWN ON SHEET E-1. 2. PROVIDE THE AC DISCONNECT LOCATION.`, "manual");
+  addManualCorrection(db, p.id, `CONDITIONS: 1. UTILITY METER # ${ID} MUST BE SHOWN ON SHEET E-1. 2. PROVIDE THE AC DISCONNECT LOCATION. 3. ${MUST_NOT_LINE}.`, "manual");
   const project = getProjectDetail(db, p.id).project;
-  run("10. setup: the id is a known value through the correction alone", (PS.projectSecretValuesById(db, p.id) ?? []).some((v: string) => digitsOf(v) === digitsOf(ID)) && !(PS.projectSecretValues(project) as string[]).some((v) => digitsOf(v) === digitsOf(ID)), json(PS.projectSecretValuesById(db, p.id)));
+  const recordOnly = PS.projectSecretValues({ ...project, id: undefined }) as string[];
+  run("10. setup: the id is a known value through the correction alone (not through the record's own texts)",
+    (PS.projectSecretValuesById(db, p.id) ?? []).some((v: string) => digitsOf(v) === digitsOf(ID)) && !recordOnly.some((v) => digitsOf(v) === digitsOf(ID)), json(PS.projectSecretValuesById(db, p.id)));
+  run("10. the record reader (and a spread copy of the record) reads the stored texts by the record's id",
+    (PS.projectSecretValues(project) as string[]).some((v) => digitsOf(v) === digitsOf(ID)) && (PS.projectSecretValues({ ...project }) as string[]).some((v) => digitsOf(v) === digitsOf(ID)));
+  run("10. ... and never adopts a must-not number from the correction", !MUST_SURVIVE.some((k) => (PS.projectSecretValues(project) as string[]).some((v) => digitsOf(v) === digitsOf(k) && digitsOf(k).length >= 5)), json(PS.projectSecretValues(project)));
   const { projectFields } = buildPortalPlanner(db, project, { portalType: "accela", scopeType: "ahj" });
   run("10. the planner field map carries no id (builder level)", !carries(json(projectFields), ID), json(projectFields.designNotes ?? "").slice(0, 300));
-  // (The reviewer's evidence text is built from the record alone and can still quote it for staff; every
-  // model-bound use of it — the vision prompt, the model door's context — reads the stored texts.)
-  run("10. the design digest with the stored values carries no id", !carries(designNotesDigest(project, 2000, [], PS.projectSecretValuesById(db, p.id) ?? []), ID), "");
+  run("10. ... and keeps the must-not numbers", MUST_SURVIVE.every((k) => String(projectFields.designNotes ?? "").includes(k)), json(projectFields.designNotes ?? "").slice(0, 300));
+  const evidence = allProjectEvidenceText(project);
+  run("10. the reviewer evidence carries no id (builder level)", !carries(evidence, ID), "");
+  run("10. ... and keeps the must-not numbers", MUST_SURVIVE.every((k) => evidence.includes(k)), "");
+  run("10. the design digest (record only, no db argument) carries no id", !carries(designNotesDigest(project, 2000), ID), "");
   strict(false);
   const from = captured.length;
   await runWithLlmContext({ projectId: p.id }, () => triageCorrection(db, { correctionId: getProjectDetail(db, p.id).corrections[0].id, projectId: p.id, correctionText: getProjectDetail(db, p.id).corrections[0].correctionText }));
