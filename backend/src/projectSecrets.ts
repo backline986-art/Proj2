@@ -165,21 +165,23 @@ export const DOOR_PRINTED_ID_SOURCES: ReadonlyArray<{ kind: PrintedSecretKind; s
 //      "METER NOTES" and "METER IDENTIFICATION" are not field names, and "no" counts only before ".",
 //      ":", "#" or an id ("METER NO CHANGE" is a note). "SA" takes a word qualifier only after a
 //      separator, so the word SAID is not "SA ID".
-//   2. A BARE WORD with an id written right after it ON THE SAME LINE (only spaces and one of
-//      : # . - between): UTILITY METER 5551…, METER - 7771…, ACCT: A1234-…. The id is 5+ digits
-//      (fullwidth counted) with single separators and an optional letter prefix written ON the digits.
-//      A bare word names a thing, not a field, so the number after it must look like an id and like
-//      nothing else a sheet prints there (notAnIdAfterBareWord): never a rating (a unit right after:
-//      240V, 200A, 7.6 kW), a date, a zip (5 digits, or 5+4), a phone number (3-3-4), a year-led
-//      record number (2026-001665), a house number followed by its street, or a number the job itself
-//      states under a non-secret field (its zip, its house number, a phone on it). A plan set's page
-//      text is ONE line per page (pdf.js items joined by spaces), so the shape is what decides there,
-//      not the line break.
+//   2. A WORD with an id written right after it ON THE SAME LINE (only spaces and one of : # . -
+//      between): UTILITY METER 5551…, METER - 7771…, MTR: 12345, ACCT: A1234-…. The id is 5+ digits
+//      (fullwidth counted) with single separators and an optional letter prefix written ON the digits,
+//      never a rating (a unit right after: 240V, 200A, 7.6 kW) or a date.
+//      A ":" or "#" after the word makes it a field label (METER: 12345, ACCOUNT: 123-456-7890): any
+//      id-shaped number counts, whatever else it could be. With only spaces, "." or "-" it is a BARE
+//      word that names a thing, not a field, so the number must look like an id and like nothing else
+//      a sheet prints there (notAnIdAfterBareWord): never a zip (5 digits, or 5+4), a phone number
+//      (3-3-4), a year-led record number (2026-001665), a house number followed by its street, or a
+//      number the job itself states under a non-secret field (its zip, its house number, a phone on
+//      it). A plan set's page text is ONE line per page (pdf.js items joined by spaces), so the shape
+//      is what decides there, not the line break.
 //   3. One of the door's own shapes, so this is never narrower than the door — with one exception:
-//      where the door's label is not a field name (rule 1) but a bare word (ACCOUNT 503-555-0142,
-//      METER:⏎97401, SAID 12345), the number after it passes rule 2's not-an-id test first. The door
-//      still redacts such text as it always has (unchanged until #622 part B); nothing is withheld
-//      for a number that is not an id.
+//      where the door's label is a bare word (no qualifier, no ":" or "#": ACCOUNT 503-555-0142,
+//      SAID 12345), the number after it passes rule 2's not-an-id test first. The door still redacts
+//      such text as it always has (unchanged until #622 part B); nothing is withheld for a number that
+//      is not an id.
 // What it never takes on its own: a rating (METER 200A, MAIN BREAKER 200A, BUS 225A), a zip, a
 // phone number, a permit or record number, an address number, a date, or a note that only names
 // the meter (UTILITY METER ON SOUTH WALL).
@@ -230,20 +232,28 @@ function bareIdFollows(text: string, re: RegExp, stated: ReadonlySet<string>): b
     const rest = text.slice(at, at + 128);
     const id = BARE_ID.exec(rest);
     if (!id) continue;
-    if (notAnIdAfterBareWord(id[0], rest.slice(id[0].length), stated)) continue;
+    // "METER:" / "ACCT #": a field label, so only a date is set aside; a bare word gets the whole test.
+    const notAnId = LABEL_MARK.test(m[0])
+      ? DATE_SHAPED.test(toAsciiDigits(id[0]).replace(/^[a-z]+/i, ""))
+      : notAnIdAfterBareWord(id[0], rest.slice(id[0].length), stated);
+    if (notAnId) continue;
     return true;
   }
   return false;
 }
+/** A ":" or "#" written after a label word: it labels the value that follows (METER: 12345). */
+const LABEL_MARK = /[:#]/;
 
-/** Rule 3: a door shape whose label is a field name (rule 1) counts as it stands; one whose label is
- *  a bare word counts only when the number after it passes the not-an-id test. */
+/** Rule 3: a door shape whose label is a field name (rule 1) or carries ":" / "#" counts as it
+ *  stands; one whose label is a bare word counts only when the number after it passes the not-an-id
+ *  test. */
 const DOOR_PRINTED_ID_ALL: ReadonlyArray<{ kind: PrintedSecretKind; re: RegExp; field: RegExp }> =
   DOOR_PRINTED_ID_SOURCES.map(({ kind, source }) => ({ kind, re: new RegExp(source, "gi"), field: FIELD_NAME.find((f) => f.kind === kind)!.re }));
 function doorIdFollows(text: string, re: RegExp, field: RegExp, stated: ReadonlySet<string>): boolean {
   re.lastIndex = 0;
   for (const m of text.matchAll(re)) {
-    if (field.test(m.groups?.p ?? "")) return true;
+    const label = m.groups?.p ?? "";
+    if (field.test(label) || LABEL_MARK.test(label)) return true;
     const end = (m.index ?? 0) + m[0].length;
     if (!notAnIdAfterBareWord(m.groups?.v ?? "", text.slice(end, end + 128), stated)) return true;
   }

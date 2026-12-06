@@ -15,7 +15,8 @@
 //      text is one line) or the next, and on the word SAID. 2b: a number the job itself states under
 //      a non-secret field (its phone, its house number) is never read as a bare id.
 //   3. NEVER NARROWER THAN THE DOOR: whatever the model door's no-value pattern redacts, this fires on —
-//      except a non-id number after a bare-word label (ACCOUNT 503-555-0142), pinned as such.
+//      except a non-id number after a bare-word label (ACCOUNT 503-555-0142), pinned as such; a label
+//      with ":" (ACCOUNT: 123-456-7890, METER: 97401) is never excepted.
 //   4. HELD IS PER KIND: an account saved does not cover a meter the plan prints.
 //   5. The door's own redaction is unchanged by the move (its three utility-id rows still match the
 //      same strings, and still pass the letter-prefixed and dashed shapes — widening it is part B).
@@ -75,6 +76,14 @@ const MUST_FIRE: Array<[string, string]> = [
   ["(E) UTILITY METER 80 000 1234", "meter"],
   ["METER: 55512340099", "meter"],
   ["UTILITY METER:\n55512340099", "meter"],
+  // A ":" or "#" after the word labels the value: an id-shaped number counts whatever else it could be
+  // (an account printed 3-3-4 is not a phone; a 5-digit meter after "METER:" is not a zip).
+  ["METER: 12345", "meter"],
+  ["MTR: 12345", "meter"],
+  ["UTILITY METER: 97401", "meter"],
+  ["UTILITY METER:\n503-555-0142", "meter"],
+  ["ACCOUNT: 123-456-7890", "account"],
+  ["ACCT: 2012-345678", "account"],
 ];
 for (const [text, want] of MUST_FIRE) run(`fires (${want}): ${JSON.stringify(text.slice(0, 60))}`, kinds(text) === want, `got "${kinds(text)}"`);
 
@@ -96,8 +105,8 @@ const MUST_NOT: string[] = [
   "(E) UTILITY METER\n12345 SW TEST ST", "(E) UTILITY METER 12345 SW TEST ST",
   "AC DISCONNECT WITHIN 10 FT OF UTILITY METER 12345 SW TEST ST",
   "UTILITY METER\n503-555-0142 (24 HR)", "UTILITY METER 503-555-0142 (24 HR)", "CALL BEFORE PULLING METER - 503 555 0142",
-  "UTILITY METER 1-800-555-0100", "ACCOUNT 503-555-0142", "UTILITY METER:\n503-555-0142",
-  "LOCATE UTILITY METER\n97401", "LOCATE UTILITY METER 97401", "UTILITY METER 97401-1234", "UTILITY METER: 97401",
+  "UTILITY METER 1-800-555-0100", "ACCOUNT 503-555-0142",
+  "LOCATE UTILITY METER\n97401", "LOCATE UTILITY METER 97401", "UTILITY METER 97401-1234",
   "UTILITY METER\n2026-001665", "UTILITY METER 2026-001665", "TAKE INTO ACCOUNT 12345 SQ FT",
   "UTILITY METER 123456 SW EXAMPLE ST", "UTILITY METER 123456 NORTH EXAMPLE AVE",
   // A bare word's number on the NEXT line is the next callout, never read as its id.
@@ -142,11 +151,18 @@ for (const text of MUST_NOT) run(`does not fire: ${JSON.stringify(text)}`, kinds
     const door = doorRedacts(s);
     run(`door redacts ${JSON.stringify(s)} → the label test fires on it too`, door !== "" && door.split(",").every((k) => kinds(s).split(",").includes(k)), `door "${door}" label "${kinds(s)}"`);
   }
-  // The one exception: a door shape whose label is a bare word, followed by a number that is not an
-  // id. The door still redacts it in text (unchanged until part B); nothing is withheld for it.
-  for (const s of ["ACCOUNT 503-555-0142", "UTILITY METER: 97401", "UTILITY METER:\n503-555-0142", "AS SAID 12345"]) {
+  // The one exception: a door shape whose label is a bare word (no qualifier, no ":" or "#"), followed
+  // by a number that is not an id. The door still redacts it in text (unchanged until part B); nothing
+  // is withheld for it.
+  for (const s of ["ACCOUNT 503-555-0142", "AS SAID 12345"]) {
     run(`bare-word door shape with a non-id number ${JSON.stringify(s)}: the door redacts, the label test does not fire`,
       doorRedacts(s) !== "" && kinds(s) === "", `door "${doorRedacts(s)}" label "${kinds(s)}"`);
+  }
+  // ... and never a label with ":" (the door's "METER:" shape): it fires whatever the number looks like.
+  for (const s of ["UTILITY METER: 97401", "UTILITY METER:\n503-555-0142", "ACCOUNT: 123-456-7890", "ACCT: 2012-345678"]) {
+    const door = doorRedacts(s);
+    run(`door shape with ":" ${JSON.stringify(s)}: the door redacts and the label test fires on it too`,
+      door !== "" && door.split(",").every((k) => kinds(s).split(",").includes(k)), `door "${door}" label "${kinds(s)}"`);
   }
 }
 
