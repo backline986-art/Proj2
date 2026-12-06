@@ -304,7 +304,7 @@ function documentList(db: AppDb, projectId: string): Array<{ docType: string; fi
   }
 }
 
-function projectSummary(project: ProjectRecord | null, secrets: readonly string[] = []): Record<string, unknown> {
+export function projectSummary(project: ProjectRecord | null, secrets: readonly string[] = []): Record<string, unknown> {
   if (!project) return { note: "project not found" };
   const snap = (project.parserSnapshot || {}) as Record<string, unknown>;
   const pick = (k: string) => (snap[k] == null ? undefined : String(snap[k]).slice(0, 80));

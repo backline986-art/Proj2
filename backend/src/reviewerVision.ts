@@ -237,7 +237,7 @@ function needsVision(finding: ReviewerFinding): EvidenceTopic | null {
 // prompt is scrubbed with the project's own secrets before it is sent. The question hash
 // (visionQuestionFor) reads the unscrubbed prompt — it never leaves the process — so a cached
 // verdict still answers the same question.
-function visionPrompt(finding: ReviewerFinding, secrets: string[] = []): string {
+export function visionPrompt(finding: ReviewerFinding, secrets: string[] = []): string {
   const scrub = (text: string) => redactPrintedSecretIds(redactSecretValues(text, secrets));
   const items = (finding.evidenceNeeded || []).slice(0, 8).map((x) => `- ${scrub(x)}`).join("\n");
   return `You are a solar plan reviewer inspecting a single sheet from a residential PV permit plan set (image attached).

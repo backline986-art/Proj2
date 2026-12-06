@@ -79,7 +79,7 @@ function maskIdentifier(value: string): string {
 // after a dash ("METER# - 777 123 400") printed in full on the correction notice. A WORD after the
 // label ("account number captured: ******7890") is not an id and stays as it is.
 const WITHHELD_ID = "[number withheld]";
-function cleanExcerpt(value: string): string {
+export function cleanExcerpt(value: string): string {
   return redactPrintedSecretIds(value.replace(/\s+/g, " "), { replace: () => WITHHELD_ID })
     .trim()
     .slice(0, 220);
