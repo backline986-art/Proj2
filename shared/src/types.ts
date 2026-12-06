@@ -3208,6 +3208,20 @@ export interface ReviewerFindingEvidence {
 
 // Result of a Claude vision pass that looked at the actual rendered plan-set
 // sheet to confirm/deny a finding whose text-only evidence was weak or missing.
+/** What one roof plan sheet draws under and around the modules, read by vision (#493). null on any
+ *  field = the sheet does not let the reader say (never "no"). */
+export interface RoofPlanAttachmentRead {
+  /** Labelled roof obstructions (vent, pipe, skylight, chimney, fan, hatch...) drawn INSIDE a module
+   *  outline, as the legend or a callout names them. [] = every drawn obstruction is clear. */
+  obstructionsUnderModules: string[] | null;
+  /** Unlabelled shapes drawn inside a module outline (a question, not a finding of fact). */
+  unlabelledShapesUnderModules: number | null;
+  /** Attachment points are drawn on this sheet. */
+  attachmentsDrawn: boolean | null;
+  /** Framing members (rafters / trusses) or metal-roof seams are drawn under those attachment points. */
+  framingDrawn: boolean | null;
+}
+
 export interface ReviewerVisionVerdict {
   checked: boolean;
   present: boolean;
@@ -3218,6 +3232,9 @@ export interface ReviewerVisionVerdict {
   /** A MEASUREMENT verdict (city.fire.pathway-unmeasured): the dimensions the sheet states, in
    *  inches, null where it states none. Absent on an ordinary "is it on the sheet?" verdict. */
   measured?: { pathwayWidthIn: number | null; ridgeSetbackIn: number | null };
+  /** A ROOF-PLAN READ verdict (city.struct.roof-plan-unread, #493): what the roof plan sheet DRAWS
+   *  under and around the modules. Every field is tri-state: null = the sheet could not answer it. */
+  roofPlanRead?: RoofPlanAttachmentRead;
   /** Which question this verdict answers: a hash of the exact prompt the model was asked
    *  (reviewerVision.visionQuestionFor). A cached verdict relaxes a finding only while the finding
    *  still asks that same question; absent on rows written before #214, which therefore never relax. */
@@ -3322,6 +3339,11 @@ export interface FinalSubmitGate {
 export interface ReviewerReport {
   projectId: string;
   generatedAt: string;
+  /** #483: THE PLAN SET THIS REVIEW WAS MADE FROM — the document the job ships as its plan set when
+   *  the report was built (projectDocuments.shippedPlanSet). null = no plan set on file. Absent = not
+   *  read here (the rule engine alone, the standalone gate). The recorded review
+   *  (reviewer_report.generated) carries its id, so an earlier review stays tied to its own file. */
+  planSet?: ReviewedPlanSet | null;
   matchedProcessProfile: AhjProcessProfile | null;
   findings: ReviewerFinding[];
   installerCallouts: ReviewerFinding[];
@@ -3341,6 +3363,28 @@ export interface ReviewerReport {
    *  form input among them must be confirmed by a person before Approve & auto-submit (one tick each,
    *  bound to the value shown), or entered when it is missing. Absent when not computed. */
   todos?: PolicyTodo[];
+}
+
+/** #483: the plan-set document a review was made from. */
+export interface ReviewedPlanSet { documentId: string; filename: string; uploadedAt: string }
+
+/** #483: one recorded run of the plan review, newest first in the job's review history. */
+export interface ReviewerReportHistoryEntry {
+  at: string;
+  blockerCount: number;
+  warningCount: number;
+  /** The plan set it was made from: its document id, and its file name while that document is still
+   *  on the job. Both null on a review recorded before the plan set was written down. */
+  planSetDocumentId: string | null;
+  planSetFile: string | null;
+  /** What ran it when it was not the chain or the button (a lookup landing, a revised plan set). */
+  trigger: string;
+  /** How many recorded runs in a row this entry folds (same plan set, same counts): a review is
+   *  recorded on every read of the gate. */
+  runs: number;
+  /** Set when that run reviewed nothing (#484, ReviewerReport.notReviewed.reason): its zero counts
+   *  are not a clean review. */
+  notReviewed?: string;
 }
 
 /** #510 S1: one staff to-do (a Keelix data or knowledge gap), never a plan-review hold. */
@@ -3862,6 +3906,23 @@ export interface BulkDropFolderView {
   files: EmailIntakeFile[];
   /** What the new project still needs (identity fields, a plan set or bill), in words. */
   missing: string[];
+  /** #483: what this folder's read changed on the job it was added to. */
+  reading?: AttachedReadingSummary;
+  /** #483: every file was already on that job: nothing was read, nothing changed. */
+  sameFiles?: boolean;
+}
+
+/** #483: what a later drop's read changed on the job it was added to. Field NAMES only, never values. */
+export interface AttachedReadingSummary {
+  /** Fields whose automatic reading the new plan set replaced. */
+  changed: string[];
+  /** Fields the job had no value for, now filled. */
+  filled: string[];
+  /** Long evidence texts replaced with the new set's wording (not listed as changes). */
+  refreshed: number;
+  /** Differing readings NOT applied, each with why ("checked by a person", "who the job is for or where it files",
+   *  "entered on the job, not read from a document"): only an automatic reading gives way. */
+  held: string[];
 }
 
 export interface BulkDropView {

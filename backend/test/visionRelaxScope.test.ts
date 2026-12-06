@@ -17,6 +17,7 @@ import type { ProjectRecord } from "../../shared/src/types";
 import { buildReviewerReport } from "../src/reviewerEngine";
 import { buildCodeContext } from "../src/codeProfiles";
 import { visionMayRelax, MEASURED_FINDING_IDS } from "../src/reviewerVision";
+import { applyRoofPlanRead, ROOF_PLAN_UNREAD_ID } from "../src/roofPlanRead";
 
 let failures = 0;
 const check = (label: string, fn: () => void): void => {
@@ -125,6 +126,44 @@ ${letter}` });
   // Modules below an emergency escape and rescue opening with no 36 in path (review-audit draft 08).
   const eero = '36" FIRE ACCESS PATHWAY. 36" SETBACK FROM RIDGE. MODULES BELOW EERO ON ROOF PLANE 2.';
   for (const f of buildReviewerReport(mk({ planSetExtractedText: eero }), { codeContext: buildCodeContext("OR", "City of Coos Bay", null), documentTexts: [{ label: "Plan set", text: eero }] }).findings) allProducibleIds.add(f.id);
+  // The plan's 48" spacing over the engineering letter's own 39" maximum (#493).
+  const spacingDocs = [{ label: "Plan set", text: "PV ATTACHMENTS AT 48\" O.C." }, { label: "Engineer's letter", text: "MAXIMUM ATTACHMENT SPACING: 17\" TO 39\" FOR ALL ROOF ZONES." }];
+  const spacingReport = buildReviewerReport(mk({ planSetExtractedText: "PV ATTACHMENTS AT 48\" O.C." }), { codeContext: buildCodeContext("OR", "City of Coos Bay", null), documentTexts: spacingDocs });
+  for (const f of spacingReport.findings) allProducibleIds.add(f.id);
+  // The roof-plan read (#493): its warnings come from the engine's roof-plan-unread callout and a
+  // vision reading of a vent under a module and dots with no framing.
+  const unread = spacingReport.findings.find((f) => f.id === ROOF_PLAN_UNREAD_ID)!;
+  for (const f of applyRoofPlanRead(unread, { checked: true, present: true, confidence: "high", page: 2, observed: "", note: "", roofPlanRead: { obstructionsUnderModules: ["VENT"], unlabelledShapesUnderModules: 0, attachmentsDrawn: true, framingDrawn: false } })) allProducibleIds.add(f.id);
+  // The engineer's letter against the plan set (#447), invented: another plan date, fewer modules,
+  // other racking, another site; and a set revised after the letter's plans.
+  const letterSet = "PV-1 COVER. 20 MODULES. RACKING: IRONRIDGE XR100. REV 0 INITIAL DESIGN 3/10/26 REV 1 MODULES ADDED 4/02/26.";
+  for (const letterText of [
+    "Project address: 98 Other Rd\n(16) PV modules on Unirac SolarMount rails, as shown on the plans dated 03/20/2026.",
+    "(20) PV modules on IronRidge rails, as shown on the plans dated 3/10/2026.",
+  ]) for (const f of buildReviewerReport(mk({ planSetExtractedText: letterSet, moduleQty: "20" }), { documentTexts: [{ label: "Structural letter", text: letterText }] }).findings) allProducibleIds.add(f.id);
+}
+// The plan's weight table against itself and the bound module data sheet (planLoadTable.ts, #448):
+// a kilogram weight used as pounds, a point load that does not follow from the total, and a ballasted
+// array whose table has no ballast line. Synthetic sheets.
+{
+  const datasheet = "SHEET: DS-1 PV MODULE DATA SHEET MECHANICAL DATA CELLS 108 MONOCRYSTALLINE HALF CELLS GLASS 3.2 MM TEMPERED FRAME ANODIZED ALUMINUM JUNCTION BOX IP68 DIMENSIONS 1722 X 1134 X 30 MM WEIGHT 20.0 KG (44.1 LBS)";
+  const kgAsLb = "SHEET: S-1 NUMBER OF MODULES 10 MODULE WEIGHT 20.0 LBS TOTAL MODULE WEIGHT 200.0 LBS MOUNTING SYSTEM WEIGHT 30.0 LBS TOTAL SYSTEM WEIGHT 230.0 LBS";
+  const slip = "SHEET: S-1 ARRAY WEIGHT AND LOADING CALCULATION NUMBER OF MODULES 10 MODULE WEIGHT 44.0 LBS TOTAL MODULE WEIGHT 440.00 LBS MOUNTING SYSTEM WEIGHT 30.00 LBS TOTAL SYSTEM WEIGHT (MODULE WEIGHT + MOUNTING SYSTEM WEIGHT) 470.00 LBS NUMBER OF ATTACHMENT POINTS 20 WEIGHT AT EACH ATTACHMENT POINT (TOTAL SYSTEM WEIGHT / NUMBER OF ATTACHMENT POINTS) 17.50 LBS TOTAL ARRAY AREA 200.00 SQFT DISTRIBUTED LOAD (TOTAL SYSTEM WEIGHT / TOTAL ARRAY AREA) 2.35 PSF";
+  const noBallast = "SHEET: S-1 WEIGHT TABLE NUMBER OF MODULES 10 MODULE WEIGHT 40.0 LBS TOTAL MODULE WEIGHT 400.0 LBS MOUNTING SYSTEM WEIGHT 50.0 LBS TOTAL SYSTEM WEIGHT 450.0 LBS BILL OF MATERIALS: 60 BALLAST BLOCKS, BALLASTED NON-PENETRATING RACKING";
+  for (const p of [
+    mk({ planSetExtractedText: `${kgAsLb}\n${datasheet}` }),
+    mk({ planSetExtractedText: slip }),
+    mk({ planSetExtractedText: noBallast, rackingSystem: "Ballasted non-penetrating racking", roofMaterial: "TPO", roofSlope: "1/12" }),
+  ]) for (const f of buildReviewerReport(p).findings) allProducibleIds.add(f.id);
+}
+// The one-line's branch labels adding up to more inverters than the equipment total (branchCounts.ts, #486):
+// branches of 4 and 6 microinverters against a printed and parsed total of 9. Synthetic sheets.
+{
+  const sheets = [
+    'SHEET: PV 1.0 SITE PLAN. ROOF #01 CIRCUIT #1 - 08 MODULES WITH 04 MICROINVERTERS CIRCUIT #2 - 10 MODULES WITH 05 MICROINVERTERS',
+    "SHEET: E 1.0 ONE-LINE DIAGRAM. (N) 125A COMBINER PANEL. BRANCH 1 - 08 MODULES WITH 04 MICRO INVERTERS BRANCH 2 - 10 MODULES WITH 06 MICRO INVERTERS (18) ACME AB-400 MODULES (09) ACME D2 [240V] INVERTERS",
+  ].join("\n");
+  for (const f of buildReviewerReport(mk({ moduleQty: "18", pvMicroQty: "9", pvMicroModel: "ACME D2", planSetExtractedText: sheets })).findings) allProducibleIds.add(f.id);
 }
 for (const id of [...MEASURED_FINDING_IDS]) {
   check(`MUST PASS: ${id} is still a real finding this engine emits`, () => {
