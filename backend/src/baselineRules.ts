@@ -2,6 +2,7 @@ import type { AuthorityEligibilityRecord, JobScope, ParserPayload, QcStatus, Sev
 import type { EffectiveCodeContext } from "./codeProfiles";
 import { requirementForGate, requirementMayBlock, resolveUtilityRequirements, shippedQcRuleDefinitions, strictDefaultRequirements } from "./utilityRequirements";
 import { batteryStatus } from "../../shared/src/batteryControls";
+import { outputAmpsValue, PLAUSIBLE_OUTPUT_AMPS, type OutputAmpsKey } from "../../shared/src/outputAmps";
 import { jurisdictionScreenMayBlock, matchJurisdiction, recordForIdPrefix, shippedJurisdictionQcRecords, shippedJurisdictionRuleDefinitions, type JurisdictionQcRecord, type JurisdictionQcScreen, type SubmittalItemKey } from "./jurisdictionQcRules";
 import { isBillHolderName, nemApplicantName } from "./accountHolders";
 import { evaluateEligibility, productionMeterShown, shippedEligibilityRecords, stringsPerInverterOf } from "./eligibilityLimits";
@@ -414,17 +415,19 @@ export function evaluateBaselineRules(payload: ParserPayload, ctx?: EffectiveCod
     ));
   }
   // NEC 705/240: the backfed PV breaker must be ≥ 125% of the inverters'
-  // continuous output current. invOutputW/pvMicroOutputW hold rated output
-  // CURRENT in amps per unit (see the parser prompt).
+  // continuous output current. invOutputA/pvMicroOutputA hold rated output
+  // CURRENT in amps per unit (see the parser prompt; the old names invOutputW /
+  // pvMicroOutputW are read as aliases, shared/outputAmps #424).
   const pvBreaker = num(payload, "pvBreaker");
-  const unitAmps = num(payload, "invOutputW") ?? num(payload, "pvMicroOutputW");
-  const unitQty = num(payload, "invOutputW") != null ? (num(payload, "invQty") ?? 1) : (num(payload, "pvMicroQty") ?? num(payload, "invQty") ?? 1);
+  const ampsOf = (key: OutputAmpsKey) => num({ [key]: outputAmpsValue(payload, key) } as ParserPayload, key);
+  const unitAmps = ampsOf("invOutputA") ?? ampsOf("pvMicroOutputA");
+  const unitQty = ampsOf("invOutputA") != null ? (num(payload, "invQty") ?? 1) : (num(payload, "pvMicroQty") ?? num(payload, "invQty") ?? 1);
   // PLAUSIBILITY GUARD: these fields are DOCUMENTED as amps per unit, but real
   // payloads sometimes carry the WATT rating (e.g. an IQ8M parsed as 325). A
   // per-unit residential inverter output above 100 A — or a computed minimum
   // beyond any residential backfeed breaker — means the units are off, and a
   // false warning would erode trust in every other cross-check. Stay silent.
-  if (pvBreaker != null && unitAmps != null && unitAmps > 0 && unitAmps <= 100 && unitQty > 0) {
+  if (pvBreaker != null && unitAmps != null && unitAmps > 0 && unitAmps <= PLAUSIBLE_OUTPUT_AMPS && unitQty > 0) {
     const minBreaker = 1.25 * unitAmps * unitQty;
     if (minBreaker <= 400 && pvBreaker < minBreaker - 0.01) {
       out.push(result(

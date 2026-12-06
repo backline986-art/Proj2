@@ -113,6 +113,7 @@ import { isVolatileControlId, volatileControlIdKind } from "../../../shared/src/
 import { COMPANY_SUFFIX_WORDS, ROW_PICK_WORDS } from "../../../shared/src/rowPick";
 import { isCompanyIdentityLabel } from "../../../shared/src/companyFacts";
 import { licenceKeyForLabel } from "../../../shared/src/licenceKinds";
+import { ampsKeyInPowerBox } from "../../../shared/src/outputAmps";
 import { completionEvidence, labelWords } from "../../../shared/src/portalSafety";
 import { bareAnswerPolarity, batteryControlKind, batteryControlOfStep, batteryDeclarationAnswer, batteryQuestionTextOfStep, parseHasBattery } from "../../../shared/src/batteryControls";
 import { imageToPdfBytes, shouldConvertToPdf } from "../imageToPdf";
@@ -5484,6 +5485,11 @@ export class RecipeAdapter extends BasePortalAdapter {
       return String(this.fieldValues[step.field] ?? "").replace(/[-\s]/g, "");
     }
     if (step.field) {
+      // A BOX ASKING FOR POWER NEVER TAKES THE OUTPUT CURRENT (#424, shared/outputAmps — the one predicate
+      // the learn planner and the AHJ form filler ask too): a step bound to an amps key (invOutputA, or its
+      // old name invOutputW) whose label asks for watts / kW / VA fills nothing, so the box is left for a
+      // person instead of reading "1.21" as watts. A label naming amps, current, or no unit fills as before.
+      if (ampsKeyInPowerBox(step.field, String(step.selector?.label || step.selector?.name || step.selector?.text || step.note || ""))) return "";
       // A LICENCE STEP READS THE KIND ITS LABEL NAMES (licences skeptic L2 — shared licenceKeyForLabel,
       // the question recipeReplayBinding R9 asks of the same label): "CSL Number" bound to the generic
       // ccbLicenseNumber types THIS company's construction supervisor licence, or nothing — never the

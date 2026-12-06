@@ -27,6 +27,7 @@ import fs from "node:fs";
 import type { AppDb } from "./db";
 import type { InfoPageIncident, LearnTargetRecordType, PortalRecipe, ProjectRecord, RecipeStep } from "../../shared/src/types";
 import { FINAL_SUBMIT_GATE_SENTENCE, redactSecretValues } from "../../shared/src/portalSafety";
+import { ampsKeyInPowerBox, LEGACY_OUTPUT_AMPS_KEYS } from "../../shared/src/outputAmps";
 import { INFO_PAGE_PASS_EXPIRED, infoPageJobValues } from "../../shared/src/infoPagePass";
 import { isPlannerSecretKey, projectSecretValues } from "./projectSecrets";
 import { perJobAnswerKeyFor, perJobControlOfField } from "../../shared/src/perJobQuestions";
@@ -256,7 +257,9 @@ export function plannerFieldView(projectFields: Record<string, string>): Record<
   // The address components (#236) are bound by their control's label at save
   // (convertLiteralsToBoundFields), never chosen by the model — and the planner already reads the
   // street line they are cut from, so offering them again would only spend prompt.
-  const omit = new Set<string>([...DESIGN_NOTE_SOURCES, ...PLANNER_REVIEW_PROSE_KEYS, EXPORT_LIMITING_NO_EVIDENCE_KEY, FILING_CONTACT_EMAIL_KEY, ...ADDRESS_COMPONENT_FIELD_KEYS]);
+  // The output current's OLD names (#424) stay in the replay map for recipes recorded against them; the
+  // model is offered only the amps keys, so a new binding never takes a W-named key again.
+  const omit = new Set<string>([...DESIGN_NOTE_SOURCES, ...PLANNER_REVIEW_PROSE_KEYS, EXPORT_LIMITING_NO_EVIDENCE_KEY, FILING_CONTACT_EMAIL_KEY, ...ADDRESS_COMPONENT_FIELD_KEYS, ...LEGACY_OUTPUT_AMPS_KEYS]);
   const same = (a: string | undefined, b: string | undefined) =>
     String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
   const out: Record<string, string> = {};
@@ -825,7 +828,10 @@ export function buildPortalPlanner(
     // A JOB VALUE BOX TAKES THE VALUATION, NOT THE CONTRACT (leak sweep 2026-09-28): whatever the
     // planner chose for a box whose label asks for the work's valuation (the contract keys, or a
     // typed figure), the learn draft files — and the recipe records — the declared valuation.
-    const fills = plan.fills.map((f) => {
+    // A BOX ASKING FOR POWER NEVER TAKES THE OUTPUT CURRENT (#424, shared/outputAmps.ampsKeyInPowerBox):
+    // the planner's fill of an amps key into a watts / kW / VA box is dropped, so the learn leaves the box
+    // for a person and the recipe records no amps binding there.
+    const fills = plan.fills.filter((f) => !ampsKeyInPowerBox(f.field, String(req.fields[f.index]?.label ?? ""))).map((f) => {
       const target = req.fields[f.index];
       // A free-text box only: a valuation RANGE select ("$10,001 – $25,000") keeps its option.
       if (target && (target.fieldType === "text" || target.fieldType === "other") && rebindsToValuation(String(target.label ?? ""), f.field)) {

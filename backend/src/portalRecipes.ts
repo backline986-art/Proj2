@@ -18,6 +18,7 @@ import {
 import { isHarnessAbort, looksBotBlocked } from "./runAbort";
 import { loginWasRefused } from "../../portal-bot/src/adapters/loginFlow";
 import { NOT_SERVED_FLAG_PREFIX } from "../../shared/src/portalNotServed";
+import { LEGACY_OUTPUT_AMPS_KEY, outputAmpsValue } from "../../shared/src/outputAmps";
 import { recipeSequenceProblems, recipeSequenceSentence, type RecipeSequenceProblem } from "../../shared/src/recipeSequence";
 import { certifiedModelFor } from "./cecEquipment";
 import { nowIso } from "./time";
@@ -1829,10 +1830,14 @@ export const RECIPE_FIELD_DESCRIPTIONS: Record<string, string> = {
   // Building geometry + the permit narrative. AHJ applications ask for these directly, and
   // before they were bindable the recipes froze the learn project's house onto every filing.
   existingBuildingArea: "Existing house conditioned floor area in square feet",
-  // THE NAME SAYS W, THE VALUE IS AMPS: these two keys have always held the rated output CURRENT
-  // (many rules read them as amps, so they are not renamed). Rated POWER has its own keys.
-  invOutputW: "String inverter rated output CURRENT in AMPS per unit (despite the key's name) — never a watts or kW box",
-  pvMicroOutputW: "Microinverter rated output CURRENT in AMPS per unit (despite the key's name) — never a watts or kW box",
+  // THE OUTPUT CURRENT IS AMPS AND ITS KEY SAYS SO (#424, shared/outputAmps). The two W-named keys are its
+  // names before the rename: a recipe recorded against one still replays it (resolveRecipeFieldValues
+  // carries it as an alias of the same amps), and a box asking for power is never filled from either
+  // (ampsKeyInPowerBox). Rated POWER has its own keys.
+  invOutputA: "String inverter rated output CURRENT in AMPS per unit — never a watts or kW box",
+  pvMicroOutputA: "Microinverter rated output CURRENT in AMPS per unit — never a watts or kW box",
+  invOutputW: "OLD NAME of invOutputA: string inverter rated output CURRENT in AMPS per unit (despite the key's name) — bind invOutputA instead; never a watts or kW box",
+  pvMicroOutputW: "OLD NAME of pvMicroOutputA: microinverter rated output CURRENT in AMPS per unit (despite the key's name) — bind pvMicroOutputA instead; never a watts or kW box",
   invRatedPowerW: "String inverter rated (nameplate) AC output POWER in WATTS per unit, as the plan set states it",
   pvMicroRatedPowerW: "Microinverter rated continuous AC output POWER in WATTS (VA) per unit, as the plan set states it",
   buildingHeightFeet: "Existing building height, whole feet (grade to ridge)",
@@ -2116,6 +2121,15 @@ export function resolveRecipeFieldValues(
     // plan-set text is ~40k tokens on every planPortalFields call).
     if (k === "planSetExtractedText" || s.length > 400) continue;
     snapshotFlat[k] = s;
+  }
+  // THE OUTPUT CURRENT UNDER BOTH ITS NAMES (#424): the amps key, and its old W name for a recipe recorded
+  // against it — the same amps either way, from the one reader (a job saved before the rename has only
+  // the old key). The planner is offered only the amps key (autoLearn.plannerFieldView).
+  for (const key of ["invOutputA", "pvMicroOutputA"] as const) {
+    const amps = outputAmpsValue(snapshot as Record<string, unknown>, key);
+    if (amps == null || typeof amps === "object") continue;
+    snapshotFlat[key] = String(amps);
+    snapshotFlat[LEGACY_OUTPUT_AMPS_KEY[key]] = String(amps);
   }
 
   // Derive split first/last from full homeowner name so portals with separate
