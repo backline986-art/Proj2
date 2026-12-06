@@ -1,7 +1,7 @@
 import type { AhjProcessProfile, CodeReference, ProjectRecord, ReviewerFinding, ReviewerFindingEvidence, ReviewerReport, StatePermitRule, UtilityApplicationRequirement, UtilityRequirementKey, UtilityRequirementList } from "../../shared/src/types";
 import { isCheckRecord } from "./checkRecords";
 import { looksLikeEmail } from "../../shared/src/emailAddress";
-import { evaluateDesignCodeFindings, mountKindForProject, isMlpeDesignForProject } from "./codeReviewRules";
+import { evaluateDesignCodeFindings, mountKindForProject, isMlpeDesignForProject, SPEC_SHEET_SOURCE } from "./codeReviewRules";
 import { pvWorksheetFindings, serviceRatingConsistencyFindings, type PvWorksheetGateInput } from "./pvWorksheetGate";
 import { extractRoofPlanDimensions, type DesignTextSource } from "./designCriteria";
 import { findAhjProcessProfile } from "./processProfiles";
@@ -18,6 +18,7 @@ import { sourceHostOf } from "../../shared/src/officialSource";
 import { resolvePermitPath, resolveStampRequirement, hasStampedStructuralEvidence } from "./permitPath";
 import { evaluatePermitPrecedentFindings } from "./permitPrecedents";
 import { citeStateSealRule, statePrescriptiveFindings } from "./stateRules";
+import { letterPlanSetFindings } from "./letterPlanSet";
 import type { EffectiveCodeContext } from "./codeProfiles";
 import type { ParcelJurisdictionReading } from "./parcelJurisdiction";
 import { inverterSettingsByStandingAnswer, type CecUl1741SbAnswer } from "./cecEquipment";
@@ -25,7 +26,12 @@ import type { JobScope } from "../../shared/src/types";
 import { deriveJobScope, jobScopeLabel, scopeHasNewPv, storageFactGaps } from "./jobScope";
 import { billCrossCheckFindings } from "./billCrossChecks";
 import { interconnectionRuleFindings } from "./utilityInterconnectionRules";
+import { disconnectSitingFindings } from "./disconnectSiting";
+import { planSheets } from "./planAttachmentRead";
+import { interconnectionKind } from "./pvOutputOcpd";
 import { planSetConsistencyFindings } from "./planSetConsistencyChecks";
+import { sealCoverageFinding } from "./sealCoverage";
+import type { SealPageValue } from "./planSetImageReads";
 import { billFieldReadOnPlan, billFieldStanding, waitingOnBillMessage, waitingOnBillTitle, type BillFieldName } from "./billFields";
 
 function payload(project: ProjectRecord, key: string): string {
@@ -120,6 +126,9 @@ export function buildReviewerReport(
     uploadedDocTypes?: string[];
     /** Per-document text for the design-criteria rules (one source per document). */
     documentTexts?: DesignTextSource[];
+    /** Each document's stored reading-order text (#351): read only by the electrical sizing and
+     *  wire-table readers, never by another rule or a prompt builder. */
+    layoutDocumentTexts?: DesignTextSource[];
     /** A filed state PV worksheet read by position + upload times (pvWorksheetGate). */
     pvWorksheet?: PvWorksheetGateInput;
     /** A named person's standing confirmation that a `structural` document is the engineer's
@@ -158,9 +167,22 @@ export function buildReviewerReport(
      *  filing (a note), not a blocker. undefined = not read here: an unknown is not reassurance, so a
      *  missing one stays today's blocker (held on the utility filing only, gateScope). */
     billOnFile?: boolean;
+    /** What the image read of THIS job's stored plan set saw in each page's seal block
+     *  (planSetImageReads.sealPageReads, #488). undefined / {} = no such read: nothing is said. */
+    sealPageReads?: Record<string, SealPageValue>;
+    /** Is any plan document on file for this job (projectDocuments.planDocumentUploaded, the
+     *  `plan-set-absent` gate row's own answer, #484)? false = none: nothing is reviewed, and the
+     *  report is the one line saying so (NO_PLAN_SET_LINE) with no findings. undefined = not read
+     *  here (the standalone gate, a rule test): an unknown never skips the review. */
+    planSetOnFile?: boolean;
   } = {},
 ): ReviewerReport {
   const profile = findAhjProcessProfile(project);
+  // NO PLAN SET ON FILE: NOTHING WAS REVIEWED, AND THE REPORT SAYS ONLY THAT (#484). A job whose
+  // only PDF was filed as something else still got two dozen findings worded as findings about the
+  // plans, all of them built from fields nobody read off a plan set. Every rule below reads the
+  // job's fields and the documents' text as the plans' own statement, so none of them runs.
+  if (opts.planSetOnFile === false) return notReviewedReport(project.id, profile);
   const findings: ReviewerFinding[] = [];
   // THE GATE READS #673'S ONE SCOPE (draft 06). A storage scope installs no new array: the roof,
   // fire-pathway, framing, attachment, rapid-shutdown and module findings do not run, and the
@@ -174,7 +196,10 @@ export function buildReviewerReport(
   // Valuation, homeowner email/phone and company assignment feed the portal APPLICATION; the
   // standalone gate files nothing and its form has none of those fields.
   if (!standalone) addSubmittalDataFindings(project, findings);
-  findings.push(...evaluateDesignCodeFindings(project, profile, opts.codeContext, opts.uploadedDocTypes ?? [], opts.documentTexts ?? [], opts.structuralCertification ?? null, scope, opts.filedAt ?? undefined));
+  findings.push(...evaluateDesignCodeFindings(project, profile, opts.codeContext, opts.uploadedDocTypes ?? [], opts.documentTexts ?? [], opts.structuralCertification ?? null, scope, opts.filedAt ?? undefined, opts.layoutDocumentTexts ?? []));
+  // The engineer's letter against the plan set it is filed with (#447): plan date / revision, module
+  // count, racking / module brand, site address. Warnings only; an unread side raises nothing.
+  findings.push(...letterPlanSetFindings(project, opts.documentTexts ?? []));
   // The state's own cited rules (#595 PR2): refuse a prescriptive filing the rules send engineered,
   // name the reasons, and cite the state's seal rule on an out-of-state seal.
   if (opts.stateRules?.length) {
@@ -203,7 +228,21 @@ export function buildReviewerReport(
   const packageText = [String(project.parserSnapshot?.planSetExtractedText ?? ""), ...(opts.documentTexts ?? []).map((d) => d.text)].join("\n");
   if (!standalone) findings.push(...billCrossCheckFindings(project, packageText));
   if (!standalone) findings.push(...interconnectionRuleFindings(project, utilityList, packageText, opts.uploadedDocTypes ?? []));
+  // Where the disconnects sit and every power source at the site (#491, #492): the designer's sheets
+  // (spec / data sheets left out), the gate's one interconnection predicate, the one battery predicate,
+  // and the utility's own disconnect words from its record (the standalone gate files with no utility).
+  findings.push(...disconnectSitingFindings({
+    sheets: planSheets(project, (opts.documentTexts ?? []).filter((d) => !SPEC_SHEET_SOURCE.test(d.label))),
+    supplySide: interconnectionKind([project.interconnectionMethod, (project.parserSnapshot as Record<string, unknown> | undefined)?.interco].map((v) => String(v ?? "")).join("\n")) === "supply-side",
+    battery: batteryStatus(project.parserSnapshot as Record<string, unknown> | undefined) === "yes",
+    utilityList: standalone ? null : utilityList,
+    utilityName: String(project.utility ?? ""),
+  }));
   addProfileFindings(project, profile, findings, opts.uploadedDocTypes ?? []);
+  // Seal coverage page by page (#488), from the stored image read of each page's seal block. An
+  // unread page is never an unsealed one; no read, no finding.
+  const sealFinding = sealCoverageFinding(opts.sealPageReads ?? {}, { stampRequired: resolvePermitPath(project).needsEngineeredDocs });
+  if (sealFinding) findings.push(sealFinding);
   addParcelJurisdictionFindings(project, profile, opts.parcelJurisdiction, findings);
   addPermitPathFindings(project, findings);
   addInstallerCallouts(project, profile, findings);
@@ -345,15 +384,65 @@ export function buildReviewerReport(
       mustShowAhjPreviewWindow: true,
       finalSubmitButtonAloneIsEnough: false,
       requirements: [
-        "Show actual AHJ/utility portal final-review screen when a real adapter is running.",
-        "Show internal final review packet when using mock/manual staging.",
-        "Block final submit staging if blocker findings remain.",
-        "Human must compare final portal fields, uploaded files, fees, and acknowledgements before clicking submit.",
-        "Final AHJ preview: see the actual AHJ/utility final-review page (never only a submit button), compare every field and upload, then submit by hand.",
+        ...FINAL_SUBMIT_REQUIREMENTS,
         ...moved.map((f) => `${f.title}: ${f.message}`),
       ],
     },
   };
+}
+
+/** The one line a job with no plan document gets instead of a review (#484). */
+export const NO_PLAN_SET_LINE = "No plan set on file: nothing was reviewed.";
+
+const FINAL_SUBMIT_REQUIREMENTS = [
+  "Show actual AHJ/utility portal final-review screen when a real adapter is running.",
+  "Show internal final review packet when using mock/manual staging.",
+  "Block final submit staging if blocker findings remain.",
+  "Human must compare final portal fields, uploaded files, fees, and acknowledgements before clicking submit.",
+  "Final AHJ preview: see the actual AHJ/utility final-review page (never only a submit button), compare every field and upload, then submit by hand.",
+];
+
+/** The whole report of a job with no plan document on file: the one line, no findings. The
+ *  repository's chokepoint (buildReviewerReportFor) answers with it before reading anything else. */
+export function noPlanSetReviewerReport(project: ProjectRecord): ReviewerReport {
+  return notReviewedReport(project.id, findAhjProcessProfile(project));
+}
+
+function notReviewedReport(projectId: string, profile: AhjProcessProfile | null): ReviewerReport {
+  return {
+    projectId,
+    generatedAt: nowIso(),
+    matchedProcessProfile: profile,
+    findings: [],
+    installerCallouts: [],
+    notReviewed: { reason: "no_plan_set", message: NO_PLAN_SET_LINE },
+    finalSubmitGate: { mustShowAhjPreviewWindow: true, finalSubmitButtonAloneIsEnough: false, requirements: [...FINAL_SUBMIT_REQUIREMENTS] },
+  };
+}
+
+/**
+ * THE FINDINGS THAT HOLD, FOR EVERY READER THAT COUNTS BLOCKERS (#484). A report that reviewed nothing
+ * has no findings, and "no blockers" must never read as a clean gate: such a report answers with ONE
+ * hold, its own line, under the `plan-set-absent` id (the Stage precondition's own row, an outside
+ * row of the check policy: never lowered, never relaxed). Every other report answers with its
+ * blocker findings, exactly as the severity filter it replaced did.
+ */
+export function reviewerBlockerFindings(report: Pick<ReviewerReport, "findings" | "notReviewed">): ReviewerFinding[] {
+  const blockers = report.findings.filter((item) => item.severity === "blocker");
+  if (!report.notReviewed) return blockers;
+  return [...blockers, {
+    id: "plan-set-absent",
+    severity: "blocker",
+    category: "plan_set",
+    title: report.notReviewed.message,
+    message: "Upload the plan set (Documents), or say which file on the job is the plan set; the review runs once one is on file.",
+    cityFeedback: "",
+    designTeamAction: "",
+    evidenceNeeded: ["The plan set (PDF)"],
+    codeReferences: [],
+    installerCallout: false,
+    evidenceStatus: "missing",
+  }];
 }
 
 function maskIdentifier(value: string): string {
@@ -637,11 +726,11 @@ export function borrowedTopicEvidence(
   return { evidenceFound, evidenceStatus: evidenceStatusOut };
 }
 
-// Why a check record could not run, in the evidence label (#416): "not on the plans" only when the
-// input was searched for and is absent, never for a value the parse read and withheld or a table the
-// reader could not parse.
+// Why a check record could not run, in the evidence label (#416, #349): "not found in the plan text"
+// when the input was searched for and not found (the sheets may still state it), never for a value
+// the parse read and withheld or a table the reader could not parse.
 const NOT_CHECKED_LABEL: Record<NonNullable<ReviewerFinding["notCheckedReason"]>, string> = {
-  not_on_plans: "Input not on the plans",
+  not_on_plans: "Input not found in the plan text",
   unconfirmed: "Input read, waiting for a person to confirm",
   unreadable: "Input could not be read",
 };
@@ -782,11 +871,12 @@ export function renderReviewerReportHtml(project: ProjectRecord, report: Reviewe
       <h1>AHJ Reviewer Gate</h1>
       <p class="meta">${esc(project.homeownerName || "Unnamed")} | ${esc(project.projectAddress || "No address")} | AHJ: ${esc(project.ahj || "Missing")} | Utility: ${esc(project.utility || "Missing")}</p>
       <div class="counts">
-        <span class="pill">${blockers.length} blocker(s)</span>
+        ${report.notReviewed ? `<span class="pill">Not reviewed</span>` : `<span class="pill">${blockers.length} blocker(s)</span>
         <span class="pill">${warnings.length} warning(s)</span>
-        <span class="pill">${report.installerCallouts.length} installer callout(s)</span>
+        <span class="pill">${report.installerCallouts.length} installer callout(s)</span>`}
         <span class="pill">Generated ${esc(new Date(report.generatedAt).toLocaleString())}</span>
       </div>
+      ${report.notReviewed ? `<p class="not-reviewed"><strong>${esc(report.notReviewed.message)}</strong></p>` : ""}
     </header>
     <section class="summary">
       <h2>Final Submit Gate</h2>
@@ -794,14 +884,14 @@ export function renderReviewerReportHtml(project: ProjectRecord, report: Reviewe
       <ul>${report.finalSubmitGate.requirements.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>
       <p class="meta">Matched process profile: ${report.matchedProcessProfile ? `${esc(report.matchedProcessProfile.state)} / ${esc(report.matchedProcessProfile.ahj)} / ${esc(report.matchedProcessProfile.submissionMethod)}` : "none"}</p>
     </section>
-    <section>
+    ${report.notReviewed ? "" : `<section>
       <h2>City-Style Correction Comments</h2>
       ${report.findings.filter((f) => !isCheckRecord(f)).map(renderFinding).join("")}
-    </section>
+    </section>`}
     ${report.findings.some(isCheckRecord) ? `
     <section class="summary">
       <h2>Checks Run</h2>
-      <p class="meta">What the measured rules checked: passed with the arithmetic, or not checked and why (an input not on the plans, read but waiting for a person, or found but not readable). Display only; none of these is a correction.</p>
+      <p class="meta">What the measured rules checked: passed with the arithmetic, or not checked and why (an input not found in the plan text, read but waiting for a person, or found but not readable). Display only; none of these is a correction.</p>
       <ul>${report.findings.filter(isCheckRecord).map((f) => `<li><strong>${f.checkOutcome === "passed" ? "Passed" : "Not checked"} — ${esc(f.title)}:</strong> ${esc(f.message)}${f.ruleBasis ? ` <span>(${esc(f.ruleBasis.label)})</span>` : ""}</li>`).join("")}</ul>
     </section>` : ""}
     ${report.installerCallouts.length ? `
@@ -1248,6 +1338,7 @@ const REQUIREMENT_WORDS: Record<UtilityRequirementKey, RequirementWords> = {
   transformer_review_kw: genericWords("transformer review rule"),
   meter_clearance_in: genericWords("meter clearance rule"),
   homeowner_email_verification: genericWords("homeowner email verification"),
+  placard_wording: genericWords("placard wording rule"),
 };
 
 /** The item's citation as the finding shows it — only when its row quotes the source (an uncited item

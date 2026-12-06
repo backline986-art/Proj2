@@ -1343,6 +1343,90 @@
    ]
   },
   {
+   "id": "reviewer.plan.tap-location-conflict",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Added with #491: the sheets name the supply-side tap at two different pieces of equipment. Warns only where the sheets also put the two at different places (inside vs outside); otherwise the rule emits a callout. Never holds: a conflict does not say which sheet is right.",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.plan.supply-side-disconnect-grouping-unstated",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Added with #491: on a supply-side job no sheet says where the PV disconnect sits relative to the meter / service disconnect. A note: a drawing can show the grouping without words. Names the utility's distance rule when on file, else says it is unknown.",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.plan.disconnect-not-on-site-plan",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Added with #491: the one-line's PV/AC/utility disconnect is not named on a site plan that labels the service equipment in words. An image-only site plan says nothing. Warns only.",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.plan.multiple-generation-paths",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Added with #492: an existing system and the new one each drawn with their own generation meter or disconnect, not stated as combined. The message says whether the utility's rule is on file. Warns only.",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.plan.generator-not-isolated",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Added with #492: a generator named as site equipment with no transfer switch or interlock on any designer sheet. Warns only.",
+   "evidence": []
+  },
+  {
+   "id": "reviewer.plan.directory-source-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Added with #492: the directory's words leave out the battery or generator. A note: a map placard's labels read like a list, so a source may be on the drawing.",
+   "evidence": []
+  },
+  {
    "id": "city.elec.rapid-shutdown-contradiction",
    "aliases": [],
    "idPrefixes": [],
@@ -1590,6 +1674,126 @@
    "certaintyToday": false,
    "slice": 2,
    "notes": "Was blocker on two sure documents. R106.1 citable (designCriteria.ts already cites R106.1); kept warn because a conflict does not say which value is wrong. The below-AHJ side of the same values is the hold-eligible row.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.letter-plan-date-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#447: The letter names plans dated X / revision R and the plan set carries neither. Read only when both sides are read (letter: a date right after plans dated; plan set: any date). Warn only: a drifted letter is for a person to reconcile; an unread side raises nothing.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.letter-earlier-revision",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#447: The letter plan date is in the set but the set carries a later revision date. A revision may not touch the structure, so it asks a person to confirm. Warn only: a drifted letter is for a person to reconcile; an unread side raises nothing.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.letter-module-count-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#447: The letter states one module count that differs from the job and appears nowhere in the plan set. Warn only: a drifted letter is for a person to reconcile; an unread side raises nothing.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.letter-equipment-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#447: The letter names racking / module brands and none of them is one the plan set names. Warn only: a drifted letter is for a person to reconcile; an unread side raises nothing.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.letter-address-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#447: The letter project/site address line names another house number than the job. Warn only: a drifted letter is for a person to reconcile; an unread side raises nothing.",
    "evidence": []
   },
   {
@@ -2193,6 +2397,30 @@
    "certaintyToday": false,
    "slice": 2,
    "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.seal-coverage",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "per-page seal read from the page image; a page counts as unsealed only when its box was read empty; the agency's sheet rule on file",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#488: pages whose seal box was read empty or only signed, on a set sealed elsewhere (or sealed nowhere on a stamp-required path). Warn only: which sheets an agency wants sealed is not on file per agency, and an unread page is never unsealed.",
    "evidence": []
   },
   {
@@ -4055,12 +4283,14 @@
   {
    "id": "reviewer.utility.rule",
    "aliases": [
+    "reviewer.utility.disconnect-attributes-not-shown",
     "reviewer.utility.disconnect-distance-unknown",
     "reviewer.utility.disconnect-too-far-from-meter",
     "reviewer.utility.homeowner-email-verification",
     "reviewer.utility.line-side-tap-not-accepted",
     "reviewer.utility.meter-clearance",
     "reviewer.utility.meter-collar-not-accepted",
+    "reviewer.utility.placard-wording-missing",
     "reviewer.utility.ringless-meter-base",
     "reviewer.utility.site-photos",
     "reviewer.utility.transformer-review"

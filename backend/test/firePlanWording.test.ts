@@ -10,10 +10,10 @@
 //                  unqualified fire setback; "... FIRE SETBACK FROM RIDGE" stays a ridge setback; a
 //                  ridge beam / board, a lumber size, attachment spacing and a legend's "=" are not
 //                  roof-plan dimensions.
-//   THE RULE     — an unqualified fire setback answers a requirement only where the plan states none
-//                  of that kind: the LARGEST is the pathway; a ridge setback is met only when every one
-//                  meets it, short only when even the largest is short, otherwise "not said". It never
-//                  blocks, even against a human-verified AHJ rule.
+//   THE RULE     — an unqualified fire setback answers NO requirement (#514, 2026-12-05: it used to
+//                  stand in for the pathway, and agencies rejected plans it had passed). It is said as
+//                  "read from an unlabelled setback (no roof line named)" (#340), the sheet goes to the
+//                  vision measurement, and it never blocks, passes or warns.
 //
 // Run: npx tsx backend/test/firePlanWording.test.ts
 import "./_isolate";
@@ -97,36 +97,47 @@ await check("MUST PASS: what already read still reads", () => {
 console.log("\n2. THE RULE — how an unqualified fire setback counts");
 const stated = (...ins: Array<[string, number]>) => ins.map(([kind, inches]) => ({ kind: kind as "fireSetback", inches, source: "Plan set", excerpt: `${inches}" FIRE SETBACK`, derived: false }));
 const req = (kind: "pathwayWidth" | "ridgeSetback", inches: number) => ({ kind, inches, basis: "model_code" as const, verified: false, source: "test" });
-await check("MUST PASS: the largest is the pathway; a ridge setback needs every one to meet it", () => {
+// #514 (2026-12-05) replaced "the largest is the pathway; every one meeting it meets the ridge": two
+// agencies rejected plans whose setback legend had passed that way. An unqualified setback answers
+// neither requirement; it is said, as read from an unlabelled setback (#340).
+await check("MUST PASS: an unqualified setback answers no requirement, and says why (#514)", () => {
   const s = stated(["fireSetback", 36], ["fireSetback", 12]);
-  assert.equal(resolveRoofPlanReadings(req("pathwayWidth", 36), s).met.length, 1);
+  const path = resolveRoofPlanReadings(req("pathwayWidth", 36), s);
+  assert.equal(path.met.length + path.below.length, 0, "a setback legend is not a pathway");
+  assert.match(path.unresolved, /read from an unlabelled setback \(no roof line named\).*no fire access pathway/);
   const ridge = resolveRoofPlanReadings(req("ridgeSetback", 18), s);
   assert.equal(ridge.met.length + ridge.below.length, 0);
   assert.match(ridge.unresolved, /36 in and 12 in "FIRE SETBACK" without naming the roof line/);
-  assert.equal(resolveRoofPlanReadings(req("ridgeSetback", 12), s).met.length, 2);
+  const low = resolveRoofPlanReadings(req("ridgeSetback", 12), s);
+  assert.equal(low.met.length + low.below.length, 0, "every one meeting the requirement is still not the ridge's");
 });
 await check("MUST PASS: a reading of the requirement's own kind wins over an unqualified one", () => {
   const s = [...stated(["fireSetback", 36]), { kind: "ridgeSetback" as const, inches: 12, source: "Plan set", excerpt: '12" FROM RIDGE', derived: false }];
   assert.equal(resolveRoofPlanReadings(req("ridgeSetback", 18), s as never).below.length, 1);
 });
 
-console.log("\n3. THE GATE — measured now, never a blocker on an unqualified label");
-await check("MUST PASS: \"36\\\" FIRE SETBACK\" alone meets the model code's 36 in pathway and ridge — no finding", () => {
+console.log("\n3. THE GATE — an unqualified label is read, never passed and never compared (#514)");
+await check("MUST PASS: \"36\\\" FIRE SETBACK\" alone — no pass, no finding: not measured, read from an unlabelled setback", () => {
   const fs = run(modelCode(), 'ROOF PLAN 36" FIRE SETBACK (TYP.)');
   assert.equal(get(fs, BELOW), undefined, get(fs, BELOW)?.message);
-  assert.equal(get(fs, UNMEASURED), undefined, "it was measured");
+  assert.equal(get(fs, `${BELOW}.pass`), undefined, "a setback legend never passes the pathway");
+  const u = get(fs, UNMEASURED);
+  assert.ok(u, "the sheet goes to the vision measurement");
+  assert.match(u!.title, /read from an unlabelled setback \(no roof line named\)/);
+  assert.doesNotMatch(u!.title, /not dimensioned/, "dimensions were read: never worded as absent");
+  assert.equal(get(fs, "city.fire.pathways-missing"), undefined);
 });
-await check("MUST PASS: a 36 in + 12 in legend meets the pathway; the ridge stays not checked, saying why", () => {
+await check("MUST PASS: a 36 in + 12 in legend — not measured, saying the roof line is not named", () => {
   const fs = run(modelCode(), 'LEGEND 36" FIRE SETBACK 12" FIRE SETBACK');
   assert.equal(get(fs, BELOW), undefined, get(fs, BELOW)?.message);
-  assert.equal(get(fs, UNMEASURED), undefined);
-  assert.match(JSON.stringify(fs), /without naming the roof line/);
+  assert.equal(get(fs, `${BELOW}.pass`), undefined);
+  assert.match(get(fs, UNMEASURED)?.message ?? "", /without naming the roof line/);
 });
-await check("MUST PASS: only a 12 in fire setback, against a VERIFIED 36 in AHJ rule — a WARNING, never a blocker", () => {
-  const f = get(run(verifiedRule(), 'LEGEND 12" FIRE SETBACK'), BELOW);
-  assert.ok(f, "a 12 in fire setback against a 36 in rule is short whichever it is");
-  assert.equal(f!.severity, "warning");
-  assert.match(f!.message, /names no roof line/);
+await check("MUST PASS: only a 12 in fire setback, against a VERIFIED 36 in AHJ rule — not compared, never a blocker", () => {
+  const fs = run(verifiedRule(), 'LEGEND 12" FIRE SETBACK');
+  assert.equal(get(fs, BELOW), undefined, "which roof line the 12 in sits on is not said");
+  assert.ok(get(fs, UNMEASURED), "left to the vision measurement");
+  assert.ok(!fs.some((f) => f.severity === "blocker" && /fire/.test(f.id)), "never a blocker");
 });
 await check("MUST PASS: a ridge-qualified short setback against the verified rule still BLOCKS (unchanged)", () => {
   assert.equal(get(run(verifiedRule(), '36" FIRE SETBACK. 12" SETBACK FROM RIDGE.'), BELOW)?.severity, "blocker");

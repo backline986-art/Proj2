@@ -38,9 +38,10 @@ export function isSecretField(field: string): boolean {
   return /account|meter|esi|said|ssn|password|serviceAgreement/i.test(field);
 }
 
-/** The review-item issue types that are not about the field's value (an operator notice, a triage
- *  tip): they never make a to-do. */
-const NOT_A_FIELD_QUESTION = new Set(["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look"]);
+/** The review-item issue types that are not a question about the field (an operator notice, a triage
+ *  tip, an offer to accept a withheld reading): they never make a to-do. A withheld reading reaches
+ *  this lane through the parse's own record (uncertainFields below), not through its offer item. */
+const NOT_A_FIELD_QUESTION = new Set(["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look", "Read but not saved"]);
 
 export interface PolicyTodoInput {
   project: Pick<ProjectRecord, "parserSnapshot"> & Record<string, unknown>;

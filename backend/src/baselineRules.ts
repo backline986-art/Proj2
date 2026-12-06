@@ -724,6 +724,7 @@ const QC_SHOWN: Record<UtilityRequirementKey, (t: QcReadInput) => boolean> = {
   transformer_review_kw: () => true,
   meter_clearance_in: () => true,
   homeowner_email_verification: () => true,
+  placard_wording: () => true,
 };
 const QC_LABEL: Record<UtilityRequirementKey, string> = {
   account_verification: "utility account",
@@ -745,6 +746,7 @@ const QC_LABEL: Record<UtilityRequirementKey, string> = {
   transformer_review_kw: "transformer review size",
   meter_clearance_in: "meter clearance",
   homeowner_email_verification: "homeowner email verification",
+  placard_wording: "placard wording",
 };
 // An item with no QC wording of its own reports in this one generic result.
 const GENERIC_QC = {
