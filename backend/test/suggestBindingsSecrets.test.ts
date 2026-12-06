@@ -4,13 +4,15 @@
 // the model door knew no value, and its pattern does not read that shape).
 //
 // Boots the REAL server (the route as the recorder reaches it) with the model client pointed at a
-// loopback stub of the Messages API, strict scan on (a door redaction throws). The project is made
-// through the real write path before boot (createProject with the intake keys "account"/"meter", and
-// a site-plan note that quotes the meter). Invented numbers only. Pins:
+// loopback stub of the Messages API, TWICE: strict scan on (a door redaction throws), then strict off
+// (the production setting, where a door redaction is quiet — the leg that shows what reaches the
+// model; under strict on a leaking route throws first and check 1 would pass without the fix). The
+// project is made through the real write path before boot (createProject with the intake keys
+// "account"/"meter", and a site-plan note that quotes the meter). Invented numbers only. Pins, per leg:
 //   1. RULE 2: neither the saved account nor the saved meter reaches the model — not as a field value,
 //      not inside a note, not as the literal the person typed (reformatted: "8000 7766").
 //   2. ... cleaned BEFORE the door: the call did not fail and no model_payload_redacted row exists
-//      (with strict on, a door redaction would have thrown and the route returned its warning).
+//      (strict on: a door redaction would have thrown; strict off: it would have written that row).
 //   3. the call ran in the project's model context: its llm_calls row names the project.
 //   4. MUST-PASS: the non-secret fields still go (the homeowner's name), and the route still answers
 //      with the steps.
@@ -91,10 +93,13 @@ let projectId = "";
   db.close();
 }
 
-// Own band: 6620-6624.
-const PORT = freePortInBand(6620, 5);
-const BASE = `http://127.0.0.1:${PORT}`;
-function boot(): { server: ChildProcess; log: () => string } {
+// Own band: 6620-6624. Two legs, one server each, the same request:
+//   STRICT ON  — what scripts/run-unit-tests.ts sets: a door redaction THROWS, so "the call did not
+//                fail" shows the route cleaned the payload before the door.
+//   STRICT OFF — the PRODUCTION setting: a door redaction is quiet (it writes one audit row), so only
+//                this leg shows what actually reaches the model. With strict on, a leaking route throws
+//                at the door and nothing reaches the stub, which would pass check 1 without the fix.
+function boot(port: number, strict: boolean): { server: ChildProcess; log: () => string } {
   const env: Record<string, string | undefined> = {
     ...process.env,
     AUTOPILOT_DB_PATH: DB_PATH,
@@ -102,17 +107,18 @@ function boot(): { server: ChildProcess; log: () => string } {
     BACKUP_DIR: path.join(tmpDir, "backups"),
     PORTAL_PROFILES_DIR: path.join(tmpDir, "profiles"),
     AUTOPILOT_AUTO_START: "0",
-    PORT: String(PORT),
+    PORT: String(port),
     SEED_TEST_INSTALLER: "false",
     MONITOR_INTERVAL_MINUTES: "0",
     AUTH_ENABLED: "",
     ANTHROPIC_API_KEY: "sk-ant-stub-key-not-real-0000",
     ANTHROPIC_BASE_URL: STUB,
-    MODEL_PAYLOAD_SCAN_STRICT: "1",
     SESSION_ENCRYPTION_KEY: process.env.SESSION_ENCRYPTION_KEY || "unit-test-key-not-a-real-secret",
     NO_PROXY: "*",
     no_proxy: "*",
   };
+  if (strict) env.MODEL_PAYLOAD_SCAN_STRICT = "1";
+  else delete env.MODEL_PAYLOAD_SCAN_STRICT;
   for (const k of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]) delete env[k];
   const server = spawn(process.execPath, [path.join(REPO, "node_modules/tsx/dist/cli.mjs"), path.join(REPO, "backend/src/server.ts")], { cwd: REPO, env, stdio: ["ignore", "pipe", "pipe"] });
   let log = "";
@@ -121,46 +127,61 @@ function boot(): { server: ChildProcess; log: () => string } {
   return { server, log: () => log };
 }
 
-const one = boot();
-try {
-  let up = false;
-  for (let i = 0; i < 90 && !up; i++) {
-    try { up = (await fetch(`${BASE}/health`)).ok; } catch { /* not up */ }
-    if (!up) await new Promise((r) => setTimeout(r, 1000));
-  }
-  if (!up) throw new Error(`server never answered ${BASE}/health\n${one.log().slice(-2000)}`);
+let legsRun = 0;
+async function leg(strict: boolean): Promise<void> {
+  legsRun++;
+  const tag = strict ? "[strict on]" : "[strict off, production]";
+  const port = freePortInBand(6620, 5);
+  const base = `http://127.0.0.1:${port}`;
+  bodies.length = 0;
+  const one = boot(port, strict);
+  try {
+    let up = false;
+    for (let i = 0; i < 90 && !up; i++) {
+      try { up = (await fetch(`${base}/health`)).ok; } catch { /* not up */ }
+      if (!up) await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (!up) throw new Error(`server never answered ${base}/health\n${one.log().slice(-2000)}`);
 
-  const steps = [
-    { action: "fill", value: "8000 7766", note: "Utility meter number", selector: { name: "meter" } },
-    { action: "fill", value: OWNER, note: "Property owner name", selector: { name: "owner" } },
-    { action: "select", value: "Residential", note: "Project type", selector: { name: "type" } },
-  ];
-  const res = await fetch(`${BASE}/api/portal-recipes/recipe-under-test/suggest-bindings`, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ steps, projectId }),
-  });
-  const body = await res.json() as { steps?: unknown[]; warning?: string };
-  run("setup: one request reached the model", bodies.length === 1, String(bodies.length));
-  const wire = bodies.join("\n");
-  const digits = wire.replace(/\D/g, "");
-  run("1. RULE 2: the saved account never reaches the model", !digits.includes(ACCOUNT));
-  run("1. RULE 2: the saved meter never reaches the model (field value, note, or the typed literal)", !digits.includes(METER));
-  const serverSaid = body.warning ? one.log().split(/\r?\n/).filter((l) => /suggest-bindings|rule 2|LLM/.test(l)).slice(-4).join(" / ") : "";
-  run("2. cleaned before the door: the call did not fail (strict scan on)", res.status === 200 && !body.warning, `${JSON.stringify(body.warning ?? null)} ${serverSaid}`);
-  run("4. MUST-PASS: the non-secret fields still go (the homeowner's name)", wire.includes(OWNER));
-  run("4. MUST-PASS: the route answers with the steps", Array.isArray(body.steps) && body.steps.length === steps.length);
-} finally {
-  one.server.kill();
-  stub.close();
-}
-await new Promise((r) => setTimeout(r, 1500));
-{
+    const steps = [
+      { action: "fill", value: "8000 7766", note: "Utility meter number", selector: { name: "meter" } },
+      { action: "fill", value: OWNER, note: "Property owner name", selector: { name: "owner" } },
+      { action: "select", value: "Residential", note: "Project type", selector: { name: "type" } },
+    ];
+    const res = await fetch(`${base}/api/portal-recipes/recipe-under-test/suggest-bindings`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ steps, projectId }),
+    });
+    const body = await res.json() as { steps?: unknown[]; warning?: string };
+    run(`${tag} setup: one request reached the model`, bodies.length === 1, String(bodies.length));
+    const wire = bodies.join("\n");
+    const digits = wire.replace(/\D/g, "");
+    run(`${tag} 1. RULE 2: the saved account never reaches the model`, !digits.includes(ACCOUNT));
+    run(`${tag} 1. RULE 2: the saved meter never reaches the model (field value, note, or the typed literal)`, !digits.includes(METER));
+    const serverSaid = body.warning ? one.log().split(/\r?\n/).filter((l) => /suggest-bindings|rule 2|LLM/.test(l)).slice(-4).join(" / ") : "";
+    run(`${tag} 2. cleaned before the door: the call did not fail`, res.status === 200 && !body.warning, `${JSON.stringify(body.warning ?? null)} ${serverSaid}`);
+    run(`${tag} 4. MUST-PASS: the non-secret fields still go (the homeowner's name)`, wire.includes(OWNER));
+    run(`${tag} 4. MUST-PASS: the route answers with the steps`, Array.isArray(body.steps) && body.steps.length === steps.length);
+  } finally {
+    const exited = new Promise((r) => one.server.once("exit", r));
+    one.server.kill();
+    await Promise.race([exited, new Promise((r) => setTimeout(r, 5000))]);
+  }
+  await new Promise((r) => setTimeout(r, 1500));
   const { openDatabase } = await import("../src/db");
   const db = await openDatabase();
   const redacted = db.get<{ c: number }>("SELECT COUNT(*) AS c FROM audit_logs WHERE action = 'model_payload_redacted'")!.c;
-  run("2. ... and the door wrote no model_payload_redacted row", redacted === 0, String(redacted));
-  const call = db.get<{ project_id: string | null }>("SELECT project_id FROM llm_calls WHERE label LIKE 'suggestRecipeFieldBindings%' ORDER BY rowid DESC LIMIT 1");
-  run("3. the call ran in the project's model context (its llm_calls row names the project)", call?.project_id === projectId, JSON.stringify(call));
+  run(`${tag} 2. ... and the door wrote no model_payload_redacted row (nothing left for it to redact)`, redacted === 0, String(redacted));
+  // One row per leg so far, every one naming the project (this leg's row, not the last leg's).
+  const calls = db.get<{ c: number; p: number }>("SELECT COUNT(*) AS c, COALESCE(SUM(project_id = ?), 0) AS p FROM llm_calls WHERE label LIKE 'suggestRecipeFieldBindings%'", [projectId])!;
+  run(`${tag} 3. the call ran in the project's model context (its llm_calls row names the project)`, calls.c === legsRun && calls.p === legsRun, JSON.stringify(calls));
   db.close();
+}
+
+try {
+  await leg(true);
+  await leg(false);
+} finally {
+  stub.close();
 }
 
 if (failures) { console.error(`\n${failures} failure(s)`); process.exit(1); }
