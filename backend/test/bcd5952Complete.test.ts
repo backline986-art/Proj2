@@ -152,6 +152,23 @@ await check("(v1b) RULE 2 (#622): a datasheet page with no text layer is never s
   assert.ok((r.withheld ?? []).some((w) => /no usable text layer/.test(w)), JSON.stringify(r.withheld));
   assert.equal(String(reload(p.id).parserSnapshot.moduleListingAgencyLookedAt ?? ""), "", "nothing was looked at, so it is not recorded as looked");
 });
+// A datasheet whose first page has a text layer and whose second is a picture (no text): the
+// picture page is never sent, page by page, and the read says which page and why.
+const mixedSpecPdf = Buffer.from(await (await PDFDocument.create().then(async (d) => {
+  const font = await d.embedFont(StandardFonts.Helvetica);
+  const page = d.addPage([612, 792]);
+  ["TS-400 MONO PV MODULE DATASHEET", "ELECTRICAL CHARACTERISTICS AT STC 400 W", "VOC 37.1 V  ISC 13.6 A  MODULE EFFICIENCY 21.6%"].forEach((t, i) => page.drawText(t, { x: 40, y: 720 - i * 30, size: 12, font }));
+  d.addPage([612, 792]);
+  return d;
+})).save());
+await check("(v1c) RULE 2 (#622): on a datasheet with a text page and a picture page, only the text page is sent", async () => {
+  const p = withSpec(mixedSpecPdf);
+  let calls = 0;
+  const stub = { visionExtract: async () => { calls++; return { listingAgency: "", standards: [], quote: "" }; } };
+  const r = await listing.ensureModuleListingAgency(db, p, stub as never);
+  assert.equal(calls, 1, "one image: the page with a text layer");
+  assert.ok((r.withheld ?? []).some((w) => /^page 2: .*no usable text layer/.test(w)), JSON.stringify(r.withheld));
+});
 await check("(v1) MUST-PASS: a vision read whose quote names the mark fills the listing agency, with its evidence", async () => {
   const p = withSpec();
   const stub = { visionExtract: async () => ({ listingAgency: "UL", standards: ["UL 61730-1"], quote: "UL 61730-1 & UL 61730-2" }) };
