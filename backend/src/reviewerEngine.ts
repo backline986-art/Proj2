@@ -18,6 +18,7 @@ import { sourceHostOf } from "../../shared/src/officialSource";
 import { resolvePermitPath, resolveStampRequirement, hasStampedStructuralEvidence } from "./permitPath";
 import { evaluatePermitPrecedentFindings } from "./permitPrecedents";
 import { citeStateSealRule, statePrescriptiveFindings } from "./stateRules";
+import { letterPlanSetFindings } from "./letterPlanSet";
 import type { EffectiveCodeContext } from "./codeProfiles";
 import type { ParcelJurisdictionReading } from "./parcelJurisdiction";
 import { inverterSettingsByStandingAnswer, type CecUl1741SbAnswer } from "./cecEquipment";
@@ -196,6 +197,9 @@ export function buildReviewerReport(
   // standalone gate files nothing and its form has none of those fields.
   if (!standalone) addSubmittalDataFindings(project, findings);
   findings.push(...evaluateDesignCodeFindings(project, profile, opts.codeContext, opts.uploadedDocTypes ?? [], opts.documentTexts ?? [], opts.structuralCertification ?? null, scope, opts.filedAt ?? undefined, opts.layoutDocumentTexts ?? []));
+  // The engineer's letter against the plan set it is filed with (#447): plan date / revision, module
+  // count, racking / module brand, site address. Warnings only; an unread side raises nothing.
+  findings.push(...letterPlanSetFindings(project, opts.documentTexts ?? []));
   // The state's own cited rules (#595 PR2): refuse a prescriptive filing the rules send engineered,
   // name the reasons, and cite the state's seal rule on an out-of-state seal.
   if (opts.stateRules?.length) {
