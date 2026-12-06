@@ -42,7 +42,7 @@ import { activeStructuralLetterConfirmation, confirmedByLine } from "./structura
 import { duplicateUploads, splitCutFiles, uploadedSubmissionDocuments } from "./submissionDocuments";
 import { acModuleSheetPagesOfPart } from "./docSplitter";
 import { filledFormsByDocType, applicationKindForPath, loadStoredTemplates, formAllowedForPath, formContradictsPath } from "./ahjForms";
-import { resolvePermitPath, resolveStampRequirement, hasStampedStructuralEvidence } from "./permitPath";
+import { resolvePermitPath, resolveStampRequirement, stampedEngineeringInPackage } from "./permitPath";
 import { codeLimitProvenance, resolveEffectiveCodeContext } from "./codeProfiles";
 import { findAhjProcessProfile, ahjProcessKnowledgeStatus, AHJ_PROCESS_REFERENCE_ENV } from "./processProfiles";
 import { findKnowledgeForLearn, isVerifiedKnowledge } from "./knowledgeBase";
@@ -464,8 +464,13 @@ function present(
   // inside the uploaded plan set. Count it present when a stamped-structural file exists
   // OR the parse of the real uploaded plan set shows a current stamp/seal/letter.
   if (docType === "structural_letter") {
-    if (docsByType.stamped_plans || docsByType.engineering_letter) return { present: true, via: "attached file" };
-    if (planSetPresent(docsByType) && hasStampedStructuralEvidence(project)) return { present: true, via: "stamp in plan set" };
+    // ONE ANSWER (#419): stampedEngineeringInPackage. A person's confirmation is read later
+    // (documentInventory), so it is not passed here. `structural_letter` itself was answered above from
+    // `uploads` (which a caller may narrow), so it is not re-read from docsByType: only the two other
+    // stamped types count here, exactly as before.
+    const stamped = stampedEngineeringInPackage(project, { uploadedDocTypes: Object.keys(docsByType).filter((t) => docsByType[t] && t !== "structural_letter") });
+    if (stamped.tier === "document") return { present: true, via: "attached file" };
+    if (planSetPresent(docsByType) && stamped.tier === "plan-set") return { present: true, via: "stamp in plan set" };
     return { present: false, via: "" };
   }
   if (PLAN_SHEET_HINTS[docType] && sheetInPlanSet(project, docType, docsByType)) {

@@ -584,7 +584,31 @@ function withPolicyTodos(db: AppDb, project: ProjectRecord, report: ReviewerRepo
 
 /** The application package for a project as stored, shared inside one synchronous read (readMemo.ts). */
 function applicationPackageFor(db: AppDb, project: ProjectRecord): ReturnType<typeof buildApplicationDocumentPackage> {
-  return memoRead(db, `appdocs:${project.id}`, () => JSON.stringify(project), () => buildApplicationDocumentPackage(project));
+  return memoRead(db, `appdocs:${project.id}`, () => JSON.stringify(project), () => buildApplicationDocumentPackage(project, null, packageDocumentInputs(db, project)));
+}
+
+/** What the engineered-documents line reads off the project's files (#419): the attached doc types
+ *  and a named person's standing confirmation of the engineer's letter. Read INSIDE A GUARD at both
+ *  package doors (applicationPackageFor, assembleApplicationDocumentPackage): building the package
+ *  read no document before #419, and an unguarded read here threw the whole packet instead of letting
+ *  it answer missingDocumentsStatus "unavailable" (Helm's review). A failed read comes back as
+ *  documentsUnread, never as an empty list: "no file could be read" is not "no file is attached". */
+function packageDocumentInputs(
+  db: AppDb,
+  project: ProjectRecord,
+): Pick<NonNullable<Parameters<typeof buildApplicationDocumentPackage>[2]>, "uploadedDocTypes" | "structuralConfirmation" | "documentsUnread"> {
+  try {
+    return {
+      uploadedDocTypes: Object.keys(projectDocsByType(db, project.id)),
+      structuralConfirmation: activeStructuralLetterConfirmation(db, project.id),
+    };
+  } catch (err) {
+    logger.warn("application-docs", "the project's documents could not be read: the engineered-documents line says UNREAD", {
+      projectId: project.id,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return { documentsUnread: true };
+  }
 }
 
 /** The audit row for a gate that let a filing through on a vision verdict (#226): staging
@@ -6351,7 +6375,7 @@ function assembleApplicationDocumentPackage(db: AppDb, projectId: string) {
   const detail = getProjectDetail(db, projectId);
   const client = detail.project.clientId ? (() => { try { return getClient(db, detail.project.clientId!); } catch { return null; } })() : null;
   // Each issuing-agency line's status from the inventory the fill and the gate read (agency-apps-close MF3).
-  const pkg = buildApplicationDocumentPackage(detail.project, client, { agencyStatus: agencyListStatusResolver(db, detail.project) });
+  const pkg = buildApplicationDocumentPackage(detail.project, client, { agencyStatus: agencyListStatusResolver(db, detail.project), ...packageDocumentInputs(db, detail.project) });
 
   // A MISSING DOCUMENT IS NOT A MISSING FIELD, AND THE PACKET SCREEN SAID IT WAS.
   //

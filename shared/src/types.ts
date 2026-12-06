@@ -2459,6 +2459,53 @@ export interface JurisdictionReviewRuleProposal {
   statusNote?: string;
 }
 
+/** What an agency has ASKED FOR BEFORE, read from the "Comment:" lines of its notices (#430;
+ *  backend/src/agencyReviewAsks.ts). One row of agency_review_asks — SHARED across orgs like
+ *  jurisdiction_review_rules, so the row holds a closed-vocabulary topic only: never the reviewer's
+ *  sentence, a record number, a homeowner or an address (those stay in the org-scoped
+ *  historical_failure_examples). Always `seeded`: an email comment is not an adopted rule, so it is
+ *  never verified, never official and never a check — the reviewer gate shows it as a note. */
+export interface AgencyReviewAsk {
+  /** codeProfileKey({state, ahj}) of the agency whose notice carried the comment. */
+  profileKey: string;
+  state: string;
+  ahj: string;
+  /** rule: a review ask of this agency. prerequisite: another office's approval it wants first. */
+  kind: "rule" | "prerequisite";
+  /** The vocabulary entry the comment matched (agencyReviewAsks.ts). */
+  topic: string;
+  /** The deficiency category / subcategory and correction bucket of that entry (the same names the
+   *  mail importer's correction taxonomy files under). */
+  category: string;
+  subcategory: string;
+  bucket: CorrectionBucket;
+  /** The vocabulary's own wording of the ask ("rafter spans within the prescriptive span table ..."). */
+  ask: string;
+  confidence: "seeded";
+  /** The dates of the earliest and the latest notice that carried it (the emails' Date headers, ISO). */
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
+/** What one import (or re-read) of agency mail made of the notices' "Comment:" lines (#430). */
+export interface AgencyAskTally {
+  /** Comment lines read on messages whose agency and date are known. */
+  comments: number;
+  /** Review asks (rule) and other-office-first asks (prerequisite) read; a topic seen twice counts twice. */
+  rules: number;
+  prerequisites: number;
+  /** Payment-only comments ("Current balance = ...", "Ready for payment ..."): a fee fact, never a rule.
+   *  The message itself stays the import's fee_request record; no amount is written anywhere new. */
+  feeFacts: number;
+  /** Comments that ask something no vocabulary entry names: counted, never stored. */
+  unrecognized: number;
+  /** Comment lines on messages that cannot teach an agency (no agency or state, a utility notice, an
+   *  undated message, our own outgoing mail): read, not stored. */
+  skipped: number;
+  /** agency_review_asks rows created or whose dates moved (0 on a dry run). */
+  rowsWritten: number;
+}
+
 /** Where a correction was READ: the permit/NEM target the monitor checked. A monitor correction
  *  carries it from the check itself (never reverse-engineered from the page text); it decides
  *  which jurisdiction — if any — the correction's requirements are proposed for (hard rule 5). */
@@ -3709,6 +3756,8 @@ export interface MboxKnowledgeImportResult {
   bucketCounts: Record<MboxEmailBucket, number>;
   /** Agencies' notice systems read from sender domains and link hosts (#502). */
   noticeSystems?: { evidence: number; rowsWritten: number; items: number };
+  /** Agencies' review asks read from their notices' "Comment:" lines, kept as seeded candidates (#430). */
+  agencyAsks?: AgencyAskTally;
   /** The first 100 records only (a sample): a whole mailbox is tens of thousands. */
   extractedRecords: MboxExtractedLearningRecord[];
 }
