@@ -115,6 +115,7 @@ const { runStandaloneReview } = await import("../src/reviewSubject");
 const { renderReviewerReportHtml } = await import("../src/reviewerEngine");
 const { ClaudeLLMProvider } = await import("../src/llm");
 const { recentModelPayloadScans } = await import("../src/modelPayloadScan");
+const { projectSecretValuesById } = await import("../src/projectSecrets");
 const { createCanvas } = await import("@napi-rs/canvas");
 
 const db = await openDatabase();
@@ -340,6 +341,23 @@ const PRINTS_METER_TABLE = ["METER NUMBER    MAIN PANEL RATING    BUS RATING", `
   const plainQ = await renderPdfPageToPng(findPlanSetPdf(db, q.id)!, 1);
   run("4b. part B: a narrative and a sheet that print a readable meter id → the sheets go, masked, no note",
     rq.images.length > 0 && rq.images.every((img) => !img.equals(plainQ)) && !isVisionWithheld(rq.finding.visionVerification), json({ images: rq.images.length, v: rq.finding.visionVerification }));
+}
+{
+  // 4c (Part A's original row 4, pinned to its part B outcome): the narrative prints a READABLE id and
+  // the sheet's text does not print it. The id is a known value; the sheet's text has nothing to paint,
+  // so the sheets go as rendered. This is the stated residual: an id drawn only in a sheet's pixels
+  // (a photo, a raster title block) cannot be found by text — #622 part B, "Residual risk".
+  const p = await projectWith(await planSet(null), { sitePlanNotesText: `Existing utility meter #${METER} on the south wall; PV disconnect within 10 ft.` });
+  run("4c. setup: the narrative's id is a known value", (projectSecretValuesById(db, p.id) ?? []).some((v) => v.replace(/\D/g, "") === METER_DIGITS));
+  const r = await pass(p.id);
+  const pdf = findPlanSetPdf(db, p.id)!;
+  const renders = await Promise.all([1, 2].map((pg) => renderPdfPageToPng(pdf, pg)));
+  run("4c. part B (residual, pinned): the narrative prints a readable id, the sheet's text does not → sent as rendered, no note",
+    r.images.length > 0 && r.images.every((img) => renders.some((x) => x.equals(img))) && !isVisionWithheld(r.finding.visionVerification), json({ images: r.images.length }));
+  // ... the same after the intake scrub (the narrative is saved as "#G[redacted]"): masked, not unheld.
+  const q = await projectWith(await planSet(null), { sitePlanNotesText: "Existing utility meter #G[redacted] on the south wall; PV disconnect within 10 ft." });
+  const rq = await pass(q.id);
+  run("4c. ... and a narrative the intake scrub left as \"#G[redacted]\" does not refuse (it reads as masked)", rq.images.length > 0 && !isVisionWithheld(rq.finding.visionVerification), json({ images: rq.images.length }));
 }
 {
   // 5: MUST-PASS.

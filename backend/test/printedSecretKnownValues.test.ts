@@ -687,6 +687,38 @@ for (const [what, raw] of [
   run("9. the design digest carries no id", !carries(digest, ID), json(digest));
 }
 
+// ── 10. AN ID LABELLED ONLY IN A CORRECTION, REPEATED UNLABELLED IN A NARRATIVE ────────────────────────
+// The agency's letter prints the meter under its label; the narratives quote the same number with no
+// label, and neither the plan nor the parser text prints it. The project's known values read its
+// corrections, so every builder that reads the narratives withholds it — at the builder, before the door.
+{
+  const ID = "H77712340";
+  const p = createProject(db, {
+    owner: "Letter Only Owner", street: "12345 SW Example St", city: "Anytown", state: "OR", zip: "97401",
+    ahj: "Known City", utility: "Known Power", dcKw: "7.6", meter: "", account: "",
+    sitePlanNotesText: `AC DISCONNECT WITHIN 10 FT OF SERVICE ${ID} ON THE SOUTH WALL. ${MUST_NOT_LINE}.`,
+    electricalCalcText: `AC DISCONNECT FED FROM SERVICE ${ID}; BACKUP NONE.`,
+  } as never).project;
+  addManualCorrection(db, p.id, `CONDITIONS: 1. UTILITY METER # ${ID} MUST BE SHOWN ON SHEET E-1. 2. PROVIDE THE AC DISCONNECT LOCATION.`, "manual");
+  const project = getProjectDetail(db, p.id).project;
+  run("10. setup: the id is a known value through the correction alone", (PS.projectSecretValuesById(db, p.id) ?? []).some((v: string) => digitsOf(v) === digitsOf(ID)) && !(PS.projectSecretValues(project) as string[]).some((v) => digitsOf(v) === digitsOf(ID)), json(PS.projectSecretValuesById(db, p.id)));
+  const { projectFields } = buildPortalPlanner(db, project, { portalType: "accela", scopeType: "ahj" });
+  run("10. the planner field map carries no id (builder level)", !carries(json(projectFields), ID), json(projectFields.designNotes ?? "").slice(0, 300));
+  // (The reviewer's evidence text is built from the record alone and can still quote it for staff; every
+  // model-bound use of it — the vision prompt, the model door's context — reads the stored texts.)
+  run("10. the design digest with the stored values carries no id", !carries(designNotesDigest(project, 2000, [], PS.projectSecretValuesById(db, p.id) ?? []), ID), "");
+  strict(false);
+  const from = captured.length;
+  await runWithLlmContext({ projectId: p.id }, () => triageCorrection(db, { correctionId: getProjectDetail(db, p.id).corrections[0].id, projectId: p.id, correctionText: getProjectDetail(db, p.id).corrections[0].correctionText }));
+  const wire = captured.slice(from).map((c) => c.text).join("\n");
+  run("10. correction agent: no id on the wire", wire.length > 0 && !carries(wire, ID), "");
+  const from2 = captured.length;
+  await llm.draftResponse({ correctionText: `${getProjectDetail(db, p.id).corrections[0].correctionText} PLEASE CONFIRM ${ID} WITH THE UTILITY.`, project });
+  const wire2 = captured.slice(from2).map((c) => c.text).join("\n");
+  run("10. draftResponse outside any job context: no id on the wire (the letter's own label makes it known)", wire2.length > 0 && !carries(wire2, ID), "");
+  strict(STRICT === "1");
+}
+
 void buildCorrectionNotice;
 
 server.close();

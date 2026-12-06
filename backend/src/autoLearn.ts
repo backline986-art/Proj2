@@ -28,7 +28,7 @@ import type { AppDb } from "./db";
 import type { InfoPageIncident, LearnTargetRecordType, PortalRecipe, ProjectRecord, RecipeStep } from "../../shared/src/types";
 import { FINAL_SUBMIT_GATE_SENTENCE, redactSecretValues } from "../../shared/src/portalSafety";
 import { INFO_PAGE_PASS_EXPIRED, infoPageJobValues } from "../../shared/src/infoPagePass";
-import { dropSecretFields, isPlannerSecretKey, projectSecretValues, redactFieldValues, redactPrintedSecretIds, statedNonSecretNumbers } from "./projectSecrets";
+import { dropSecretFields, isPlannerSecretKey, projectSecretValues, projectSecretValuesById, redactFieldValues, redactPrintedSecretIds, statedNonSecretNumbers } from "./projectSecrets";
 import { perJobAnswerKeyFor, perJobControlOfField } from "../../shared/src/perJobQuestions";
 import { parseHasBattery } from "../../shared/src/batteryControls";
 import { recipeSequenceProblems, recipeSequenceSentence } from "../../shared/src/recipeSequence";
@@ -140,11 +140,14 @@ const DESIGN_NOTE_TOPICS = /\bdisconnect\b|within 10(?!\d)|meter.{0,20}pole|pole
 // Deterministic and cheap (no LLM); capped so it can never re-inflate the prompt.
 // extraTerms are SELF-TAUGHT topics (see noteTopics.ts): words from required portal
 // questions that past runs couldn't answer — lines mentioning them are included too.
-export function designNotesDigest(project: ProjectRecord, maxChars = 1200, extraTerms: string[] = []): string {
+/** `secrets`: the values to withhold. A caller that can read the project's stored texts passes
+ *  projectSecretValuesById (#622: an id printed only in a correction or a document, then quoted
+ *  without its label in a narrative); the default reads what the record itself carries. */
+export function designNotesDigest(project: ProjectRecord, maxChars = 1200, extraTerms: string[] = [], secrets: string[] = projectSecretValues(project)): string {
   const learned = extraTerms.length
     ? new RegExp(extraTerms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "i")
     : null;
-  return digestLines(project, maxChars, (line) => DESIGN_NOTE_TOPICS.test(line) || (learned ? learned.test(line) : false), projectSecretValues(project));
+  return digestLines(project, maxChars, (line) => DESIGN_NOTE_TOPICS.test(line) || (learned ? learned.test(line) : false), secrets);
 }
 
 // SAFETY RULE 2 — which values are secrets lives in the leaf module projectSecrets.ts (#260 review);
@@ -732,7 +735,12 @@ export function buildPortalPlanner(
   // "a secret". The account NUMBER stays under its own keys and stays stripped.
   // ONE filter (projectSecrets.dropSecretFields, #622): "Suggest bindings" sends the same map
   // through it, so the two builders cannot disagree on what a secret field is.
-  const { fields: keptFields, secrets: allSecrets } = dropSecretFields(project, fieldValues);
+  const { fields: keptFields, secrets: recordSecrets } = dropSecretFields(project, fieldValues);
+  // #622: and every id the project's STORED texts print (its documents, corrections, portal records),
+  // so a number labelled only in an agency letter and quoted bare in a narrative is withheld here too.
+  // Unreadable: the digest is left out (below) and the door's own context read stays the backstop.
+  const storedSecrets = projectSecretValuesById(db, project.id);
+  const allSecrets = [...new Set([...recordSecrets, ...(storedSecrets ?? [])])];
   Object.assign(projectFields, keptFields);
   // Provide today's date so the planner can compute time-relative values
   // (e.g. estimated commissioning date = today + 28 days).
@@ -751,7 +759,7 @@ export function buildPortalPlanner(
   // Extract only the decision-relevant lines into a small digest so the planner keeps
   // that signal at ~200 tokens instead of the full text. Self-taught topics (terms from
   // required questions past runs couldn't answer) extend the built-in topic list.
-  const digest = designNotesDigest(project, 1200, activeLearnedNoteTerms(db));
+  const digest = storedSecrets === null ? "" : designNotesDigest(project, 1200, activeLearnedNoteTerms(db), allSecrets);
   if (digest) projectFields["designNotes"] = digest;
   // EXPORT-LIMITING ANSWER. NEM portals ask a REQUIRED "Do you propose to limit the
   // export capacity?" radio; without a bound field the planner leaves it blank and the
