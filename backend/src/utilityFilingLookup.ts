@@ -29,9 +29,9 @@ import type { AppDb } from "./db";
 import type { CitedFact, EligibilityLimits, LLMProvider, ProjectRecord, WebLookupResult } from "../../shared/src/types";
 import { hostFitsTrackAndEntity, isInformationalPageUrl, namedInterconnectionPlatforms, portalHostOf } from "./portalChannel";
 import { logger } from "./logger";
-import { normalizeUtilityName, utilityFilingKey } from "./utilityKey";
+import { normalizeUtilityName, pickAliasKey, resolvedUtilityFilingKey, utilityFilingKey, utilityFilingKeys } from "./utilityKey";
 import { knownPowerClerkUtility } from "./utilityIdentity";
-import { isVerifiedKnowledge, knowledgeProfileKey } from "./knowledgeBase";
+import { isVerifiedKnowledge, knowledgeProfileKey, utilityKnowledgeRow } from "./knowledgeBase";
 import { portalEntityEvidence } from "./portalRecipes";
 import { acceptProposedLimits, landLookupEligibilityRecord, type RetrievedLimitPage } from "./eligibilityLimits";
 // Text constants only (the prompt); the landing is imported where it runs, so this module and
@@ -115,7 +115,7 @@ const str = (v: unknown): string => (typeof v === "string" ? v.trim() : v == nul
 
 // The row's key lives in a leaf module (utilityKey.ts) so pure readers can use it without this
 // module's import tree; re-exported here for every existing caller.
-export { normalizeUtilityName, utilityFilingKey };
+export { normalizeUtilityName, resolvedUtilityFilingKey, utilityFilingKey, utilityFilingKeys };
 
 // ── Store: the utility_filing_lookups table is created by db.ts migration v37 (never lazily
 // here — a CREATE TABLE inside a read path broke the "reads write nothing" invariant). ──────────
@@ -139,7 +139,8 @@ function rowToLookup(row: Record<string, unknown> | undefined | null): UtilityFi
 export function getUtilityFilingLookup(db: AppDb, state: string, utility: string): UtilityFilingLookup | null {
   if (!normalizeUtilityName(utility)) return null;
   try {
-    return rowToLookup(db.get<Record<string, unknown>>("SELECT * FROM utility_filing_lookups WHERE profile_key = ?", [utilityFilingKey(state, utility)]));
+    // #647: the row this utility's alias group holds (a person-verified one under any spelling first).
+    return rowToLookup(db.get<Record<string, unknown>>("SELECT * FROM utility_filing_lookups WHERE profile_key = ?", [resolvedUtilityFilingKey(db, state, utility)]));
   } catch {
     return null;
   }
@@ -152,8 +153,11 @@ export function saveUtilityFilingLookup(
   opts: { verifiedBy?: string } = {},
 ): { saved: boolean; reason: string; lookup: UtilityFilingLookup | null } {
   if (!normalizeUtilityName(input.utility)) return { saved: false, reason: "no utility name", lookup: null };
-  const key = utilityFilingKey(input.state, input.utility);
+  // #647: onto the row the alias group already has — a lookup under one spelling never starts a second
+  // row beside (or around) a person's verified row under another; that row keeps its own name.
+  const key = resolvedUtilityFilingKey(db, input.state, input.utility);
   const existing = db.get<Record<string, unknown>>("SELECT * FROM utility_filing_lookups WHERE profile_key = ?", [key]);
+  if (existing && str(existing.utility) && key !== utilityFilingKey(input.state, input.utility)) input = { ...input, utility: str(existing.utility) };
   const wantsVerified = input.confidence === "verified" && Boolean(opts.verifiedBy);
   if (existing?.verified_at && !wantsVerified) {
     return { saved: false, reason: "a person verified this utility's filing location; a lookup never overwrites it", lookup: rowToLookup(existing) };
@@ -215,17 +219,24 @@ export function nemFiledWithPermit(db: AppDb | null, project: Pick<ProjectRecord
   if (!db || !normalizeUtilityName(project.utility ?? "")) return null;
   return filedWithPermitOf(getUtilityFilingLookup(db, project.state ?? "", project.utility ?? ""));
 }
-/** Every utility key (utilityFilingKey) a person verified as filing with the permit — ONE query, for the
- *  batched readers (nextStep's list tier). A read. */
-export function verifiedWithPermitKeys(db: AppDb): Set<string> {
-  const out = new Set<string>();
+/** Every utility key (utilityFilingKey) a person verified, mapped to whether that row says the
+ *  application is filed with the permit — ONE query, for the batched readers (nextStep's list tier). A read. */
+export function verifiedFilingKeys(db: AppDb): Map<string, boolean> {
+  const out = new Map<string, boolean>();
   try {
     for (const row of db.query<Record<string, unknown>>("SELECT * FROM utility_filing_lookups WHERE verified_at IS NOT NULL AND verified_at != ''")) {
-      const lookup = rowToLookup(row);
-      if (filedWithPermitOf(lookup)) out.add(str(row.profile_key));
+      out.set(str(row.profile_key), Boolean(filedWithPermitOf(rowToLookup(row))));
     }
   } catch { /* table missing on an old schema: nothing is verified */ }
   return out;
+}
+/** nemFiledWithPermit's answer from verifiedFilingKeys' batch: the verified row this job's alias group
+ *  resolves to (pickAliasKey, the same rule as resolvedUtilityFilingKey) says "with the permit". */
+export function filedWithPermitFromKeys(verified: ReadonlyMap<string, boolean>, state: string, utility: string): boolean {
+  if (!normalizeUtilityName(utility)) return false;
+  const keys = utilityFilingKeys(state, utility);
+  const key = pickAliasKey(keys, keys.filter((k) => verified.has(k)).map((k) => ({ key: k, verified: true })));
+  return verified.get(key) === true;
 }
 
 /** What a named person states when the utility's application rides in the permit application. */
@@ -1082,7 +1093,9 @@ function utilityKbChannel(db: AppDb, project: Pick<ProjectRecord, "state" | "uti
   if (!str(project.utility)) return null;
   let row: Record<string, unknown> | null | undefined;
   try {
-    row = db.get<Record<string, unknown>>("SELECT * FROM permit_utility_knowledge WHERE profile_key = ?", [knowledgeProfileKey({ state: project.state, utility: project.utility })]);
+    // #647: this utility's own row under any of its spellings here; the URL is still judged below by
+    // hostFitsTrackAndEntity against THIS job's utility (rule 5 unchanged).
+    row = utilityKnowledgeRow(db, project.state, project.utility);
   } catch {
     return null;
   }

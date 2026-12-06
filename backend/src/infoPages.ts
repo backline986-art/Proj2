@@ -40,7 +40,7 @@
 import { DEFAULT_ORG_ID, type AppDb } from "./db";
 import { trackKind } from "./permitMonitor";
 import { isInformationalPageUrl, isPermitPortalUrl, isUtilityPlatformUrl, namedInterconnectionPlatforms, namedPermitPlatforms, portalHostOf, portalUrlsInText, salesforceTenantKind } from "./portalChannel";
-import { utilityFilingKey } from "./utilityFilingLookup";
+import { resolvedUtilityFilingKey } from "./utilityFilingLookup";
 import { KNOWN_POWERCLERK_PORTALS, knownPowerClerkPortalFor, knownPowerClerkUtility, sameUtilityEntity } from "./utilityIdentity";
 import { isVerifiedKnowledge } from "./knowledgeBase";
 import { isNotServedRecipe, sameEntity } from "./portalRecipes";
@@ -484,7 +484,7 @@ function utilityFilesOnlyOnInterconnectionPlatform(db: AppDb, state: string, uti
   let lookupUrls: string[] = [];
   let lookupNamed: string[] = [];
   try {
-    const row = db.get<Row>("SELECT payload_json FROM utility_filing_lookups WHERE profile_key = ?", [utilityFilingKey(state, utility)]);
+    const row = db.get<Row>("SELECT payload_json FROM utility_filing_lookups WHERE profile_key = ?", [resolvedUtilityFilingKey(db, state, utility)]);
     if (row) {
       // A row that cannot be parsed throws: unknown, so no evidence for a platform (counts).
       const payload = JSON.parse(s(row.payload_json) || "{}") as unknown;
