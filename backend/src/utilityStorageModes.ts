@@ -32,7 +32,7 @@
 import type { AppDb } from "./db";
 import type { NemTrackDrop, ParserPayload, ProjectRecord, StorageOperatingMode } from "../../shared/src/types";
 import { STORAGE_OPERATING_MODES } from "../../shared/src/types";
-import { normalizeUtilityName, utilityFilingKey } from "./utilityFilingLookup";
+import { normalizeUtilityName, resolvedUtilityFilingKey } from "./utilityFilingLookup";
 import { newModuleEvidence, resolveJobScope, scopeHasNewPv, storageOperatingMode } from "./jobScope";
 
 /** Who stands behind a record. Only "person" ever drops a track; a record with no tier is treated as
@@ -92,7 +92,7 @@ function parseRecord(raw: unknown): UtilityStorageModeRecord | null {
 export function utilityStorageModes(db: AppDb, state: string, utility: string): { rowExists: boolean; record: UtilityStorageModeRecord | null } {
   if (!normalizeUtilityName(utility)) return { rowExists: false, record: null };
   try {
-    const row = db.get<{ storage_modes_json?: string }>("SELECT storage_modes_json FROM utility_filing_lookups WHERE profile_key = ?", [utilityFilingKey(state, utility)]);
+    const row = db.get<{ storage_modes_json?: string }>("SELECT storage_modes_json FROM utility_filing_lookups WHERE profile_key = ?", [resolvedUtilityFilingKey(db, state, utility)]);
     return { rowExists: Boolean(row), record: row ? parseRecord(row.storage_modes_json) : null };
   } catch {
     return { rowExists: false, record: null };
@@ -119,14 +119,14 @@ export function recordUtilityStorageModes(
   if (!storageModeRecordUsable(record)) {
     return { saved: false, reason: "The page's words must name storage and each mode recorded (backup, non-export…), with the http(s) page they were read on and a named person.", record: null };
   }
-  db.run("UPDATE utility_filing_lookups SET storage_modes_json = ? WHERE profile_key = ?", [JSON.stringify(record), utilityFilingKey(where.state, where.utility)]);
+  db.run("UPDATE utility_filing_lookups SET storage_modes_json = ? WHERE profile_key = ?", [JSON.stringify(record), resolvedUtilityFilingKey(db, where.state, where.utility)]);
   return { saved: true, reason: "recorded", record };
 }
 
 /** A named person withdraws the record: every storage mode needs an application again. */
 export function clearUtilityStorageModes(db: AppDb, where: { state: string; utility: string }): void {
   if (!normalizeUtilityName(where.utility)) return;
-  db.run("UPDATE utility_filing_lookups SET storage_modes_json = '' WHERE profile_key = ?", [utilityFilingKey(where.state, where.utility)]);
+  db.run("UPDATE utility_filing_lookups SET storage_modes_json = '' WHERE profile_key = ?", [resolvedUtilityFilingKey(db, where.state, where.utility)]);
 }
 
 export interface NemStorageExemption {

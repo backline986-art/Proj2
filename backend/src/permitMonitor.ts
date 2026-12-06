@@ -1,7 +1,7 @@
 import type { AppDb } from "./db";
 import type { PermitCheckOutcome, PermitCheckSource, ReadingFreshness } from "../../shared/src/types";
 import { logger } from "./logger";
-import { normalizeUtilityName, utilityFilingKey } from "./utilityKey";
+import { normalizeUtilityName, resolvedUtilityFilingKey } from "./utilityKey";
 
 export interface PermitStatusClassification {
   outcome: PermitCheckOutcome;
@@ -554,7 +554,7 @@ export function statusReadingContextFor(db: AppDb, projectId: string): StatusRea
     if (!project || !normalizeUtilityName(utility)) return NO_READING_CONTEXT;
     const row = db.get<{ stage_meanings_json?: string }>(
       "SELECT stage_meanings_json FROM utility_filing_lookups WHERE profile_key = ?",
-      [utilityFilingKey(String(project.state ?? ""), utility)],
+      [resolvedUtilityFilingKey(db, String(project.state ?? ""), utility)],
     );
     const utilityStages = parseStageMeanings(row?.stage_meanings_json);
     return utilityStages.length ? { utility, utilityStages } : NO_READING_CONTEXT;
