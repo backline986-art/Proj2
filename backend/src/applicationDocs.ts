@@ -12,7 +12,7 @@ import { hasMpuScope } from "./serviceScope";
 import { findAhjProcessProfile, ahjProcessKnowledgeStatus, jurisdictionCore, registryTermMatches } from "./processProfiles";
 import { citedRowStructure, isStateAuthorityRow } from "./ahjRowCitations";
 import { citedFilingMethodFor, describeCited, isUnknownFilingMethod, type CitedFilingMethod, isStatewidePortalUrl, permitChannelLabel, permitProcessFor, statePermitStructure, stateRulesFor, stateTradeIssuerFor, unincorporatedZoningFor, ZONING_SIGNOFF } from "./permitProcess";
-import { resolvePermitPath, resolveStampRequirement, permitPathCallout, hasStampedStructuralEvidence, evaluatePrescriptiveCriteria, usStateCode, type PermitPathResolution } from "./permitPath";
+import { resolvePermitPath, resolveStampRequirement, permitPathCallout, stampedEngineeringInPackage, evaluatePrescriptiveCriteria, usStateCode, type PermitPathResolution } from "./permitPath";
 // Functions only, called at run time: this module sits inside the permitProcessLookup ->
 // feeSchedules -> knowledgeBase -> applicationDocs import cycle (see applicationDocsAgency's header).
 import { agencyListReplacesLine, issuingAgencyDocumentList, type AgencyDocumentList, type AgencyLineStatusOf } from "./applicationDocsAgency";
@@ -1053,7 +1053,19 @@ export function buildApplicationDocumentPackage(
   /** agencyStatus: each issuing-agency line's status from the inventory
    *  (requiredDocuments.agencyListStatusResolver — the packet door passes it). Without it a line
    *  names its document and claims nothing about it (agency-apps-close MF3). */
-  opts: { agencyStatus?: AgencyLineStatusOf | null } = {},
+  opts: {
+    agencyStatus?: AgencyLineStatusOf | null;
+    /** doc_type values attached to the project: a typed sealed letter / stamped plans counts as the
+     *  engineered documents being on file (stampedEngineeringInPackage, the one answer #419). */
+    uploadedDocTypes?: readonly string[];
+    /** A named person's standing confirmation of the engineer's letter (#198), read by the caller
+     *  (structuralLetter.activeStructuralLetterConfirmation). Absent = none. */
+    structuralConfirmation?: { confirmedBy: string; confirmedAt: string } | null;
+    /** The caller TRIED to read the two inputs above and the read failed. The engineered-documents
+     *  line then says UNREAD: a failed read is not an absence, so it never says "NOT detected in the
+     *  uploaded files" (Helm's review of #419). */
+    documentsUnread?: boolean;
+  } = {},
 ): ApplicationDocumentPackage {
   const matched = findApplicationProfile(project);
   // SAY IT ON THE PACKET WHEN THE JURISDICTION KNOWLEDGE WAS NEVER READ.
@@ -1115,10 +1127,10 @@ export function buildApplicationDocumentPackage(
   // prescriptive application or a "choose one of two" sheet the AHJ never published.
   if (!oregonSplit) {
     docs.push(buildStructuralWorksheet(project, profile, permitPath));
-    if (permitPath.path === "engineered" && permitPath.needsEngineeredDocs) docs.push(buildEngineeredDocCollection(project, permitPath));
+    if (permitPath.path === "engineered" && permitPath.needsEngineeredDocs) docs.push(buildEngineeredDocCollection(project, permitPath, opts.uploadedDocTypes ?? [], opts.structuralConfirmation ?? null, opts.documentsUnread === true));
   } else if (permitPath.path === "engineered") {
     docs.push(buildStructuralWorksheet(project, profile, permitPath));
-    docs.push(buildEngineeredDocCollection(project, permitPath));
+    docs.push(buildEngineeredDocCollection(project, permitPath, opts.uploadedDocTypes ?? [], opts.structuralConfirmation ?? null, opts.documentsUnread === true));
   } else if (permitPath.path === "prescriptive") {
     docs.push(buildPrescriptiveApplication(project, profile, permitPath));
   } else {
@@ -1548,11 +1560,24 @@ application, attach PE-stamped plans + a structural letter, and expect plan revi
 // MUST carry a PE-stamped plan set + structural engineering letter/calcs. The autopilot
 // does not produce a wet stamp — these come from the installer/engineer. We check whether
 // they already appear in the parsed evidence and flag what still needs to be collected.
-function buildEngineeredDocCollection(project: ProjectRecord, permitPath: PermitPathResolution): GeneratedApplicationDocument {
-  const haveStamp = hasStampedStructuralEvidence(project);
-  const status = haveStamp
-    ? "DETECTED in the uploaded plan set/evidence — confirm the stamp is current and on the structural sheets."
-    : "NOT detected in the uploaded files — REQUEST the stamped plans + structural letter from the installer/engineer of record before submitting.";
+function buildEngineeredDocCollection(project: ProjectRecord, permitPath: PermitPathResolution, uploadedDocTypes: readonly string[] = [], confirmation: { confirmedBy: string; confirmedAt: string } | null = null, documentsUnread = false): GeneratedApplicationDocument {
+  // ONE ANSWER (#419): a typed sealed file on the project is "attached", never "NOT detected in the
+  // uploaded files"; the parser's reading of the plan set is a reading a person confirms.
+  // A FAILED READ IS NOT AN ABSENCE: when the project's documents could not be read, no tier can be
+  // answered (a typed letter or a confirmation may well be on file), so the line says UNREAD before
+  // any tier, the plan-set reading included. The caller logs the error; it is not printed here.
+  const stamped = documentsUnread ? null : stampedEngineeringInPackage(project, { uploadedDocTypes, confirmation });
+  // Ticked only when a file or a person stands behind it; the plan-set reading is a reading.
+  const haveStamp = stamped?.onFile === true;
+  const status = !stamped
+    ? "UNREAD — the project's documents could not be read, so this packet cannot say whether the stamped plans + structural letter are attached. Reopen the packet once the documents read, before requesting them or submitting."
+    : stamped.tier === "document"
+    ? `ATTACHED (${String(stamped.docType ?? "").replace(/_/g, " ")}) — confirm the stamp is current and on the structural sheets.`
+    : stamped.tier === "confirmed"
+      ? `CONFIRMED by ${confirmation!.confirmedBy} ${confirmation!.confirmedAt.slice(0, 10)} (the engineer's letter in the plan set) — verify the seal is current and on the structural sheets.`
+      : stamped.tier === "plan-set"
+        ? "READ in the plan set, not yet confirmed — open the structural pages and confirm the engineer's letter (Confirm structural letter), or attach it as its own document."
+        : "NOT detected in the uploaded files — REQUEST the stamped plans + structural letter from the installer/engineer of record before submitting.";
   const items = permitPath.requiredEngineeredDocs.map((d) => `- [${haveStamp ? "x" : " "}] ${d}`).join("\n");
   return doc(
     "engineered-docs",
