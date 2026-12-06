@@ -15,6 +15,7 @@ import { PRECEDENT_DEPARTURE_ID } from "./permitPrecedents";
 import { WIRE_TABLE_FINDING_IDS } from "./wireTableArithmetic";
 import { ESS_MEASURED_FINDING_IDS } from "./essReview";
 import { applyRoofPlanRead, attachmentPlanElsewhere, parseRoofPlanRead, ROOF_PLAN_READ_FINDING_IDS, ROOF_PLAN_UNREAD_ID, roofPlanReadPrompt, roofPlanReadQuestion } from "./roofPlanRead";
+import { LETTER_PLAN_SET_FINDING_IDS } from "./letterPlanSet";
 import { nowIso } from "./time";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import { projectSecretValuesById } from "./projectSecrets";
@@ -182,6 +183,10 @@ export const MEASURED_FINDING_IDS: ReadonlySet<string> = new Set([
   // What the roof plan DRAWS under the modules and the attachment points (roofPlanRead.ts, #493): a
   // reading of the drawing, already made by vision. "Is it on the sheet?" must not relax it.
   ...ROOF_PLAN_READ_FINDING_IDS,
+  // The engineer's letter against the plan set (letterPlanSet.ts, #447): plan date / revision, module
+  // count, brand, site address. A sheet image cannot reconcile two documents, and "site" / "racking"
+  // in their titles would map them to plan topics.
+  ...LETTER_PLAN_SET_FINDING_IDS,
 ]);
 
 /** False when the finding reports a measured result rather than missing evidence. */

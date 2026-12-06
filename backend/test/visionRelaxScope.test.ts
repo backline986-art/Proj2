@@ -134,6 +134,13 @@ ${letter}` });
   // vision reading of a vent under a module and dots with no framing.
   const unread = spacingReport.findings.find((f) => f.id === ROOF_PLAN_UNREAD_ID)!;
   for (const f of applyRoofPlanRead(unread, { checked: true, present: true, confidence: "high", page: 2, observed: "", note: "", roofPlanRead: { obstructionsUnderModules: ["VENT"], unlabelledShapesUnderModules: 0, attachmentsDrawn: true, framingDrawn: false } })) allProducibleIds.add(f.id);
+  // The engineer's letter against the plan set (#447), invented: another plan date, fewer modules,
+  // other racking, another site; and a set revised after the letter's plans.
+  const letterSet = "PV-1 COVER. 20 MODULES. RACKING: IRONRIDGE XR100. REV 0 INITIAL DESIGN 3/10/26 REV 1 MODULES ADDED 4/02/26.";
+  for (const letterText of [
+    "Project address: 98 Other Rd\n(16) PV modules on Unirac SolarMount rails, as shown on the plans dated 03/20/2026.",
+    "(20) PV modules on IronRidge rails, as shown on the plans dated 3/10/2026.",
+  ]) for (const f of buildReviewerReport(mk({ planSetExtractedText: letterSet, moduleQty: "20" }), { documentTexts: [{ label: "Structural letter", text: letterText }] }).findings) allProducibleIds.add(f.id);
 }
 for (const id of [...MEASURED_FINDING_IDS]) {
   check(`MUST PASS: ${id} is still a real finding this engine emits`, () => {
