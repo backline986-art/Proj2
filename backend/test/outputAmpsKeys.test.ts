@@ -49,6 +49,7 @@ const { inverterAcFromPlan } = await import("../src/sizesAgree");
 const { iowaPvWorksheetValues } = await import("../src/iowaPvWorksheet");
 const { payloadFromExtraction } = await import("../src/emailIntake");
 const forms = await import("../src/ahjForms");
+const normalize = await import("../src/normalize");
 const amps = await import("../../shared/src/outputAmps");
 const { RecipeAdapter } = await import("../../portal-bot/src/adapters/recipeAdapter");
 const { PDFDocument } = await import("pdf-lib");
@@ -136,6 +137,16 @@ await check("P2: a new job, a stale page's old-key edit (it wins) and a review a
   repo.updateProject(db, oldJob.id, { pvBreaker: "40A" } as never);
   assert.equal(rawSnap(oldJob.id).invOutputA, "32", "an unrelated edit migrates an old row");
   assert.ok(!("invOutputW" in rawSnap(oldJob.id)));
+  // A person CLEARING the amps on a row still under the old name: the old value does not come back.
+  const cleared = repo.createProject(db, { ...NEW, street: "105 Test St" } as never).project;
+  db.run("UPDATE projects SET parser_json = ? WHERE id = ?", [JSON.stringify({ ...rawSnap(cleared.id), invOutputA: undefined, invOutputW: "32" }), cleared.id]);
+  repo.updateProject(db, cleared.id, { invOutputA: "" } as never);
+  assert.ok(!rawSnap(cleared.id).invOutputA && !("invOutputW" in rawSnap(cleared.id)), `a cleared value stays cleared: ${JSON.stringify(rawSnap(cleared.id).invOutputA)}`);
+  // The same at the one merge door every edit takes, on a stored snapshot read raw (the review queue's path).
+  const merged = normalize.canonicalizeSnapshot(normalize.mergeEditOverSnapshot({ invOutputW: "32", invQty: "1" } as never, { invOutputA: "" } as never));
+  assert.ok(!merged.invOutputA && !("invOutputW" in merged), `the merge door: ${JSON.stringify(merged)}`);
+  const stale = normalize.canonicalizeSnapshot(normalize.mergeEditOverSnapshot({ invOutputA: "32" } as never, { invOutputW: "30" } as never));
+  assert.equal(stale.invOutputA, "30", "a stale page's old-name edit wins at the merge door");
   const blank = repo.createProject(db, { ...BASE, street: "102 Test St" } as never).project;
   const item = db.get<{ id: string }>("SELECT id FROM human_review_items WHERE project_id = ? AND field_name = 'inverterOutput'", [blank.id]);
   assert.ok(item, "QC asked for the output current");

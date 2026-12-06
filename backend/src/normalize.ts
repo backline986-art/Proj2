@@ -4,7 +4,7 @@ import { firstEmail } from "../../shared/src/emailAddress";
 import { isBillHolderName } from "./accountHolders";
 import { isPlaceholderBatteryModel } from "../../shared/src/batteryControls";
 import { PARSE_REVIEW_KEY, parseReviewSummaryLines, sanitizeParseReview } from "./parseReview";
-import { withOutputAmpsKeys } from "../../shared/src/outputAmps";
+import { LEGACY_OUTPUT_AMPS_KEY, withOutputAmpsKeys } from "../../shared/src/outputAmps";
 
 /** THE OPERATOR'S PER-TRACK ISSUER, as it is stored: flat parser-snapshot keys, written by
  *  PUT /api/projects/:id exactly like permitPathOverride / structureTypeOverride (updateProject merges
@@ -219,6 +219,9 @@ export function mergeEditOverSnapshot(snapshot: ParserPayload, edit: ParserPaylo
   // the amps key (#424, shared/outputAmps): moved before the merge so it overrides the stored value.
   edit = withOutputAmpsKeys(edit);
   const kept: Record<string, unknown> = { ...snapshot };
+  // An edit OF the amps key (a cleared box too) is the answer: a stored old name must not come back
+  // under the amps key at the save's move.
+  for (const [key, legacy] of Object.entries(LEGACY_OUTPUT_AMPS_KEY)) if (key in edit) delete kept[legacy];
   delete kept["hasExistingSystem"];
   delete kept["hasBattery"];
   for (const key of staleDerivedKeys(snapshot)) delete kept[key];
