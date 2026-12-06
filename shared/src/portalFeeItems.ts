@@ -143,6 +143,66 @@ export function readAccelaFeeSection(pageText: string): PortalFeeReadResult {
   };
 }
 
+// ── THE PAYMENTS VIEW (#590) ──────────────────────────────────────────────────────────────────
+// Every Accela read on file came back "no_fee_section": on the current ACA record page the Fees
+// table is not on the default Record Info view, it sits under the record's PAYMENTS tab (a county
+// record "Ready to Issue" listed five invoice lines there, ~$1,076, while the default view had
+// no Fees section). So before concluding "no fee section", a reader opens the record's own
+// Payments view — and ONLY that view.
+//
+// Hard rule 1: reading a fee is not paying it. The tab is matched by its WHOLE visible name
+// ("Payments", or its "Fees" sub-item), never by a prefix — "Pay Fees" / "Pay Now" share one —
+// and a URL that leads into paying (cart, checkout, CapFees) is refused whatever it is called.
+//
+// FIXTURE PROVENANCE (say it plainly): the markup of a live ACA Payments view has not been
+// captured. Whether the tab's link is a real URL or script is unknown, so both are handled (a
+// URL is fetched; script needs the browser reader), and an unknown shape still fails CLOSED
+// (no_fee_section / unreadable), never into a number.
+
+/** The record page's tab (or its sub-item) that opens the fees — the WHOLE name, nothing more. */
+export const PAYMENTS_VIEW_NAME = /^\s*(?:payments|fees)\s*$/i;
+/** A URL that leads into paying: never opened, whatever its link is called. */
+const PAY_ACTION_HREF = /capfees|shoppingcart|checkout|paynow|payfee|paymentprocess|cart\.aspx|\/pay(?:\/|\?|$)/i;
+
+/** Does the page offer a Payments view at all (a standalone "Payments" in its text)? Only a gate
+ *  for trying the browser reader: the read still has to find and parse a Fees section. */
+export function pageOffersPaymentsView(pageText: string): boolean {
+  return /(?:^|\s)Payments(?=\s|$)/m.test(String(pageText ?? ""));
+}
+
+/** Has the page text got an Accela Fees section (loaded or still loading)? */
+export function hasAccelaFeeSection(pageText: string): boolean {
+  return ACA_FEE_START.test(flat(pageText));
+}
+
+/** Is this link one a fee reader may follow to the record's Payments view? Whole-name match,
+ *  never a payment URL, never script, never the page itself, never another host. Returns the
+ *  absolute URL, or null. */
+export function isPaymentsViewLink(link: { text: string; href: string }, pageUrl: string): string | null {
+  if (!PAYMENTS_VIEW_NAME.test(flat(link?.text ?? ""))) return null;
+  const raw = String(link?.href ?? "").trim();
+  if (!raw || raw.startsWith("#") || /^javascript:/i.test(raw)) return null;
+  let target: URL;
+  let page: URL;
+  try { page = new URL(pageUrl); target = new URL(raw, page); } catch { return null; }
+  if (!/^https?:$/.test(target.protocol) || target.host.toLowerCase() !== page.host.toLowerCase()) return null;
+  if (PAY_ACTION_HREF.test(`${target.pathname}${target.search}`)) return null;
+  const strip = (u: URL) => `${u.origin}${u.pathname}${u.search}`;
+  if (strip(target) === strip(page)) return null;
+  return target.toString();
+}
+
+/** The record page's own Payments-view URLs, in page order, deduplicated (at most two). */
+export function paymentsViewLinks(links: Array<{ text: string; href: string }>, pageUrl: string): string[] {
+  const out: string[] = [];
+  for (const l of links ?? []) {
+    const u = isPaymentsViewLink(l, pageUrl);
+    if (u && !out.includes(u)) out.push(u);
+    if (out.length >= 2) break;
+  }
+  return out;
+}
+
 // Labels that carry money and are NOT a fee: the job's valuation is the loudest dollar figure
 // on most permit pages, and reading it as a fee would quote a customer $21,383.55.
 const NOT_A_FEE_LABEL = /valuation|job value|value of (?:the )?work|construction (?:cost|value)|contract|project cost|system cost|price|deposit/i;

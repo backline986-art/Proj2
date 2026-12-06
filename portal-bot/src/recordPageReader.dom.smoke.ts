@@ -11,7 +11,16 @@
 //      which the parser reports as not_loaded — never a number;
 //   3. nothing was clicked: zero requests reached /pay;
 //   4. PORTAL_AUTOMATION=off -> no browser at all (null).
+//   THE PAYMENTS TAB (#590) — a record page whose Fees table sits only under its Payments tab:
+//   5. a script-only tab ("Payments" -> "Fees", javascript: links) is opened and read: $236.00,
+//      while a visible "Pay Fees" button and "Pay Now" link on the same page are never touched;
+//   6. a tab that is a real link is navigated to and read;
+//   7. MUST-EXCLUDE: a "Payments" link whose URL leads into paying (/pay…) is never opened;
+//   8. MUST-EXCLUDE: a page with no Payments tab and no fees comes back as it is (no_fee_section);
+//   9. CONTROL: without openPaymentsView the tab is not opened (no_fee_section).
+//   and 3 again at the end: zero requests reached /pay.
 // Kill: remove the wait loop -> 1 FAILS (the placeholder text comes back).
+// Kill (#590): openViewTab returns false at once -> 5 and 6 FAIL.
 //   npx tsx portal-bot/src/recordPageReader.dom.smoke.ts
 import http from "node:http";
 import { readRecordPageInBrowser } from "./recordPageReader";
@@ -38,11 +47,36 @@ const pageHtml = (loads: boolean) => `<!doctype html><html><body>
   </script>
 </body></html>`;
 
+// A record page whose default view has NO Fees section; the fees live under its Payments tab.
+const RECORD_HEAD = `<h1>Record 187-26-000309-STR: Residential Structural</h1><div>Record Status: Ready to Issue</div>
+  <div><button id="payfees" onclick="fetch('/pay?btn=1')">Pay Fees</button> <a id="paynow" href="/pay?now=1">Pay Now</a></div>`;
+const tabScriptHtml = `<!doctype html><html><body>${RECORD_HEAD}
+  <ul><li><a href="javascript:void(0)">Record Info</a></li>
+  <li><a id="tabpay" href="javascript:void(0)" onclick="openMenu()">Payments</a>
+    <ul id="menu" style="display:none"><li><a href="javascript:void(0)" onclick="openFees()">Fees</a></li></ul></li></ul>
+  <div id="view"><div>Record Details</div><div>Inspections</div></div>
+  <script>
+    function openMenu() { document.getElementById("menu").style.display = "block"; }
+    function openFees() { setTimeout(function () { document.getElementById("view").innerHTML = '<a href="/pay">Print/View Summary Fees</a>' + ${JSON.stringify(LOADED)}; }, 300); }
+  </script>
+</body></html>`;
+const tabLinkHtml = (payHref: string) => `<!doctype html><html><body>${RECORD_HEAD}
+  <ul><li><a href="javascript:void(0)">Record Info</a></li><li><a href="${payHref}">Payments</a></li></ul>
+  <div><div>Record Details</div><div>Inspections</div></div></body></html>`;
+const feesViewHtml = `<!doctype html><html><body>${RECORD_HEAD}<div>Print/View Summary Fees</div>${LOADED}<div>Inspections</div></body></html>`;
+const nothingHtml = `<!doctype html><html><body><h1>Record 187-26-000309-STR</h1><div>Record Status: Ready to Issue</div><div>Inspections</div></body></html>`;
+
 let payHits = 0;
 const server = http.createServer((req, res) => {
-  if (String(req.url).startsWith("/pay")) { payHits++; res.writeHead(200, { "Content-Type": "text/html" }); res.end("<html><body>PAYMENT PAGE</body></html>"); return; }
+  const u = String(req.url);
+  if (u.startsWith("/pay")) { payHits++; res.writeHead(200, { "Content-Type": "text/html" }); res.end("<html><body>PAYMENT PAGE</body></html>"); return; }
   res.writeHead(200, { "Content-Type": "text/html" });
-  res.end(pageHtml(String(req.url).startsWith("/loads")));
+  if (u.startsWith("/tabscript")) res.end(tabScriptHtml);
+  else if (u.startsWith("/tablink/CapDetail.aspx?view=payments")) res.end(feesViewHtml);
+  else if (u.startsWith("/tablink")) res.end(tabLinkHtml("/tablink/CapDetail.aspx?view=payments"));
+  else if (u.startsWith("/traptab")) res.end(tabLinkHtml("/pay/CapDetail.aspx?view=payments"));
+  else if (u.startsWith("/nothing")) res.end(nothingHtml);
+  else res.end(pageHtml(u.startsWith("/loads")));
 });
 await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
 const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -67,6 +101,29 @@ try {
   const off = await readRecordPageInBrowser(`${base}/loads/CapDetail.aspx`, { timeoutMs: 3000 });
   if (prior === undefined) delete process.env.PORTAL_AUTOMATION; else process.env.PORTAL_AUTOMATION = prior;
   check("4. PORTAL_AUTOMATION=off opens no browser", off === null);
+
+  // ── THE PAYMENTS TAB (#590) ──
+  const viaScript = await readRecordPageInBrowser(`${base}/tabscript/CapDetail.aspx`, { timeoutMs: 8000, openPaymentsView: true });
+  const scriptRead = viaScript ? readAccelaFeeSection(viaScript) : null;
+  check("5. a script-only Payments tab (Payments -> Fees) is opened and read: $236.00",
+    !!scriptRead && scriptRead.ok && scriptRead.reading.totalUsd === 236, JSON.stringify(scriptRead).slice(0, 300));
+  const viaLink = await readRecordPageInBrowser(`${base}/tablink/CapDetail.aspx`, { timeoutMs: 8000, openPaymentsView: true });
+  const linkRead = viaLink ? readAccelaFeeSection(viaLink) : null;
+  check("6. a Payments tab that is a real link is navigated to and read: $236.00",
+    !!linkRead && linkRead.ok && linkRead.reading.totalUsd === 236, JSON.stringify(linkRead).slice(0, 300));
+  const viaPay = await readRecordPageInBrowser(`${base}/traptab/CapDetail.aspx`, { timeoutMs: 4000, openPaymentsView: true });
+  const payRead = viaPay ? readAccelaFeeSection(viaPay) : null;
+  check("7. MUST-EXCLUDE: a 'Payments' link into a payment URL is never opened (still no_fee_section)",
+    !!payRead && !payRead.ok && payRead.reason === "no_fee_section", JSON.stringify(payRead));
+  const viaNothing = await readRecordPageInBrowser(`${base}/nothing/CapDetail.aspx`, { timeoutMs: 4000, openPaymentsView: true });
+  const nothingRead = viaNothing ? readAccelaFeeSection(viaNothing) : null;
+  check("8. MUST-EXCLUDE: no Payments tab and no fees -> no_fee_section, never a number",
+    !!nothingRead && !nothingRead.ok && nothingRead.reason === "no_fee_section", JSON.stringify(nothingRead));
+  const noOpt = await readRecordPageInBrowser(`${base}/tabscript/CapDetail.aspx`, { timeoutMs: 4000 });
+  const noOptRead = noOpt ? readAccelaFeeSection(noOpt) : null;
+  check("9. CONTROL: without openPaymentsView the tab is not opened (no_fee_section)",
+    !!noOptRead && !noOptRead.ok && noOptRead.reason === "no_fee_section", JSON.stringify(noOptRead));
+  check("3b. after every Payments case: zero requests reached /pay (Pay Fees, Pay Now, a payment-URL tab)", payHits === 0, `pay hits: ${payHits}`);
 } finally {
   server.close();
 }
