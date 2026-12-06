@@ -240,9 +240,12 @@ for (const [what, text] of MUST_NOT) {
     return out;
   };
   const newMarks = (t: string) => PS.redactPrintedSecretIds(t, { replace: (id) => MARK.repeat(id.length) });
-  const EXCEPTIONS = new Set(["ACCOUNT 503-555-0142", "AS SAID 12345", "TAKE INTO ACCOUNT 12345 SQ FT", "ALL WORK SHALL COMPLY WITH SAID CODE. SAID 12345"]);
+  const EXCEPTIONS = new Set(["AS SAID 12345", "TAKE INTO ACCOUNT 12345 SQ FT", "ALL WORK SHALL COMPLY WITH SAID CODE. SAID 12345"]);
+  // The old door's run swallowed a rating printed after the id ("… 240 V"): the new reading masks the
+  // whole id and stops before the rating. Narrower only by the rating, which is a must-not.
+  const RATING_TAIL = new Map([["METER # 55512340099 240 V SERVICE", `METER # ${MARK.repeat(11)} 240 V SERVICE`]]);
   const corpus = [
-    ...LAYOUTS.map((l) => l.text), ...MUST_NOT.map(([, t]) => t), ...EXCEPTIONS,
+    ...LAYOUTS.map((l) => l.text), ...MUST_NOT.map(([, t]) => t), ...EXCEPTIONS, "ACCOUNT 503-555-0142",
     "meter # 55512340099", "Meter: 55512340099", "account 1234567890", "acct no. 12 345 678", "ESIID 10443720001234567",
     "service agreement id 7012345678", "sa no. 7012345678", "meter serial 12345-67890", "METER ID 1 2 3 4 5",
     "account # 4400-1111-22 and meter # 80 000 1234", "UTILITY METER:\n503-555-0142", "ACCOUNT: 123-456-7890",
@@ -254,7 +257,11 @@ for (const [what, text] of MUST_NOT) {
     for (let i = 0; i < t.length; i++) if (o[i] === MARK && n[i] !== MARK) { narrower.push(t); break; }
   }
   run("3. every character the old door redacted is still redacted, except the named not-an-id cases",
-    narrower.every((t) => EXCEPTIONS.has(t)), json(narrower.filter((t) => !EXCEPTIONS.has(t))));
+    narrower.every((t) => EXCEPTIONS.has(t) || RATING_TAIL.has(t)), json(narrower.filter((t) => !EXCEPTIONS.has(t) && !RATING_TAIL.has(t))));
+  for (const [t, want] of RATING_TAIL) {
+    run(`3. ${json(t)}: the old door swallowed the rating after the id; the new reading masks the whole id and keeps the rating`,
+      oldMarks(t) !== newMarks(t) && newMarks(t) === want, json(newMarks(t)));
+  }
   run("3. ... and the named exceptions are exactly what the old door over-redacted (a phone or zip after a bare word, SAID)",
     [...EXCEPTIONS].every((t) => oldMarks(t) !== t && newMarks(t) === t));
 }
@@ -445,8 +452,9 @@ for (const shape of SHAPES.filter((s) => ["L2", "L3", "L6", "ACCT"].includes(s.k
 
 // ── 6. THE INTAKE ANSWER SAMPLE (a log line) keeps no id in any shape ─────────────────────────────────
 for (const [what, raw] of [
-  ["grouped", 'Here are the fields: "meter": {"value": "44 512 340"} and more prose'],
-  ["letter prefix", 'Sorry, I read METER #G66612340 and "account": {"value": "A1234-567890"}'],
+  // A cut-off answer (no closing brace, so no JSON object can be pulled out of it).
+  ["grouped", 'Here are the fields: "meter": {"value": "44 512 340", "confidence": 0.9'],
+  ["letter prefix", 'Sorry, I read METER #G66612340 and "account": {"value": "A1234-567890"'],
   ["letters inside", 'The meter is 88812XA340 per sheet E-1'],
   ["dash after label", 'METER# - 777 123 400 then nothing else'],
 ] as Array<[string, string]>) {
