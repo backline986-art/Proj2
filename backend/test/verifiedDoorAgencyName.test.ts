@@ -140,4 +140,33 @@ await check("(g) MUST-EXCLUDE: two other spellings naming different doors answer
   assert.equal(doorFor("City of Wexley"), null, "an ambiguous wider match picked a door");
 });
 
+// ── Two municipal TYPES are two governments (NY / VT / WI: the Town of X and the Village of X) ──
+await check("(h1) MUST-EXCLUDE: a door verified for the City of Ossory is never the Town of Ossory's (same state)", () => {
+  fx.verifyDoor({ ahj: "City of Ossory", state: "NY", portalUrl: door("ossory-city") });
+  assert.equal(doorFor("Town of Ossory", "NY"), null, "the city's door was handed to the town");
+  assert.equal(doorFor("Village of Ossory", "NY"), null, "the city's door was handed to the village");
+  assert.deepEqual(doorFor("Ossory City", "NY"), { url: door("ossory-city") }, "control: the city spelled the other way must still match");
+});
+
+await check("(h2) MUST-EXCLUDE: a door verified for the Village of Brennock is never the Town of Brennock's, nor the reverse", () => {
+  fx.verifyDoor({ ahj: "Village of Brennock", state: "NY", portalUrl: door("brennock-village") });
+  assert.equal(doorFor("Town of Brennock", "NY"), null, "the village's door was handed to the town");
+  fx.verifyDoor({ ahj: "Town of Kelsall", state: "VT", portalUrl: door("kelsall-town") });
+  assert.equal(doorFor("Village of Kelsall", "VT"), null, "the town's door was handed to the village");
+});
+
+await check("(h3) MUST-EXCLUDE: a Borough of Tarrow door is never the City of Tarrow's, nor the reverse", () => {
+  fx.verifyDoor({ ahj: "Borough of Tarrow", state: "PA", portalUrl: door("tarrow-borough") });
+  assert.equal(doorFor("City of Tarrow", "PA"), null, "the borough's door was handed to the city");
+  fx.verifyDoor({ ahj: "City of Venlow", state: "PA", portalUrl: door("venlow-city") });
+  assert.equal(doorFor("Borough of Venlow", "PA"), null, "the city's door was handed to the borough");
+});
+
+await check("(h4) MUST-PASS: a bare name still bridges to its own typed form both ways (Town of Ellery <-> Ellery)", () => {
+  fx.verifyDoor({ ahj: "Ellery", state: "WI", portalUrl: door("ellery") });
+  assert.deepEqual(doorFor("Town of Ellery", "WI"), { url: door("ellery") });
+  fx.verifyDoor({ ahj: "Village of Marnock", state: "WI", portalUrl: door("marnock-village") });
+  assert.deepEqual(doorFor("Marnock", "WI"), { url: door("marnock-village") });
+});
+
 finish("verified-door-agency-name");

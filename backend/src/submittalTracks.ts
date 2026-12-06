@@ -36,7 +36,7 @@ import { NEM_APPROVAL_OUTCOME, isNemApprovalOutcome, trackKind } from "./permitM
 import { HttpError } from "./httpError";
 import { isInformationalPageUrl, isUtilityPlatformUrl, portalHostOf, recipeDisciplineForTrack, trackSafeUrl } from "./portalChannel";
 import { ahjNameCore, classifyChannelWords, normalizeAhjName, permitAnswerForTrackFrom, permitChannelLabel, permitProcessFor, projectForTrack, trackIssuer } from "./permitProcess";
-import { agencyNameKey, sameAgencyName } from "./agencyName";
+import { agencyNameKey, JURISDICTION_TYPE_WORDS, sameAgencyName } from "./agencyName";
 import { statewideDecisionFor, statewideUrlRefusal } from "./statewideEvidence";
 import { getUtilityFilingLookup, nemFiledWithPermit, utilityFeesAndReviewSentence, utilityTrackPresentation, type NemFiledWithPermit } from "./utilityFilingLookup";
 import { shippedRecordFor } from "./utilityRequirements";
@@ -278,6 +278,11 @@ function kbAhjRow(db: AppDb | null, project: ProjectRecord): Row | null {
  *     not Marion County, nor the reverse. Only the keys being EQUAL ("County of Marin" / "Marin
  *     County") match such a name; a bare name bridges only to a municipal one (city / town /
  *     village / borough);
+ *   - two names that BOTH carry a government-type word carry the SAME one. sameAgencyName lets
+ *     city / town / village / borough stand for each other (a spelling slip in a cited source), but
+ *     in New York, Vermont, Wisconsin and others the Town of X and the Village (or City) of X are
+ *     two governments with two doors. Only a bare name bridges to its own typed form ("Portland" ->
+ *     "City of Portland"); "City of X" never bridges to "Town of X";
  *   - the state is the caller's (verifiedAhjPortalUrl): both states present and equal. */
 function verifiedRowNamesJobAgency(rowAhj: string, jobAhj: string): boolean {
   if (!sameAgencyName(rowAhj, jobAhj)) return false;
@@ -287,6 +292,10 @@ function verifiedRowNamesJobAgency(rowAhj: string, jobAhj: string): boolean {
   const kb = agencyNameKey(jobAhj);
   const nonMunicipal = (k: string) => /\b(?:county|township|parish)$/.test(k);
   if ((nonMunicipal(ka) || nonMunicipal(kb)) && ka !== kb) return false;
+  const typeWord = (k: string): string => new RegExp(`\\b(${JURISDICTION_TYPE_WORDS})$`).exec(k)?.[1] ?? "";
+  const ta = typeWord(ka);
+  const tb = typeWord(kb);
+  if (ta && tb && ta !== tb) return false;
   return true;
 }
 
