@@ -83,6 +83,7 @@ import { clientAsksForProject } from "./clientAsks";
 import { installerHandoffRecords, type InstallerHandoffRecord } from "./installerHandoff";
 import { SIGNATURE_REQUEST_CONFIRMED_ACTION, reduceNemSignatureState } from "./signatureTrack";
 import { visionRelaxedBlockers } from "./reviewerVision";
+import { reviewerBlockerFindings } from "./reviewerEngine";
 import { overriddenBlockers } from "./reviewerOverrides";
 import { startedAtLabel } from "./formAcquisitionPlan";
 import { paymentNeededForRun } from "./feePause";
@@ -183,7 +184,7 @@ export function reviewerGateRead(db: AppDb, project: ProjectRecord): {
   const report = withoutCodeResearch(() => reviewerGateReportFor(db, project));
   const asBlocker = (finding: ReviewerFinding): ReviewerBlocker => ({ code: finding.id, detail: finding.title, tracks: tracksHeld(findingHoldScope(finding)) });
   return {
-    blockers: report.findings.filter((finding) => finding.severity === "blocker").map(asBlocker),
+    blockers: reviewerBlockerFindings(report).map(asBlocker),
     visionRelaxed: visionRelaxedBlockers(report).map((finding) => ({ ...asBlocker(finding), finding })),
     overridden: overriddenBlockers(report).map((finding) => ({ ...asBlocker(finding), finding })),
   };

@@ -28,6 +28,7 @@ import { adoptedNecEdition, necEditionRequirements, NEC_EDITION_REQUIREMENTS } f
 import { moduleLevelElectronicsEquipment, type ModuleLevelElectronicsEvidence } from "./moduleLevelElectronics";
 import { designText, mountKind, type MountKind } from "./mountKind";
 import { readBallastedRacking } from "./ballastRacking";
+import { INTAKE_STRUCTURE_SOURCE, readStructureFields } from "./structureTypeField";
 import { microEvidenceSupersededIn } from "./normalize";
 import { engineerSealStates, stateName } from "./engineerSeal";
 import { readPlanFraming } from "./planFraming";
@@ -540,31 +541,17 @@ function notAboutThisStructure(text: string, index: number, matched: string): bo
   return false;
 }
 
-// THE STRUCTURE-TYPE FIELDS, in precedence order. The operator's intake answer
-// (structureTypeOverride, written only by the dashboard — the parser never emits it, so a
-// re-parse cannot clobber it) always wins; then the parser's own structureType; then the
-// other names a structure-type field has carried. A short value is the answer itself.
-const INTAKE_STRUCTURE_FIELD = "structureTypeOverride";
-const STRUCTURE_TYPE_FIELDS = [INTAKE_STRUCTURE_FIELD, "structureType", "buildingType", "dwellingType", "homeType"];
-const STRUCTURE_FIELD_MANUFACTURED = /^\s*(?:MH|HUD|manufactured|mobile|manufactured\s*[/-]?\s*mobile)(?:[-_\s]*(?:home|dwelling|housing))?\s*$/i;
-const STRUCTURE_FIELD_SITE_BUILT = /^\s*(?:site|stick)[-_\s]?built(?:\s+(?:home|house|dwelling))?\s*$/i;
-export const INTAKE_STRUCTURE_SOURCE = "Intake: structure type (operator)";
+// THE STRUCTURE-TYPE FIELDS (structureTypeField.ts): the operator's intake answer, then the parser's
+// structure-type fields. A field that states a manufactured or site-built house decides; the permit-path
+// resolver reads the same statement (#487), so the two can never disagree about it.
+export { INTAKE_STRUCTURE_SOURCE };
 
 /** The one predicate: which structure carries the array, and how that is known. Rules read
  *  this, nothing else. */
 export function structureType(project: ProjectRecord, extraTexts: DesignTextSource[] = []): StructureTypeFact {
-  const fields: DesignTextSource[] = [];
-  for (const key of STRUCTURE_TYPE_FIELDS) {
-    const value = str(project, key);
-    if (!value || /^\s*(?:unknown|not\s+sure|n\/a)\s*$/i.test(value)) continue;
-    const source = key === INTAKE_STRUCTURE_FIELD ? INTAKE_STRUCTURE_SOURCE : PARSED_FIELDS_SOURCE;
-    const excerpt = `${key}: ${value}`.slice(0, 80);
-    if (STRUCTURE_FIELD_MANUFACTURED.test(value)) return { kind: "manufactured_home", basis: "stated", source, excerpt };
-    // A STATED site-built answer is the answer: text inference does not override a human's (or
-    // the parser's explicit) statement about the house.
-    if (STRUCTURE_FIELD_SITE_BUILT.test(value)) return { kind: "site_built", basis: "stated", source, excerpt };
-    fields.push({ label: PARSED_FIELDS_SOURCE, text: value });
-  }
+  const fieldReading = readStructureFields(project);
+  if (fieldReading.stated) return fieldReading.stated;
+  const fields: DesignTextSource[] = fieldReading.otherValues.map((text) => ({ label: PARSED_FIELDS_SOURCE, text }));
   // Parser fields that carry the parser's own reading of the house.
   for (const key of ["description", "framingType", "roofRafterSize"]) {
     const value = str(project, key);
@@ -817,7 +804,7 @@ export const RSD_INITIATION_PATTERNS: RegExp[] = [
   /\b(?:rapid\s*shutdown|RSD)\s*(?:switch|initiator|button)\b/i,
   /690\.12\s*\(\s*C\s*\)/i,
 ];
-const SPEC_SHEET_SOURCE = /\bspec(?:ification)?s?\s*sheet|\bdata\s*sheet|\bcut\s*sheet/i;
+export const SPEC_SHEET_SOURCE = /\bspec(?:ification)?s?\s*sheet|\bdata\s*sheet|\bcut\s*sheet/i;
 const STAND_ALONE = /\boff.?grid\b|\bstand.?alone\s+(?:system|PV|solar)/i;
 
 /** The marker projectDocuments stores for a PDF with no text layer — nothing was read from it. */
@@ -988,6 +975,10 @@ export function evaluateDesignCodeFindings(
   /** When the job's permit was filed (the earliest sent permit submission): the code basis is judged
    *  on that day (#512). Absent = not filed: today. */
   filedAt?: string,
+  /** Each document's stored READING-ORDER text (#351, repository.designDocumentLayoutTexts). Read
+   *  ONLY by the electrical sizing and wire-table readers below; every other rule keeps reading
+   *  `documentTexts`, and no prompt builder ever sees it. */
+  layoutTexts: DesignTextSource[] = [],
 ): ReviewerFinding[] {
   const out: ReviewerFinding[] = [];
   const all = designText(project);
@@ -1389,10 +1380,10 @@ export function evaluateDesignCodeFindings(
         severity: "warning",
         category: "structural",
         title: "Attachment detail fastens into the roof decking, with no deck-mount basis",
-        message: `The attachment detail fastens into the decking / sheathing, not the framing (${describeQuotes(deck.deckMount)}), and the set does not state ${half}.${contradiction} The prescriptive attachment method assumes attachment to the roof framing; a deck mount needs its own basis, or check it with an engineer.`,
-        cityFeedback: "Provide the basis for the deck-mounted attachment: the roof sheathing type and thickness, and the listed capacity of the deck mount in that sheathing (manufacturer listing or evaluation report). Otherwise attach to the roof framing members.",
+        message: `The attachment detail fastens into the decking / sheathing, not the framing (${describeQuotes(deck.deckMount)}), and the set does not state ${half}.${contradiction} The prescriptive attachment method assumes attachment to the roof framing; a deck mount needs its own basis, or check it with an engineer. If the deck mount is what gets built and its basis cannot be stated, the design is not prescriptive: the engineered/structural application and the engineer's sealed letter replace the prescriptive checklist (set it on Manual entry → Permit path).`,
+        cityFeedback: "Provide the basis for the deck-mounted attachment: the roof sheathing type and thickness, and the listed capacity of the deck mount in that sheathing (manufacturer listing or evaluation report). Otherwise attach to the roof framing members, or provide a non-prescriptive design sealed by an engineer.",
         designTeamAction: "Either revise the attachment detail to fasten into the framing members (and match the framing note), or add the sheathing type/thickness and the deck mount's listed capacity to the attachment sheet; if neither can be stated, route the structure to an engineer.",
-        evidenceNeeded: ["Attachment detail showing the fastener target (framing member or decking)", "Roof sheathing type and thickness", "Deck-mount listed capacity (manufacturer listing / evaluation report)"],
+        evidenceNeeded: ["Attachment detail showing the fastener target (framing member or decking)", "Roof sheathing type and thickness", "Deck-mount listed capacity (manufacturer listing / evaluation report)", "Otherwise: sealed engineering for the deck-mounted attachment (non-prescriptive design)"],
         codeReferences: [...oregonWorksheetRefs, roofLoadsRef],
       }));
     }
@@ -1486,7 +1477,10 @@ export function evaluateDesignCodeFindings(
         codeReferences: [roofLoadsRef],
       }));
     }
-    const needsStamp = resolvePermitPath(project).needsEngineeredDocs;
+    // A path engineered ONLY by a design fact (#487: a stated manufactured home) asks for the sealed
+    // letter as an advisory (resolveStampRequirement); this outside-row hold never comes from it.
+    const tilePath = resolvePermitPath(project);
+    const needsStamp = tilePath.needsEngineeredDocs && tilePath.engineeredByDesignOnly !== true;
     if (needsStamp && !hasStampedEngineering && !out.some((f) => f.id === "city.struct.stamped-engineering-missing")) {
       out.push(finding({
         id: "city.struct.tile-stamped-engineering-missing",
@@ -1578,6 +1572,15 @@ export function evaluateDesignCodeFindings(
       ? residentialCodeRef(ctx, "R301.1.3", "Engineered design", engineeredDesign.note)
       : engineeredDesign;
     const cityFeedback = "The proposed installation is being placed on a manufactured home. Prescriptive code does not allow this, as these structures are not conventionally designed to support additional loads. Revise the structural design to show how the new loads will be adequately transferred through the existing roof framing and walls to the foundation / ground below (continuous load path).";
+    // ONE ANSWER WITH THE PATH (#487). A STATED manufactured home is one of the resolver's settled design
+    // facts (permitPath.designOffPrescriptiveReasons): the resolved path is already engineered, the
+    // checklist is off the document list and the sealed letter is on it. When the plan set still files
+    // it as prescriptive, the finding below says the path has moved and why; a manufactured home the TEXT
+    // only suggests does not route the path, so its finding says what follows once a person confirms it.
+    const pathDesignReasons = resolvePermitPath(project).designReasons ?? [];
+    const ifConfirmed = pathDesignReasons.length
+      ? " The resolved permit path is engineered because of it: the engineered/structural application with the engineer's sealed letter replaces the prescriptive checklist."
+      : stated ? "" : " If confirmed (intake: Structure type = manufactured), the permit path becomes engineered: the engineered/structural application with the engineer's sealed letter replaces the prescriptive checklist.";
     if (prescriptive) {
       out.push({
         ...finding({
@@ -1585,7 +1588,7 @@ export function evaluateDesignCodeFindings(
           severity,
           category: "structural",
           title: "Manufactured home on the prescriptive path",
-          message: `${identified}, and the permit path is prescriptive. The prescriptive rooftop-PV provisions assume conventional light-frame construction; a manufactured home needs an engineered design.`,
+          message: `${identified}, and the plan set files it as prescriptive. The prescriptive rooftop-PV provisions assume conventional light-frame construction; a manufactured home needs an engineered design.${ifConfirmed}`,
           cityFeedback,
           designTeamAction: `Route the design to a structural engineer: an engineered design (not the prescriptive checklist) that shows the continuous load path from the PV attachments through the roof framing and walls to the foundation/piers.${confirmStep}`,
           evidenceNeeded: ["Stamped engineered design for the manufactured home", "Continuous load path: attachments -> roof framing -> walls -> foundation/piers", "Framing members as built (manufactured trusses, size and spacing)"],
@@ -1603,7 +1606,7 @@ export function evaluateDesignCodeFindings(
             severity,
             category: "structural",
             title: "Manufactured home — engineering does not show a load path to the foundation",
-            message: `${identified}, and no engineering text in the package shows how the new PV load reaches the foundation (a continuous load path through the walls). An attachment/rafter check alone does not answer it.`,
+            message: `${identified}, and no engineering text in the package shows how the new PV load reaches the foundation (a continuous load path through the walls). An attachment/rafter check alone does not answer it.${pathDesignReasons.length ? " The permit path is engineered because of it: the engineered/structural application and the engineer's sealed letter are owed, not the prescriptive checklist." : ""}`,
             cityFeedback,
             designTeamAction: `Have the engineer of record extend the design from the attachments through the roof framing, walls and floor system to the foundation/piers, and state the continuous load path in the sealed letter.${confirmStep}`,
             evidenceNeeded: ["Sealed engineering showing the continuous load path to the foundation/piers", "Wall and foundation/pier capacity for the added load"],
@@ -1993,6 +1996,7 @@ export function evaluateDesignCodeFindings(
   // unknown), and the citation is that edition's own busbar section (2014: 705.12(D)(2)(3)(b)).
   const sizingFindings = evaluateElectricalSizingFindings(project, {
     documentTexts,
+    layoutTexts,
     loadSide: loadSideBranch,
     adoptedNecEdition: necAdopted,
     busbarSection: busbarArt,
@@ -2003,6 +2007,7 @@ export function evaluateDesignCodeFindings(
   // load center spaces vs breaker poles — read from the sheets, an unclear row read as nothing.
   const wireTableFindings = evaluateWireTableFindings(project, {
     documentTexts,
+    layoutTexts,
     supplySide: saysSupplySide && !saysLoadSide,
     cite,
   });

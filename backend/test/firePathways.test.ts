@@ -270,12 +270,14 @@ console.log("\n6. THE TWO-LAYER PROFILE — whose fireSetbacks, verified by whom
 
 let calls = 0;
 let allCalls = 0;
+let lastMeasurePrompt = "";
 const fakeLlm = {
   async visionExtract(input: { prompt: string }): Promise<Record<string, unknown>> {
     allCalls++;
     if (!/Read the DIMENSIONS/.test(input.prompt)) return { present: false, confidence: "low", observed: "", missing: "" };
     calls++;
-    return { pathwayWidthIn: 18, ridgeSetbackIn: 36, confidence: "high", observed: '18" FIRE ACCESS PATHWAY on PV-2' };
+    lastMeasurePrompt = input.prompt;
+    return { pathwayWidthIn: 18, ridgeSetbackIn: 36, pathwayEaveToRidge: "no", accessPointShown: "maybe", pathNearServiceEquipment: "beside the meter", confidence: "high", observed: '18" FIRE ACCESS PATHWAY on PV-2' };
   },
 } as unknown as LLMProvider;
 const report = buildReviewerReport(
@@ -305,6 +307,26 @@ await check("MUST PASS: cached — cacheOnly and the submit gate's synchronous r
   assert.equal(again.findings.find((x) => x.id === BELOW)?.severity, "warning");
   assert.equal(applyCachedVisionVerdicts(db, report).findings.find((x) => x.id === BELOW)?.severity, "warning");
   assert.equal(calls, 1);
+});
+await check("MUST PASS (#514): the measurement ties each label to its roof line and reports the path facts as facts", () => {
+  assert.match(lastMeasurePrompt, /"FIRE SETBACK" label drawn along a hip, valley, rake or eave is NOT the ridge setback/);
+  assert.match(lastMeasurePrompt, /runs from the eave \(the lowest roof edge\) up to the ridge/);
+  assert.match(lastMeasurePrompt, /"pathwayEaveToRidge"/);
+  const note = applyCachedVisionVerdicts(db, report).findings.find((x) => x.id === BELOW)?.visionVerification?.note ?? "";
+  assert.match(note, /Eave-to-ridge path on each array plane: no\. Access point marked: unclear\. Path relative to the service equipment: beside the meter\./);
+});
+await check("MUST PASS (#514): a measurement cached before the roof-line question is not applied; the full pass measures again", async () => {
+  const row = db.get<{ verdict: string }>("SELECT verdict FROM reviewer_vision_cache WHERE finding_id = ?", [UNMEASURED]);
+  assert.ok(row, "the measurement was cached");
+  const old = JSON.parse(row!.verdict);
+  delete old.question;
+  db.run("UPDATE reviewer_vision_cache SET verdict = ? WHERE finding_id = ?", [JSON.stringify(old), UNMEASURED]);
+  const cachedOnly = applyCachedVisionVerdicts(db, report);
+  assert.ok(!cachedOnly.findings.some((x) => x.id === BELOW), "an unstamped (old-question) reading replayed");
+  assert.ok(cachedOnly.findings.some((x) => x.id === UNMEASURED));
+  const out = await applyVisionToReviewerReport(db, fakeLlm, report);
+  assert.equal(calls, 2, "the full pass asks the current question once");
+  assert.equal(out.findings.find((x) => x.id === BELOW)?.severity, "warning");
 });
 
 if (failures) {

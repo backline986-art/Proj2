@@ -116,7 +116,10 @@ export async function extractParserFields(
   extraction = supplementAcDisconnect(extraction, planText);
   // The PV output overcurrent device by interconnection method (#415): a tap's disconnect fuses are
   // the OCPD, stated on the sheets, not an "inferred" breaker to withhold.
-  const { supplementPvOutputOcpd } = await import("./pvOutputOcpd");
+  // First, readings of the interconnection method that name one method in different words
+  // ("supply side" / "line side") are not a conflict to withhold (#579).
+  const { supplementAgreeingInterconnection, supplementPvOutputOcpd } = await import("./pvOutputOcpd");
+  extraction = supplementAgreeingInterconnection(extraction);
   extraction = supplementPvOutputOcpd(extraction, planText);
   // HYBRID PLAN SET: the parser page first posted the PDF to /api/parser/plan-scan-extract, which
   // read the set's image-only pages (datasheets pasted in as pictures) by vision; that read rides

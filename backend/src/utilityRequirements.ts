@@ -68,7 +68,21 @@ export const QUOTE_NAMES_REQUIREMENT: Record<UtilityRequirementKey, (quote: stri
   transformer_review_kw: (q) => /\btransformers?\b/i.test(q),
   meter_clearance_in: (q) => /\bmeter/i.test(q) && /\bclear(?:ance|\s+(?:space|area|zone))|\bworking\s+space\b/i.test(q),
   homeowner_email_verification: (q) => /\be-?mail\b/i.test(q) && /\bverif|\bconfirm|\bvalidat/i.test(q),
+  placard_wording: (q) => /\b(?:placards?|labels?|labell?ed|signs?|signage|tags?|plaques?)\b/i.test(q) && placardWordingsOf(q).length > 0,
 };
+
+/** THE WORDS A UTILITY'S PLACARD RULE QUOTES (#491): the text inside quotation marks in its own sentence
+ *  ('...labeled "MANUAL DISCONNECT FOR PARALLEL GENERATION"'), two words or more, at most four. Straight
+ *  or curly double quotes, or curly single quotes (a straight apostrophe is too often an apostrophe). */
+export function placardWordingsOf(quote: string): string[] {
+  const out: string[] = [];
+  for (const m of str(quote).matchAll(/"([^"]{4,80})"|“([^”]{4,80})”|‘([^’]{4,80})’/g)) {
+    const w = (m[1] ?? m[2] ?? m[3] ?? "").replace(/\s+/g, " ").trim();
+    if (w.split(" ").length >= 2 && /[a-z]/i.test(w) && !out.some((x) => x.toLowerCase() === w.toLowerCase())) out.push(w);
+    if (out.length >= 4) break;
+  }
+  return out;
+}
 
 /** Words that say the utility does NOT accept something. */
 const NOT_ACCEPTED = /\b(?:not|never)\s+(?:be\s+)?(?:accepted|allowed|permitted|approved|acceptable)\b|\bprohibited\b|\bshall\s+not\b|\bmay\s+not\b|\bcannot\b|\bwill\s+not\s+(?:accept|allow|approve|permit)\b|\bdoes\s+not\s+(?:accept|allow|approve|permit)\b|\bno\s+(?:meter\s+)?(?:collars?|adapters?|taps?)\b/i;

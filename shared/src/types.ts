@@ -1349,23 +1349,26 @@ export type UtilityRequirementKey =
   // ringless_meter_base. `limit`: disconnect_distance_ft (feet from the meter), transformer_review_kw (AC
   // kW above which the utility studies the transformer), meter_clearance_in (inches clear at the meter).
   // homeowner_email_verification: the utility emails the homeowner to verify after filing.
+  // placard_wording (#491): the placard / label wording the utility requires (at the meter, at the AC
+  // disconnect), as the quoted words inside its own sentence; the value IS the quote's quoted text.
   | "meter_collar"
   | "line_side_tap"
   | "ringless_meter_base"
   | "disconnect_distance_ft"
   | "transformer_review_kw"
   | "meter_clearance_in"
-  | "homeowner_email_verification";
+  | "homeowner_email_verification"
+  | "placard_wording";
 export const UTILITY_REQUIREMENT_KEYS: readonly UtilityRequirementKey[] = [
   "account_verification", "meter_photo", "inverter_settings", "inverter_listing_ul1741sb", "one_line",
   "site_plan", "ac_disconnect", "storage_mode_declaration", "owner_signature", "module_spec", "inverter_spec",
   "site_photos", "meter_collar", "line_side_tap", "ringless_meter_base", "disconnect_distance_ft",
-  "transformer_review_kw", "meter_clearance_in", "homeowner_email_verification",
+  "transformer_review_kw", "meter_clearance_in", "homeowner_email_verification", "placard_wording",
 ];
 /** The interconnection-rule kinds: a value the utility states, never a package item (reviewer gate only). */
 export const UTILITY_INTERCONNECTION_RULE_KEYS: readonly UtilityRequirementKey[] = [
   "meter_collar", "line_side_tap", "ringless_meter_base", "disconnect_distance_ft",
-  "transformer_review_kw", "meter_clearance_in", "homeowner_email_verification",
+  "transformer_review_kw", "meter_clearance_in", "homeowner_email_verification", "placard_wording",
 ];
 /** Which gate reads an item: the reviewer gate (reviewerEngine), the QC baseline (baselineRules), or both. */
 export type UtilityRequirementGate = "reviewer" | "qc";
@@ -1759,7 +1762,7 @@ export interface ApprovalSheetCheck {
   outcome: "passed" | "not_checked";
   category: ReviewerFinding["category"];
   title: string;
-  /** The arithmetic that passed, or "Not checked: <input> is not on the plans." */
+  /** The arithmetic that passed, or "Not checked: <input> was not found in the plan text (...)." */
   text: string;
   /** The rule basis in words (#683's wording), "" when the rule measured against no jurisdiction data. */
   basis: string;
@@ -2303,6 +2306,10 @@ export interface JurisdictionEditionProposal {
   proposedCodes: CodeEdition[];
   adoptionModel?: JurisdictionAdoptionModel;
   upcoming?: UpcomingCodeEdition[];
+  /** An OLDER edition a research's own source states, held back from a sourced row that is NOT
+   *  human-verified (#578): research never moves a family backwards on its own, so a person decides.
+   *  Approving records the editions on the row without marking it verified. */
+  heldBack?: boolean;
 }
 
 /** A person's decision on a pending edition proposal (#172): POST /api/code-profiles/proposals/
@@ -3290,7 +3297,7 @@ export interface ReviewerFinding {
   roofPlanRequired?: RoofPlanRequiredDimension[];
   /** A CHECK RECORD, not a correction (review-audit draft 07): "passed" = a measured rule ran and
    *  passed (severity "pass", its arithmetic in the message); "not_checked" = it could not run because
-   *  an input is not on the plans (severity "callout"). Display only: never blocks, never relaxes,
+   *  an input was not found in or could not be read from the plan text (severity "callout"). Display only: never blocks, never relaxes,
    *  never in the correction notice, never needs an acknowledgement. Its id is the rule's id plus
    *  ".pass" / ".not-checked" (backend/src/checkRecords.ts). Absent on every other finding. */
   checkOutcome?: "passed" | "not_checked";
@@ -3316,6 +3323,12 @@ export interface ReviewerReport {
   findings: ReviewerFinding[];
   installerCallouts: ReviewerFinding[];
   finalSubmitGate: FinalSubmitGate;
+  /** #484: NOTHING WAS REVIEWED, and why. Set when the job has no plan document on file
+   *  (projectDocuments.planDocumentUploaded, the `plan-set-absent` gate row's own answer): the report
+   *  then carries NO findings, and `message` is the one line a person reads. A report with this set
+   *  is never a clean gate: readers that hold on blockers ask reviewerEngine.reviewerBlockerFindings,
+   *  which answers with this line. Absent = the review ran. */
+  notReviewed?: { reason: "no_plan_set"; message: string };
   /** #510 S0, SHADOW ONLY: what the check-policy table (backend/data/reference-check-policy.json,
    *  checkPolicy.decideSeverity) would make of each finding, beside the live severity. Measurement
    *  only: no gate, refusal, count or fingerprint reads it. Absent when not computed. */
@@ -3466,6 +3479,9 @@ export interface CorrectionNotice {
   counts: { hold: number; comment: number; info: number };
   items: CorrectionNoticeItem[];
   priorCorrections: CorrectionNoticePriorCorrection[];
+  /** #484: the gate reviewed nothing (ReviewerReport.notReviewed), in its own line. The notice then
+   *  has no items, and that is NOT "no corrections". Absent = the review ran. */
+  notReviewed?: string;
 }
 
 export interface KnowledgeSource {
@@ -3783,6 +3799,10 @@ export interface EmailIntakeFile {
   docType?: string;
   /** Why it was not used — a refused file never drops the others. */
   refused?: string;
+  /** #484: the door's question about this file, when no file of the job was typed plan set and this
+   *  PDF has many pages ("One PDF, 30 pages, filed as the utility bill: is this the plan set?").
+   *  A flag, never a stop; a person answers it on the job or at the drop's list. */
+  planSetQuestion?: string;
 }
 
 export interface EmailIntakeView {
@@ -4779,6 +4799,10 @@ export interface ParseReviewValue {
   sheet: string;
   excerpt: string;
   saved: boolean;
+  /** Where the documents print this value, found by a search of their text at the unattended door
+   *  ("pages 1, 3 and the utility bill", readingCorroboration.ts, #413). Absent when the value is
+   *  printed nowhere, is not a printed name, or is an account / meter reading (rule 2). */
+  printedOn?: string;
 }
 
 /**
@@ -6280,4 +6304,7 @@ export interface ReviewFollowupItem {
   /** A pre-fill for the person to confirm: the agency's verified filing-email record. Never used on its own. */
   suggestedContact: { address: string; sourceUrl: string; quote: string; from: "filing_email" } | null;
   sends: Array<{ id: string; sequence: number; status: string; recipient: string; sentBy: string; createdAt: string; sentAt: string | null; detail: string }>;
+  /** The agency wrote about this job since our last follow-up (or, before the first, sent an approval
+   *  the tracker could not confirm): the next follow-up is HELD for a person to read it. */
+  agencyWrote: { at: string; subject: string; approval: boolean } | null;
 }
