@@ -29,7 +29,7 @@ import type { InfoPageIncident, LearnTargetRecordType, PortalRecipe, ProjectReco
 import { FINAL_SUBMIT_GATE_SENTENCE, redactSecretValues } from "../../shared/src/portalSafety";
 import { ampsKeyInPowerBox, LEGACY_OUTPUT_AMPS_KEYS } from "../../shared/src/outputAmps";
 import { INFO_PAGE_PASS_EXPIRED, infoPageJobValues } from "../../shared/src/infoPagePass";
-import { dropSecretFields, isPlannerSecretKey, projectSecretValues, projectSecretValuesById, redactFieldValues, redactPrintedSecretIds, statedNonSecretNumbers } from "./projectSecrets";
+import { dropSecretFields, isPlannerSecretKey, isSecretFieldLabel, projectSecretValues, projectSecretValuesById, redactFieldValues, redactPrintedSecretIds, statedNonSecretNumbers } from "./projectSecrets";
 import { perJobAnswerKeyFor, perJobControlOfField } from "../../shared/src/perJobQuestions";
 import { parseHasBattery } from "../../shared/src/batteryControls";
 import { recipeSequenceProblems, recipeSequenceSentence } from "../../shared/src/recipeSequence";
@@ -989,6 +989,13 @@ export function setAutoLearnSeamsForTests(seams: { learnPortal?: LearnPortalFn |
  *  Such fields are bound at replay from the encrypted credential store, never from the recipe,
  *  and they never go to a verifier. One predicate for the text AND the vision verifier. */
 export const SENSITIVE_REVIEW_LABEL = /\b(password|passcode|account\s*(number|no|#)?|acct|meter\s*(number|no|#)?|ssn|social security|tax\s*id|ein|routing|card\s*number|cvv|security code)\b/i;
+/** THE review-screen label test (#622): the words above (passwords, SSN, card data, a bare
+ *  "Account") OR an account / meter / utility-id field name by the shared predicate
+ *  (projectSecrets.isSecretFieldLabel: ESI ID, SA ID, Service agreement no., Premise ID, Customer
+ *  no.…), so a portal-supplied id under one of those labels never goes to a verifier as {label, value}. */
+export function isSensitiveReviewLabel(label: string): boolean {
+  return SENSITIVE_REVIEW_LABEL.test(label) || isSecretFieldLabel(label);
+}
 
 /**
  * WRITE THE URL A TRUSTED LEARN PROVED BACK TO THE KB — the one door, both scopes.
@@ -2269,7 +2276,7 @@ async function autoLearnPortalInner(
   // never reach the LLM planner. Strip them from the review-screen fields before the text
   // verifier too — they're bound at replay from the encrypted credential store, not from the
   // recipe, so a masked portal value must NOT gate recipe promotion.
-  const nonSensitiveReviewFields = learn.reviewScreen.fields.filter((f) => !SENSITIVE_REVIEW_LABEL.test(f.label));
+  const nonSensitiveReviewFields = learn.reviewScreen.fields.filter((f) => !isSensitiveReviewLabel(f.label));
 
   // THREE independent verification signals, combined for defense in depth:
   //  1. text — the LLM compares the DOM-scraped field/value pairs to the project data;
@@ -2691,7 +2698,7 @@ async function autoLearnPortalInner(
   {
     try {
       const maskMatches = (ms: Array<{ label: string; expected: string; found: string; ok: boolean }>) =>
-        ms.map((m) => SENSITIVE_REVIEW_LABEL.test(m.label)
+        ms.map((m) => isSensitiveReviewLabel(m.label)
           ? { label: m.label, expected: "***sensitive***", found: "***sensitive***", ok: m.ok }
           : m);
       let dest: string;

@@ -279,6 +279,13 @@ const FIELD_NAME: ReadonlyArray<{ kind: PrintedSecretKind; re: RegExp }> = [
   { kind: "utility-id", re: new RegExp(`\\b(?:esi${WORD_SEP}${QUALIFIER}|esiid(?![a-z])|sa(?:\\s*#|(?:\\s+|\\s*[\\-_/.]\\s*)${QUALIFIER})|(?:service\\s+agreement|premise)${WORD_SEP}${QUALIFIER})`, "gi") },
 ];
 const FIELD_NAME_ONE: ReadonlyMap<PrintedSecretKind, RegExp> = new Map(FIELD_NAME.map(({ kind, re }) => [kind, new RegExp(re.source, "i")]));
+/** True when a FIELD LABEL (a portal review-screen label, a form caption) names an account, meter or
+ *  utility id by the shared predicate's field names (Meter #, ESI ID, SA ID, Service agreement no.,
+ *  Premise ID, Customer no.…). Read as a label: its value follows it. */
+export function isSecretFieldLabel(label: unknown): boolean {
+  const l = `${String(label ?? "").trim()}:`;
+  return [...FIELD_NAME_ONE.values()].some((re) => re.test(l));
+}
 /** After a bare word: spaces and tabs (never a line break) and at most one of : # . - */
 const BARE_PUNCT = "[^\\S\\r\\n]*[:#.\\-\\u2010-\\u2015]?[^\\S\\r\\n]*";
 const BARE_WORD: ReadonlyArray<{ kind: PrintedSecretKind; re: RegExp }> = [
