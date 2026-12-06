@@ -26,6 +26,7 @@
 //     found on the operator's own copy. They are left for the person who files.
 // Field ids are the fill key's (.probe/kin/ia/roesler/worksheet-fill-key.json).
 import type { ProjectRecord } from "../../shared/src/types";
+import { outputAmpsValue, type OutputAmpsKey } from "../../shared/src/outputAmps";
 import { parseRating } from "./codeReviewRules";
 import { batteryStatus } from "./batteryServiceFeeder";
 import { evidenceForTopic } from "./projectEvidence";
@@ -320,7 +321,9 @@ export function iowaPvWorksheetValues(project: ProjectRecord): IowaPvWorksheet {
     : stringInv ? "string inverter; no DC-DC converter (optimizer) in the inverter/MLPE fields or an equipment-schedule line — confirm on the one-line" : "no inverter topology parsed");
 
   // ── circuit current ────────────────────────────────────────────────────────────────────
-  const unitA = (micro ? amps("pvMicroOutputW") : amps("invOutputW")) ?? amps("iaPvUnitOutputA");
+  // The output current's amps key, else its old name (#424, shared/outputAmps).
+  const ampsKey = (k: OutputAmpsKey) => { const v = String(outputAmpsValue(s, k) ?? "").trim(); return v ? parseRating(v) : null; };
+  const unitA = (micro ? ampsKey("pvMicroOutputA") : ampsKey("invOutputA")) ?? amps("iaPvUnitOutputA");
   let circuitA: number | null = null;
   let circuitCalc = "";
   let essSource = "";

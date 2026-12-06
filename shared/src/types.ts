@@ -2922,10 +2922,12 @@ export interface ElectricalSizingParserFields {
   mainBreaker?: string | number;
   /** The PV backfeed breaker / inverter output circuit OCPD, amps. */
   pvBreaker?: string | number;
-  /** Per-unit rated output CURRENT in amps despite the name (llm.ts). */
-  invOutputW?: string | number;
+  /** A string inverter's per-unit rated output CURRENT, amps (llm.ts). Stored as invOutputW before
+   *  #424; that old name is read as an alias during the migration (shared/outputAmps). */
+  invOutputA?: string | number;
   invQty?: string | number;
-  pvMicroOutputW?: string | number;
+  /** A microinverter's per-unit rated output CURRENT, amps (old name pvMicroOutputW, read as an alias). */
+  pvMicroOutputA?: string | number;
   pvMicroQty?: string | number;
   moduleVoc?: string | number;
   moduleVocTempCoeff?: string | number;

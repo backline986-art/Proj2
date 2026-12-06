@@ -4443,7 +4443,8 @@ function renderRecordPortal() {
     ]},
     { heading: "Electrical", rows: [
       ["Inverter", [snap.invModel || snap.pvMicroModel, (snap.invQty || snap.pvMicroQty) && `x${snap.invQty || snap.pvMicroQty}`].filter(Boolean).join(" ")],
-      ["Inverter output (A)", snap.invOutputW || snap.pvMicroOutputW],
+      // The amps keys (#424), else their old W names on a job saved before the rename.
+      ["Inverter output (A)", snap.invOutputA || snap.pvMicroOutputA || snap.invOutputW || snap.pvMicroOutputW],
       ["Bus / Main / PV breaker (A)", [snap.busRating, snap.mainBreaker, snap.pvBreaker].filter(Boolean).join(" / ")],
     ]},
     { heading: "Battery (if any)", rows: [
@@ -8740,6 +8741,18 @@ const REVIEW_NEXT_LINE = {
 };
 const REVIEW_ADVISORY_TITLES = { "Run triage": "Note from the last portal run", "Parser read needs a look": "The parser did not read everything" };
 
+// NO RESIDENTIAL INVERTER PUTS OUT MORE THAN THIS (amps): shared/outputAmps.PLAUSIBLE_OUTPUT_AMPS, the
+// guard QC's inverter-output row and baselineRules' 125% check use (outputAmpsKeys.test pins them equal).
+const PLAUSIBLE_OUTPUT_AMPS = 100;
+
+// A value above it is most likely the watt rating: asked before it is saved, never refused (#424).
+// true = save it. A plausible value (or no number) is never asked about.
+function confirmOutputAmps(value) {
+  const n = Number.parseFloat(String(value || "").replace(/,/g, "").replace(/[^0-9.\-]/g, ""));
+  if (!Number.isFinite(n) || n <= PLAUSIBLE_OUTPUT_AMPS) return true;
+  return window.confirm(`${n} A is more than any residential inverter puts out (${PLAUSIBLE_OUTPUT_AMPS} A). It may be the watt rating. The output current is in amps, from the datasheet. Save ${n} A anyway?`);
+}
+
 // The inverter (or microinverter) model and count on file, read from the same keys, in the same
 // order, as the lookup route (server.ts autofill-specs) — so the model shown is the model looked up.
 function inverterSpecsFromSnapshot(snap) {
@@ -11181,6 +11194,10 @@ async function updateReview(reviewItemId, action, explicitValue) {
     if (input) input.focus();
     return;
   }
+  // AN OUTPUT CURRENT NO RESIDENTIAL INVERTER PUTS OUT IS QUESTIONED, NEVER REFUSED (#424): asked once
+  // before it is saved; OK saves it exactly as typed.
+  const reviewed = ((state.detail && state.detail.humanReviewItems) || []).find((x) => String(x.id) === String(reviewItemId));
+  if (action !== "reject" && reviewed && reviewed.fieldName === "inverterOutput" && !confirmOutputAmps(value)) return;
   // Capture every typed value NOW — before any await below re-renders and wipes
   // the inputs — so saving/rejecting one item never discards what was typed into
   // the others. Exclude the item being saved (it leaves the pending list).
