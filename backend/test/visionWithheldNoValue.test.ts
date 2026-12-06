@@ -313,6 +313,25 @@ const PRINTS_METER_TABLE = ["METER NUMBER    MAIN PANEL RATING    BUS RATING", `
   run("2. ... and the withheld note is gone", !isVisionWithheld(r2.finding.visionVerification) && !isVisionWithheld(applyCachedVisionVerdicts(db, report(p.id) as never).findings[0].visionVerification));
 }
 {
+  // 1r (#622, after main's #493 roof-plan read): that read is a vision door too. A withheld project
+  // sends it nothing and the finding says why; a roof plan with no usable text layer is never sent.
+  const { ROOF_PLAN_UNREAD_ID } = await import("../src/roofPlanRead");
+  const ROOF = { ...FINDING, id: ROOF_PLAN_UNREAD_ID, title: "Roof plan not read", message: "The roof plan drawing has not been read." };
+  const roofReport = (projectId: string) => ({ ...report(projectId), findings: [ROOF] });
+  const passRoof = async (projectId: string) => {
+    const from = captured.length;
+    const out = await applyVisionToReviewerReport(db, llm, roofReport(projectId) as never);
+    return { finding: out.findings[0], images: captured.slice(from).flatMap((c) => c.images) };
+  };
+  const refused = await projectWith(await planSet(PRINTS_METER_TABLE));
+  const r = await passRoof(refused.id);
+  run("1r. RULE 2: the roof-plan read sends nothing on a withheld project, and the finding says why",
+    r.images.length === 0 && isVisionWithheld(r.finding.visionVerification), json({ images: r.images.length, v: r.finding.visionVerification }));
+  const thin = await projectWith(await thinMixedPlanSet(), { meterNumber: METER });
+  const t = await passRoof(thin.id);
+  run("1r. RULE 2: a roof plan with no usable text layer is never sent, whatever is saved (the set has a text sheet too)", t.images.length === 0 && /no usable text layer/.test(t.finding.visionVerification?.note ?? ""), json({ images: t.images.length, v: t.finding.visionVerification }));
+}
+{
   // 1b (#622 part B): meter blank, the sheet prints a READABLE id — it is a known value, so the sheets
   // go with it painted over, and no reading of it is cached.
   const p = await projectWith(await planSet(PRINTS_METER));

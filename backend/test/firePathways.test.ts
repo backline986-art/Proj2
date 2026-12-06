@@ -300,7 +300,8 @@ await check("MUST PASS: cacheOnly with an empty cache — no call, the report un
 await check("MUST PASS: the vision pass makes ONE measurement and reports the short pathway as a warning", async () => {
   const out = await applyVisionToReviewerReport(db, fakeLlm, report);
   assert.equal(calls, 1, "exactly one vision call for the measurement");
-  assert.ok(allCalls <= 8, `${allCalls} vision calls in one pass — over MAX_VISION_CHECKS (8)`);
+  // + the roof-plan read (#493), which has its own one-call budget and never takes a relax slot.
+  assert.ok(allCalls <= 8 + 1, `${allCalls} vision calls in one pass — over MAX_VISION_CHECKS (8) + the roof-plan read (1)`);
   const f = out.findings.find((x) => x.id === BELOW);
   assert.equal(f?.severity, "warning");
   assert.equal(f!.visionVerification?.measured?.pathwayWidthIn, 18);

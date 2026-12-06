@@ -170,6 +170,7 @@ import {
   getReviewerReport,
   getReviewerReportWithVision,
   getReviewerReportHtml,
+  reviewerReportHistory,
   readStageResults,
   humanVerify,
   suggestReviewValues,
@@ -2126,7 +2127,19 @@ app.get("/api/projects/:id/llm-usage", (req, res) => {
 app.get("/api/projects/:id/field-history", (req, res) => {
   const exists = db.get<{ id: string }>("SELECT id FROM projects WHERE id = ?", [String(req.params.id)]);
   if (!exists) throw new HttpError(404, "Project not found.");
-  res.json({ fields: projectFieldHistory(db, String(req.params.id)) });
+  const fields = projectFieldHistory(db, String(req.params.id));
+  // WHICH FILE EACH READING CAME FROM (#483): the history names documents by id; their file names are
+  // read from the job's own documents here (a document since deleted has no name to show).
+  const cited = new Set(fields.flatMap((f) => f.changes.map((c) => c.documentId)).filter(Boolean) as string[]);
+  const documents = Object.fromEntries(listProjectDocuments(db, String(req.params.id)).filter((d) => cited.has(d.id)).map((d) => [d.id, d.originalFilename]));
+  res.json({ fields, documents });
+});
+// Every recorded run of the plan review on this job, each with the plan set it was made from (#483).
+// Reads only. Under /api/projects/:id, so the project scope guard applies.
+app.get("/api/projects/:id/reviewer-report/history", (req, res) => {
+  const exists = db.get<{ id: string }>("SELECT id FROM projects WHERE id = ?", [String(req.params.id)]);
+  if (!exists) throw new HttpError(404, "Project not found.");
+  res.json({ reviews: reviewerReportHistory(db, String(req.params.id)) });
 });
 
 app.get("/api/projects/:id/historical-failures", (req, res) => {
@@ -3681,6 +3694,17 @@ app.get("/api/projects/:id/documents/:docId", (req, res) => {
   res.setHeader("Content-Disposition", `${disposition}; filename="${file.filename.replace(/[^A-Za-z0-9._-]+/g, "_")}"`);
   res.sendFile(file.path);
 });
+// "THIS FILE IS THE PLAN SET" (#484): a person names the plan set among the job's documents, and
+// that choice wins over the door's own typing (planSetChoice.namePlanSetDocument: the row is
+// retyped, never copied). Under /api/projects/:id, so the project scope guard applies (rule 6).
+app.post("/api/projects/:id/documents/:docId/plan-set", asyncHandler(async (req, res) => {
+  const { namePlanSetDocument } = await import("./planSetChoice");
+  const out = namePlanSetDocument(db, String(req.params.id), String(req.params.docId), staffActorName(req, undefined, "dashboard"));
+  // The plan set changed: the local chain splits it, QC re-judges its document rows, and the plan
+  // review can run (guarded inside: chain-owned statuses only).
+  try { enqueueStageSteps(db, String(req.params.id)); } catch { /* convenience, never the choice */ }
+  res.json(out);
+}));
 app.delete("/api/projects/:id/documents/:docId", (req, res) => {
   const out = deleteProjectDocument(db, String(req.params.id), String(req.params.docId));
   // A removal changes the documents QC judged, like an upload does — re-drive the chain so its
@@ -4240,6 +4264,12 @@ app.post("/api/batch-import/job-drop/start", asyncHandler(async (req, res) => {
 app.get("/api/batch-import/job-drops", asyncHandler(async (req, res) => {
   const { listBulkDrops } = await import("./bulkJobDrop");
   res.json(listBulkDrops(db, reqOrgFilter(db, req)));
+}));
+// THE DOOR'S QUESTION, ANSWERED (#484): "this file is the plan set" for one folder of a drop. The
+// folder is looked up among the caller's own org's folder jobs (another org's drop is a 404).
+app.post("/api/batch-import/job-drop/plan-set", asyncHandler(async (req, res) => {
+  const { nameDropPlanSet } = await import("./bulkJobDrop");
+  res.json(nameDropPlanSet(db, requestScope(db, req), req.body || {}, staffActorName(req, undefined, "dashboard")));
 }));
 
 // Check folder scan job status + get full result. SCOPED to the caller's org: a folder_scan

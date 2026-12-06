@@ -65,7 +65,9 @@ import type {
   ProjectWorkflow,
   QcResult,
   ReviewerFinding,
+  ReviewedPlanSet,
   ReviewerReport,
+  ReviewerReportHistoryEntry,
   StageDetail,
   SubmissionRecord,
   SubmitGateCheck,
@@ -97,7 +99,7 @@ import { installerHandoffNoteBody, sendInstallerHandoff } from "./installerHando
 // detectPlatform moved with the target INSERT into submittalTracks.ts's ensureCheckTarget; the
 // card's Edit (updatePermitCheckTarget) re-detects with the same function when the URL changes.
 import { accelaModulesForNumber, detectPlatform, publicPermitStatusCheck, searchAccelaRecordByNumber } from "./publicPermitStatus";
-import { planDocumentUploaded, planSetTextForProject, planSetUnreadableReason, projectDocsByType, readingOrderTextOfRow, shippedPlanSetOutlinedPages, startMissingExtraction, DOCS_DIR, PLAN_TEXT_DOC_TYPES } from "./projectDocuments";
+import { planDocumentUploaded, shippedPlanSet, planSetTextForProject, planSetUnreadableReason, projectDocsByType, readingOrderTextOfRow, shippedPlanSetOutlinedPages, startMissingExtraction, DOCS_DIR, PLAN_TEXT_DOC_TYPES } from "./projectDocuments";
 import { activeStructuralLetterConfirmation, structuralLetterState } from "./structuralLetter";
 import { statePermitRulesFor } from "./stateRules";
 import type { DesignTextSource } from "./designCriteria";
@@ -212,7 +214,7 @@ import { submissionDocumentsByType, uploadDocumentGuard } from "./submissionDocu
 import { disciplineFor } from "./docDiscipline";
 import { resolvePermitPath, usStateCode } from "./permitPath";
 import { bcd5952FailedRows } from "./bcdChecklistFacts";
-import { buildReviewerReport, renderReviewerReportHtml } from "./reviewerEngine";
+import { buildReviewerReport, noPlanSetReviewerReport, renderReviewerReportHtml, reviewerBlockerFindings } from "./reviewerEngine";
 import type { PvWorksheetGateInput } from "./pvWorksheetGate";
 import { resolveEffectiveCodeContext, ensureCodeProfilesResearched, ownCodeProfileRow, resolvePermitPathForProject, recordApprovedDesignObservation, isStructuralPermitTrack, getCodeProfile, codeProfileKey } from "./codeProfiles";
 import { applyCachedVisionVerdicts, visionRelaxedBlockers } from "./reviewerVision";
@@ -231,6 +233,7 @@ import { projectClassHoldReason, projectClassStatusFor } from "./projectClassHol
 import { separateCounterFor } from "./ahjRowCitations";
 import { applyPolicyLive, checkPolicyLiveNow, setCheckPolicyLiveForTests, policyEditionsFor, policyJudgingDay, policyLoweredBlockers, policyShadowFor, type PolicyAgencyInput } from "./checkPolicy";
 import { buildPolicyTodos, isSecretField, lowerTodoFindings, missingFormInputs } from "./policyTodos";
+import { withOutputAmpsKeys } from "../../shared/src/outputAmps";
 
 // THE ONE SEAM A TEST MAY STUB: the recipe-replay launcher prepareSubmission calls. Everything
 // around it — the gates, the run row, the outcome, the demotion, the heal write, the approval —
@@ -272,12 +275,28 @@ function stageFailureText(result: unknown): string {
   ].filter(Boolean).join(" | ");
 }
 
+// #484 TEST SEAM. A suite whose stored fixture job STANDS FOR a job with its plan set on file — it
+// pins how a rule reads the job's fields, or a plan text the fixture writes on the snapshot, and
+// uploads no document — may presume the plan set, so the review runs on it as it did before the
+// guard below. Off is the production behaviour and the default; like every seam here it refuses
+// unless the process opted in explicitly (a suite that boots a REAL server process sets it through
+// the environment, under the same opt-in). noPlanSetReview.test pins the guard itself.
+let reviewPresumesPlanSet = process.env.AUTOPILOT_TEST_SEAMS === "1" && process.env.REVIEW_PRESUMES_PLAN_SET === "1";
+export function setReviewPresumesPlanSetForTests(on: boolean): void {
+  if (process.env.AUTOPILOT_TEST_SEAMS !== "1") throw new Error("setReviewPresumesPlanSetForTests needs AUTOPILOT_TEST_SEAMS=1 — it is a test seam only.");
+  reviewPresumesPlanSet = on;
+}
+
 // Reviewer report with the jurisdiction's adopted-codes context resolved from the DB.
 // Single chokepoint so every internal caller reviews against the same per-AHJ data
 // (Oregon resolves to the verified seed profile — identical behavior to the legacy
 // constants; other jurisdictions get their recorded limits/citations or model-code
 // defaults with "verify locally" phrasing).
 export function buildReviewerReportFor(db: AppDb, project: ProjectRecord): ReviewerReport {
+  // NO PLAN DOCUMENT ON FILE: NOTHING IS REVIEWED (#484). The `plan-set-absent` gate row's own answer
+  // (planDocumentUploaded), so the gate and the review cannot disagree about it. Asked first: a job
+  // with nothing to review queues no code research and reads nothing else.
+  if (!reviewPresumesPlanSet && !planDocumentUploaded(db, project.id)) return noPlanSetReviewerReport(project);
   let codeContext = resolveEffectiveCodeContext(db, project.state, project.ahj);
   // AUTONOMY: the internal gate self-onboards too — reviewing a project in an
   // un-profiled jurisdiction queues background code research for its layers. What it just queued
@@ -333,7 +352,62 @@ export function buildReviewerReportFor(db: AppDb, project: ProjectRecord): Revie
   // read is no read, which says nothing.
   let sealPageReads: ReturnType<typeof sealPageReadsOf> = {};
   try { sealPageReads = sealPageReadsOf(db, project.id); } catch { sealPageReads = {}; }
-  return buildReviewerReport(project, { sealPageReads, billOnFile, planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), layoutDocumentTexts: readingOrderTextsForReview(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction, filedAt });
+  const report = buildReviewerReport(project, { sealPageReads, billOnFile, planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), layoutDocumentTexts: readingOrderTextsForReview(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction, filedAt });
+  // THE PLAN SET THIS REVIEW WAS MADE FROM (#483): a revised set on the same job gets its own review,
+  // and the earlier one stays in the history under its own file.
+  report.planSet = reviewedPlanSet(db, project.id);
+  return report;
+}
+
+/** The plan set the job ships right now (the one "newest plan set" rule), as a review names it. */
+function reviewedPlanSet(db: AppDb, projectId: string): ReviewedPlanSet | null {
+  try {
+    const shipped = shippedPlanSet(db, projectId);
+    if (!shipped) return null;
+    const name = text(db.get<Row>("SELECT original_filename FROM project_documents WHERE id = ?", [shipped.id])?.original_filename);
+    return { documentId: shipped.id, filename: name, uploadedAt: shipped.uploadedAt };
+  } catch { return null; }
+}
+
+/**
+ * EVERY RECORDED RUN OF THE PLAN REVIEW ON THIS JOB, newest first, each with the plan set it was made
+ * from (#483). The audit trail keeps the document's id (never a file name); the name is read from the
+ * job's documents now, so a set since deleted reads as "no longer on the job". Reads only.
+ */
+export function reviewerReportHistory(db: AppDb, projectId: string, limit = 50): ReviewerReportHistoryEntry[] {
+  const names = new Map(db.query<Row>("SELECT id, original_filename FROM project_documents WHERE project_id = ?", [projectId])
+    .map((d) => [text(d.id), text(d.original_filename)] as const));
+  const out: ReviewerReportHistoryEntry[] = [];
+  const cap = Math.max(1, Math.min(200, Math.floor(limit) || 50));
+  // A review is recorded on every read of the gate (a page view records one), so runs in a row with
+  // the same plan set and the same counts are ONE entry: its newest time, and how many runs it folds.
+  for (const row of db.query<Row>(
+    "SELECT details, created_at FROM audit_logs WHERE project_id = ? AND action = 'reviewer_report.generated' ORDER BY created_at DESC, rowid DESC LIMIT 5000",
+    [projectId],
+  )) {
+    const d = parseJson<Record<string, unknown>>(text(row.details), {});
+    const planSetDocumentId = text(d.planSetDocumentId) || null;
+    const entry: ReviewerReportHistoryEntry = {
+      at: text(row.created_at),
+      blockerCount: Number(d.blockerCount) || 0,
+      warningCount: Number(d.warningCount) || 0,
+      planSetDocumentId,
+      planSetFile: planSetDocumentId ? names.get(planSetDocumentId) ?? null : null,
+      trigger: text(d.trigger),
+      runs: 1,
+      // A run that reviewed nothing (no plan set on file, #484) says so: its zero counts are no pass.
+      ...(text(d.notReviewed) ? { notReviewed: text(d.notReviewed) } : {}),
+    };
+    const last = out[out.length - 1];
+    if (last && last.planSetDocumentId === entry.planSetDocumentId && last.blockerCount === entry.blockerCount && last.warningCount === entry.warningCount
+      && last.notReviewed === entry.notReviewed) {
+      last.runs += 1;
+      continue;
+    }
+    if (out.length >= cap) break;
+    out.push(entry);
+  }
+  return out;
 }
 
 // WHAT HOLDS THIS FILING: ONE ANSWER (#214). The text report with the cached vision verdicts folded
@@ -482,7 +556,31 @@ function withPolicyTodos(db: AppDb, project: ProjectRecord, report: ReviewerRepo
 
 /** The application package for a project as stored, shared inside one synchronous read (readMemo.ts). */
 function applicationPackageFor(db: AppDb, project: ProjectRecord): ReturnType<typeof buildApplicationDocumentPackage> {
-  return memoRead(db, `appdocs:${project.id}`, () => JSON.stringify(project), () => buildApplicationDocumentPackage(project));
+  return memoRead(db, `appdocs:${project.id}`, () => JSON.stringify(project), () => buildApplicationDocumentPackage(project, null, packageDocumentInputs(db, project)));
+}
+
+/** What the engineered-documents line reads off the project's files (#419): the attached doc types
+ *  and a named person's standing confirmation of the engineer's letter. Read INSIDE A GUARD at both
+ *  package doors (applicationPackageFor, assembleApplicationDocumentPackage): building the package
+ *  read no document before #419, and an unguarded read here threw the whole packet instead of letting
+ *  it answer missingDocumentsStatus "unavailable" (Helm's review). A failed read comes back as
+ *  documentsUnread, never as an empty list: "no file could be read" is not "no file is attached". */
+function packageDocumentInputs(
+  db: AppDb,
+  project: ProjectRecord,
+): Pick<NonNullable<Parameters<typeof buildApplicationDocumentPackage>[2]>, "uploadedDocTypes" | "structuralConfirmation" | "documentsUnread"> {
+  try {
+    return {
+      uploadedDocTypes: Object.keys(projectDocsByType(db, project.id)),
+      structuralConfirmation: activeStructuralLetterConfirmation(db, project.id),
+    };
+  } catch (err) {
+    logger.warn("application-docs", "the project's documents could not be read: the engineered-documents line says UNREAD", {
+      projectId: project.id,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return { documentsUnread: true };
+  }
 }
 
 /** The audit row for a gate that let a filing through on a vision verdict (#226): staging
@@ -621,7 +719,9 @@ function nemTrackExemptionFromRow(row: ProjectRow): { nemTrackExemption?: NemTra
 }
 
 export function mapProject(row: ProjectRow): ProjectRecord {
-  const parserSnapshot = parseJson<ParserPayload>(row.parser_json, {});
+  // A job saved before #424 reads its inverter output current under the amps key (shared/outputAmps):
+  // translated in memory, nothing is written on a read.
+  const parserSnapshot = withOutputAmpsKeys(parseJson<ParserPayload>(row.parser_json, {}));
   return {
     id: row.id,
     clientId: row.client_id,
@@ -1192,8 +1292,10 @@ export function updateProject(
    *  is written. Omitted (the parser, API keys, internal callers), the save is unconditional, as before.
    *  editedBy: the signed-in person who saved it (PUT /api/projects/:id); omitted, the history says
    *  "front-end parser" as before. changeSource: what made the change when no person did ("client form",
-   *  "bill reader"…), recorded on each changed field's history row (fieldHistory.ts). */
-  options: { humanInverterEdit?: boolean; expectedVersion?: number; editedBy?: string; changeSource?: string } = {},
+   *  "bill reader"…), recorded on each changed field's history row (fieldHistory.ts).
+   *  changeDocumentFor: the project document a changed field's new value was read from (#483), when
+   *  a read of a file made the change; never set for a person's edit. */
+  options: { humanInverterEdit?: boolean; expectedVersion?: number; editedBy?: string; changeSource?: string; changeDocumentFor?: (field: string) => string | undefined } = {},
 ): ProjectDetail {
   const existing = getProjectDetail(db, projectId).project;
   // Drop the non-persistent plan-set text overlay (re-derived from project_documents
@@ -1296,7 +1398,7 @@ export function updateProject(
     // One history row per field this save CHANGED, naming who (fieldHistory.ts). Only a named
     // person's change counts as human-verified; a re-sent snapshot that changed nothing records nothing.
     const changed = recordFieldChanges(db, projectId, storedBefore, project.parserSnapshot as Record<string, unknown>, {
-      person: editedBy, source: options.changeSource || "front-end parser",
+      person: editedBy, source: options.changeSource || "front-end parser", documentFor: options.changeDocumentFor,
     });
     // Field NAMES only: values (account numbers among them) stay out of the audit trail.
     addAuditLog(db, projectId, editedBy ? "human" : "system", editedBy || options.changeSource || "front-end parser", "project.updated_from_parser_snapshot", {
@@ -1990,7 +2092,7 @@ function operationDrafts(db: AppDb, detail: ProjectDetail): OperationStepDraft[]
   const pendingCorrections = detail.humanReviewItems.filter((item) => item.status === "pending" && item.fieldName === "correction").length;
   const qcFails = detail.qcResults.filter((item) => item.qcStatus === "fail").length;
   const qcWarnings = detail.qcResults.filter((item) => item.qcStatus === "warning").length;
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker").length;
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport).length;
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning").length;
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing").length;
   const learnedHistoricalBlockers = historicalReport.checklist.filter((item) => {
@@ -2488,7 +2590,7 @@ function operationsBriefOnce(db: AppDb, projectId: string): OperationsBrief {
   const qcWarnings = detail.qcResults.filter((item) => item.qcStatus === "warning");
   const pendingCritical = detail.humanReviewItems.filter(isCriticalReviewItem);
   const pendingCorrections = detail.humanReviewItems.filter((item) => item.status === "pending" && item.fieldName === "correction");
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker");
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport);
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning");
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing");
   const openCorrections = detail.corrections.filter((correction) => !correction.closedAt && !correction.resubmitted);
@@ -3129,7 +3231,7 @@ export function getLiveProjectReadinessReport(db: AppDb, projectId: string): Liv
     return item.status === "missing" && Boolean(cause && cause.count > 0 && cause.severity === "blocker");
   });
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing");
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker");
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport);
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning");
   const criticalFields: Array<[string, unknown]> = [
     ["Homeowner", project.homeownerName],
@@ -3425,7 +3527,7 @@ function projectProcessMapOnce(db: AppDb, projectId: string): ProjectProcessMap 
   const pendingCritical = detail.humanReviewItems.filter(isCriticalReviewItem).length;
   const qcFails = detail.qcResults.filter((item) => item.qcStatus === "fail").length;
   const qcWarnings = detail.qcResults.filter((item) => item.qcStatus === "warning").length;
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker");
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport);
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning");
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing");
   const learnedHistoricalBlockers = historicalMissing.filter((item) => {
@@ -3821,7 +3923,11 @@ function installerActionPacketOnce(db: AppDb, projectId: string): InstallerActio
     relatedId: project.id,
   });
 
-  for (const finding of reviewerReport.findings.filter((item) => item.severity === "blocker" || item.installerCallout).slice(0, 20)) {
+  // A report that reviewed nothing (#484) has no findings: its one line is the action, never "no actions".
+  const reviewerActions = reviewerReport.notReviewed
+    ? reviewerBlockerFindings(reviewerReport)
+    : reviewerReport.findings.filter((item) => item.severity === "blocker" || item.installerCallout);
+  for (const finding of reviewerActions.slice(0, 20)) {
     add({
       id: `reviewer:${finding.id}`,
       category: categoryFromReviewer(finding.category),
@@ -4101,7 +4207,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
   // #510 S1: the staff to-dos (Keelix's data and knowledge gaps), and whether any plan document is on file.
   const gateTodos = reviewerReport.todos ?? [];
   const planSetAbsent = !planDocumentUploaded(db, projectId);
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker");
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport);
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning");
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing");
   const learnedHistoricalBlockers = historicalMissing.filter((item) => {
@@ -6055,7 +6161,7 @@ export function runProjectWorkflow(db: AppDb, projectId: string): ProjectWorkflo
   const qcFails = detail.qcResults.filter((item) => item.qcStatus === "fail").length;
   const qcWarnings = detail.qcResults.filter((item) => item.qcStatus === "warning").length;
   const pendingReview = detail.humanReviewItems.filter(isCriticalReviewItem).length;
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker").length;
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport).length;
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning").length;
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing").length;
   const learnedHistoricalBlockers = historicalReport.checklist.filter((item) => {
@@ -6243,7 +6349,7 @@ function assembleApplicationDocumentPackage(db: AppDb, projectId: string) {
   const detail = getProjectDetail(db, projectId);
   const client = detail.project.clientId ? (() => { try { return getClient(db, detail.project.clientId!); } catch { return null; } })() : null;
   // Each issuing-agency line's status from the inventory the fill and the gate read (agency-apps-close MF3).
-  const pkg = buildApplicationDocumentPackage(detail.project, client, { agencyStatus: agencyListStatusResolver(db, detail.project) });
+  const pkg = buildApplicationDocumentPackage(detail.project, client, { agencyStatus: agencyListStatusResolver(db, detail.project), ...packageDocumentInputs(db, detail.project) });
 
   // A MISSING DOCUMENT IS NOT A MISSING FIELD, AND THE PACKET SCREEN SAID IT WAS.
   //
@@ -6373,7 +6479,8 @@ const REVIEWER_GATE_RECORDABLE_STATUSES = new Set(["qc_passed", "ready_to_stage"
 function recordReviewerGateVerdict(db: AppDb, projectId: string, report: ReviewerReport): void {
   const row = db.get<Row>("SELECT status, stage_detail FROM projects WHERE id = ?", [projectId]);
   if (!row || !REVIEWER_GATE_RECORDABLE_STATUSES.has(text(row.status))) return;
-  const clean = !report.findings.some((finding) => finding.severity === "blocker");
+  // A report that reviewed nothing (no plan set on file, #484) has no blockers and is NOT clean.
+  const clean = reviewerBlockerFindings(report).length === 0;
   const stored = text(row.stage_detail);
   const next: StageDetail = clean ? "reviewer_gate_approved" : "";
   if (!clean && stored !== "reviewer_gate_approved") return; // nothing of ours to retract
@@ -6387,10 +6494,13 @@ export function getReviewerReport(db: AppDb, projectId: string): ReviewerReport 
   // shows, so a plain GET no longer overwrites a vision-cleared verdict with the text-only one.
   const report = reviewerGateReportFor(db, detail.project);
   addAuditLog(db, projectId, "system", "ahj reviewer gate", "reviewer_report.generated", {
+    planSetDocumentId: report.planSet?.documentId ?? null,
     blockerCount: report.findings.filter((item) => item.severity === "blocker").length,
     warningCount: report.findings.filter((item) => item.severity === "warning").length,
     installerCalloutCount: report.installerCallouts.length,
     matchedProfile: report.matchedProcessProfile ? `${report.matchedProcessProfile.state}:${report.matchedProcessProfile.ahj}` : null,
+    // #484: a row for a report that reviewed nothing says so; its zero counts are not a clean review.
+    ...(report.notReviewed ? { notReviewed: report.notReviewed.reason } : {}),
   });
   recordReviewerGateVerdict(db, projectId, report);
   return report;
@@ -6462,6 +6572,7 @@ export async function rejudgeReviewerGatesAfterLookup(
       const report = reviewerGateReportFor(db, detail.project);
       addAuditLog(db, projectId, "system", "ahj reviewer gate", "reviewer_report.generated", {
         trigger,
+        planSetDocumentId: report.planSet?.documentId ?? null,
         blockerCount: report.findings.filter((item) => item.severity === "blocker").length,
         warningCount: report.findings.filter((item) => item.severity === "warning").length,
         installerCalloutCount: report.installerCallouts.length,
@@ -6500,6 +6611,7 @@ export async function rejudgeReviewerGateForProject(db: AppDb, projectId: string
   const report = reviewerGateReportFor(db, detail.project);
   addAuditLog(db, projectId, "system", "ahj reviewer gate", "reviewer_report.generated", {
     trigger,
+    planSetDocumentId: report.planSet?.documentId ?? null,
     blockerCount: report.findings.filter((item) => item.severity === "blocker").length,
     warningCount: report.findings.filter((item) => item.severity === "warning").length,
     installerCalloutCount: report.installerCallouts.length,
@@ -10988,8 +11100,8 @@ export async function prepareSubmission(
   // ONLY THE FINDINGS THAT HOLD THIS FILING (gateScope — the answer the gate, Stage and Approve
   // read): a structural conflict does not refuse the utility's application or the separate
   // electrical permit. A trackless stage (null) is held by every finding.
-  const reviewerBlockers = reviewerReport.findings.filter((finding) => finding.severity === "blocker"
-    && scopeHoldsTrack(findingHoldScope(finding), track ?? null));
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport)
+    .filter((finding) => scopeHoldsTrack(findingHoldScope(finding), track ?? null));
   // The blockers that hold this filing only because a cached vision verdict relaxed them.
   const visionRelaxed = visionRelaxedBlockers(reviewerReport).filter((finding) => scopeHoldsTrack(findingHoldScope(finding), track ?? null));
   // The blockers that hold this filing only because a named person overrode them (#640).

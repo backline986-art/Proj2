@@ -605,6 +605,15 @@ async function loadKnowledgeBase() {
   }
 }
 
+// "This is the plan set" (#484) is offered on a PDF a person or a door put on the job that is not
+// already typed plan set: never on a sheet the splitter cut, nor on a form Keelix generated.
+const PLAN_SET_NAMEABLE_SOURCES = ["upload", "email_intake", "bulk_drop", "client_portal"];
+function planSetNameButtonHtml(d) {
+  const pdf = /pdf/i.test(String(d.contentType || "")) || /\.pdf$/i.test(String(d.originalFilename || ""));
+  if (!pdf || d.docType === "plan_set" || !PLAN_SET_NAMEABLE_SOURCES.includes(d.source)) return "";
+  return `<button type="button" class="secondary" style="font-size:12px;padding:2px 8px" data-doc-plan-set="${esc(d.id)}" title="Files this document as the job's plan set. The set is then split and reviewed.">This is the plan set</button>`;
+}
+
 async function loadProjectDocuments() {
   const listEl = $("projectDocsList");
   if (!listEl || !state.selectedProjectId) return;
@@ -615,8 +624,17 @@ async function loadProjectDocuments() {
     listEl.innerHTML = docs.length
       ? docs.map((d) => `<div class="card" style="padding:6px 8px;display:flex;justify-content:space-between;align-items:center;gap:8px">
           <span style="font-size:13px"><strong>${esc(d.docType || "general")}</strong> · <a href="/api/projects/${esc(state.selectedProjectId)}/documents/${esc(d.id)}">${esc(d.originalFilename)}</a> <span class="muted">(${Math.max(1, Math.round(d.sizeBytes / 1024))} KB)</span></span>
-          <button type="button" class="danger-button danger-button-sm" data-doc-del="${esc(d.id)}">Delete</button></div>`).join("")
+          <span style="display:flex;gap:6px;align-items:center">${planSetNameButtonHtml(d)}<button type="button" class="danger-button danger-button-sm" data-doc-del="${esc(d.id)}">Delete</button></span></div>`).join("")
       : '<p class="muted" style="font-size:12px">No documents uploaded yet.</p>';
+    // "THIS IS THE PLAN SET" (#484): a person's choice, which wins over how the door typed the file.
+    listEl.querySelectorAll("[data-doc-plan-set]").forEach((b) => b.addEventListener("click", async () => {
+      try {
+        await api(`/api/projects/${state.selectedProjectId}/documents/${b.getAttribute("data-doc-plan-set")}/plan-set`, { method: "POST" });
+        await loadProjectDocuments();
+        if (state.selectedProjectId) await selectProject(state.selectedProjectId);
+      }
+      catch (err) { $("docUploadStatus").textContent = err.message || "Could not name the plan set."; }
+    }));
     listEl.querySelectorAll("[data-doc-del]").forEach((b) => b.addEventListener("click", async () => {
       // Permanently removes the FILE from disk (only the append-only backup mirror
       // keeps a copy) — one accidental click on a plan set must not be silent.
@@ -4425,7 +4443,8 @@ function renderRecordPortal() {
     ]},
     { heading: "Electrical", rows: [
       ["Inverter", [snap.invModel || snap.pvMicroModel, (snap.invQty || snap.pvMicroQty) && `x${snap.invQty || snap.pvMicroQty}`].filter(Boolean).join(" ")],
-      ["Inverter output (A)", snap.invOutputW || snap.pvMicroOutputW],
+      // The amps keys (#424), else their old W names on a job saved before the rename.
+      ["Inverter output (A)", snap.invOutputA || snap.pvMicroOutputA || snap.invOutputW || snap.pvMicroOutputW],
       ["Bus / Main / PV breaker (A)", [snap.busRating, snap.mainBreaker, snap.pvBreaker].filter(Boolean).join(" / ")],
     ]},
     { heading: "Battery (if any)", rows: [
@@ -8375,12 +8394,37 @@ async function reviewerOverrideAction(action, btn) {
  * recommended action). Full evidence + code anchors stay, one fold down, so the
  * card stays readable without losing provenance.
  */
+/** EVERY REVIEW OF THIS JOB, EACH UNDER THE PLAN SET IT WAS MADE FROM (#483): loaded when opened. */
+function wireReviewHistory(root) {
+  const box = root?.querySelector("[data-review-history]");
+  if (!box || !state.selectedProjectId) return;
+  const projectId = state.selectedProjectId;
+  box.addEventListener("toggle", async () => {
+    if (!box.open || box.dataset.loaded) return;
+    box.dataset.loaded = "1";
+    const body = box.querySelector("div");
+    try {
+      const out = await api(`/api/projects/${projectId}/reviewer-report/history`);
+      const reviews = out.reviews || [];
+      body.innerHTML = reviews.length
+        ? `<ul>${reviews.map((r) => `<li>${esc(new Date(r.at).toLocaleString())}: ${r.notReviewed ? "not reviewed (no plan set on file)" : `${esc(String(r.blockerCount))} blocker / ${esc(String(r.warningCount))} warn, from ${r.planSetFile ? `"${esc(r.planSetFile)}"` : r.planSetDocumentId ? "a plan set no longer on the job" : "a plan set not recorded"}`}${r.runs > 1 ? ` (${esc(String(r.runs))} runs)` : ""}${r.trigger ? ` · ${esc(r.trigger)}` : ""}</li>`).join("")}</ul>`
+        : "No review has been recorded on this job yet.";
+    } catch (err) { body.textContent = err.message || "Could not load the earlier reviews."; }
+  });
+}
+
 function renderReviewerGate() {
   ensureKeelixDetailStyles();
   const report = state.reviewerReport;
   if (!report) {
     $("reviewerCounts").textContent = "not run";
     $("reviewerGate").innerHTML = `<p class="muted">Runs automatically when docs are built — city-style correction comments, code anchors, and installer callouts, before staging.</p>`;
+    return;
+  }
+  // NOTHING WAS REVIEWED (#484): a job with no plan set on file gets one line, never a findings list.
+  if (report.notReviewed) {
+    $("reviewerCounts").textContent = "not reviewed";
+    $("reviewerGate").innerHTML = `<p class="kx-check-empty" data-not-reviewed="${esc(report.notReviewed.reason)}">${esc(report.notReviewed.message)} Upload the plan set, or press "This is the plan set" beside the right file under Documents.</p>`;
     return;
   }
   const findings = report.findings || [];
@@ -8465,6 +8509,8 @@ function renderReviewerGate() {
         <div class="kx-preflight-foot">
           Keelix identifies potential issues for review. Final code interpretation and project approval remain with the applicable authority and responsible project professionals.
           ${profile ? ` Matched profile: ${esc(profile.state)} / ${esc(profile.ahj)} / ${esc(profile.submissionMethod)}.` : " No seeded AHJ process profile matched."}
+          ${report.planSet ? ` Reviewed from the plan set "${esc(report.planSet.filename)}" (on file since ${esc(new Date(report.planSet.uploadedAt).toLocaleString())}).` : ""}
+          <details class="review-history" data-review-history><summary>Earlier reviews of this job</summary><div class="muted">Loading…</div></details>
         </div>
       </div>
       <article class="item ${submitButtonEnough ? "info" : "warning"}">
@@ -8474,6 +8520,7 @@ function renderReviewerGate() {
     </div>
   `;
   wireParcelAcceptance($("reviewerGate"));
+  wireReviewHistory($("reviewerGate"));
   // Note: installer callouts are a subset of the findings rendered above (each
   // carries installerCallout=true), so they're intentionally NOT shown again as a
   // separate block — that was duplicating the city-style correction comments.
@@ -8718,6 +8765,20 @@ const REVIEW_NEXT_LINE = {
   withheld: "Accept saves the value in the box to the project and re-runs QC. Correct it first if the documents say otherwise. Dismiss leaves the field blank.",
 };
 const REVIEW_ADVISORY_TITLES = { "Run triage": "Note from the last portal run", "Parser read needs a look": "The parser did not read everything" };
+
+// NO RESIDENTIAL INVERTER PUTS OUT MORE THAN THIS (amps): shared/outputAmps.PLAUSIBLE_OUTPUT_AMPS, the
+// guard QC's inverter-output row and baselineRules' 125% check use (outputAmpsKeys.test pins them equal).
+const PLAUSIBLE_OUTPUT_AMPS = 100;
+
+// A value above it is most likely the watt rating: asked before it is saved, never refused (#424).
+// true = save it. A plausible value (or no number) is never asked about.
+function confirmOutputAmps(value) {
+  // The first number stated, never digits joined across words (shared/outputAmps.implausibleOutputAmps).
+  const m = String(value || "").replace(/(\d),(?=\d{3}(?!\d))/g, "$1").match(/-?\d+(?:\.\d+)?/);
+  const n = m ? Number.parseFloat(m[0]) : Number.NaN;
+  if (!Number.isFinite(n) || n <= PLAUSIBLE_OUTPUT_AMPS) return true;
+  return window.confirm(`${n} A is more than any residential inverter puts out (${PLAUSIBLE_OUTPUT_AMPS} A). It may be the watt rating. The output current is in amps, from the datasheet. Save ${n} A anyway?`);
+}
 
 // The inverter (or microinverter) model and count on file, read from the same keys, in the same
 // order, as the lookup route (server.ts autofill-specs) — so the model shown is the model looked up.
@@ -11160,6 +11221,10 @@ async function updateReview(reviewItemId, action, explicitValue) {
     if (input) input.focus();
     return;
   }
+  // AN OUTPUT CURRENT NO RESIDENTIAL INVERTER PUTS OUT IS QUESTIONED, NEVER REFUSED (#424): asked once
+  // before it is saved; OK saves it exactly as typed.
+  const reviewed = ((state.detail && state.detail.humanReviewItems) || []).find((x) => String(x.id) === String(reviewItemId));
+  if (action !== "reject" && reviewed && reviewed.fieldName === "inverterOutput" && !confirmOutputAmps(value)) return;
   // Capture every typed value NOW — before any await below re-renders and wipes
   // the inputs — so saving/rejecting one item never discards what was typed into
   // the others. Exclude the item being saved (it leaves the pending list).
@@ -12416,6 +12481,16 @@ function renderJobDropPreview(preview, source) {
 
 const JOB_DROP_STATUS_TEXT = { queued: "Waiting", running: "Reading…", created: "Project created", attached: "Added to the project at that address", unsorted: "Needs a person" };
 
+/** What a later drop's read changed on the job it was added to (#483), in one line: field names only. */
+function attachedReadingLine(r) {
+  const words = (keys) => keys.map((k) => String(k).replace(/[A-Z]/g, (c) => ` ${c.toLowerCase()}`).trim()).join(", ");
+  const parts = [];
+  if ((r.changed || []).length) parts.push(`changed from the new plan set: ${words(r.changed)}`);
+  if ((r.filled || []).length) parts.push(`filled where the job had nothing: ${words(r.filled)}`);
+  if ((r.held || []).length) parts.push(`not changed, for a person to compare: ${r.held.join(", ")}`);
+  return parts.length ? `Read and saved: ${parts.join("; ")}.` : "Read: nothing on the job changed.";
+}
+
 async function loadJobDrops() {
   const list = $("jobDropList");
   if (!list) return;
@@ -12430,9 +12505,25 @@ async function loadJobDrops() {
         parts.push(" (", open, ")");
       }
       if (f.reasonText) parts.push(jobDropEl("div", { className: "muted", textContent: f.reasonText }));
+      // WHAT A LATER DROP DID TO THE JOB (#483): names only, never values.
+      if (f.sameFiles) parts.push(jobDropEl("div", { className: "muted", textContent: "These files are already on the job: nothing was read and nothing changed." }));
+      if (f.reading) parts.push(jobDropEl("div", { className: "muted", textContent: attachedReadingLine(f.reading) }));
       if ((f.missing || []).length) parts.push(jobDropEl("div", { className: "muted", textContent: `Still needed: ${f.missing.join(", ")}` }));
       const refused = (f.files || []).filter((x) => x.refused);
       if (refused.length) parts.push(jobDropEl("div", { className: "muted", textContent: `Not used: ${refused.map((x) => `${x.name} (${x.refused})`).join("; ")}` }));
+      // THE DOOR'S QUESTION (#484): no file was typed plan set and this PDF has many pages. One
+      // press names it; the choice wins over how the door typed the file.
+      for (const asked of (f.files || []).filter((x) => x.planSetQuestion && !x.refused)) {
+        const yes = jobDropEl("button", { type: "button", className: "secondary", textContent: "Yes, this is the plan set" });
+        yes.addEventListener("click", async () => {
+          yes.disabled = true;
+          try {
+            await api("/api/batch-import/job-drop/plan-set", { method: "POST", body: JSON.stringify({ batchId: d.batchId, folder: f.folder, file: asked.name }) });
+            await loadJobDrops();
+          } catch (err) { yes.disabled = false; showMessage(err.message || "Could not name the plan set.", "error"); }
+        });
+        parts.push(jobDropEl("div", { className: "job-drop-question" }, [`${asked.name}: ${asked.planSetQuestion} `, yes]));
+      }
       return jobDropEl("li", {}, parts);
     });
     return jobDropEl("details", { className: "panel", open: done < d.total }, [

@@ -1677,6 +1677,126 @@
    "evidence": []
   },
   {
+   "id": "city.struct.letter-plan-date-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#447: The letter names plans dated X / revision R and the plan set carries neither. Read only when both sides are read (letter: a date right after plans dated; plan set: any date). Warn only: a drifted letter is for a person to reconcile; an unread side raises nothing.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.letter-earlier-revision",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#447: The letter plan date is in the set but the set carries a later revision date. A revision may not touch the structure, so it asks a person to confirm. Warn only: a drifted letter is for a person to reconcile; an unread side raises nothing.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.letter-module-count-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#447: The letter states one module count that differs from the job and appears nowhere in the plan set. Warn only: a drifted letter is for a person to reconcile; an unread side raises nothing.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.letter-equipment-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#447: The letter names racking / module brands and none of them is one the plan set names. Warn only: a drifted letter is for a person to reconcile; an unread side raises nothing.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.letter-address-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#447: The letter project/site address line names another house number than the job. Warn only: a drifted letter is for a person to reconcile; an unread side raises nothing.",
+   "evidence": []
+  },
+  {
    "id": "city.struct.anchor-spacing-unchecked",
    "aliases": [],
    "idPrefixes": [],
@@ -1688,6 +1808,76 @@
    "certaintyToday": false,
    "slice": 2,
    "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.anchor-spacing-over-stated-max",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#493: the package contradicts itself. The design's unzoned attachment spacing exceeds an unzoned maximum stated in the same package (a sheet note or the engineering letter; never a maker's cut sheet, never parser commentary). Warn only: no jurisdiction value is involved, so it never holds; vision never relaxes it (measured).",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.roof-plan-unread",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#493: the roof plan drawing is not (yet) read for obstructions under modules and attachment points against framing. The vision read (roofPlanRead.ts) replaces it; unread or low-confidence it stays this note, worded could-not-be-read, never not-on-the-plans.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.obstruction-under-modules",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#493: a labelled roof obstruction (vent, pipe, skylight) drawn inside a module outline, read by vision at medium/high confidence. A reading of a drawing: warn at most, never a hold; vision never relaxes it (measured). NOTE until it is scored on held-out data: on 103 stored plan sets (Wave 2 score, 2026-12-05) it fired on 15 of 65 approved first time and 3 of 38 corrected. Minted by the vision read after the live policy runs, so roofPlanRead.ts sets this level itself; roofPlanAttachmentRead.test pins the two together.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.attachments-not-on-framing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#493: the roof plan draws attachment points with no framing (rafters/trusses/seams) under them, and no other sheet is titled as an attachment plan, attachment detail or enlarged view. A positive drawing only: a sheet that draws no attachment points is could-not-be-read, never this. Vision read at medium/high confidence; warn at most, never a hold.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.roof-plan-shape-under-modules",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "reading-quality",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#493: an unlabelled shape drawn inside a module outline. A question for a person, not a finding of fact.",
    "evidence": []
   },
   {
@@ -3061,6 +3251,78 @@
    "evidence": []
   },
   {
+   "id": "city.struct.module-weight-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R301.4",
+      "2021": "R301.4",
+      "2024": "R301.4"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#448: the weight table's module weight against its own kg figure / the bound module data sheet (planLoadTable.ts). Arithmetic on the sheet's own numbers; warn. A hold would need the data sheet read by vision to agree (not built).",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.load-table-math",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R301.4",
+      "2021": "R301.4",
+      "2024": "R301.4"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#448: the weight table's own arithmetic (count x weight, modules + racking + ballast = total, total / attachments, total / area). A modules-only point load is said only when it leaves out ballast (the racking-only template is approved first time on most stored sets). Warn.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.load-table-ballast-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R301.4",
+      "2021": "R301.4",
+      "2024": "R301.4"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#448: a ballasted array (ballastRacking verdict ballasted) whose weight table has no ballast line. Warn.",
+   "evidence": []
+  },
+  {
    "id": "city.struct.wind-exceeds-prescriptive-cap",
    "aliases": [],
    "idPrefixes": [],
@@ -3582,6 +3844,33 @@
    "evidence": []
   },
   {
+   "id": "city.elec.branch-counts-disagree",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "checklist",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "checklist": "one-line diagram"
+    },
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#486: the one-line's branch labels against each other (same branch on two sheets) and against the equipment total (parser total that a sheet also prints). Warn, never hold: a count is fixed on the sheet. Universal (no agency data). Train asks of this shape (one-line count mismatches) sit mostly with utilities; tuned stored jobs: fires on 1 of 57 sets with branch labels, the one corrected for exactly this.",
+   "evidence": []
+  },
+  {
    "id": "city.plan.site-roof-missing",
    "aliases": [
     "reviewer.plan.site"
@@ -3943,6 +4232,20 @@
    "certaintyToday": false,
    "slice": 2,
    "notes": "",
+   "evidence": []
+  },
+  {
+   "id": "city.ahj.agency-asked-before",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "advisory",
+   "lane": "plan",
+   "defaultSeverity": "note",
+   "cites": [],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "Added with #430: what this agency asked earlier applications for in its notices' review comments (seeded candidates from agency mail). A note only: never compared with the plan, never a warning or a hold.",
    "evidence": []
   },
   {

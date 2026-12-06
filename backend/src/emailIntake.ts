@@ -100,6 +100,7 @@ import { BRAND } from "./clientUpdates";
 import { clientEmailsOffFor, ensureStatusShareToken, formatProjectAddress, sendEmail, smtpConfigured, statusShareUrl } from "./clientNotifier";
 import { mapEmailText, renderEmail, type EmailContent, type EmailSection } from "./emailLayout";
 import { addCommunication } from "./crm";
+import { beginDropRead, finishDropRead, type AttachedReading } from "./attachedReading";
 import { clientLinkRefusal } from "./clientLinkGuard";
 import { describeKind, isImageKind, looksLikeCad, sniffFileKind } from "./fileTypes";
 import { HttpError } from "./httpError";
@@ -110,8 +111,9 @@ import { text } from "./json";
 import { logger } from "./logger";
 import { fieldAliases, normalizeProject, normalizeTokens } from "./normalize";
 import { saveProjectDocument } from "./projectDocuments";
+import { askAboutPlanSet, personNamedPlanSetFiles, withReadSourceFlag } from "./planSetChoice";
 import { isPlannerSecretKey, projectSecretValuesById, statedNonSecretNumbers } from "./projectSecrets";
-import { createProject, getProjectDetail } from "./repository";
+import { createProject, getProjectDetail, updateProject } from "./repository";
 import { INTAKE_FIELD_LABELS, createIntakeRequest, missingIntakeFields } from "./intakeRequests";
 import { alertStaffOnUnsortedIntake } from "./staffAlerts";
 import { PORTAL_UPLOAD_KEY_PREFIX, PORTAL_UPLOAD_SENDER } from "./portalUploadRows";
@@ -416,8 +418,11 @@ export const PARSER_PROJECT_FIELDS: ReadonlySet<string> = new Set([
   "owner", "street", "city", "state", "zip", "ahj", "utility", "account", "meter", "dcKw", "acKw", "interco",
   "moduleMake", "moduleModel", "moduleWattage", "moduleQty", "invMake", "invModel", "invQty", "batteryMake",
   "batteryModel", "batteryQty", "batteryCapacityKwh", "batteryOutputKw", "essInverterModel", "essBreaker", "batteryMode",
-  "newModulesOnSchedule", "newModulesOnSld", "roofMaterial", "mounting", "rackingSystem", "roofRafterSpan", "invOutputW",
-  "pvMicroMake", "pvMicroModel", "pvMicroQty", "pvMicroOutputW", "inverterSettings", "moduleVoc",
+  "newModulesOnSchedule", "newModulesOnSld", "roofMaterial", "mounting", "rackingSystem", "roofRafterSpan", "invOutputA",
+  "pvMicroMake", "pvMicroModel", "pvMicroQty", "pvMicroOutputA", "inverterSettings", "moduleVoc",
+  // The output current's names before #424 (a read made against the old prompt): saved, and moved under
+  // the amps keys at createProject (shared/outputAmps).
+  "invOutputW", "pvMicroOutputW",
   "moduleIsc", "moduleVocTempCoeff", "pvMicroMaxDcInputV", "modulesPerString", "siteLowTempC",
   "dwellingUnits", "constructionCategory", "invMaxDcInputV", "siteHighTempC", "acConductor",
   "acConductorCount", "acRunLengthFt", "roofMaterialSubtype", "tileAttachmentMethod", "attachmentHardware",
@@ -685,6 +690,7 @@ function keepFiles(rowId: string, attachments: IntakeJobFile[], working: Working
     const out: StoredFile = {
       name, size: content.length, ...(a.slot ? { slot: a.slot } : {}),
       ...(w?.docType ? { docType: w.docType } : {}), ...(w?.refused ? { refused: w.refused } : {}),
+      ...(w?.planSetQuestion ? { planSetQuestion: w.planSetQuestion } : {}),
     };
     if (content.length && content.length <= maxFileBytes()) {
       const stored = path.join(dir, `${i + 1}-${safeName(name)}`);
@@ -703,7 +709,7 @@ const FIELD_LABELS: Record<string, string> = {
   owner: "Homeowner name", street: "Project address", city: "City", state: "State", zip: "ZIP", ahj: "Permitting jurisdiction (AHJ)",
   utility: "Utility", account: "Utility account number", meter: "Meter number", dcKw: "System size (DC kW)", acKw: "System size (AC kW)",
   moduleMake: "Module make", moduleModel: "Module model", moduleQty: "Module count", invMake: "Inverter make", invModel: "Inverter model",
-  moduleWattage: "Module wattage", invQty: "Inverter count", invOutputW: "Inverter output current (A)", invRatedPowerW: "Inverter rated power (W)", pvMicroRatedPowerW: "Microinverter rated power (W)",
+  moduleWattage: "Module wattage", invQty: "Inverter count", invOutputA: "Inverter output current (A)", invOutputW: "Inverter output current (A)", pvMicroOutputA: "Microinverter output current (A)", invRatedPowerW: "Inverter rated power (W)", pvMicroRatedPowerW: "Microinverter rated power (W)",
   existingBuildingArea: "Existing house floor area (sq ft)", buildingHeightFeet: "Building height (ft)", buildingHeightInches: "Building height (remaining inches)", numberOfStories: "Number of storeys", numberOfBuildings: "Number of buildings",
   batteryMake: "Battery make", batteryModel: "Battery model", batteryQty: "Battery count",
   pvMicroMake: "Microinverter make", pvMicroModel: "Microinverter model", pvMicroQty: "Microinverter count",
@@ -858,6 +864,10 @@ export type IntakeJobPlacement =
     extraction: ParserExtractionResponse | null; unsure: string[]; missing: string[]; refused: EmailIntakeFile[];
     /** Attached because the message is a reply to this project's acknowledgement (#540). */
     viaReply: boolean;
+    /** What an attaching drop's read changed on the job (#483, attachedReading.ts). */
+    reading?: AttachedReading;
+    /** Every file was already on this job: nothing was read and nothing changed (#483). */
+    sameFiles?: boolean;
   };
 
 /**
@@ -920,6 +930,8 @@ export async function placeIntakeJob(db: AppDb, input: {
   const files = await sortAttachments(input.files);
   const usable = files.filter((f) => !f.refused);
   if (!usable.length) return { outcome: "unsorted", reason: "no_usable_attachments", files };
+  // "IS THIS THE PLAN SET?" (#484, planSetChoice.ts): asked of the typed files, set on the file.
+  const planSetAsk = await askAboutPlanSet(files);
 
   // THE PARSE: the documents' own text only — never the email body (rule 2).
   const textOf = (docType: string) => usable.find((f) => f.docType === docType)?.pdfText ?? "";
@@ -929,6 +941,11 @@ export async function placeIntakeJob(db: AppDb, input: {
   const planLayout = planFile && planFile.pdfText.trim() ? await planLayoutTextOf(planFile.content) : null;
   const texts = { planText: planLayout ? planLayout.text : textOf("plan_set"), utilityBillText: textOf("utility_bill"), structuralLetterText: textOf("structural_letter") };
   let extraction: ParserExtractionResponse | null = null;
+  // THE SAME FILES AGAIN ARE NOT READ AGAIN (#483, attachedReading.ts): every usable file already on
+  // ONE of this client's recent jobs, byte for byte and in the same slot, means a read could change
+  // nothing there. The model is not called, and nothing on that job changes.
+  const dropRead = beginDropRead(db, { orgId, clientId: client.id, since: new Date(Date.now() - dedupeDays() * 86_400_000).toISOString(), files: usable });
+  if (dropRead.sameJob) return sameFilesPlacement(db, dropRead.sameJob, files);
   if (texts.planText.trim() || texts.utilityBillText.trim() || texts.structuralLetterText.trim()) {
     // The plan set's own bytes ride beside the text: its image-only pages (datasheets pasted in as
     // pictures) are read by vision and merged under the text read, exactly as the Parser page does.
@@ -953,7 +970,8 @@ export async function placeIntakeJob(db: AppDb, input: {
     ? Array.from({ length: planLayout.pageCount - planLayout.pagesRead }, (_, i) => planLayout.pagesRead + 1 + i).filter((p) => !visionRead.has(p))
       .map((page) => ({ page, reason: `past the first ${planLayout.pagesRead} pages; text not read` }))
     : [];
-  const parseReview = parseReviewFromExtraction(input.source, extraction, uncertain, payload, pastCap);
+  // No plan set among the files: the record's first line names the file and slot the fields came from (#484).
+  const parseReview = withReadSourceFlag(parseReviewFromExtraction(input.source, extraction, uncertain, payload, pastCap), input.source, planSetAsk);
   if (parseReview) payload[PARSE_REVIEW_KEY] = parseReview;
   const probe = normalizeProject("probe", payload);
 
@@ -973,15 +991,17 @@ export async function placeIntakeJob(db: AppDb, input: {
   } else {
     projectId = createProject(db, { ...payload, clientId: client.id }, orgId).project.id;
     // One advisory review-queue item names what was withheld and what was not read (it never holds a
-    // gate). Only on CREATE: an attach applies no payload, so its parse changed nothing on the job.
+    // gate). An attach that brings a new plan set raises its own (attachedReading.saveAttachedReading).
     try { raiseParseReviewItem(db, projectId, parseReview); } catch (err) { logger.warn("email-intake", `parse review item not raised for project ${projectId}: ${err instanceof Error ? err.message : String(err)}`); }
   }
   const existingDocs = new Set(
     db.query<Row>("SELECT doc_type, original_filename, size_bytes FROM project_documents WHERE project_id = ?", [projectId])
       .map((d) => `${text(d.doc_type)}|${text(d.original_filename)}|${Number(d.size_bytes)}`),
   );
+  // A file a person named the plan set on this job is never filed again under the door's guess (#484).
+  const namedPlanSets = personNamedPlanSetFiles(db, projectId);
   for (const f of usable) {
-    if (existingDocs.has(`${f.docType}|${f.name}|${f.size}`)) continue;
+    if (existingDocs.has(`${f.docType}|${f.name}|${f.size}`) || namedPlanSets.has(`${f.name}|${f.size}`)) continue;
     try {
       saveProjectDocument(db, projectId, { filename: f.name, docType: f.docType, contentType: f.kind === "pdf" ? "application/pdf" : `image/${f.kind}`, buffer: f.content, source: input.source, uploadedBy: input.uploadedBy });
     } catch (err) {
@@ -989,17 +1009,39 @@ export async function placeIntakeJob(db: AppDb, input: {
       f.refused = err instanceof HttpError || err instanceof Error ? err.message : String(err);
     }
   }
+  // WHAT AN ATTACHING DROP READ IS SAVED ON THE JOB (#483, attachedReading.ts): blanks filled, a new
+  // plan set's differing readings replace the automatic ones (never a person's, never who the job is
+  // for or where it files), each history row naming the file it was read from. On a create, intake's
+  // own readings are marked with their files. Before the chain is queued, so it judges the saved job.
+  const reading = finishDropRead(db, projectId, dropRead, {
+    attached: Boolean(existingId), extraction, payload, parseReview, files: usable.filter((f) => !f.refused), door: input.source,
+    // Who the job is for and where it files: the door's own one answer (also what is never saved low).
+    identity: (key) => IDENTITY_AND_ROUTING_FIELDS.has(key),
+    save: (edit, opts) => { updateProject(db, projectId, edit, opts); },
+  });
   // The chain is queued after the files are on the project, so its first step sees the plan set.
   try { enqueueStageSteps(db, projectId); } catch { /* the chain is a convenience, not the intake */ }
 
   const project = getProjectDetail(db, projectId).project;
-  const docTypes = new Set(db.query<Row>("SELECT doc_type FROM project_documents WHERE project_id = ?", [projectId]).map((d) => text(d.doc_type)));
-  const missing = [
+  const refused = files.filter((f) => f.refused).map(({ name, size, refused: why }) => ({ name, size, refused: why }));
+  return { outcome: existingId ? "attached" : "created", projectId, project, files, extraction, unsure, missing: jobMissing(db, project), refused, viaReply, ...(reading ? { reading } : {}) };
+}
+
+/** What the job still lacks for the first reply: the identity fields and the two documents. */
+function jobMissing(db: AppDb, project: ProjectRecord): string[] {
+  const docTypes = new Set(db.query<Row>("SELECT doc_type FROM project_documents WHERE project_id = ?", [project.id]).map((d) => text(d.doc_type)));
+  return [
     ...IDENTITY_FIELDS.filter(([k]) => project[k] == null || String(project[k]).trim() === "").map(([, label]) => label),
     ...MISSING_DOCS.filter(([t]) => !docTypes.has(t)).map(([, label]) => label),
   ];
+}
+
+/** A drop whose every usable file is already on one job (#483): attached there, nothing read,
+ *  nothing changed: no document filed again, no field written, no chain queued. */
+function sameFilesPlacement(db: AppDb, projectId: string, files: WorkingFile[]): IntakeJobPlacement {
+  const project = getProjectDetail(db, projectId).project;
   const refused = files.filter((f) => f.refused).map(({ name, size, refused: why }) => ({ name, size, refused: why }));
-  return { outcome: existingId ? "attached" : "created", projectId, project, files, extraction, unsure, missing, refused, viaReply };
+  return { outcome: "attached", projectId, project, files, extraction: null, unsure: [], missing: jobMissing(db, project), refused, viaReply: false, sameFiles: true };
 }
 
 /** A person's re-run of one kept message (#541). */
@@ -1105,7 +1147,7 @@ async function processOne(db: AppDb, raw: Buffer, opts: IntakeOptions, result: E
   }
 
   const status: EmailIntakeStatus = existingId ? "attached" : "created";
-  const placedFiles = files.map(({ name, size, docType, refused: why }) => ({ name, size, ...(why ? { refused: why } : { docType }) }));
+  const placedFiles = files.map(({ name, size, docType, refused: why, planSetQuestion }) => ({ name, size, ...(why ? { refused: why } : { docType }), ...(planSetQuestion ? { planSetQuestion } : {}) }));
   const fields = { orgId, clientId: client.id, projectId, status, reason: "" as const, replyStatus, files: placedFiles };
   const item = rerun ? updateRow(db, { ...fields, id: rowId }) : insertRow(db, { ...base, ...fields });
   // Placed: the files are on the project now, so the kept copies (and the raw message) go.
