@@ -78,6 +78,9 @@ export interface KeelixFormGap {
   /** Why Stage cannot produce it, and what a person does (requiredDocuments.keelixFormGapWords). */
   reason: string;
   action: string;
+  /** The to-do's own title, when "<form>: Keelix cannot fill it yet" would not be true (the list of
+   *  forms could not be read at all: an unknown is never said as "cannot fill"). */
+  title?: string;
 }
 
 /** The policy row of a form Keelix fills (backend/data/reference-check-policy.json), named when the
@@ -233,7 +236,7 @@ export function buildPolicyTodos(input: PolicyTodoInput, lowered: Array<{ findin
     const id = `todo:form:${f.docType}`;
     const prior = formTodos.get(id);
     const scope: NonNullable<PolicyTodo["neededBy"]> = prior && prior.neededBy !== f.scope ? "permit" : f.scope;
-    const title = prior?.title ?? `${f.label.replace(/, filled$/, "")}: Keelix cannot fill it yet`;
+    const title = prior?.title ?? (f.title || `${f.label.replace(/, filled$/, "")}: Keelix cannot fill it yet`);
     const text = prior?.text ?? f.reason;
     const action = prior?.action ?? f.action;
     formTodos.set(id, {

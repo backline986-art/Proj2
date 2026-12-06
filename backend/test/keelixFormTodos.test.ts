@@ -245,6 +245,30 @@ await check("(P7) MUST-PASS: an approved run on the job is refused by Stage's ow
   assert.equal(fx.audits("portal.final_submit_clicked").filter((a) => a.project_id === brook).length, 0);
 });
 
+// THE TO-DO NEVER OVER-REPORTS: every form to-do a filing carries is one Stage's own document gate
+// refuses on, after Stage's own acquisition and fill (a plain Stage, no approval). A to-do Stage could
+// satisfy would make Approve & auto-submit refuse a job that files today.
+await check("(P8) MUST-PASS: each form to-do on a filing is a form Stage's own document gate refuses on (downloads off and on)", async () => {
+  for (const fetch of ["off", "on"] as const) {
+    if (fetch === "on") delete process.env.DOCUMENT_FETCH; else process.env.DOCUMENT_FETCH = "off";
+    try {
+      const job = fx.newProject({ city: "Coos Bay", ahj: "Coos Bay" });
+      for (const track of ["building", "electrical"] as const) {
+        const wanted = todosOf(job).filter((t) => t.docType && scopeHoldsTrack(t.neededBy!, track)).map((t) => String(t.docType)).sort();
+        assert.ok(fetch === "on" || wanted.length > 0, `premise (${fetch}, ${track}): a form to-do`);
+        let err: { status?: number; message?: string; details?: Record<string, unknown> } | null = null;
+        try { await repo.prepareSubmission(db, job, track); } catch (e) { err = e as typeof err; }
+        if (!wanted.length) continue;
+        assert.ok(err, `(${fetch}, ${track}) Stage went through although ${wanted.join(", ")} is a to-do`);
+        assert.equal(err!.status, 409, err!.message);
+        const refused = ((err!.details?.missingDocuments ?? []) as Array<{ docType: string }>).map((d) => d.docType);
+        for (const dt of wanted) assert.ok(refused.includes(dt), `(${fetch}, ${track}) a to-do Stage does not refuse on: ${dt}; Stage said: ${err!.message}`);
+      }
+    } finally { process.env.DOCUMENT_FETCH = "off"; }
+  }
+  assert.equal(runnerCalls, 0, "a browser run started");
+});
+
 // ── (E2) / (E3) the form producible or on file ──────────────────────────────────────────────────
 await check("(E2) MUST-EXCLUDE: downloads on, Stage downloads and fills the checklist: no to-do, a pass row, no refusal (= the base)", () => {
   delete process.env.DOCUMENT_FETCH;

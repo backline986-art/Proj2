@@ -176,7 +176,7 @@ export function todoItems(todos: readonly PolicyTodo[] | undefined, track: Submi
       return {
         key: t.id, kind: "todo" as const, id: t.id, title: s(t.title), text: s(t.text),
         action: keelixForm
-          ? `${s(t.action) || "Find the official form (App Docs → Find missing official forms) or upload the blank."} A tick cannot confirm a form that is not there.`
+          ? `${s(t.action) || "Find the official form (App Docs → Find missing official forms) or upload the blank."} ${t.id === FORMS_UNCHECKED_TODO ? "A tick cannot stand in for a check that could not be made." : "A tick cannot confirm a form that is not there."}`
           : missing
           ? "Enter the value on the project (Manual entry or the Human Review queue). A tick cannot confirm a value that is not on file."
           : formInput ? "Check the value against the documents, then tick it — or correct it on the project, which confirms it." : "Staff to-do: it does not hold this filing.",
@@ -185,9 +185,15 @@ export function todoItems(todos: readonly PolicyTodo[] | undefined, track: Submi
     });
 }
 
+/** #580: the to-do repository raises when the required-document list could not be read at all
+ *  (repository.keelixFormGapsFor): an unknown, never said as "not on file". */
+const FORMS_UNCHECKED_TODO = "todo:form:unreadable";
+
 /** THE REFUSAL LINE OF A MISSING TO-DO — the approve route's and the run's, one wording. A value is
- *  entered; a form Keelix fills (#580) is produced or attached, as its action says. */
-export function missingTodoProblem(i: Pick<ApprovalSheetOpenItem, "title" | "keelixForm">): string {
+ *  entered; a form Keelix fills (#580) is produced or attached, as its action says; a list of forms
+ *  that could not be read is said as not checked. */
+export function missingTodoProblem(i: Pick<ApprovalSheetOpenItem, "id" | "title" | "keelixForm">): string {
+  if (i.keelixForm && i.id === FORMS_UNCHECKED_TODO) return `not checked: ${i.title} (the required-document list could not be read; a tick cannot stand in for that check)`;
   return i.keelixForm
     ? `not on file: ${i.title} (a tick cannot confirm a form that is not there; Stage must be able to produce it, or it is attached)`
     : `not on file: ${i.title} (a tick cannot confirm it; enter the value)`;

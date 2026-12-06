@@ -492,6 +492,7 @@ function keelixFormGapsFor(db: AppDb, project: ProjectRecord): KeelixFormGap[] {
     logger.warn("reviewer-gate", `Keelix-side application forms could not be checked: ${err instanceof Error ? err.message : String(err)}`);
     return [{
       docType: "unreadable", label: "Keelix's application forms", scope: "permit",
+      title: "Keelix's application forms: could not be checked",
       reason: "The required-document list could not be read, so whether Stage can produce this filing's application forms is not known.",
       action: "Open the project's required documents and try again; Stage counts them after its own fill and stops if a form is missing.",
     }];
