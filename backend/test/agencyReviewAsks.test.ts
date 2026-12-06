@@ -4,9 +4,10 @@
 // CANDIDATE for that agency — seeded, dated by the email, never verified, never official, never a
 // check — and the reviewer gate shows them as one callout: "this agency has asked for X before".
 //
-// The issue's fixture (mailbox-review-2026-12/notice-templates-synthetic.mbox) lives in the project's
-// shared files, not on this machine; the notices below are invented look-alikes of the five comment
-// shapes the issue names. Every agency, person, street, record number and domain is invented.
+// The issue's named fixture is in the repo as backend/test/fixtures/notice-emails/
+// notice-templates-synthetic.mbox (#427); it carries ONE Comment line (payment-only), read in 5b. The
+// five shapes below are invented look-alikes of the shapes the issue names. Every agency, person,
+// street, record number and domain is invented.
 //
 //   MUST PASS
 //     - five comment shapes land as two rules, one prerequisite (another office first) and two fee
@@ -381,6 +382,24 @@ await check("the same jurisdiction under another label reads the same candidates
   assert.equal((CP.resolveEffectiveCodeContext(db, "NM", "Quillmoor").agencyAsks ?? []).length, asksOf(AGENCY).length);
   assert.ok(asksOf(AGENCY).length >= 3);
   assert.equal((CP.resolveEffectiveCodeContext(db, "NM", "City of Quillmoor Heights").agencyAsks ?? []).length, 0);
+});
+
+// ── 5b. The repo's own synthetic notice templates (#427's fixture, the issue's named file) ──────────
+// 17 invented look-alike notices across the notice families. Exactly one is an Accela notice with a
+// "Comment:" line, and it is payment-only: through the real import it must be read (the line starts a
+// line once the mail is text, and the agency and state are found: not skipped) as ONE fee fact, and
+// nothing in the file may become a candidate (the utility notices, the other cities' notices).
+await check("MUST PASS / MUST EXCLUDE: the repo's 17 synthetic notice templates give one fee fact and no candidate", async () => {
+  const before = snapshot("SELECT * FROM agency_review_asks");
+  const mbox = fs.readFileSync(path.join(REPO, "backend", "test", "fixtures", "notice-emails", "notice-templates-synthetic.mbox"), "utf8");
+  const r = await KB.importMboxKnowledge(db, { orgId: DEFAULT_ORG_ID, mboxText: mbox, sourceLabel: "repo notice templates" }, { enrich: async () => null });
+  const t = r.agencyAsks;
+  assert.ok(t, "the import reports no agency asks");
+  assert.deepEqual(
+    { comments: t!.comments, rules: t!.rules, prerequisites: t!.prerequisites, feeFacts: t!.feeFacts, unrecognized: t!.unrecognized, skipped: t!.skipped, rowsWritten: t!.rowsWritten },
+    { comments: 1, rules: 0, prerequisites: 0, feeFacts: 1, unrecognized: 0, skipped: 0, rowsWritten: 0 },
+  );
+  assert.equal(snapshot("SELECT * FROM agency_review_asks"), before, "a template notice wrote a candidate");
 });
 
 // ── 6. No agency name in the module ────────────────────────────────────────────────────────────
