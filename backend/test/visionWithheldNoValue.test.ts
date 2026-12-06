@@ -128,7 +128,7 @@ const hasDigits = (s: string, digits = METER_DIGITS) => s.replace(/\D/g, "").inc
 // --- fixtures -----------------------------------------------------------------------------------
 /** A two-sheet plan set: an SLD sheet (with `meterLine` when given) and a site plan. Ratings, a zip,
  *  a phone, a permit number and an address number are printed on every version: none is a meter. */
-async function planSet(meterLine: string | null): Promise<Buffer> {
+async function planSet(meterLine: string | string[] | null): Promise<Buffer> {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const sld = doc.addPage([1224, 792]);
@@ -136,7 +136,7 @@ async function planSet(meterLine: string | null): Promise<Buffer> {
     "PV-3 SINGLE LINE DIAGRAM  ONE-LINE DIAGRAM",
     "MAIN BREAKER 200A   BUS RATING 225A   PV BREAKER 40A   (E) UTILITY METER 200A",
     "INTERCONNECTION: LOAD SIDE BREAKER PER NEC 705.12   SYSTEM 7.6 KW AC",
-    ...(meterLine ? [meterLine] : []),
+    ...(meterLine == null ? [] : Array.isArray(meterLine) ? meterLine : [meterLine]),
     "SITE: 1234 EXAMPLE WAY, ANYTOWN OR 97401   PHONE (541) 555-0100   PERMIT # BLD26-00685",
   ];
   lines.forEach((t, i) => sld.drawText(t, { x: 40, y: 700 - i * 40, size: 14, font }));
@@ -272,16 +272,21 @@ async function pass(projectId: string) {
   return { out, finding: out.findings[0], images: sent.flatMap((c) => c.images), requests: sent.length };
 }
 const PRINTS_METER = `(E) UTILITY METER #${METER} ON SOUTH WALL`;
+// #622 part B: a printed id the text can read becomes a known value (the sheets go, masked). What still
+// refuses is a label whose id the text cannot read: here a table, the label row over its value row, so
+// the page text reads "METER NUMBER  MAIN PANEL RATING  BUS RATING" and then the values, and no rule can
+// tie the id to its label (it would be sent unpainted).
+const PRINTS_METER_TABLE = ["METER NUMBER    MAIN PANEL RATING    BUS RATING", `${METER}    200A    225A`];
 
 // --- REVIEWER VISION ------------------------------------------------------------------------------
 {
-  // 1 + 2: meter withheld at intake (blank), the plan prints it.
-  const p = await projectWith(await planSet(PRINTS_METER));
+  // 1 + 2: meter withheld at intake (blank), the plan prints it where its text cannot tie it to a label.
+  const p = await projectWith(await planSet(PRINTS_METER_TABLE));
   const r = await pass(p.id);
-  run("1. RULE 2: meter blank, plan prints it → no sheet reaches the model", r.images.length === 0 && r.requests === 0, json({ images: r.images.length, requests: r.requests }));
+  run("1. RULE 2: meter blank, plan prints a meter label whose id the text cannot read → no sheet reaches the model", r.images.length === 0 && r.requests === 0, json({ images: r.images.length, requests: r.requests }));
   run("1. the finding keeps the text rule's severity (never relaxed)", r.finding.severity === "warning" && !r.finding.visionRelaxedFrom, json(r.finding.severity));
   run("1. the finding says why vision did not look, and it is not a pass",
-    isVisionWithheld(r.finding.visionVerification) && /plan prints a meter number Keelix has not saved/.test(r.finding.visionVerification?.note ?? "")
+    isVisionWithheld(r.finding.visionVerification) && /plan prints a label for a meter number whose value Keelix cannot read from the text and has not saved/.test(r.finding.visionVerification?.note ?? "")
       && r.finding.visionVerification?.checked === false && r.finding.visionVerification?.present === false, json(r.finding.visionVerification));
   run("1. nothing is cached (the next pass looks again)", cacheRows(p.id) === 0);
   const gate = applyCachedVisionVerdicts(db, report(p.id) as never);
@@ -307,16 +312,34 @@ const PRINTS_METER = `(E) UTILITY METER #${METER} ON SOUTH WALL`;
   run("2. ... and the withheld note is gone", !isVisionWithheld(r2.finding.visionVerification) && !isVisionWithheld(applyCachedVisionVerdicts(db, report(p.id) as never).findings[0].visionVerification));
 }
 {
+  // 1b (#622 part B): meter blank, the sheet prints a READABLE id — it is a known value, so the sheets
+  // go with it painted over, and no reading of it is cached.
+  const p = await projectWith(await planSet(PRINTS_METER));
+  const r = await pass(p.id);
+  const plain = await renderPdfPageToPng(findPlanSetPdf(db, p.id)!, 1);
+  run("1b. part B: meter blank, the plan prints a readable id → the sheets go, masked, no note",
+    r.images.length > 0 && r.images.every((img) => !img.equals(plain)) && !isVisionWithheld(r.finding.visionVerification), json({ images: r.images.length, v: r.finding.visionVerification }));
+  const cached = json(db.query("SELECT verdict FROM reviewer_vision_cache WHERE project_id = ?", [p.id]));
+  run("1b. ... and the cache keeps no digit of it", !hasDigits(cached), "");
+}
+{
   // 3: per kind — the account is saved, the meter is not.
-  const p = await projectWith(await planSet(PRINTS_METER), { accountNumber: ACCOUNT });
+  const p = await projectWith(await planSet(PRINTS_METER_TABLE), { accountNumber: ACCOUNT });
   const r = await pass(p.id);
   run("3. RULE 2: the account saved does not cover the meter the plan prints → no sheet sent", r.images.length === 0 && isVisionWithheld(r.finding.visionVerification), json({ images: r.images.length }));
 }
 {
   // 4: the label is only in a narrative intake wrote; the sheet's own text has none.
-  const p = await projectWith(await planSet(null), { sitePlanNotesText: `Existing utility meter #${METER} on the south wall; PV disconnect within 10 ft.` });
+  // #622 part B: the label refuses when the narrative cannot say which id it is.
+  const p = await projectWith(await planSet(null), { sitePlanNotesText: "Existing utility meter number on the bill; meter on the south wall; PV disconnect within 10 ft." });
   const r = await pass(p.id);
-  run("4. RULE 2: a narrative that names the meter refuses too (the sheet may print it where text cannot see)", r.images.length === 0 && isVisionWithheld(r.finding.visionVerification), json({ images: r.images.length }));
+  run("4. RULE 2: a narrative that names a meter number it does not print refuses too (the sheet may print it where text cannot see)", r.images.length === 0 && isVisionWithheld(r.finding.visionVerification), json({ images: r.images.length }));
+  // ... and when it does print it, the id is a known value: the sheets go, masked wherever their text prints it.
+  const q = await projectWith(await planSet(PRINTS_METER), { sitePlanNotesText: `Existing utility meter #${METER} on the south wall; PV disconnect within 10 ft.` });
+  const rq = await pass(q.id);
+  const plainQ = await renderPdfPageToPng(findPlanSetPdf(db, q.id)!, 1);
+  run("4b. part B: a narrative and a sheet that print a readable meter id → the sheets go, masked, no note",
+    rq.images.length > 0 && rq.images.every((img) => !img.equals(plainQ)) && !isVisionWithheld(rq.finding.visionVerification), json({ images: rq.images.length, v: rq.finding.visionVerification }));
 }
 {
   // 5: MUST-PASS.
@@ -348,7 +371,7 @@ const PRINTS_METER = `(E) UTILITY METER #${METER} ON SOUTH WALL`;
     mm.images.length === 0 && /Not sent to vision \(page 1\): the page has no usable text layer/.test(mm.finding.visionVerification?.note ?? ""), json({ images: mm.images.length, v: mm.finding.visionVerification }));
   const held = await projectWith(await scannedPlanSet(), { meterNumber: METER });
   const rh = await pass(held.id);
-  run("6. meter saved: a scanned sheet still goes (unmaskable pixels on a held value are #622 part B)", rh.images.length > 0, json(rh.images.length));
+  run("6. part B: meter saved, a scanned sheet is still never sent (the mask finds a value only in a text layer)", rh.images.length === 0 && /no usable text layer/.test(rh.finding.visionVerification?.note ?? ""), json({ images: rh.images.length, v: rh.finding.visionVerification }));
 }
 {
   // 13: a THIN text layer — a picture sheet that shows the meter in pixels, under an 8-character vector
@@ -405,11 +428,11 @@ async function review(pdf: Buffer, fields: Record<string, string>, address?: str
 }
 {
   // 7: no meter given, the plan prints one.
-  const r = await review(await planSet(PRINTS_METER), {});
-  run("7. RULE 2: no meter given, the plan prints one → no request of any kind reaches the model", r.sent.length === 0, json(r.sent.map((c) => c.label)));
+  const r = await review(await planSet(PRINTS_METER_TABLE), {});
+  run("7. RULE 2: no meter given, the plan prints a meter label whose id its text cannot read → no request of any kind reaches the model", r.sent.length === 0, json(r.sent.map((c) => c.label)));
   const said = r.report.findings.find((f) => f.id === "ai.review.incomplete");
   run("7. the report says the AI review did not run and why (not an empty AI section)",
-    !!said && /AI review not run \(rule 2\): the plan prints a meter number that was not given/.test(said.message) && /not run/.test(r.ai?.summary ?? ""), json({ said: said?.message, summary: r.ai?.summary }));
+    !!said && /AI review not run \(rule 2\): the plan prints a label for a meter number whose value cannot be read from its text and was not given/.test(said.message) && /not run/.test(r.ai?.summary ?? ""), json({ said: said?.message, summary: r.ai?.summary }));
 }
 {
   // 8: the meter given and printed in the plan text.
@@ -448,7 +471,8 @@ async function review(pdf: Buffer, fields: Record<string, string>, address?: str
 {
   // 12: a non-id value posted under a meter-ish key ("meterLocation: south wall") holds no meter: the
   // printed meter still refuses (the held test is a gate, and a location paints nothing).
-  const r = await review(await planSet(PRINTS_METER), { meterLocation: "south wall", meterOnPole: "false" });
+  // (#622 part B: on the table layout, where the id cannot be read off the text.)
+  const r = await review(await planSet(PRINTS_METER_TABLE), { meterLocation: "south wall", meterOnPole: "false" });
   run("12. RULE 2: a non-id value under a meter key does not open the door", r.sent.length === 0, json(r.sent.map((c) => c.label)));
 }
 {

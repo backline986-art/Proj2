@@ -57,7 +57,7 @@ type Meter = "printed" | "absent" | "unboxable";
  *  (the twin: identical but for the digits), or squeezed to no width (Tz 0: no box to paint). The
  *  label reads "UTILITY METER:", which the bill/meter page screen (looksLikeBillOrMeterPage) does
  *  not withhold, so the page reaches the renderer. */
-async function planSet(meter: Meter): Promise<Buffer> {
+async function planSet(meter: Meter, labelWord = "UTILITY METER:"): Promise<Buffer> {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const cv = createCanvas(1200, 800);
@@ -65,7 +65,7 @@ async function planSet(meter: Meter): Promise<Buffer> {
   ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, 1200, 800); ctx.fillStyle = "#000"; ctx.font = "26px sans-serif";
   for (let y = 60; y < 800; y += 44) ctx.fillText(`SYNTHETIC MODULE DATASHEET ROW ${y} RATING ${y % 9} MODEL SYN-${y}`, 30, y);
   const raster = await doc.embedPng(cv.toBuffer("image/png"));
-  const label = "CONTRACTOR: SYNTHETIC SOLAR CO  ADDRESS: 1 EXAMPLE WAY ANYTOWN  UTILITY METER:";
+  const label = `CONTRACTOR: SYNTHETIC SOLAR CO  ADDRESS: 1 EXAMPLE WAY ANYTOWN  ${labelWord}`;
   for (let i = 1; i <= 3; i++) {
     const p = doc.addPage([1224, 792]);
     p.drawText(`${label}`, { x: 30, y: 24, size: 10, font });
@@ -97,6 +97,14 @@ function write(bytes: Buffer, label: string): string {
   return file;
 }
 const pageTexts = await extractPdfPages(write(PRINTED, "texts"), 60);
+// #622 part B: the page screen (looksLikeBillOrMeterPage) now reads "UTILITY METER: <id>" as a meter
+// label and withholds the page before it is rendered. The two doors behind that screen are checked for
+// their MASK on a twin set whose title block names the number without a meter label (the mask paints a
+// known value wherever the text prints it), and the screen itself is pinned on the labelled set.
+const PRINTED_S = await planSet("printed", "UTILITY SERVICE:");
+const ABSENT_S = await planSet("absent", "UTILITY SERVICE:");
+const UNBOXABLE_S = await planSet("unboxable", "UTILITY SERVICE:");
+const pageTextsS = await extractPdfPages(write(PRINTED_S, "texts-s"), 60);
 
 type Pixels = { width: number; height: number; data: Uint8ClampedArray };
 async function pixels(img: Buffer): Promise<Pixels> {
@@ -125,9 +133,9 @@ async function leak(sent: Buffer, unmasked: Buffer, twin: Buffer) {
 }
 /** One door's three images: masked (PRINTED, the project's secrets), unmasked (PRINTED, none) and
  *  twin (ABSENT, none) — plus the twin sent WITH the secrets, which must be the twin's own bytes. */
-async function checkDoor(door: string, send: (pdf: Buffer, secrets: string[]) => Promise<Buffer[]>) {
+async function checkDoor(door: string, send: (pdf: Buffer, secrets: string[]) => Promise<Buffer[]>, set: { printed: Buffer; absent: Buffer } = { printed: PRINTED, absent: ABSENT }) {
   const [masked, unmasked, twin, twinWithSecrets] = await Promise.all([
-    send(PRINTED, SECRETS), send(PRINTED, []), send(ABSENT, []), send(ABSENT, SECRETS),
+    send(set.printed, SECRETS), send(set.printed, []), send(set.absent, []), send(set.absent, SECRETS),
   ]);
   run(`${door}: setup: each run sent the same number of images`, masked.length > 0 && masked.length === unmasked.length && unmasked.length === twin.length,
     json([masked.length, unmasked.length, twin.length]));
@@ -162,14 +170,16 @@ async function checkDoor(door: string, send: (pdf: Buffer, secrets: string[]) =>
   const send = async (pdf: Buffer, secrets: string[]) => {
     const images: Buffer[] = [];
     const llm = { async visionExtract(input: { imageBase64: string }) { images.push(Buffer.from(input.imageBase64, "base64")); return { listings: [] }; } };
-    const read = await readImageSheetListings(llm as never, new Uint8Array(pdf), pageTexts, { want: { module: true, racking: false }, secrets, countRaster: async () => [0, 0, 1] });
+    const read = await readImageSheetListings(llm as never, new Uint8Array(pdf), pdf === PRINTED ? pageTexts : pageTextsS, { want: { module: true, racking: false }, secrets, countRaster: async () => [0, 0, 1] });
     if (!read.read.includes(3)) console.error(`    (imageSheetListings did not read page 3: ${json(read)})`);
     return images;
   };
-  await checkDoor("imageSheetListings", send);
+  await checkDoor("imageSheetListings", send, { printed: PRINTED_S, absent: ABSENT_S });
+  const labelled = await send(PRINTED, SECRETS);
+  run("imageSheetListings: #622 part B: a page whose text prints \"UTILITY METER: <id>\" is withheld before it is rendered", labelled.length === 0, json(labelled.length));
   const images: Buffer[] = [];
   const llm = { async visionExtract(input: { imageBase64: string }) { images.push(Buffer.from(input.imageBase64, "base64")); return { listings: [] }; } };
-  const read = await readImageSheetListings(llm as never, new Uint8Array(UNBOXABLE), pageTexts, { want: { module: true, racking: false }, secrets: SECRETS, countRaster: async () => [0, 0, 1] });
+  const read = await readImageSheetListings(llm as never, new Uint8Array(UNBOXABLE_S), pageTextsS, { want: { module: true, racking: false }, secrets: SECRETS, countRaster: async () => [0, 0, 1] });
   run("imageSheetListings: FAIL CLOSED: nothing sent, the page named as withheld",
     images.length === 0 && read.skipped.some((s) => s.page === 3 && /^withheld: .*account or meter number/.test(s.reason)), json(read.skipped));
 }
@@ -182,12 +192,13 @@ async function checkDoor(door: string, send: (pdf: Buffer, secrets: string[]) =>
       for (const p of input.pageImages) images.push(Buffer.from(p.base64, "base64"));
       return { pages: [] };
     } };
-    await readUndecidedSpecPages(llm as never, new Uint8Array(pdf), [3], pageTexts, { secrets });
+    await readUndecidedSpecPages(llm as never, new Uint8Array(pdf), [3], pdf === PRINTED ? pageTexts : pageTextsS, { secrets });
     return images;
   };
-  await checkDoor("readUndecidedSpecPages", send);
-  run("readUndecidedSpecPages: FAIL CLOSED: a number with no box sends no thumbnail", (await send(UNBOXABLE, SECRETS)).length === 0);
-  run("readUndecidedSpecPages: FAIL CLOSED: secrets unreadable (null) → nothing rendered or sent", (await send(PRINTED, null)).length === 0);
+  await checkDoor("readUndecidedSpecPages", send, { printed: PRINTED_S, absent: ABSENT_S });
+  run("readUndecidedSpecPages: #622 part B: a page whose text prints \"UTILITY METER: <id>\" is withheld before it is rendered", (await send(PRINTED, SECRETS)).length === 0);
+  run("readUndecidedSpecPages: FAIL CLOSED: a number with no box sends no thumbnail", (await send(UNBOXABLE_S, SECRETS)).length === 0);
+  run("readUndecidedSpecPages: FAIL CLOSED: secrets unreadable (null) → nothing rendered or sent", (await send(PRINTED_S, null)).length === 0);
 }
 
 // --- scannedPlanSet.readPlanSetForExtraction (a text set's image-only pages, hybrid read) ----------
@@ -281,8 +292,17 @@ async function checkDoor(door: string, send: (pdf: Buffer, secrets: string[]) =>
     return out;
   };
   await checkDoor("reviewSubject (AI second opinion)", sendOrPlain);
-  const refused = await send(PRINTED, []);
-  run("reviewSubject: #622 RULE 2: the sheet prints a meter number and none was given → no sheet is sent", refused.length === 0, json(refused.length));
+  // #622 part B: none given, the sheet's text prints the id under "UTILITY METER:" — a known value now, so
+  // the sheets go with it painted over (no pixel of it shows), where part A refused them.
+  const given = await send(PRINTED, []);
+  const [plainRef, twinRef] = await Promise.all([sendOrPlain(PRINTED, []), send(ABSENT, [])]);
+  let worstGiven = { secret: 0, visible: 0 };
+  for (let k = 0; k < Math.min(given.length, plainRef.length, twinRef.length); k++) {
+    const l = await leak(given[k], plainRef[k], twinRef[k]);
+    if (l.secret < 0 || l.visible > worstGiven.visible || worstGiven.secret === 0) worstGiven = l;
+  }
+  run("reviewSubject: #622 part B: none given, the sheet prints a readable meter id → the sheets go, no pixel of it shows",
+    given.length > 0 && given.length === plainRef.length && worstGiven.secret > 30 && worstGiven.visible === 0, json({ sent: given.length, worstGiven }));
 }
 
 if (failures) { console.error(`\n${failures} failure(s)`); process.exit(1); }
