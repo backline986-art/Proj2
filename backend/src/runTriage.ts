@@ -329,7 +329,7 @@ export async function triageLearnRun(db: AppDb, runId: string, projectId: string
       name: "get_project_summary",
       description: "The project's captured data (equipment, sizes, interconnection) plus a digest of design notes from the plan set.",
       input_schema: { type: "object", properties: {} },
-      handler: () => ({ kind: "json", value: projectSummary(project, projectSecretValuesById(db, projectId)) }),
+      handler: () => ({ kind: "json", value: triageProjectSummary(db, projectId, project) }),
     },
     {
       name: "report_finding",
@@ -446,6 +446,13 @@ function recordTriageNote(db: AppDb, projectId: string, runId: string, findings:
 }
 
 // ---- project summary helpers ----------------------------------------------
+
+/** What the agent's get_project_summary tool returns (#622): the summary with its design digest
+ *  scrubbed by every value the project holds, its stored texts included (projectSecretValuesById);
+ *  those unreadable, the digest is left out rather than sent unscrubbed. */
+export function triageProjectSummary(db: AppDb, projectId: string, project: ProjectRecord | null = safeProject(db, projectId)): Record<string, unknown> {
+  return projectSummary(project, projectSecretValuesById(db, projectId));
+}
 
 function safeProject(db: AppDb, projectId: string): ProjectRecord | null {
   try { return getProjectDetail(db, projectId).project; } catch { return null; }
