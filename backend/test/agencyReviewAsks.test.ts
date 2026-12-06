@@ -315,7 +315,22 @@ await check("MUST EXCLUDE: the rule itself emits a callout (not only the check p
   assert.equal(f.length, 1);
   assert.equal(f[0].severity, "callout");
   assert.equal(f[0].policyFacts, undefined, "a candidate states no reading the policy could hold on");
-  assert.deepEqual(f[0].evidenceFound ?? [], []);
+  // Its own evidence is what is on file about the agency — never a reading (or an absence) on this plan.
+  const kinds = (f[0].evidenceFound ?? []).map((e) => e.kind);
+  assert.deepEqual(kinds, ["process_profile"]);
+});
+await check("MUST EXCLUDE: the pre-submittal correction notice lists it as INFO and never as \"Not shown in the submitted package\"", async () => {
+  const { readCorrectionNotice, renderCorrectionNoticeText } = await import("../src/correctionNotice");
+  const n = readCorrectionNotice(db, next);
+  const item = n.items.find((i) => i.findingId === ASKED_BEFORE);
+  assert.ok(item, "the callout is not on the notice");
+  assert.equal(item!.weight, "info");
+  assert.equal(item!.planStates, "", `plan states: ${item!.planStates}`);
+  const lines = renderCorrectionNoticeText(n).split("\n");
+  const at = lines.findIndex((l) => l.includes(`${item!.number}. [INFO] ${item!.title}`));
+  assert.ok(at >= 0, "the item is not printed");
+  const own = lines.slice(at + 1, lines.findIndex((l, i) => i > at && !/^\s{4}\S/.test(l)));
+  assert.ok(own.every((l) => !/Plan states:|Not shown in the submitted package/.test(l)), own.join("\n"));
 });
 await check("MUST PASS: the next job at the agency gets ONE callout naming the asks, worded as agency mail", () => {
   const f = gateOf(next).findings.filter((x) => x.id === ASKED_BEFORE);

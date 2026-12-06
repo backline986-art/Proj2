@@ -428,6 +428,8 @@ export function evaluateAgencyAskFindings(ctx: EffectiveCodeContext): ReviewerFi
   const parts: string[] = [];
   if (rules.length) parts.push(`${who} has asked earlier applications for: ${list(rules)}.`);
   if (first.length) parts.push(`${who} has required first: ${list(first)}.`);
+  const firstSeen = asks.map((a) => a.firstSeenAt).sort()[0] ?? "";
+  const lastSeen = asks.map((a) => a.lastSeenAt).sort().slice(-1)[0] ?? "";
   return [{
     id: AGENCY_ASKED_BEFORE_ID,
     severity: "callout",
@@ -440,6 +442,21 @@ export function evaluateAgencyAskFindings(ctx: EffectiveCodeContext): ReviewerFi
     evidenceNeeded: [],
     codeReferences: [],
     installerCallout: false,
-    evidenceStatus: "weak",
+    // ITS OWN EVIDENCE: what is on file about the agency, never a reading of this plan. Without it the
+    // engine attaches a generic absence check (reviewerEngine.attachEvidence), and the pre-submittal
+    // correction notice prints an absence check as "Not shown in the submitted package." — an ask
+    // the agency made of OTHER jobs is not something this plan lacks.
+    evidenceStatus: "profile",
+    evidenceFound: [{
+      kind: "process_profile",
+      label: "Agency's earlier review comments (seeded)",
+      source: "Agency mail: the review comments in this agency's notices",
+      excerpt: `${asks.length} ask${asks.length === 1 ? "" : "s"} on file for ${who}, from notices dated ${day(firstSeen)}${day(lastSeen) !== day(firstSeen) ? ` to ${day(lastSeen)}` : ""}.`,
+      confidence: "low",
+      pageHint: "",
+      screenshotPath: "",
+      verifier: "ahj_profile",
+      note: "Learned from agency mail, seeded: not a rule, not compared with this plan, not confirmed by a person.",
+    }],
   }];
 }
