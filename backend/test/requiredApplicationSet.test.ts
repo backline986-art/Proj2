@@ -1083,6 +1083,55 @@ await check("…and 'UNAVAILABLE' when it threw — the list is ABSENT, never em
     "the operator must be told what failed, not handed silence");
 });
 
+// THE SAME FAILED READ, ON THE ENGINEERED-DOCUMENTS LINE (#419, Helm's review of PR #597).
+// The stamped-engineering answer reads the project's documents (attached types, a person's
+// confirmation). Read outside a guard, a failed read threw the whole packet; read as an empty list,
+// it printed "NOT detected in the uploaded files", a claim about files nobody could read.
+// (The gate paths' memoised door, applicationPackageFor, takes the same guarded read; it is not
+// reached here because every caller of it reads the reviewer report first, and that report reads
+// the same documents unguarded, as on main.)
+const brokenReads = (method: "query" | "get", breaks: (sql: string) => boolean): typeof db => new Proxy(db as unknown as Record<string, unknown>, {
+  get(target, prop, recv) {
+    const value = Reflect.get(target, prop, recv);
+    if (typeof value !== "function") return value;
+    if (prop === method) {
+      return (sql: string, params?: unknown) => {
+        if (breaks(sql)) throw new Error("simulated document read failure");
+        return (value as (s: string, p?: unknown) => unknown).call(target, sql, params);
+      };
+    }
+    return (value as (...a: unknown[]) => unknown).bind(target);
+  },
+}) as unknown as typeof db;
+const engineeredSheet = (pkg: { docs: Array<{ id: string; markdown: string }> }) => pkg.docs.find((d) => d.id === "engineered-docs");
+const assertUnread = (sheet: { markdown: string } | undefined, which: string): void => {
+  assert.ok(sheet, `the engineered-documents sheet is still built when ${which} cannot be read`);
+  assert.doesNotMatch(sheet!.markdown, /NOT detected in the uploaded files/, `a failed read of ${which} printed as an absence`);
+  assert.match(sheet!.markdown, /UNREAD/);
+  assert.doesNotMatch(sheet!.markdown, /- \[x\]/, "nothing is ticked off a read that failed");
+};
+
+await check("A FAILED DOCUMENT READ IS NOT AN ABSENCE: the engineered-documents line says UNREAD, never 'NOT detected in the uploaded files'", () => {
+  const proj = mk("engineered");
+  for (const d of PLAN_SET_FAMILY) attach(proj.id, d);
+  // Control, same project, healthy read: nothing sealed is on file, and the line says so.
+  const healthy = engineeredSheet(getApplicationDocumentPackage(db, proj.id));
+  assert.ok(healthy, "fixture premise: an engineered Coos Bay project carries the engineered-documents sheet");
+  assert.match(healthy!.markdown, /NOT detected in the uploaded files/, "fixture premise: a true absence reads as one");
+  // The attached-types read fails: no throw, the inventory answers 'unavailable', the line says UNREAD.
+  const pkg = getApplicationDocumentPackage(
+    brokenReads("query", (sql) => sql === "SELECT id, doc_type, stored_path FROM project_documents WHERE project_id = ? ORDER BY uploaded_at DESC, rowid DESC"),
+    proj.id,
+  );
+  assert.equal(pkg.missingDocumentsStatus, "unavailable");
+  assertUnread(engineeredSheet(pkg), "the attached document types");
+  // The confirmation read fails on its own: the same.
+  assertUnread(engineeredSheet(getApplicationDocumentPackage(
+    brokenReads("get", (sql) => /FROM structural_letter_confirmations/.test(sql)),
+    proj.id,
+  )), "the structural-letter confirmation");
+});
+
 // ---------------------------------------------------------------------------
 // A RE-FILED PACKAGE MUST CLOSE THE CORRECTIONS IT ANSWERS.
 //
