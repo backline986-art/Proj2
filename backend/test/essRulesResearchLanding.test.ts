@@ -144,7 +144,8 @@ await check("a .gov page whose bytes carry the quote -> official, cited with fie
   const ess = r.essRules as { saved: boolean; filled: string[]; official: string[] };
   assert.deepEqual(ess.filled, ["maxUnitKwh", "maxAggregateKwhGarage"]);
   assert.deepEqual(ess.official, ["maxUnitKwh", "maxAggregateKwhGarage"]);
-  assert.deepEqual(fetched, [GOV], "the one official page is read once");
+  // The edition's own page is read too since #510 S6 (an edition lands official only on bytes read).
+  assert.deepEqual(fetched.filter((u) => u !== CODES[0].sourceUrl), [GOV], "the one official ESS page is read once");
   const row = own(ST, A1)!;
   assert.equal(row.confidence, "seeded");
   assert.deepEqual(row.essRules, { maxUnitKwh: 15, maxAggregateKwhGarage: 40 });
@@ -267,7 +268,8 @@ console.log("5. a research that reads no ESS rule returns exactly what it did be
 await check("no essRules member in the job result; the row carries no essRules", async () => {
   const A8 = "Town of Pebble Reach";
   const r = await CP.runCodeResearch(db, { state: ST, ahj: A8 }, fakeResearcher(), reader());
-  assert.deepEqual(Object.keys(r).sort(), ["adoptedCodes", "confidence", "groundedSearches", "key", "outputTokens", "resultUrls", "saved", "searches", "webGrounded"].sort());
+  // "editions": what the research's editions landed as (#510 S6); it says nothing about ESS rules.
+  assert.deepEqual(Object.keys(r).sort(), ["adoptedCodes", "confidence", "editions", "groundedSearches", "key", "outputTokens", "resultUrls", "saved", "searches", "webGrounded"].sort());
   assert.equal(own(ST, A8)!.essRules, undefined);
 });
 

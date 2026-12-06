@@ -2179,6 +2179,11 @@ export interface CodeEdition {
   origin?: CodeEditionOrigin;
   /** READ-TIME ONLY (getCodeProfile): this AHJ inherits the entry from its state's row. */
   inheritedFrom?: "state";
+  /** READ-TIME ONLY (#510 S6; codeProfiles.mapRow, never stored): the entry was read on the adopting
+   *  jurisdiction's own official page, by an official citation on ITS OWN row that still names its
+   *  code and year (editionLanding.officialEditionSourceOf). Shown "Verified from <host>, <date>",
+   *  never as a person's verify. `effectiveDate` / `mandatoryDate`: that date is backed too. */
+  officialSource?: { host: string; sourceUrl: string; fetchedAt: string; effectiveDate: boolean; mandatoryDate: boolean };
 }
 
 /** The NEC editions the plan-review rules know article by article (backend/src/necEditions.ts). */
@@ -3071,7 +3076,7 @@ export interface JurisdictionCodeProfile {
     sourceUrl: string;
     /** "ess_rules_research": an ESS rule a code research read (ESS data follow-up); "reference": an ESS
      *  rule the shipped reference file carried onto an existing row, field by field. */
-    kind?: "ahj_correction" | "design_criteria_research" | "ess_rules_research" | "reference";
+    kind?: "ahj_correction" | "design_criteria_research" | "ess_rules_research" | "reference" | "edition_research";
     field?: string;
     quote?: string;
     at?: string;
@@ -3083,6 +3088,10 @@ export interface JurisdictionCodeProfile {
      *  verification is the row's verifiedAt, nothing else). Absent = seeded. */
     tier?: "official";
     fetchedAt?: string;
+    /** "edition_research" only (#510 S6): the host RECORDED as the authority's own (not a government
+     *  host) that made the page official at landing. The read accepts a non-government host only on
+     *  this record (editionLanding.editionCitationBacks). */
+    authorityHost?: string;
   }>;
   /** The last design-criteria lookup's checklist: each item found / weak / not found / not researched. */
   designCriteriaLookup?: DesignCriteriaLookupRecord;
