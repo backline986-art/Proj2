@@ -3181,6 +3181,78 @@
    "evidence": []
   },
   {
+   "id": "city.struct.module-weight-mismatch",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R301.4",
+      "2021": "R301.4",
+      "2024": "R301.4"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#448: the weight table's module weight against its own kg figure / the bound module data sheet (planLoadTable.ts). Arithmetic on the sheet's own numbers; warn. A hold would need the data sheet read by vision to agree (not built).",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.load-table-math",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R301.4",
+      "2021": "R301.4",
+      "2024": "R301.4"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#448: the weight table's own arithmetic (count x weight, modules + racking + ballast = total, total / attachments, total / area). A modules-only point load is said only when it leaves out ballast (the racking-only template is approved first time on most stored sets). Warn.",
+   "evidence": []
+  },
+  {
+   "id": "city.struct.load-table-ballast-missing",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "code",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R301.4",
+      "2021": "R301.4",
+      "2024": "R301.4"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#448: a ballasted array (ballastRacking verdict ballasted) whose weight table has no ballast line. Warn.",
+   "evidence": []
+  },
+  {
    "id": "city.struct.wind-exceeds-prescriptive-cap",
    "aliases": [],
    "idPrefixes": [],
