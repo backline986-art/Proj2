@@ -329,6 +329,12 @@ await check("P5: readings compare the way billNumberAgreement does; agreeing rea
   assert.deepEqual(same, [], "two printings of one number are not a disagreement");
   const acct = R.billFieldConflictReadings([{ field: "account", readings: [{ value: "5550001234", source: "plan_set" }, { value: "5550001284", source: "utility_bill" }] }, { field: "dcKw", readings: [{ value: "6.4", source: "plan_set" }, { value: "6.8", source: "plan_set" }] }]);
   assert.deepEqual(acct.map((c) => c.field), ["accountNumber"], "only bill fields are kept, an account the same way");
+  // A "reading" too short to be a number (a 200 A rating misread as the meter) is never kept: kept, it
+  // would be scrubbed from every model text and painted over on every page image like a secret.
+  const junk = R.billFieldConflictReadings([{ field: "meter", readings: [{ value: "200A", source: "plan_set" }, { value: PLAN_METER, source: "utility_bill" }] }]);
+  assert.deepEqual(junk, [], "one real reading beside a junk one is no disagreement to store");
+  const three = R.billFieldConflictReadings([{ field: "meter", readings: [{ value: "2024", source: "plan_set" }, { value: PLAN_METER, source: "plan_set" }, { value: BILL_METER, source: "utility_bill" }] }]);
+  assert.deepEqual(three[0]?.readings.map((r) => r.value), [PLAN_METER, BILL_METER], "the short one is left out");
   for (const f of ["accountNumber", "meterNumber"] as const) {
     assert.deepEqual([...R.BILL_FIELD_PARSER_KEYS[f]].sort(), [f, ...fieldAliases[f]].sort(), `${f}'s parser keys are normalize.fieldAliases' own`);
   }

@@ -64,6 +64,9 @@ export interface BillFieldReading {
   sheet: string;
 }
 
+/** An account / meter number has at least 5 digits (the model payload scan's identifier shape). */
+const identifierShaped = (value: unknown): boolean => (String(value ?? "").normalize("NFKC").match(/\d/g) ?? []).length >= 5;
+
 const SOURCES = new Set(["plan_set", "utility_bill", "meter_photo", "structural_letter"]);
 const MAX_READINGS = 4;
 const MAX_VALUE = 40;
@@ -86,8 +89,10 @@ export function billFieldConflictReadings(conflicts: readonly ParserExtractionCo
       if (!r || (typeof r.value !== "string" && typeof r.value !== "number")) continue;
       const value = String(r.value).replace(/\s+/g, " ").trim();
       const key = readingKey(field, value);
-      // Too short to be an account / meter number (a stray "1"), or longer than any is: not kept.
-      if (key.length < 4 || value.length > MAX_VALUE || seen.has(key) || seen.size >= MAX_READINGS) continue;
+      // Not an account / meter number: fewer than 5 digits (a stray "1", a "200A" rating misread as the
+      // meter — kept, it would be scrubbed out of every model text and painted over on every page image
+      // as if it were a secret), or longer than any number is. The scan's own shape (5+ digits).
+      if (!identifierShaped(value) || value.length > MAX_VALUE || seen.has(key) || seen.size >= MAX_READINGS) continue;
       seen.set(key, { value, source: sourceOf(r.source), sheet: sheetOf(r.sheet) });
     }
     byField.set(field, seen);
@@ -102,7 +107,7 @@ export function recordBillFieldReadings(db: AppDb, projectId: string, list: Read
   for (const { field, readings } of list) {
     for (const r of readings) {
       const key = readingKey(field, r.value);
-      if (key.length < 4) continue;
+      if (!identifierShaped(r.value)) continue;
       const before = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM bill_field_readings WHERE project_id = ? AND field = ? AND value_key = ?", [projectId, field, key]);
       if (Number(before?.n ?? 0) > 0) continue;
       db.run(
