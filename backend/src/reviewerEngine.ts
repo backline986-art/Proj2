@@ -17,6 +17,7 @@ import { batteryStatus } from "../../shared/src/batteryControls";
 import { sourceHostOf } from "../../shared/src/officialSource";
 import { resolvePermitPath, resolveStampRequirement, stampedEngineeringInPackage, type StampedEngineeringAnswer } from "./permitPath";
 import { evaluatePermitPrecedentFindings } from "./permitPrecedents";
+import { evaluateAgencyAskFindings } from "./agencyReviewAsks";
 import { citeStateSealRule, statePrescriptiveFindings } from "./stateRules";
 import { letterPlanSetFindings } from "./letterPlanSet";
 import type { EffectiveCodeContext } from "./codeProfiles";
@@ -209,6 +210,9 @@ export function buildReviewerReport(
   // What issued permits in this AHJ already carried (#147): a callout on a reused product, a
   // warning — never a blocker — on a departure along a dimension the AHJ has corrected before.
   if (opts.codeContext) findings.push(...evaluatePermitPrecedentFindings(project, opts.codeContext));
+  // What this agency has asked earlier applications for, in its notices' review comments (#430):
+  // one callout of seeded candidates — never compared with the plan, never a warning or a blocker.
+  if (opts.codeContext) findings.push(...evaluateAgencyAskFindings(opts.codeContext));
   // Iowa City correction themes: the filed PV worksheet against the plan, and the one-line's
   // service ratings against the rest of the set (the package's own words, not parser notes).
   if (opts.pvWorksheet) findings.push(...pvWorksheetFindings(project, opts.pvWorksheet));
