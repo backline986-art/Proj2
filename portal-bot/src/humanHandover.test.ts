@@ -717,6 +717,9 @@ console.log("\n3. AFTER THE WATCH IS ARMED THE RUN ONLY READS (Helm Should-fix 8
     // #569: the confirmation screenshot of the page the person's submit led to (captureConfirmationShot).
     maskedFullPageScreenshot: "secretMask.ts: tags secret-bearing elements with an attribute, takes a masked screenshot, clears the tags (#588); no click, key or navigation",
     secretValuesOf: "feeStop.ts: picks the secret values off the run's field map",
+    // #568: the read-back's "required box still empty" words, from lists the sweep already read.
+    requiredEmptyTell: "requiredEmptyAtSubmit.ts: words the boxes still empty (pure string, no page)",
+    requiredEmptyForSummary: "requiredEmptyAtSubmit.ts: picks the boxes the read-back names (pure, no page)",
   };
   // The names recipeAdapter.ts imports as VALUES (`import type` and `type X` items left out), by their
   // local name. ANY reference to one in the closure — a call of any shape (`f(`, `f?.(`, `(f)(`,
