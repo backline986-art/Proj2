@@ -12,12 +12,14 @@
 // Portland / Port Orford pair.
 //
 // KILL TESTS (each mutation of submittalTracks.ts, run, restore):
-//   K0 revert the fix (exact name only)                                   -> (a1) (a2) (a3) (c2) (d1) fail.
+//   K0 revert the fix (exact name only)                    -> (a1) (a2) (a3) (a4) (b4) (c2) (d1) fail.
 //   K1 drop the strict-state test on the wider match                      -> (b2) fails.
 //   K2 drop the county / township / parish guard                          -> (d1) (d2) fail.
 //   K3 drop the ahjNameCore conjunct                                      -> (e) fails.
 //   K4 drop the one-URL rule (take the newest wider row)                  -> (g) fails.
 //   K5 read wider rows before exact ones                                  -> (f) (b2) (g) fail.
+//   K6 verifiedRowNamesJobAgency always true (any verified row in state)  -> (c1) (c2) (a1-a4) (d1) fail.
+//   K7 drop both state filters (SQL and the wider match's)                -> (b1) (b2) (b4) fail.
 //
 // Run: npx tsx backend/test/verifiedDoorAgencyName.test.ts
 import "./_isolate"; // FIRST
@@ -68,6 +70,23 @@ await check("(b1) MUST-EXCLUDE: Portland, ME never takes the Oregon door", () =>
 await check("(a2) MUST-PASS: a verified door wins over a SEEDED row of the job's exact name", () => {
   kb.importSeededAhjKnowledge(db, { state: "OR", ahj: "City of Portland", portalUrl: door("seeded-portland"), sourceLabel: "test reference sheet" });
   assert.deepEqual(doorFor("City of Portland"), { url: fx.FIXTURE_DOOR }, "a seeded exact-name row outranked a person's verified door");
+});
+
+await check("(a4) MUST-PASS: a verified door wins over a LEARNED row of the job's exact name (the real learn write path)", () => {
+  const job = jobAt("City of Portland");
+  kb.learnFromPermitTarget(db, job, { jurisdiction: "City of Portland", portalUrl: door("learned-portland") });
+  const learned = db.get<{ portal_url: string; verified_at: string | null }>(
+    "SELECT portal_url, verified_at FROM permit_utility_knowledge WHERE ahj = ? AND portal_url = ?", ["City of Portland", door("learned-portland")]);
+  assert.ok(learned && !String(learned.verified_at ?? "").trim(), `setup: no unverified learned 'City of Portland' row with the learned URL (${JSON.stringify(learned)})`);
+  assert.deepEqual(doorFor("City of Portland"), { url: fx.FIXTURE_DOOR }, "a learned exact-name row outranked a person's verified door");
+});
+
+await check("(b4) MUST-EXCLUDE: a door verified for 'Lakemont', ME is never an Oregon 'City of Lakemont' job's door", () => {
+  fx.verifyDoor({ ahj: "Lakemont", state: "ME", portalUrl: door("lakemont-me") });
+  const row = verifiedRow("Lakemont");
+  assert.ok(row && row.state.toUpperCase() === "ME", `setup: the Lakemont row is not a verified ME row (${JSON.stringify(row)})`);
+  assert.equal(doorFor("City of Lakemont", "OR"), null, "a Maine door was handed to an Oregon job");
+  assert.deepEqual(doorFor("City of Lakemont", "ME"), { url: door("lakemont-me") }, "control: the Maine job must still find its own door");
 });
 
 await check("(a3) MUST-PASS: a county spelled two ways is one county ('Fernhollow County' / 'County of Fernhollow')", () => {
