@@ -3774,6 +3774,33 @@
    "evidence": []
   },
   {
+   "id": "city.elec.branch-counts-disagree",
+   "aliases": [],
+   "idPrefixes": [],
+   "kind": "checklist",
+   "lane": "plan",
+   "defaultSeverity": "warn",
+   "cites": [
+    {
+     "checklist": "one-line diagram"
+    },
+    {
+     "code": "IRC",
+     "family": "residential",
+     "sections": {
+      "2018": "R106.1",
+      "2021": "R106.1",
+      "2024": "R106.1"
+     }
+    }
+   ],
+   "certaintyRequired": "n/a",
+   "certaintyToday": false,
+   "slice": 2,
+   "notes": "#486: the one-line's branch labels against each other (same branch on two sheets) and against the equipment total (parser total that a sheet also prints). Warn, never hold: a count is fixed on the sheet. Universal (no agency data). Train asks of this shape (one-line count mismatches) sit mostly with utilities; tuned stored jobs: fires on 1 of 57 sets with branch labels, the one corrected for exactly this.",
+   "evidence": []
+  },
+  {
    "id": "city.plan.site-roof-missing",
    "aliases": [
     "reviewer.plan.site"
