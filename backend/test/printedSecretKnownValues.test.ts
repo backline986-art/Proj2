@@ -471,6 +471,35 @@ for (const shape of SHAPES.filter((s) => ["L1", "L2", "L5"].includes(s.key))) {
   strict(STRICT === "1");
 }
 
+// ── 4c. A METER-HELD JOB WHOSE SET MIXES A SCANNED SHEET AND A TEXT SHEET ──────────────────────────
+// Per sheet: the scanned sheet is never sent, whatever is saved (the mask finds an id only in a text
+// layer). Sheet 1 is the scan and no sheet's text names the finding's topic, so sheet 1 is the one
+// candidate: the per-sheet rule is the only thing between it and the model (the set as a whole has text).
+{
+  const shape = SHAPES[0];
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  doc.addPage([1224, 792]).drawText("PV-9", { x: 40, y: 740, size: 12, font });
+  const cover = doc.addPage([1224, 792]);
+  ["PV-0 COVER SHEET GENERAL NOTES FOR THE CONTRACTOR", "ALL WORK TO COMPLY WITH THE ADOPTED CODES"].forEach((t, i) => cover.drawText(t, { x: 40, y: 740 - i * 40, size: 12, font }));
+  const job = await blankJob(shape, { meter: shape.id, account: "1234567890" });
+  db.run("DELETE FROM project_documents WHERE project_id = ?", [job.id]);
+  saveProjectDocument(db, job.id, { docType: "plan_set", filename: `plan-mixed-${n}.pdf`, contentType: "application/pdf", buffer: Buffer.from(await doc.save()), source: "upload" });
+  for (let i = 0; i < 100; i++) {
+    const row = db.get<{ extracted_text: string }>("SELECT extracted_text FROM project_documents WHERE project_id = ?", [job.id]);
+    if (row?.extracted_text) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  strict(true);
+  const from = captured.length;
+  const out = await applyVisionToReviewerReport(db, llm, gateReport(job.id) as never);
+  const images = captured.slice(from).flatMap((c) => c.images);
+  const note = json(out.findings[0].visionVerification ?? {});
+  run("4c. meter held, a scanned sheet beside a text sheet: the scanned sheet is not sent", images.length === 0, json(images.length));
+  run("4c. ... and the finding names the sheet and why", /\(page 1\).*no usable text layer/.test(note), note.slice(0, 300));
+  strict(STRICT === "1");
+}
+
 // The correction agent's three carriers and draftResponse, on letter-prefixed, dashed and split ids.
 for (const shape of SHAPES.filter((s) => ["L2", "L3", "L6", "ACCT"].includes(s.key))) {
   const job = await blankJob(shape);
@@ -539,6 +568,49 @@ for (const shape of SHAPES.filter((s) => ["L2", "L3", "L6", "ACCT"].includes(s.k
   }
 }
 
+// ── 5b. A LETTER-PREFIXED READING SCRUBBED AT INTAKE IS A MASKED VALUE, NOT AN UNREADABLE LABEL ──────────
+// The intake scrub masks a withheld reading's DIGITS, so a narrative that quoted "UTILITY METER
+// #G66612340" is saved as "UTILITY METER #G[redacted]". The letter left in front of the mask must read
+// as already masked: read as an id nobody can find, it refused the whole plan set at vision (the
+// probe's L2-W state), though the plan text prints the id and the mask paints it.
+{
+  const made = createClient(db, { companyName: "Zzprefix Solar Co", businessEmail: "office@zzprefix.example.test" });
+  const client = intakeClientInOrg(db, made.id, DEFAULT_ORG_ID)!;
+  const field = (value: unknown) => ({ value, confidence: 0.9, evidence: { source: "plan_set", sheet: "E-1", excerpt: "" } });
+  const WITHHELD = "G66612340";
+  const line = `(E) UTILITY METER #${WITHHELD} ON SOUTH WALL`;
+  const extraction = {
+    provider: "claude", notes: "",
+    fields: {
+      street: field("12345 SW Example St"), city: field("Anytown"), state: field("OR"), zip: field("97401"), dcKw: field(7.6),
+      meter: field(WITHHELD),
+      sitePlanNotesText: field(`${line}, AC DISCONNECT WITHIN 10 FT OF THE METER. ${MUST_NOT_LINE}.`),
+    },
+    lowConfidenceFields: ["meter"], uncertainties: [{ field: "meter", kind: "unsure", reason: "a smudged digit" }],
+  };
+  const placed = await placeIntakeJob(db, { client, files: [{ filename: "planset-prefix.pdf", content: await planSetPdf([line, MUST_NOT_LINE]) }], extract: async () => extraction as never, uploadedBy: "tester", source: "bulk_drop" });
+  run("5b. setup: the job was created through the unattended door", placed.outcome === "created", json(placed.outcome));
+  if (placed.outcome === "created") {
+    for (let i = 0; i < 100; i++) {
+      const row = db.get<{ extracted_text: string }>("SELECT extracted_text FROM project_documents WHERE project_id = ?", [placed.projectId]);
+      if (row?.extracted_text) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const p = getProjectDetail(db, placed.projectId).project;
+    const narrative = String(p.parserSnapshot.sitePlanNotesText ?? "");
+    run("5b. setup: the meter was withheld and the saved narrative keeps no digit of it", !p.meterNumber && !carries(narrative, WITHHELD), json(narrative));
+    run("5b. the scrubbed label is not an unheld label (no refusal reason)", PS.unheldPrintedSecretKinds([narrative], p).length === 0, json(PS.unheldPrintedSecretKinds([narrative], p)));
+    strict(true);
+    const from = captured.length;
+    const out = await applyVisionToReviewerReport(db, llm, gateReport(placed.projectId) as never);
+    const images = captured.slice(from).flatMap((c) => c.images);
+    const plain = await renderPdfPageToPng(findPlanSetPdf(db, placed.projectId)!, 1, 1.6);
+    run("5b. the vision pass sends the sheets, masked (the plan text prints the id, so the mask paints it)",
+      images.length > 0 && images.every((img) => !img.equals(plain)), json({ images: images.length, note: out.findings[0].visionVerification?.note }));
+    strict(STRICT === "1");
+  }
+}
+
 // ── 6. THE INTAKE ANSWER SAMPLE (a log line) keeps no id in any shape ─────────────────────────────────
 for (const [what, raw] of [
   // A cut-off answer (no closing brace, so no JSON object can be pulled out of it).
@@ -561,9 +633,60 @@ for (const [what, raw] of [
     const job = await blankJob(shape);
     const project = getProjectDetail(db, job.id).project;
     const lines = (evidenceLines as (e: unknown) => string[])(evidenceForTopic(project, "acDisconnect" as never)).join(" ");
-    run(`7. ${shape.key}: evidence excerpts (what the notice quotes) carry no part of the id`, !carries(lines, shape.id) && !digitsOf(lines).includes(digitsOf(shape.id).slice(-4) + "") || !carries(lines, shape.id), json(lines.slice(0, 200)));
+    run(`7. ${shape.key}: evidence excerpts (what the notice quotes) carry no part of the id`, !carries(lines, shape.id) && !digitsOf(lines).includes(digitsOf(shape.id).slice(-4)), json(lines.slice(0, 200)));
   }
 }
+// ── 8. THE LABEL LAYER WHERE NO KNOWN VALUE CAN HELP ─────────────────────────────────────────────────
+// A number the job states under a non-secret field (here its zip) is never adopted as a known value —
+// it would be painted out of the address. Printed under a meter FIELD NAME it is still withheld there,
+// by the shared predicate alone: in the digest (before its '.' split), in the evidence sources and in the
+// notice's excerpts, while the same number stays in the address line.
+{
+  const p = createProject(db, {
+    owner: "Label Layer Owner", street: "12345 SW Example St", city: "Anytown", state: "OR", zip: "97401",
+    ahj: "Known City", utility: "Known Power", dcKw: "7.6", meter: "", account: "",
+    sitePlanNotesText: `UTILITY METER NO. 97401 AC DISCONNECT WITHIN 10 FT ON THE SOUTH WALL. ${MUST_NOT_LINE}.`,
+    electricalCalcText: "AC DISCONNECT FED FROM UTILITY METER NO. 97401; BACKUP NONE.",
+  } as never).project;
+  const project = getProjectDetail(db, p.id).project;
+  const labelled = /METER NO\.?\s*97401/;
+  run("8. setup: the zip is never a known value", !(PS.projectSecretValues(project) as string[]).some((v) => digitsOf(v) === "97401"), json(PS.projectSecretValues(project)));
+  const digest = designNotesDigest(project, 2000);
+  run("8. digest: the id under METER NO. is withheld by the label rule (before the '.' split), the zip stays in the address",
+    !labelled.test(digest) && !/97401 AC DISCONNECT|97401;/.test(digest) && /OR 97401/.test(digest), json(digest));
+  const evidence = allProjectEvidenceText(project);
+  run("8. evidence sources: withheld under the label, the zip stays in the address", !labelled.test(evidence) && /OR 97401/.test(evidence), json(evidence.slice(0, 400)));
+  const { evidenceForTopic, evidenceLines } = await import("../src/projectEvidence");
+  const lines = (evidenceLines as (e: unknown) => string[])(evidenceForTopic(project, "acDisconnect" as never)).join(" ");
+  run("8. notice excerpts: withheld under the label", lines.length > 0 && !labelled.test(lines), json(lines.slice(0, 300)));
+}
+
+// ── 9. AN UNLABELED MENTION WHOSE LABEL IS PRINTED ONLY IN THE PLAN DOCUMENT ─────────────────────────
+// The narratives quote the id with no label; only the uploaded plan's text prints it under METER #. The
+// project's known values come from its stored documents too, so the builders that read the narratives
+// (the planner field map and its digest) withhold it.
+{
+  const ID = "58812340066";
+  const p = createProject(db, {
+    owner: "Unlabeled Owner", street: "12345 SW Example St", city: "Anytown", state: "OR", zip: "97401",
+    ahj: "Known City", utility: "Known Power", dcKw: "7.6", meter: "", account: "",
+    sitePlanNotesText: `AC DISCONNECT WITHIN 10 FT OF SERVICE ${ID} ON THE SOUTH WALL. ${MUST_NOT_LINE}.`,
+    electricalCalcText: `AC DISCONNECT FED FROM SERVICE ${ID}; BACKUP NONE.`,
+  } as never).project;
+  saveProjectDocument(db, p.id, { docType: "plan_set", filename: "plan-unlabeled.pdf", contentType: "application/pdf", buffer: await planSetPdf([`(E) UTILITY METER # ${ID} ON SOUTH WALL`, MUST_NOT_LINE]), source: "upload" });
+  for (let i = 0; i < 100; i++) {
+    const row = db.get<{ extracted_text: string }>("SELECT extracted_text FROM project_documents WHERE project_id = ?", [p.id]);
+    if (row?.extracted_text) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const project = getProjectDetail(db, p.id).project;
+  run("9. setup: the id is a known value (from the stored plan text)", (PS.projectSecretValuesById(db, p.id) ?? []).some((v: string) => digitsOf(v) === ID), json(PS.projectSecretValuesById(db, p.id)));
+  const { projectFields } = buildPortalPlanner(db, project, { portalType: "accela", scopeType: "ahj" });
+  run("9. the planner field map carries no id", !carries(json(projectFields), ID), json(projectFields).slice(0, 400));
+  const digest = designNotesDigest(project, 2000);
+  run("9. the design digest carries no id", !carries(digest, ID), json(digest));
+}
+
 void buildCorrectionNotice;
 
 server.close();

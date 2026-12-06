@@ -287,8 +287,10 @@ const ID_SEP_SPLIT = new RegExp(`(${ID_SEP})`);
 const RATING_GROUP = /^\d{1,4}(?:a|v|w|kw|kva|kwh|vac|vdc|amps?|ph|hz)$/i;
 /** After a field name, before its id: spaces (one line break at most) and : # . = - */
 const FIELD_GAP = /^[\s:#.=\-‐-―−]{0,12}/;
-/** A value an earlier pass already masked. */
-const MASKED_VALUE = /^\[(?:redacted|number withheld|withheld)\]/i;
+/** A value an earlier pass already masked. A value scrub masks the id's DIGITS (redactSecretValues), so
+ *  a letter-prefixed id scrubbed at intake reads "G[redacted]": the prefix left in front of the mask is
+ *  still a masked value, never an id of its own that nobody can read (which would refuse the project). */
+const MASKED_VALUE = /^(?:[A-Za-z]{1,3}[ .\-]?)?\[(?:redacted|number withheld|withheld)\]/i;
 
 const toAsciiDigits = (s: string) => s.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFF10 + 48));
 const asciiOf = (s: string) => toAsciiDigits(s).normalize("NFKC");
