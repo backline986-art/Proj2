@@ -33,7 +33,9 @@ import { microEvidenceSupersededIn } from "./normalize";
 import { engineerSealStates, stateName } from "./engineerSeal";
 import { readPlanFraming } from "./planFraming";
 import { describeQuotes, describeSnowLabelIssue, planSheets, readDeckMount, readSnowLabels, type PlanSheet, type SheetQuote } from "./planAttachmentRead";
+import { loadTableMathIssues, moduleWeightIssues, readDatasheetModuleWeight, readLoadTables, type LoadTableIssue } from "./planLoadTable";
 import { readNecEditionCitations, readOtherMethodItems, readRapidShutdownStatements, readServiceLocationConflicts, readSupplySideDisconnectRating } from "./planConsistency";
+import { BRANCH_COUNTS_FINDING_ID, branchCountIssues, type BranchCountIssue, type BranchLabel } from "./branchCounts";
 import type { JobScope } from "../../shared/src/types";
 import { scopeHasNewPv } from "./jobScope";
 export { designText, engineeredGroundMount, groundMountFromField, isGroundMount, mountAdjective, mountKind, mountKindForProject, type MountKind } from "./mountKind";
@@ -1503,6 +1505,78 @@ export function evaluateDesignCodeFindings(
     }
   }
 
+  // THE PLAN'S WEIGHT TABLE, CHECKED AGAINST ITSELF AND THE BOUND DATA SHEET (#448; planLoadTable.ts).
+  // The dead load and point loads the screen and the engineer's letter lean on are the table's bottom
+  // lines, and the parse saves them as printed. Each finding is arithmetic on the sheet's own numbers
+  // (every input read cleanly on one sheet), so each is a WARNING naming the numbers; a table the text
+  // layer printed apart, or a value read two ways, is unread and raises nothing. Any jurisdiction.
+  if (roofMounted) {
+    const sheets = planSheets(project, documentTexts);
+    const tables = readLoadTables(sheets);
+    if (tables.length) {
+      const evidence = (issues: LoadTableIssue[], label: string): ReviewerFindingEvidence[] => issues.flatMap((i) => i.excerpts.slice(0, 3).map((excerpt) => ({
+        kind: "source_excerpt" as const, label, source: i.sheet, excerpt, confidence: "high" as const,
+        pageHint: i.sheet, screenshotPath: "", verifier: "rule_engine" as const, note: i.detail,
+      })));
+      const weightIssues = moduleWeightIssues(tables, readDatasheetModuleWeight(sheets));
+      if (weightIssues.length) {
+        const kgAsLb = weightIssues.some((i) => i.kind === "module-weight-kg-as-lb");
+        out.push({
+          ...finding({
+            id: "city.struct.module-weight-mismatch",
+            severity: "warning",
+            category: "structural",
+            title: kgAsLb ? "Weight table uses the module's kilogram weight as pounds" : "Module weight on the weight table does not match the module",
+            message: `${weightIssues.map((i) => i.detail).join(" ")} The PV dead load (psf) and the point load at each attachment are computed from this weight, so they are off by the same ratio.`,
+            cityFeedback: "Correct the module weight in the array weight / loading calculation to the listed module's weight (per its data sheet), and update the dead load (psf) and point loads that follow from it, including in the structural letter if one relies on them.",
+            designTeamAction: "Take the module weight from the module data sheet (in pounds), recompute the module total, total weight, dead load psf and point load per attachment, and correct the weight table (and the engineer's letter where it quotes them).",
+            evidenceNeeded: ["Module weight in pounds from the module data sheet", "Recomputed dead load (psf) and point load per attachment"],
+            codeReferences: [roofLoadsRef],
+          }),
+          evidenceStatus: "verified",
+          evidenceFound: evidence(weightIssues, "Module weight stated"),
+        });
+      }
+      const mathIssues = loadTableMathIssues(tables, { ballasted: Boolean(ballast) });
+      const ballastMissing = mathIssues.filter((i) => i.kind === "ballast-line-missing");
+      const arithmetic = mathIssues.filter((i) => i.kind !== "ballast-line-missing");
+      if (arithmetic.length) {
+        out.push({
+          ...finding({
+            id: "city.struct.load-table-math",
+            severity: "warning",
+            category: "structural",
+            title: "The weight table's numbers do not add up",
+            message: `${arithmetic.slice(0, 4).map((i) => i.detail).join(" ")} The dead load (psf) and the point load per attachment the design relies on come from these lines.`,
+            cityFeedback: "Correct the array weight / loading calculation so its lines agree: module count x module weight, modules + racking (+ ballast) = total weight on the roof, total weight / number of attachments = point load, total weight / array area = distributed load (psf).",
+            designTeamAction: "Recompute the weight table from the module count, the module and racking weights and the attachment count on the plans, and correct the totals, point load and psf (and the engineer's letter where it quotes them).",
+            evidenceNeeded: ["Weight table with module count, module weight, racking (and ballast) weight, total weight, attachment count, point load and psf that agree"],
+            codeReferences: [roofLoadsRef],
+          }),
+          evidenceStatus: "verified",
+          evidenceFound: evidence(arithmetic.slice(0, 4), "Weight table line"),
+        });
+      }
+      if (ballastMissing.length) {
+        out.push({
+          ...finding({
+            id: "city.struct.load-table-ballast-missing",
+            severity: "warning",
+            category: "structural",
+            title: "Ballasted array: the weight table leaves out the ballast",
+            message: `${ballastMissing[0].detail} The racking is ballasted (${ballast}), so the dead load on the roof and the loads the framing must carry include the ballast blocks; the stated dead load is not settled until they are added.`,
+            cityFeedback: "Add the ballast (block count and weight) to the array weight / loading calculation and show the total dead load on the roof including ballast, with the roof structure's capacity for it.",
+            designTeamAction: "Add a ballast line (count x block weight, from the ballast layout / racking manufacturer's calculation) to the weight table, recompute the total weight and dead load psf, and have the roof capacity checked for that load.",
+            evidenceNeeded: ["Ballast block count and weight in the weight table", "Total dead load including ballast", "Roof capacity for the ballasted dead load"],
+            codeReferences: [roofLoadsRef],
+          }),
+          evidenceStatus: "verified",
+          evidenceFound: evidence(ballastMissing, "Weight table without ballast"),
+        });
+      }
+    }
+  }
+
   const snow = num(project, ["snow", "groundSnowLoad"]);
   const deadLoad = num(project, ["deadLoad", "pvDeadLoad"]);
   const wind = str(project, "wind") || str(project, "windExposure");
@@ -2151,6 +2225,29 @@ export function evaluateDesignCodeFindings(
     cite,
   }));
 
+  // DO THE ONE-LINE'S COUNTS ADD UP? (#486) The branch labels against each other and against the
+  // equipment total. The total is the parser's, never a withheld reading, and counts only where a sheet
+  // prints the same number (branchCounts.ts). Cut sheets are not read, as above.
+  // A total and its mirror keys (moduleQty / moduleQuantity, pvMicroQty / inverterQuantity / invQty) are
+  // one reading: when ANY of them is withheld, the total is unread, never taken from a mirror.
+  const totalOf = (keys: string[]): number | null => {
+    if (keys.some((k) => withheldReading(project.parserSnapshot as Record<string, unknown> | undefined, k) != null)) return null;
+    const key = keys.find((k) => str(project, k));
+    if (!key) return null;
+    const value = num(project, [key]);
+    return value != null && Number.isInteger(value) && value > 0 ? value : null;
+  };
+  if (newArray) {
+    out.push(...branchCountFindings(
+      branchCountIssues({
+        sheets: planSheets(project, documentTexts.filter((d) => !SPEC_SHEET_SOURCE.test(d.label))),
+        moduleTotal: totalOf(["moduleQty", "moduleQuantity"]),
+        inverterTotal: totalOf(microEvidenceSuperseded(project) ? ["inverterQuantity", "invQty"] : ["pvMicroQty", "inverterQuantity", "invQty"]),
+      }),
+      electricalRef,
+    ));
+  }
+
   const moduleFields = [str(project, "moduleMake"), str(project, "moduleModel"), str(project, "moduleWattage"), str(project, "moduleQty")].filter(Boolean);
   const inverterFields = [str(project, "invModel"), str(project, "pvMicroModel"), str(project, "inverterModel"), str(project, "invQty"), str(project, "pvMicroQty")].filter(Boolean);
   const hasModuleSpec = hasAny(all, [/module spec/i, /module data/i, ...MODULE_LISTING_PATTERNS]);
@@ -2497,3 +2594,69 @@ function planConsistencyFindings(input: {
   return out;
 }
 type EditionCitationsLike = ReturnType<typeof readNecEditionCitations>[number];
+
+// ---------------------------------------------------------------------------------------------
+// THE ONE-LINE'S COUNTS (#486). The reader is branchCounts.ts; this is only the wording. ONE finding
+// (the reviewer keeps one finding per id) listing every disagreement on its own line, each naming the
+// sheet and the branch, addressed to the designer. A WARNING: the set states two different numbers for
+// the same thing, which a reviewer sends back, but a count is fixed on the sheet, never a filing hold
+// of its own (the #510 policy row decides; it never raises). It is a measured comparison, so vision
+// never relaxes it (reviewerVision MEASURED_FINDING_IDS): a picture of the one-line shows the labels
+// are there, never that they add up.
+// ---------------------------------------------------------------------------------------------
+
+const deviceWord = (device: "modules" | "inverters", n: number): string =>
+  device === "modules" ? `${n} module${n === 1 ? "" : "s"}` : `${n} inverter${n === 1 ? "" : "s"}`;
+const labelList = (labels: BranchLabel[], device: "modules" | "inverters"): string =>
+  labels.map((l) => `${l.kind.toLowerCase()} ${l.n}: ${device === "modules" ? l.modules : l.inverters}`).join(", ");
+
+function describeBranchIssue(issue: BranchCountIssue): string {
+  switch (issue.kind) {
+    case "more-inverters-than-modules":
+      return `${issue.label.sheet}: the ${issue.label.kind.toLowerCase()} ${issue.label.n} label says ${issue.label.modules} module${issue.label.modules === 1 ? "" : "s"} with ${issue.label.inverters} microinverters ("${issue.label.excerpt}"); every microinverter needs a module, so one of the two numbers is wrong.`;
+    case "sheets-disagree":
+      return `${issue.readings[0].kind.charAt(0)}${issue.readings[0].kind.slice(1).toLowerCase()} ${issue.n} carries different ${issue.device === "modules" ? "module" : "inverter"} counts on different sheets: ${issue.readings.map((r) => `${r.sheet} says ${deviceWord(issue.device, (issue.device === "modules" ? r.modules : r.inverters) ?? 0)} ("${r.excerpt}")`).join("; ")}.`;
+    case "sum-over-total":
+    case "sum-under-total":
+      return `${issue.sheet}: the branch labels add up to ${deviceWord(issue.device, issue.sum)} (${labelList(issue.labels, issue.device)}), but the equipment total is ${issue.total} ("${issue.totalQuote.excerpt}", ${issue.totalQuote.sheet}).`
+        + (issue.kind === "sum-under-total" ? ` The sheet's ${issue.device === "modules" ? "inverter" : "module"} counts add up to their own total, so every branch is shown and ${issue.total - issue.sum} ${issue.device === "modules" ? "module(s)" : "inverter(s)"} are on no branch.` : "");
+  }
+}
+
+function branchIssueEvidence(issue: BranchCountIssue): ReviewerFindingEvidence[] {
+  const ev = (sheet: string, excerpt: string, label: string, note: string): ReviewerFindingEvidence =>
+    ({ kind: "source_excerpt", label, source: sheet, excerpt, confidence: "high", pageHint: sheet, screenshotPath: "", verifier: "rule_engine", note });
+  switch (issue.kind) {
+    case "more-inverters-than-modules":
+      return [ev(issue.label.sheet, issue.label.excerpt, `${issue.label.kind} ${issue.label.n} label`, "More microinverters than modules on one branch label.")];
+    case "sheets-disagree":
+      return issue.readings.slice(0, 4).map((r) => ev(r.sheet, r.excerpt, `${r.kind} ${r.n} label`, `Read on ${r.sheet}.`));
+    default:
+      return [
+        ...issue.labels.slice(0, 6).map((l) => ev(l.sheet, l.excerpt, `${l.kind} ${l.n} label`, `Read on ${l.sheet}.`)),
+        ev(issue.totalQuote.sheet, issue.totalQuote.excerpt, "Equipment total", `The parser's total and this printed total agree: ${issue.total}.`),
+      ];
+  }
+}
+
+function branchCountFindings(issues: BranchCountIssue[], electricalRef: CodeReference): ReviewerFinding[] {
+  if (!issues.length) return [];
+  const lines = issues.map(describeBranchIssue);
+  const sheets = [...new Set(issues.flatMap((i) => i.kind === "more-inverters-than-modules" ? [i.label.sheet] : i.kind === "sheets-disagree" ? i.readings.map((r) => r.sheet) : [i.sheet, i.totalQuote.sheet]))];
+  return [{
+    ...finding({
+      id: BRANCH_COUNTS_FINDING_ID,
+      severity: "warning",
+      category: "electrical",
+      title: "The one-line's branch counts do not add up",
+      message: `${lines.length === 1 ? lines[0] : lines.map((l, i) => `(${i + 1}) ${l}`).join(" ")} A reviewer cannot tell how many modules and inverters are on each circuit until the labels, the other sheets and the equipment total agree.`,
+      cityFeedback: "Correct the branch / string labels so the module and inverter counts on each circuit match the drawing, the site plan and the equipment schedule, and so the branches add up to the system total.",
+      designTeamAction: `Count what is actually on each branch, then correct every label and total that disagrees (${sheets.join(", ")}) in one pass; the wire table's per-circuit device counts and the conductor sizing follow from the same numbers.`,
+      evidenceNeeded: ["Branch / string labels that match the drawing and the site plan", "Branch counts adding up to the equipment total"],
+      codeReferences: [electricalRef],
+    }),
+    evidenceStatus: "verified",
+    // NEVER EMPTY: reviewerEngine.attachEvidence would otherwise borrow a topic's evidence and status.
+    evidenceFound: issues.flatMap(branchIssueEvidence).slice(0, 12),
+  }];
+}

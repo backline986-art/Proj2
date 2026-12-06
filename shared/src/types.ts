@@ -3328,6 +3328,11 @@ export interface FinalSubmitGate {
 export interface ReviewerReport {
   projectId: string;
   generatedAt: string;
+  /** #483: THE PLAN SET THIS REVIEW WAS MADE FROM — the document the job ships as its plan set when
+   *  the report was built (projectDocuments.shippedPlanSet). null = no plan set on file. Absent = not
+   *  read here (the rule engine alone, the standalone gate). The recorded review
+   *  (reviewer_report.generated) carries its id, so an earlier review stays tied to its own file. */
+  planSet?: ReviewedPlanSet | null;
   matchedProcessProfile: AhjProcessProfile | null;
   findings: ReviewerFinding[];
   installerCallouts: ReviewerFinding[];
@@ -3347,6 +3352,28 @@ export interface ReviewerReport {
    *  form input among them must be confirmed by a person before Approve & auto-submit (one tick each,
    *  bound to the value shown), or entered when it is missing. Absent when not computed. */
   todos?: PolicyTodo[];
+}
+
+/** #483: the plan-set document a review was made from. */
+export interface ReviewedPlanSet { documentId: string; filename: string; uploadedAt: string }
+
+/** #483: one recorded run of the plan review, newest first in the job's review history. */
+export interface ReviewerReportHistoryEntry {
+  at: string;
+  blockerCount: number;
+  warningCount: number;
+  /** The plan set it was made from: its document id, and its file name while that document is still
+   *  on the job. Both null on a review recorded before the plan set was written down. */
+  planSetDocumentId: string | null;
+  planSetFile: string | null;
+  /** What ran it when it was not the chain or the button (a lookup landing, a revised plan set). */
+  trigger: string;
+  /** How many recorded runs in a row this entry folds (same plan set, same counts): a review is
+   *  recorded on every read of the gate. */
+  runs: number;
+  /** Set when that run reviewed nothing (#484, ReviewerReport.notReviewed.reason): its zero counts
+   *  are not a clean review. */
+  notReviewed?: string;
 }
 
 /** #510 S1: one staff to-do (a Keelix data or knowledge gap), never a plan-review hold. */
@@ -3859,6 +3886,23 @@ export interface BulkDropFolderView {
   files: EmailIntakeFile[];
   /** What the new project still needs (identity fields, a plan set or bill), in words. */
   missing: string[];
+  /** #483: what this folder's read changed on the job it was added to. */
+  reading?: AttachedReadingSummary;
+  /** #483: every file was already on that job: nothing was read, nothing changed. */
+  sameFiles?: boolean;
+}
+
+/** #483: what a later drop's read changed on the job it was added to. Field NAMES only, never values. */
+export interface AttachedReadingSummary {
+  /** Fields whose automatic reading the new plan set replaced. */
+  changed: string[];
+  /** Fields the job had no value for, now filled. */
+  filled: string[];
+  /** Long evidence texts replaced with the new set's wording (not listed as changes). */
+  refreshed: number;
+  /** Differing readings NOT applied, each with why ("checked by a person", "who the job is for or where it files",
+   *  "entered on the job, not read from a document"): only an automatic reading gives way. */
+  held: string[];
 }
 
 export interface BulkDropView {

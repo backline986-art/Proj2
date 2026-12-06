@@ -31,8 +31,19 @@ export const INTAKE_SOURCE = "intake";
 /** Rows written at creation before v92 said "regex"; they are intake reads too. */
 const INTAKE_SOURCES = new Set([INTAKE_SOURCE, "regex"]);
 
-/** Who or what made a change. `person` set = a named person (human_verified). */
-export type FieldChangeBy = { person?: string; source?: string };
+/** Who or what made a change. `person` set = a named person (human_verified). `documentFor`: the
+ *  project document a field's new value was read from, when a read of a file made the change (#483). */
+export type FieldChangeBy = { person?: string; source?: string; documentFor?: (field: string) => string | undefined };
+
+/** WHICH FILE A VALUE WAS READ FROM (#483) rides in the row's own `notes`, as "document:<project
+ *  document id>": the id, never the file name (a name can carry a homeowner's), and '' when the read
+ *  did not say (an unknown is not a file). */
+const DOCUMENT_NOTE = "document:";
+const documentNote = (documentId: string | undefined): string => (documentId && /^[A-Za-z0-9_-]{1,80}$/.test(documentId) ? `${DOCUMENT_NOTE}${documentId}` : "");
+const documentOfNote = (notes: unknown): string | null => {
+  const t = String(notes ?? "");
+  return t.startsWith(DOCUMENT_NOTE) ? t.slice(DOCUMENT_NOTE.length) : null;
+};
 
 function fieldText(value: unknown): string | null {
   if (value == null) return null;
@@ -109,7 +120,9 @@ export function recordFieldChanges(
     // A field that only grew past the narrative cap, or a non-scalar, is absent from `now` but
     // still in the snapshot: not a clear, so not recorded.
     if (!now.has(field) && after && Object.prototype.hasOwnProperty.call(after, field) && fieldText(after[field]) !== "") continue;
-    db.run(INSERT, [id(), projectId, field, to, from || null, source, person ? 1 : 0, person, to ? derivedNote(derived.get(field)) : "", ts]);
+    db.run(INSERT, [id(), projectId, field, to, from || null, source, person ? 1 : 0, person,
+      // A derivation says so (#445); otherwise a read of a file names the file (#483). A person's entry names neither.
+      to ? (derivedNote(derived.get(field)) || (person ? "" : documentNote(by.documentFor?.(field)))) : "", ts]);
     changed.push(field);
   }
   return changed.sort();
@@ -125,7 +138,7 @@ export function isNamedPersonWrite(row: { human_verified: unknown; changed_by: u
 }
 
 /** The newest recorded write of one field key. `order` is the write order within the project. */
-export type FieldWrite = { order: number; rowId: string; value: string; byPerson: boolean };
+export type FieldWrite = { order: number; rowId: string; value: string; byPerson: boolean; /** What made the write (source_method: "intake", "human", "dashboard", "bill reader"…). */ source: string };
 
 /**
  * THE NEWEST WRITE OF EACH FIELD KEY, in write order (created_at, then rowid: two writes in one save
@@ -133,19 +146,19 @@ export type FieldWrite = { order: number; rowId: string; value: string; byPerson
  * write is the CURRENT one — a later machine write (a bill reader, a re-parse) takes it back.
  */
 export function newestFieldWrites(db: AppDb, projectId: string): Map<string, FieldWrite> {
-  const rows = db.query<{ id: string; field_name: string; field_value: string; human_verified: number; changed_by: string | null }>(
-    `SELECT id, field_name, field_value, human_verified, changed_by
+  const rows = db.query<{ id: string; field_name: string; field_value: string; human_verified: number; changed_by: string | null; source_method: string | null }>(
+    `SELECT id, field_name, field_value, human_verified, changed_by, source_method
        FROM extracted_fields WHERE project_id = ? ORDER BY created_at, rowid`,
     [projectId],
   );
   const out = new Map<string, FieldWrite>();
   rows.forEach((r, order) => {
-    out.set(String(r.field_name), { order, rowId: String(r.id), value: String(r.field_value ?? "").trim(), byPerson: isNamedPersonWrite(r) });
+    out.set(String(r.field_name), { order, rowId: String(r.id), value: String(r.field_value ?? "").trim(), byPerson: isNamedPersonWrite(r), source: String(r.source_method ?? "") });
   });
   return out;
 }
 
-export type FieldChange = { at: string; from: string | null; to: string; source: string; by: string };
+export type FieldChange = { at: string; from: string | null; to: string; source: string; by: string; /** The project document the new value was read from, when a read of a file made the change (#483). */ documentId: string | null };
 export type FieldHistory = {
   field: string;
   /** What intake read; null when intake read nothing for it (or the project predates the record). */
@@ -192,7 +205,7 @@ export function projectFieldHistory(db: AppDb, projectId: string): FieldHistory[
     const known = h.changes.length > 0 || h.intakeValue != null;
     if (known && value === h.currentValue) continue;
     const by = String(r.changed_by ?? "").trim();
-    h.changes.push({ at: String(r.created_at), from: r.previous_value ?? (known ? h.currentValue : null), to: value, source, by });
+    h.changes.push({ at: String(r.created_at), from: r.previous_value ?? (known ? h.currentValue : null), to: value, source, by, documentId: documentOfNote(r.notes) });
     if (source === "human") h.changedByPerson = true;
     h.currentValue = value;
     h.derivedFrom = value ? derivedSourceOf(r.notes) : null;

@@ -133,6 +133,29 @@ ${letter}` });
     "(20) PV modules on IronRidge rails, as shown on the plans dated 3/10/2026.",
   ]) for (const f of buildReviewerReport(mk({ planSetExtractedText: letterSet, moduleQty: "20" }), { documentTexts: [{ label: "Structural letter", text: letterText }] }).findings) allProducibleIds.add(f.id);
 }
+// The plan's weight table against itself and the bound module data sheet (planLoadTable.ts, #448):
+// a kilogram weight used as pounds, a point load that does not follow from the total, and a ballasted
+// array whose table has no ballast line. Synthetic sheets.
+{
+  const datasheet = "SHEET: DS-1 PV MODULE DATA SHEET MECHANICAL DATA CELLS 108 MONOCRYSTALLINE HALF CELLS GLASS 3.2 MM TEMPERED FRAME ANODIZED ALUMINUM JUNCTION BOX IP68 DIMENSIONS 1722 X 1134 X 30 MM WEIGHT 20.0 KG (44.1 LBS)";
+  const kgAsLb = "SHEET: S-1 NUMBER OF MODULES 10 MODULE WEIGHT 20.0 LBS TOTAL MODULE WEIGHT 200.0 LBS MOUNTING SYSTEM WEIGHT 30.0 LBS TOTAL SYSTEM WEIGHT 230.0 LBS";
+  const slip = "SHEET: S-1 ARRAY WEIGHT AND LOADING CALCULATION NUMBER OF MODULES 10 MODULE WEIGHT 44.0 LBS TOTAL MODULE WEIGHT 440.00 LBS MOUNTING SYSTEM WEIGHT 30.00 LBS TOTAL SYSTEM WEIGHT (MODULE WEIGHT + MOUNTING SYSTEM WEIGHT) 470.00 LBS NUMBER OF ATTACHMENT POINTS 20 WEIGHT AT EACH ATTACHMENT POINT (TOTAL SYSTEM WEIGHT / NUMBER OF ATTACHMENT POINTS) 17.50 LBS TOTAL ARRAY AREA 200.00 SQFT DISTRIBUTED LOAD (TOTAL SYSTEM WEIGHT / TOTAL ARRAY AREA) 2.35 PSF";
+  const noBallast = "SHEET: S-1 WEIGHT TABLE NUMBER OF MODULES 10 MODULE WEIGHT 40.0 LBS TOTAL MODULE WEIGHT 400.0 LBS MOUNTING SYSTEM WEIGHT 50.0 LBS TOTAL SYSTEM WEIGHT 450.0 LBS BILL OF MATERIALS: 60 BALLAST BLOCKS, BALLASTED NON-PENETRATING RACKING";
+  for (const p of [
+    mk({ planSetExtractedText: `${kgAsLb}\n${datasheet}` }),
+    mk({ planSetExtractedText: slip }),
+    mk({ planSetExtractedText: noBallast, rackingSystem: "Ballasted non-penetrating racking", roofMaterial: "TPO", roofSlope: "1/12" }),
+  ]) for (const f of buildReviewerReport(p).findings) allProducibleIds.add(f.id);
+}
+// The one-line's branch labels adding up to more inverters than the equipment total (branchCounts.ts, #486):
+// branches of 4 and 6 microinverters against a printed and parsed total of 9. Synthetic sheets.
+{
+  const sheets = [
+    'SHEET: PV 1.0 SITE PLAN. ROOF #01 CIRCUIT #1 - 08 MODULES WITH 04 MICROINVERTERS CIRCUIT #2 - 10 MODULES WITH 05 MICROINVERTERS',
+    "SHEET: E 1.0 ONE-LINE DIAGRAM. (N) 125A COMBINER PANEL. BRANCH 1 - 08 MODULES WITH 04 MICRO INVERTERS BRANCH 2 - 10 MODULES WITH 06 MICRO INVERTERS (18) ACME AB-400 MODULES (09) ACME D2 [240V] INVERTERS",
+  ].join("\n");
+  for (const f of buildReviewerReport(mk({ moduleQty: "18", pvMicroQty: "9", pvMicroModel: "ACME D2", planSetExtractedText: sheets })).findings) allProducibleIds.add(f.id);
+}
 for (const id of [...MEASURED_FINDING_IDS]) {
   check(`MUST PASS: ${id} is still a real finding this engine emits`, () => {
     assert.ok(allProducibleIds.has(id),
