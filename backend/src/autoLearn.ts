@@ -738,8 +738,13 @@ export function buildPortalPlanner(
   const { fields: keptFields, secrets: recordSecrets } = dropSecretFields(project, fieldValues);
   // #622: and every id the project's STORED texts print (its documents, corrections, portal records),
   // so a number labelled only in an agency letter and quoted bare in a narrative is withheld here too.
-  // Unreadable: the digest is left out (below) and the door's own context read stays the backstop.
-  const storedSecrets = projectSecretValuesById(db, project.id);
+  // Unreadable: the digest is left out (below) and the door's own context read stays the backstop. A
+  // project that was never saved (a preview built in memory) has no stored texts: nothing to add.
+  const storedSecrets = ((): string[] | null => {
+    const read = projectSecretValuesById(db, project.id);
+    if (read !== null) return read;
+    try { return db.get<{ x: number }>("SELECT 1 AS x FROM projects WHERE id = ?", [project.id]) ? null : []; } catch { return null; }
+  })();
   const allSecrets = [...new Set([...recordSecrets, ...(storedSecrets ?? [])])];
   Object.assign(projectFields, keptFields);
   // Provide today's date so the planner can compute time-relative values
