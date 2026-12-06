@@ -525,8 +525,16 @@ function adoptableForms(hit: PrintedSecretHit, stated: ReadonlySet<string>): str
   if (!hit.id) return [];
   const digitsOfForm = (f: string) => asciiOf(f).replace(/\D/g, "");
   if (stated.has(digitsOfForm(hit.id))) return [];
-  return [...new Set([hit.id, ...hit.idForms])].filter((f) => digitsOfForm(f).length >= 5 && !stated.has(digitsOfForm(f)));
+  // A SHORTER run of the id's groups (a reader that took a trailing group too: "55512340099 4") is a
+  // known value only with MIN_PREFIX_FORM_DIGITS or more: a 5-6 digit lead ("44 512" of "44 512 340")
+  // is a valuation, a permit, a parcel or a zip as often as it is an id, and as a value it is painted
+  // wherever those digits run. The whole id is adopted at 5+ as before (it IS what the label prints).
+  return [...new Set([hit.id, ...hit.idForms])].filter((f) => {
+    const d = digitsOfForm(f);
+    return d.length >= (f === hit.id ? 5 : MIN_PREFIX_FORM_DIGITS) && !stated.has(d);
+  });
 }
+const MIN_PREFIX_FORM_DIGITS = 7;
 
 /** Every id `texts` print under a label that may stand as one of the project's KNOWN VALUES (with its
  *  kind): the shared predicate's ids, guarded by `stated`. Computed when asked; never stored. */
