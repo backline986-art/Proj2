@@ -283,7 +283,7 @@ export function buildApprovalSheet(db: AppDb, project: ProjectRecord, track: Sub
   const invQty = num(values.inverterQty || values.inverterQuantity);
   const invName = [str(values.inverterMake || values.inverterManufacturer), str(values.inverterModel)].filter(Boolean).join(" ");
   const battery = batteryStatus(values as Record<string, unknown>);
-  // AC = inverters × each one's rated AC output (review-audit draft 11). invOutputW / pvMicroOutputW
+  // AC = inverters × each one's rated AC output (review-audit draft 11). invOutputA / pvMicroOutputA (invOutputW / pvMicroOutputW before #424)
   // are the per-unit output CURRENT in amps, not kW or W: the sheet used to read 1.6 A as 1.6 kW and
   // 32 A as 0.03 kW. Read by the gate's own reader (sizesAgree.inverterAcFromPlan, the one the
   // city.elec.ac-size-mismatch rule uses) on the parser's own keys, so the sheet and the gate cannot

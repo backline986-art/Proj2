@@ -119,7 +119,9 @@ await check("(P1) MUST-PASS: busbar over 120% with two agreeing readers under a 
   assert.equal(f!.policy?.holdCite, "NEC 2020 705.12(B)(3)(2)");
   assert.equal(f!.codeReferences[0]?.section, "705.12(B)(3)(2)");
   assert.deepEqual(f!.policyFacts?.inputs?.map((i) => [i.key, [...i.readers].sort().join("+")]).sort(),
-    [["busRating", "parser+sheet"], ["invOutputW", "parser+sheet"], ["mainBreaker", "parser+sheet"]]);
+    // The output current's sizing input is named for amps since #424 (the job above still saves it under
+    // the old name: read through the alias, by the same two readers).
+    [["busRating", "parser+sheet"], ["invOutputA", "parser+sheet"], ["mainBreaker", "parser+sheet"]]);
 });
 await check("(P2) MUST-PASS: under a verified, dated NEC 2017 the busbar holds citing 705.12(B)(2)(3)(b)", () => {
   saveVerified(profile("ZZ", "Oldville", [NEC("2017", "2018-01-01")]));

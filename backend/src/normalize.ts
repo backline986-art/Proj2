@@ -4,6 +4,7 @@ import { firstEmail } from "../../shared/src/emailAddress";
 import { isBillHolderName } from "./accountHolders";
 import { isPlaceholderBatteryModel } from "../../shared/src/batteryControls";
 import { PARSE_REVIEW_KEY, parseReviewSummaryLines, sanitizeParseReview } from "./parseReview";
+import { LEGACY_OUTPUT_AMPS_KEY, withOutputAmpsKeys } from "../../shared/src/outputAmps";
 
 /** THE OPERATOR'S PER-TRACK ISSUER, as it is stored: flat parser-snapshot keys, written by
  *  PUT /api/projects/:id exactly like permitPathOverride / structureTypeOverride (updateProject merges
@@ -214,7 +215,13 @@ export function staleDerivedKeys(snapshot: ParserPayload): string[] {
 // value is evidence, never something a derivation overwrites — and an alias stored on its own
 // (differs from its source) is kept.
 export function mergeEditOverSnapshot(snapshot: ParserPayload, edit: ParserPayload): ParserPayload {
+  // An edit under the inverter output current's OLD key (a stale page, an old client) is an edit of
+  // the amps key (#424, shared/outputAmps): moved before the merge so it overrides the stored value.
+  edit = withOutputAmpsKeys(edit);
   const kept: Record<string, unknown> = { ...snapshot };
+  // An edit OF the amps key (a cleared box too) is the answer: a stored old name must not come back
+  // under the amps key at the save's move.
+  for (const [key, legacy] of Object.entries(LEGACY_OUTPUT_AMPS_KEY)) if (key in edit) delete kept[legacy];
   delete kept["hasExistingSystem"];
   delete kept["hasBattery"];
   for (const key of staleDerivedKeys(snapshot)) delete kept[key];
@@ -340,6 +347,9 @@ export function divergedAliases(snapshot: ParserPayload): Array<{ key: string; s
 // canonical keys are preserved, so a future parser emitting canonical names
 // still works. This is what makes intake "pulled properly" end to end.
 export function canonicalizeSnapshot(payload: ParserPayload): ParserPayload {
+  // THE INVERTER OUTPUT CURRENT IS SAVED UNDER ITS AMPS KEY (#424): an old invOutputW / pvMicroOutputW
+  // moves to invOutputA / pvMicroOutputA (a value already there wins) and is not written again.
+  payload = withOutputAmpsKeys(payload);
   const pick = (keys: string[]): string => first(payload, keys);
   const has = (key: string): boolean => payload[key] !== undefined && payload[key] !== null && payload[key] !== "";
 
@@ -462,6 +472,8 @@ export function normalizeProject(
   createdAt = nowIso(),
 ): ProjectRecord {
   const updatedAt = nowIso();
+  // The amps keys (#424) before anything reads the payload, its parse-review record included.
+  payload = withOutputAmpsKeys(payload);
   return {
     id,
     clientId: typeof payload["client_id"] === "string" ? (payload["client_id"] as string)
@@ -531,7 +543,8 @@ export const fieldAliases: Record<string, string[]> = {
   inverterMake: ["invMake", "pvMicroMake"],
   inverterModel: ["invModel", "pvMicroModel"],
   inverterQty: ["invQty", "pvMicroQty"],
-  inverterOutput: ["invOutputW", "pvMicroOutputW"],
+  // The amps keys first (#424: a review answer lands on invOutputA); the old names are read as aliases.
+  inverterOutput: ["invOutputA", "pvMicroOutputA", "invOutputW", "pvMicroOutputW"],
   batteryModel: ["batteryModel"],
   gatewayModel: ["gatewayModel"],
   interconnectionMethod: ["interco"],

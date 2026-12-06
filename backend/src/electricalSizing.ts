@@ -28,6 +28,7 @@ import { dcDcConverterEvidence, essOutputCurrent, nextStandardOcpd, table6907AFa
 import { batteryStatus } from "./batteryServiceFeeder";
 import { notCheckedRecord, passRecord, withheldReading, type NotCheckedReason } from "./checkRecords";
 import { makeRuleBasis } from "../../shared/src/ruleBasis";
+import { LEGACY_OUTPUT_AMPS_KEY, outputAmpsValue } from "../../shared/src/outputAmps";
 import { interconnectionKind, statedPvOcpdAmps } from "./pvOutputOcpd";
 
 export const SIZING_FINDING_IDS = [
@@ -159,8 +160,8 @@ const READERS: Partial<Record<ElectricalSizingInputKey, Reader>> = {
   busRating: labelled(String.raw`BUS\s*BAR(?:\s+RATING)?|BUSBAR(?:\s+RATING)?|BUS\s+RATING`, AMPS),
   mainBreaker: labelled(String.raw`MAIN\s+(?:BREAKER|OCPD|DISCONNECT)(?:\s+RATING)?`, AMPS),
   pvBreaker: labelled(String.raw`(?:PV|SOLAR)\s+(?:BACK\s*-?\s*FEED\s+)?(?:BREAKER|OCPD)|BACK\s*-?\s*FEED(?:ING)?\s+(?:BREAKER|OCPD)`, AMPS),
-  invOutputW: labelled(String.raw`(?:MAX(?:IMUM|\.)?\s+)?(?:CONT(?:INUOUS|\.)?\s+)?OUTPUT\s+CURRENT`, AMPS, false),
-  pvMicroOutputW: labelled(String.raw`(?:MAX(?:IMUM|\.)?\s+)?(?:CONT(?:INUOUS|\.)?\s+)?OUTPUT\s+CURRENT`, AMPS, false),
+  invOutputA: labelled(String.raw`(?:MAX(?:IMUM|\.)?\s+)?(?:CONT(?:INUOUS|\.)?\s+)?OUTPUT\s+CURRENT`, AMPS, false),
+  pvMicroOutputA: labelled(String.raw`(?:MAX(?:IMUM|\.)?\s+)?(?:CONT(?:INUOUS|\.)?\s+)?OUTPUT\s+CURRENT`, AMPS, false),
   moduleVoc: labelled(String.raw`OPEN[-\s]CIRCUIT\s+VOLTAGE|V\s?OC`, VOLTS, false),
   moduleVocTempCoeff: (text) => [...text.matchAll(/\bTEMPERATURE\s+COEFFICIENT\s+(?:OF\s+)?V\s?OC\s*(?:\(β\)|\(BETA\))?\s*[:=]?\s*(-\s?0?\.\d{1,3})\s*%/gi)].map((m) => Number(m[1].replace(/\s/g, ""))),
   modulesPerString: (text) => [
@@ -180,10 +181,13 @@ const READERS: Partial<Record<ElectricalSizingInputKey, Reader>> = {
 
 const same = (a: number, b: number): boolean => Math.abs(a - b) <= Math.max(0.011, Math.abs(b) * 0.005);
 
-const CURRENT_KEYS = new Set(["busRating", "mainBreaker", "pvBreaker", "invOutputW", "pvMicroOutputW"]);
+const CURRENT_KEYS = new Set(["busRating", "mainBreaker", "pvBreaker", "invOutputA", "pvMicroOutputA"]);
 
 function snapshotNumber(project: ProjectRecord, key: string): number | null {
-  const raw = project.parserSnapshot?.[key];
+  // The inverter output current reads its amps key, else the old name (#424, shared/outputAmps).
+  const raw = key === "invOutputA" || key === "pvMicroOutputA"
+    ? outputAmpsValue(project.parserSnapshot as Record<string, unknown> | undefined, key)
+    : project.parserSnapshot?.[key];
   if (raw == null || raw === "") return null;
   if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
   const nums = String(raw).replace(/,/g, "").match(/-?\d+(?:\.\d+)?/g);
@@ -204,7 +208,10 @@ function snapshotNumber(project: ProjectRecord, key: string): number | null {
 
 /** A withheld reading as one number, the same way a saved field is read (snapshotNumber). */
 function withheldNumber(project: ProjectRecord, key: string): number | null {
-  const reading = withheldReading(project.parserSnapshot as Record<string, unknown> | undefined, key);
+  // A record saved before #424 lists the output current's reading under its old name.
+  const legacy = key === "invOutputA" || key === "pvMicroOutputA" ? LEGACY_OUTPUT_AMPS_KEY[key] : "";
+  const reading = withheldReading(project.parserSnapshot as Record<string, unknown> | undefined, key)
+    ?? (legacy ? withheldReading(project.parserSnapshot as Record<string, unknown> | undefined, legacy) : null);
   if (!reading) return null;
   const value = snapshotNumber({ parserSnapshot: { [key]: reading } } as unknown as ProjectRecord, key);
   return value != null && value > 0 ? value : null;
@@ -226,7 +233,7 @@ function statedValues(project: ProjectRecord, sheetText: string, key: Electrical
   // generic "MAX CONTINUOUS OUTPUT CURRENT" label also heads the ESS inverter's own current, and since
   // a differing stated value now makes the input a conflict, the battery's 48 A must not read as a
   // second value for the micros' 1.21 A. The ESS current is its own input (essOnBus).
-  const pvOutput = key === "invOutputW" || key === "pvMicroOutputW";
+  const pvOutput = key === "invOutputA" || key === "pvMicroOutputA";
   const text = pvOutput ? sheetText.split(/[\n;]|\.(?=\s|$)/).filter((seg) => !ESS_SEGMENT.test(seg)).join(". ") : sheetText;
   return [
     ...(READERS[key]?.(text) ?? []),
@@ -439,7 +446,7 @@ export interface ElectricalSizingOptions {
  * Returns the inputs it used so severity can follow their provenance.
  */
 function outputCurrent(project: ProjectRecord, sheetText: string, micro: boolean): { amps: number; inputs: ElectricalSizingInput[]; calc: string } | null {
-  const unit = readInput(project, sheetText, micro ? "pvMicroOutputW" : "invOutputW");
+  const unit = readInput(project, sheetText, micro ? "pvMicroOutputA" : "invOutputA");
   // PLAUSIBILITY (baselineRules' xcheck-pv-breaker-125): a per-unit "current" above 100 A is a
   // watt rating in the amps field. Silence beats a confident calculation on a unit error.
   if (!unit || !(unit.value > 0) || unit.value > 100) return null;
@@ -533,7 +540,7 @@ export function evaluateElectricalSizingFindings(project: ProjectRecord, opts: E
   const micro = Boolean(snap("pvMicroMake") || snap("pvMicroModel"));
   const stringInverter = !micro && Boolean(snap("invMake") || snap("invModel"));
   const current = outputCurrent(project, sheetText, micro);
-  const unitKey: ElectricalSizingInputKey = micro ? "pvMicroOutputW" : "invOutputW";
+  const unitKey: ElectricalSizingInputKey = micro ? "pvMicroOutputA" : "invOutputA";
 
   // (a) 705.12(B)(3)(2): 125 % of the inverter output current + the main OCPD <= 120 % of the bus.
   //
