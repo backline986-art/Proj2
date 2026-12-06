@@ -178,15 +178,22 @@ export async function intendedFromOverlay(blank: Uint8Array, filled: Uint8Array)
 }
 
 /** The printed words of each page that make it a page not to send (rule 2). */
-function sensitivePages(items: ReadonlyArray<Pick<LabelItem, "page" | "str">>): Map<number, string> {
+function sensitivePages(
+  items: ReadonlyArray<Pick<LabelItem, "page" | "str">>,
+  values: ReadonlyArray<Pick<LabelItem, "page" | "str">> = [],
+): Map<number, string> {
   const out = new Map<number, string>();
+  // The word-by-word field-name test reads the printed CAPTIONS only: a value such as "RELOCATE (E)
+  // UTILITY METER, 200A METER MAIN" names a meter without being a meter number field.
   for (const i of items) {
     if (!out.has(i.page) && isSecretLikeFieldName(i.str)) {
-      // A caption is quoted; a value (it may carry the number) is named by its kind only.
       const quote = i.str.trim().slice(0, 60);
       out.set(i.page, /\d/.test(quote) ? `${[...printedSecretLabelKinds(i.str)].join(" / ") || "secret field"} label` : quote);
     }
   }
+  // Values (flattened in, or as intended) go through the shared printed-id predicate only, page by
+  // page with the captions beside them; the reason names the kind, never the number.
+  items = [...items, ...values];
   // #622: the page's text as one line, through the one shared predicate for a printed account /
   // meter / utility-id label (METER #, ACCT: A1234-…, PREMISE ID…), which a word-by-word field-name
   // test reads only when the label is one item. The reason names the kind, never the number.
@@ -237,7 +244,7 @@ export async function verifyFilledForm(
   if (flat !== filled) {
     try { flatItems = await extractLabels(flat); } catch { flatItems = []; }
   }
-  const secret = sensitivePages([...items, ...flatItems, ...intended.map((r) => ({ page: r.page, str: `${r.label} ${r.value}` }))]);
+  const secret = sensitivePages(items, [...flatItems, ...intended.map((r) => ({ page: r.page, str: `${r.label} ${r.value}` }))]);
   const pdf = await openPdfForVisionRender(flat, { secrets: opts.secrets ?? [] });
   try {
     for (const page of pages) {

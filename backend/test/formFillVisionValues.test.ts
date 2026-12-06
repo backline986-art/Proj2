@@ -50,6 +50,8 @@ async function main() {
   run("a field captioned \"Utility meter number\" is withheld as before", f2.calls === 0, JSON.stringify(f2));
   const f3 = await go("Description of work", "ROOF PV 7.6 KW, 200A MAIN, 225A BUS, ZIP 97401, CALL 503-555-0142, PERMIT BLD-2026-00123");
   run("MUST-PASS: no label in any value (ratings, zip, phone, permit no.) → the page is checked", f3.calls === 1 && f3.skipped.length === 0, JSON.stringify(f3));
+  const f3b = await go("Description of work", "RELOCATE (E) UTILITY METER, 200A METER MAIN, NEW ACCOUNT HOLDER SIGNAGE");
+  run("MUST-PASS: a value that names a meter or account with no number in it does not withhold the page", f3b.calls === 1 && f3b.skipped.length === 0, JSON.stringify(f3b));
   const f4 = await go("Description of work", "ROOF PV 7.6 KW, 200A MAIN, 225A BUS", null);
   run("the project's secrets unreadable → nothing is sent, every value listed not checked", f4.calls === 0 && f4.skipped.length === 1 && f4.rows === 2, JSON.stringify(f4));
   const plainSize = (await go("Description of work", "ROOF PV 7.6 KW NOTE 55512340099")).imageBytes;

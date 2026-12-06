@@ -86,6 +86,17 @@ async function main() {
   const before = JSON.stringify(applyCachedVisionVerdicts(db, report() as never).findings);
   run("setup: before the meter is saved, the read path shows it (nothing says it is a secret)", before.includes(TAG));
 
+  // The project's values cannot be read (a table that fails): the verdict counts, its words are not shown.
+  db.run("ALTER TABLE corrections RENAME TO corrections_unreadable_for_test");
+  try {
+    const blind = applyCachedVisionVerdicts(db, report() as never);
+    const v = blind.findings[0].visionVerification;
+    run("values unreadable: the cached words are not shown (fails closed)", !JSON.stringify(blind.findings).includes(TAG) && v?.observed === "" && /could not be read/.test(String(v?.note)), JSON.stringify(v).slice(0, 300));
+    run("…the verdict itself still counts (checked)", v?.checked === true);
+  } finally {
+    db.run("ALTER TABLE corrections_unreadable_for_test RENAME TO corrections");
+  }
+
   updateProject(db, p.id, { meter: TAG } as never);
   const after = applyCachedVisionVerdicts(db, report() as never);
   const shown = JSON.stringify(after.findings);

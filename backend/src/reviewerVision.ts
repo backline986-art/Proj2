@@ -73,7 +73,7 @@ export function planSetIdentity(db: AppDb, projectId: string): string {
   return pdfPath ? sourceSig(pdfPath) : "none";
 }
 
-function readCache(db: AppDb, projectId: string, findingId: string, sig: string, writtenBefore?: string): ReviewerVisionVerdict | null {
+function readCache(db: AppDb, projectId: string, findingId: string, sig: string, writtenBefore?: string, secretsOf?: () => string[] | null): ReviewerVisionVerdict | null {
   // writtenBefore: a verdict cached at or after that instant is no verdict (the gate as of an
   // approval, #226). A verdict re-written since then carries the new created_at and is excluded too.
   const row = writtenBefore === undefined
@@ -93,8 +93,23 @@ function readCache(db: AppDb, projectId: string, findingId: string, sig: string,
     return null;
   }
   // #622: a row cached before writes were scrubbed (or before an id became known) is scrubbed on the
-  // way out too, with what the project holds NOW; nothing is written back (reads write nothing).
-  return scrubVisionVerdict(verdict, projectSecretValuesById(db, projectId) ?? []);
+  // way out too, with what the project holds NOW; nothing is written back (reads write nothing). The
+  // project's values unreadable: the verdict still counts, but its words are not shown (fails closed).
+  const secrets = (secretsOf ?? lazySecrets(db, projectId))();
+  if (secrets === null) return { ...verdict, observed: "", note: CACHE_TEXT_WITHHELD };
+  return scrubVisionVerdict(verdict, secrets);
+}
+
+const CACHE_TEXT_WITHHELD = "Vision checked this sheet; its words are not shown because the project's account and meter numbers could not be read to keep them out (rule 2).";
+/** The project's values, read at most once by whoever holds the getter (one gate read asks the
+ *  cache once per finding). */
+function lazySecrets(db: AppDb, projectId: string): () => string[] | null {
+  let read = false;
+  let secrets: string[] | null = null;
+  return () => {
+    if (!read) { secrets = projectSecretValuesById(db, projectId); read = true; }
+    return secrets;
+  };
 }
 
 /** RULE 2 FOR THE STORED ANSWER (#622): the vision model's own words (observed, note) can quote what
@@ -626,6 +641,7 @@ export function applyCachedVisionVerdicts(db: AppDb, report: ReviewerReport, opt
   if (!pdfPath) return report;
   const sig = sourceSig(pdfPath);
   const before = opts.verdictsWrittenBefore;
+  const secretsOf = lazySecrets(db, report.projectId);
   let changed = false;
   // #622: a finding no cached verdict answers says why vision will not look, when it will not.
   // Asked once per read, and only when some finding is left unanswered.
@@ -638,19 +654,19 @@ export function applyCachedVisionVerdicts(db: AppDb, report: ReviewerReport, opt
   };
   const findings = report.findings.flatMap((finding): ReviewerFinding[] => {
     if (isRoofPlanReadTarget(finding)) {
-      const read = readCache(db, report.projectId, finding.id, sig, before);
+      const read = readCache(db, report.projectId, finding.id, sig, before, secretsOf);
       if (!roofPlanReadAnswers(read)) return [withheldNote(finding)];
       changed = true;
       return applyRoofPlanRead(finding, read);
     }
     if (isMeasurementTarget(finding)) {
-      const measured = readCache(db, report.projectId, finding.id, sig, before);
+      const measured = readCache(db, report.projectId, finding.id, sig, before, secretsOf);
       if (!answersMeasurement(measured, finding)) return [withheldNote(finding)];
       changed = true;
       return [applyRoofPlanMeasurement(finding, measured)];
     }
     if (!needsVision(finding)) return [finding];
-    const cached = readCache(db, report.projectId, finding.id, sig, before);
+    const cached = readCache(db, report.projectId, finding.id, sig, before, secretsOf);
     if (!cached || !cached.checked || !answersQuestion(cached, finding)) return [withheldNote(finding)];
     changed = true;
     return [applyVerdict(finding, cached)];
@@ -689,6 +705,7 @@ export async function applyVisionToReviewerReport(
     return applyCachedVisionVerdicts(db, report);
   }
   const sig = sourceSig(pdfPath);
+  const secretsOf = lazySecrets(db, report.projectId);
   // Secrets unknown → cached verdicts only, never a new prompt.
   const loaded = projectSecretValuesById(db, report.projectId);
   // #622 part B: the ids the sheets' own text prints are known values too (the stored text is read by
@@ -709,7 +726,7 @@ export async function applyVisionToReviewerReport(
   let roofPlanTarget: { at: number; finding: ReviewerFinding } | null = null;
   for (const finding of report.findings) {
     if (isRoofPlanReadTarget(finding)) {
-      const read = readCache(db, report.projectId, finding.id, sig);
+      const read = readCache(db, report.projectId, finding.id, sig, undefined, secretsOf);
       if (roofPlanReadAnswers(read)) findings.push(...applyRoofPlanRead(finding, read));
       else {
         roofPlanTarget = { at: findings.length, finding };
@@ -718,7 +735,7 @@ export async function applyVisionToReviewerReport(
       continue;
     }
     if (isMeasurementTarget(finding)) {
-      const cachedMeasure = readCache(db, report.projectId, finding.id, sig);
+      const cachedMeasure = readCache(db, report.projectId, finding.id, sig, undefined, secretsOf);
       // A verdict for another question (an older prompt, another requirement) is no verdict.
       let measured = answersMeasurement(cachedMeasure, finding) ? cachedMeasure : null;
       if (!measured && budget > 0) {
@@ -740,7 +757,7 @@ export async function applyVisionToReviewerReport(
       findings.push(finding);
       continue;
     }
-    const cached = readCache(db, report.projectId, finding.id, sig);
+    const cached = readCache(db, report.projectId, finding.id, sig, undefined, secretsOf);
     // A cached verdict to a different question (or to none recorded) is no verdict: ask again.
     let verdict = cached && answersQuestion(cached, finding) ? cached : null;
     if (!verdict && budget > 0) {
