@@ -161,6 +161,9 @@ await check("MUST PASS: the five shapes read as rule / rule / prerequisite / fee
 await check("an ask WITH a balance line is still an ask; a missing prescriptive checklist is a rule", () => {
   assert.deepEqual(AA.readAgencyComment?.("Provide the completed prescriptive solar checklist. Current balance = $95.00"), { kind: "asks", asks: [{ kind: "rule", topic: "prescriptive-checklist" }] });
 });
+await check("MUST EXCLUDE: a payment sentence is never read as a review ask, whatever else it names", () => {
+  assert.deepEqual(AA.readAgencyComment?.("Payment of the re-review fee is required before the revised site plan is reviewed."), { kind: "fee" });
+});
 await check("MUST EXCLUDE: an approval, a statement that a value is fine, and an ask no entry names", () => {
   assert.deepEqual(AA.readAgencyComment?.("Revised site plan approved."), { kind: "nothing" });
   assert.deepEqual(AA.readAgencyComment?.("Snow load meets the 30 psf required."), { kind: "nothing" });
@@ -242,9 +245,10 @@ const EXTRAS = [
   // Accela's application field, not a reviewer's comment.
   notice({ from: "Tessaby Permits <noreply@accela.com>", subject: "Plan review corrections required - residential solar permit", date: "Tue, 03 Feb 2026 10:00:00 -0700",
     body: tessaby("Corrections Required", "Additional Comments: Rafter spans exceed the prescriptive span table.") }),
-  // A reply quoting an earlier notice: the quoted comment is not this message's ask.
+  // A reply quoting an earlier notice (an Outlook-style quote, no ">" markers): the quoted comment is
+  // not this message's ask.
   notice({ from: "Tessaby Permits <noreply@accela.com>", subject: "Re: Plan review corrections required - residential solar permit", date: "Wed, 04 Feb 2026 10:00:00 -0700",
-    body: `${EXTRA}, NM - Building Division\n\nThank you, the revised permit plans were received and are in review.\n\nOn Mon, Feb 2, 2026 at 10:00 AM Tessaby Permits wrote:\n> Status: Corrections Required\n> Comment: The design snow load is too low for this location. Revise the plans.` }),
+    body: `${EXTRA}, NM - Building Division\n\nThank you, the revised permit plans were received and are in review.\n\n-----Original Message-----\nFrom: Tessaby Permits\nSent: Monday, February 2, 2026 10:00 AM\nStatus: Corrections Required\nComment: The design snow load is too low for this location. Revise the plans.` }),
   // Our own outgoing mail (SMTP_FROM's domain), no marker: never an agency's ask.
   notice({ from: "Review Desk <notices@review-desk.example>", subject: "Plan review corrections required - residential solar permit", date: "Thu, 05 Feb 2026 10:00:00 -0700",
     body: tessaby("Corrections Required", "Comment: Provide fire access pathways on the roof plan.") }),
@@ -306,6 +310,13 @@ const judged = (fs: ReviewerFinding[]) => fs.filter((f) => f.id !== ASKED_BEFORE
 const qcOf = (projectId: string) => R.rerunQc(db, projectId).qcResults.map((q) => `${q.ruleId}:${q.qcStatus}`).sort();
 const next = mkProject(AGENCY);
 
+await check("MUST EXCLUDE: the rule itself emits a callout (not only the check policy's lowering), with no plan evidence", () => {
+  const f = AA.evaluateAgencyAskFindings?.(CP.resolveEffectiveCodeContext(db, "NM", AGENCY)) ?? [];
+  assert.equal(f.length, 1);
+  assert.equal(f[0].severity, "callout");
+  assert.equal(f[0].policyFacts, undefined, "a candidate states no reading the policy could hold on");
+  assert.deepEqual(f[0].evidenceFound ?? [], []);
+});
 await check("MUST PASS: the next job at the agency gets ONE callout naming the asks, worded as agency mail", () => {
   const f = gateOf(next).findings.filter((x) => x.id === ASKED_BEFORE);
   assert.equal(f.length, 1, "no asked-before callout");
