@@ -37,6 +37,7 @@
 // that itself names the listing (listingAffirmed — the rule's own reader, negations refused) is kept.
 import type { LLMProvider } from "../../shared/src/types";
 import { VisionPageWithheldError } from "./visionPageMask";
+import { hasUsableTextLayer } from "./outlinedTextPages";
 import { listingAffirmed, LISTING_PATTERNS_BY_PRODUCT, type ImageSheetListingReading, type ListingProduct } from "./codeReviewRules";
 import {
   bodyCharsPerPage, bodyTokensPerPage, looksLikeBillOrMeterPage, rasterPixelsPerPage,
@@ -192,8 +193,9 @@ export async function readImageSheetListings(
     /** The project's own secrets (projectSecretValues): painted over on every page image, or the
      *  page is withheld (rule 2, #612). */
     secrets?: readonly string[];
-    /** #622: no meter value is held, so a page with NO text layer cannot be checked for a meter
-     *  number and is withheld (the mask has nothing to key on and nothing to read). */
+    /** #622: no meter value is held, so a page with no USABLE text layer (under 40 letters and
+     *  digits: outlinedTextPages.hasUsableTextLayer) cannot be checked for a meter number and is
+     *  withheld (the mask has nothing to key on and nothing to read). */
     refuseTextless?: boolean;
   },
 ): Promise<ImageSheetListingRead> {
@@ -204,7 +206,7 @@ export async function readImageSheetListings(
   const candidates: number[] = [];
   for (const page of result.titleBlockOnlyPages) {
     if (looksLikeBillOrMeterPage(pageTexts[page - 1] ?? "")) result.skipped.push({ page, reason: "withheld: its text reads as a bill or meter record" });
-    else if (opts.refuseTextless && !String(pageTexts[page - 1] ?? "").trim()) result.skipped.push({ page, reason: "withheld: it has no text layer, so it cannot be checked for a meter number that was not given" });
+    else if (opts.refuseTextless && !hasUsableTextLayer(pageTexts[page - 1])) result.skipped.push({ page, reason: "withheld: it has no usable text layer, so it cannot be checked for a meter number that was not given" });
     else candidates.push(page);
   }
   const finish = () => {

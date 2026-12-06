@@ -23,6 +23,11 @@
 //     6. no meter and a sheet with no text layer → that sheet is not sent (project-wide note when the
 //        whole plan set has none); with the meter saved it still goes (the scanned-sheet gap for a
 //        held value is #622 part B, named, not fixed here).
+//    13. the same for a THIN text layer (a picture sheet showing the meter in pixels under an
+//        8-character title — under the repo's 40-letters-and-digits bar): not sent, the finding and
+//        the gate's read path (from the stored text) say why; per sheet, a text sheet beside it goes.
+//    14. MUST-PASS end to end: "(E) UTILITY METER" drawn as one item and an address / phone / zip /
+//        record number as the next (one line in the page text), and the word SAID → sent byte for byte.
 //   STANDALONE REVIEW (/api/review/upload → runStandaloneReview)
 //     7. no meter given, the plan prints one: no request of any kind reaches the stub, and the report
 //        says the AI review did not run and why (never an empty, clean-looking AI section).
@@ -31,6 +36,9 @@
 //     9. the call runs in the subject's secrets context: a posted meter in other subject text (the
 //        address) is redacted by the door's VALUE scan, a shape its pattern alone lets through.
 //    10. MUST-PASS: no meter given, no label printed → the AI pass runs with the sheets.
+//    11-12. a scanned set, and a non-id value under a meter key, refuse (no request at all).
+//    13s. a thin-text picture sheet, no meter given → no request; the report says why.
+//    14s. MUST-PASS: the check-14 plan set, no meter given → the AI pass runs with the sheets.
 // Run: tsx backend/test/visionWithheldNoValue.test.ts
 import "./_isolate"; // FIRST: runs in a temp cwd so docs never land in the repo's backend/data
 import fs from "node:fs";
@@ -206,6 +214,56 @@ async function mixedPlanSet(): Promise<Buffer> {
   ["PV-4 ELECTRICAL NOTES", "MAIN BREAKER 200A   BUS RATING 225A", "ALL CONDUCTORS COPPER THWN-2"].forEach((t, i) => notes.drawText(t, { x: 40, y: 700 - i * 40, size: 14, font }));
   return Buffer.from(await doc.save());
 }
+/** A PICTURE sheet with a THIN text layer: the meter is in the pixels (no text says so), and the
+ *  only vector text is an 8-character sheet title (#622 prover, case B). */
+async function addThinPictureSheet(doc: PDFDocument): Promise<void> {
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const cv = createCanvas(1200, 800);
+  const ctx = cv.getContext("2d");
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, 1200, 800); ctx.fillStyle = "#000"; ctx.font = "30px sans-serif";
+  ctx.fillText("SINGLE LINE DIAGRAM", 60, 120); ctx.fillText(PRINTS_METER, 60, 260); ctx.fillText("MAIN BREAKER 200A  BUS 225A", 60, 400);
+  const png = await doc.embedPng(cv.toBuffer("image/png"));
+  const page = doc.addPage([1224, 792]);
+  page.drawImage(png, { x: 0, y: 0, width: 1224, height: 792 });
+  page.drawText("PV-3 SLD", { x: 1100, y: 20, size: 8, font });
+}
+async function thinPlanSet(): Promise<Buffer> {
+  const doc = await PDFDocument.create();
+  await addThinPictureSheet(doc);
+  return Buffer.from(await doc.save());
+}
+/** Page 1 the thin picture sheet, page 2 electrical notes with a real text layer and no meter label. */
+async function thinMixedPlanSet(): Promise<Buffer> {
+  const doc = await PDFDocument.create();
+  await addThinPictureSheet(doc);
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const notes = doc.addPage([1224, 792]);
+  ["PV-4 ELECTRICAL NOTES  SINGLE LINE DIAGRAM NOTES", "MAIN BREAKER 200A   BUS RATING 225A   PV BREAKER 40A", "ALL CONDUCTORS COPPER THWN-2"].forEach((t, i) => notes.drawText(t, { x: 40, y: 700 - i * 40, size: 14, font }));
+  return Buffer.from(await doc.save());
+}
+/** A plan set that prints, after a bare "UTILITY METER" drawn as its own item, an address, a phone, a
+ *  zip and a record number (each the next drawn item, so the page's text joins them with a space), and
+ *  the word SAID — no meter or account id anywhere (#622 prover E1-E4). */
+async function overfirePlanSet(): Promise<Buffer> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const sld = doc.addPage([1224, 792]);
+  sld.drawText("PV-3 SINGLE LINE DIAGRAM  ONE-LINE DIAGRAM  MAIN BREAKER 200A  BUS RATING 225A", { x: 40, y: 740, size: 14, font });
+  const pairs: Array<[string, string]> = [
+    ["(E) UTILITY METER", "12345 SW TEST ST, ANYTOWN OR"],
+    ["CALL BEFORE PULLING UTILITY METER", "503-555-0142 (24 HR)"],
+    ["LOCATE UTILITY METER", "97401"],
+    ["UTILITY METER", "2026-001665 (UTILITY WORK ORDER RECORD)"],
+  ];
+  pairs.forEach(([label, value], i) => {
+    sld.drawText(label, { x: 40, y: 680 - i * 50, size: 14, font });
+    sld.drawText(value, { x: 420, y: 680 - i * 50, size: 14, font });
+  });
+  sld.drawText("INSTALL PER SAID MANUFACTURER INSTRUCTIONS", { x: 40, y: 440, size: 14, font });
+  const site = doc.addPage([1224, 792]);
+  ["PV-1 SITE PLAN", "ROOF ACCESS PATHWAY 36 IN", "12345 SW TEST ST"].forEach((t, i) => site.drawText(t, { x: 40, y: 700 - i * 40, size: 14, font }));
+  return Buffer.from(await doc.save());
+}
 const cacheRows = (projectId: string) => db.get<{ c: number }>("SELECT COUNT(*) AS c FROM reviewer_vision_cache WHERE project_id = ?", [projectId])!.c;
 async function pass(projectId: string) {
   const from = captured.length;
@@ -281,16 +339,52 @@ const PRINTS_METER = `(E) UTILITY METER #${METER} ON SOUTH WALL`;
   run("6. setup: the scanned plan set is stored with no text layer", stored === "[no text layer]", json(stored));
   const r = await pass(blank.id);
   run("6. FAIL CLOSED: no meter held and no text layer → the sheet is not sent", r.images.length === 0, json(r.images.length));
-  run("6. ... and staff read why", /no text layer/.test(r.finding.visionVerification?.note ?? "") && isVisionWithheld(applyCachedVisionVerdicts(db, report(blank.id) as never).findings[0].visionVerification),
+  run("6. ... and staff read why", /no usable text layer/.test(r.finding.visionVerification?.note ?? "") && isVisionWithheld(applyCachedVisionVerdicts(db, report(blank.id) as never).findings[0].visionVerification),
     json(r.finding.visionVerification));
   // The measurement's own text-less arm (measureOne): some sheets have text, the one it picks has none.
   const mixed = await projectWith(await mixedPlanSet());
   const mm = await passMeasure(mixed.id);
   run("6. FAIL CLOSED: the measurement's sheet has no text layer and no meter is held → not sent, and the finding says why",
-    mm.images.length === 0 && /Not sent to vision \(page 1\): the page has no text layer/.test(mm.finding.visionVerification?.note ?? ""), json({ images: mm.images.length, v: mm.finding.visionVerification }));
+    mm.images.length === 0 && /Not sent to vision \(page 1\): the page has no usable text layer/.test(mm.finding.visionVerification?.note ?? ""), json({ images: mm.images.length, v: mm.finding.visionVerification }));
   const held = await projectWith(await scannedPlanSet(), { meterNumber: METER });
   const rh = await pass(held.id);
   run("6. meter saved: a scanned sheet still goes (unmaskable pixels on a held value are #622 part B)", rh.images.length > 0, json(rh.images.length));
+}
+{
+  // 13: a THIN text layer — a picture sheet that shows the meter in pixels, under an 8-character vector
+  // title. Not empty, so an "is it empty?" test sent it; under the repo's bar (40 letters and digits),
+  // so its text cannot say what it prints.
+  const thin = await projectWith(await thinPlanSet());
+  const stored = db.get<{ extracted_text: string }>("SELECT extracted_text FROM project_documents WHERE project_id = ?", [thin.id])!.extracted_text;
+  run("13. setup: the stored text is the short title, not the no-text marker", stored.trim() !== "" && stored !== "[no text layer]" && stored.replace(/[^A-Za-z0-9]/g, "").length < 40, json(stored));
+  const r = await pass(thin.id);
+  run("13. FAIL CLOSED: no meter held and a thin text layer → the sheet is not sent", r.images.length === 0 && r.requests === 0, json({ images: r.images.length, requests: r.requests }));
+  run("13. ... and staff read why", /no usable text layer/.test(r.finding.visionVerification?.note ?? "") && r.finding.severity === "warning", json(r.finding.visionVerification));
+  const gate = applyCachedVisionVerdicts(db, report(thin.id) as never);
+  run("13. ... the gate's read path says it from the STORED text", isVisionWithheld(gate.findings[0].visionVerification) && /no usable text layer/.test(gate.findings[0].visionVerification?.note ?? ""), json(gate.findings[0].visionVerification));
+  // Per sheet: the thin picture sheet is refused, a sheet with a real text layer still goes.
+  const mixed = await projectWith(await thinMixedPlanSet());
+  const rm = await pass(mixed.id);
+  const pdf = findPlanSetPdf(db, mixed.id)!;
+  const [thinRender, notesRender] = await Promise.all([1, 2].map((pg) => renderPdfPageToPng(pdf, pg)));
+  run("13. per sheet: the thin sheet is refused and named in the finding",
+    /Not sent to vision \(page 1\): the page has no usable text layer/.test(rm.finding.visionVerification?.note ?? ""), json(rm.finding.visionVerification));
+  run("13. per sheet: ... it never reaches the model, and the text sheet still goes as rendered",
+    rm.images.length > 0 && rm.images.every((img) => !img.equals(thinRender)) && rm.images.some((img) => img.equals(notesRender)), json(rm.images.length));
+}
+{
+  // 14: MUST-PASS, end to end through a real PDF: the plan DRAWS "(E) UTILITY METER" as one item and
+  // an address / a phone / a zip / a record number as the next (the page's text joins them with a
+  // space), and says SAID — meter blank. No id is printed, so the sheets go byte for byte.
+  const p = await projectWith(await overfirePlanSet());
+  const stored = db.get<{ extracted_text: string }>("SELECT extracted_text FROM project_documents WHERE project_id = ?", [p.id])!.extracted_text;
+  run("14. setup: the stored page text puts each number right after METER on one line",
+    /UTILITY METER[^\S\n]+12345 SW TEST ST/.test(stored) && /UTILITY METER[^\S\n]+503-555-0142/.test(stored) && /UTILITY METER[^\S\n]+97401/.test(stored) && /SAID MANUFACTURER/.test(stored), json(stored.slice(0, 300)));
+  const r = await pass(p.id);
+  const renders = await Promise.all([1, 2].map((pg) => renderPdfPageToPng(findPlanSetPdf(db, p.id)!, pg)));
+  run("14. MUST-PASS: address, phone, zip, record number after a bare METER, and SAID, meter blank → sent byte for byte",
+    r.images.length > 0 && r.images.every((img) => renders.some((x) => x.equals(img))) && !isVisionWithheld(r.finding.visionVerification), json({ images: r.images.length, v: r.finding.visionVerification }));
+  run("14. ... and the gate's read path carries no withheld note", !isVisionWithheld(applyCachedVisionVerdicts(db, report(p.id) as never).findings[0].visionVerification));
 }
 
 // --- STANDALONE REVIEW ----------------------------------------------------------------------------
@@ -356,6 +450,21 @@ async function review(pdf: Buffer, fields: Record<string, string>, address?: str
   // printed meter still refuses (the held test is a gate, and a location paints nothing).
   const r = await review(await planSet(PRINTS_METER), { meterLocation: "south wall", meterOnPole: "false" });
   run("12. RULE 2: a non-id value under a meter key does not open the door", r.sent.length === 0, json(r.sent.map((c) => c.label)));
+}
+{
+  // 13s: no meter given, a picture sheet that shows the meter in pixels under a THIN text layer (an
+  // 8-character vector title): no sheet and no listing read reaches the model.
+  const r = await review(await thinPlanSet(), {});
+  run("13s. FAIL CLOSED: no meter given, a thin-text picture sheet → no request of any kind reaches the model", r.sent.length === 0, json(r.sent.map((c) => c.label)));
+  const said = r.report.findings.find((f) => f.id === "ai.review.incomplete");
+  run("13s. the report says why the AI review did not run", !!said && /AI review not run \(rule 2\)/.test(said.message) && /no usable text layer/.test(said.message), json(said?.message ?? null));
+}
+{
+  // 14s: MUST-PASS: an address, a phone, a zip, a record number after a bare METER, and the word SAID,
+  // with no meter given → the AI pass runs with the sheets.
+  const r = await review(await overfirePlanSet(), {});
+  run("14s. MUST-PASS: no meter given, numbers that are not ids after a bare METER, and SAID → the AI pass runs with the sheets",
+    r.general.length === 1 && r.general[0].images.length > 0 && !r.report.findings.some((f) => f.id === "ai.review.incomplete"), json({ general: r.general.map((c) => c.images.length), sent: r.sent.map((c) => c.label) }));
 }
 
 server.close();

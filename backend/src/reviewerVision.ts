@@ -5,6 +5,7 @@ import type { AppDb } from "./db";
 import { topicForFinding } from "./reviewerEngine";
 import { StubLLMProvider } from "./llm";
 import { findPlanSetPdf, renderPdfPageForVision, selectTopPagesForTopic } from "./pageImages";
+import { hasUsableTextLayer } from "./outlinedTextPages";
 import { extractPdfPages } from "./batchImport";
 import type { EvidenceTopic } from "./projectEvidence";
 import { applyRoofPlanMeasurement, FIRE_PATHWAY_BELOW_ID, FIRE_PATHWAY_UNMEASURED_ID } from "./designCriteria";
@@ -256,17 +257,18 @@ function isNotSent(verdict: ReviewerVisionVerdict): boolean {
 //      kind the project holds no value of: NO sheet of this project goes to vision. Project-wide, not
 //      per sheet: a label says the number exists, and nothing says it is printed only beside that
 //      label (a table row, a narrative intake wrote from a scanned sheet, a photo of the meter).
-//   2. The project holds no meter value and a sheet has no text layer: nothing can tell what that
-//      sheet prints, so it is not sent (per sheet in the pass; project-wide when the whole plan set
-//      was stored as "[no text layer]").
+//   2. The project holds no meter value and a sheet has no USABLE text layer — fewer than 40 letters
+//      and digits, the repo's one bar (outlinedTextPages.hasUsableTextLayer): a scan, or a picture
+//      with a short title on it. Nothing can tell what that sheet prints, so it is not sent (per
+//      sheet in the pass; project-wide when every page is like that — in the pass's page texts, or
+//      on the read path in the stored text, one line per page, or its "[no text layer]" marker).
 // A finding vision would have looked at keeps the text rule's severity and evidence and carries an
 // UNCHECKED verdict whose note says why (never cached, never a pass). Saving the value on the project
 // lifts refusal 1 at the next pass, and the sheets then go masked.
 // Not covered here (#622 part B): a project holding a DIFFERENT number than the plan prints, and a
 // scanned sheet on a project that holds the meter (the mask cannot paint pixels a text layer lacks).
 const NOT_CHECKED_PREFIX = "Not checked by picture";
-const NO_TEXT_LAYER_MARK = "[no text layer]";
-const TEXTLESS_PAGE_WHY = "the page has no text layer, so Keelix cannot tell whether it prints a meter number it has not saved";
+const TEXTLESS_PAGE_WHY = "the page has no usable text layer (under 40 letters and digits), so Keelix cannot tell whether it prints a meter number it has not saved";
 
 /** Why no sheet of this project may go to a vision model now — the sentence staff read — or null.
  *  Reads the project row and the plan set's stored text (the gate's read path calls it on every
@@ -291,21 +293,25 @@ export function visionWithheldFor(db: AppDb, projectId: string, pdfPath: string 
   if (unheld.length) {
     return `${NOT_CHECKED_PREFIX}: the plan prints ${printedSecretKindsInWords(unheld)} Keelix has not saved, so no sheet of this plan set was sent to vision (rule 2). Save it on the project and run the gate again, or check this item on the sheet yourself.`;
   }
-  const noTextLayer = planText.trim() === NO_TEXT_LAYER_MARK || (pageTexts.length > 0 && pageTexts.every((t) => !String(t ?? "").trim()));
+  // The stored text is one line per page (extractPdfText), "[no text layer]" when there was none.
+  const storedPages = planText.trim() ? planText.split("\n") : [];
+  const noTextLayer = (storedPages.length > 0 && storedPages.every((t) => !hasUsableTextLayer(t)))
+    || (pageTexts.length > 0 && pageTexts.every((t) => !hasUsableTextLayer(t)));
   if (noTextLayer && !heldPrintedSecretKinds(project).has("meter")) {
-    return `${NOT_CHECKED_PREFIX}: the plan set has no text layer, so Keelix cannot tell whether a sheet prints a meter number it has not saved; no sheet was sent to vision (rule 2). Save the meter number on the project and run the gate again, or check this item on the sheet yourself.`;
+    return `${NOT_CHECKED_PREFIX}: the plan set has no usable text layer (under 40 letters and digits on every sheet), so Keelix cannot tell whether a sheet prints a meter number it has not saved; no sheet was sent to vision (rule 2). Save the meter number on the project and run the gate again, or check this item on the sheet yourself.`;
   }
   return null;
 }
 
-/** The project's account, meter and parser snapshot (what holds its secret values), or null. */
-function projectSecretsRow(db: AppDb, projectId: string): { accountNumber: string; meterNumber: string; parserSnapshot: Record<string, unknown> } | null {
+/** The project's account, meter and parser snapshot (what holds its secret values), plus its address
+ *  and zip (numbers it states, never read as a printed id), or null. */
+function projectSecretsRow(db: AppDb, projectId: string): { accountNumber: string; meterNumber: string; parserSnapshot: Record<string, unknown>; projectAddress: string; zip: string } | null {
   try {
-    const row = db.get<{ account_number: string; meter_number: string; parser_json: string }>(
-      "SELECT account_number, meter_number, parser_json FROM projects WHERE id = ?", [projectId]);
+    const row = db.get<{ account_number: string; meter_number: string; parser_json: string; project_address: string; zip: string }>(
+      "SELECT account_number, meter_number, parser_json, project_address, zip FROM projects WHERE id = ?", [projectId]);
     if (!row) return null;
     const parserSnapshot = row.parser_json ? JSON.parse(row.parser_json) as Record<string, unknown> : {};
-    return { accountNumber: row.account_number, meterNumber: row.meter_number, parserSnapshot };
+    return { accountNumber: row.account_number, meterNumber: row.meter_number, parserSnapshot, projectAddress: row.project_address, zip: row.zip };
   } catch {
     return null;
   }
@@ -349,8 +355,8 @@ async function verifyOne(
   // with that text painted over; one where it cannot be placed is not sent at all, and why is kept.
   const skipped: string[] = [];
   for (const page of candidates) {
-    // #622 refusal 2: no meter value held, and this sheet has no text to tell what it prints.
-    if (refuseTextless && !String(pages[page - 1] ?? "").trim()) {
+    // #622 refusal 2: no meter value held, and this sheet has no usable text to tell what it prints.
+    if (refuseTextless && !hasUsableTextLayer(pages[page - 1])) {
       skipped.push(notSentNote(page, TEXTLESS_PAGE_WHY));
       continue;
     }
@@ -439,7 +445,7 @@ function inchesOf(raw: unknown): number | null {
 
 async function measureOne(llm: LLMProvider, pdfPath: string, pages: string[], finding: ReviewerFinding, secrets: string[] = [], refuseTextless = false): Promise<ReviewerVisionVerdict> {
   const page = selectTopPagesForTopic(pages, "firePathway", "", "", 1)[0] ?? 1;
-  if (refuseTextless && !String(pages[page - 1] ?? "").trim()) {
+  if (refuseTextless && !hasUsableTextLayer(pages[page - 1])) {
     return { checked: false, present: false, confidence: "low", page, observed: "", note: notSentNote(page, TEXTLESS_PAGE_WHY) };
   }
   let base64: string;

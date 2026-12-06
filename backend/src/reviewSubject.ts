@@ -21,6 +21,7 @@ import { runReviewPack, reviewPackFor } from "./reviewPacks";
 import { createLLMProvider, StubLLMProvider } from "./llm";
 import { extractPdfPagesCounted } from "./batchImport";
 import { renderPdfPageForVision } from "./pageImages";
+import { hasUsableTextLayer } from "./outlinedTextPages";
 import { heldPrintedSecretKinds, printedSecretKindsInWords, projectKnownSecrets, projectSecretValues, unheldPrintedSecretKinds } from "./projectSecrets";
 import { withModelSecrets } from "./modelPayloadScan";
 import { redactSecretValues } from "../../shared/src/portalSafety";
@@ -204,8 +205,9 @@ export async function runStandaloneReview(
       ? `AI review not run (rule 2): the plan prints ${printedSecretKindsInWords(unheld)} that was not given with this review, so none of its sheets or text were sent to the AI pass. Give it with the review (it is used only to mask it), or have a person read the sheets.`
       : undefined;
   };
-  // A sheet with no text layer cannot be checked for a meter number: sent only when the subject
-  // gave one (and even then it cannot be painted over — #622 part B).
+  // A sheet with no usable text layer (under 40 letters and digits: outlinedTextPages.hasUsableTextLayer)
+  // cannot be checked for a meter number: sent only when the subject gave one (and even then it cannot
+  // be painted over — #622 part B).
   const meterHeld = heldPrintedSecretKinds(project).has("meter");
 
   // Persist the plan set (if provided) so the report's evidence can be revisited.
@@ -236,9 +238,9 @@ export async function runStandaloneReview(
       // RULE 2 (#612): each sheet through the reviewer's mask; a sheet carrying a secret it cannot
       // paint over is not sent (the AI pass then sees fewer sheets, never the number).
       for (let p = 1; p <= renderCount; p++) {
-        if (!meterHeld && !String(pages[p - 1] ?? "").trim()) {
+        if (!meterHeld && !hasUsableTextLayer(pages[p - 1])) {
           sheetsNotSent++;
-          logger.warn("review", `plan sheet ${p} not sent to the AI review: it has no text layer, so it cannot be checked for a meter number that was not given`);
+          logger.warn("review", `plan sheet ${p} not sent to the AI review: it has no usable text layer, so it cannot be checked for a meter number that was not given`);
           continue;
         }
         try {
@@ -283,7 +285,7 @@ export async function runStandaloneReview(
   // Every sheet the solar pack would have shown the AI pass was refused for rule 2: say so, rather
   // than leave an AI section that reads as if the review ran and found nothing.
   if (!aiWithheld && pack.deterministic && sheetsNotSent > 0 && pageImagesBase64.length === 0) {
-    aiWithheld = "AI review not run (rule 2): none of the plan set's first sheets could be sent without risking an account or meter number (a sheet with no text layer while no meter number was given, or a number that could not be painted over). Have a person read the sheets.";
+    aiWithheld = "AI review not run (rule 2): none of the plan set's first sheets could be sent without risking an account or meter number (a sheet with no usable text layer while no meter number was given, or a number that could not be painted over). Have a person read the sheets.";
   }
   if (aiWithheld) {
     pageImagesBase64 = [];
