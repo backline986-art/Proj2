@@ -38,6 +38,7 @@ import type {
 } from "../../shared/src/types";
 import { VisionPageWithheldError } from "./visionPageMask";
 import { pagePrintsSecretLabel } from "./projectSecrets";
+import type { VisionSheetGate } from "./visionSheetGate";
 import { OUTLINED_TEXT_WHY, outlinedPagesReport, outlinedTextPagesOfPdf } from "./outlinedTextPages";
 
 /** At most this many DISTINCT pages are read by vision per read (one image per page). */
@@ -405,17 +406,21 @@ export async function readUndecidedSpecPages(
     /** The project's own secrets (projectSecretValuesById): painted over on every thumbnail, or the
      *  page is not indexed (rule 2, #612). null = they could not be read: nothing is rendered or sent. */
     secrets?: readonly string[] | null;
+    /** #622: the one per-sheet answer (visionSheetGate.visionSheetGateForProject). Without one, the
+     *  no-usable-text-layer arm still applies (a page whose text cannot say what it prints never goes). */
+    sheetGate?: VisionSheetGate;
   } = {},
 ): Promise<UndecidedSpecRead> {
   const out: UndecidedSpecRead = { decided: {}, integratedInverter: [], withheld: [] };
   if (!pages.length) return out;
   if (opts.secrets === null) return { ...out, failure: "the project's account and meter numbers could not be read, so no page image was sent" };
+  const gate = opts.sheetGate ?? await (await import("./visionSheetGate")).visionSheetGate(null, pageTexts, []);
   const send = pages.filter((p) => {
-    if (!looksLikeBillOrMeterPage(pageTexts[p - 1] ?? "")) return true;
+    if (!looksLikeBillOrMeterPage(pageTexts[p - 1] ?? "") && !gate.why(p)) return true;
     out.withheld.push(p);
     return false;
   });
-  if (!send.length) return { ...out, failure: "every undecided page reads as a bill or meter record" };
+  if (!send.length) return { ...out, failure: "every undecided page reads as a bill or meter record, has no usable text layer, or is a picture that may carry an account or meter number not saved on the project" };
   if (typeof llm.classifyPlanPages !== "function") return { ...out, failure: "no page index was available" };
   const byteBudget = Math.max(1, Math.min(MAX_VISION_BYTES, Math.floor(opts.maxBytes ?? MAX_VISION_BYTES)));
   const { openPdfForVisionRender } = await import("./pageImages");

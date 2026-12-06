@@ -18,8 +18,10 @@
 // pixels on a job whose text never labels one (no text says it exists). OCR masking is #696 part 2.
 // If the raster cannot be counted, every page with little body text counts as mostly picture on such
 // a job (fails closed).
+import type { AppDb } from "./db";
 import type { PrintedSecretKind } from "./projectSecrets";
-import { printedSecretKindsInWords } from "./projectSecrets";
+import { printedKindsNotSaved, printedSecretKindsInWords, projectStoredTexts } from "./projectSecrets";
+import { DESIGN_NOTE_SOURCES } from "../../shared/src/exportLimiting";
 import { hasUsableTextLayer } from "./outlinedTextPages";
 import { bodyCharsPerPage, imageOnlyPages, MIN_BODY_CHARS, rasterPixelsPerPage } from "./scannedPlanSet";
 
@@ -69,4 +71,25 @@ export async function visionSheetGate(
       return null;
     },
   };
+}
+
+const ALL_KINDS: readonly PrintedSecretKind[] = ["meter", "account", "utility-id"];
+
+/** The gate for a stored project's plan pages: the kinds read from the project's row, its stored
+ *  texts (every document, corrections) and the narratives intake wrote, beside `pageTexts`. A row or
+ *  table that cannot be read counts every kind as unsaved (fails closed). */
+export async function visionSheetGateForProject(db: AppDb, projectId: string, pdf: Uint8Array | string | null, pageTexts: readonly string[]): Promise<VisionSheetGate> {
+  let kinds: readonly PrintedSecretKind[] = ALL_KINDS;
+  try {
+    const row = db.get<{ account_number: string; meter_number: string; parser_json: string; project_address: string; zip: string }>(
+      "SELECT account_number, meter_number, parser_json, project_address, zip FROM projects WHERE id = ?", [projectId]);
+    if (row) {
+      const parserSnapshot = row.parser_json ? JSON.parse(row.parser_json) as Record<string, unknown> : {};
+      const project = { accountNumber: row.account_number, meterNumber: row.meter_number, parserSnapshot, projectAddress: row.project_address, zip: row.zip };
+      kinds = printedKindsNotSaved([...projectStoredTexts(db, projectId), ...DESIGN_NOTE_SOURCES.map((key) => parserSnapshot[key]), ...pageTexts], project);
+    }
+  } catch {
+    kinds = ALL_KINDS;
+  }
+  return visionSheetGate(pdf, pageTexts, kinds);
 }

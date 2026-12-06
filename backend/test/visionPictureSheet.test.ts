@@ -234,6 +234,57 @@ async function main() {
   run("the listing read withholds the picture sheet through the same gate", !listing.read.includes(3) && listing.skipped.some((s) => s.page === 3 && /mostly a picture/.test(s.reason)), JSON.stringify(listing.skipped));
   run("the listing coverage note says page 3 was not read and why", /Not read: .*3 \(withheld: the page is mostly a picture/.test(listing.coverage), listing.coverage);
 
+  console.log("S. the spec-page index (buildUtilityPackage → readUndecidedSpecPages), reached at staging");
+  const { buildUtilityPackage } = await import("../src/docSplitter");
+  const { readUndecidedSpecPages } = await import("../src/scannedPlanSet");
+  const specSet = async (thinTitle: boolean): Promise<Buffer> => {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const company = thinTitle ? "PV-6 EQUIPMENT SPECS" : "SYNTH SOLAR CO  123 FIXTURE RD  LOS LUNAS NEW MEXICO";
+    const sheets: Array<{ lines: string[]; image?: boolean }> = [
+      { lines: ["COVER SHEET", "SHEET INDEX", "CS-1 COVER SHEET", "E-1 ELECTRICAL LINE DIAGRAM", "S-1 SPEC SHEET", "S-2 SPEC SHEET", "S-3 SPEC SHEET", "SHEET NUMBER: CS-1"] },
+      { lines: [company, "SHEET NAME: ELECTRICAL LINE DIAGRAM", "SHEET NUMBER: E-1", "MICROINVERTER BRANCH CIRCUIT", `(E) UTILITY METER #${METER}`] },
+      { lines: [company, "S-1"], image: true }, { lines: [company, "S-2"], image: true }, { lines: [company, "S-3"], image: true },
+    ];
+    const png = await doc.embedPng(picturePng(["MODULE DATASHEET", `(E) UTILITY METER #${METER}`]));
+    for (const s of sheets) {
+      const page = doc.addPage([1224, 792]);
+      if (s.image) page.drawImage(png, { x: 40, y: 120, width: 760, height: 620 });
+      s.lines.forEach((line, i) => page.drawText(line, { x: 820, y: 740 - i * 20, size: 8, font }));
+    }
+    return Buffer.from(await doc.save());
+  };
+  const specLlm = () => {
+    const shown: number[][] = [];
+    return { shown, async classifyPlanPages(input: { pageImages: Array<{ page: number }> }) {
+      shown.push(input.pageImages.map((p) => p.page));
+      return { pages: input.pageImages.map((p) => ({ page: p.page, sheet: "", title: "", kind: "module_spec" })) };
+    } };
+  };
+  const specProject = async (pdf: Buffer, meter: string) => {
+    n++;
+    const p = createProject(db, { owner: `Spec Owner ${n}`, street: `${n} Spec Way`, city: "Los Lunas", state: "NM", zip: "87031", ahj: "Village of Fixture", utility: "PNM", dcKw: "7.2", meter } as never).project;
+    saveProjectDocument(db, p.id, { docType: "plan_set", filename: `spec-${n}.pdf`, contentType: "application/pdf", buffer: pdf, source: "upload" });
+    return p.id;
+  };
+  const realSpecSet = await specSet(false);
+  const blankLlm = specLlm();
+  const blankPkg = await buildUtilityPackage(db, await specProject(realSpecSet, ""), "permit", { llm: blankLlm });
+  run("meter blank, the plan prints it: no picture spec page is shown to the index", blankLlm.shown.flat().length === 0, JSON.stringify(blankLlm.shown));
+  run("…the pages are listed as withheld, and stay undecided for a person", JSON.stringify(blankPkg.specPagesWithheld) === JSON.stringify([3, 4, 5]) && blankPkg.undecidedSpecPages.length === 3, JSON.stringify({ w: blankPkg.specPagesWithheld, u: blankPkg.undecidedSpecPages }));
+  const savedLlm = specLlm();
+  await buildUtilityPackage(db, await specProject(realSpecSet, METER), "permit", { llm: savedLlm });
+  run("MUST-PASS: the meter saved → the index reads the spec pages as before", JSON.stringify(savedLlm.shown) === JSON.stringify([[3, 4, 5]]), JSON.stringify(savedLlm.shown));
+  const thin = await specSet(true);
+  const thinFile = path.join(tmpDir, "thin-spec.pdf");
+  fs.writeFileSync(thinFile, thin);
+  const thinPages = await extractPdfPages(thinFile, 10);
+  for (const [label, meter] of [["blank", ""], ["saved", METER]] as const) {
+    const l = specLlm();
+    const r = await readUndecidedSpecPages(l, thin, [3, 4, 5], thinPages, { secrets: meter ? [meter] : [] });
+    run(`a spec page whose only text is "PV-6 EQUIPMENT SPECS S-1" (under 40) is never shown, meter ${label}`, l.shown.flat().length === 0 && JSON.stringify(r.withheld) === JSON.stringify([3, 4, 5]), JSON.stringify({ shown: l.shown, r }));
+  }
+
   server.close();
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* the db handle may still hold it on Windows */ }
   console.log(failures ? `\n${failures} FAILED` : "\nvisionPictureSheet: all passed");
