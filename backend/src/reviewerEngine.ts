@@ -968,9 +968,7 @@ function billFieldFinding(project: ProjectRecord, id: "account" | "meter", field
     evidenceStatus: "weak" as const,
   } : {};
   if (standing.state === "missing") {
-    return conflict
-      ? finding(`reviewer.core.${id}`, "blocker", "project_data", conflictingReadingsTitle(field), conflict, true, conflictDetail)
-      : finding(`reviewer.core.${id}`, "blocker", "project_data", "Critical project field missing", message, true);
+    return finding(`reviewer.core.${id}`, "blocker", "project_data", conflict ? conflictingReadingsTitle(field) : "Critical project field missing", conflict || message, true, conflictDetail);
   }
   if (conflict) return finding(`reviewer.core.${id}`, "callout", "utility_nem", conflictingReadingsTitle(field), conflict, true, conflictDetail);
   const label = field === "accountNumber" ? "Utility account" : "Meter number";
