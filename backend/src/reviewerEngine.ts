@@ -15,8 +15,9 @@ import { requirementForGate, requirementHoldNote, requirementMayBlock, resolveUt
 import { describeImageDisconnectRead, type PlanSetImageDisconnectRead } from "./acDisconnectIntake";
 import { batteryStatus } from "../../shared/src/batteryControls";
 import { sourceHostOf } from "../../shared/src/officialSource";
-import { resolvePermitPath, resolveStampRequirement, hasStampedStructuralEvidence } from "./permitPath";
+import { resolvePermitPath, resolveStampRequirement, stampedEngineeringInPackage, type StampedEngineeringAnswer } from "./permitPath";
 import { evaluatePermitPrecedentFindings } from "./permitPrecedents";
+import { evaluateAgencyAskFindings } from "./agencyReviewAsks";
 import { citeStateSealRule, statePrescriptiveFindings } from "./stateRules";
 import { letterPlanSetFindings } from "./letterPlanSet";
 import type { EffectiveCodeContext } from "./codeProfiles";
@@ -209,6 +210,9 @@ export function buildReviewerReport(
   // What issued permits in this AHJ already carried (#147): a callout on a reused product, a
   // warning — never a blocker — on a departure along a dimension the AHJ has corrected before.
   if (opts.codeContext) findings.push(...evaluatePermitPrecedentFindings(project, opts.codeContext));
+  // What this agency has asked earlier applications for, in its notices' review comments (#430):
+  // one callout of seeded candidates — never compared with the plan, never a warning or a blocker.
+  if (opts.codeContext) findings.push(...evaluateAgencyAskFindings(opts.codeContext));
   // Iowa City correction themes: the filed PV worksheet against the plan, and the one-line's
   // service ratings against the rest of the set (the package's own words, not parser notes).
   if (opts.pvWorksheet) findings.push(...pvWorksheetFindings(project, opts.pvWorksheet));
@@ -244,7 +248,8 @@ export function buildReviewerReport(
   const sealFinding = sealCoverageFinding(opts.sealPageReads ?? {}, { stampRequired: resolvePermitPath(project).needsEngineeredDocs });
   if (sealFinding) findings.push(sealFinding);
   addParcelJurisdictionFindings(project, profile, opts.parcelJurisdiction, findings);
-  addPermitPathFindings(project, findings);
+  addPermitPathFindings(project, findings,
+    stampedEngineeringInPackage(project, { uploadedDocTypes: opts.uploadedDocTypes ?? [], confirmation: opts.structuralCertification ?? null }));
   addInstallerCallouts(project, profile, findings);
 
   // Deduplicate findings. Two subsystems independently check the same topics with
@@ -1520,6 +1525,7 @@ function addProfileFindings(project: ProjectRecord, profile: AhjProcessProfile |
     jurisdictionLabel: profile.ahj,
   });
   if (stampReq.required && stampReq.source === "process_profile" && !stampReq.satisfiedByEvidence
+      && !stampedEngineeringInPackage(project, { uploadedDocTypes }).onFile
       && !/stamp|engineer|structural letter|calc/i.test(stampText + docs)) {
     findings.push(finding("reviewer.profile.structural-stamp", "warning", "structural", "Structural stamp/letter may be required", stampReq.reason, true));
   }
@@ -1644,12 +1650,28 @@ function addParcelJurisdictionFindings(project: ProjectRecord, profile: AhjProce
   ));
 }
 
+// WHAT THE PERMIT-PATH LINE SAYS ABOUT THE STAMPED DOCUMENTS: the one answer (#419), worded by how it
+// knows. A typed file is "on file"; a person's confirmation is "confirmed, verify the seal"; the
+// parser's reading of the plan set is "reads as bound in the plan set, not yet confirmed" — the
+// stamped-engineering hold (codeReviewRules) still stands on that tier, and this line now says so
+// instead of "detected" beside it.
+function stampedDocsHeadline(a: StampedEngineeringAnswer): string {
+  if (a.tier === "document" || a.tier === "confirmed") return "stamped structural docs on file";
+  if (a.tier === "plan-set") return "stamped structural docs read in the plan set, not yet confirmed";
+  return "collect stamped structural docs";
+}
+function stampedDocsSentence(a: StampedEngineeringAnswer): string {
+  if (a.tier === "document") return `The engineer's sealed document is attached (${String(a.docType ?? "").replace(/_/g, " ")}). Confirm the seal is current and on the structural sheets.`;
+  if (a.tier === "confirmed") return "A person confirmed the engineer's structural letter in the plan set; the seal is an image, so verify it is current and on the structural sheets.";
+  return "The plan set reads as carrying a PE-stamped plan set / structural letter, but no sealed document is attached on its own and no person has confirmed one. That reading is text, not a seal: it counts once a person confirms the letter (or it is attached as its own document).";
+}
+
 // Permit-path findings — prescriptive vs engineered (non-prescriptive). On the
 // engineered path the AHJ requires sealed structural documentation, so we make sure
 // the PE-stamped plans + structural letter are collected (a real gap, surfaced as a
 // warning when they're not already in hand). The path itself is always a callout so
 // the operator can see and confirm the routing that drives which application uploads.
-function addPermitPathFindings(project: ProjectRecord, findings: ReviewerFinding[]): void {
+function addPermitPathFindings(project: ProjectRecord, findings: ReviewerFinding[], stamped: StampedEngineeringAnswer): void {
   const path = resolvePermitPath(project);
 
   // OUTSIDE OREGON with no prescriptive path on file there is no path CHOICE (permitPath.ts,
@@ -1661,14 +1683,14 @@ function addPermitPathFindings(project: ProjectRecord, findings: ReviewerFinding
     // jurisdiction): the stamped documents are owed, and the words stay the jurisdiction's — one
     // building application, never "the structural one, not the prescriptive one".
     if (path.needsEngineeredDocs) {
-      const haveStamp = hasStampedStructuralEvidence(project);
+      const haveStamp = stamped.tier !== "none";
       findings.push(finding(
         "reviewer.permit-path.stamped-review",
         haveStamp ? "callout" : "warning",
         "structural",
-        haveStamp ? "Stamped structural review — stamped structural docs detected" : "Stamped structural review — collect stamped structural docs",
+        `Stamped structural review — ${stampedDocsHeadline(stamped)}`,
         haveStamp
-          ? `${path.basis.join(" ")} A PE-stamped plan set / structural letter was detected in the uploads. Confirm the seal is current and on the structural sheets, then file them with the AHJ's building application.`
+          ? `${path.basis.join(" ")} ${stampedDocsSentence(stamped)} Then file them with the AHJ's building application.`
           : `${path.basis.join(" ")} This submittal needs a PE-stamped plan set + structural engineering letter/calcs, which are NOT yet in the uploaded files. Collect them from the installer/engineer of record before submitting, and file them with the AHJ's building application.`,
         true,
         {
@@ -1697,14 +1719,14 @@ function addPermitPathFindings(project: ProjectRecord, findings: ReviewerFinding
   }
 
   if (path.path === "engineered") {
-    const haveStamp = hasStampedStructuralEvidence(project);
+    const haveStamp = stamped.tier !== "none";
     findings.push(finding(
       "reviewer.permit-path.engineered",
       haveStamp ? "callout" : "warning",
       "structural",
-      haveStamp ? "Engineered path — stamped structural docs detected" : "Engineered path — collect stamped structural docs",
+      `Engineered path — ${stampedDocsHeadline(stamped)}`,
       haveStamp
-        ? `Non-prescriptive (engineered) path: a PE-stamped plan set / structural letter was detected in the uploads. Confirm the seal is current and on the structural sheets, then upload ONLY the structural application (not the prescriptive one).`
+        ? `Non-prescriptive (engineered) path: ${stampedDocsSentence(stamped)} Then upload ONLY the structural application (not the prescriptive one).`
         : `Non-prescriptive (engineered) path: this submittal needs a PE-stamped plan set + structural engineering letter/calcs, which are NOT yet in the uploaded files. Collect them from the installer/engineer of record before submitting. Upload ONLY the structural application (not the prescriptive one).`,
       true,
       {
