@@ -9,13 +9,16 @@
 // An edition lands official only when ALL of these hold:
 //   - #683's one landing function passes (shared/src/officialSource.landingTierFor): an official host,
 //     a fetched-at time, and the quote found in the bytes THIS process retrieved from that page;
-//   - the quote names the edition's YEAR bound to THAT code (editionQuoteNames): the year nearest a
-//     mention of the code is the edition's own, so "2024 International Building Code ... 2023 National
-//     Electrical Code" never lands NEC 2024;
+//   - the quote AFFIRMS the adoption of the edition (editionQuoteAffirms, the one predicate, write and
+//     read side): it names the edition's YEAR bound to THAT code (editionQuoteNames: "2024 International
+//     Building Code ... 2023 National Electrical Code" never lands NEC 2024), and the sentence that
+//     names it does not say it is not adopted, repealed, superseded, no longer in effect, under
+//     consideration, a draft or proposed;
 //   - the page is about THIS jurisdiction (editionSourceFitsJurisdiction): the adopting jurisdiction's
 //     own host (the state's own domain for a state row, the AHJ's own for an AHJ row), or the AHJ's
-//     state's own domain with a quote that names the AHJ or states statewide applicability. Another
-//     state's page, a federal adoption map, a neighbouring city's or county's page lands seeded;
+//     state's own domain with a quote that names the AHJ, or states statewide applicability, in the
+//     sentence or list item that names the edition. Another state's page, a federal adoption map, a
+//     neighbouring city's or county's page lands seeded;
 //   - a quote that names a date still in the future on the read day lands the edition only with that
 //     date as its effective date (the policy then waits for it).
 // A date (effectiveDate / mandatoryDate) lands official only with an official edition whose quote
@@ -23,9 +26,10 @@
 //
 // Pure: no DB, no network. The writer is codeProfiles.landResearchedEditions; the read side is
 // officialEditionSourceOf (codeProfiles.mapRow stamps it on each entry, per row, so a state row's
-// cite never lifts an AHJ's entry and a cite that no longer names its entry is ignored).
+// cite never lifts an AHJ's entry and a cite that no longer names its entry is ignored), and a merge
+// keeps exactly the citations that back the entries it keeps (editionCitationsFor).
 import type { CodeEdition, CodeFamily, CodeFamilyAdoptionModel } from "../../shared/src/types";
-import { landingTierFor, quoteText, sourceHostOf } from "../../shared/src/officialSource";
+import { isGovernmentHost, isOfficialSourceHost, landingTierFor, quoteText, sourceHostOf } from "../../shared/src/officialSource";
 import { codeFamilyOf, modelBaseOf } from "./codeFamilies";
 import { isAgencyOwnDomain, isAgencyOwnUrl, STATE_NAMES, stateCodeOfLabel } from "./permitPlatformCatalog";
 import { registrableDomain } from "../../shared/src/registrableDomain";
@@ -96,10 +100,18 @@ function codeMentions(q: string, entry: Pick<CodeEdition, "code"> & Partial<Pick
  * 2020 NEC 705.12 retained" names two editions of one code and lands neither. "2024 International
  * Building Code; 2023 National Electrical Code" names NEC 2023 and IBC 2024, never NEC 2024.
  */
-export function editionQuoteNames(quote: string, entry: Pick<CodeEdition, "code" | "edition"> & Partial<Pick<CodeEdition, "family" | "basedOn" | "title">>): boolean {
-  const q = quoteText(quote);
+export function editionQuoteNames(quote: string, entry: EditionNamed): boolean {
+  return boundMentions(quoteText(quote), entry).length > 0;
+}
+
+type EditionNamed = Pick<CodeEdition, "code" | "edition"> & Partial<Pick<CodeEdition, "family" | "basedOn" | "title">>;
+type Span = { at: number; end: number };
+
+/** The mentions of the entry's code that carry its edition year, by editionQuoteNames' rule (spans in
+ *  the collapsed quote `q`); none when the quote does not name the edition. */
+function boundMentions(q: string, entry: EditionNamed): Span[] {
   const year = editionYearOf(entry.edition);
-  if (!q || !year) return false;
+  if (!q || !year) return [];
   // A year inside a stated date ("January 1, 2023") or a record number ("Ordinance 2020-15") is not an
   // edition year: it never stands in for the edition beside a code named with no year of its own.
   const spans = datesWithSpans(q);
@@ -108,21 +120,106 @@ export function editionQuoteNames(quote: string, entry: Pick<CodeEdition, "code"
     .filter((y) => !spans.some((s) => y.at >= s.at && y.end <= s.end))
     .filter((y) => !/^[-/]\d/.test(q.slice(y.end)) && !/(?:ordinance|resolution|order|bill|no\.?|number|#)\s*$/i.test(q.slice(Math.max(0, y.at - 16), y.at)))
     .map((y) => ({ ...y, marked: /^\s*(?:edition|ed\.)(?![A-Za-z])/i.test(q.slice(y.end)) }));
-  if (!years.length) return false;
-  const distance = (y: { at: number; end: number }, m: { at: number; end: number }) => (y.end <= m.at ? m.at - y.end : Math.max(0, y.at - m.end));
-  const strong = new Set<string>();
-  let weak = false;
+  if (!years.length) return [];
+  const distance = (y: Span, m: Span) => (y.end <= m.at ? m.at - y.end : Math.max(0, y.at - m.end));
+  const strong: Array<{ m: Span; y: string }> = [];
+  const weak: Span[] = [];
   for (const m of codeMentions(q, entry)) {
     const attached = years.filter((y) => (y.end <= m.at && /^\s*(?:edition\s+(?:of\s+)?(?:the\s+)?)?$/i.test(q.slice(y.end, m.at)))
       || (y.at >= m.end && /^\s*(?:[-:,(]\s*)?$/.test(q.slice(m.end, y.at))));
-    if (attached.length) { for (const y of attached) strong.add(y.y); continue; }
+    if (attached.length) { for (const y of attached) strong.push({ m, y: y.y }); continue; }
     const nearest = (ys: typeof years) => ys.map((y) => ({ d: distance(y, m), y: y.y })).filter((x) => x.d <= 120).sort((a, b) => a.d - b.d)[0];
     const marked = nearest(years.filter((y) => y.marked));
-    if (marked) { strong.add(marked.y); continue; }
-    if (nearest(years)?.y === year) weak = true;
+    if (marked) { strong.push({ m, y: marked.y }); continue; }
+    if (nearest(years)?.y === year) weak.push(m);
   }
-  if (strong.size) return strong.size === 1 && strong.has(year);
+  if (strong.length) {
+    const named = new Set(strong.map((s) => s.y));
+    return named.size === 1 && named.has(year) ? [...new Set(strong.map((s) => s.m))] : [];
+  }
   return weak;
+}
+
+// ── DOES THE QUOTE AFFIRM THE ADOPTION? (review of #594) ───────────────────────────────────────────
+//
+// A quote can name the edition bound to its code and still say it is NOT in force: "The City has not
+// adopted the 2023 National Electrical Code", "Council is considering adoption of the 2023 NEC", "the
+// 2017 NEC was repealed", "a draft ordinance adopting the 2023 NEC". An official edition is what lets
+// the check policy hold a job, so such a quote lands seeded. The words judged are the SENTENCE (or
+// semicolon clause) that holds a bound mention of the edition; another code's sentence does not count.
+
+/** Abbreviations whose period does not end a sentence ("Ordinance No. 12", "Jan. 1", "Mt. Vernon"). */
+const ABBREVIATIONS = new Set(["no", "nos", "ord", "res", "sec", "secs", "art", "ch", "chap", "vol", "st", "mt", "ft", "pt", "inc", "co", "corp", "dept", "div", "govt", "twp", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "vs", "approx", "e.g", "i.e", "u.s"]);
+
+/** Sentence spans of a text: a break at ".", ";", "!" or "?" followed by a space or the end, never
+ *  after an abbreviation or an initial ("No.", "Jan.", "Mt.", "U.S.", "J."). */
+function sentenceSpans(q: string): Span[] {
+  const out: Span[] = [];
+  let start = 0;
+  for (const m of q.matchAll(/[.;!?]+(?=\s|$)/g)) {
+    const at = m.index ?? 0;
+    if (m[0][0] === ".") {
+      const word = (/([A-Za-z][A-Za-z.]*)$/.exec(q.slice(Math.max(start, at - 12), at))?.[1] ?? "").toLowerCase();
+      if (word.length === 1 || ABBREVIATIONS.has(word)) continue;
+    }
+    out.push({ at: start, end: at + m[0].length });
+    start = at + m[0].length;
+  }
+  if (q.slice(start).trim()) out.push({ at: start, end: q.length });
+  return out;
+}
+
+/** Wording that names a legal instrument or the earlier editions as what goes, while the sentence
+ *  ADOPTS the edition: "repeals Ordinance 2019-4 and adopts the 2023 NEC", "supersedes all prior
+ *  editions". Blanked before the not-in-force words are looked for. A repeal of an instrument with no
+ *  adoption after it ("repeals Ordinance 2020-15, which adopted the 2020 NEC") is not blanked. */
+const AFFIRMING_REPLACEMENT: readonly RegExp[] = [
+  /\b(?:repeal|rescind|supersede|replace)(?:s|d|ed|ing)?(?:\s+and\s+replac(?:es|ed|ing))?\s+(?:the\s+)?(?:former\s+|prior\s+|previous\s+|existing\s+)?(?:ordinances?|resolutions?|chapters?|sections?|titles?|articles?)\b(?:\bno\.|[^.;]){0,80}?\band\s+(?:hereby\s+)?(?=adopt|enact)/gi,
+  /\b(?:supersed|replac)(?:es|ing)\s+(?:all\s+|any\s+)?(?:prior|previous|earlier|older|former)\s+(?:editions?|versions?|codes?|adoptions?)\b/gi,
+];
+
+/** Wording that says an edition is not (or no longer, or not yet) in force, with what it says. */
+const NOT_IN_FORCE: ReadonlyArray<{ re: RegExp; says: string }> = [
+  { says: "it is not adopted or not in force", re: /\b(?:not|never)\s+(?:yet\s+)?(?:been\s+|be\s+)?(?:the\s+)?(?:currently\s+)?(?:adopt\w*|in\s+(?:effect|force)|effective|enforced?|appl(?:y|ies|ied|icable)|in\s+use|used|accepted|recogni[sz]ed)\b(?!\s+(?:until|before)\b)|\b(?:not|never)\b.{0,40}?\badopt\w*|n['’]t\s+(?:yet\s+)?(?:been\s+)?(?:adopt\w*|in\s+(?:effect|force)|enforced?|appl(?:y|ies|ied))\b|\b(?:has|have)\s+yet\s+to\b|\byet\s+to\s+be\b|\bdeclin\w*\s+to\s+adopt\b|\breject\w*\b/i },
+  { says: "it is repealed, superseded or no longer in effect", re: /\brepeal\w*|\brescind\w*|\brevok\w*|\bsupersed\w*|\breplaced\s+by\b|\bno\s+longer\b|\bexpired?\b|\bsunset\w*|\bwithdrawn\b|\bvoid(?:ed)?\b|\bobsolete\b|\bformerly\b|\bout\s+of\s+(?:effect|force)\b/i },
+  { says: "it is under consideration, a draft or proposed", re: /\bconsider\w*|\bunder\s+(?:review|consideration|discussion)\b|\bpublic\s+(?:hearing|comment)\b|\bfirst\s+reading\b|\bpending\s+(?:adoption|approval|council|review|final)\b|\bdraft\w*|\bpropos\w*|\btentative\w*|\bupcoming\b|\banticipat\w*|\bexpected\s+to\b|\b(?:plans?|planning|intends?|intending|seeks?|seeking)\s+to\s+adopt\b|\b(?:will|shall|would|to)\s+be\s+adopted\b|\b(?:will|would)\s+adopt\b/i },
+];
+/** Wording that the adoption takes effect LATER: it affirms only with the effective date it names. */
+const TAKES_EFFECT_LATER = /\b(?:will|shall|would)\s+(?:be\s+)?(?:take\s+effect|become\s+effective|go\s+into\s+effect|be\s+effective|be\s+enforced|apply)\b|\bnot\s+(?:be\s+)?(?:effective|in\s+(?:effect|force)|enforced)\s+(?:until|before)\b/i;
+/** "in effect until <date>": a date already past on the read day says it is no longer in effect. */
+const UNTIL_DATE = /\b(?:until|through|thru|expires?(?:\s+on)?|ending(?:\s+on)?|ends(?:\s+on)?)\s*$/i;
+
+/**
+ * THE QUOTE AFFIRMS THE ADOPTION OF THIS EDITION (the one predicate for it, write and read side): it
+ * names the edition's year bound to its code (editionQuoteNames), and no sentence holding a bound
+ * mention says the edition is not adopted, repealed, superseded, no longer in effect, under
+ * consideration, a draft or proposed. Wording that it takes effect later affirms only with the entry's
+ * effective date stated in that sentence. `asOf` (the read day) dates an "until <date>" already past.
+ */
+export function editionQuoteAffirms(quote: string, entry: EditionNamed & Partial<Pick<CodeEdition, "effectiveDate">>, asOf?: string): { affirms: boolean; reason: string } {
+  const q = quoteText(quote);
+  const label = `${str(entry.code)} ${str(entry.edition)}`.trim();
+  const bound = boundMentions(q, entry);
+  if (!bound.length) return { affirms: false, reason: `the quote does not name ${label} (its year bound to the code)` };
+  const day = /^\d{4}-\d{2}-\d{2}/.test(str(asOf)) ? str(asOf).slice(0, 10) : "";
+  const eff = /^\d{4}-\d{2}-\d{2}/.test(str(entry.effectiveDate)) ? str(entry.effectiveDate).slice(0, 10) : "";
+  const sentences = sentenceSpans(q).filter((s) => bound.some((m) => m.at >= s.at && m.at < s.end));
+  for (const s of sentences) {
+    const raw = q.slice(s.at, s.end);
+    const words = AFFIRMING_REPLACEMENT.reduce((t, re) => t.replace(re, (w) => " ".repeat(w.length)), raw);
+    for (const n of NOT_IN_FORCE) {
+      const hit = n.re.exec(words);
+      if (hit) return { affirms: false, reason: `the quote says ${label} is not in force: ${n.says} ("${hit[0].trim()}")` };
+    }
+    if (TAKES_EFFECT_LATER.test(words) && !(eff && quoteNamesDate(raw, eff))) {
+      return { affirms: false, reason: "the quote announces a future adoption, and no effective date it states is recorded for it" };
+    }
+    if (day) {
+      const ended = datesWithSpans(raw).find((d) => d.day < day && UNTIL_DATE.test(raw.slice(0, d.at)));
+      if (ended) return { affirms: false, reason: `the quote says ${label} applied only until ${ended.day}: no longer in effect` };
+    }
+  }
+  return { affirms: true, reason: "" };
 }
 
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
@@ -232,7 +329,7 @@ function hostBoundToState(host: string, ahj: string, st: string): boolean {
  *                 applicability for a family the state adopts for every jurisdiction.
  * Anything else (another state's domain, a federal adoption map, a neighbouring city) does not fit.
  */
-export function editionSourceFitsJurisdiction(sourceUrl: string, quote: string, j: EditionJurisdiction): { fits: boolean; reason: string } {
+export function editionSourceFitsJurisdiction(sourceUrl: string, quote: string, j: EditionJurisdiction, entry: EditionNamed): { fits: boolean; reason: string } {
   const host = sourceHostOf(sourceUrl);
   if (!host) return { fits: false, reason: "no http(s) source page" };
   const st = str(j.state).toLowerCase();
@@ -253,12 +350,27 @@ export function editionSourceFitsJurisdiction(sourceUrl: string, quote: string, 
     if (!stateOwn) return { fits: false, reason: `${host} is named for ${ahj} but nothing in it binds it to ${stateName || "its state"} (a same-name place elsewhere shares the name), and it is not recorded as ${ahj}'s own` };
   }
   if (stateOwn) {
-    if (quoteNamesAhj(quote, ahj)) return { fits: true, reason: `${host} is ${stateName}'s own domain and the quote names ${ahj}` };
+    // A state page often lists many places ("Mesa and Gilbert: 2023 NEC. Chandler: local."): the AHJ's
+    // name, or the statewide words, must sit in the SAME sentence or list item as the edition it binds
+    // (review of #594). A page's place names cannot be counted without a gazetteer, so this holds on
+    // every state page; a statewide rule stated beside the edition still fits a statewide family.
+    const items = itemsNamingEdition(quote, entry);
+    if (items.some((s) => quoteNamesAhj(s, ahj))) return { fits: true, reason: `${host} is ${stateName}'s own domain and the quote names ${ahj} beside the edition` };
     const statewideFamily = j.familyModel === "statewide_uniform" || j.familyModel === "statewide_minimum_local_amend";
-    if (statewideFamily && STATEWIDE.test(quoteText(quote))) return { fits: true, reason: `${host} is ${stateName}'s own domain and the quote states statewide applicability` };
+    if (statewideFamily && items.some((s) => STATEWIDE.test(s))) return { fits: true, reason: `${host} is ${stateName}'s own domain and the quote states statewide applicability beside the edition` };
+    if (quoteNamesAhj(quote, ahj)) return { fits: false, reason: `${host} is the state's domain, and the quote names ${ahj}, but not in the sentence or list item that names the edition` };
     return { fits: false, reason: `${host} is the state's domain, and the quote names neither ${ahj} nor statewide applicability` };
   }
   return { fits: false, reason: `${host} is not ${ahj}'s own domain or ${stateName || "its state"}'s` };
+}
+
+/** The sentences and list items of a quote that name the entry's edition bound to its code: each line
+ *  or bulleted item of the quote as given, split into sentences (sentenceSpans). */
+function itemsNamingEdition(quote: string, entry: EditionNamed): string[] {
+  return str(quote).split(/\r?\n|[•·▪◦]/).flatMap((line) => {
+    const q = quoteText(line);
+    return sentenceSpans(q).map((s) => q.slice(s.at, s.end));
+  }).filter((s) => boundMentions(s, entry).length > 0);
 }
 
 /** What one edition's landing decided. `citations` are what the row stores (none when seeded). */
@@ -281,6 +393,9 @@ export interface EditionCitation {
   at: string;
   tier: "official";
   fetchedAt: string;
+  /** The recorded own host (not a government host) that made the page official at landing: the read
+   *  accepts a non-government host only on this record (editionCitationBacks). */
+  authorityHost?: string;
 }
 
 /**
@@ -303,21 +418,26 @@ export function landEdition(
   });
   const reasons = [...land.reasons];
   if (!family) reasons.push("the entry's code family is not known");
-  if (quote && !editionQuoteNames(quote, entry)) reasons.push(`the quote does not name ${entry.code} ${entry.edition} (its year bound to the code)`);
-  const fit = editionSourceFitsJurisdiction(sourceUrl, quote, j);
-  if (!fit.fits) reasons.push(fit.reason);
-  // A FUTURE DATE ON THE PAGE: "will adopt ... effective <date>" lands only with that date as the
-  // edition's effective date, so the policy waits for it.
   const readDay = str(page?.fetchedAt).slice(0, 10);
+  // The one predicate (editionQuoteAffirms): the quote names the edition bound to its code AND the
+  // sentence that names it affirms the adoption (not "has not adopted", "repealed", "proposed"...).
+  const affirms = quote ? editionQuoteAffirms(quote, entry, readDay) : { affirms: true, reason: "" };
+  if (!affirms.affirms) reasons.push(affirms.reason);
+  const fit = editionSourceFitsJurisdiction(sourceUrl, quote, j, entry);
+  if (!fit.fits) reasons.push(fit.reason);
+  // A FUTURE DATE ON THE PAGE: "takes effect <date>" lands only with that date as the edition's
+  // effective date, so the policy waits for it.
   const future = readDay ? datesInQuote(quote).filter((d) => d > readDay) : [];
   const eff = /^\d{4}-\d{2}-\d{2}/.test(str(entry.effectiveDate)) ? str(entry.effectiveDate).slice(0, 10) : "";
   if (future.length && !future.includes(eff)) reasons.push(`the page names a future date (${future.join(", ")}), and the edition does not carry it as its effective date`);
-  if (/\b(?:will|shall)\s+(?:be\s+)?(?:adopt|take\s+effect|become\s+effective)|\bproposed\b|\bupcoming\b/i.test(quote) && !eff) reasons.push("the quote announces a future adoption, and no effective date is recorded for it");
   if (reasons.length || !family) {
     return { tier: "seeded", host: land.host, fetchedAt: str(page?.fetchedAt), reasons, effectiveDate: false, mandatoryDate: false, citations: [] };
   }
   const fetchedAt = str(page!.fetchedAt);
-  const base = { sourceUrl: sourceUrl.slice(0, 500), kind: "edition_research" as const, quote: quote.slice(0, 300), at: fetchedAt, tier: "official" as const, fetchedAt };
+  // A host that is official only because it is RECORDED as the authority's own (a city's .org) carries
+  // that record on its citation, so the read can tell it from an arbitrary host (officialEditionSourceOf).
+  const authorityHost = isGovernmentHost(land.host) ? "" : (j.verifiedAuthorityHosts ?? j.ownHosts ?? []).find((h) => isOfficialSourceHost(sourceUrl, [h])) ?? "";
+  const base = { sourceUrl: sourceUrl.slice(0, 500), kind: "edition_research" as const, quote: quote.slice(0, 300), at: fetchedAt, tier: "official" as const, fetchedAt, ...(authorityHost ? { authorityHost } : {}) };
   const citations: EditionCitation[] = [{ ...base, label: `Adopted edition: ${entry.code} ${entry.edition}`, field: editionField(family) }];
   const effectiveDate = !!eff && quoteNamesDate(quote, eff);
   const mandatoryDate = quoteNamesDate(quote, entry.mandatoryDate);
@@ -336,26 +456,54 @@ export interface EditionOfficialSource {
   mandatoryDate: boolean;
 }
 
-type RowCitation = { field?: string; sourceUrl: string; quote?: string; tier?: "official"; fetchedAt?: string; kind?: string };
+type RowCitation = { field?: string; sourceUrl: string; quote?: string; tier?: "official"; fetchedAt?: string; kind?: string; authorityHost?: string };
+type Backed = "edition" | "effectiveDate" | "mandatoryDate";
 
 /**
- * READ SIDE: the official citation on THIS row that backs THIS entry, or null. The newest
- * edition-research citation for the entry's family must be official, from the entry's own source
- * page, and its quote must still name the entry's code and year; a date counts only when its own
- * official citation names that day. A cite left over after an import replaced the entry, or one for
- * another edition of the family (a phase-in's other row), does not back it.
+ * DOES THIS STORED CITATION BACK THIS ENTRY (its edition, or that date)? An official edition-research
+ * citation from the entry's own source page, fetched at a stated time, on an official host by the one
+ * shared predicate (isOfficialSourceHost: a government host, or the host the landing recorded as the
+ * authority's own: never an arbitrary host a stored citation names), whose quote affirms the entry's
+ * adoption (editionQuoteAffirms, the landing's own predicate) and, for a date, states that day.
+ */
+export function editionCitationBacks(c: RowCitation | undefined, entry: CodeEdition, which: Backed = "edition"): boolean {
+  const family = codeFamilyOf(entry);
+  if (!c || !family || c.kind !== "edition_research" || c.tier !== "official") return false;
+  if (c.field !== (which === "edition" ? editionField(family) : editionDateField(family, which))) return false;
+  const fetchedAt = str(c.fetchedAt);
+  if (!/^\d{4}-\d{2}-\d{2}T/.test(fetchedAt) || !sourceHostOf(c.sourceUrl) || str(c.sourceUrl) !== str(entry.sourceUrl).slice(0, 500)) return false;
+  const recorded = str(c.authorityHost);
+  if (!isOfficialSourceHost(c.sourceUrl, recorded ? [recorded] : [])) return false;
+  if (which !== "edition" && !quoteNamesDate(str(c.quote), str(entry[which]).slice(0, 10))) return false;
+  return editionQuoteAffirms(str(c.quote), entry, fetchedAt).affirms;
+}
+
+/**
+ * READ SIDE: the official citation on THIS row that backs THIS entry (editionCitationBacks; the newest
+ * when several do), or null; a date counts only when its own official citation states that day. A cite
+ * left over after an import replaced the entry, or one for another edition of the family (a phase-in's
+ * other row), does not back it.
  */
 export function officialEditionSourceOf(citations: readonly RowCitation[] | undefined, entry: CodeEdition): EditionOfficialSource | null {
-  const family = codeFamilyOf(entry);
-  if (!family) return null;
-  const mine = (field: string) => (citations ?? []).filter((c) => c && c.kind === "edition_research" && c.field === field
-    && c.tier === "official" && /^\d{4}-\d{2}-\d{2}T/.test(str(c.fetchedAt)) && sourceHostOf(c.sourceUrl)
-    && str(c.sourceUrl) === str(entry.sourceUrl).slice(0, 500));
-  const edition = mine(editionField(family)).filter((c) => editionQuoteNames(str(c.quote), entry)).pop();
+  const backing = (which: Backed) => (citations ?? []).filter((c) => editionCitationBacks(c, entry, which));
+  const edition = backing("edition").pop();
   if (!edition) return null;
-  const dateBacked = (which: "effectiveDate" | "mandatoryDate") => {
-    const day = str(entry[which]).slice(0, 10);
-    return !!day && mine(editionDateField(family, which)).some((c) => quoteNamesDate(str(c.quote), day) && editionQuoteNames(str(c.quote), entry));
-  };
-  return { host: sourceHostOf(edition.sourceUrl), sourceUrl: edition.sourceUrl, fetchedAt: str(edition.fetchedAt), effectiveDate: dateBacked("effectiveDate"), mandatoryDate: dateBacked("mandatoryDate") };
+  return { host: sourceHostOf(edition.sourceUrl), sourceUrl: edition.sourceUrl, fetchedAt: str(edition.fetchedAt), effectiveDate: backing("effectiveDate").length > 0, mandatoryDate: backing("mandatoryDate").length > 0 };
+}
+
+/**
+ * EDITION CITATIONS FOLLOW THE ENTRIES ON THE ROW (#510 S6 with #578): of `pool` (oldest first), the
+ * edition-research citations that back an entry in `entries`, the newest per entry and per edition /
+ * date, in pool order. A merge that keeps, puts back or replaces entries keeps exactly these, so a held
+ * entry put back brings its official citation with it and a replaced one's leaves with it.
+ */
+export function editionCitationsFor<T extends RowCitation>(pool: readonly T[], entries: readonly CodeEdition[]): T[] {
+  const keep = new Set<T>();
+  for (const e of entries) {
+    for (const which of ["edition", "effectiveDate", "mandatoryDate"] as const) {
+      const newest = pool.filter((c) => editionCitationBacks(c, e, which)).pop();
+      if (newest) keep.add(newest);
+    }
+  }
+  return pool.filter((c) => keep.has(c));
 }

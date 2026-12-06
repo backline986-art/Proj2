@@ -982,7 +982,7 @@ export async function readEditionSourcePages(
   const hosts = ahj ? personVerifiedAuthorityHostsSync(db, state, ahj) : [];
   const urls = [...new Set((profile.adoptedCodes ?? [])
     .filter((c) => text(c.quote) && c.sourceUrl && isOfficialSourceHost(c.sourceUrl, hosts)
-      && editionSourceFitsJurisdiction(c.sourceUrl, text(c.quote), { state, ahj, ownHosts: hosts, familyModel: "statewide_uniform" }).fits)
+      && editionSourceFitsJurisdiction(c.sourceUrl, text(c.quote), { state, ahj, ownHosts: hosts, familyModel: "statewide_uniform" }, c).fits)
     .map((c) => String(c.sourceUrl)))];
   for (const url of urls.slice(0, EDITION_OFFICIAL_CONFIRM_MAX_READS)) {
     try {

@@ -3041,6 +3041,10 @@ export interface JurisdictionCodeProfile {
      *  verification is the row's verifiedAt, nothing else). Absent = seeded. */
     tier?: "official";
     fetchedAt?: string;
+    /** "edition_research" only (#510 S6): the host RECORDED as the authority's own (not a government
+     *  host) that made the page official at landing. The read accepts a non-government host only on
+     *  this record (editionLanding.editionCitationBacks). */
+    authorityHost?: string;
   }>;
   /** The last design-criteria lookup's checklist: each item found / weak / not found / not researched. */
   designCriteriaLookup?: DesignCriteriaLookupRecord;
