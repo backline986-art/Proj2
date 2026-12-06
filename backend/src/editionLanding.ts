@@ -191,8 +191,58 @@ const AFFIRMING_REPLACEMENT: readonly RegExp[] = [
 const NOT_IN_FORCE: ReadonlyArray<{ re: RegExp; says: string }> = [
   { says: "it is not adopted or not in force", re: /\b(?:not|never)\s+(?:yet\s+)?(?:been\s+|be\s+)?(?:the\s+)?(?:currently\s+)?(?:adopt\w*|in\s+(?:effect|force)|effective|enforced?|appl(?:y|ies|ied|icable)|in\s+use|used|accepted|recogni[sz]ed)\b(?!\s+(?:until|before)\b)|\b(?:not|never)\b.{0,40}?\badopt\w*|n['’]t\s+(?:yet\s+)?(?:been\s+)?(?:adopt\w*|in\s+(?:effect|force)|enforced?|appl(?:y|ies|ied))\b|\b(?:has|have)\s+yet\s+to\b|\byet\s+to\s+be\b|\bdeclin\w*\s+to\s+adopt\b|\bfail\w*\s+to\s+(?:adopt|pass|approve)\b|\bvot\w*\s+(?:down|against)\b|\breject\w*\b/i },
   { says: "it is repealed, superseded or no longer in effect", re: /\brepeal\w*|\brescind\w*|\brevok\w*|\bsupersed\w*|\breplaced\s+by\b|\b(?:has|have|had)\s+been\s+replaced\b|\b(?:is|are|was|were)\s+(?:being\s+)?replaced\b|\bno\s+longer\b|\bexpired?\b|\bsunset\w*|\bwithdrawn\b|\bvoid(?:ed)?\b|\bobsolete\b|\bformerly\b|\bout\s+of\s+(?:effect|force)\b/i },
-  { says: "it is under consideration, a draft or proposed", re: /\bconsider\w*|\bunder\s+(?:review|consideration|discussion)\b|\bpublic\s+(?:hearing|comment)\b|\bfirst\s+reading\b|\bpending\s+(?:adoption|approval|council|review|final)\b|\bdraft\w*|\bpropos\w*|\btentative\w*|\bupcoming\b|\banticipat\w*|\bexpected\s+to\b|\b(?:plans?|planning|intends?|intending|seeks?|seeking)\s+to\s+adopt\b|\b(?:will|shall|would|to)\s+be\s+adopted\b|\b(?:will|would)\s+adopt\b/i },
+  { says: "it is under consideration, a draft or proposed", re: /\bconsider\w*|\bunder\s+(?:review|consideration|discussion|appeal)\b|\bpublic\s+(?:hearing|comment)\b|\bfirst\s+reading\b|\bpending\b|\bdraft\w*|\bpropos\w*|\btentative\w*|\bupcoming\b|\banticipat\w*|\bexpected\s+to\b|\b(?:plans?|planning|intends?|intending|seeks?|seeking|hopes?|hoping|aims?)\s+to\b|\b(?:will|shall|would|to)\s+be\s+adopted\b|\b(?:will|would|may|might|could|should|can)\s+(?:\w+\s+){0,2}(?:adopt|enforce|apply|begin|start)\w*|\bscheduled\b|\bawait\w*|\brecommend\w*|\bintroduc\w*|\bfirst\s+step\b|\bworking\s+toward|\bset\s+to\b|\bnext\s+year\b|\b(?:begin|start)\s+enforc\w*/i },
+  // #594 review round 3: stalled, undone, past or hedged wording; a status cell that says no.
+  { says: "its adoption is stalled, undone or set aside", re: /\bsuspend\w*|\bstay(?:ed|s)?\s+(?:by|pending)\b|\b(?:has|have|had|was|were|been)\s+stayed\b|\benjoin\w*|\bhalt\w*|\bpaus\w*|\bpostpon\w*|\bdelay\w*|\bdefer\w*|\btabled\b|\bon\s+hold\b|\bveto\w*|\bstruck\s+down\b|\boverturn\w*|\binvalid\w*|\bannul\w*|\bnullif\w*|\bblocked\b|\bappeal\w*|\bin\s+error\b|\bstopped\b|\bceased?\b|\bopted\s+out\b|\bexempt\w*|\bskipp\w*|\binstead\s+of\b|\brather\s+than\b|\b(?:for\s+)?reference\s+only\b|\bfor\s+reference\b|\binformational\b/i },
+  { says: "it applied before, not now", re: /\bpreviously\b|\bused\s+to\b|\bat\s+one\s+time\b|\bhistor(?:y|ic|ical)\b|\barchiv\w*|\bprior\s+to\b|\bbefore\s+(?:the\s+)?adopt\w*/i },
+  { says: "a status cell says it is not adopted", re: /\b(?:adopted|enforced|in\s+(?:effect|force)|effective|status|current|in\s+use|applies|applicable)\s*[:=?]?\s*[-—–]?\s*(?:no|n\/?a|none|false|pending|tbd|not\b)\b|(?:^|[:=—–(]|\s-)\s*(?:no|n\/a|na|none|false|tbd)\s*[).;]?\s*$/i },
 ];
+/** "until <year>" or "until <event>": the edition applied only up to then. A full date after it is
+ *  judged by UNTIL_DATE with the read day; a year later than the read year says it is still in force. */
+const UNTIL_WORD = /\b(?:until|till|through|thru)\b/gi;
+/**
+ * WORDING THAT AFFIRMS THE ADOPTION, PRESENT OR PAST (#594 review round 3: fail-closed). An edition lands
+ * official only when the sentence that names it holds one of these: adopted / adopts / hereby adopt,
+ * enforces / is enforced, is in effect / in force, became effective / took effect, is effective or
+ * applicable, applies, governs, shall / must comply or conform, "currently adopted", effective <date>,
+ * or "supersedes all prior editions". The noun "adoption", "adopting", "to adopt", "enforcing", a bare
+ * past "enforced" / "applied" and "takes / goes into effect" are not here: everything else is seeded.
+ */
+const AFFIRMS = /\b(?:hereby\s+)?adopt(?:s|ed)\b|\benforces\b|\b(?:is|are|was|were|been|being|currently)\s+enforced\b|\bin\s+(?:effect|force)\b|\bbecame\s+effective\b|\btook\s+effect\b|\b(?:is|are)\s+(?:now\s+)?(?:effective|applicable|in\s+use)\b|\bapplies\b|\bgoverns\b|\b(?:shall|must)\s+(?:comply|conform|meet|be\s+(?:designed|installed|constructed|built|in\s+accordance))\b|\bsupersed(?:es|ing)\s+(?:all\s+|any\s+)?(?:prior|previous|earlier|older|former)\s+(?:editions?|versions?|codes?|adoptions?)\b/gi;
+/** "effective <full date>": affirming wording when the date is stated right after it. */
+const EFFECTIVE_LEAD = /\beffective\s+(?:on\s+|as\s+of\s+|from\s+|beginning\s+)?$/i;
+/** Wording before an affirming word in its clause that takes the affirmation back: a negation, a
+ *  condition ("until it is adopted", "when the state adopts it"), a modal ("may be adopted"), or a past. */
+const AFFIRM_UNDONE = /\bno\b(?!\.?\s*\d)|\b(?:not|never|nor|without|until|till|unless|if|once|when|whenever|whether|after|before|prior\s+to|upon|pending|previously|formerly|used\s+to|instead\s+of|rather\s+than)\b|n['’]t\b|\b(?:will|would|may|might|could|should|can)\b(?:\s+\w+){0,3}\s*$/i;
+/** Wording that the adoption takes effect on a stated day: it affirms only with that day recorded as
+ *  the edition's effective date (the policy then waits for it). */
+const TAKES_EFFECT_ON = /\b(?:takes?|took|will\s+take)\s+effect\b|\bgo(?:es)?\s+into\s+effect\b|\bbecomes?\s+effective\b|\bwill\s+become\s+effective\b|\b(?:is|are|will\s+be)\s+effective\b|\bnot\s+(?:be\s+)?(?:effective|in\s+(?:effect|force)|enforced)\s+(?:until|before)\b/i;
+
+/** The words of a sentence that affirm the adoption: an AFFIRMS hit no AFFIRM_UNDONE wording in its
+ *  clause takes back, or "effective <full date>". "" when none does. */
+function affirmingWords(raw: string): string {
+  for (const m of raw.matchAll(AFFIRMS)) {
+    const at = m.index ?? 0;
+    const before = raw.slice(Math.max(0, at - 80), at);
+    const clause = before.slice(Math.max(...[",", ":", ";", "(", "—", "–"].map((c) => before.lastIndexOf(c) + 1)));
+    if (!AFFIRM_UNDONE.test(clause)) return m[0];
+  }
+  for (const d of datesWithSpans(raw)) {
+    const before = raw.slice(0, d.at);
+    if (EFFECTIVE_LEAD.test(before) && !AFFIRM_UNDONE.test(before.slice(Math.max(0, before.length - 60)).replace(EFFECTIVE_LEAD, ""))) return "effective";
+  }
+  return "";
+}
+
+/** The first not-in-force wording in `words` (already blanked of AFFIRMING_REPLACEMENT), or null. */
+function notInForce(words: string): { says: string; hit: string } | null {
+  for (const n of NOT_IN_FORCE) {
+    const hit = n.re.exec(words);
+    if (hit) return { says: n.says, hit: hit[0].trim() };
+  }
+  return null;
+}
+const blankAffirmingReplacements = (raw: string): string => AFFIRMING_REPLACEMENT.reduce((t, re) => t.replace(re, (w) => " ".repeat(w.length)), raw);
 /** Wording that the adoption takes effect LATER: it affirms only with the effective date it names. */
 const TAKES_EFFECT_LATER = /\b(?:will|shall|would)\s+(?:be\s+)?(?:take\s+effect|become\s+effective|go\s+into\s+effect|be\s+effective|be\s+enforced|apply)\b|\bnot\s+(?:be\s+)?(?:effective|in\s+(?:effect|force)|enforced)\s+(?:until|before)\b/i;
 /** "in effect until <date>": a date already past on the read day says it is no longer in effect. */
@@ -216,27 +266,98 @@ export function editionQuoteAffirms(quote: string, entry: EditionNamed & Partial
   const sentences = all.map((s, i) => ({ s, i })).filter(({ s }) => bound.some((m) => m.at >= s.at && m.at < s.end));
   for (const { s, i } of sentences) {
     // A BARE ITEM ("2023 NEC.", "Electrical: 2023 NEC.") takes its meaning from the line before it
-    // ("The following codes have not been adopted. 2023 NEC."): that sentence is judged with it.
-    const bare = q.slice(s.at, s.end).trim().split(/\s+/).length <= 6 && i > 0;
-    const from = bare ? all[i - 1].at : s.at;
-    const raw = q.slice(from, s.end);
-    const words = AFFIRMING_REPLACEMENT.reduce((t, re) => t.replace(re, (w) => " ".repeat(w.length)), raw);
-    for (const n of NOT_IN_FORCE) {
-      const hit = n.re.exec(words);
-      if (hit) return { affirms: false, reason: `the quote says ${label} is not in force: ${n.says} ("${hit[0].trim()}")` };
-    }
+    // ("The following codes have not been adopted. 2023 NEC.") and the one after it ("Code: 2023 NEC.
+    // Status: Not adopted."): both are judged with it; only the one before can affirm it.
+    const bare = q.slice(s.at, s.end).trim().split(/\s+/).length <= 6;
+    const from = bare && i > 0 ? all[i - 1].at : s.at;
+    const to = bare && i + 1 < all.length ? all[i + 1].end : s.end;
+    const raw = q.slice(from, to);
+    const words = blankAffirmingReplacements(raw);
+    const no = notInForce(words);
+    if (no) return { affirms: false, reason: `the quote says ${label} is not in force: ${no.says} ("${no.hit}")` };
     if (TAKES_EFFECT_LATER.test(words) && !(eff && quoteNamesDate(raw, eff))) {
       return { affirms: false, reason: "the quote announces a future adoption, and no effective date it states is recorded for it" };
     }
+    // "until <date>", "until 2025", "until the state adopts it": a stated end. A full date is judged with
+    // the read day; a year with the read year (a later year is still in force); any other end refuses.
     if (day) {
       const ended = datesWithSpans(raw).find((d) => d.day < day && UNTIL_DATE.test(raw.slice(0, d.at)));
       if (ended) return { affirms: false, reason: `the quote says ${label} applied only until ${ended.day}: no longer in effect` };
     }
+    for (const u of words.matchAll(UNTIL_WORD)) {
+      const after = raw.slice((u.index ?? 0) + u[0].length);
+      if (datesWithSpans(after).some((d) => !after.slice(0, d.at).trim())) continue; // a full date: judged just above
+      const y = /^\s*((?:19|20)\d{2})(?![\d/-])/.exec(after)?.[1];
+      if (y && day && y > day.slice(0, 4)) continue;
+      if (!y && /^thr/i.test(u[0])) continue; // "through the portal", "adopted through Ordinance 12"
+      return { affirms: false, reason: `the quote says ${label} applies only until ${y || "an event"} ("${u[0]}${after.slice(0, 30).trimEnd()}")` };
+    }
+    // FAIL-CLOSED (#594 review round 3): the sentence (with the line before a bare item) must AFFIRM
+    // the adoption in present or past wording; a recorded effective date stated with "takes effect"
+    // counts. Anything else is seeded.
+    const affirm = affirmingWords(raw.slice(0, s.end - from)) || (eff && TAKES_EFFECT_ON.test(words) && quoteNamesDate(raw, eff) ? "effective" : "");
+    if (!affirm) return { affirms: false, reason: `the quote does not say ${label} is adopted or in force (no present or past adoption wording in its sentence)` };
   }
   return { affirms: true, reason: "" };
 }
 
-const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+/** A label, heading or note beside a sentence: at most this many words. */
+const SHORT_WORDS = 8;
+const wordCount = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
+
+/**
+ * THE PAGE AROUND THE QUOTE AFFIRMS THE ADOPTION (#594 review round 3, blocker 2). The quote is the
+ * model's choice of words; what the page says is in its sentence. For EVERY place the quote sits on the
+ * page (its text collapsed the way landingTierFor finds it), the full page sentence(s) holding it are
+ * judged by editionQuoteAffirms (the one predicate), and the short label sentences next to it (a
+ * heading such as "PROPOSED CODE CHANGES.", a note such as "Public hearing March 3.") and the nearest
+ * heading line above it may not say it is not in force. A single line break never ends a sentence (a PDF
+ * wraps "has not\nadopted"). Not found on the page = not affirmed. `context` is every judged sentence.
+ */
+export function editionPageAffirms(pageText: string, quote: string, entry: EditionNamed & Partial<Pick<CodeEdition, "effectiveDate">>, asOf?: string): { affirms: boolean; reason: string; context: string[] } {
+  const lines = str(pageText).split(/\r?\n/).map(quoteText).filter(Boolean);
+  const flat = lines.join(" ");
+  const q = quoteText(quote);
+  const label = `${str(entry.code)} ${str(entry.edition)}`.trim();
+  const context: string[] = [];
+  if (!q) return { affirms: false, reason: "the quote is empty", context };
+  // Where each line starts in `flat`, to find the heading line above an occurrence.
+  const lineAt: number[] = [];
+  lines.reduce((at, l) => { lineAt.push(at); return at + l.length + 1; }, 0);
+  const spans = sentenceSpans(flat);
+  let found = 0;
+  for (let at = flat.indexOf(q); at >= 0; at = flat.indexOf(q, at + 1)) {
+    found++;
+    const end = at + q.length;
+    const first = spans.findIndex((s) => s.end > at);
+    let last = first;
+    while (last + 1 < spans.length && spans[last + 1].at < end) last++;
+    if (first < 0) break;
+    const sentence = flat.slice(spans[first].at, spans[last].end).trim();
+    // A bare item takes the sentences beside it into the predicate (its bare-item rule).
+    const bare = wordCount(sentence) <= 6;
+    const judged = flat.slice(spans[bare && first > 0 ? first - 1 : first].at, spans[bare && last + 1 < spans.length ? last + 1 : last].end).trim();
+    context.push(judged);
+    const own = editionQuoteAffirms(judged, entry, asOf);
+    if (!own.affirms) return { affirms: false, reason: own.reason.replace(/^the quote /, "the page sentence holding the quote "), context };
+    // Short label sentences beside it, and the nearest short heading line above it.
+    const beside = [first - 1, last + 1].filter((i) => i >= 0 && i < spans.length).map((i) => flat.slice(spans[i].at, spans[i].end).trim()).filter((s) => wordCount(s) <= SHORT_WORDS);
+    let li = lineAt.findIndex((l, k) => k + 1 === lineAt.length || lineAt[k + 1] > at);
+    let heading = "";
+    while (--li >= 0) {
+      const l = lines[li];
+      if (wordCount(l) <= SHORT_WORDS && !/[.;!?,]$/.test(l)) { heading = l; break; }
+    }
+    for (const s of [...beside, heading].filter(Boolean)) {
+      const no = notInForce(blankAffirmingReplacements(s));
+      if (no) { context.push(s); return { affirms: false, reason: `the page says ${label} is not in force beside the quote: ${no.says} ("${no.hit}" in "${s.slice(0, 80)}")`, context }; }
+    }
+  }
+  if (!found) return { affirms: false, reason: "the quote's place on the page was not found", context };
+  return { affirms: true, reason: "", context };
+}
+
+const MONTHS =["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 const pad = (n: number) => String(n).padStart(2, "0");
 const isoOf = (y: number, m: number, d: number): string => {
   if (!(m >= 1 && m <= 12 && d >= 1 && d <= 31 && y >= 1900 && y <= 2100)) return "";
@@ -437,11 +558,15 @@ export function landEdition(
   // sentence that names it affirms the adoption (not "has not adopted", "repealed", "proposed"...).
   const affirms = quote ? editionQuoteAffirms(quote, entry, readDay) : { affirms: true, reason: "" };
   if (!affirms.affirms) reasons.push(affirms.reason);
+  // ...and the PAGE around it says so too (#594 review round 3): the quote is the model's choice of
+  // words; the sentence and the heading it sits in on the page are what the page says.
+  const onPage = quote && page && affirms.affirms ? editionPageAffirms(page.text, quote, entry, readDay) : { affirms: true, reason: "", context: [] as string[] };
+  if (!onPage.affirms && !land.reasons.some((r) => /not in the retrieved page/.test(r))) reasons.push(onPage.reason);
   const fit = editionSourceFitsJurisdiction(sourceUrl, quote, j, entry);
   if (!fit.fits) reasons.push(fit.reason);
   // A FUTURE DATE ON THE PAGE: "takes effect <date>" lands only with that date as the edition's
   // effective date, so the policy waits for it.
-  const future = readDay ? datesInQuote(quote).filter((d) => d > readDay) : [];
+  const future = readDay ? [...new Set([quote, ...onPage.context].flatMap((t) => datesInQuote(t)))].filter((d) => d > readDay) : [];
   const eff = /^\d{4}-\d{2}-\d{2}/.test(str(entry.effectiveDate)) ? str(entry.effectiveDate).slice(0, 10) : "";
   if (future.length && !future.includes(eff)) reasons.push(`the page names a future date (${future.join(", ")}), and the edition does not carry it as its effective date`);
   if (reasons.length || !family) {
