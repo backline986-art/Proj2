@@ -13,6 +13,7 @@ import { AMENDMENT_NOT_MET_ID } from "./amendmentChecks";
 import { PRIOR_CORRECTION_ID } from "./ahjReviewRules";
 import { PRECEDENT_DEPARTURE_ID } from "./permitPrecedents";
 import { WIRE_TABLE_FINDING_IDS } from "./wireTableArithmetic";
+import { BRANCH_COUNTS_FINDING_ID } from "./branchCounts";
 import { ESS_MEASURED_FINDING_IDS } from "./essReview";
 import { LETTER_PLAN_SET_FINDING_IDS } from "./letterPlanSet";
 import { nowIso } from "./time";
@@ -137,6 +138,11 @@ export const MEASURED_FINDING_IDS: ReadonlySet<string> = new Set([
   // The stated Vult against the prescriptive path's cap for the stated exposure is arithmetic too
   // (issue #111); a sheet showing a wind note cannot say the speed is within the cap.
   "city.struct.wind-exceeds-prescriptive-cap",
+  // The plan's weight table against its own numbers and the bound module data sheet (#448,
+  // planLoadTable.ts): a sheet showing the table shows it is there, never that its numbers add up.
+  "city.struct.module-weight-mismatch",
+  "city.struct.load-table-math",
+  "city.struct.load-table-ballast-missing",
   // The listings check reads the whole package text (cut sheets included). An image showing a
   // UL mark on one sheet is not the module AND racking listing it asks for.
   "city.plan.ul-listings-missing",
@@ -154,6 +160,9 @@ export const MEASURED_FINDING_IDS: ReadonlySet<string> = new Set([
   // the supply-side bonding jumper, ampacity vs OCPD, raceway fill, load center spaces. A picture of
   // the table shows it is there, never that its numbers add up.
   ...WIRE_TABLE_FINDING_IDS,
+  // The one-line's branch labels against each other and the equipment total (branchCounts.ts, #486):
+  // a picture of the one-line shows the labels are there, never that they add up.
+  BRANCH_COUNTS_FINDING_ID,
   // A stated (or vision-measured) pathway width / ridge setback against the required one is
   // arithmetic (issue #142). A sheet showing a pathway does not make it wide enough.
   FIRE_PATHWAY_BELOW_ID,
