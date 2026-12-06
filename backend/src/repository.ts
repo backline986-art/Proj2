@@ -233,6 +233,7 @@ import { projectClassHoldReason, projectClassStatusFor } from "./projectClassHol
 import { separateCounterFor } from "./ahjRowCitations";
 import { applyPolicyLive, checkPolicyLiveNow, setCheckPolicyLiveForTests, policyEditionsFor, policyJudgingDay, policyLoweredBlockers, policyShadowFor, type PolicyAgencyInput } from "./checkPolicy";
 import { buildPolicyTodos, isSecretField, lowerTodoFindings, missingFormInputs } from "./policyTodos";
+import { withOutputAmpsKeys } from "../../shared/src/outputAmps";
 
 // THE ONE SEAM A TEST MAY STUB: the recipe-replay launcher prepareSubmission calls. Everything
 // around it — the gates, the run row, the outcome, the demotion, the heal write, the approval —
@@ -718,7 +719,9 @@ function nemTrackExemptionFromRow(row: ProjectRow): { nemTrackExemption?: NemTra
 }
 
 export function mapProject(row: ProjectRow): ProjectRecord {
-  const parserSnapshot = parseJson<ParserPayload>(row.parser_json, {});
+  // A job saved before #424 reads its inverter output current under the amps key (shared/outputAmps):
+  // translated in memory, nothing is written on a read.
+  const parserSnapshot = withOutputAmpsKeys(parseJson<ParserPayload>(row.parser_json, {}));
   return {
     id: row.id,
     clientId: row.client_id,

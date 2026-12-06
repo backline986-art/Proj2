@@ -16,8 +16,8 @@
 //     temperature — per micro input on a micro system, times modules-in-series on a string.
 //     Voc, the temperature coefficient (or the 690.7(A)(2) table) and the site low are all
 //     required; any missing -> blank + a question. It is NEVER the 240 V AC service voltage.
-//   - CIRCUIT CURRENT is qty x per-unit rated output current (amps — invOutputW/pvMicroOutputW
-//     carry amps end to end), plus the ESS inverter's where one is AC-coupled.
+//   - CIRCUIT CURRENT is qty x per-unit rated output current (amps — invOutputA/pvMicroOutputA
+//     carry amps end to end; their old W names are read as aliases, #424), plus the ESS inverter's where one is AC-coupled.
 //   - MIN PV OCPD is that current x 1.25, up to the next NEC 240.6(A) standard size.
 //   - the 705.12(B) SUBSECTION is the plan's own cited method when it cites one, else derived
 //     from bus / main / PV breaker (100% rule first, then 120% opposite-end).
@@ -26,6 +26,7 @@
 //     found on the operator's own copy. They are left for the person who files.
 // Field ids are the fill key's (.probe/kin/ia/roesler/worksheet-fill-key.json).
 import type { ProjectRecord } from "../../shared/src/types";
+import { outputAmpsValue, type OutputAmpsKey } from "../../shared/src/outputAmps";
 import { parseRating } from "./codeReviewRules";
 import { batteryStatus } from "./batteryServiceFeeder";
 import { evidenceForTopic } from "./projectEvidence";
@@ -235,7 +236,7 @@ export function dcDcConverterEvidence(s: Record<string, unknown>, stringInverter
 
 // ── THE ESS INVERTER'S OWN OUTPUT CURRENT (AC-coupled battery on a micro system) ────────────
 // parser.html puts a micro system's make / model / per-unit amps into invMake / invModel /
-// invOutputW, and on a Tesla battery swaps in the Powerwall model while invOutputW keeps the
+// invOutputA (invOutputW before #424), and on a Tesla battery swaps in the Powerwall model while it keeps the
 // micro's amps when no battery kW was read — "10 x 1.21 A + ESS 1.21 A" was filed for an Enphase
 // IQ Battery 5P / a Powerwall 3. So the ESS current comes only from the operator's answer or ONE
 // battery's rated kW; otherwise it is unknown and asked.
@@ -249,8 +250,8 @@ export function essOutputCurrent(s: Record<string, unknown>): { amps: number; so
   const kw = firstNumber(s.batteryOutputKw);
   const qty = firstNumber(s.batteryQty);
   if (kw != null && kw > 0 && (qty == null || qty <= 1)) return { amps: (kw * 1000) / 240, source: `batteryOutputKw ${kw} kW / 240 V (one battery)` };
-  // invOutputW is NEVER the ESS rating here: this current is only added on a MICRO system, and there
-  // parser.html stores the MICRO's own per-unit amps in invOutputW (and keeps them when it swaps a Powerwall
+  // invOutputA is NEVER the ESS rating here: this current is only added on a MICRO system, and there
+  // parser.html stores the MICRO's own per-unit amps in invOutputA (its box id is still invOutputW) (and keeps them when it swaps a Powerwall
   // into invMake/invModel). No guard on names or equal values made that safe (skeptic 2026-09-26), so the
   // field is not read at all — an unknown ESS rating is the operator question, never a guess.
   return null;
@@ -320,7 +321,9 @@ export function iowaPvWorksheetValues(project: ProjectRecord): IowaPvWorksheet {
     : stringInv ? "string inverter; no DC-DC converter (optimizer) in the inverter/MLPE fields or an equipment-schedule line — confirm on the one-line" : "no inverter topology parsed");
 
   // ── circuit current ────────────────────────────────────────────────────────────────────
-  const unitA = (micro ? amps("pvMicroOutputW") : amps("invOutputW")) ?? amps("iaPvUnitOutputA");
+  // The output current's amps key, else its old name (#424, shared/outputAmps).
+  const ampsKey = (k: OutputAmpsKey) => { const v = String(outputAmpsValue(s, k) ?? "").trim(); return v ? parseRating(v) : null; };
+  const unitA = (micro ? ampsKey("pvMicroOutputA") : ampsKey("invOutputA")) ?? amps("iaPvUnitOutputA");
   let circuitA: number | null = null;
   let circuitCalc = "";
   let essSource = "";

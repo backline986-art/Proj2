@@ -1,5 +1,6 @@
 import type { AppDb } from "./db";
 import { BILL_FIELDS, billFieldReadOnPlan, billFieldStanding, customerBillOnFile, isBillField, waitingOnBillMessage, type BillFieldStanding } from "./billFields";
+import { implausibleOutputAmps, PLAUSIBLE_OUTPUT_AMPS } from "../../shared/src/outputAmps";
 import { officialSourceWords, sourceHostOf } from "../../shared/src/officialSource";
 import { cecListing, cecTableCount, inverterSettingsByStandingAnswer, jobInverterForCec, jobInverterUl1741Sb, type CecUl1741SbAnswer } from "./cecEquipment";
 import { evaluateBaselineRules } from "./baselineRules";
@@ -334,10 +335,26 @@ export function dataGapFieldMissing(ruleId: string, payload: ParserPayload): boo
   return !value || valueUnusable(check, value, payload);
 }
 
+/** The value a QC row reads: the first of its aliases that holds one, else the parser field. */
+function checkValue(check: Check, payload: ParserPayload): string {
+  const aliases = check.aliases ?? fieldAliases[check.fieldName] ?? [check.fieldName];
+  return aliases.map((alias) => clean(payload[alias])).find(Boolean) || parserField(payload, check.fieldName);
+}
+
+/** AN OUTPUT CURRENT NO RESIDENTIAL INVERTER PUTS OUT IS QUESTIONED (#424, shared/outputAmps): the amps
+ *  above PLAUSIBLE_OUTPUT_AMPS, on the PV inverter-output row only. null = plausible (or no value). */
+function implausibleInverterOutput(check: Check, payload: ParserPayload): number | null {
+  return check.ruleId === "critical.inverter_output" ? implausibleOutputAmps(checkValue(check, payload)) : null;
+}
+
+/** The question, in words: never a refusal, and the value is not changed. */
+function implausibleOutputMessage(amps: number): string {
+  return `The inverter output current on file reads ${amps} A, more than any residential inverter puts out (${PLAUSIBLE_OUTPUT_AMPS} A). It may be the watt rating. Confirm the rated output current in amps from the datasheet, or correct it. Nothing was changed.`;
+}
+
 function statusFor(check: Check, ctx: QcContext): QcStatus {
   const { db, ahj, state, payload } = ctx;
-  const aliases = check.aliases ?? fieldAliases[check.fieldName] ?? [check.fieldName];
-  const value = aliases.map((alias) => clean(payload[alias])).find(Boolean) || parserField(payload, check.fieldName);
+  const value = checkValue(check, payload);
   if (!check.required) return "pass";
   if (billStanding(check, value, ctx)?.state === "waiting_on_bill") return "warning";
 
@@ -393,6 +410,8 @@ function statusFor(check: Check, ctx: QcContext): QcStatus {
 
   if (!value) return check.severity === "warning" ? "warning" : "fail";
   if (valueUnusable(check, value, payload)) return "fail";
+  // On file, but more amps than any residential inverter: asked, never failed (it may be watts, #424).
+  if (implausibleInverterOutput(check, payload) != null) return "warning";
   if (check.fieldName === "locates") {
     if (/not run|waiting/i.test(value)) return "warning";
     // Roof mount with no excavation — locates are not applicable.
@@ -531,6 +550,8 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
       const waitingOnBill = standing?.state === "waiting_on_bill";
       // critical.ahj warning = the near-miss question (statusFor returns "warning" for ahj on nothing else).
       const ahjNearMiss = check.fieldName === "ahj" && raw === "warning" ? ctx.ahjNearMiss : null;
+      // critical.inverter_output warning = the implausible-amps question (#424).
+      const ampsQuestion = raw === "warning" ? implausibleInverterOutput(check, payload) : null;
       const message = qcStatus === "pass"
         ? (check.fieldName === "permitPath" && permitPathStandardReview(ctx)
           ? "Permit path: standard structural review — this jurisdiction files one building application, so there is no path choice to confirm."
@@ -538,13 +559,14 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
             : `${check.ruleName} present.`)
         : standing?.state === "waiting_on_bill" && isBillField(check.fieldName) ? waitingOnBillMessage(check.fieldName, standing.readOnPlan)
           : ahjNearMiss ? ahjNearMissMessage(ctx.ahj, ctx.city, ctx.state, ahjNearMiss)
+          : ampsQuestion != null ? implausibleOutputMessage(ampsQuestion)
             : pvStated && pvKind ? pvOcpdStatedMessage(pvStated, pvKind)
               : pvKind ? pvOcpdMessage(pvKind)
                 : check.message;
       db.run(
         `INSERT INTO qc_results (id, project_id, qc_status, rule_id, rule_name, message, severity, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id(), projectId, qcStatus, check.ruleId, check.ruleName, message, waitingOnBill || ahjNearMiss || qcStatus !== raw ? "warning" : check.severity, createdAt],
+        [id(), projectId, qcStatus, check.ruleId, check.ruleName, message, waitingOnBill || ahjNearMiss || ampsQuestion != null || qcStatus !== raw ? "warning" : check.severity, createdAt],
       );
 
       if (BILL_FIELDS.has(check.fieldName) && qcStatus !== "pass") {
