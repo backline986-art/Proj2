@@ -2107,7 +2107,7 @@
    "idPrefixes": [],
    "kind": "code",
    "lane": "plan",
-   "defaultSeverity": "hold",
+   "defaultSeverity": "warn",
    "cites": [
     {
      "code": "NEC",
@@ -2128,7 +2128,7 @@
    "certaintyRequired": "each input: two independent readers agree (parser value + the sheet-text label read, or + a vision sheet read) AND no sheet states a different value (S2 adds the second half: readInput accepts a parser value when ANY stated value matches) AND a verified/official electrical edition with a recorded effectiveDate on the judging day",
    "certaintyToday": true,
    "slice": 2,
-   "notes": "OWNER 2026-12-03: may hold under a verified/official adopted electrical edition + certain reading. 0 fires / 12 passes on approved. Its one catch (an agency ask) was raised at INSPECTION, not plan review; it also blocked backtest an agency ask on a point no agency raised (unjudged: S2 acceptance judges it). NEC 2023 prints the article (705.12) until necEditions' null busbar120 cell is filled from the 2023 text.",
+   "notes": "OWNER 2026-12-03: may hold under a verified/official adopted electrical edition + certain reading. 0 fires / 12 passes on approved. Its one catch (an agency ask) was raised at INSPECTION, not plan review; it also blocked backtest an agency ask on a point no agency raised (unjudged: S2 acceptance judges it). NEC 2023 prints the article (705.12) until necEditions' null busbar120 cell is filled from the 2023 text. #645 (2026-12-05): WARN ONLY, never a hold: measured false by the reviewer precision audit and the Wave 2 score, 2 of 3 firings false. Raise it back to hold only after its fix lands and a re-measure meets the hold bar (at least 10 firings, at least 80% true and would-hold, none false on approved-first-time plans).",
    "evidence": [
     {
      "check": "city.elec.sizing-busbar-120",
@@ -2149,7 +2149,7 @@
    "idPrefixes": [],
    "kind": "code",
    "lane": "plan",
-   "defaultSeverity": "hold",
+   "defaultSeverity": "warn",
    "cites": [
     {
      "code": "NEC",
@@ -2165,7 +2165,7 @@
    "certaintyRequired": "each input: two independent readers agree (parser value + the sheet-text label read, or + a vision sheet read) AND no sheet states a different value (S2 adds the second half: readInput accepts a parser value when ANY stated value matches)",
    "certaintyToday": true,
    "slice": 2,
-   "notes": "",
+   "notes": "#645 (2026-12-05): WARN ONLY, never a hold: measured false by the reviewer precision audit and the Wave 2 score, 9 of 9 firings false (mixed microinverter sets summed as the largest model, #634). Raise it back to hold only after its fix lands and a re-measure meets the hold bar (at least 10 firings, at least 80% true and would-hold, none false on approved-first-time plans).",
    "evidence": []
   },
   {
@@ -2174,7 +2174,7 @@
    "idPrefixes": [],
    "kind": "code",
    "lane": "plan",
-   "defaultSeverity": "hold",
+   "defaultSeverity": "warn",
    "cites": [
     {
      "code": "NEC",
@@ -2190,7 +2190,7 @@
    "certaintyRequired": "each input: two independent readers agree (parser value + the sheet-text label read, or + a vision sheet read) AND no sheet states a different value (S2 adds the second half: readInput accepts a parser value when ANY stated value matches)",
    "certaintyToday": true,
    "slice": 2,
-   "notes": "",
+   "notes": "#645 (2026-12-05): WARN ONLY, never a hold: measured false by the reviewer precision audit and the Wave 2 score, 2 of 3 firings false, 1 true (#348). Raise it back to hold only after its fix lands and a re-measure meets the hold bar (at least 10 firings, at least 80% true and would-hold, none false on approved-first-time plans).",
    "evidence": []
   },
   {
@@ -2335,7 +2335,7 @@
    "idPrefixes": [],
    "kind": "code",
    "lane": "plan",
-   "defaultSeverity": "hold",
+   "defaultSeverity": "warn",
    "cites": [
     {
      "adoption": "adoptedCodes[] per family: sourceUrl + quote + mandatoryDate (verified, or official from S6)"
@@ -2344,7 +2344,7 @@
    "certaintyRequired": "not weak (every reading of the block agrees) + the cited family's edition verified/official PER FAMILY (not the merged ctx.verified) + recorded mandatoryDate passed on the judging day (#512/#535)",
    "certaintyToday": true,
    "slice": 2,
-   "notes": "#535's rule, routed through decideSeverity in S2 with per-family provenance (critique 10). Older edition warns until its cutoff is on file (#512); holds past a known cutoff. S6/S7 RISK: 6 approved OR jobs fired it on OESC with no OESC cutoff on file; an official OESC mandatory date before their filing would make them holds the agencies did not ask for (replay scenario row).",
+   "notes": "#535's rule, routed through decideSeverity in S2 with per-family provenance (critique 10). Older edition warns until its cutoff is on file (#512); holds past a known cutoff. S6/S7 RISK: 6 approved OR jobs fired it on OESC with no OESC cutoff on file; an official OESC mandatory date before their filing would make them holds the agencies did not ask for (replay scenario row). #645 (2026-12-05): WARN ONLY, never a hold: measured false by the reviewer precision audit and the Wave 2 score, 13 of 19 firings false; the only reviewer check that held approved-first-time jobs (4 of 65: Oregon sets printing OESC 2023, all approved by the agency). Raise it back to hold only after its fix lands and a re-measure meets the hold bar (at least 10 firings, at least 80% true and would-hold, none false on approved-first-time plans).",
    "evidence": [
     {
      "check": "city.code.basis-mismatch",
@@ -2365,7 +2365,7 @@
    "idPrefixes": [],
    "kind": "code",
    "lane": "plan",
-   "defaultSeverity": "hold",
+   "defaultSeverity": "warn",
    "cites": [
     {
      "code": "IRC",
@@ -2389,7 +2389,7 @@
    "certaintyRequired": "required width from a verified/official AHJ or state fireSetbacks/amendment FIELD (a verified edition NAME over a model-default width does not count; a job/a job compared 12in to the model 18in, OR rule not on file) + document-stated width (not a FIRE SETBACK label) + not vision-only",
    "certaintyToday": true,
    "slice": 2,
-   "notes": "Warns on the 2 accurate OR fires: required value is the IRC model default. FIX ACCURACY: it PASSED both rejected asks (an agency ask, an agency ask); a pass needs a measured path, never a setback label. S7 lands fireSetbacks official: re-run a job/a job then (Portland a job also approved 12 in).",
+   "notes": "Warns on the 2 accurate OR fires: required value is the IRC model default. FIX ACCURACY: it PASSED both rejected asks (an agency ask, an agency ask); a pass needs a measured path, never a setback label. S7 lands fireSetbacks official: re-run a job/a job then (Portland a job also approved 12 in). #645 (2026-12-05): WARN ONLY, never a hold: measured false by the reviewer precision audit and the Wave 2 score, 0 of 10 firings true (#637, #614). Raise it back to hold only after its fix lands and a re-measure meets the hold bar (at least 10 firings, at least 80% true and would-hold, none false on approved-first-time plans).",
    "evidence": [
     {
      "check": "city.fire.pathway-below-required",
