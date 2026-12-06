@@ -32,7 +32,9 @@ function land(entry: CodeEdition, state: string, ahj: string, familyModel: CodeF
   return landEdition(entry, { text: `<p>Local code adoptions.</p><p>${entry.quote}</p>`, fetchedAt: "2026-12-04T12:00:00.000Z" }, { state, ahj, familyModel, ownHosts: [], verifiedAuthorityHosts: [] });
 }
 
-const LISTING = "Mesa and Gilbert: 2023 NEC. Chandler: local.";
+// Review round 3 (fail-closed): a listing lands official only with adoption wording in the item, so the
+// fixtures carry "adopted"; a bare "Mesa: 2023 NEC." now lands seeded for every place.
+const LISTING = "Mesa and Gilbert adopted the 2023 NEC. Chandler: local.";
 check("(S1) MUST-EXCLUDE: Chandler does not fit \"Mesa and Gilbert: 2023 NEC. Chandler: local.\" (Helm's case)", () => {
   const l = land(NEC("2023", AZ, LISTING), "AZ", "Chandler");
   assert.equal(l.tier, "seeded", JSON.stringify(l));
@@ -45,7 +47,7 @@ check("(S2) MUST-PASS: Mesa and Gilbert fit that same quote", () => {
   }
 });
 check("(S3) MUST-EXCLUDE / MUST-PASS: a table quote, one place per line: only the line's own place fits", () => {
-  const table = "Mesa | 2023 NEC\nChandler | local code";
+  const table = "Mesa | 2023 NEC | adopted\nChandler | local code";
   assert.equal(land(NEC("2023", AZ, table), "AZ", "Chandler").tier, "seeded");
   assert.equal(land(NEC("2023", AZ, table), "AZ", "Mesa").tier, "official");
 });

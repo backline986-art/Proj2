@@ -267,8 +267,10 @@ export function editionQuoteAffirms(quote: string, entry: EditionNamed & Partial
   for (const { s, i } of sentences) {
     // A BARE ITEM ("2023 NEC.", "Electrical: 2023 NEC.") takes its meaning from the line before it
     // ("The following codes have not been adopted. 2023 NEC.") and the one after it ("Code: 2023 NEC.
-    // Status: Not adopted."): both are judged with it; only the one before can affirm it.
-    const bare = q.slice(s.at, s.end).trim().split(/\s+/).length <= 6;
+    // Status: Not adopted."): both are judged with it; only the one before can affirm it. A short
+    // sentence with its own affirming wording ("The City adopted the 2023 NEC; ...") is not bare.
+    const own = q.slice(s.at, s.end);
+    const bare = wordCount(own) <= 6 && !affirmingWords(own);
     const from = bare && i > 0 ? all[i - 1].at : s.at;
     const to = bare && i + 1 < all.length ? all[i + 1].end : s.end;
     const raw = q.slice(from, to);
@@ -335,7 +337,7 @@ export function editionPageAffirms(pageText: string, quote: string, entry: Editi
     if (first < 0) break;
     const sentence = flat.slice(spans[first].at, spans[last].end).trim();
     // A bare item takes the sentences beside it into the predicate (its bare-item rule).
-    const bare = wordCount(sentence) <= 6;
+    const bare = wordCount(sentence) <= 6 && !affirmingWords(sentence);
     const judged = flat.slice(spans[bare && first > 0 ? first - 1 : first].at, spans[bare && last + 1 < spans.length ? last + 1 : last].end).trim();
     context.push(judged);
     const own = editionQuoteAffirms(judged, entry, asOf);

@@ -91,7 +91,7 @@ await check("(R1) MUST-PASS: a same-host official read of an OLDER edition leave
   const B = "https://www.oldervillezz.gov/building/archive";
   await holdOfficial2023("Olderville", A);
   const q = "The City adopted the 2020 National Electrical Code.";
-  serve(B, `Archive. ${q}`);
+  serve(B, `Electrical permits. ${q}`); // not "Archive.": a label beside the quote that says it is past refuses it (review round 3)
   const e = await research("Olderville", [NEC("2020", B, q)]);
   const held = entryOf("Olderville", "2023");
   assert.equal(held?.officialSource?.host, "www.oldervillezz.gov", `the held NEC 2023 must stay official: ${JSON.stringify(held)}`);
