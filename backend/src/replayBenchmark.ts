@@ -24,6 +24,7 @@
 
 import { isHarnessAbort, looksBotBlocked } from "./runAbort";
 import { loginWasRefused } from "../../portal-bot/src/adapters/loginFlow";
+import { isChallengeBox } from "../../portal-bot/src/requiredEmptyAtSubmit";
 
 /** How well a recorded recipe still replays, worst to best. Index is the score. */
 export const REPLAY_RUNGS = [
@@ -96,6 +97,38 @@ export function mergeStepReport(result: unknown): Record<string, unknown> {
   const stepMsg = (res.steps ?? []).find((st) => st && st.ok === false)?.message ?? "";
   const top = (result ?? {}) as Record<string, unknown>;
   return { ...top, ...merged, message: String(top.message || stepMsg) };
+}
+
+/**
+ * #277 — A BOX ONLY A PERSON TYPES IS NOT A BLANK THE REPLAY FORGOT.
+ *
+ * The replay's required sweep lists every required box still empty, and on a review page that
+ * carries a CAPTCHA it lists the CAPTCHA too ("Type the characters you see in the image above").
+ * Automation never types one (hard rule 1), so it is empty on every filing of that portal and
+ * says nothing about the recipe or the project. Counted as a blank it demoted a clean run to
+ * "replayed with gaps" and topped the production KPI's gap list.
+ *
+ * This is a READER's split only. The adapter's own list (`requiredStillEmpty`) keeps the box, and
+ * the approved final-submit click still refuses on it (requiredEmptyRefusal, #568). The question
+ * "is this a box only a person types" has ONE answer, isChallengeBox, shared with that refusal and
+ * with the review read-back. The box is never dropped silently: it comes back as `personOnly` and
+ * every reader states it (a label match can be wrong, so the words stay visible).
+ */
+export function splitRequiredBlanks(stillEmpty: readonly unknown[] | undefined): { blanks: string[]; personOnly: string[] } {
+  const blanks: string[] = [];
+  const personOnly: string[] = [];
+  for (const raw of stillEmpty ?? []) {
+    const name = String(raw ?? "");
+    (isChallengeBox(name) ? personOnly : blanks).push(name);
+  }
+  return { blanks, personOnly };
+}
+
+/** The verdict's words for those boxes ("" when none). */
+export function personOnlyTail(personOnly: readonly string[]): string {
+  if (!personOnly.length) return "";
+  const names = personOnly.slice(0, 2).map((n) => `"${n.slice(0, 80)}"`).join("; ");
+  return ` — ${personOnly.length} required box(es) only a person types are left for the person at review (${names}); automation never fills them`;
 }
 
 export interface ReplayScore {
@@ -201,7 +234,8 @@ export function scoreReplayOutcome(outcome: ReplayOutcome): ReplayScore {
     };
   }
 
-  const blanks = outcome.requiredStillEmpty ?? [];
+  // #277 — a CAPTCHA box at review is not a blank the replay forgot: see splitRequiredBlanks.
+  const { blanks, personOnly } = splitRequiredBlanks(outcome.requiredStillEmpty);
   const skipped = outcome.skipped ?? [];
   const healed = (outcome.healedSteps ?? []).length;
   // THE ADAPTER'S OWN WARNINGS WERE DECLARED AND THEN IGNORED. `driftWarnings` sat in this
@@ -292,7 +326,7 @@ export function scoreReplayOutcome(outcome: ReplayOutcome): ReplayScore {
       return true;
     });
     const owner = (failedSteps.length || healed || unexplainedBlanks.length) ? "recipe" as const : "data" as const;
-    return { rung: "replayed_with_gaps", index: 3, owner, reason: parts.join("; ") };
+    return { rung: "replayed_with_gaps", index: 3, owner, reason: parts.join("; ") + personOnlyTail(personOnly) };
   }
 
   // A CLEAN RUN CAN STILL BE CARRYING A RE-RECORD SIGNAL, and declassifying those notes must
@@ -302,9 +336,9 @@ export function scoreReplayOutcome(outcome: ReplayOutcome): ReplayScore {
   const paymentTail = stoppedAtPayment
     ? " — STOPPED AT THE PAYMENT PAGE: the filing is staged and a person pays the fee and submits (automation never pays)"
     : "";
-  const agingTail = aging.length
+  const agingTail = (aging.length
     ? ` — note: ${aging.length} step(s) needed a route other than the recorded one (${aging.slice(0, 2).join("; ").slice(0, 120)}); the recipe is worth re-recording`
-    : "";
+    : "") + personOnlyTail(personOnly);
 
   // Clean, but unverified. An unreadable review screen cannot promote a run: "we could not
   // check" must never score the same as "we checked and it was right".
@@ -359,7 +393,7 @@ export interface ReplayRow {
     executed?: number; recorded?: number; reviewFieldsSeen?: number; reviewFieldsConfirmed?: number;
     healed?: number; blanks?: number;
     /** WHICH fields, not just how many — a count sends someone back to the portal to look. */
-    blankNames?: string[]; driftWarnings?: string[]; agingNotes?: string[]; skippedNames?: string[]; unresolvedFields?: string[];
+    blankNames?: string[]; personOnlyNames?: string[]; driftWarnings?: string[]; agingNotes?: string[]; skippedNames?: string[]; unresolvedFields?: string[];
     /** What the LLM gap-fill added, and what it left for lack of a value. */
     gapFill?: unknown;
     /** Values read back from the portal after writing them, and those that would not hold. */
