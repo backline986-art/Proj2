@@ -40,6 +40,7 @@ import { isInformationalPageUrl, isUtilityPlatformUrl, portalHostOf, recipeDisci
 import { parsePortalRequiredUpload, portalRequiredUploadLine, requirementSlots } from "./requirementSlots";
 import { addressDomains, bodyOnlyPointsToAttachment, buildSenderPrefilter, dateInWindow, messagePassesSenderPrefilter, pdfAttachmentText, senderDomainPasses, windowBound, type SenderPrefilter } from "./mboxNotice";
 import { HttpError } from "./httpError";
+import { pickAliasKey, utilityAliasNames } from "./utilityKey";
 import { foreignKnownTenant, knownPowerClerkPortalFor, knownPowerClerkUtility, knownTenantOwner, pacifiCorpBrand, provablyDifferentUtility, sameUtilityEntity, utilityIdentityOf, type UtilityIdentity } from "./utilityIdentity";
 import { SECRET_DIGIT_CLASS, SECRET_SEPARATOR_DASHES, SECRET_SEPARATOR_INVISIBLE } from "../../shared/src/portalSafety";
 import { addAuditLog } from "./audit";
@@ -99,6 +100,23 @@ function profileKey(input: { state?: string; ahj?: string; utility?: string }): 
 
 export function knowledgeProfileKey(input: { state?: string; ahj?: string; utility?: string }): string {
   return profileKey(input);
+}
+
+/**
+ * THIS UTILITY'S OWN KB ROW (utility-wide: no AHJ) in this state, under ANY of its spellings (#647):
+ * the alias group's state-pinned keys (utilityAliasNames — data, state-scoped), a row a person
+ * verified first, then the job's own spelling's, then a sibling's (pickAliasKey, the one rule the
+ * filing lookups use too). With no alias group this is exactly the job's own key. Read-only.
+ */
+export function utilityKnowledgeRow(db: AppDb, state: string | undefined, utility: string | undefined): Row | null {
+  const names = utilityAliasNames(state, utility);
+  if (!names.length) return null;
+  const keys = [...new Set(names.map((n) => profileKey({ state, ahj: "", utility: n })))];
+  const rows = keys.length < 2
+    ? [db.get<Row>("SELECT * FROM permit_utility_knowledge WHERE profile_key = ?", [keys[0]])].filter((r): r is Row => Boolean(r))
+    : db.query<Row>(`SELECT * FROM permit_utility_knowledge WHERE profile_key IN (${keys.map(() => "?").join(", ")})`, keys);
+  const key = pickAliasKey(keys, rows.map((r) => ({ key: text(r.profile_key), verified: isVerifiedKnowledge(r) })));
+  return rows.find((r) => text(r.profile_key) === key) ?? null;
 }
 
 // A CREDENTIAL TYPED INTO A SHARED TABLE REACHES EVERY TENANT, AND THEN THE MODEL.
@@ -3584,10 +3602,15 @@ function findKnowledgeByName(
   const wanted = clean(value);
   if (!wanted) return null;
   const stateNorm = normalize(state || "");
-  // 1) Exact profile_key candidates (cheap, precise).
+  // 1) Exact profile_key candidates (cheap, precise). A utility's state-pinned row is read under every
+  //    spelling of its alias group (#647: a person-verified row under one spelling is found under both).
+  if (kind === "utility") {
+    const own = utilityKnowledgeRow(db, state, wanted);
+    if (own) return withoutInformationalPortal(mapKnowledge(own));
+  }
   const exactKeys =
     kind === "utility"
-      ? [profileKey({ state, utility: wanted }), profileKey({ utility: wanted })]
+      ? [profileKey({ utility: wanted })]
       : [profileKey({ state, ahj: wanted }), profileKey({ ahj: wanted })];
   for (const key of exactKeys) {
     const row = db.get<Row>("SELECT * FROM permit_utility_knowledge WHERE profile_key = ?", [key]);
