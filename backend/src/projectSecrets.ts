@@ -126,7 +126,9 @@ export function savedKnownSecrets(project: SecretSource | null | undefined): Kno
  *  project's stored texts (projectKnownSecretsById, the model door) — do not read them again. */
 /** `db`: the database the record's stored texts and readings are read from (default the process's own,
  *  llmCallStoreDb). `strict`: a failed read of the readings throws instead of adding none, for a caller
- *  that fails closed (projectKnownSecretsById, the model door's context read). */
+ *  that fails closed on a throw (projectKnownSecretsById). Never at the model door's context read
+ *  (modelPayloadScan.contextKnownSecrets): its catch keeps what it holds, so a throw there would drop
+ *  the project's other values too (#641 re-review). */
 export type KnownSecretOpts = { texts?: readonly unknown[]; stored?: boolean; db?: AppDb | null; strict?: boolean };
 
 /** THE ACCOUNT / METER READINGS THE DOCUMENTS DISAGREED ON (billFieldReadings, #423), as known values
