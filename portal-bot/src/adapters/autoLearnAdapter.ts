@@ -13103,10 +13103,12 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       // #139 — NO MATCH, AFTER THE WHOLE ADDRESS AND ITS CORE. The job's own address (or any box the
       // page requires) is never left to the advance: the portal's own manual-entry door, once, or a
       // NAMED stop on this page — never the same search again, never the page_repeat_stop guard.
-      // #385 — A PICK THE BOX DID NOT KEEP is the same stop on such a box: "not held" was a soft miss
-      // the walk advanced past, and the page's Next posted whatever the widget kept (a neighbour's
-      // record, or free text). No manual-entry door for it: the list DID offer the job's address.
-      if (out.outcome === "not_held") {
+      // #385 — A PICK A SELECT-REPLACEMENT BOX DID NOT KEEP is the same stop on such a box: "not held"
+      // was a soft miss the walk advanced past, and the page's Next posted whatever the widget kept in
+      // its hidden select (a neighbour's record, or free text). No manual-entry door for it: the list
+      // DID offer the job's address. A PLAIN box keeps its soft miss (its words were emptied with it;
+      // a widget that reads empty by design is still answered — widgetCorpus react-select).
+      if (out.outcome === "not_held" && out.pairedSelect) {
         const required = !!field.required || /\*/.test(String(field.label ?? "")) || out.pairedSelect?.required === true;
         if ((mode === "site" || required) && !this.typeaheadNoMatchStop) this.typeaheadNoMatchStop = { line, label };
       }
@@ -15330,10 +15332,11 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             const line = typeaheadFailureLine(a.label, again);
             if (line && !this.typeaheadMisses.includes(line)) this.typeaheadMisses.push(line);
             if (again.outcome === "ask" && !this.typeaheadQuestion) this.typeaheadQuestion = line;
-            // #385: the re-pick of the job's own address, or of a required box, that found nothing or
-            // was not kept ends the page named (typeaheadNoMatchResult, asked before the page is left).
-            if ((again.outcome === "not_held" || again.outcome === "no_match" || again.outcome === "no_suggestions")
-              && (mode === "site" || a.required || again.pairedSelect?.required === true) && !this.typeaheadNoMatchStop) {
+            // #385: the re-pick of a select-replacement box (the job's own address, or a required box)
+            // that found nothing or was not kept ends the page named (typeaheadNoMatchResult, asked
+            // before the page is left).
+            if (again.pairedSelect && (again.outcome === "not_held" || again.outcome === "no_match" || again.outcome === "no_suggestions")
+              && (mode === "site" || a.required || again.pairedSelect.required === true) && !this.typeaheadNoMatchStop) {
               this.typeaheadNoMatchStop = { line, label: a.label };
             }
           } else {
