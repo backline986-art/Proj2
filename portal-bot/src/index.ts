@@ -348,8 +348,9 @@ interface StageOptions {
 // Headed, guided-manual staging leaves the browser OPEN at the review screen so the human
 // can verify every field and click Submit themselves — closing it (as the old code always
 // did) destroyed the very window they were meant to submit in. We track each left-open
-// adapter by its per-client userDataDir so the NEXT stage for the same client+portal closes
-// the prior window first, releasing the profile lock and preventing orphan browsers.
+// adapter by its userDataDir — one per client + portal (backend portalProfileDir.ts, #375) — so the
+// NEXT stage of the same filing on that portal closes the prior window first, releasing the profile
+// lock and preventing orphan browsers; a run on another portal has its own directory and never waits.
 const openStagingAdapters = new Map<string, import("./adapter").PortalAdapter>();
 // #281 — WHOSE window each one is, and the account lease it still holds. A window a person is in
 // is the same portal session as the run that opened it, so the run's login lease (accountLease.ts)
@@ -560,27 +561,61 @@ async function closePriorStagingBrowser(userDataDir: string | undefined): Promis
   try { await prior.close(); } catch { /* best effort — the human may have closed it already */ }
 }
 
-// Close the left-open review browsers belonging to ONE track of a client's profile root —
-// used when the operator finishes reviewing/patching a recording (recipe "finish"
-// endpoint, mark-submitted). Scoped to the track's possible profile subdirs because the
-// self-seed learner tracks under <clientId>/utility|AHJ while replay/hand-coded staging
-// tracks under <clientId>/<portal_profiles type> — and a client can have BOTH tracks'
-// review browsers open at once: marking the NEM track submitted must not destroy the
-// permit track's in-progress review session (or vice versa). Safe if already closed.
-export async function closeStagingBrowsersForTrack(
-  clientRoot: string | undefined,
-  scope: "utility" | "ahj",
-): Promise<number> {
-  if (!clientRoot) return 0;
-  // "mock" appears in both lists: it's the portal_profiles fallback dir used only in
-  // offline dev, where collateral closing is harmless.
-  const subdirs = scope === "utility"
-    ? ["utility", "powerclerk_pge", "mock"]
-    : ["AHJ", "accela_oregon", "mock"];
+// WHICH LEFT-OPEN WINDOWS A "DONE" DOOR CLOSES (#375). Profiles are per portal now
+// (<client>/<AHJ|utility>/<portal key>), so one client can have windows open on several portals of one
+// scope at once, and a stage and a correction reopen of one portal share a directory. Selection is by
+// the window's OWNER ("<project>|<filing>", or "reopen:<application>|<scope>"), never by directory alone:
+//   - mark-submitted for project P, track T closes P's own windows in T's scope — never another
+//     project's, never a correction reopen's;
+//   - recipe finish closes only the window(s) on that recipe's portal directory (computed by the
+//     backend's one function), never a correction reopen's.
+// Closing is narrowed, never widened: a window a person has open on another portal or for another
+// project is theirs. Pure, so the choice is unit-tested without a browser.
+export type StagingWindowClose =
+  | { kind: "project"; clientRoot: string; scope: "utility" | "ahj"; projectId: string }
+  | { kind: "portal"; dirs: string[] };
+
+/** The profile subdirectories of a client root that hold one scope's stage windows: the per-portal
+ *  scope directory, and the pre-#375 portal_profiles-type directories a hand-coded run may still use. */
+function scopeSubdirs(scope: "utility" | "ahj"): string[] {
+  return scope === "utility" ? ["utility", "powerclerk_pge", "mock"] : ["AHJ", "accela_oregon", "mock"];
+}
+function ownerProject(owner: string): string {
+  const i = owner.indexOf("|");
+  return i < 0 ? "" : owner.slice(0, i);
+}
+const isReopenOwner = (owner: string): boolean => owner.startsWith("reopen:");
+
+export function stagingWindowsToClose(
+  open: ReadonlyArray<{ dir: string; owner: string }>,
+  rule: StagingWindowClose,
+): string[] {
+  const norm = (p: string) => path.resolve(p).toLowerCase();
+  if (rule.kind === "portal") {
+    const wanted = new Set(rule.dirs.filter(Boolean).map(norm));
+    return open.filter((w) => wanted.has(norm(w.dir)) && !isReopenOwner(w.owner)).map((w) => w.dir);
+  }
+  if (!rule.clientRoot || !rule.projectId) return [];
+  const roots = scopeSubdirs(rule.scope).map((sub) => norm(path.join(rule.clientRoot, sub)));
+  return open
+    .filter((w) => {
+      const d = norm(w.dir);
+      if (!roots.some((r) => d === r || d.startsWith(r + path.sep))) return false;
+      return !isReopenOwner(w.owner) && ownerProject(w.owner) === rule.projectId;
+    })
+    .map((w) => w.dir);
+}
+
+/** Close the left-open review windows a "done" door owns (see stagingWindowsToClose). Safe if already
+ *  closed. Returns how many it closed. */
+export async function closeStagingBrowsers(rule: StagingWindowClose): Promise<number> {
+  const open = [...openStagingAdapters.keys()].map((dir) => ({ dir, owner: openWindowOwners.get(dir) ?? "" }));
   let closed = 0;
-  for (const [dir, adapter] of [...openStagingAdapters]) {
-    if (!subdirs.some((sub) => dir === path.join(clientRoot, sub) || dir.startsWith(path.join(clientRoot, sub) + path.sep))) continue;
+  for (const dir of stagingWindowsToClose(open, rule)) {
+    const adapter = openStagingAdapters.get(dir);
+    if (!adapter) continue;
     forgetOpenWindow(dir);
+    clearReviewOpen(dir);
     try { await adapter.close(); } catch { /* best effort — the human may have closed it already */ }
     closed++;
   }

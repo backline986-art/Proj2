@@ -217,6 +217,8 @@ import { resolveListenHost } from "./listenHost";
 import { disableConsoleQuickEdit } from "./consoleQuickEdit";
 import { projectClassHoldReason } from "./projectClassHold";
 import { rejectionReasons, sideForTrack } from "./rejectionReasons";
+import { markSubmittedCloseRule, recipeFinishCloseRule } from "./reviewBrowserClose";
+import type { StagingWindowClose } from "../../portal-bot/src/index";
 
 // First thing, before the first log line: a click in this window must never freeze the
 // server (#360). Runs only when stdout is a real Windows console; see consoleQuickEdit.ts.
@@ -2693,16 +2695,17 @@ app.put("/api/portal-recipes/:id/steps", (req, res) => {
   });
   res.json(saved);
 });
-// Close the review browsers for one client + track. Fire-and-forget (a wedged Chromium
-// shutdown must never hang the operator's HTTP response), sanitized clientId (a raw
-// "../.." from the request body would otherwise prefix-match EVERY tracked browser and
-// close all clients' in-progress review sessions), verified against the clients table.
-function closeReviewBrowsers(clientId: string, scope: "utility" | "ahj"): void {
+// Close the review browsers a "done" door owns (#375: per portal and per project, never a correction
+// reopen's — reviewBrowserClose.ts builds the request, portal-bot stagingWindowsToClose selects).
+// Fire-and-forget (a wedged Chromium shutdown must never hang the operator's HTTP response),
+// sanitized clientId (a raw "../.." from the request body would otherwise reach outside the client's
+// own profiles), verified against the clients table.
+function closeReviewBrowsers(clientId: string, rule: (profileBase: string, safeClientId: string) => StagingWindowClose): void {
   const safeClientId = clientId.replace(/[^A-Za-z0-9_-]/g, "");
   if (!safeClientId || !db.get("SELECT id FROM clients WHERE id = ?", [safeClientId])) return;
-  const profileBase = portalProfilesDir();
+  const request = rule(portalProfilesDir(), safeClientId);
   void import("../../portal-bot/src/index")
-    .then(({ closeStagingBrowsersForTrack }) => closeStagingBrowsersForTrack(path.join(profileBase, safeClientId), scope))
+    .then(({ closeStagingBrowsers }) => closeStagingBrowsers(request))
     .catch(() => { /* browser close is best-effort — it may already be closed */ });
 }
 
@@ -2712,7 +2715,7 @@ app.post("/api/portal-recipes/:id/finish", asyncHandler(async (req, res) => {
   const finishedBy = staffActorName(req, req.body?.finishedBy, "") || undefined;
   const recipe = finishPortalRecipe(db, String(req.params.id), finishedBy);
   const clientId = req.body?.clientId ? String(req.body.clientId) : "";
-  if (clientId) closeReviewBrowsers(clientId, recipe.scopeType === "utility" ? "utility" : "ahj");
+  if (clientId) closeReviewBrowsers(clientId, (base, client) => recipeFinishCloseRule(base, client, recipe));
   addAuditLog(db, null, "human", finishedBy || "operator", "portal_recipe.finished", { recipeId: recipe.id, profileKey: recipe.profileKey });
   res.json(recipe);
 }));
@@ -5305,7 +5308,7 @@ app.post("/api/projects/:id/submittal-tracks/:type/mark-submitted", asyncHandler
     if (detail.project.clientId) {
       // Track-scoped close: marking the NEM track submitted must not destroy the permit
       // track's still-open review browser (or vice versa). Fire-and-forget.
-      closeReviewBrowsers(detail.project.clientId, type === "nem" ? "utility" : "ahj");
+      closeReviewBrowsers(detail.project.clientId, (base, client) => markSubmittedCloseRule(base, client, detail.project.id, type));
     }
   } catch { /* promotion/close are best-effort — marking submitted must never fail on them */ }
   res.status(201).json({ ok: true, tracks: getSubmittalTracks(db, getProjectDetail(db, String(req.params.id)).project) });
