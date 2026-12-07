@@ -513,7 +513,7 @@ let candidate1a: InfoPageCandidateCapture | undefined;
     && evidence.forms.every((f) => f.fields.every((x) => x.length === 3)), JSON.stringify(evidence ? { ...evidence, text: evidence.text.slice(0, 120) } : null));
   check("[1a] a masked screenshot was taken before the click", !!c?.screenshotBase64 && c.screenshotBase64.length > 1000, String(c?.screenshotBase64?.length ?? 0));
   check("[1a] a clean run's card carries no history stamp, and the message no history line",
-    !!c && c.capturedWithHistory !== true && !/THIS project already made progress/.test(w.message), `stamp=${c?.capturedWithHistory} message=${w.message}`);
+    !!c && c.capturedWithHistory !== true && !/THIS project's track on this portal is already filed/.test(w.message), `stamp=${c?.capturedWithHistory} message=${w.message}`);
 }
 
 // ===========================================================================================
@@ -533,7 +533,7 @@ console.log("\n[1h] #366: the same page on a project with history: held, the car
     !!c && !!c.observed && !!c.screenshotBase64 && c.screenshotBase64.length > 1000, JSON.stringify(c ? { observed: !!c.observed, shot: c.screenshotBase64?.length ?? 0 } : null));
   check("[1h] the card carries the history stamp (the person verifying it is warned)", !!c && c.capturedWithHistory === true, String(c?.capturedWithHistory));
   check("[1h] the message says this project still stops at the verified page (never 'after that, runs pass it')",
-    w.stopReason === "backstop_abort" && /THIS project already made progress on this portal/.test(w.message) && !/after that, runs pass it/.test(w.message), w.message);
+    w.stopReason === "backstop_abort" && /THIS project's track on this portal is already filed/.test(w.message) && !/after that, runs pass it/.test(w.message), w.message);
 }
 console.log("\n[1u] #366: no reading at all (the fail-closed stand-in): held, and no card");
 {
@@ -541,7 +541,7 @@ console.log("\n[1u] #366: no reading at all (the fail-closed stand-in): held, an
   const posted = w.hits.some((h) => h.method === "POST" && h.url.startsWith("/post/sg"));
   check("[1u] the Next's POST was HELD (never reached the server)", !posted, JSON.stringify(w.hits.map((h) => `${h.method} ${h.url}`)));
   check("[1u] no card: an unknown reading records no evidence and claims no history",
-    !w.candidate && !/THIS project already made progress/.test(w.message), JSON.stringify({ candidate: !!w.candidate, message: w.message }));
+    !w.candidate && !/THIS project's track on this portal is already filed/.test(w.message), JSON.stringify({ candidate: !!w.candidate, message: w.message }));
 }
 
 // ===========================================================================================

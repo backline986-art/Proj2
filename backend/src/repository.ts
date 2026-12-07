@@ -12278,19 +12278,9 @@ export async function prepareSubmission(
           if (!entryUrl) return null;
           const side = recipe.scopeType === "utility" || track === "nem" ? "utility" : "ahj";
           const verifiedAuthorityHosts = side === "ahj" && stagedProject.state && stagedProject.ahj ? personVerifiedAuthorityHosts(db, stagedProject.state, stagedProject.ahj) : [];
-          // A RE-STAGE (replay only — it only restricts): the project-wide reading skips this project's
-          // FAILED portal runs, but an earlier staging / replay run of this project on this side that
-          // recorded no filing may have left the portal session past the entry (an automatic pass it
-          // made included). Every one refuses, whatever its age; this run's own row does not count.
-          const ownEarlierRuns = ((): string[] => {
-            try {
-              const nem = side === "utility";
-              const n = db.query<{ permit_type: string | null; status: string | null; confirmation_number: string | null }>(
-                "SELECT permit_type, status, confirmation_number FROM portal_runs WHERE project_id = ? AND id != ?", [projectId, runId])
-                .filter((r) => (String(r.permit_type ?? "") === "nem") === nem && !String(r.confirmation_number ?? "").trim() && String(r.status ?? "") !== "submitted").length;
-              return n ? [`an earlier staging or replay run of this project on this side recorded no filing (${n}) — the portal session it left may already be past the entry`] : [];
-            } catch { return ["this project's earlier staging runs could not be read"]; }
-          })();
+          // #682 (owner ruling 2026-12-07): an earlier staging or replay run of this project that filed
+          // nothing no longer refuses — only a filing locks the job out (infoPageAutoPassPriorProgress,
+          // the one reading). A run in flight beside this one is refused at the Stage door already.
           return {
             verifiedAuthorityHosts,
             entryUrls: [entryUrl],
@@ -12299,7 +12289,7 @@ export async function prepareSubmission(
             // gets no automatic pass at all (below).
             priorInARow: 0,
             priorPassed: [],
-            priorProgress: [...infoPageAutoPassPriorProgress(db, projectId, entryUrl, side), ...ownEarlierRuns],
+            priorProgress: infoPageAutoPassPriorProgress(db, projectId, entryUrl, side),
             proofValues: infoPageProofValuesFor(db, projectId, stagedProject, (p) => resolveRecipeFieldValues(db, p, identityPortal, track ?? null)),
             reserve: (rec) => {
               let why: string[];

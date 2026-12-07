@@ -8326,17 +8326,16 @@ export class AutoLearnAdapter extends BasePortalAdapter {
                 : this.infoPageCandidateWithHistory
                   // #366: an unknown never reads as reassurance — this project's own next run is held
                   // at the verified page until a person allows it once more.
-                  ? `HELD AT AN INFORMATION PAGE NO PERSON HAS VERIFIED: ${held} A person can mark this exact page once (project → Portal runs → Information page to verify); other projects' runs then pass it. THIS project already made progress on this portal, so its next run still stops at the verified page: a person who checked its application may be able to allow it once more (project → Portal runs; the card says whether), or the page is done by hand.`
+                  ? `HELD AT AN INFORMATION PAGE NO PERSON HAS VERIFIED: ${held} A person can mark this exact page once (project → Portal runs → Information page to verify); other projects' runs then pass it. THIS project's track on this portal is already filed, so its next run still stops at the verified page: a filed track is never passed or staged again; the page is done by hand.`
                   : `HELD AT AN INFORMATION PAGE NO PERSON HAS VERIFIED: ${held} A person can mark this exact page once (project → Portal runs → Information page to verify); after that, runs pass it — only this page, and only before anything is entered on the run.`, null, pageCount, portalNotices),
               stopReason: "backstop_abort",
             };
           }
-          // A VERIFIED PAGE HELD BECAUSE THIS PROJECT ALREADY MADE PROGRESS ON THIS PORTAL (round 2: a
-          // pass admits at most once per project). The hold is main's; the message says what a person
-          // can do about it.
+          // A VERIFIED PAGE HELD BECAUSE THIS PROJECT'S TRACK ON THIS PORTAL IS ALREADY FILED (#682: only a
+          // filing locks a job out). The hold is main's; the message says what a person can do about it.
           if (this.infoPageHeldVerified.length) {
             return {
-              ...fail(steps, this.portalName, `HELD AT A VERIFIED INFORMATION PAGE: ${describeBackstopAbort(stopping[0])}. ${backstopSentLine(stopping[0])} The page is one a person verified, but this project already made progress on this portal (an earlier run passed this page, may have entered data, reached review, or a number, draft or filing is on record), so automation does not pass it again. Check this project's application on the portal; a person can then allow the pass once more for this project (project → Portal runs).`, null, pageCount, portalNotices),
+              ...fail(steps, this.portalName, `HELD AT A VERIFIED INFORMATION PAGE: ${describeBackstopAbort(stopping[0])}. ${backstopSentLine(stopping[0])} The page is one a person verified, but this project's track on this portal is already filed (a recorded submit, a confirmation or record number, or an application waiting on payment), so automation does not pass it again: a filed track is never staged again. Check this project's filing on the portal.`, null, pageCount, portalNotices),
               stopReason: "backstop_abort",
             };
           }

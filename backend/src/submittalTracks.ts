@@ -807,6 +807,49 @@ export function trackSubmittedSentence(e: TrackSubmittedEvidence): string {
     + "Withdraw the existing filing first if it needs to be replaced.";
 }
 
+/**
+ * #682 (owner ruling 2026-12-07: "We should only have this issue if it's submitted so it doesn't do it
+ * again"; "drafts don't matter") — IS A TRACK OF THIS SIDE FILED ON ITS PORTAL? The ONE track answer
+ * the information-page passes ask before a run of this project goes through a verified page (backend
+ * infoPages.infoPageFiledOnPortalReasons: the learn's hand-out, the automatic pass of a learn AND of a
+ * replay, and the admission). Each sentence is one filing on record; empty = nothing filed. An earlier
+ * UNFINISHED run (a stopped learn, a passed information page, an open or staged draft, a paused or
+ * interrupted stage) is never a reason here.
+ *
+ *   - a filing on record for a track of this side (trackSubmittedAndTracked, the Stage door's own
+ *     predicate: a person's recorded submit, automation's final-submit click, a two-stage filing's
+ *     application, a fee stop after the approved click). Side "utility" = the NEM track; side "ahj" =
+ *     every other track, plus every permit type this project's submissions or runs carry that no
+ *     track names (an unknown tag still counts: a filing is never missed because its tag is new);
+ *   - HELD: an application of this side waiting on payment (a submission or a run at
+ *     awaiting_payment; the Stage door refuses it too, it sits on the portal at its pay step).
+ *     #410's person-set "do not stage again" hold is not on main; when it lands, its
+ *     trackStagingRefusal belongs here, in this one place.
+ * A read error THROWS (the caller refuses: an unknown never reassures). A read: writes nothing.
+ */
+export function sideFiledOnPortal(db: AppDb, projectId: string, side: "ahj" | "utility"): string[] {
+  const out = new Set<string>();
+  const nem = side === "utility";
+  const onSide = (permitType: unknown): boolean => (s(permitType) === "nem") === nem;
+  const tracks = new Set<string>(SUBMITTAL_TRACK_TYPES.filter((t) => (t === "nem") === nem));
+  const known = new Set(Array.from(tracks).flatMap((t) => trackPermitTypes(t as SubmittalTrackType)));
+  for (const r of db.query<Row>(
+    "SELECT permit_type FROM submissions WHERE project_id = ? UNION SELECT permit_type FROM portal_runs WHERE project_id = ?",
+    [projectId, projectId])) {
+    if (onSide(r.permit_type) && !known.has(s(r.permit_type))) tracks.add(s(r.permit_type));
+  }
+  for (const t of tracks) {
+    const e = trackSubmittedAndTracked(db, projectId, t as SubmittalTrackType);
+    if (e) out.add(trackSubmittedSentence(e));
+  }
+  for (const r of db.query<Row>(
+    "SELECT permit_type FROM submissions WHERE project_id = ? AND status = 'awaiting_payment' UNION ALL SELECT permit_type FROM portal_runs WHERE project_id = ? AND status = 'awaiting_payment'",
+    [projectId, projectId])) {
+    if (onSide(r.permit_type)) { out.add(`The ${s(r.permit_type) || "permit"} track's application is waiting on payment on the portal; it is never staged again.`); break; }
+  }
+  return Array.from(out);
+}
+
 /** Does this track have a TRACKED filing — its own tagged target, or pool targets it draws on?
  *  (A required track with none is unknown, not "in review": nobody has told us it was filed.) */
 export function trackHasFiling(db: AppDb, projectId: string, track: SubmittalTrackType, required: readonly SubmittalTrackType[]): boolean {

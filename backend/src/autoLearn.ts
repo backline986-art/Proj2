@@ -1470,7 +1470,7 @@ async function autoLearnPortalInner(
     if (!infoPageProjectRow) why = ["the use could not be reserved (no project row)"];
     else {
       // B2: the page's switch key, as the backstop read it at the admission, rides on the use row.
-      try { why = reserveInfoPagePassUse(db, projectId, "", scopeType, { ...use, switchKey: String(p?.switchKey ?? "") }); }
+      try { why = reserveInfoPagePassUse(db, projectId, "", scopeType, { ...use, switchKey: String(p?.switchKey ?? "") }, { ownRunId: String(input.runId ?? "") }); }
       catch (err) { why = [`the use could not be reserved (${err instanceof Error ? err.message.slice(0, 80) : String(err).slice(0, 80)})`]; }
     }
     if (why.length) infoPageCall.reserveRefused.push(...why.slice(0, 3));
@@ -1940,7 +1940,7 @@ async function autoLearnPortalInner(
       }
     }
     if (Array.isArray(learn.infoPageHeldVerified) && learn.infoPageHeldVerified.length) {
-      infoPageLine += " Held at a verified information page because this project already made progress on this portal; a person who has checked the application can allow it once more (project → Portal runs).";
+      infoPageLine += " Held at a verified information page because this project's track on this portal is already filed (a recorded submit, a confirmation or record number, or an application waiting on payment): a filed track is never passed or staged again.";
     }
     // ROUND 5: held at a verified page's click because its use could not be RESERVED at the admission
     // (the verification expired while the run was in flight, it was withdrawn, or the ledger failed).

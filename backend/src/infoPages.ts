@@ -48,6 +48,7 @@ import { addAuditLog } from "./audit";
 import { HttpError } from "./httpError";
 import { id as newId } from "./ids";
 import { nowIso } from "./time";
+import { sideFiledOnPortal } from "./submittalTracks";
 import {
   INFO_PAGE_IDENTITY_VERSION, infoPageAfterClickAckWording, infoPageJobValues, infoPagePassExpiryRefusals, infoPageProjectValueRefusals, infoPageRequestRefusals, infoPageShapeRefusals, infoPageVerifyWarnings,
   verifiedInfoPageFromCandidate,
@@ -607,175 +608,102 @@ const INFO_PAGE_TRACKED_UNREADABLE = "this project's tracked filings could not b
 const INFO_PAGE_PROGRESS_UNREADABLE = "this project's progress on this portal could not be read";
 
 interface PriorProgressReasons {
-  /** Never lifted by an allowance: a filing, a number, a draft, a stage that reached review, paused
-   *  or was interrupted. */
+  /** What locks this project out of passing an information page on this side: a FILING ON RECORD
+   *  (#682). Never lifted by an allowance. */
   hard: string[];
-  /** This project's earlier LEARNS on this side, after the latest allowance: lifted by a person's
-   *  "Allow once more for this project". */
+  /** Kept for the card's shape. Always empty since #682: an earlier learn, pass or draft of this
+   *  project no longer stands in the way, so there is nothing for "Allow once more" to lift. */
   learn: string[];
 }
 
 /**
- * WHY THIS PROJECT HAS ALREADY MADE PROGRESS ON THIS SIDE (critique [1]; round 2: fail closed). The
- * portal session and its server-side interview survive between runs (a persistent per-client
- * profile), so a page a person verified at the START of the interview could be shown again at a
- * later server position where its Next files.
+ * #682 (OWNER RULING 2026-12-07: "We need to be able to click submit for another job if it wasn't
+ * finished. We should only have this issue if it's submitted so it doesn't do it again"; "drafts
+ * don't matter") — IS THIS PROJECT'S TRACK ON THIS PORTAL FILED? The ONE reading every information-page
+ * door asks: the learn's hand-out of a person's verified pages (infoPagePriorProgress), the automatic
+ * pass of a learn and of a staging replay (infoPageAutoPassPriorProgress), the admission of a person's
+ * verified page (reserveInfoPagePassUse) and the project's card (listInfoPageProjectState). Each
+ * sentence is a reason; empty = the run passes a verified information page as any project's would.
  *
- * HARD (a person can never lift these here — the page is then done by hand for this project):
- *   - a tracked application or permit number of this project (trackedNumberHardReason, #365). A
- *     number of the OTHER side is skipped only on POSITIVE, HOST-LEVEL evidence that it was filed
- *     elsewhere: a NEM number when this utility's own records (KB rows of any confidence, its
- *     complete recipes) name a portal and every one is a utility interconnection platform host (PowerClerk
- *     and kin, a utility's own domain — never a city's permit portal, never a Salesforce site,
- *     whatever its label or path), and its filing lookup names no other (the lookup never vouches
- *     alone); a permit number when every portal in question is such a platform host (permits are
- *     never filed there). A row on the columns' defaults or with contradictory columns, a number
- *     recorded on this very host, a NEM row that kept a URL off the platform, a utility that names
- *     any other portal or none, or no portal given: it counts, as main counts it. Asked again at the
- *     admission on the page the request actually leaves from (reserveInfoPagePassUse);
- *   - a submission on this side in any status but "failed" (staged, awaiting a person, paused,
- *     submitted, approved, issued — and any status not known here);
- *   - a portal run on this side with a confirmation number, or in any status but queued / running
- *     (this stage's own row) / failed (interrupted, paused for a person, awaiting a submit or a
- *     resubmit, submitted — and any status not known here);
- *   - a draft recorded on this side (portal.draft_created);
- *   - a staging or autopilot job of this project interrupted mid-flight (side unknown: both).
- * LEARN (after the latest allowance on this side; lifted by the next one):
- *   - an earlier admitted pass (ACT_PASSED) — so a pass admits AT MOST ONCE per project and side;
- *   - an earlier learn that did not end clean (ACT_LEARN_STARTED with no ACT_LEARN_CLEAN): it may
- *     have entered data, it reached review, it paused, it threw, or it was cut off;
- *   - an earlier learn's own outcome on record: reached review (auto_learned_trusted / _draft),
- *     paused, continued a draft, filled fields without reaching review, a replay self-test, a
- *     person's fix captured mid-learn.
- * A read error is a hard reason: an unknown never reassures.
+ * A reason (each one a filing, or a record of one):
+ *   - a track of this side filed or held on record (submittalTracks.sideFiledOnPortal — the Stage
+ *     door's own trackSubmittedAndTracked, plus an application waiting on payment);
+ *   - a tracked application or permit number of this project (trackedNumberHardReason, #365 — a
+ *     record number; the other side's number is skipped only on positive evidence it was filed
+ *     elsewhere);
+ *   - a confirmation number recorded on a submission or a portal run of this side.
+ * NOT a reason any more (they locked a job out after one interrupted run, 2026-12-07): an earlier
+ * learn that did not end clean, an earlier admitted pass, a staged / paused / interrupted run, a draft
+ * on record. The next run starts the application anew (the entry pass never picks "Resume" or a
+ * draft); the final submit still goes only through the one gate, and the network backstop still
+ * blocks every request that is not a verified page's on a run that has entered nothing.
+ * A read error is a reason (an unknown never reassures).
  */
-export function infoPagePriorProgressReasons(db: AppDb, projectId: string, scopeType: Side, portalUrls: ReadonlyArray<string>): PriorProgressReasons {
-  return priorProgressReasonsOf(db, projectId, scopeType, portalUrls, "with-allowance");
-}
-
-/** The one reading behind infoPagePriorProgressReasons (a person's allowance lifts the LEARN reasons)
- *  and infoPageAutoPassPriorProgress (#279 round 3, D: the automatic pass reads every learn reason,
- *  WITHOUT the allowance — a person allowed one verified page, never automatic passes). */
-function priorProgressReasonsOf(db: AppDb, projectId: string, scopeType: Side, portalUrls: ReadonlyArray<string>, allowance: "with-allowance" | "ignore-allowance"): PriorProgressReasons {
-  const hard: string[] = [];
-  const learn: string[] = [];
+export function infoPageFiledOnPortalReasons(db: AppDb, projectId: string, scopeType: Side, portalUrls: ReadonlyArray<string>): string[] {
+  const out: string[] = [];
   const side: Side = scopeType === "utility" ? "utility" : "ahj";
   const nem = side === "utility";
   try {
     const tracked = trackedNumberHardReason(db, projectId, side, portalUrls);
-    if (tracked) hard.push(tracked);
-    for (const x of db.query<Row>("SELECT permit_type, status, application_number, permit_number, confirmation_number FROM submissions WHERE project_id = ?", [projectId])) {
-      if ((s(x.permit_type) === "nem") !== nem) continue;
-      const numbered = !!(s(x.application_number).trim() || s(x.permit_number).trim() || s(x.confirmation_number).trim());
-      if (s(x.status) !== "failed" || numbered) { hard.push(`a submission on this side is ${s(x.status) || "of unknown status"}${numbered ? " with a number" : ""}`); break; }
-    }
-    for (const x of db.query<Row>("SELECT permit_type, status, confirmation_number FROM portal_runs WHERE project_id = ?", [projectId])) {
-      if ((s(x.permit_type) === "nem") !== nem) continue;
-      const numbered = s(x.confirmation_number).trim() !== "";
-      if (numbered || !["queued", "running", "failed"].includes(s(x.status))) { hard.push(`a portal run on this side ${numbered ? "recorded a confirmation number" : `is ${s(x.status) || "of unknown status"}`}`); break; }
-    }
-    for (const d of db.query<Row>("SELECT details FROM audit_logs WHERE project_id = ? AND action = 'portal.draft_created'", [projectId])) {
-      if (rowOnSide(parse<Row>(d.details, {}), side)) { hard.push("a draft of this project is on record on this side"); break; }
-    }
-    const interrupted = db.get<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM job_queue WHERE project_id = ? AND job_type IN ('prepare_submission', 'autopilot') AND status = 'failed' AND error LIKE 'portal run was interrupted%'",
-      [projectId]);
-    if (Number(interrupted?.n ?? 0) > 0) hard.push("a staging run of this project was interrupted mid-flight");
-    // LEARN history, in write order (rowid), after the latest allowance on this side.
-    const rows = db.query<{ rid: number; action: string; details: string; created_at: string }>(
-      `SELECT rowid AS rid, action, details, created_at FROM audit_logs WHERE project_id = ? AND action IN
-        (?, ?, ?, ?, 'portal.auto_learned_trusted', 'portal.auto_learned_draft', 'portal.auto_learn_paused', 'portal.draft_continued',
-         'portal.auto_learn_failed', 'portal.replay_selftest_passed', 'portal.replay_selftest_failed', 'portal.recipe_human_patch_started')
-       ORDER BY rowid`,
-      [projectId, ACT_LEARN_STARTED, ACT_LEARN_CLEAN, ACT_PASSED, ACT_ALLOWED_AGAIN]);
-    const parsed = rows.map((r) => ({ rid: Number(r.rid), action: s(r.action), d: parse<Row>(r.details, {}), at: s(r.created_at).slice(0, 10) }));
-    const allowedAt = allowance === "ignore-allowance" ? 0 : Math.max(0, ...parsed.filter((r) => r.action === ACT_ALLOWED_AGAIN && sideOf(r.d.scope) === side).map((r) => r.rid));
-    const clean = new Set(parsed.filter((r) => r.action === ACT_LEARN_CLEAN).map((r) => s(r.d.startId)).filter(Boolean));
-    for (const r of parsed) {
-      if (r.rid <= allowedAt || r.action === ACT_ALLOWED_AGAIN || r.action === ACT_LEARN_CLEAN || !rowOnSide(r.d, side)) continue;
-      if (r.action === ACT_PASSED) learn.push(`an earlier run of this project passed a verified information page (${r.at})`);
-      else if (r.action === ACT_LEARN_STARTED) { if (!clean.has(s(r.d.startId))) learn.push(`an earlier learn of this project did not end held, untouched, at an information page — it may have entered data (${r.at})`); }
-      else if (r.action === "portal.auto_learn_failed") { if (s(r.d.reason)) learn.push(`an earlier learn of this project ${s(r.d.reason) === "no_review" ? "filled fields" : "reached a review-like screen"} (${r.at})`); }
-      else learn.push(`an earlier learn of this project: ${r.action.replace(/^portal\./, "").replace(/_/g, " ")} (${r.at})`);
+    if (tracked) out.push(tracked);
+    out.push(...sideFiledOnPortal(db, projectId, side));
+    for (const x of db.query<Row>("SELECT permit_type FROM submissions WHERE project_id = ? AND TRIM(COALESCE(confirmation_number, '')) <> '' UNION ALL SELECT permit_type FROM portal_runs WHERE project_id = ? AND TRIM(COALESCE(confirmation_number, '')) <> ''", [projectId, projectId])) {
+      if ((s(x.permit_type) === "nem") === nem) { out.push("a confirmation number of this project is on record on this side"); break; }
     }
   } catch {
-    hard.push(INFO_PAGE_PROGRESS_UNREADABLE);
+    out.push(INFO_PAGE_PROGRESS_UNREADABLE);
   }
-  return { hard: Array.from(new Set(hard)), learn: Array.from(new Set(learn)) };
+  return Array.from(new Set(out));
+}
+
+/** The card's reading (listInfoPageProjectState, allowInfoPagePassOnceMore): the filed reasons as
+ *  HARD, and no learn history (#682). */
+export function infoPagePriorProgressReasons(db: AppDb, projectId: string, scopeType: Side, portalUrls: ReadonlyArray<string>): PriorProgressReasons {
+  return { hard: infoPageFiledOnPortalReasons(db, projectId, scopeType, portalUrls), learn: [] };
 }
 
 /**
- * HAS THIS PROJECT ALREADY MADE PROGRESS ON THIS PORTAL? true refuses the pass (the learner's
- * INFO_PAGE_PRIOR_PROGRESS_REFUSAL). Every reason of infoPagePriorProgressReasons counts; an
+ * IS THIS PROJECT'S TRACK ON THIS PORTAL FILED? true refuses a person's verified pass (the learner's
+ * INFO_PAGE_PRIOR_PROGRESS_REFUSAL). Every reason of infoPageFiledOnPortalReasons counts; an
  * unparseable portal URL is true; a read error THROWS (the caller hands its stand-in): an unknown
  * never reassures, and never reads as this project's history.
  */
 export function infoPagePriorProgress(db: AppDb, projectId: string, portalUrl: string, scopeType: Side): boolean {
   try { const o = new URL(portalUrl).origin; if (!o || o === "null") return true; } catch { return true; }
-  const r = infoPagePriorProgressReasons(db, projectId, scopeType, [portalUrl]);
+  const r = infoPageFiledOnPortalReasons(db, projectId, scopeType, [portalUrl]);
   // A READ ERROR IS NOT A READING (Helm's review, optional): it throws, so the caller hands its
-  // fail-closed stand-in (passUnavailable: no pass AND no card), never a history reading that would
-  // record a history-stamped card. The card itself still shows the reason (listInfoPageProjectState).
-  const unreadable = r.hard.find((h) => h === INFO_PAGE_TRACKED_UNREADABLE || h === INFO_PAGE_PROGRESS_UNREADABLE);
+  // fail-closed stand-in (passUnavailable: no pass AND no card), never a reading that would record a
+  // history-stamped card. The card itself still shows the reason (listInfoPageProjectState).
+  const unreadable = r.find((h) => h === INFO_PAGE_TRACKED_UNREADABLE || h === INFO_PAGE_PROGRESS_UNREADABLE);
   if (unreadable) throw new Error(unreadable);
-  return r.hard.length > 0 || r.learn.length > 0;
+  return r.length > 0;
 }
 
-/** How far back another project's run on the same portal host counts as sharing the session (B). */
+/** How far back another project's run on the same portal host counted as sharing the session (B).
+ *  Unused since #682 (only a filing locks a run out); kept for its importers. */
 export const INFO_PAGE_SHARED_SESSION_MS = 24 * 60 * 60 * 1000;
 
 /**
- * #279 ROUND 3 — PRIOR PROGRESS FOR THE AUTOMATIC PASS ONLY (conditions 5): every reason the run may
- * not be before its first entry, read by the backend. Empty = none. Never lifted by anything a
- * person did for a VERIFIED page. Two halves:
- *   D. THIS PROJECT: every reason of the prior-progress reading (a filing, a number, a draft, a stage
- *      that reached review, paused or was interrupted, an earlier learn that did not end clean, an
- *      earlier pass) — WITHOUT a person's "Allow once more for this project" (that allowance covers
- *      one verified page, never automatic passes over that history).
- *   B. THE SHARED SESSION: the portal session (cookies, the server-side interview) is kept per client
- *      and portal host (repository portalProfileDir / autoLearn learnProfileName), so ANOTHER project
- *      of the same client that, within the last 24 hours, ran a learn, replay or staging on the same
- *      portal host that got past the entry and did not end in a recorded filing may have left an
- *      interview the portal resumes here. Read from the backend's run records: a learn start with no
- *      clean end (a learn ends clean only when it was held, untouched, at an information page), and
- *      a portal run (staging / replay / reopen) with no confirmation number and not submitted. A run
- *      whose host cannot be read counts (fail closed). Projects with no client share one profile and
- *      count as one client.
- * A read error is a reason (unread = refused). Reads only.
+ * #279 ROUND 3 / #682 — CONDITION 5 FOR THE AUTOMATIC PASS: is this project's track on this portal
+ * filed (infoPageFiledOnPortalReasons)? Empty = none. Read by the learn and by the staging replay.
+ * Since #682 an earlier unfinished run of this project — or of its other track on the same host —
+ * is no reason: only a filing locks the job out. An unreadable portal address or a read error is a
+ * reason (unread = refused). `nowMs` is kept for callers. Reads only.
  */
-export function infoPageAutoPassPriorProgress(db: AppDb, projectId: string, portalUrl: string, scopeType: Side, nowMs: number = Date.now()): string[] {
-  const out: string[] = [];
+export function infoPageAutoPassPriorProgress(db: AppDb, projectId: string, portalUrl: string, scopeType: Side, _nowMs: number = Date.now()): string[] {
   let host = "";
   try { host = new URL(portalUrl).hostname.toLowerCase().replace(/^www\./, ""); } catch { host = ""; }
-  if (!host) return ["the portal's address could not be read, so its shared session could not be checked"];
-  // D — this project, the allowance ignored.
-  const own = priorProgressReasonsOf(db, projectId, scopeType, [portalUrl], "ignore-allowance");
-  for (const x of [...own.hard, ...own.learn]) out.push(`this project already made progress on this portal: ${x}`);
-  // B — this project's other track on the same host (siblings no longer count, 2026-11-24).
+  if (!host) return ["the portal's address could not be read, so whether this project's track is filed there could not be checked"];
   try {
-    const me = db.get<{ client_id: string | null }>("SELECT client_id FROM projects WHERE id = ?", [projectId]);
-    if (!me) return [...out, "this project could not be read, so the portal session it shares could not be checked"];
-    const since = new Date(nowMs - INFO_PAGE_SHARED_SESSION_MS).toISOString();
-    const hostOfUrl = (u: unknown): string => { try { return new URL(s(u)).hostname.toLowerCase().replace(/^www\./, ""); } catch { return ""; } };
-    const sameHost = (u: unknown): boolean => { const h = hostOfUrl(u); return !h || h === host; };
-    // This project's OTHER track on the same host (round-3 review note): a utility that takes its
-    // application inside the city's portal (the rule-5 carve-out) uses the same login there, so a
-    // learn of the other track that did not end clean counts as it would for a sibling.
-    {
-      const otherSide: Side = scopeType === "utility" ? "ahj" : "utility";
-      const rows = db.query<{ action: string; details: string }>(
-        "SELECT action, details FROM audit_logs WHERE project_id = ? AND action IN (?, ?) AND created_at >= ? ORDER BY rowid",
-        [projectId, ACT_LEARN_STARTED, ACT_LEARN_CLEAN, since]).map((r) => ({ action: s(r.action), d: parse<Row>(r.details, {}) }));
-      const clean = new Set(rows.filter((r) => r.action === ACT_LEARN_CLEAN).map((r) => s(r.d.startId)).filter(Boolean));
-      const unclean = rows.filter((r) => r.action === ACT_LEARN_STARTED && sideOf(r.d.scope) === otherSide && !clean.has(s(r.d.startId)) && sameHost(r.d.portalUrl)).length;
-      if (unclean) out.push(`this project's ${otherSide === "utility" ? "utility" : "permit"} track ran a learn on ${host} in the last 24 hours that did not end held, untouched, at an information page — the portal login it used is the same one`);
-    }
-    // (Sibling projects of the same client no longer count: owner ruling 2026-11-24, "Easier the better".)
+    if (!db.get<{ id: string }>("SELECT id FROM projects WHERE id = ?", [projectId])) return ["this project could not be read, so whether its track is filed on this portal could not be checked"];
   } catch {
-    out.push("the other projects of this client could not be read, so the portal session it shares could not be checked");
+    return ["this project could not be read, so whether its track is filed on this portal could not be checked"];
   }
-  return Array.from(new Set(out));
+  return infoPageFiledOnPortalReasons(db, projectId, scopeType, [portalUrl]).map((x) => `${INFO_PAGE_FILED_PREFIX}${x}`);
 }
+
+/** The prefix of every automatic-pass condition-5 reason (#682). */
+export const INFO_PAGE_FILED_PREFIX = "this project's track on this portal is already filed: ";
 
 /**
  * #344 round 3/4 — THIS JOB'S OWN VALUES (key → value), for the PROOF OF PROGRESS after an information
@@ -1572,7 +1500,7 @@ function passesWaitingOn(db: AppDb, candidateId: string): string[] {
  */
 export function reserveInfoPagePassUse(
   db: AppDb, projectId: string, runId: string, scope: Side, use: { passId: string; where: string; switchKey?: string },
-  opts: { nowMs?: number; admitted?: boolean } = {},
+  opts: { nowMs?: number; admitted?: boolean; ownRunId?: string } = {},
 ): string[] {
   const passId = s(use?.passId);
   const where = s(use?.where).slice(0, 200);
@@ -1594,39 +1522,38 @@ export function reserveInfoPagePassUse(
       // ruled on it yet (verified it, or marked it not an information page): held as on main.
       const waiting = infoPagePassWaiting(db, passId);
       if (waiting) return [waiting.reason];
-      // AT MOST ONCE PER PROJECT, DECIDED HERE TOO (Helm's review of #349). The hand-out asks it
-      // (infoPagePriorProgress), but runs of the SAME project in flight at once were each handed the
-      // pass: only this transaction decides. An earlier admitted use of this project on this side,
-      // after the latest "allow once more" on it, refuses. (Not infoPagePriorProgress itself: this
-      // run's own learn start is on record, and it is not progress here.)
-      const earlier = earlierInfoPageUseOnSide(db, projectId, scope === "utility" ? "utility" : "ahj");
-      if (earlier) return [earlier];
-      // #365, ASKED AGAIN ON THE REAL PAGE: the hand-out judged the learn's own portal URL; the walk
-      // may have reached a page on another host. The use is judged on the page the verified request
-      // leaves from. Only the tracked-number reason: this run's own learn start is on record.
-      const tracked = trackedNumberHardReason(db, projectId, scope === "utility" ? "utility" : "ahj", [where]);
-      if (tracked) return [`the use could not be reserved (${tracked})`];
+      // #682 (owner ruling 2026-12-07): an EARLIER pass of this project no longer refuses (only a filing
+      // locks a job out). Two runs of the SAME project at once still never both pass: a staging run of
+      // this project on this side in flight now refuses (a learn retry after an admission is handed no
+      // pass at all, autoLearn; two learns of one portal recipe never run at once, the learn lease).
+      const side: Side = scope === "utility" ? "utility" : "ahj";
+      const concurrent = concurrentRunOnSide(db, projectId, side, s(opts.ownRunId) || runId);
+      if (concurrent) return [concurrent];
+      // #365 / #682, ASKED AGAIN ON THE REAL PAGE: the hand-out judged the learn's own portal URL; the
+      // walk may have reached a page on another host. The use is judged on the page the verified
+      // request leaves from: is this project's track filed (the one reading)?
+      const filed = infoPageFiledOnPortalReasons(db, projectId, side, [where]);
+      if (filed.length) return [`the use could not be reserved (${filed[0]})`];
     }
     addAuditLog(db, projectId, "portal_bot", "network backstop", ACT_PASSED, { runId, scope, passId, where, ...(switchKey ? { switchKey } : {}) });
     return [];
   });
 }
 
-/** The refusal a reservation gives when this project already used a verified page on this side. */
-export const INFO_PAGE_ALREADY_USED_REFUSAL = "this project already passed a verified information page on this portal (an earlier or concurrent run of it) — a pass admits at most once per project; a person may allow it once more";
+/** The refusal a reservation gives while another run of this project on this side is in flight (#682). */
+export const INFO_PAGE_CONCURRENT_RUN_REFUSAL = "another run of this project on this portal is in flight now — two runs of one project never both pass a verified information page";
 
-/** An admitted use (ACT_PASSED) of this project on this side after the latest allowance on that side,
- *  as a refusal; "" = none. A ledger that cannot be read is a refusal (an unknown never reassures).
- *  Reads only. */
-function earlierInfoPageUseOnSide(db: AppDb, projectId: string, side: Side): string {
+/** A staging / replay run of this project on this side in flight now (portal_runs 'running', not the
+ *  caller's own run), as a refusal; "" = none. A row left 'running' by a dead process reads as in
+ *  flight (fail closed; the staging door recovers it). Unreadable is a refusal. Reads only. */
+function concurrentRunOnSide(db: AppDb, projectId: string, side: Side, runId: string): string {
   try {
-    const rows = db.query<{ rid: number; action: string; details: string }>(
-      "SELECT rowid AS rid, action, details FROM audit_logs WHERE project_id = ? AND action IN (?, ?) ORDER BY rowid", [projectId, ACT_PASSED, ACT_ALLOWED_AGAIN]);
-    const parsed = rows.map((r) => ({ rid: Number(r.rid), action: s(r.action), d: parse<Row>(r.details, {}) }));
-    const allowedAt = Math.max(0, ...parsed.filter((r) => r.action === ACT_ALLOWED_AGAIN && sideOf(r.d.scope) === side).map((r) => r.rid));
-    return parsed.some((r) => r.action === ACT_PASSED && r.rid > allowedAt && rowOnSide(r.d, side)) ? INFO_PAGE_ALREADY_USED_REFUSAL : "";
+    const nem = side === "utility";
+    const live = db.query<{ id: string; permit_type: string | null }>("SELECT id, permit_type FROM portal_runs WHERE project_id = ? AND status = 'running'", [projectId])
+      .filter((r) => s(r.id) !== s(runId) && (s(r.permit_type) === "nem") === nem);
+    return live.length ? INFO_PAGE_CONCURRENT_RUN_REFUSAL : "";
   } catch {
-    return "the use could not be reserved (this project's earlier uses could not be read)";
+    return "the use could not be reserved (this project's runs in flight could not be read)";
   }
 }
 
