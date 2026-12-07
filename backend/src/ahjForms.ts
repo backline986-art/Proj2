@@ -18,6 +18,7 @@ import {
 import { namesWorkersComp, workersCompAffidavitItem } from "./formFieldChecks";
 import { HttpError } from "./httpError";
 import { firstEmail } from "../../shared/src/emailAddress";
+import { ampsKeyInPowerBox, outputAmpsKeyOf, outputAmpsValue } from "../../shared/src/outputAmps";
 import { contractorLicenceLabel } from "../../shared/src/licenceKinds";
 import { logger } from "./logger";
 import type { PageFrame, PageGeometry, SnapLine } from "./formRowGeometry";
@@ -1020,6 +1021,9 @@ function computed(name: string, ctx: FillContext): string {
   }
 }
 
+/** The parser-snapshot key a "snapshot.<key>" source reads ("" for any other source). */
+const snapshotSourceKey = (source: unknown): string => (typeof source === "string" && source.startsWith("snapshot.") ? source.slice("snapshot.".length) : "");
+
 export function resolveSource(source: FieldSource, ctx: FillContext): string {
   if (!source) return "";
   if (source.startsWith("lit:")) return source.slice(4);
@@ -1034,10 +1038,15 @@ export function resolveSource(source: FieldSource, ctx: FillContext): string {
       const lic = ctx.licences ? licenceSourceValue(source, ctx) : null;
       return lic ?? str(ctx.client[key]);
     }
-    case "snapshot":
+    case "snapshot": {
+      // The inverter output current under either of its names reads the amps key, else the old one
+      // (#424, shared/outputAmps): a form map written before the rename still finds the amps.
+      const amps = outputAmpsKeyOf(key);
+      if (amps) return str(outputAmpsValue(ctx.snapshot as Record<string, unknown>, amps));
       // An email cell takes an email address or nothing (looksLikeEmail, #71/#92): a name stored in
       // the email slot resolves blank, so no form prints it (nonEmailCells names the cell instead).
       return EMAIL_SNAPSHOT_SOURCE.test(source) ? firstEmail(ctx.snapshot[key]) : str(ctx.snapshot[key]);
+    }
     case "computed":
       return computed(key, ctx);
     default:
@@ -1948,6 +1957,8 @@ export async function fillLoadedForm(
         if (bound) overlaySource = bound.source;
       }
       let text = resolveSource(overlaySource, ctx);
+      // A BOX ASKING FOR POWER NEVER TAKES THE OUTPUT CURRENT (#424, shared/outputAmps): left blank.
+      if (text && ampsKeyInPowerBox(snapshotSourceKey(overlaySource), printed)) text = "";
       // The printed label names its licence (unverified maps) — the same rule as a widget's caption.
       let overlayRef: LicenceSourceRef | null = null;
       if (def.unverifiedMap && printed && ctx.licences) {
@@ -2215,6 +2226,12 @@ export async function fillLoadedForm(
       if (dupLicenceBlocked.has(fieldName)) {
         const a = licRef ? licenceAnswerFor(licRef, ctx) : null;
         operatorItems.push({ field: fieldName, label: `${label} (the same licence number as ${dupLicenceBlocked.get(fieldName)} — this slot asks for a different licence${a?.label ? ` than the ${a.label}` : ""}; enter it by hand)` });
+        continue;
+      }
+      // A BOX ASKING FOR POWER NEVER TAKES THE OUTPUT CURRENT (#424, shared/outputAmps — the predicate the
+      // learn planner and the replay ask too): the amps on file are not the watt rating it asks for.
+      if (value && ampsKeyInPowerBox(snapshotSourceKey(effectiveSource), `${widget.name} ${widget.caption ?? ""}`)) {
+        operatorItems.push({ field: fieldName, label: `${label} (asks for power; the inverter output current on file is in amps — enter the rating by hand)` });
         continue;
       }
       if (value && attestsAttachedDocument(`${widget.name} ${widget.caption ?? ""}`)) {

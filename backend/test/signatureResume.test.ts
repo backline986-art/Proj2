@@ -36,6 +36,10 @@ import assert from "node:assert/strict";
 import { setupStageFixture, check, finish } from "./_stageFixture";
 
 const fx = await setupStageFixture("signature-resume");
+// The shared fixture stores 325 under the output-current key (a watt rating; #424). Above the 100 A bound QC asks
+// a person to confirm it, and Approve waits for that tick. This suite is about the filing door, not that
+// question, so its jobs carry a plausible per-unit current (outputAmpsKeys pins the hold itself).
+const newJob = () => fx.newProject({ invOutputW: "1.35" } as never);
 const { db, repo, recipes } = fx;
 const st = await import("../src/signatureTrack");
 const draftMod = await import("../src/portalDraft");
@@ -109,7 +113,7 @@ await check("(a) the transitions, in order, and a confirmation only in front of 
 });
 
 await check("(b) a person's confirmation: named, recorded, only in front of Request Signatures; the card never reads submitted", async () => {
-  const projectId = fx.newProject();
+  const projectId = newJob();
   assert.throws(() => st.confirmSignatureRequestSent(db, projectId, { confirmedBy: "Pat Operator" }), /nothing to confirm/, "confirmed with nothing staged");
   await runWithReviewState(projectId, "awaiting_signature_request");
   assert.equal(nemCard(projectId).signatureRequest?.state, "awaiting_signature_request");
@@ -159,12 +163,12 @@ await check("(d) a draft on record: the Part 1 recipe's terminal Submit never co
   try {
     // A named person verified where this utility files (the gate refuses an unverified door).
     fx.verifyDoor({ scope: "utility", utility: "PGE", portalUrl: "https://pge.powerclerk.example/MvcAccount/Login" });
-    const control = fx.newProject();
+    const control = newJob();
     const a0 = repo.createRunApproval(db, { projectId: control, track: "nem", approver: "Pat Approver" });
     await repo.prepareSubmission(db, control, "nem", true, false, a0.id);
     assert.equal(allowed(control).length, 1, `the control (no draft) was not allowed — the setup is not clean: ${JSON.stringify(declined(control))}`);
 
-    const projectId = fx.newProject();
+    const projectId = newJob();
     recordDraft(projectId);
     const a = repo.createRunApproval(db, { projectId, track: "nem", approver: "Pat Approver" });
     runnerCalls = 0;
@@ -182,7 +186,7 @@ await check("(d) a draft on record: the Part 1 recipe's terminal Submit never co
 });
 
 await check("(e) a resume without the approval, or without PORTAL_ALLOW_FINAL_SUBMIT=1, is refused at the gate", async () => {
-  const projectId = fx.newProject();
+  const projectId = newJob();
   recordDraft(projectId);
   // No approval: Approve & auto-submit asked, nobody named.
   process.env.PORTAL_ALLOW_FINAL_SUBMIT = "1";
@@ -200,7 +204,7 @@ await check("(e) a resume without the approval, or without PORTAL_ALLOW_FINAL_SU
 });
 
 await check("(f) a burned approval refuses the next run", async () => {
-  const projectId = fx.newProject();
+  const projectId = newJob();
   recordDraft(projectId);
   const a = repo.createRunApproval(db, { projectId, track: "nem", approver: "Pat Approver" });
   db.run("UPDATE projects SET status = 'blocked' WHERE id = ?", [projectId]);
@@ -217,7 +221,7 @@ await check("(f) a burned approval refuses the next run", async () => {
 });
 
 await check("(g) the next-step answer names the signature wait and never asks for a submit", async () => {
-  const projectId = fx.newProject();
+  const projectId = newJob();
   await runWithReviewState(projectId, "awaiting_signature_request");
   await sleepMs(5);
   st.confirmSignatureRequestSent(db, projectId, { confirmedBy: "Pat Operator" });

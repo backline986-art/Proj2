@@ -1,6 +1,7 @@
 import type { AppDb } from "./db";
 import { BILL_FIELDS, billFieldReadOnPlan, billFieldStanding, customerBillOnFile, isBillField, waitingOnBillMessage, type BillFieldStanding } from "./billFields";
 import { conflictingReadingsMessage, openBillFieldConflicts } from "./billFieldReadings";
+import { implausibleOutputAmps, PLAUSIBLE_OUTPUT_AMPS } from "../../shared/src/outputAmps";
 import { officialSourceWords, sourceHostOf } from "../../shared/src/officialSource";
 import { cecListing, cecTableCount, inverterSettingsByStandingAnswer, jobInverterForCec, jobInverterUl1741Sb, type CecUl1741SbAnswer } from "./cecEquipment";
 import { evaluateBaselineRules } from "./baselineRules";
@@ -15,8 +16,8 @@ import { fieldAliases, parserField } from "./normalize";
 import { logger } from "./logger";
 import { PARSE_WITHHELD_ISSUE_TYPE } from "./parseReview";
 import { syncWithheldReadingItems } from "./withheldReadings";
-import { documentInventory, owedMissingDocuments, requiredListCheck, sheetContentGaps } from "./requiredDocuments";
-import { startedAtLabel } from "./formAcquisitionPlan";
+import { documentInventory, keelixFormGapWords, owedMissingDocuments, requiredListCheck, sheetContentGaps } from "./requiredDocuments";
+import { formDeadLinks, startedAtLabel } from "./formAcquisitionPlan";
 import { planSetTextForProject, shippedPlanSetOutlinedPages } from "./projectDocuments";
 import { scorePage } from "./docSplitter";
 import { capturedDisconnectPart, planTextNamesAcDisconnect } from "./acDisconnectIntake";
@@ -343,10 +344,26 @@ export function dataGapFieldMissing(ruleId: string, payload: ParserPayload): boo
   return !value || valueUnusable(check, value, payload);
 }
 
+/** The value a QC row reads: the first of its aliases that holds one, else the parser field. */
+function checkValue(check: Check, payload: ParserPayload): string {
+  const aliases = check.aliases ?? fieldAliases[check.fieldName] ?? [check.fieldName];
+  return aliases.map((alias) => clean(payload[alias])).find(Boolean) || parserField(payload, check.fieldName);
+}
+
+/** AN OUTPUT CURRENT NO RESIDENTIAL INVERTER PUTS OUT IS QUESTIONED (#424, shared/outputAmps): the amps
+ *  above PLAUSIBLE_OUTPUT_AMPS, on the PV inverter-output row only. null = plausible (or no value). */
+function implausibleInverterOutput(check: Check, payload: ParserPayload): number | null {
+  return check.ruleId === "critical.inverter_output" ? implausibleOutputAmps(checkValue(check, payload)) : null;
+}
+
+/** The question, in words: never a refusal, and the value is not changed. */
+function implausibleOutputMessage(amps: number): string {
+  return `The inverter output current on file reads ${amps} A, more than any residential inverter puts out (${PLAUSIBLE_OUTPUT_AMPS} A). It may be the watt rating. Confirm the rated output current in amps from the datasheet, or correct it. Nothing was changed.`;
+}
+
 function statusFor(check: Check, ctx: QcContext): QcStatus {
   const { db, ahj, state, payload } = ctx;
-  const aliases = check.aliases ?? fieldAliases[check.fieldName] ?? [check.fieldName];
-  const value = aliases.map((alias) => clean(payload[alias])).find(Boolean) || parserField(payload, check.fieldName);
+  const value = checkValue(check, payload);
   if (!check.required) return "pass";
   if (billStanding(check, value, ctx)?.state === "waiting_on_bill") return "warning";
 
@@ -402,6 +419,8 @@ function statusFor(check: Check, ctx: QcContext): QcStatus {
 
   if (!value) return check.severity === "warning" ? "warning" : "fail";
   if (valueUnusable(check, value, payload)) return "fail";
+  // On file, but more amps than any residential inverter: asked, never failed (it may be watts, #424).
+  if (implausibleInverterOutput(check, payload) != null) return "warning";
   if (check.fieldName === "locates") {
     if (/not run|waiting/i.test(value)) return "warning";
     // Roof mount with no excavation — locates are not applicable.
@@ -544,6 +563,8 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
       const conflictSources = qcStatus !== "pass" ? billConflictSources(ctx, check.fieldName) : null;
       // critical.ahj warning = the near-miss question (statusFor returns "warning" for ahj on nothing else).
       const ahjNearMiss = check.fieldName === "ahj" && raw === "warning" ? ctx.ahjNearMiss : null;
+      // critical.inverter_output warning = the implausible-amps question (#424).
+      const ampsQuestion = raw === "warning" ? implausibleInverterOutput(check, payload) : null;
       const message = qcStatus === "pass"
         ? (check.fieldName === "permitPath" && permitPathStandardReview(ctx)
           ? "Permit path: standard structural review — this jurisdiction files one building application, so there is no path choice to confirm."
@@ -552,13 +573,14 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
         : conflictSources && isBillField(check.fieldName) ? conflictingReadingsMessage(check.fieldName, conflictSources, waitingOnBill)
         : standing?.state === "waiting_on_bill" && isBillField(check.fieldName) ? waitingOnBillMessage(check.fieldName, standing.readOnPlan)
           : ahjNearMiss ? ahjNearMissMessage(ctx.ahj, ctx.city, ctx.state, ahjNearMiss)
+          : ampsQuestion != null ? implausibleOutputMessage(ampsQuestion)
             : pvStated && pvKind ? pvOcpdStatedMessage(pvStated, pvKind)
               : pvKind ? pvOcpdMessage(pvKind)
                 : check.message;
       db.run(
         `INSERT INTO qc_results (id, project_id, qc_status, rule_id, rule_name, message, severity, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id(), projectId, qcStatus, check.ruleId, check.ruleName, message, waitingOnBill || ahjNearMiss || qcStatus !== raw ? "warning" : check.severity, createdAt],
+        [id(), projectId, qcStatus, check.ruleId, check.ruleName, message, waitingOnBill || ahjNearMiss || ampsQuestion != null || qcStatus !== raw ? "warning" : check.severity, createdAt],
       );
 
       if (BILL_FIELDS.has(check.fieldName) && qcStatus !== "pass") {
@@ -682,9 +704,30 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
       // lands, naming the input: form downloads switched off on this server (Stage cannot fetch it, so
       // staging will stop on it: turn them on or attach it), the permit path, or a blank. It counts
       // in clientOwed like any owed file. The gate's own hold is unchanged (owedMissingDocuments).
+      //
+      // #580 (Helm triage 2026-12-05): A FORM KEELIX FILLS THAT STAGE CANNOT PRODUCE NOW is a to-do on
+      // the approval sheet, never a QC error and never a plan-review hold: missing it is a gap in
+      // Keelix's paperwork, not a defect in the plan set (the accuracy re-score found the three forms
+      // holding 28 of 36 held plan sets the agencies approved first time). It is still said here, as a
+      // warning on the day the plan set lands, naming why and what a person does, in the sheet's own
+      // words (keelixFormGapWords). Approve & auto-submit refuses while it is open, and Stage still
+      // stops and names it after its own fill. A form type the policy table does not put in the to-do
+      // lane is said as before, and a file a person supplies (`owed`) is unchanged.
+      const formDeadLinkUrls = gateDocs.keelixForms.length ? formDeadLinks(db, qcProject) : [];
       for (const d of [...gateDocs.owed, ...gateDocs.keelixForms]) {
         const hold = gateDocs.formHolds.get(d);
         warningCount += 1;
+        if (hold && todoRowFor(`docs.${d.docType}`)) {
+          const words = keelixFormGapWords(d, hold, formDeadLinkUrls);
+          db.run(
+            `INSERT INTO qc_results (id, project_id, qc_status, rule_id, rule_name, message, severity, created_at)
+             VALUES (?, ?, 'warning', ?, 'Required document', ?, 'warning', ?)`,
+            [id(), projectId, `docs.${d.docType}`,
+              `${d.label}${where}: a to-do on the approval sheet, not a plan-review hold. ${words.reason} ${String(d.why || "")} ${words.action} Approve & auto-submit refuses until it is resolved, and Stage stops and names it if it still cannot produce it.`.replace(/\s+/g, " ").trim(),
+              createdAt],
+          );
+          continue;
+        }
         if (hold?.kind === "downloads_off") {
           say("warning", "error", d.docType, d.label,
             `Keelix fills this at staging, but form downloads are switched off on this server: turn them on or attach it${hold.sourceUrl ? ` (Stage downloads it from ${hold.sourceUrl})` : ""}. ${String(d.why || "")} Staging will refuse without it.`.replace(/\s+/g, " "));

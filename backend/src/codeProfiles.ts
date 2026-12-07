@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import type { AppDb } from "./db";
 import type { PageReader } from "./agencyPageReader";
 import type {
+  AgencyReviewAsk,
   ApprovedDesignObservation,
   CommonCorrectionPattern,
   CodeEdition,
@@ -53,6 +54,7 @@ import { addAuditLog } from "./audit";
 import { exposureValue, extractStatedDesignCriteria, normCodeToken } from "./designCriteria";
 import { amendmentSourceKey } from "./amendmentChecks";
 import { reviewRuleFromRow } from "./ahjReviewRules";
+import { listAgencyReviewAsks } from "./agencyReviewAsks";
 import {
   CODE_FAMILIES, codeFamilyOf, editionLabel, editionsInEffect, familyAdoptionModel, isAdoptionModel,
   isCodeFamily, isFamilyAdoptionModel, locallyAdoptedFamilies, modelBaseOf, upcomingDue,
@@ -174,6 +176,10 @@ export interface EffectiveCodeContext {
   /** This AHJ's APPROVED review rules, taught by its earlier corrections (#146, ahjReviewRules.ts).
    *  Loaded by resolveEffectiveCodeContext; absent from the pure builder. */
   reviewRules?: JurisdictionReviewRule[];
+  /** What this agency has ASKED FOR BEFORE in its notices' review comments (#430,
+   *  agencyReviewAsks.ts): seeded candidates, shown as one callout, never a check. Loaded by
+   *  resolveEffectiveCodeContext; absent from the pure builder and when the agency has none. */
+  agencyAsks?: AgencyReviewAsk[];
   /** Resolve a citation for a code family ("NEC", "IRC", …) from the adopted
    *  editions; returns a CodeReference shell the rule fills with section/title. */
   citationFor(code: string, section: string, title: string, fallback?: CodeReference): CodeReference;
@@ -1239,7 +1245,11 @@ export function resolveEffectiveCodeContext(db: AppDb, state: string, ahj: strin
   const withLookup = designLookup ? { ...ctx, designLookup } : ctx;
   let reviewRules: JurisdictionReviewRule[] = [];
   try { reviewRules = listApprovedReviewRules(db, state, ahj); } catch { reviewRules = []; }
-  return reviewRules.length ? { ...withLookup, reviewRules } : withLookup;
+  const withRules = reviewRules.length ? { ...withLookup, reviewRules } : withLookup;
+  // A READ like the rest: a database without the table (an old file opened read-only) has none.
+  let agencyAsks: AgencyReviewAsk[] = [];
+  try { agencyAsks = listAgencyReviewAsks(db, state, ahj); } catch { agencyAsks = []; }
+  return agencyAsks.length ? { ...withRules, agencyAsks } : withRules;
 }
 
 /**
