@@ -12,7 +12,7 @@ import { issuingAgencyFor } from "./permitProcess";
 import { resolvePermitPath } from "./permitPath";
 import { iowaPvWorksheetValues } from "./iowaPvWorksheet";
 import { pvWorksheetRequirement } from "./requiredDocuments";
-import { operatorPolicyAnswer, parsePerJobPortalQuestion, textNamesPortalQuestion } from "../../shared/src/perJobQuestions";
+import { SYSTEM_NEWNESS_CANONICAL_OPTIONS, SYSTEM_NEWNESS_KEY, jobSystemNewness, operatorPolicyAnswer, parsePerJobPortalQuestion, textNamesPortalQuestion } from "../../shared/src/perJobQuestions";
 import { addAuditLog } from "./audit";
 
 // Per-project client intake requests.
@@ -180,6 +180,9 @@ const CANONICAL_BINDING_OPTIONS: Record<string, string[]> = {
   ownershipModel: ["Customer-Owned", "Third-Party Owned", "Lease", "PPA"],
   systemConfiguration: ["Behind the Meter", "Community Solar"],
   disconnectWithin10ft: ["Yes", "No"],
+  // New vs existing system (#379): stored in the snapshot under its own key (no v17 column), and asked
+  // in words the one mapping reads; a recipe that recorded the portal's own options asks those.
+  [SYSTEM_NEWNESS_KEY]: [...SYSTEM_NEWNESS_CANONICAL_OPTIONS],
 };
 
 // ---------------------------------------------------------------------------
@@ -306,6 +309,13 @@ function normalizeQuestions(raw: unknown): PortalIntakeQuestion[] {
  *  have been written column-only by another tool). Empty string = unanswered. */
 function projectAnswer(project: ProjectRecord, key: string, columns: Record<string, string> = {}): string {
   const snap = (project.parserSnapshot || {}) as Record<string, unknown>;
+  // NEW VS EXISTING (#379) is answered the way the replay map answers it (jobSystemNewness): a person's
+  // own answer, or affirmative existing-system evidence; a person's NEW against that evidence is a
+  // conflict, so the question stays open.
+  if (key === SYSTEM_NEWNESS_KEY) {
+    const evidence = str(snap.hasExistingSystem) || (project.existingSystem?.hasExistingSystem ? "Yes" : "");
+    return jobSystemNewness({ personAnswer: str(snap[key]), hasExistingSystem: evidence }).value;
+  }
   return str(snap[key]) || str((project as unknown as Record<string, unknown>)[key]) || str(columns[key]);
 }
 

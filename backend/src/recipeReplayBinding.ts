@@ -97,7 +97,7 @@ import { companyFactStamp, isCompanyAttestationStep } from "../../shared/src/com
 import { mountKindForProject } from "./codeReviewRules";
 import { licenceKeyForLabel, licenceKindWords } from "../../shared/src/licenceKinds";
 import { ampsKeyInPowerBox } from "../../shared/src/outputAmps";
-import { isPerJobAnswerKey, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence } from "../../shared/src/perJobQuestions";
+import { SYSTEM_NEWNESS_CONFLICT_KEY, SYSTEM_NEWNESS_KEY, isPerJobAnswerKey, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence, samePerJobAnswer } from "../../shared/src/perJobQuestions";
 import {
   contactFieldKind, contactKeyFor, contactKeyForRole, contactRoleOfStep, isContactOpener, type ContactRole, type ContactTrack,
 } from "../../shared/src/contactRoles";
@@ -124,6 +124,10 @@ export interface ReplayBinding {
   changes: ReplayBindingChange[];
   /** Set only for a BORROWED recipe that cannot be bound to this project: do not borrow. */
   refusal: string | null;
+  /** #379 (P8) — R10 rebound a recorded per-job literal to THIS job's key and the job's answer is not
+   *  the recorded one (or is unknown). The stage then passes no #330 draft-submit stamp: the stamp was
+   *  seen with the recorded answer, so a person clicks that submit. Tightening only. */
+  perJobAnswerChanged?: boolean;
 }
 
 /** A permit record number: 187-26-000309-STR, 555-26-002978-ELEC, BLD2024-00123, B-24-001234. */
@@ -207,6 +211,7 @@ export function bindRecipeForReplay(input: {
   permitPath?: string | null;
 }): ReplayBinding {
   const changes: ReplayBindingChange[] = [];
+  let perJobAnswerChanged = false;
   const steps: RecipeStep[] = [];
   const originalIndex: number[] = [];
   const fieldValues: Record<string, string> = { [REPLAY_BLANK_FIELD]: "" };
@@ -456,14 +461,18 @@ export function bindRecipeForReplay(input: {
     // on every job). The one predicate (shared/src/perJobQuestions), in its key's vocabulary only;
     // the operator's standing "policy default:" answers stay as recorded. An unanswered key replays
     // blank — and the stage gate (repository.prepareSubmission) asks the question before that.
-    if ((step.action === "fill" || step.action === "select") && !step.field && !step.sensitive
+    // A ticked radio option is read with its section (#379), for every key: its answer is the option.
+    if ((step.action === "fill" || step.action === "select" || step.action === "check") && !step.field && !step.sensitive
         && !/^\s*policy default\s*:/i.test(note)) {
       const perJobKey = perJobAnswerKeyFor(perJobQuestionText(step), perJobStepEvidence(step));
       if (perJobKey) {
-        const was = String(step.value ?? "").trim();
+        const was = String(perJobStepEvidence(step).answer ?? "").trim();
         step = { ...step, field: perJobKey };
-        delete step.value;
-        record("rebound", `a per-job question ("${label.slice(0, 50)}") answered from this job's ${perJobKey}${was ? `, not the recorded "${was.slice(0, 30)}" (the learn job's answer)` : ""}`);
+        if (step.action !== "check") delete step.value;
+        // P8: the recorded answer is the one a #330 draft stamp was seen with; THIS job's differs (or
+        // is unknown) — the stamp is withheld at staging.
+        if (was && !samePerJobAnswer(perJobKey, was, input.fieldValues[perJobKey])) perJobAnswerChanged = true;
+        record("rebound", `a per-job question ("${(perJobQuestionText(original) || label).slice(0, 50)}") answered from this job's ${perJobKey}${was ? `, not the recorded "${was.slice(0, 30)}" (the learn job's answer)` : ""}`);
       }
     }
 
@@ -633,7 +642,7 @@ export function bindRecipeForReplay(input: {
   if (input.borrowed && !sawAgencyRow && !agencyName) {
     refusal = refusal ?? `the issuing agency for ${input.project.ahj}'s ${input.track ?? "permit"} permits is not known (the per-job lookup found none), and the ${input.borrowed.learnedFor} recipe has no agency row to bind — the agency it files with cannot be checked against this project`;
   }
-  return { steps, originalIndex, fieldValues, changes, refusal };
+  return { steps, originalIndex, fieldValues, changes, refusal, ...(perJobAnswerChanged ? { perJobAnswerChanged } : {}) };
 }
 
 /**
@@ -647,14 +656,22 @@ export function openPerJobQuestions(steps: RecipeStep[], fieldValues: Record<str
   const out: Array<{ key: string; label: string }> = [];
   const seen = new Set<string>();
   for (const s of steps) {
-    if (s.action !== "fill" && s.action !== "select") continue;
+    if (s.action !== "fill" && s.action !== "select" && s.action !== "check") continue;
     if (s.optional || !isPerJobAnswerKey(s.field)) continue;
     const key = String(s.field);
     if (String(fieldValues[key] ?? "").trim() || seen.has(key)) continue;
     seen.add(key);
-    out.push({ key, label: String(s.selector?.label || s.note || key).replace(/\s+/g, " ").trim().slice(0, 140) });
+    out.push({ key, label: perJobStepQuestionLabel(s, fieldValues) });
   }
   return out;
+}
+
+/** The question a person reads for a bound per-job step: a radio option's section (#379 — its label is
+ *  the option, not the question), else its label; a new-vs-existing conflict is named beside it. */
+export function perJobStepQuestionLabel(s: RecipeStep, fieldValues: Record<string, string>): string {
+  const base = String((s.action === "check" ? perJobQuestionText(s) : "") || s.selector?.label || s.note || s.field || "").replace(/\s+/g, " ").trim();
+  const conflict = s.field === SYSTEM_NEWNESS_KEY ? String(fieldValues[SYSTEM_NEWNESS_CONFLICT_KEY] ?? "").trim() : "";
+  return (conflict ? `${base.slice(0, 80)} (conflict: ${conflict})` : base).slice(0, conflict ? 260 : 140);
 }
 
 /** One operator-readable line for the run message. */

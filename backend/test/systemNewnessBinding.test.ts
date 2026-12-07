@@ -1,0 +1,220 @@
+// NEW VS EXISTING SYSTEM IS ANSWERED FROM THIS JOB AT EVERY BACKEND DOOR (#379).
+//
+// A shared recipe replayed its learn job's "Change to an existing system" into an "Application Type"
+// select on a NEW-system job. Pinned on the REAL writers and binders (only the browser is stubbed):
+//   SAVE   convertLiteralsToBoundFields binds the select literal and a radio check (read with its
+//          section) to newOrExistingSystem; an answer naming neither side is dropped, named.
+//   R10    bindRecipeForReplay rebinds an OLD literal (select or radio) to the key, and says when the
+//          job's answer differs from the recorded one (P8).
+//   GATE   recipeStageGaps / prepareSubmission stop BEFORE a browser opens when the job's answer is
+//          unknown (P3, P4) or in conflict (P7), naming the question.
+//   P7     a person's NEW answer through the intake link and the portal-questions panel lands under the
+//          key, reaches the replay map, survives an unrelated edit, and never writes hasExistingSystem.
+//   P8     a stamped (#330) NEM recipe whose stored steps hold "Change to an existing system": a NEW job
+//          gets no draftSubmitStamp; an EXISTING job gets it as today.
+//   E3     a recorded "New" in a "Type of Work" select is never bound to the key, by predicate or value.
+//   E5     a "policy default:" radio stays literal.
+//   E7     on a NEW job hasExistingSystem stays "" and an AHJ form checkbox rule on it stays unticked.
+//
+// Run: npx tsx backend/test/systemNewnessBinding.test.ts
+import "./_isolate"; // FIRST
+import assert from "node:assert/strict";
+import type { RecipeStep } from "../../shared/src/types";
+import { setupStageFixture, check, finish } from "./_stageFixture";
+
+const fx = await setupStageFixture("system-newness-binding");
+const { db, repo, recipes } = fx;
+const { bindRecipeForReplay, openPerJobQuestions } = await import("../src/recipeReplayBinding");
+const { recipeStageGaps } = await import("../src/recipeStageGaps");
+const intake = await import("../src/intakeRequests");
+const draftMod = await import("../src/portalDraft");
+const { checkboxRuleChecked } = await import("../src/ahjForms");
+const { SYSTEM_NEWNESS_KEY, SYSTEM_NEWNESS_CONFLICT_KEY } = await import("../../shared/src/perJobQuestions");
+
+const KEY = SYSTEM_NEWNESS_KEY;
+const APP_TYPE_OPTIONS = ["New system", "Change to an existing system"];
+const SECTION = "Is this a new installation or an addition to an existing system?";
+const oldSelect = (): RecipeStep => ({ action: "select", phase: "fill", selector: { css: "#apptype", label: "Application Type" }, note: "Application Type", value: "Change to an existing system" } as RecipeStep);
+const oldRadio = (): RecipeStep => ({ action: "check", phase: "fill", selector: { css: "#addExisting", label: "Addition to existing system" }, note: "Addition to existing system", fingerprint: { section: SECTION } } as RecipeStep);
+
+const projectOf = (id: string) => repo.getProjectDetail(db, id).project;
+const valuesOf = (id: string) => recipes.resolveRecipeFieldValues(db, projectOf(id), "powerclerk", "nem");
+const bind = (id: string, steps: RecipeStep[]) => bindRecipeForReplay({ steps, portalUrl: "https://utility.example/apply", project: projectOf(id), fieldValues: valuesOf(id), track: "nem", borrowed: null, agency: null });
+
+// ── SAVE ────────────────────────────────────────────────────────────────────
+await check("SAVE an old select literal binds to the key and drops the literal", () => {
+  const r = recipes.convertLiteralsToBoundFields([oldSelect()], {});
+  assert.equal(r.steps[0].field, KEY);
+  assert.equal(r.steps[0].value, undefined, "the learn job's answer was kept");
+  assert.equal(r.steps[0].operatorItem, undefined);
+});
+await check("SAVE a radio check read with its section binds to the key and keeps the recorded option", () => {
+  const r = recipes.convertLiteralsToBoundFields([oldRadio()], {});
+  assert.equal(r.steps[0].field, KEY);
+  assert.equal(r.steps[0].selector?.css, "#addExisting");
+});
+await check("SAVE an answer that names neither side is dropped with an operatorItem", () => {
+  const step = { ...oldSelect(), value: "Other", options: ["New system", "Change to an existing system", "Other"] } as RecipeStep;
+  const r = recipes.convertLiteralsToBoundFields([step], {});
+  assert.equal(r.steps[0].field, KEY);
+  assert.equal(r.steps[0].value, undefined);
+  assert.equal(r.steps[0].operatorItem, recipes.SYSTEM_NEWNESS_OPERATOR_ITEM);
+});
+await check("E3 a recorded 'New' in a Type of Work select is never bound to the key — by predicate or by value", () => {
+  const step = { action: "select", selector: { label: "Type of Work" }, note: "Type of Work", value: "New" } as RecipeStep;
+  const r = recipes.convertLiteralsToBoundFields([step], { [KEY]: "New", [SYSTEM_NEWNESS_CONFLICT_KEY]: "" });
+  assert.notEqual(r.steps[0].field, KEY);
+  // A box holding the job's own answer text is never bound to the key BY VALUE (the value index skips it).
+  const r2 = recipes.convertLiteralsToBoundFields([{ action: "fill", selector: { label: "Notes" }, note: "Notes", value: "New system" } as RecipeStep], { [KEY]: "New system" });
+  assert.notEqual(r2.steps[0].field, KEY, "a value equal to the job's answer bound by value");
+});
+await check("E1/E2/E5 a terms checkbox, a constant and a policy-default radio stay as recorded", () => {
+  const steps = [
+    { action: "check", selector: { label: "I agree to the terms and conditions" }, note: "I agree to the terms and conditions" },
+    { action: "select", selector: { label: "Customer Type" }, note: "Customer Type", value: "Residential" },
+    { action: "check", selector: { label: "No" }, note: "policy default: Do you propose to limit the export capacity? → No", fingerprint: { section: "Do you propose to limit the export capacity?" } },
+  ] as RecipeStep[];
+  const r = recipes.convertLiteralsToBoundFields(steps, {});
+  assert.deepEqual(r.steps, steps);
+});
+
+// ── the job's answer in the replay map, P7, E7 ─────────────────────────────
+const pNew = fx.newProject();
+const pUnknown = fx.newProject();
+const pEvidence = fx.newProject();
+repo.updateProject(db, pEvidence, { existingDcKw: "4.2" } as never);
+await check("a job with no answer and no evidence resolves unknown (\"\"), never NEW", () => {
+  assert.equal(valuesOf(pUnknown)[KEY], "");
+});
+await check("affirmative existing-system evidence resolves EXISTING", () => {
+  assert.equal(valuesOf(pEvidence).hasExistingSystem, "Yes");
+  assert.equal(valuesOf(pEvidence)[KEY], "Existing system");
+});
+
+const QUESTION = { key: KEY, label: "Application Type", options: APP_TYPE_OPTIONS, kind: "bound-empty", classification: "per-job" };
+intake.setPortalQuestionSource(() => [QUESTION]);
+await check("P7 the intake link asks the question and stores a person's NEW answer under the key", async () => {
+  const link = await intake.createIntakeRequest(db, pNew);
+  assert.ok(link.questions.some((q) => q.key === KEY), `not asked: ${JSON.stringify(link.questions)}`);
+  intake.submitIntakeRequest(db, link.token, { [KEY]: "New system", jobValue: "31,450", homeownerEmail: "owner@example.test", homeownerPhone: "5035550111" });
+  const snap = projectOf(pNew).parserSnapshot as Record<string, unknown>;
+  assert.equal(snap[KEY], "New system");
+  assert.equal(valuesOf(pNew)[KEY], "New system");
+});
+await check("P7 ...and it survives a later unrelated project edit", () => {
+  repo.updateProject(db, pNew, { homeownerPhone: "5035550199" } as never);
+  assert.equal((projectOf(pNew).parserSnapshot as Record<string, unknown>)[KEY], "New system");
+  assert.equal(valuesOf(pNew)[KEY], "New system");
+});
+await check("E7 on the NEW job hasExistingSystem stays \"\" (never \"No\") and an AHJ checkbox rule on it stays unticked", () => {
+  const v = valuesOf(pNew);
+  assert.equal(v.hasExistingSystem ?? "", "");
+  assert.equal(String((projectOf(pNew).parserSnapshot as Record<string, unknown>).hasExistingSystem ?? ""), "");
+  assert.equal(checkboxRuleChecked({ source: "snapshot.hasExistingSystem" } as never, String(v.hasExistingSystem ?? "")), false);
+});
+const pPanel = fx.newProject();
+await check("P7 the portal-questions panel stores a person's NEW answer under the key", async () => {
+  const res = await intake.answerPortalQuestions(db, pPanel, { [KEY]: "New system" }, "Panel Person");
+  assert.deepEqual(res.written, [KEY]);
+  assert.equal(valuesOf(pPanel)[KEY], "New system");
+});
+const pConflict = fx.newProject();
+await check("P7 a NEW answer beside existing-system evidence is a named conflict: unknown in the replay map", async () => {
+  await intake.answerPortalQuestions(db, pConflict, { [KEY]: "New system" }, "Panel Person");
+  repo.updateProject(db, pConflict, { existingDcKw: "3.1" } as never);
+  const v = valuesOf(pConflict);
+  assert.equal(v[KEY], "");
+  assert.match(v[SYSTEM_NEWNESS_CONFLICT_KEY], /existing system/i);
+});
+intake.setPortalQuestionSource(null);
+
+// ── R10 and the stage gate ──────────────────────────────────────────────────
+await check("P3 R10 rebinds an old select literal to the key; NEW job = a changed answer, EXISTING job = the same", () => {
+  const onNew = bind(pNew, [oldSelect()]);
+  assert.equal(onNew.steps[0].field, KEY);
+  assert.equal(onNew.steps[0].value, undefined);
+  assert.equal(onNew.perJobAnswerChanged, true);
+  const onExisting = bind(pEvidence, [oldSelect()]);
+  assert.equal(onExisting.steps[0].field, KEY);
+  assert.ok(!onExisting.perJobAnswerChanged, "the same answer read as changed");
+});
+await check("P4 R10 rebinds an old radio literal (its section the question) and keeps the recorded option", () => {
+  const b = bind(pNew, [oldRadio()]);
+  assert.equal(b.steps[0].field, KEY);
+  assert.equal(b.steps[0].selector?.css, "#addExisting");
+  assert.equal(b.perJobAnswerChanged, true);
+});
+await check("P3/P4 unknown job: the stage gate names the question (select by its label, radio by its section)", () => {
+  const sel = bind(pUnknown, [oldSelect()]);
+  assert.deepEqual(openPerJobQuestions(sel.steps, valuesOf(pUnknown)).map((q) => q.label), ["Application Type"]);
+  const rad = bind(pUnknown, [oldRadio()]);
+  const gaps = recipeStageGaps(rad.steps, valuesOf(pUnknown), {});
+  assert.ok(gaps.some((g) => g.kind === "question" && g.key === KEY && g.label === SECTION), JSON.stringify(gaps));
+});
+await check("P7 conflict: the stage gate names the question WITH the conflict", () => {
+  const b = bind(pConflict, [oldSelect()]);
+  const qs = openPerJobQuestions(b.steps, valuesOf(pConflict));
+  assert.equal(qs.length, 1);
+  assert.match(qs[0].label, /^Application Type \(conflict: .*existing system/i);
+});
+await check("E5 a policy-default radio is not rebound at replay", () => {
+  const step = { action: "check", selector: { label: "No" }, note: "policy default: Do you propose to limit the export capacity? → No", fingerprint: { section: "Do you propose to limit the export capacity?" } } as RecipeStep;
+  assert.equal(bind(pUnknown, [step]).steps[0].field, undefined);
+});
+
+// ── P8: the #330 draft stamp, on the real prepareSubmission ─────────────────
+const NEM_URL = "https://pgenm.powerclerk.com/MvcAccount/Login";
+const stubbed = () => {
+  const seen: { opts: Record<string, unknown> | null; called: number } = { opts: null, called: 0 };
+  fx.stubRunner(async (_recipe, _project, _values, _docs, _files, opts) => {
+    seen.called++;
+    seen.opts = (opts ?? {}) as Record<string, unknown>;
+    return { portalName: "stub", ok: true, finalSubmitClicked: false, pauseReason: null,
+      steps: [{ ok: true, message: "Opened stub portal." }, { ok: true, message: "Replayed.", data: { finalSubmitClicked: false } }] } as never;
+  });
+  return seen;
+};
+const armedNem = () => {
+  const r = recipes.startPortalRecording(db, { scopeType: "utility", state: "OR", utility: "PGE", portalUrl: NEM_URL, portalPlatform: "powerclerk", createdBy: "test" });
+  // Saved through the real writer as a recipe from BEFORE #379 would hold it: the literal, no field.
+  const saved = recipes.savePortalRecipeSteps(db, r.id, [...fx.fills(2), oldSelect(), fx.REVIEW, fx.FINAL], { status: "complete", notes: "test" });
+  const raw = JSON.parse(String(fx.recipeRow(saved.id).steps_json)) as RecipeStep[];
+  if (raw[2].field) db.run("UPDATE portal_recipes SET steps_json = ? WHERE id = ?", [JSON.stringify(raw.map((s, i) => (i === 2 ? oldSelect() : s))), saved.id]);
+  const h = draftMod.healDraftCreatingFinalSubmit(db, saved.id, { applicationNumber: "NEM-90379", nextForm: "Interconnection Application - Part 2",
+    evidence: "Your draft application NEM-90379 has been created.", strength: "created", clickedLabel: "Submit Application", tenantKey: "pgenm.powerclerk.com" });
+  assert.equal(h.healed, true, h.why);
+  const stored = JSON.parse(String(fx.recipeRow(saved.id).steps_json)) as RecipeStep[];
+  assert.equal(stored[2].value, "Change to an existing system", "the stored steps must hold the old literal");
+  assert.ok(draftMod.draftSubmitStampForReplay(db, saved.id, stored), "the recipe is not stamped");
+  return saved;
+};
+await check("P8 a NEW job (rebound to a different answer) is passed no draftSubmitStamp", async () => {
+  armedNem();
+  const p = fx.newProject();
+  repo.updateProject(db, p, { [KEY]: "New system" } as never);
+  const seen = stubbed();
+  await repo.prepareSubmission(db, p, "nem" as never);
+  assert.equal(seen.called, 1, "the NEM stage never reached the runner");
+  assert.equal(seen.opts?.draftSubmitStamp ?? null, null, "a stamp seen with another answer was passed");
+});
+await check("P8 an EXISTING job (the same answer) is passed the stamp as today", async () => {
+  armedNem();
+  const p = fx.newProject();
+  repo.updateProject(db, p, { existingDcKw: "4.2" } as never);
+  const seen = stubbed();
+  await repo.prepareSubmission(db, p, "nem" as never);
+  assert.equal(seen.called, 1);
+  assert.ok(seen.opts?.draftSubmitStamp, "the same answer lost the stamp");
+});
+await check("P3 an unknown job stops at the stage before a browser opens, naming the question; nothing filed", async () => {
+  armedNem();
+  const p = fx.newProject();
+  const seen = stubbed();
+  let msg = "";
+  await repo.prepareSubmission(db, p, "nem" as never).catch((e: unknown) => { msg = String((e as Error)?.message ?? e); });
+  assert.equal(seen.called, 0, "a browser was opened");
+  assert.match(msg, /Application Type/, msg);
+  assert.equal(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM submissions WHERE project_id = ? AND status = 'submitted'", [p])?.n ?? 0, 0);
+});
+
+finish("system-newness binding");

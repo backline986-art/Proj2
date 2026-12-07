@@ -12134,7 +12134,10 @@ export async function prepareSubmission(
       // And only on this entity's OWN recipe: a borrowed recipe's stamp is another entity's evidence.
       // The stamped step must also be the LAST step the binding kept. portal-bot's draftSubmitGate
       // decides each click; this is never an approval to file.
-      const ownStamp = track === "nem" && !borrowed ? draftSubmitStampForReplay(db, recipe.id, recipe.steps ?? []) : null;
+      // #379 (P8) — TIGHTENING ONLY: when the binder rebound a recorded job-dependent literal (a per-job
+      // question, new vs existing system among them) to a DIFFERENT answer for this job, the stamp was
+      // seen with the recorded answer, not this one: no stamp is passed, and a person clicks that submit.
+      const ownStamp = track === "nem" && !borrowed && !replayBinding.perJobAnswerChanged ? draftSubmitStampForReplay(db, recipe.id, recipe.steps ?? []) : null;
       const boundStampIdx = ownStamp ? replayBinding.originalIndex.indexOf(ownStamp.stepIndex) : -1;
       const draftSubmitStamp = ownStamp && boundStampIdx >= 0 && boundStampIdx === replayBinding.steps.length - 1
         ? { ...ownStamp, stepIndex: boundStampIdx }
