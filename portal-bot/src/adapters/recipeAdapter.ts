@@ -117,6 +117,7 @@ import { isVolatileControlId, volatileControlIdKind } from "../../../shared/src/
 import { COMPANY_SUFFIX_WORDS, ROW_PICK_WORDS } from "../../../shared/src/rowPick";
 import { isCompanyIdentityLabel } from "../../../shared/src/companyFacts";
 import { licenceKeyForLabel } from "../../../shared/src/licenceKinds";
+import { equipmentPartOf, joinMakeModel, literalIsJobsPart, mayBlankUnmatchedEquipmentLiteral, readCombinedEquipmentKey } from "../../../shared/src/equipmentParts";
 import { ampsKeyInPowerBox } from "../../../shared/src/outputAmps";
 import { completionEvidence, labelWords } from "../../../shared/src/portalSafety";
 import { bareAnswerPolarity, batteryControlKind, batteryControlOfStep, batteryDeclarationAnswer, batteryQuestionTextOfStep, parseHasBattery } from "../../../shared/src/batteryControls";
@@ -129,7 +130,7 @@ import { readFeeStop, secretValuesOf, type FeeStopKind, type FeeStopReading } fr
 import { reviewComparison, scrapeReviewScreen as scrapeReviewScreenShared, typedValueCarriesSecret, typedValuesOnReview, utilityIdentifiersEnteredBySteps, withTypedValues, type ReviewMismatch, type TypedValue } from "../reviewScreenScraper";
 import { controlReadsUnanswered, pinEmptyRequiredControl, PINNED_CONTROL_ATTR, SWEPT_BLANK_ATTR, sweepEmptyRequiredControls, type EmptyRequired } from "../requiredControlSweep";
 import { openPortal } from "../browser";
-import { requiredEmptyRefusal, requiredEmptyForSummary, requiredEmptyTell } from "../requiredEmptyAtSubmit";
+import { isChallengeBox, requiredEmptyRefusal, requiredEmptyForSummary, requiredEmptyTell } from "../requiredEmptyAtSubmit";
 import { selectWithFallback, comboboxFaceInPage, type ComboboxPick } from "../comboboxFill";
 import { fillTypeahead, LOCATION_FORWARD_WORDS, locationResultRefusal, readLocationResultBoxes, typeaheadBoxReason, typeaheadFailureLine, typeaheadHeldValue, typeaheadPortalAnswered, TypeaheadStop, type LocationResultBox } from "../typeaheadFill";
 import { typeaheadMatchMode, type TypeaheadSite } from "../typeaheadMatch";
@@ -3066,7 +3067,14 @@ export class RecipeAdapter extends BasePortalAdapter {
       ? live.personActedSinceHandOver(this.page, 2000) : undefined;
     const at = Date.now();
     const bs = this.handedOverBackstop;
-    if (!bs) { this.noteHumanSubmit(label, at, personInput); return; }
+    if (!bs) {
+      // #282 — in a failed step's window the click commits on sight (no backstop holds it), and is kept
+      // as the committed click: a capture that finds the review (or error) page reopens the watch for
+      // the person's next submit, and the page after it is judged from when they clicked.
+      if (this.fixWindowReading) this.lastCommittedClick = { label, at, abortsBefore: 0, requestsBefore: 0, personInput };
+      this.noteHumanSubmit(label, at, personInput);
+      return;
+    }
     if (this.pendingHumanClick) this.clickFloor = Math.max(this.clickFloor, this.pendingHumanClick.at);
     this.pendingHumanClick = { label, at, abortsBefore: bs.aborts.length, requestsBefore: bs.humanRequests.length, personInput };
     this.judgeHumanClick();
@@ -3334,12 +3342,19 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (!page || typeof this.options.onHumanFixStep !== "function") return false;
     // The page binding can be exposed only once: a watch this run already armed forwards fixes too.
     if (this.submitWatch) return this.submitWatch;
-    return armHumanCaptureOnPage(page, (step) => {
-      // THE PERSON'S SUBMIT IN THIS WINDOW (Helm, #257 review): no submit capture runs here (a failed
-      // run is not a staged filing), but a filing made in it must not be invisible. The sighting is
-      // handed on ONCE, as the signal step itself (the backend records it and never merges it), and
-      // nothing after it is reported.
+    // #282 — WHAT THE PAGES SHOWED BEFORE THE PERSON'S SUBMIT, the reading their completion page is judged
+    // against (judgeCompletion), as a hand-over's review reading is: taken now, then refreshed from each
+    // page the person reaches, until their submit is sighted.
+    await this.armFixWindowReading();
+    this.submitWatch = armHumanCaptureOnPage(page, (step) => {
+      // THE PERSON'S SUBMIT IN THIS WINDOW (Helm, #257 review): a filing made in it must not be
+      // invisible. The sighting is handed on ONCE, as the signal step itself (the backend records it
+      // and never merges it), and nothing after it is reported.
       if (String(step.note || "").includes(HUMAN_SUBMIT_OBSERVED_NOTE)) {
+        // #282 — AND IT IS THE SAME SIGHTING THE REVIEW WINDOW'S WATCH GETS: the runner's capture
+        // (index.ts armSubmitCapture, registered through armSubmitWatch on this same binding) reads the
+        // page it led to, so the person's filing is recorded whatever the run's stop reason.
+        this.sightHumanSubmit(step.value || undefined);
         if (this.humanFixLatched) return;
         this.humanFixLatched = true;
         try { this.options.onHumanFixStep?.(step); } catch { /* the person's window must never break */ }
@@ -3347,6 +3362,29 @@ export class RecipeAdapter extends BasePortalAdapter {
       }
       this.forwardHumanFix(step);
     }, { oneShot: false }).catch(() => false);
+    return this.submitWatch;
+  }
+
+  /** #282 — the window was left at a failed step: no review page was handed over, so there is no review
+   *  reading. The person walks the portal's pages from here; every number any of them showed before
+   *  their submit is never taken for the filing's, and the last page's submit control is what "the
+   *  form is gone" is read against. Read only; never refreshed while a submit is sighted. */
+  private fixWindowReading = false;
+  private async armFixWindowReading(): Promise<void> {
+    const page = this.page as { on?: (ev: string, fn: () => void) => void } | null;
+    if (this.fixWindowReading || !page) return;
+    this.fixWindowReading = true;
+    const take = async (): Promise<void> => {
+      if (this.humanSubmit) return;
+      const read = await this.readReviewForCapture().catch(() => null);
+      // A submit sighted while the page was being read: that read may be the completion's, never kept.
+      if (!read || this.humanSubmit) return;
+      const prior = this.reviewReading;
+      this.reviewReading = { ...read, numbers: new Set([...(prior?.numbers ?? []), ...read.numbers]) };
+    };
+    await take();
+    if (!this.reviewReading) this.reviewReading = { numbers: new Set(), filingControl: "", completionPhrase: null };
+    if (typeof page.on === "function") page.on("load", () => { void take(); });
   }
 
   /** #333 — HAND THE REVIEW PAGE TO THE PERSON, before the run's read-only housekeeping. The backstop
@@ -5385,6 +5423,36 @@ export class RecipeAdapter extends BasePortalAdapter {
   /** The required boxes the replay left empty on purpose, as `label [page]` (data:
    *  requiredLeftEmptyByReplay). A subset of requiredStillEmpty, which is left as it is. */
   private readonly requiredLeftByReplay: string[] = [];
+  /**
+   * #391 — A RECORDED LITERAL ON AN EQUIPMENT MAKE / MODEL CONTROL (DEFENCE IN DEPTH). The backend
+   * binder's R15 rebinds these before the steps arrive; a path that skipped it (or a step it could
+   * not rebind) still never types or selects another job's equipment. The one reading
+   * (shared/equipmentParts) of the step's label and recorded section: on a classified fill or select,
+   * the literal plays only when it already equals THIS job's value for that part (its certified
+   * model string counts as the model; case and spacing ignored, no make aliases); otherwise "" and
+   * the run says so. null = not an equipment make / model control — the other rules decide.
+   */
+  private equipmentLiteral(step: RecipeStep): string | null {
+    if (step.action !== "fill" && step.action !== "select") return null;
+    const literal = String(step.value ?? "").trim();
+    if (!literal) return null;
+    const reading = equipmentPartOf(step.selector?.label || step.note, step.fingerprint?.section);
+    if (!reading) return null;
+    // A select whose side nothing names may be the portal's own vocabulary: the other rules decide.
+    if (!mayBlankUnmatchedEquipmentLiteral(reading, step.action)) return null;
+    if (literalIsJobsPart(literal, reading, this.fieldValues)) return applyFormatHint(literal, String(step.note ?? ""));
+    const shown = String(step.selector?.label || step.note || "").replace(/\s+/g, " ").trim().slice(0, 40);
+    const key = `equipment:${shown}`;
+    if (!this.inventedBindings.has(key)) {
+      this.inventedBindings.add(key);
+      this.agingNotes.push(
+        `"${shown}" asks for ${reading.side === "unknown" ? "equipment" : `the ${reading.existing ? "existing system's " : ""}${reading.side}`} ${reading.part === "makeModel" ? "make and model" : reading.part}, and its recorded answer is not this job's — left BLANK rather than replaying the learn job's equipment`,
+      );
+    }
+    this.noteWithheldLiteral(step);
+    return "";
+  }
+
   private noteWithheldLiteral(step: RecipeStep): void {
     for (const raw of [step.note, step.selector?.label]) {
       const label = String(raw ?? "").replace(/\s+/g, " ").trim();
@@ -5510,6 +5578,17 @@ export class RecipeAdapter extends BasePortalAdapter {
         const first = String(this.fieldValues[`array1Module${part}`] ?? this.fieldValues[step.field] ?? "").trim();
         if (own && own.toLowerCase() !== first.toLowerCase()) return own;
       }
+      // #391 — THE SAME FOR A COMBINED MODULE BOX: row N files array N's own make AND model, joined in
+      // the key's order, when they differ from array 1's. Only when array N has BOTH parts — half an
+      // identity is never typed; the shared path then files the job's combined value.
+      {
+        const combined = readCombinedEquipmentKey(step.field);
+        if (this.arrayPass > 1 && combined?.side === "module") {
+          const own = joinMakeModel(this.fieldValues[`array${this.arrayPass}ModuleManufacturer`], this.fieldValues[`array${this.arrayPass}ModuleModel`], combined.order);
+          const first = joinMakeModel(this.fieldValues.array1ModuleManufacturer, this.fieldValues.array1ModuleModel, combined.order) || String(this.fieldValues[step.field] ?? "").trim();
+          if (own && own.toLowerCase() !== first.toLowerCase()) return own;
+        }
+      }
       // PREFER THE PORTAL'S OWN STRING for equipment models. The backend resolves
       // "<field>Certified" from the CEC list — the same list the portal builds its dropdown
       // from — so "DS3-L" arrives as "DS3-L {240V}" and "Q.TRON BLK M-G2.C1+/AC" as the
@@ -5571,6 +5650,9 @@ export class RecipeAdapter extends BasePortalAdapter {
         //     size...) is the customer's, so it is refused and left blank for the reviewer.
         // Refusing is the safe direction: a blank required field is a visible stop, while a
         // stale name is an invisible one that reaches a real filing.
+        // #391 — an equipment make / model control: a select is no exception (see equipmentLiteral).
+        const equipmentAnswer = this.equipmentLiteral(step);
+        if (equipmentAnswer !== null) return equipmentAnswer;
         const closedVocabulary = step.action === "select" || step.action === "check";
         const labelText = `${step.selector?.label ?? ""} ${step.note ?? ""}`;
         if (!closedVocabulary && looksLikeProjectData(labelText, String(step.value))) {
@@ -5605,6 +5687,12 @@ export class RecipeAdapter extends BasePortalAdapter {
     //
     // Same rule as the invented-key branch above, and the same safe direction: a closed
     // vocabulary answer is the portal's, free text under a project-data label is somebody's.
+    // #391 — EXCEPT AN EQUIPMENT MAKE / MODEL, FILL OR SELECT: an "Inverter Manufacturer" select's
+    // recorded option is the learn job's make, not the portal's word (see equipmentLiteral).
+    {
+      const equipmentAnswer = this.equipmentLiteral(step);
+      if (equipmentAnswer !== null) return equipmentAnswer;
+    }
     if (step.action !== "select" && step.action !== "check") {
       const labelText = `${step.selector?.label ?? ""} ${step.note ?? ""}`;
       if (looksLikeProjectData(labelText, String(step.value ?? ""))) {
@@ -14064,8 +14152,16 @@ export class RecipeAdapter extends BasePortalAdapter {
         // field's own line above (a box the page clears on re-render, or a value this project
         // does not have — live Tigard, replay v13 of 2026-11-15, where "the portal clears them"
         // named the wrong fault); this line counts, names and hands over.
-        const names = remaining.slice(0, 5).map((b) => b.replace(/ — the portal flagged this field$/, "")).join(", ");
-        this.driftWarnings.push(`${remaining.length} required field(s) are still blank on this page after two passes (${names}) — each is named above with its reason; they need entering by hand before submit`);
+        // #277 — A BOX ONLY A PERSON TYPES (a CAPTCHA at review) IS NOT A RE-ASSERT THAT FAILED.
+        // Nothing ever fills it, so it is "still blank after two passes" on every filing, and as a
+        // drift warning it stopped every replay of that portal from scoring clean. It stays in the
+        // returned list (the caller puts it in requiredStillEmpty, where the approved final-submit
+        // click still refuses on it: requiredEmptyRefusal, #568); only this line leaves it out.
+        const stuck = remaining.filter((b) => !isChallengeBox(b));
+        if (stuck.length) {
+          const names = stuck.slice(0, 5).map((b) => b.replace(/ — the portal flagged this field$/, "")).join(", ");
+          this.driftWarnings.push(`${stuck.length} required field(s) are still blank on this page after two passes (${names}) — each is named above with its reason; they need entering by hand before submit`);
+        }
         break;
       }
     }

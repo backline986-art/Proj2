@@ -448,14 +448,30 @@ export async function fetchHtml(url: string): Promise<string | null> {
  *  reader (portalFeeReadings.ts) needs the page's Fees section, which sits far from the status
  *  and which the status extractor's first-match selectors never reach. Read-only GET. */
 export async function fetchRecordPageText(url: string): Promise<string | null> {
+  const page = await fetchRecordPage(url);
+  return page ? page.text : null;
+}
+
+/** The record page's text AND its links, from one GET (#590: the fee reader follows the page's
+ *  own Payments link; it never builds one). */
+export async function fetchRecordPage(url: string): Promise<RecordPage | null> {
   const html = await fetchHtml(url);
-  if (html == null) return null;
+  return html == null ? null : recordPageFromHtml(html);
+}
+
+export interface RecordPage { text: string; links: Array<{ text: string; href: string }> }
+
+export async function recordPageFromHtml(html: string): Promise<RecordPage | null> {
   try {
     const { load } = await import("cheerio");
     const $ = load(html);
     $("script, style, noscript, iframe, svg").remove();
+    const links: RecordPage["links"] = [];
+    $("a[href]").each((_, el) => {
+      if (links.length < 400) links.push({ text: $(el).text().replace(/\s+/g, " ").trim().slice(0, 80), href: String($(el).attr("href") ?? "") });
+    });
     const text = $("body").text().replace(/[ \t\r]+/g, " ").replace(/\n\s*(?:\n\s*)+/g, "\n").trim();
-    return text ? text.slice(0, 60000) : null;
+    return text ? { text: text.slice(0, 60000), links } : null;
   } catch {
     return null;
   }
