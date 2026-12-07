@@ -23,7 +23,7 @@
 import { chromium } from "playwright";
 import type { Page } from "playwright";
 import { portalAutomationDisabled } from "./browser";
-import { PAYMENTS_VIEW_NAME, hasAccelaFeeSection, isPaymentsViewLink } from "../../shared/src/portalFeeItems";
+import { PAYMENTS_VIEW_NAME, controlRunsPayAction, hasAccelaFeeSection, isPaymentsViewLink } from "../../shared/src/portalFeeItems";
 
 /** The placeholder the page shows until its Fees section loads. */
 export const FEES_LOADING = /Print\/View Summary Fees\s*Loading/i;
@@ -78,8 +78,9 @@ export async function readRecordPageInBrowser(
 }
 
 /** Open the record's tab whose WHOLE visible name is `name` ("Payments" / "Fees"). A real link
- *  is navigated to (isPaymentsViewLink: same host, never a payment URL); a script tab is clicked.
- *  Anything else — no such control, a payment URL — opens nothing. Returns whether it opened. */
+ *  is navigated to (isPaymentsViewLink: same host, never a payment URL); a script tab is clicked
+ *  only when neither its href nor its onclick names a pay action (controlRunsPayAction).
+ *  Anything else — no such control, a payment URL, a pay handler — opens nothing. Returns whether it opened. */
 async function openViewTab(page: Page, name: "Payments" | "Fees"): Promise<boolean> {
   // Anchored literals, never a pattern built from a string: "Pay Fees" must never match.
   const exact = name === "Payments" ? /^\s*Payments\s*$/i : /^\s*Fees\s*$/i;
@@ -91,6 +92,10 @@ async function openViewTab(page: Page, name: "Payments" | "Fees"): Promise<boole
   const own = String(await tab.innerText({ timeout: 2_000 }).catch(() => "")).trim();
   if (!exact.test(own)) return false;
   const href = String(await tab.getAttribute("href", { timeout: 2_000 }).catch(() => "") ?? "").trim();
+  // Read what the control RUNS before any click (hard rule 1): an href or onclick that names a
+  // pay action (a payment URL, "PayFees", checkout…) opens nothing, whatever the tab is called.
+  const onclick = String(await tab.getAttribute("onclick", { timeout: 2_000 }).catch(() => "") ?? "");
+  if (controlRunsPayAction({ href, onclick })) return false;
   const realHref = href && !href.startsWith("#") && !/^javascript:/i.test(href);
   if (realHref) {
     const target = isPaymentsViewLink({ text: own, href }, page.url());

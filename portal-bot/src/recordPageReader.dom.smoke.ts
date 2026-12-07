@@ -18,9 +18,13 @@
 //   7. MUST-EXCLUDE: a "Payments" link whose URL leads into paying (/pay…) is never opened;
 //   8. MUST-EXCLUDE: a page with no Payments tab and no fees comes back as it is (no_fee_section);
 //   9. CONTROL: without openPaymentsView the tab is not opened (no_fee_section).
+//  10. MUST-EXCLUDE: a script control named exactly "Fees" whose onclick names a pay action
+//      (payFees(), which would request /pay) is never clicked (no_fee_section, zero /pay hits);
+//  10b. the same when it is the javascript: href that names it (__doPostBack(...btnPayFees...)).
 //   and 3 again at the end: zero requests reached /pay.
 // Kill: remove the wait loop -> 1 FAILS (the placeholder text comes back).
 // Kill (#590): openViewTab returns false at once -> 5 and 6 FAIL.
+// Kill (#654 review): drop the controlRunsPayAction check in openViewTab -> 10 and 10b FAIL.
 //   npx tsx portal-bot/src/recordPageReader.dom.smoke.ts
 import http from "node:http";
 import { readRecordPageInBrowser } from "./recordPageReader";
@@ -64,6 +68,18 @@ const tabLinkHtml = (payHref: string) => `<!doctype html><html><body>${RECORD_HE
   <ul><li><a href="javascript:void(0)">Record Info</a></li><li><a href="${payHref}">Payments</a></li></ul>
   <div><div>Record Details</div><div>Inspections</div></div></body></html>`;
 const feesViewHtml = `<!doctype html><html><body>${RECORD_HEAD}<div>Print/View Summary Fees</div>${LOADED}<div>Inspections</div></body></html>`;
+// A record page whose ONLY fee control is a script "Fees" whose handler pays: clicking it would
+// request /pay (and show fees), so a reader that clicked it reads a number AND hits /pay.
+const payHandlerHtml = (control: string) => `<!doctype html><html><body>
+  <h1>Record 187-26-000309-STR: Residential Structural</h1><div>Record Status: Ready to Issue</div>
+  <ul><li><a href="javascript:void(0)">Record Info</a></li><li>${control}</li></ul>
+  <div id="view"><div>Record Details</div><div>Inspections</div></div>
+  <script>
+    function showFees() { document.getElementById("view").innerHTML = '<a href="/pay">Print/View Summary Fees</a>' + ${JSON.stringify(LOADED)}; }
+    function payFees() { fetch('/pay?fee=onclick'); showFees(); }
+    function __doPostBack(target) { fetch('/pay?fee=' + encodeURIComponent(target)); showFees(); }
+  </script>
+</body></html>`;
 const nothingHtml = `<!doctype html><html><body><h1>Record 187-26-000309-STR</h1><div>Record Status: Ready to Issue</div><div>Inspections</div></body></html>`;
 
 let payHits = 0;
@@ -76,6 +92,8 @@ const server = http.createServer((req, res) => {
   else if (u.startsWith("/tablink")) res.end(tabLinkHtml("/tablink/CapDetail.aspx?view=payments"));
   else if (u.startsWith("/traptab")) res.end(tabLinkHtml("/pay/CapDetail.aspx?view=payments"));
   else if (u.startsWith("/nothing")) res.end(nothingHtml);
+  else if (u.startsWith("/handleronclick")) res.end(payHandlerHtml(`<a href="javascript:void(0)" onclick="payFees()">Fees</a>`));
+  else if (u.startsWith("/handlerhref")) res.end(payHandlerHtml(`<a href="javascript:__doPostBack('ctl00$PlaceHolderMain$btnPayFees','')">Fees</a>`));
   else res.end(pageHtml(u.startsWith("/loads")));
 });
 await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
@@ -123,7 +141,18 @@ try {
   const noOptRead = noOpt ? readAccelaFeeSection(noOpt) : null;
   check("9. CONTROL: without openPaymentsView the tab is not opened (no_fee_section)",
     !!noOptRead && !noOptRead.ok && noOptRead.reason === "no_fee_section", JSON.stringify(noOptRead));
-  check("3b. after every Payments case: zero requests reached /pay (Pay Fees, Pay Now, a payment-URL tab)", payHits === 0, `pay hits: ${payHits}`);
+  const hitsBefore = payHits;
+  const viaOnclick = await readRecordPageInBrowser(`${base}/handleronclick/CapDetail.aspx`, { timeoutMs: 4000, openPaymentsView: true });
+  const onclickRead = viaOnclick ? readAccelaFeeSection(viaOnclick) : null;
+  check("10. MUST-EXCLUDE: a script 'Fees' control whose onclick names a pay action is never clicked (no_fee_section, no /pay)",
+    !!onclickRead && !onclickRead.ok && onclickRead.reason === "no_fee_section" && payHits === hitsBefore,
+    `${JSON.stringify(onclickRead)} pay hits: ${payHits - hitsBefore}`);
+  const viaHrefPay = await readRecordPageInBrowser(`${base}/handlerhref/CapDetail.aspx`, { timeoutMs: 4000, openPaymentsView: true });
+  const hrefPayRead = viaHrefPay ? readAccelaFeeSection(viaHrefPay) : null;
+  check("10b. MUST-EXCLUDE: a script 'Fees' control whose javascript: href names a pay action is never clicked (no_fee_section, no /pay)",
+    !!hrefPayRead && !hrefPayRead.ok && hrefPayRead.reason === "no_fee_section" && payHits === hitsBefore,
+    `${JSON.stringify(hrefPayRead)} pay hits: ${payHits - hitsBefore}`);
+  check("3b. after every Payments case: zero requests reached /pay (Pay Fees, Pay Now, a payment-URL tab, a pay-handler Fees control)", payHits === 0, `pay hits: ${payHits}`);
 } finally {
   server.close();
 }

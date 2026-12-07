@@ -164,6 +164,13 @@ export const PAYMENTS_VIEW_NAME = /^\s*(?:payments|fees)\s*$/i;
 /** A URL that leads into paying: never opened, whatever its link is called. */
 const PAY_ACTION_HREF = /capfees|shoppingcart|checkout|paynow|payfee|paymentprocess|cart\.aspx|\/pay(?:\/|\?|$)/i;
 
+/** Does a control's own href or onclick name a pay action (a payment URL, "PayFees", checkout...)?
+ *  A script tab is clicked without following its href, so what it RUNS is read first: a "Fees"
+ *  control whose handler names a pay action is never clicked, whatever its name (hard rule 1). */
+export function controlRunsPayAction(control: { href?: string | null; onclick?: string | null }): boolean {
+  return [control?.href, control?.onclick].some((s) => PAY_ACTION_HREF.test(String(s ?? "")));
+}
+
 /** Does the page offer a Payments view at all (a standalone "Payments" in its text)? Only a gate
  *  for trying the browser reader: the read still has to find and parse a Fees section. */
 export function pageOffersPaymentsView(pageText: string): boolean {
