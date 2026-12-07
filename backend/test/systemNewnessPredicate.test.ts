@@ -9,7 +9,8 @@
 //              EXISTING from evidence, a conflict named), check steps read as a choice for every key.
 //   MUST-EXCLUDE  E1 a terms checkbox, E2 a program list and a constant, E3 a building work type with
 //              bare "New" / "Addition" / "Alteration", E4 options with no vocabulary, E6 storage /
-//              export labels keep their own rules.
+//              export labels keep their own rules; E3c an application-kind list (New / Revision /
+//              Renewal) with no system word.
 // Browser-free, no DB. Run: npx tsx backend/test/systemNewnessPredicate.test.ts
 import {
   SYSTEM_NEWNESS_KEY, jobSystemNewness, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence,
@@ -76,6 +77,18 @@ check("E2 a constant ('Customer Type = Residential') stays literal",
 check("E3 a permit 'Type of Work' select with bare New / Addition / Alteration is not this key (by options or by recorded 'New')",
   keyOf("Type of Work", { control: "select", options: ["New", "Addition", "Alteration"] }) === null
   && keyOf("Type of Work", { control: "select", answer: "New" }) === null);
+// Helm (#671): an application-kind list with no system word ("New" / "Revision" / "Renewal") is a
+// record lifecycle, not this question: by its options, by a recorded "New", as a radio, or as a field.
+const E3R = ["New", "Revision", "Renewal"];
+check("E3c an 'Application Type' of bare New / Revision / Renewal is not this key (select, recorded 'New', radio, learn field)",
+  keyOf("Application Type", { control: "select", options: E3R }) === null
+  && keyOf("Application Type", { control: "select", answer: "New", options: E3R }) === null
+  && keyOf("Application Type", { control: "select", answer: "New" }) === null
+  && keyOf(perJobQuestionText({ action: "check", selector: { label: "New" }, fingerprint: { section: "Application Type" } }),
+    perJobStepEvidence({ action: "check", selector: { label: "New" } })) === null
+  && keyOf("Application Type", { control: "choice", options: E3R }) === null
+  && perJobPortalQuestionOfField({ label: "Application Type", fieldType: "select", options: E3R })?.key !== SYSTEM_NEWNESS_KEY
+  && E3R.every((o) => systemNewnessOfOption(o) === null));
 check("E4 options with no existing-system vocabulary leave the control untouched",
   keyOf("Project includes any of the following", { control: "select", answer: "Not Applicable", options: ["Not Applicable", "Pool", "Spa"] }) === null);
 check("E4 options that speak only ONE side are not the question",
