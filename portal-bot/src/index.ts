@@ -244,6 +244,7 @@ interface StageOptions {
   beforeUpload?: (docType: string, file: string) => void;
   /** The issuing agency's own file-name rules (shared/src/uploadNaming.ts); recipe replays only. */
   uploadNameRules?: UploadNameRules | null;
+  onUploadRenamed?: (r: { docType: string; from: string; to: string; sources: Array<{ sourceUrl: string; quote: string }> }) => void;
   encryptedStorageStatePath?: string;
   headless?: boolean;
   reviewerReport?: ReviewerReport;
@@ -968,6 +969,7 @@ export async function stageWithRecipe(
     onHumanFixStep: options.onHumanFixStep,
     infoPageAuto: options.infoPageAuto ?? null,
     uploadNameRules: options.uploadNameRules ?? null,
+    onUploadRenamed: options.onUploadRenamed,
   }), project, files, options));
 }
 

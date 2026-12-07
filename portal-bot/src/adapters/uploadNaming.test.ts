@@ -1,42 +1,48 @@
-// NAME UPLOADED FILES THE WAY THE AGENCY SAYS (follow-up to #677).
+// NAME UPLOADED FILES THE WAY THE AGENCY SAYS (#679). SAFETY-CRITICAL: it changes what a portal is handed.
 //
 // What these checks pin:
-//   A. uploadNameRulesFrom reads only the constraints a saved file-naming sentence states (length,
-//      special characters, no address / project information, no spaces), with its source; other kinds,
-//      uncited rows and plain descriptions give none.
-//   B. applyUploadNameRules: no rules = unchanged; each constraint applied, the extension kept, the
-//      length counting it; "no project information" names the document by what it is.
-//   C. The replay's ONE payload builder applies them (buffer, wrapped PDF, large staged file); the
-//      backend hands the issuing agency's rules to permit-track staging (wiring pinned by source).
+//   A. uploadNameRulesFrom reads only the constraints an OFFICIAL saved file-naming sentence (or one on a
+//      person-verified row) states; a seeded sentence changes nothing; a negation binds to its own object
+//      in its own clause, and a sentence that asks FOR the address never forbids it; "less than N" = N-1.
+//   B. applyUploadNameRules: no rules = unchanged; each constraint applied, the extension kept and
+//      counted; shortening keeps the distinguishing tail ("E-01").
+//   C. ONE RUN'S NAMES: two different files never share a name (two of one type under "no project
+//      information"; two long labels differing only at the end), both within the limit; the same file
+//      keeps its name across calls; each rename is reported once with the agency sentence.
+//   D. The payload builder applies all of it; the backend hands permit-track staging only the official /
+//      person-verified rules and records every rename (wiring pinned by source).
 //
 // Kill tests (mutation → checks that fail), run by hand:
-//   K1 uploadPayloadFor: drop applyUploadNameRules                → C1.
-//   K2 applyUploadNameRules: count the length without the ext     → B2.
-//   K3 repository: drop uploadNameRules from stageOptions         → C2.
+//   K1 uploadNameRulesFrom: drop the official / verified gate        → A1b.
+//   K2 forbids: let the negation reach across a clause               → A2.
+//   K3 claimUploadName: return the name unchanged                    → C1, C2.
+//   K4 uploadPayloadFor: drop the rules                               → D1.
+//   K5 repository: drop onUploadRenamed / the honoured tiers         → D2.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyUploadNameRules, documentTypeWords, uploadNameRulesFrom } from "../../../shared/src/uploadNaming";
+import { applyUploadNameRules, claimUploadName, documentTypeWords, uploadNameRulesFrom } from "../../../shared/src/uploadNaming";
 import { INLINE_UPLOAD_LIMIT, removeUploadStaging, uploadPayloadFor } from "./uploadPayload";
 
 const SRC = "https://www.quillhavenzz.gov/building/submittal-guide";
-const rule = (quote: string, kind = "file_naming", sourceUrl = SRC) => ({ kind, value: quote, quote, sourceUrl, origin: "lookup" });
+const rule = (quote: string, extra: Record<string, unknown> = {}) => ({ kind: "file_naming", value: quote, quote, sourceUrl: SRC, origin: "lookup", tier: "official", ...extra });
 const SAVED = [
   rule("Limit the number of characters in the file name to 35 characters or less– abbreviations are acceptable."),
   rule("Do not include special characters (&, %, #, etc.) in the file name."),
   rule("Do not add address or project information in the file name."),
-  rule("Files should not contain digital signatures.", "file_format"),
+  { ...rule("Files should not contain digital signatures."), kind: "file_format" },
 ];
 
 let failures = 0;
 const check = (name: string, fn: () => void) => {
   try { fn(); console.log(`  ok   - ${name}`); } catch (e) { failures++; console.error(`  FAIL - ${name}\n         ${(e as Error).message}`); }
 };
+const one = (quote: string) => uploadNameRulesFrom([rule(quote)]);
 
 console.log("upload naming");
-check("(A1) the saved sentences give their constraints, each with its source", () => {
+check("(A1) official saved sentences give their constraints, each with its source", () => {
   const r = uploadNameRulesFrom(SAVED)!;
   assert.equal(r.maxChars, 35);
   assert.equal(r.noSpecialChars, true);
@@ -45,26 +51,72 @@ check("(A1) the saved sentences give their constraints, each with its source", (
   assert.equal(r.sources.length, 3);
   assert.ok(r.sources.every((x) => x.sourceUrl === SRC));
 });
-check("(A2) other kinds, uncited rows and descriptions give none", () => {
-  assert.equal(uploadNameRulesFrom([SAVED[3]]), null);
-  assert.equal(uploadNameRulesFrom([rule("Limit file names to 20 characters.", "file_naming", "")]), null, "no page, no rule");
-  assert.equal(uploadNameRulesFrom([rule("File names should be a short description of the type of document.")]), null);
+check("(A1b) a seeded sentence changes nothing; the same sentence on a person-verified row does", () => {
+  const seeded = SAVED.map((x) => ({ ...x, tier: undefined }));
+  assert.equal(uploadNameRulesFrom(seeded), null);
+  assert.equal(uploadNameRulesFrom(seeded, { rowVerified: true })?.maxChars, 35);
+  assert.equal(uploadNameRulesFrom([rule("Limit file names to 20 characters.", { tier: "official", sourceUrl: "" })]), null, "no page, no rule");
+});
+check("(A2) a sentence that asks FOR the address, or negates something else, forbids nothing", () => {
+  for (const q of [
+    "Do not abbreviate; include the project address in the file name.",
+    "Do not abbreviate, but include the address in each file name.",
+    "File names must include the project address and sheet number.",
+    "Do not use the permit number alone; add the site address to the file name.",
+    "File names should be a short description of the type of document.",
+  ]) {
+    const r = one(q);
+    assert.ok(!r?.noProjectInfo, `${q} -> ${JSON.stringify(r)}`);
+  }
+  assert.ok(!one("Do not abbreviate; use spaces between words in the file name.")?.noSpaces);
+  assert.ok(!one("Do not rename files after upload; special characters are fine.")?.noSpecialChars);
+});
+check("(A3) the forms each constraint takes; 'less than N' allows N-1", () => {
+  assert.equal(one("File names must not contain spaces.")?.noSpaces, true);
+  assert.equal(one("No spaces or special characters in file names.")?.noSpecialChars, true);
+  assert.equal(one("No spaces or special characters in file names.")?.noSpaces, true);
+  assert.equal(one("File names may be no more than 50 characters long.")?.maxChars, 50);
+  assert.equal(one("File names must be less than 35 characters.")?.maxChars, 34);
+  assert.equal(one("Do not include the homeowner's name in the file name.")?.noProjectInfo, true);
   assert.equal(uploadNameRulesFrom(undefined), null);
-  assert.equal(uploadNameRulesFrom([rule("File names must not contain spaces.")])?.noSpaces, true);
-  assert.equal(uploadNameRulesFrom([rule("File names may be no more than 50 characters long.")])?.maxChars, 50);
 });
 check("(B1) no rules: the name is unchanged", () => {
   assert.equal(applyUploadNameRules("Terrence Boyd 12 Elm St - Plan Set.pdf", null, "plan_set"), "Terrence Boyd 12 Elm St - Plan Set.pdf");
 });
-check("(B2) each constraint is applied, the extension kept and counted", () => {
+check("(B2) each constraint is applied, the extension kept and counted; shortening keeps the distinguishing tail", () => {
   const r = uploadNameRulesFrom(SAVED)!;
   assert.equal(applyUploadNameRules("terrence-boyd-12-elm-st-plan-set.pdf", r, "plan_set"), "Plan Set.pdf", "named by what it is");
   assert.equal(applyUploadNameRules("x.pdf", r, "sld"), "SLD.pdf");
-  const long = applyUploadNameRules("A very long structural engineering letter & calcs.pdf", { maxChars: 20, noSpecialChars: true, sources: [] });
-  assert.ok(long.length <= 20 && long.endsWith(".pdf") && !/&/.test(long), long);
+  const cut = { maxChars: 35, sources: [] };
+  const a = applyUploadNameRules("Example County Electrical Permit Application E-01.pdf", cut);
+  const b = applyUploadNameRules("Example County Electrical Permit Application E-02.pdf", cut);
+  assert.ok(a.length <= 35 && b.length <= 35, `${a} | ${b}`);
+  assert.notEqual(a, b);
+  assert.ok(a.endsWith("E-01.pdf") && b.endsWith("E-02.pdf"), `${a} | ${b}`);
   assert.equal(applyUploadNameRules("Plan Set.pdf", { noSpaces: true, sources: [] }), "Plan_Set.pdf");
   assert.equal(documentTypeWords("utility_bill"), "Utility Bill");
   assert.equal(documentTypeWords("pv_worksheet"), "PV Worksheet");
+});
+check("(C1) two files of one type under 'no project information' get two names, both within the limit", () => {
+  const r = uploadNameRulesFrom(SAVED)!;
+  const claims = new Map<string, string>();
+  const n1 = claimUploadName(claims, "/f/inverter.pdf", applyUploadNameRules("Spec sheet inverter.pdf", r, "spec_sheet"), r);
+  const n2 = claimUploadName(claims, "/f/module.pdf", applyUploadNameRules("Spec sheet module.pdf", r, "spec_sheet"), r);
+  assert.equal(n1, "Spec Sheet.pdf");
+  assert.equal(n2, "Spec Sheet 2.pdf");
+  assert.equal(claimUploadName(claims, "/f/inverter.pdf", "anything.pdf", r), "Spec Sheet.pdf", "the same file keeps its name");
+  const tight = { maxChars: 14, sources: [] };
+  const c = new Map<string, string>();
+  const t1 = claimUploadName(c, "a", applyUploadNameRules("Spec Sheet.pdf", tight), tight);
+  const t2 = claimUploadName(c, "b", applyUploadNameRules("Spec Sheet.pdf", tight), tight);
+  assert.ok(t1.length <= 14 && t2.length <= 14 && t1 !== t2, `${t1} | ${t2}`);
+});
+check("(C2) two long labels that differ only at the end never collide, even when the tail cannot be kept", () => {
+  const r = { maxChars: 20, sources: [] };
+  const claims = new Map<string, string>();
+  const a = claimUploadName(claims, "a", applyUploadNameRules("Example County Electrical Permit Application Ex.pdf", r), r);
+  const b = claimUploadName(claims, "b", applyUploadNameRules("Example County Electrical Permit Application Ey.pdf", r), r);
+  assert.ok(a.length <= 20 && b.length <= 20 && a !== b, `${a} | ${b}`);
 });
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "upload-naming-"));
@@ -74,26 +126,35 @@ try {
   const small = path.join(dir, `${uuid}-terrence-boyd-plan-set.pdf`);
   fs.writeFileSync(small, "%PDF-1.4 test");
   const r = uploadNameRulesFrom(SAVED)!;
-  check("(C1) the payload builder applies the agency's rules; without them the stored name stands", () => {
-    const p = uploadPayloadFor(small, null, undefined, { rules: r, docType: "plan_set" });
+  check("(D1) the payload builder applies the rules, claims the name and reports the rename; without rules the stored name stands", () => {
+    const claims = new Map<string, string>();
+    const renamed: string[] = [];
+    const naming = (docType: string, file: string) => ({ rules: r, docType, claim: (n: string) => claimUploadName(claims, file, n, r), onRenamed: (f: string, t: string) => renamed.push(`${f} -> ${t}`) });
+    const p = uploadPayloadFor(small, null, undefined, naming("plan_set", small));
     assert.equal((p.file as { name: string }).name, "Plan Set.pdf");
-    const q = uploadPayloadFor(small, null);
-    assert.equal((q.file as { name: string }).name, "terrence-boyd-plan-set.pdf");
+    assert.deepEqual(renamed, ["terrence-boyd-plan-set.pdf -> Plan Set.pdf"]);
+    assert.equal((uploadPayloadFor(small, null).file as { name: string }).name, "terrence-boyd-plan-set.pdf");
     const photo = path.join(dir, `${uuid}-boyd-meter.jpg`);
     fs.writeFileSync(photo, "jpg");
-    const w = uploadPayloadFor(photo, Buffer.from("%PDF"), undefined, { rules: r, docType: "meter_photo" });
+    const w = uploadPayloadFor(photo, Buffer.from("%PDF"), undefined, naming("meter_photo", photo));
     assert.equal((w.file as { name: string }).name, "Meter Photo.pdf");
     const big = path.join(dir, `${uuid}-boyd-plan-set-big.pdf`);
     fs.writeFileSync(big, Buffer.alloc(INLINE_UPLOAD_LIMIT, 0x25));
-    const b = uploadPayloadFor(big, null, undefined, { rules: r, docType: "plan_set" });
+    const b = uploadPayloadFor(big, null, undefined, naming("plan_set", big));
     if (b.tempDir) staged.push(b.tempDir);
-    assert.equal(path.basename(b.file as string), "Plan Set.pdf");
+    assert.equal(path.basename(b.file as string), "Plan Set 2.pdf", "a second plan set file in the same run gets its own name");
   });
-  check("(C2) permit-track staging hands the issuing agency's saved rules to the replay; NEM never", () => {
-    const repo = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../backend/src/repository.ts"), "utf8");
-    assert.ok(/uploadNameRules: track === "nem" \? null : uploadNameRulesFrom\(permitProcessFor\(projectForTrack\(detail\.project, track \?\? undefined\)\)\?\.filingRules\)/.test(repo));
-    const idx = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../index.ts"), "utf8");
-    assert.ok(/uploadNameRules: options\.uploadNameRules \?\? null/.test(idx), "stageWithRecipe passes them to the adapter");
+  check("(D2) permit-track staging gets only official / person-verified rules and records every rename; NEM never", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const repo = fs.readFileSync(path.join(here, "../../../backend/src/repository.ts"), "utf8");
+    assert.ok(/uploadNameRules: track === "nem" \? null :/.test(repo));
+    assert.ok(/withHonouredFactTiers\(row, officialAuthorityHosts\(/.test(repo), "tiers re-checked against today's hosts");
+    assert.ok(/uploadNameRulesFrom\(honoured\?\.filingRules, \{ rowVerified: isVerifiedPermitProcess\(row\) \}\)/.test(repo));
+    assert.ok(/"portal\.upload_renamed"/.test(repo), "each rename is on the job's record");
+    const idx = fs.readFileSync(path.join(here, "../index.ts"), "utf8");
+    assert.ok(/uploadNameRules: options\.uploadNameRules \?\? null/.test(idx) && /onUploadRenamed: options\.onUploadRenamed/.test(idx));
+    const adapter = fs.readFileSync(path.join(here, "recipeAdapter.ts"), "utf8");
+    assert.equal(adapter.split("\n").filter((l) => /uploadPayloadFor\(/.test(l) && /this\.uploadNamingFor\(/.test(l)).length, 3, "all three attach paths claim through the run");
   });
 } finally {
   for (const d of staged) removeUploadStaging(d);
