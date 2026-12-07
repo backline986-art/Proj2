@@ -33,7 +33,7 @@ import { addAuditLog } from "./audit";
 import { logger } from "./logger";
 import { portalHostOf } from "./portalChannel";
 import { nowIso } from "./time";
-import { utilityFilingKey } from "./utilityFilingLookup";
+import { resolvedUtilityFilingKey, utilityFilingKey } from "./utilityFilingLookup";
 import { filingRowRequirements, isInterconnectionRule, QUOTE_NAMES_REQUIREMENT, ruleValueOf, shippedRecordFor, utilityOfficialHosts } from "./utilityRequirements";
 
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : v == null ? "" : String(v).trim());
@@ -183,7 +183,7 @@ export async function landResearchedUtilityRequirements(
     out.landed.push(`${r.key} (${item.tier})`);
   }
   if (!out.landed.length) return { ...out, reason: out.conflicts.length ? "kept as a conflict for a person" : "nothing new to land" };
-  db.run("UPDATE utility_filing_lookups SET application_requirements_json = ? WHERE profile_key = ?", [JSON.stringify({ requirements: next }), utilityFilingKey(where.state, where.utility)]);
+  db.run("UPDATE utility_filing_lookups SET application_requirements_json = ? WHERE profile_key = ?", [JSON.stringify({ requirements: next }), resolvedUtilityFilingKey(db, where.state, where.utility, "application_requirements_json")]);
   addAuditLog(db, null, "system", ACTOR, "utility_filing.application_requirements_researched", { state: where.state, utility: where.utility, landed: out.landed, skipped: out.skipped });
   return { ...out, saved: true, reason: "landed" };
 }
