@@ -95,6 +95,15 @@ check("no seeded state row → the state block renders nothing", () => {
   assert.equal(CPV.renderStateVerifyRows(undefined), "");
 });
 
+check("#510 S6: an edition read on the jurisdiction's own official page shows 'Verified from <host>, <date>', escaped; an unstamped one shows nothing", () => {
+  const stamped = row({ adoptedCodes: [{ family: "electrical", code: "NEC", edition: "2023", sourceUrl: "https://codes.example.gov/nec", officialSource: { host: `codes.example.gov${HOSTILE}`, sourceUrl: "https://codes.example.gov/nec", fetchedAt: "2026-12-04T10:00:00.000Z", effectiveDate: true, mandatoryDate: false } }] });
+  const html: string = CPV.profileSummaryHtml(stamped);
+  assert.match(html, /data-official-edition="NEC 2023">Verified from codes\.example\.gov&lt;img/);
+  assert.match(html, />Verified from [^<]*, 2026-12-04</);
+  assert.ok(!html.includes(HOSTILE), "the host is escaped");
+  assert.ok(!/data-official-edition/.test(CPV.profileSummaryHtml(seededCity)), "an unstamped edition claims an official source");
+});
+
 const panel: string = CPV.renderVerifyPanel(seededCity);
 check("the panel is the /review flow: summary, raw JSON, Mark verified, Cancel", () => {
   assert.match(panel, /Verify ZZ · City of Sample/);

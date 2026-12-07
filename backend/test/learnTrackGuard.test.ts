@@ -151,13 +151,24 @@ await check("(c) the vision verifier never receives an account or meter number f
     { label: "Owner", value: "x" },
     { label: "Account Number", value: "1234567890" },
     { label: "Meter #", value: "987654321" },
+    // #622: the utility-id and customer labels the shared predicate names (invented values).
+    { label: "ESI ID", value: "10443720001234567" },
+    { label: "SA ID", value: "7001234567" },
+    { label: "Service agreement no.", value: "7001234568" },
+    { label: "Premise ID", value: "3001234567" },
+    { label: "Customer no.", value: "4001234567" },
+    { label: "Permit number", value: "BLD-2026-00123" },
+    { label: "Contact phone", value: "503-555-0142" },
+    { label: "Zip code", value: "97030" },
   ]);
   await autoLearn.autoLearnPortal(db, projectId, { scope: "ahj", portalUrl: GRESHAM, createdBy: "operator" });
   assert.equal(visionCalls.length, 1, "setup: the vision verifier ran");
   for (const call of [...visionCalls, ...textCalls]) {
     const labels = call.reviewFields.map((f) => f.label);
-    assert.ok(!labels.some((l) => autoLearn.SENSITIVE_REVIEW_LABEL.test(l)), `a verifier received ${labels.join(", ")}`);
+    assert.ok(!labels.some((l) => autoLearn.isSensitiveReviewLabel(l)), `a verifier received ${labels.join(", ")}`);
+    for (const secret of ["ESI ID", "SA ID", "Service agreement no.", "Premise ID", "Customer no."]) assert.ok(!labels.includes(secret), `a verifier received ${secret}`);
     assert.ok(labels.includes("Owner"), "MUST-PASS: ordinary fields still go");
+    for (const plain of ["Permit number", "Contact phone", "Zip code"]) assert.ok(labels.includes(plain), `MUST-PASS: ${plain} still goes`);
   }
 });
 
