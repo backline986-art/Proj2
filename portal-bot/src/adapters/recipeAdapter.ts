@@ -6392,10 +6392,12 @@ export class RecipeAdapter extends BasePortalAdapter {
       if (!this.driftWarnings.includes(`STOPPED: ${line}`)) this.driftWarnings.push(`STOPPED: ${line}`);
       throw new TypeaheadStop(msg);
     }
-    // #385 — A PICK THE BOX DID NOT KEEP, ON A REQUIRED BOX, STOPS THE RUN: "not held" was a soft miss
-    // the replay walked past, and the page's Next then posted whatever the widget kept. Nothing was
-    // accepted (a select-replacement box was put back by the fill's paired-aware clear).
-    if (out.outcome === "not_held" && (out.pairedSelect ? out.pairedSelect.required : await typeaheadBoxRequired(scoped))) {
+    // #385 — A PICK A SELECT-REPLACEMENT BOX DID NOT KEEP, ON A REQUIRED BOX, STOPS THE RUN: "not held"
+    // was a soft miss the replay walked past, and the page's Next then posted whatever the widget kept
+    // in its hidden select (the fill's paired-aware clear has put it back; nothing was accepted). A
+    // PLAIN box is different: its reject was emptied with the box itself, nothing of it is posted, and
+    // the required sweep before Next types and picks it again (typeaheadSelectedValue smoke, "T").
+    if (out.outcome === "not_held" && out.pairedSelect?.required === true) {
       const msg = `Stopped for a person: ${line} The box is required, so the application does not go on without it; select this job's own record by hand (or correct the project's address) and run again.`;
       this.typeaheadFailureNamed = true;
       this.typeaheadStop = msg;
