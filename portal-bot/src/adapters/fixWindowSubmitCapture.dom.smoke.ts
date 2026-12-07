@@ -27,7 +27,7 @@
 //   K1 index.ts armFixWindow: drop the armSubmitCapture call                      → W1 W2 W3 fail.
 //   K2 recipeAdapter.armFixCaptureAfterFailure: drop this.sightHumanSubmit(…)      → W1 W2 W3 fail.
 //   K3 recipeAdapter.armFixCaptureAfterFailure: drop await this.armFixWindowReading() (the loose read)
-//                                                                                   → W3 fails (temp id recorded).
+//      → W4 fails (another application's number recorded off a list reached by GET) and W3's re-click.
 //   K4 recipeAdapter.sightHumanSubmit: drop the fix-window lastCommittedClick       → W3's re-click fails.
 //
 // Run: npx tsx portal-bot/src/adapters/fixWindowSubmitCapture.dom.smoke.ts

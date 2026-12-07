@@ -11700,14 +11700,19 @@ export async function prepareSubmission(
   // that arrives first waits here, and is recorded right after the outcome, through the same door.
   type SubmitCapture = { recordNumber: string; confidence: string; source?: string; reason: string; recordLink: string; candidates?: Array<{ recordNumber: string; recordLink: string; source: string }>; draftCreated?: ObservedDraft; completionConfirmed?: boolean; confirmationShotPath?: string };
   let runOutcomeRecorded = false;
+  // #282 — the run left its window open at a FAILED step (portal-bot browserLeftOpenForFix): a person's
+  // submit there is read and recorded too, but the page they submitted on is one the replay never
+  // reached, so a draft it made is never click authority for the recipe (no #330 heal off it).
+  let windowLeftForFix = false;
   const capturesBeforeOutcome: SubmitCapture[] = [];
   const recordSubmitCapture = (capture: SubmitCapture): void => {
     try {
       // THE CLICK ONLY MADE A DRAFT (#302: PSE's Part 1 Submit). Nothing was filed: no submission,
       // no record number. The draft is written down for the next stage to continue, and the
-      // replayed recipe's final-submit flag comes off the step that made it (portalDraft.ts).
+      // replayed recipe's final-submit flag comes off the step that made it (portalDraft.ts) — never
+      // from a fix window's click (#282).
       if (capture.draftCreated) {
-        const healed = recordPortalDraft(db, { projectId, track: track ?? "permit", draft: capture.draftCreated, runId, recipeId: recipe?.id ?? null, source: "replay" });
+        const healed = recordPortalDraft(db, { projectId, track: track ?? "permit", draft: capture.draftCreated, runId, recipeId: windowLeftForFix ? null : recipe?.id ?? null, source: "replay" });
         logger.info("submit-capture", "the submit created a draft, not a filing — recorded for the next stage", {
           project: projectId, track, healed: healed.healed, why: healed.why,
         });
@@ -12340,6 +12345,7 @@ export async function prepareSubmission(
       }
       // THE WINDOW STAYED OPEN AT THE STUCK STEP FOR THE PERSON (portal-bot browserLeftOpenForFix): the
       // capture is anchored there, and the run's message says what to do.
+      windowLeftForFix = (result as { browserLeftOpenForFix?: unknown }).browserLeftOpenForFix === true;
       if (fixCapture && (result as { browserLeftOpenForFix?: unknown }).browserLeftOpenForFix === true) {
         const at = (result as { fixAnchorStepIndex?: unknown }).fixAnchorStepIndex;
         fixCapture.anchor(typeof at === "number" ? at : null, (result as { fixAnchorAtEnd?: unknown }).fixAnchorAtEnd === true);
@@ -13200,9 +13206,13 @@ function storableRecordLink(raw: unknown): string {
  * a low-confidence completion-page read or an ambiguous account-list diff is NOT a filing's number:
  * it is written to the run's own submit_capture_candidates (never result_json, never a submission
  * row) and the next-step panel offers each one to confirm in one click, through captureConfirmation.
- * Only while the run is still awaiting the person's submit — a run already confirmed is answered.
+ * Only while a person may still be filing from a window the run left open (CANDIDATE_RUN_STATUSES, #282) — a run already confirmed is answered.
  * Returns how many were held.
  */
+/** The run states a person's submit may still be waiting to be recorded on (#282): the run left a
+ *  window open for a person — staged at review, paused short of it, or failed at a step. */
+export const CANDIDATE_RUN_STATUSES: ReadonlySet<string> = new Set(["awaiting_human_submit", "paused_for_human", "failed"]);
+
 export function recordSubmitCaptureCandidates(
   db: AppDb,
   portalRunId: string,
@@ -13218,8 +13228,12 @@ export function recordSubmitCaptureCandidates(
     .filter((c) => c.recordNumber)
     .slice(0, 5);
   if (!held.length) return 0;
-  const run = db.get<Row>("SELECT status FROM portal_runs WHERE id = ?", [portalRunId]);
-  if (!run || text(run.status) !== "awaiting_human_submit") return 0;
+  const run = db.get<Row>("SELECT status, run_type FROM portal_runs WHERE id = ?", [portalRunId]);
+  // #282 — WHATEVER THE RUN'S STOP REASON: a window is left open for a person on a run that paused (it
+  // stopped before review) or failed at a step (the fix window), and their submit there is held for
+  // confirmation exactly as at review. Never on a run already answered (submitted) or a correction
+  // reopen (captureConfirmation refuses that run type).
+  if (!run || !CANDIDATE_RUN_STATUSES.has(text(run.status)) || text(run.run_type) === "correction_reopen") return 0;
   db.run(
     "UPDATE portal_runs SET submit_capture_candidates = ? WHERE id = ?",
     [JSON.stringify({ at: nowIso(), reason: String(reason || "").slice(0, 300), candidates: held }), portalRunId],
