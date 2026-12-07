@@ -70,6 +70,9 @@ const P6_OPTIONS = ["New system", "Addition to existing system", "Addition of st
 const PAGES: Record<string, string> = {
   "/p1": SELECT_PAGE(P1_OPTIONS),
   "/p6": SELECT_PAGE(P6_OPTIONS),
+  // The same control worded so the job's own words are no substring of the right option: only the
+  // mapping (an option that SPEAKS the side) can find it — a contains-match cannot.
+  "/p1b": SELECT_PAGE(["Modify an existing solar system", "Install a new solar system"]),
   "/p2": RADIO_PAGE([["newInst", "New installation"], ["addExist", "Addition to existing system"]]),
   "/p2r": RADIO_PAGE([["addExist", "Addition to existing system"], ["newInst", "New installation"]]),
   "/review": "<!doctype html><html><body><h1>Review your application</h1><p>Please review before submitting.</p><button id=\"submit\">Submit Application</button></body></html>",
@@ -201,6 +204,12 @@ check("P1 replay: an EXISTING job selects 'Change to an existing system'", r1e.r
 check("E1 replay: the terms checkbox is ticked as recorded", r1e.review.some((h) => /terms=on/.test(h)), JSON.stringify(r1e.review));
 const r1n = await replay([...learnedSelect, NEXT], "/p1", "New system");
 check("P1 replay: a NEW job selects 'New system'", r1n.review.some((h) => /apptype=New\+system/.test(h)), JSON.stringify(r1n));
+const r1be = await replay([...learnedSelect, NEXT], "/p1b", "Existing system");
+check("P1 replay, the live options worded otherwise: an EXISTING job selects the option that SPEAKS existing",
+  r1be.review.some((h) => /apptype=Modify\+an\+existing\+solar\+system/.test(h)), JSON.stringify(r1be));
+const r1bn = await replay([...learnedSelect, NEXT], "/p1b", "New system");
+check("P1 replay, the live options worded otherwise: a NEW job selects the option that SPEAKS new",
+  r1bn.review.some((h) => /apptype=Install\+a\+new\+solar\+system/.test(h)), JSON.stringify(r1bn));
 
 console.log("\n[P2] replay of the learned radio, options in the OTHER order");
 const r2e = await replay([...learnedRadio, NEXT], "/p2r", "Existing system");
