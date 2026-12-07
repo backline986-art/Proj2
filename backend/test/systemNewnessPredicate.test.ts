@@ -150,7 +150,8 @@ check("R1 must-exclude: 'Existing Customer without Generation' (and its negated 
   systemNewnessOfOption("Existing Customer without Generation") === null
   && systemNewnessOfOption("Existing customer with no generation") === null
   && systemNewnessOfOption("Existing Customer with Generation") === null
-  && systemNewnessOfOption("New Construction - Solar PV") === null);
+  && systemNewnessOfOption("New Construction - Solar PV") === null
+  && systemNewnessOfOption("No existing generating system on site") === null);
 check("R1 an optionless old literal that speaks neither side is NOT the key (keeps replaying as recorded)",
   keyOf("Application Type", { control: "select", answer: "Existing Customer without Generation" }) === null);
 check("R1 an optionless old literal that speaks BOTH sides is not the key (no guess between sides)",
