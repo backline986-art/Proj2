@@ -42,6 +42,7 @@ import { loginWasRefused } from "../../portal-bot/src/adapters/loginFlow";
 import { createLLMProvider, getRecentLlmCalls } from "./llm";
 import { getDecryptedCredentialForPortal, getDecryptedCredentialByUrl, listPortalCredentials, nearestStoredLogins, recordLoginOutcome } from "./portalCredentials";
 import { learnNoteTopicsFromMisses, activeLearnedNoteTerms } from "./noteTopics";
+import { COMBINED_EQUIPMENT_KEYS } from "../../shared/src/equipmentParts";
 import { RECIPE_FIELD_DESCRIPTIONS, deadFieldBindings, resolveRecipeFieldValues, startPortalRecording, savePortalRecipeSteps, getPortalRecipe, convertLiteralsToBoundFields, findAnyRecipeForProject, appendHumanPatchSteps, promoteRecordingIfEligible, recipeDepth, recipeProfileKey, portalEntityEvidence, stampCompanyAttestations, withholdClientLicenceLiteralsFor, recordPortalNotServed } from "./portalRecipes";
 import { notServedVerdictInResult } from "../../shared/src/portalNotServed";
 import { HUMAN_SUBMIT_OBSERVED_NOTE } from "../../portal-bot/src/humanCapture";
@@ -266,7 +267,9 @@ export function plannerFieldView(projectFields: Record<string, string>): Record<
   // street line they are cut from, so offering them again would only spend prompt.
   // The output current's OLD names (#424) stay in the replay map for recipes recorded against them; the
   // model is offered only the amps keys, so a new binding never takes a W-named key again.
-  const omit = new Set<string>([...DESIGN_NOTE_SOURCES, ...PLANNER_REVIEW_PROSE_KEYS, EXPORT_LIMITING_NO_EVIDENCE_KEY, FILING_CONTACT_EMAIL_KEY, ...ADDRESS_COMPONENT_FIELD_KEYS, ...LEGACY_OUTPUT_AMPS_KEYS]);
+  // The combined equipment keys (#391) are the deterministic equipment pass's and the save binder's,
+  // placed by a control's label; the planner already reads the separate parts they are joined from.
+  const omit = new Set<string>([...DESIGN_NOTE_SOURCES, ...PLANNER_REVIEW_PROSE_KEYS, EXPORT_LIMITING_NO_EVIDENCE_KEY, FILING_CONTACT_EMAIL_KEY, ...ADDRESS_COMPONENT_FIELD_KEYS, ...LEGACY_OUTPUT_AMPS_KEYS, ...COMBINED_EQUIPMENT_KEYS]);
   const same = (a: string | undefined, b: string | undefined) =>
     String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
   const out: Record<string, string> = {};
@@ -1683,6 +1686,8 @@ async function autoLearnPortalInner(
         batteryMake: projectFields.batteryMake || projectFields.battMake || "",
         batteryModel: projectFields.batteryModel || projectFields.battModel || "",
         batteryQty: projectFields.batteryQty || projectFields.battQty || "",
+        // #391 — the combined make + model keys, as the resolver composed them (one box per side).
+        ...Object.fromEntries(COMBINED_EQUIPMENT_KEYS.map((k) => [k, projectFields[k] || ""])),
         // Residential rooftop is fixed-mount — but ONLY default "Fixed" when
         // nothing in the design suggests a tracker/ground-mount system; a wrong
         // deterministic answer on an interconnection app is worse than leaving
@@ -2400,7 +2405,7 @@ async function autoLearnPortalInner(
   // every future project. Convert such literals into reusable field bindings; a literal that
   // matches project data AMBIGUOUSLY (>1 field) can't be safely auto-bound, so treat it as a hard
   // blocker — never promote a contaminated recipe to trusted.
-  const { steps: boundLiteralSteps, bound: boundLiterals, ambiguous: ambiguousLiterals, portalConstants } =
+  const { steps: boundLiteralSteps, bound: boundLiterals, ambiguous: ambiguousLiterals, portalConstants, withheldEquipment } =
     // Company attestations are stamped with THIS job's client first (recipeReplayBinding R8 answers
     // them only for that client; any other company's job leaves them for a person).
     convertLiteralsToBoundFields(stampCompanyAttestations(learn.steps, project.clientId), projectFields);
@@ -2411,6 +2416,14 @@ async function autoLearnPortalInner(
   if (ambiguousLiterals.length) {
     verification.issues.push(
       `Recorded literal value(s) match this project's data but could not be uniquely bound to a field (${ambiguousLiterals.slice(0, 6).map((a) => `"${a.value}"→${a.candidates.join("/")}`).join(", ")}). These would replay verbatim onto other projects — review before trusting.`,
+    );
+  }
+  // #391 — AN EQUIPMENT LITERAL NO KEY CAN HOLD (an optimizer, an existing module / inverter combined
+  // box, a make matching no side) was this job's equipment: dropped from the step, named for a person,
+  // and the recipe is not promoted until someone looks (counted with the ambiguous literals below).
+  if (withheldEquipment.length) {
+    verification.issues.push(
+      `Equipment make/model answer(s) recorded from this job were dropped — no project key holds them, so the recipe leaves each box for a person (${withheldEquipment.slice(0, 6).map((w) => `"${String(w.value).slice(0, 30)}"${w.note ? ` @ ${String(w.note).slice(0, 40)}` : ""}`).join("; ")}). Fill these by hand on each filing, or bind them to a project field, before trusting.`,
     );
   }
   // A literal KEPT because its label showed the control asks something else entirely. Not a
@@ -2523,7 +2536,8 @@ async function autoLearnPortalInner(
     missingRequiredDocs: docMisses,
     validationBlocks,
     ...exit,
-    ambiguousLiteralCount: ambiguousLiterals.length,
+    // #391: a withheld equipment literal blocks promotion exactly as an ambiguous one does.
+    ambiguousLiteralCount: ambiguousLiterals.length + withheldEquipment.length,
     deadBindings,
     pageCount: learn.pageCount ?? 0,
     substantiveFills: substantiveSteps,

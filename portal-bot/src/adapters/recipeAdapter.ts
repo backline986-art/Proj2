@@ -113,6 +113,7 @@ import { isVolatileControlId, volatileControlIdKind } from "../../../shared/src/
 import { COMPANY_SUFFIX_WORDS, ROW_PICK_WORDS } from "../../../shared/src/rowPick";
 import { isCompanyIdentityLabel } from "../../../shared/src/companyFacts";
 import { licenceKeyForLabel } from "../../../shared/src/licenceKinds";
+import { equipmentPartOf, joinMakeModel, literalIsJobsPart, mayBlankUnmatchedEquipmentLiteral, readCombinedEquipmentKey } from "../../../shared/src/equipmentParts";
 import { ampsKeyInPowerBox } from "../../../shared/src/outputAmps";
 import { completionEvidence, labelWords } from "../../../shared/src/portalSafety";
 import { bareAnswerPolarity, batteryControlKind, batteryControlOfStep, batteryDeclarationAnswer, batteryQuestionTextOfStep, parseHasBattery } from "../../../shared/src/batteryControls";
@@ -5381,6 +5382,36 @@ export class RecipeAdapter extends BasePortalAdapter {
   /** The required boxes the replay left empty on purpose, as `label [page]` (data:
    *  requiredLeftEmptyByReplay). A subset of requiredStillEmpty, which is left as it is. */
   private readonly requiredLeftByReplay: string[] = [];
+  /**
+   * #391 — A RECORDED LITERAL ON AN EQUIPMENT MAKE / MODEL CONTROL (DEFENCE IN DEPTH). The backend
+   * binder's R15 rebinds these before the steps arrive; a path that skipped it (or a step it could
+   * not rebind) still never types or selects another job's equipment. The one reading
+   * (shared/equipmentParts) of the step's label and recorded section: on a classified fill or select,
+   * the literal plays only when it already equals THIS job's value for that part (its certified
+   * model string counts as the model; case and spacing ignored, no make aliases); otherwise "" and
+   * the run says so. null = not an equipment make / model control — the other rules decide.
+   */
+  private equipmentLiteral(step: RecipeStep): string | null {
+    if (step.action !== "fill" && step.action !== "select") return null;
+    const literal = String(step.value ?? "").trim();
+    if (!literal) return null;
+    const reading = equipmentPartOf(step.selector?.label || step.note, step.fingerprint?.section);
+    if (!reading) return null;
+    // A select whose side nothing names may be the portal's own vocabulary: the other rules decide.
+    if (!mayBlankUnmatchedEquipmentLiteral(reading, step.action)) return null;
+    if (literalIsJobsPart(literal, reading, this.fieldValues)) return applyFormatHint(literal, String(step.note ?? ""));
+    const shown = String(step.selector?.label || step.note || "").replace(/\s+/g, " ").trim().slice(0, 40);
+    const key = `equipment:${shown}`;
+    if (!this.inventedBindings.has(key)) {
+      this.inventedBindings.add(key);
+      this.agingNotes.push(
+        `"${shown}" asks for ${reading.side === "unknown" ? "equipment" : `the ${reading.existing ? "existing system's " : ""}${reading.side}`} ${reading.part === "makeModel" ? "make and model" : reading.part}, and its recorded answer is not this job's — left BLANK rather than replaying the learn job's equipment`,
+      );
+    }
+    this.noteWithheldLiteral(step);
+    return "";
+  }
+
   private noteWithheldLiteral(step: RecipeStep): void {
     for (const raw of [step.note, step.selector?.label]) {
       const label = String(raw ?? "").replace(/\s+/g, " ").trim();
@@ -5506,6 +5537,17 @@ export class RecipeAdapter extends BasePortalAdapter {
         const first = String(this.fieldValues[`array1Module${part}`] ?? this.fieldValues[step.field] ?? "").trim();
         if (own && own.toLowerCase() !== first.toLowerCase()) return own;
       }
+      // #391 — THE SAME FOR A COMBINED MODULE BOX: row N files array N's own make AND model, joined in
+      // the key's order, when they differ from array 1's. Only when array N has BOTH parts — half an
+      // identity is never typed; the shared path then files the job's combined value.
+      {
+        const combined = readCombinedEquipmentKey(step.field);
+        if (this.arrayPass > 1 && combined?.side === "module") {
+          const own = joinMakeModel(this.fieldValues[`array${this.arrayPass}ModuleManufacturer`], this.fieldValues[`array${this.arrayPass}ModuleModel`], combined.order);
+          const first = joinMakeModel(this.fieldValues.array1ModuleManufacturer, this.fieldValues.array1ModuleModel, combined.order) || String(this.fieldValues[step.field] ?? "").trim();
+          if (own && own.toLowerCase() !== first.toLowerCase()) return own;
+        }
+      }
       // PREFER THE PORTAL'S OWN STRING for equipment models. The backend resolves
       // "<field>Certified" from the CEC list — the same list the portal builds its dropdown
       // from — so "DS3-L" arrives as "DS3-L {240V}" and "Q.TRON BLK M-G2.C1+/AC" as the
@@ -5567,6 +5609,9 @@ export class RecipeAdapter extends BasePortalAdapter {
         //     size...) is the customer's, so it is refused and left blank for the reviewer.
         // Refusing is the safe direction: a blank required field is a visible stop, while a
         // stale name is an invisible one that reaches a real filing.
+        // #391 — an equipment make / model control: a select is no exception (see equipmentLiteral).
+        const equipmentAnswer = this.equipmentLiteral(step);
+        if (equipmentAnswer !== null) return equipmentAnswer;
         const closedVocabulary = step.action === "select" || step.action === "check";
         const labelText = `${step.selector?.label ?? ""} ${step.note ?? ""}`;
         if (!closedVocabulary && looksLikeProjectData(labelText, String(step.value))) {
@@ -5601,6 +5646,12 @@ export class RecipeAdapter extends BasePortalAdapter {
     //
     // Same rule as the invented-key branch above, and the same safe direction: a closed
     // vocabulary answer is the portal's, free text under a project-data label is somebody's.
+    // #391 — EXCEPT AN EQUIPMENT MAKE / MODEL, FILL OR SELECT: an "Inverter Manufacturer" select's
+    // recorded option is the learn job's make, not the portal's word (see equipmentLiteral).
+    {
+      const equipmentAnswer = this.equipmentLiteral(step);
+      if (equipmentAnswer !== null) return equipmentAnswer;
+    }
     if (step.action !== "select" && step.action !== "check") {
       const labelText = `${step.selector?.label ?? ""} ${step.note ?? ""}`;
       if (looksLikeProjectData(labelText, String(step.value ?? ""))) {
