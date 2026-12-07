@@ -17,6 +17,8 @@
 //   K1 extractFilingRules: drop the directive gate                → A1 (the description is taken).
 //   K2 readAgencyEvidence: skip the guide read                     → B1.
 //   K3 save: drop the earlier-row fallback                         → B2.
+//   K5 file_format, upload_deadline, permit_expiry: drop `also` + `not` → A1b.
+//   K6 selectFilingRules: cap in page order                         → A1c.
 //   K4 trackFilingRulesHtml: interpolate r.rule without esc()      → C1.
 
 import "./_isolate"; // FIRST
@@ -88,6 +90,32 @@ await check("(A1) rule sentences are kept by kind, each its own words; a descrip
     assert.equal(r.sourceUrl, "https://www.quillhavenzz.gov/building/submittal-guide");
   }
   assert.ok(rules.length <= 12);
+});
+await check("(A1b) a sentence that only mentions a PDF, a window or an expiry is not a filing rule (Helm, #678)", () => {
+  for (const line of [
+    "Download the PDF application here; a building permit is required for all work.",
+    "Our office is open Monday only by appointment; PDF maps are available.",
+    "Pay your water bill online within 10 days of the notice; you upload nothing.",
+    "Dog licenses expire 12 months after issue; a kennel permit is required.",
+  ]) {
+    const got = cat.extractFilingRules({ ok: true, finalUrl: "https://www.quillhavenzz.gov/building/x", text: line });
+    assert.deepEqual(got.map((r) => r.kind), [], `${line} -> ${JSON.stringify(got.map((r) => r.kind))}`);
+  }
+});
+await check("(A1c) ranked across pages before the cap: a landing page's weak format lines never crowd out the guide's no-signature rule", () => {
+  const landing = cat.extractFilingRules({ ok: true, finalUrl: "https://www.quillhavenzz.gov/building/residential", text: [
+    "Plans must be submitted as PDF files.",
+    "Each sheet of the plans should be a separate page in the PDF.",
+    "Drawings should be legible and searchable PDF documents.",
+  ].join("\n") });
+  assert.equal(landing.filter((r) => r.kind === "file_format").length, 3, JSON.stringify(landing));
+  const guide = cat.extractFilingRules({ ok: true, finalUrl: "https://www.quillhavenzz.gov/building/submittal-guide", text: GUIDE_TEXT });
+  const kept = cat.selectFilingRules([guide, landing]).filter((r) => r.kind === "file_format").map((r) => r.quote);
+  assert.ok(kept.some((q) => /digital signatures/.test(q)), JSON.stringify(kept));
+  assert.ok(kept.some((q) => /unlocked/.test(q)), JSON.stringify(kept));
+  assert.equal(kept.length, 3);
+  const keptReadOrder = cat.selectFilingRules([landing, guide]).filter((r) => r.kind === "file_format").map((r) => r.quote);
+  assert.ok(keptReadOrder.some((q) => /digital signatures/.test(q)), "the high-value rule wins whatever the page order");
 });
 await check("(A2) another permit type's page gives no rules", () => {
   const rules = cat.extractFilingRules({ ok: true, finalUrl: "https://www.quillhavenzz.gov/building/fence-permits", title: "Fence Permits", text: GUIDE_TEXT });

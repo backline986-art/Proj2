@@ -46,7 +46,7 @@ import { stampOfficialLookupFacts } from "./lookupFactTiers";
 import { bracketDescribesPercentOfCost, feeLedgerFromPages, feeScheduleProfileKey, saveFeeSchedule } from "./feeSchedules";
 import { stateSurchargeRuleFor } from "./stateFeeRules";
 import { parseBracketRow } from "./pdfTables";
-import { candidateNamedBy, chooseRecordType, classifyDocument, datedFeeScheduleLinks, newestLinkedFeeSchedules, priorYearOfFeeSource, DOCUMENT_URL, staleOrOtherFeeSource, detectPlatform, documentLinks, excerptFor, extractCodeEditions, extractFilingRules, extractPrerequisites, submittalGuideLinks, isAgencyOwnDomain, isAgencyOwnUrl, isOfficialAgencyHost, linksAnotherModule, platformOfUrl, readPortalCatalog, registrableDomain, resolvePortalFromPages, solarRecordTypeCandidates, tenantContradictsAgency, wordsNameAnotherJurisdiction, type PortalCatalog, type PortalResolution, type RecordTypeCandidate } from "./permitPlatformCatalog";
+import { candidateNamedBy, chooseRecordType, classifyDocument, datedFeeScheduleLinks, newestLinkedFeeSchedules, priorYearOfFeeSource, DOCUMENT_URL, staleOrOtherFeeSource, detectPlatform, documentLinks, excerptFor, extractCodeEditions, extractFilingRules, extractPrerequisites, selectFilingRules, submittalGuideLinks, isAgencyOwnDomain, isAgencyOwnUrl, isOfficialAgencyHost, linksAnotherModule, platformOfUrl, readPortalCatalog, registrableDomain, resolvePortalFromPages, solarRecordTypeCandidates, tenantContradictsAgency, wordsNameAnotherJurisdiction, type PortalCatalog, type PortalResolution, type RecordTypeCandidate } from "./permitPlatformCatalog";
 import { createPageReader, feeLinePrintedTogether, isRefusal, quoteOnPage, type PageReader, type ReadPage } from "./agencyPageReader";
 import { documentFetchDisabled } from "./documentFetch";
 import { classifyPrerequisites } from "./permitProcessPrerequisites";
@@ -1266,14 +1266,10 @@ export async function readAgencyEvidence(reader: PageReader, input: {
   const guide = submittalGuideLinks(okPages, names, input.state)
     .find((l) => onAgency(l.href) && !pages.some((p) => pageKey(p.url) === pageKey(l.href)) && !docPages.some((d) => pageKey(d.page.url) === pageKey(l.href)));
   if (guide) guideReads.push(await reader.read(guide.href));
-  const filingRules: PermitFilingRule[] = [];
-  for (const pg of [...okPages, ...docs.filter((d) => d.kind === "checklist").map((d) => d.page), ...guideReads.filter((p) => p.ok && p.text)]) {
-    for (const r of extractFilingRules(pg)) {
-      if (filingRules.length >= 12) break;
-      if (filingRules.filter((x) => x.kind === r.kind).length >= 3 || filingRules.some((x) => x.quote === r.quote)) continue;
-      filingRules.push(r);
-    }
-  }
+  // Ranked across every page before the cap (selectFilingRules): the guide first, then the checklist,
+  // then the agency's general pages.
+  const filingRules: PermitFilingRule[] = selectFilingRules(
+    [...guideReads.filter((p) => p.ok && p.text), ...docs.filter((d) => d.kind === "checklist").map((d) => d.page), ...okPages].map((pg) => extractFilingRules(pg)));
   const seen: string[] = [];
   const pageTexts = new Map<string, string>();
   // Every read the reader made (agency pages, hops, portal checks, documents, the submittal guide) —

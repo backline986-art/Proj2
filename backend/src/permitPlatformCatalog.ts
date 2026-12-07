@@ -800,21 +800,27 @@ export function extractCodeEditions(page: Pick<ReadPage, "ok" | "finalUrl" | "te
 // the invite, review starts only once the fee is paid, sign an authorization form when the applicant
 // is not the contractor. A filing that misses one comes back at intake. Each rule is the page's own
 // sentence, cited; nothing here is a filing door, and no place is named — every rule is data.
-const FILING_RULE_KINDS: Array<{ kind: PermitFilingRuleKind; re: RegExp; also?: RegExp }> = [
+const FILING_RULE_KINDS: Array<{ kind: PermitFilingRuleKind; re: RegExp; also?: RegExp; not?: RegExp }> = [
   // A revised / secondary upload's own naming or marking ("named the same as the original with -SEC-01").
   { kind: "resubmittal", re: /\b(?:revised|revisions?|resubmi\w*|re-submi\w*|secondary (?:uploads?|files?)|corrected (?:plans?|sheets?)|corrections)\b/i, also: /\b(?:file ?names?|named|naming|cloud\w*|delta|upload\w*|overwrite\w*|entire)\b/i },
   { kind: "file_naming", re: /\bfile ?names?\b|\bnaming (?:standards?|conventions?|guidelines?|requirements?)\b|\bnamed (?:the same|with|as|according)\b/i },
-  { kind: "upload_deadline", re: /\bupload\w*\b[^.]{0,100}\bwithin\s+(?:\d+|one|two|three|five|seven|ten|fourteen|thirty)\s*(?:\(\d+\)\s*)?(?:hours?|business days?|calendar days?|days?|weeks?)\b|\bwithin\s+(?:\d+|one|two|three|five|seven|ten|fourteen|thirty)\s*(?:\(\d+\)\s*)?(?:hours?|business days?|calendar days?|days?)\b[^.]{0,80}\bupload/i },
+  // The files are uploaded within the window ("Upload the requested files within 48 hours"): the upload
+  // and what is uploaded in the same sentence, never "upload nothing" (Helm, #678).
+  { kind: "upload_deadline", re: /\bupload\w*\b[^.]{0,100}\bwithin\s+(?:\d+|one|two|three|five|seven|ten|fourteen|thirty)\s*(?:\(\d+\)\s*)?(?:hours?|business days?|calendar days?|days?|weeks?)\b|\bwithin\s+(?:\d+|one|two|three|five|seven|ten|fourteen|thirty)\s*(?:\(\d+\)\s*)?(?:hours?|business days?|calendar days?|days?)\b[^.]{0,80}\bupload/i, also: /\b(?:files?|plans?|drawings?|documents?|submittals?|plan sets?)\b/i, not: /\bupload\w*\s+nothing\b|\bno (?:need|uploads?)\b/i },
   { kind: "applicant_authorization", re: /\bauthori[sz]ation (?:form|letter)\b|\bletter of authori[sz]ation\b|\bagent authori[sz]ation\b|\bauthori[sz]ed (?:agent|representative)\b|\bapplicant\b[^.]{0,40}\bnot\b[^.]{0,30}\b(?:the )?(?:contractor|owner)\b/i, also: /\b(?:authori[sz]\w*|sign\w*|form|letter)\b/i },
   { kind: "fee_before_review", re: /\breview\w*\b[^.]{0,60}\b(?:not|until|only)\b[^.]{0,60}\bfees?\b[^.]{0,40}\bpaid\b|\bfees?\b[^.]{0,60}\bpaid\b[^.]{0,40}\b(?:before|prior to)\b[^.]{0,30}\breview/i },
-  { kind: "file_format", re: /\b(?:pdfs?|unlocked|secured|password[- ]protected|digital(?:ly)?[- ]sign\w*|digital signatures?|flatten\w*|bookmark\w*|searchable|rotated|upside down|sheet sizes?|vector|dpi|layers)\b/i },
-  { kind: "permit_expiry", re: /\b(?:expire[sd]?|expiration|expiry|lapse[sd]?|become[sd]? (?:null|void|invalid))\b/i, also: /\b\d+\s*(?:days?|months?)\b[^.]*\bpermit|\bpermit\b[^.]*\b\d+\s*(?:days?|months?)\b/i },
+  // The format of the FILES being filed: the format word and the files in one sentence; a PDF offered
+  // for download or "PDF maps are available" is not a rule about what is filed (Helm, #678).
+  { kind: "file_format", re: /\b(?:pdfs?|unlocked|secured|password[- ]protected|digital(?:ly)?[- ]sign\w*|digital signatures?|flatten\w*|bookmark\w*|searchable|rotated|upside down|sheet sizes?|vector|dpi|layers)\b/i, also: /\b(?:files?|plans?|drawings?|documents?|submittals?|uploads?|sheets?|pages?|plan sets?)\b/i, not: /\bdownload\w*\b|\bavailable\b|\bprint(?:ed|able)? (?:copy|copies|forms?)\b/i },
+  // The PERMIT is what lapses ("the permit will expire", "permits expire 180 days after issuance"), never
+  // another licence beside it (Helm, #678).
+  { kind: "permit_expiry", re: /\bpermits?\b[^.;]{0,80}\b(?:expire[sd]?|lapse[sd]?|become[sd]? (?:null|void|invalid)|(?:is|are|will be) (?:void|null|invalid|cancell?ed))\b|\b(?:expiration|expiry) (?:of|date of) (?:the |your |a |this |an issued )?(?:building |electrical |solar |residential )?permits?\b/i, also: /\b\d+\s*(?:days?|months?)\b|\b(?:one|two|three|six|twelve) (?:days?|months?|years?)\b|\b\d+\s*years?\b/i },
 ];
 /** Words that make a sentence a RULE, not a description ("Electronic review improves efficiency" is not one). */
 const FILING_RULE_DIRECTIVE = /\b(?:must|should|shall|required?|requires|do not|don't|cannot|can ?not|will not|won't|not be|not accepted|only|limit|within|need|needs|have \d+|has \d+|expire\w*|lapse\w*|until)\b/i;
 const MAX_FILING_RULES = 12;
 const MAX_FILING_RULES_PER_KIND = 3;
-const FILING_RULE_FIRST = /\bdigital(?:ly)?[- ]sign|\bdigital signatures?|\bunlocked|\bsecured\b|\bpassword|\bcharacters\b|\baddress\b|\bwithin\s+\S+\s*(?:hours?|days?)/i;
+export const FILING_RULE_FIRST = /\bdigital(?:ly)?[- ]sign|\bdigital signatures?|\bunlocked|\bsecured\b|\bpassword|\bcharacters\b|\baddress\b|\bwithin\s+\S+\s*(?:hours?|days?)/i;
 /** The rules a page we READ states about filing the files, each its own sentence (or list line). */
 export function extractFilingRules(page: Pick<ReadPage, "ok" | "finalUrl" | "text"> & { title?: string }): PermitFilingRule[] {
   if (!page.ok || !page.text) return [];
@@ -824,7 +830,7 @@ export function extractFilingRules(page: Pick<ReadPage, "ok" | "finalUrl" | "tex
   const found: PermitFilingRule[] = [];
   for (const s of [...lines, ...sentences(page.text)]) {
     if (!FILING_RULE_DIRECTIVE.test(s)) continue;
-    const k = FILING_RULE_KINDS.find((x) => x.re.test(s) && (!x.also || x.also.test(s)));
+    const k = FILING_RULE_KINDS.find((x) => x.re.test(s) && (!x.also || x.also.test(s)) && !(x.not && x.not.test(s)));
     if (!k) continue;
     const n = norm(s);
     // A sentence already taken as a list line (or the other way round) is one rule.
@@ -840,6 +846,21 @@ export function extractFilingRules(page: Pick<ReadPage, "ok" | "finalUrl" | "tex
     out.push(r);
   }
   return found.filter((r) => out.includes(r));
+}
+/** THE RULES KEPT FOR THE ROW, ranked across every page read (Helm, #678): the rules that most often
+ *  send a filing back first (FILING_RULE_FIRST), then by page — the pages are given most specific first
+ *  (the submittal guide, then a checklist, then the agency's general pages) — then page order; only
+ *  then capped (3 per kind, 12 in all). A general page's weaker lines never crowd out the guide's. */
+export function selectFilingRules(byPage: PermitFilingRule[][]): PermitFilingRule[] {
+  const all = byPage.flatMap((rules, page) => rules.map((r, i) => ({ r, page, i })));
+  all.sort((a, b) => Number(FILING_RULE_FIRST.test(b.r.quote)) - Number(FILING_RULE_FIRST.test(a.r.quote)) || a.page - b.page || a.i - b.i);
+  const out: PermitFilingRule[] = [];
+  for (const { r } of all) {
+    if (out.length >= MAX_FILING_RULES) break;
+    if (out.filter((x) => x.kind === r.kind).length >= MAX_FILING_RULES_PER_KIND || out.some((x) => x.quote === r.quote)) continue;
+    out.push(r);
+  }
+  return out;
 }
 /** The agency's ELECTRONIC SUBMITTAL / FILE-NAMING GUIDE linked from a page we read (on its own
  *  domain or an official host): where most filing rules live. Not a solar checklist, so the
