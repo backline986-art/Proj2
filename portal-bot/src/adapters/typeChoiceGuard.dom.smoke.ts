@@ -27,7 +27,11 @@
 //         too; a stored solar pick on [4]'s page replays and advances.
 //     [10] the same list as LINKS under "Which type of permit do you need?": the planner's navigate
 //         to "Re-Roof Permit" is refused, never followed, never recorded.
+//     [12] REPLAY of the learn's own record-type picks (person-verified #166, or the record-type
+//         pass's, and the category it ticked): a stored "Residential Alteration" or "Residential" on a
+//         combo job replays and advances, as the learn made it (the learn's type-choice pass leaves those lists alone).
 //   MUST EXCLUDE
+//     [12] the same option stored as an ordinary pick still stops for a person.
 //     [11] a bare Yes/No radio group with no question of its own under a type-question heading -> not
 //         a type list: the pick is recorded and the walk advances.
 //     [7] two plausible solar types (roof-mount vs ground-mount tiles) -> the existing "ambiguous"
@@ -73,6 +77,8 @@ const B_OPTIONS = ["Fence", "Sewer and Tank", "Water Heater Replacement", "Re-Ro
 const C_OPTIONS = ["Fence", "Residential Solar Photovoltaic", "Re-Roof"];
 const D_OPTIONS = ["Fence", "Re-Roof", "Water Heater Replacement"];
 const C_SOLAR = "Residential Solar Photovoltaic";
+// [12] a record-type list whose types fall outside the type vocabulary for a combo job.
+const R_OPTIONS = ["Residential Alteration", "Fence", "Re-Roof"];
 
 const PAGES: Record<string, string> = {
   // [1] checkbox group under a fieldset legend, the plan-submittal sentence beside it.
@@ -113,6 +119,14 @@ const PAGES: Record<string, string> = {
   "/h": shell(`<h3>What type of application do you need today?</h3>
     <ul><li><label><input type="radio" name="yn" data-v="Yes"> Yes</label></li><li><label><input type="radio" name="yn" data-v="No"> No</label></li></ul>
     <div id="err" style="color:#b00"></div><button type="button" id="next">Next</button>${nextScript("/h-next", "input[type=radio]")}`),
+  // [12] a record-type page whose CATEGORY checkboxes open the types under them.
+  "/s": shell(`<h1>Select a Record Type</h1><fieldset><legend>Choose one of the following available record types.</legend>
+    ${["Residential", "Non-Residential"].map((o, i) => `<div><input type="checkbox" id="s${i}" name="s${i}" data-v="${o}"><label for="s${i}">${o}</label></div>`).join("")}
+    </fieldset><div id="err" style="color:#b00"></div><button type="button" id="next">Next</button>${nextScript("/s-next", "input[type=checkbox]")}`),
+  // [12] a record-type page: the question is the list's own, the types are a radio group.
+  "/r": shell(`<h1>Select a Record Type</h1><fieldset><legend>Choose one of the following available record types.</legend>
+    ${R_OPTIONS.map((o, i) => `<div><input type="radio" name="rt" id="r${i}" data-v="${o}"><label for="r${i}">${o}</label></div>`).join("")}
+    </fieldset><div id="err" style="color:#b00"></div><button type="button" id="next">Next</button>${nextScript("/r-next", "input[type=radio]")}`),
   // [10] the type list as LINKS under a heading that asks the question.
   "/g": shell(`<h2>Which type of permit do you need?</h2><ul>
     <li><a href="/g-next?picked=Fence">Fence Permit</a></li><li><a href="/g-next?picked=Re-Roof">Re-Roof Permit</a></li><li><a href="/g-next?picked=Sewer">Sewer Repair Permit</a></li></ul>`),
@@ -295,6 +309,32 @@ const nextStep: RecipeStep = { action: "click", selector: { role: "button", name
   console.log(`   R3 ${JSON.stringify(w).slice(0, 500)}`);
   check("[6] R3 (must pass): a stored solar pick replays and advances",
     !/a person decides the application type/.test(w.message) && w.hits.some((h) => h === `/c-next?picked=${encodeURIComponent(C_SOLAR)}`), JSON.stringify(w));
+}
+
+// ── [12] the learn's own record-type picks replay as the learn made them ────────────────────────────
+// The person-verified record type (#166), the record-type pass's pick and the category it opened are
+// ticked by the learn directly; the learn's type-choice pass leaves those lists alone, so replay must
+// too. The same option stored as an ordinary pick is still held to the job's type. (The verified
+// case is a pin: a verified CHECK step already replays by label through the record-type route,
+// recipeAdapter executeStepInner's isRecordTypeStep branch, before the type-pick check is reached.)
+console.log("\n[12] replay of the learn's own record-type picks on a combo job");
+{
+  const w = await replay("/s", [{ action: "check", selector: { label: "Residential" }, value: "true", note: "record type category: Residential" } as RecipeStep, nextStep], { permitType: "combo" });
+  console.log(`   R12 category ${JSON.stringify(w).slice(0, 400)}`);
+  check("[12] (must pass) a stored record-type CATEGORY tick (\"Residential\") on a combo job replays and advances",
+    !/a person decides the application type/.test(w.message) && w.hits.some((h) => h === "/s-next?picked=Residential"), JSON.stringify(w));
+}
+for (const [tag, note] of [["verified", "record type (verified): Residential Alteration"], ["record-type pass", "record type: Residential Alteration"]] as const) {
+  const w = await replay("/r", [{ action: "check", selector: { label: "Residential Alteration" }, value: "true", note } as RecipeStep, nextStep], { permitType: "combo" });
+  console.log(`   R12 ${tag} ${JSON.stringify(w).slice(0, 400)}`);
+  check(`[12] (must pass) a stored ${tag} pick of "Residential Alteration" on a combo job replays and advances`,
+    !/a person decides the application type/.test(w.message) && w.hits.some((h) => h === `/r-next?picked=${encodeURIComponent("Residential Alteration")}`), JSON.stringify(w));
+}
+{
+  const w = await replay("/r", [{ action: "check", selector: { label: "Residential Alteration" }, value: "true", note: "Residential Alteration" } as RecipeStep, nextStep], { permitType: "combo" });
+  console.log(`   R12 ordinary ${JSON.stringify(w).slice(0, 400)}`);
+  check("[12] (must exclude) the same option stored as an ordinary pick still STOPS for a person, Next never requested",
+    !w.ok && /a person decides the application type/.test(w.message) && !w.hits.some((h) => h.startsWith("/r-next")), JSON.stringify(w));
 }
 
 // ── [7] two plausible solar types: the existing ambiguous memo, unchanged ──────────────────────────

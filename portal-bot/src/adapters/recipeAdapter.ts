@@ -18,6 +18,9 @@ const FEE_TIER_NO_BOX_REASON = "the recorded kVA tier box was not found on this 
 /** #166: the learner's note on a person-verified record-type / work-item pick (autoLearnAdapter
  *  noteVerifiedRecordTypeTicked) — the replay finds that step by label, never by position. */
 const VERIFIED_RECORD_TYPE_NOTE = /^\s*record type \(verified\):\s*/i;
+/** #373: a record-type pick the learn made itself: the person-verified type (#166), the record-type
+ *  pass's pick, or the category it ticked to open that pick's list ("record type category: …"). */
+const LEARNER_RECORD_TYPE_NOTE = /^\s*record type(?: \(verified\)| category)?:\s*/i;
 /** #236: the review hand-off line naming the unbound answers a replay typed as recorded. */
 export const LEARN_ANSWER_NOTE_PREFIX = "replayed the learn's answer:";
 /** #236 review: the review hand-off line naming the steps the binder left blank for a person. */
@@ -8305,6 +8308,13 @@ export class RecipeAdapter extends BasePortalAdapter {
    */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private async recordedTypePickRefusal(step: RecipeStep, scoped: any): Promise<string> {
+    // The learn's own record-type picks are not the fill door's: the person-verified record type
+    // (#166, "record type (verified): …") and the record-type pass's class/discipline pick ("record
+    // type: …", explainRecordTypeChoice, and the category it opened) are ticked directly, and the learn's type-choice pass leaves
+    // those lists alone (typeChoicePass skips the verified one; the record-type pass runs first and
+    // advances). Replay agrees with the learn: holding them to the narrower type vocabulary here would
+    // stop a verified "Residential Alteration" on a combo job that the learn chose and a person checked.
+    if (LEARNER_RECORD_TYPE_NOTE.test(String(step.note ?? ""))) return "";
     if (step.action === "check" && /^(false|no|off|0|unchecked)$/i.test(String(step.value ?? "").trim())) return "";
     if (!scoped || typeof scoped.first !== "function") return "";
     const one = scoped.first();
