@@ -234,7 +234,8 @@ export const DOOR_PRINTED_ID_SOURCES: ReadonlyArray<{ kind: PrintedSecretKind; s
 // A LABEL. A text "prints" a kind when it shows:
 //   1. A FIELD NAME: the kind's word with a qualifier — METER #, METER# -, METER NO., METER NUMBER,
 //      MTR #, METER S/N, METER S#, METER SERIAL, METER-ID, METER/ID, METER_ID, METRE NO., ACCOUNT NO.,
-//      ACCOUNT-NO, ACCT #, ACCT-#, CUSTOMER NO., ESI ID, ESI #, ESI NO., ESI NUMBER, SA #, SA ID, SERVICE AGREEMENT NO., PREMISE ID.
+//      ACCOUNT-NO, ACCT #, ACCT-#, CUSTOMER NO., ESI ID, ESI #, ESI NO., ESI NUMBER, SA #, SA ID, SERVICE AGREEMENT NO., PREMISE ID,
+//      SERVICE POINT ID, SPID, POD ID, POD #, POINT OF DELIVERY NO., SITE ID (utility id labels).
 //      A field name says an id of that kind is printed there, whatever the id looks like: a letter
 //      prefix (METER #G…), a dash after the label, the value in the next table row. One separator
 //      (space, - _ / .) may stand between the word and its qualifier. A word qualifier must END there:
@@ -242,7 +243,8 @@ export const DOOR_PRINTED_ID_SOURCES: ReadonlyArray<{ kind: PrintedSecretKind; s
 //      ":", "#" or an id ("METER NO CHANGE" is a note). "SA" takes a word qualifier only after a
 //      separator, so the word SAID is not "SA ID".
 //   2. A WORD with an id written right after it ON THE SAME LINE (only spaces and one of : # . -
-//      between): UTILITY METER 5551…, METER - 7771…, MTR: 12345, ACCT: A1234-…. The id is 5+ digits
+//      between, and an opening bracket before them: METER (#7766…)): UTILITY METER 5551…, METER - 7771…,
+//      MTR: 12345, ACCT: A1234-…, SERVICE POINT 6677…, POINT OF DELIVERY: 1100…. The id is 5+ digits
 //      (fullwidth counted) with single separators and an optional letter prefix written ON the digits,
 //      never a rating (a unit right after: 240V, 200A, 7.6 kW) or a date.
 //      A ":" or "#" after the word makes it a field label (METER: 12345, ACCOUNT: 123-456-7890): any
@@ -262,8 +264,10 @@ export const DOOR_PRINTED_ID_SOURCES: ReadonlyArray<{ kind: PrintedSecretKind; s
 // the meter (UTILITY METER ON SOUTH WALL).
 //
 // THE ID after a label (readIdAt): after a field name, any run of spaces (one line break at most) and
-// : # . = - is skipped first (METER# - 777…, METER NO.⏎5551…). Then an optional letter prefix written
-// on the digits (G6661…, A1234-…) or one letter and one separator (G 666 123 40), then groups that
+// : # . = - is skipped first (METER# - 777…, METER NO.⏎5551…), with up to two more qualifier or
+// linking words in it (METER SERIAL NUMBER: …, METER NUMBER IS …). Then an optional letter prefix
+// written on the digits (G6661…, A1234-…), two or three letters joined to them by a dash (AB-1234…),
+// or one letter and one separator (G 666 123 40), then groups that
 // each start with a digit (letters may follow inside a group: 88812XA340), joined by ONE space, dash
 // or dot. It ends at anything else — a comma, a word, a line break — and BEFORE a group that is a
 // rating (200A) or that a unit follows (240 V): so "METER # 5551…0099 200A MAIN" is the id and not the
@@ -276,7 +280,7 @@ const WORD_SEP = "\\s*[\\-_/.]?\\s*";
 const FIELD_NAME: ReadonlyArray<{ kind: PrintedSecretKind; re: RegExp }> = [
   { kind: "meter", re: new RegExp(`\\b(?:meter|metre|mtr)${WORD_SEP}${QUALIFIER}`, "gi") },
   { kind: "account", re: new RegExp(`\\b(?:account|acct|customer)${WORD_SEP}${QUALIFIER}`, "gi") },
-  { kind: "utility-id", re: new RegExp(`\\b(?:esi${WORD_SEP}${QUALIFIER}|esiid(?![a-z])|sa(?:\\s*#|(?:\\s+|\\s*[\\-_/.]\\s*)${QUALIFIER})|(?:service\\s+agreement|premise)${WORD_SEP}${QUALIFIER})`, "gi") },
+  { kind: "utility-id", re: new RegExp(`\\b(?:esi${WORD_SEP}${QUALIFIER}|(?:esiid|spid)(?![a-z])|sa(?:\\s*#|(?:\\s+|\\s*[\\-_/.]\\s*)${QUALIFIER})|(?:service\\s+agreement|premise|service\\s+point|point\\s+of\\s+delivery|pod)${WORD_SEP}${QUALIFIER}|site${WORD_SEP}id(?![a-z]))`, "gi") },
 ];
 const FIELD_NAME_ONE: ReadonlyMap<PrintedSecretKind, RegExp> = new Map(FIELD_NAME.map(({ kind, re }) => [kind, new RegExp(re.source, "i")]));
 /** True when a FIELD LABEL (a portal review-screen label, a form caption) names an account, meter or
@@ -287,11 +291,11 @@ export function isSecretFieldLabel(label: unknown): boolean {
   return [...FIELD_NAME_ONE.values()].some((re) => re.test(l));
 }
 /** After a bare word: spaces and tabs (never a line break) and at most one of : # . - */
-const BARE_PUNCT = "[^\\S\\r\\n]*[:#.\\-\\u2010-\\u2015]?[^\\S\\r\\n]*";
+const BARE_PUNCT = "[^\\S\\r\\n]*[(\\[]?[^\\S\\r\\n]*[:#.\\-\\u2010-\\u2015]?[^\\S\\r\\n]*";
 const BARE_WORD: ReadonlyArray<{ kind: PrintedSecretKind; re: RegExp }> = [
   { kind: "meter", re: new RegExp(`\\b(?:meter|metre|mtr)(?![a-z])${BARE_PUNCT}`, "gi") },
   { kind: "account", re: new RegExp(`\\b(?:account|acct)(?![a-z])${BARE_PUNCT}`, "gi") },
-  { kind: "utility-id", re: new RegExp(`\\bservice\\s+agreement(?![a-z])${BARE_PUNCT}`, "gi") },
+  { kind: "utility-id", re: new RegExp(`\\b(?:service\\s+agreement|service\\s+point|point\\s+of\\s+delivery)(?![a-z])${BARE_PUNCT}`, "gi") },
 ];
 const UNIT_AFTER = "\\s*(?:v|vac|vdc|a|amps?|w|kw|kva|kwh|ph|hz|%)(?![a-z])";
 const UNIT_AFTER_RE = new RegExp(`^${UNIT_AFTER}`, "i");
@@ -309,14 +313,14 @@ const LABEL_MARK = /[:#]/;
 // The id grammar (see above).
 const ID_SEP = "[ .\\-\\u2010-\\u2015\\u2212]";
 const ID_GROUP = `${DIGIT}[0-9A-Za-z\\uFF10-\\uFF19]*`;
-const ID_PREFIX = `(?:[A-Za-z]{1,3}(?=${DIGIT})|[A-Za-z]${ID_SEP}(?=${DIGIT}))`;
+const ID_PREFIX = `(?:[A-Za-z]{1,3}(?=${DIGIT})|[A-Za-z]{2,3}[\\-\\u2010-\\u2015](?=${DIGIT})|[A-Za-z]${ID_SEP}(?=${DIGIT}))`;
 const ID_AT = new RegExp(`^${ID_PREFIX}?${ID_GROUP}(?:${ID_SEP}${ID_GROUP})*`);
 const ID_PREFIX_AT = new RegExp(`^${ID_PREFIX}?`);
 const ID_SEP_SPLIT = new RegExp(`(${ID_SEP})`);
 /** A group that is a rating, not part of an id: 200A, 240V, 7600W, 60HZ. */
 const RATING_GROUP = /^\d{1,4}(?:a|v|w|kw|kva|kwh|vac|vdc|amps?|ph|hz)$/i;
 /** After a field name, before its id: spaces (one line break at most) and : # . = - */
-const FIELD_GAP = /^[\s:#.=\-‐-―−]{0,12}/;
+const FIELD_GAP = /^[\s:#.=\-‐-―−]{0,12}(?:(?:numbers?|num|no|id|is|was|reads?)(?![a-z])[\s:#.=\-‐-―−]{0,12}){0,2}/i;
 /** A value an earlier pass already masked. A value scrub masks the id's DIGITS (redactSecretValues), so
  *  a letter-prefixed id scrubbed at intake reads "G[redacted]": the prefix left in front of the mask is
  *  still a masked value, never an id of its own that nobody can read (which would refuse the project). */
@@ -407,7 +411,7 @@ function computePrintedSecrets(t: string, stated: ReadonlySet<string>): PrintedS
     re.lastIndex = 0;
     for (const m of t.matchAll(re)) {
       const end = (m.index ?? 0) + m[0].length;
-      const gap = FIELD_GAP.exec(t.slice(end, end + 16))?.[0] ?? "";
+      const gap = FIELD_GAP.exec(t.slice(end, end + 40))?.[0] ?? "";
       const crossesTwoLines = (gap.match(/\n/g) ?? []).length > 1;
       hits.push(crossesTwoLines ? { kind, at: m.index ?? 0, id: null, idStart: -1, idEnd: -1, idForms: [], masked: false } : hitAt(t, kind, m.index ?? 0, end + gap.length));
     }

@@ -172,6 +172,17 @@ const LAYOUTS: Array<{ key: string; text: string; id: string; kind: Kind }> = [
   { key: "U-esi-number", text: "ESI NUMBER: 10443720001234567", id: "10443720001234567", kind: "utility-id" },
   { key: "U-sa", text: "SA # 7012345678", id: "7012345678", kind: "utility-id" },
   { key: "U-service-agreement", text: "SERVICE AGREEMENT NO. 7012345678", id: "7012345678", kind: "utility-id" },
+  // Helm's probe on PR #657 (2026-12-06): four shapes the predicate still printed in full.
+  { key: "H-two-qualifiers-dash-prefix", text: "METER SERIAL NUMBER: AB-1234567", id: "AB-1234567", kind: "meter" },
+  { key: "H-bracket-before-hash", text: "Existing utility meter (#77665544) to remain", id: "77665544", kind: "meter" },
+  { key: "H-verb-before-id", text: "Electric meter number is 55443322", id: "55443322", kind: "meter" },
+  { key: "H-pod-id", text: "POD ID 1100223344", id: "1100223344", kind: "utility-id" },
+  { key: "H-service-point-id", text: "Service Point ID: 6677889900", id: "6677889900", kind: "utility-id" },
+  { key: "H-service-point-bare", text: "SERVICE POINT 6677889900 AT POLE", id: "6677889900", kind: "utility-id" },
+  { key: "H-spid", text: "SPID 6677889900", id: "6677889900", kind: "utility-id" },
+  { key: "H-pod-hash", text: "POD # 1100223344", id: "1100223344", kind: "utility-id" },
+  { key: "H-point-of-delivery", text: "POINT OF DELIVERY: 1100223344", id: "1100223344", kind: "utility-id" },
+  { key: "H-site-id", text: "UTILITY SITE ID 4455667788", id: "4455667788", kind: "utility-id" },
 ];
 for (const L of LAYOUTS) {
   const hits = PS.findPrintedSecrets(L.text).filter((h) => h.id);
@@ -202,6 +213,11 @@ const MUST_NOT: Array<[string, string]> = [
   ["rating", "MAIN BREAKER 200A"], ["rating", "BUS RATING 225A"], ["rating", "(E) UTILITY METER 200A"], ["rating", "METER 120/240V 1PH 3W"],
   ["date", "METER 2026-12-05"], ["date", "DATE 12/05/2026"],
   ["bare word", "TAKE INTO ACCOUNT 12345 SQ FT"], ["SAID", "ALL WORK SHALL COMPLY WITH SAID CODE. SAID 12345"],
+  // Beside the four shapes added on PR #657: what those wordings must not take.
+  ["kW", "SYSTEM SIZE 7.6 kW DC"], ["notes", "METER NOTES: SEE SHEET E-2"], ["notes", "SERVICE POINT ON SOUTH WALL"],
+  ["rating in brackets", "(E) UTILITY METER (200A) TO REMAIN"], ["zip in brackets", "UTILITY METER (97401)"],
+  ["zip", "SERVICE POINT 97401"], ["zip", "POD 97401"], ["address number", "SERVICE POINT 12345 SW TEST ST"],
+  ["site plan", "SITE PLAN 12345 SW TEST ST"], ["site number", "SITE # 12345 SW TEST ST"], ["no id", "METER SERIAL NUMBER: TBD"],
 ];
 for (const [what, text] of MUST_NOT) {
   run(`2. must-not (${what}): ${json(text)} is never redacted or adopted`,
