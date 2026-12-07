@@ -109,6 +109,10 @@ export interface SubmittalTrackView extends SubmittalTrack {
   structureBasis?: string;
   /** Permit tracks: steps at another office BEFORE this filing (fire review, zoning), each cited. */
   prerequisites?: PermitPrerequisiteStep[];
+  /** Permit tracks: how the issuing agency wants the files (file names, format, upload window,
+   *  authorization form…), each its own page's sentence, cited (city how-to pages, 2026-12-07).
+   *  Display only: never a door, never a blocker. */
+  filingRules?: Array<{ kind: string; rule: string; sourceUrl: string; official: boolean }>;
   /** How the channel is known: "cited" (per-job lookup), "verified", "profile", "researched", "unknown". */
   channelBasis?: string;
   /** The page and its verbatim words a NOT-YET-VERIFIED channel came from (Helm nit on the filing-
@@ -1352,6 +1356,16 @@ export function getSubmittalTracks(db: AppDb, project: ProjectRecord): Submittal
       })(),
       channelKind: channelKindOf(resolved),
       ...(category === "permit" ? { structureBasis: answer.basis, prerequisites } : {}),
+      // How THIS track's issuing agency wants the files (its own lookup row: a county issuing the
+      // electrical permit has its own rules).
+      ...(() => {
+        if (category !== "permit") return {};
+        const rules = (permitProcessFor(issuerProject)?.filingRules ?? [])
+          .filter((r) => r && typeof r.value === "string" && r.value.trim() && /^https?:\/\//i.test(String(r.sourceUrl || "")))
+          .slice(0, 12)
+          .map((r) => ({ kind: String(r.kind), rule: String(r.value).trim().slice(0, 300), sourceUrl: String(r.sourceUrl), official: (r as { tier?: string }).tier === "official" }));
+        return rules.length ? { filingRules: rules } : {};
+      })(),
       // On the card the prerequisites ride (the building-side filing, or the one permit).
       ...(essStep && category === "permit" && type !== "electrical" && type !== "mpu" ? { essStep } : {}),
       status,

@@ -20,7 +20,7 @@
 //      Prescriptive) are all returned with the condition that selects each — the plan path decides,
 //      and when it cannot, the operator is asked. Nothing is kept from a type the catalog did not list.
 //   4. PREREQUISITES AND CODES FROM THE WORDS ON A PAGE WE READ — each a sentence quoted verbatim.
-import type { PermitProcessDiscipline } from "../../shared/src/types";
+import type { PermitFilingRule, PermitFilingRuleKind, PermitProcessDiscipline } from "../../shared/src/types";
 import type { PageLink, PageReader, ReadPage } from "./agencyPageReader";
 import { pageIsOtherPermitType, prerequisiteRefusal } from "./permitProcessPrerequisites";
 import { hostFitsTrackAndEntity, isPathTenantedHost, isPermitPlatformUrl, isUtilityPlatformUrl, isVendorRootOrMarketing, portalHostOf, portalTenantKey, portalTenantOf, registrableDomain } from "./portalChannel";
@@ -792,6 +792,73 @@ export function extractCodeEditions(page: Pick<ReadPage, "ok" | "finalUrl" | "te
   }
   if (!editions.length) return null;
   return { editions: editions.slice(0, 12), quote: quotes.join(" … ").slice(0, 300), sourceUrl: page.finalUrl };
+}
+
+// ── How the agency wants the files (city how-to pages, 2026-12-07) ─────────────────────────
+// Most agencies publish a residential "how to apply" page and an electronic-submittal guide: name
+// your files this way, upload an unlocked PDF with no digital signature, upload within 48 hours of
+// the invite, review starts only once the fee is paid, sign an authorization form when the applicant
+// is not the contractor. A filing that misses one comes back at intake. Each rule is the page's own
+// sentence, cited; nothing here is a filing door, and no place is named — every rule is data.
+const FILING_RULE_KINDS: Array<{ kind: PermitFilingRuleKind; re: RegExp; also?: RegExp }> = [
+  // A revised / secondary upload's own naming or marking ("named the same as the original with -SEC-01").
+  { kind: "resubmittal", re: /\b(?:revised|revisions?|resubmi\w*|re-submi\w*|secondary (?:uploads?|files?)|corrected (?:plans?|sheets?)|corrections)\b/i, also: /\b(?:file ?names?|named|naming|cloud\w*|delta|upload\w*|overwrite\w*|entire)\b/i },
+  { kind: "file_naming", re: /\bfile ?names?\b|\bnaming (?:standards?|conventions?|guidelines?|requirements?)\b|\bnamed (?:the same|with|as|according)\b/i },
+  { kind: "upload_deadline", re: /\bupload\w*\b[^.]{0,100}\bwithin\s+(?:\d+|one|two|three|five|seven|ten|fourteen|thirty)\s*(?:\(\d+\)\s*)?(?:hours?|business days?|calendar days?|days?|weeks?)\b|\bwithin\s+(?:\d+|one|two|three|five|seven|ten|fourteen|thirty)\s*(?:\(\d+\)\s*)?(?:hours?|business days?|calendar days?|days?)\b[^.]{0,80}\bupload/i },
+  { kind: "applicant_authorization", re: /\bauthori[sz]ation (?:form|letter)\b|\bletter of authori[sz]ation\b|\bagent authori[sz]ation\b|\bauthori[sz]ed (?:agent|representative)\b|\bapplicant\b[^.]{0,40}\bnot\b[^.]{0,30}\b(?:the )?(?:contractor|owner)\b/i, also: /\b(?:authori[sz]\w*|sign\w*|form|letter)\b/i },
+  { kind: "fee_before_review", re: /\breview\w*\b[^.]{0,60}\b(?:not|until|only)\b[^.]{0,60}\bfees?\b[^.]{0,40}\bpaid\b|\bfees?\b[^.]{0,60}\bpaid\b[^.]{0,40}\b(?:before|prior to)\b[^.]{0,30}\breview/i },
+  { kind: "file_format", re: /\b(?:pdfs?|unlocked|secured|password[- ]protected|digital(?:ly)?[- ]sign\w*|digital signatures?|flatten\w*|bookmark\w*|searchable|rotated|upside down|sheet sizes?|vector|dpi|layers)\b/i },
+  { kind: "permit_expiry", re: /\b(?:expire[sd]?|expiration|expiry|lapse[sd]?|become[sd]? (?:null|void|invalid))\b/i, also: /\b\d+\s*(?:days?|months?)\b[^.]*\bpermit|\bpermit\b[^.]*\b\d+\s*(?:days?|months?)\b/i },
+];
+/** Words that make a sentence a RULE, not a description ("Electronic review improves efficiency" is not one). */
+const FILING_RULE_DIRECTIVE = /\b(?:must|should|shall|required?|requires|do not|don't|cannot|can ?not|will not|won't|not be|not accepted|only|limit|within|need|needs|have \d+|has \d+|expire\w*|lapse\w*|until)\b/i;
+const MAX_FILING_RULES = 12;
+const MAX_FILING_RULES_PER_KIND = 3;
+const FILING_RULE_FIRST = /\bdigital(?:ly)?[- ]sign|\bdigital signatures?|\bunlocked|\bsecured\b|\bpassword|\bcharacters\b|\baddress\b|\bwithin\s+\S+\s*(?:hours?|days?)/i;
+/** The rules a page we READ states about filing the files, each its own sentence (or list line). */
+export function extractFilingRules(page: Pick<ReadPage, "ok" | "finalUrl" | "text"> & { title?: string }): PermitFilingRule[] {
+  if (!page.ok || !page.text) return [];
+  if (pageIsOtherPermitType(page.finalUrl, page.title)) return [];
+  const lines = String(page.text).split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter((l) => l.length >= 20 && l.length <= 300);
+  const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const found: PermitFilingRule[] = [];
+  for (const s of [...lines, ...sentences(page.text)]) {
+    if (!FILING_RULE_DIRECTIVE.test(s)) continue;
+    const k = FILING_RULE_KINDS.find((x) => x.re.test(s) && (!x.also || x.also.test(s)));
+    if (!k) continue;
+    const n = norm(s);
+    // A sentence already taken as a list line (or the other way round) is one rule.
+    if (found.some((o) => { const m = norm(o.quote); return m === n || m.includes(n) || n.includes(m); })) continue;
+    const quote = s.slice(0, 300);
+    found.push({ kind: k.kind, value: quote, sourceUrl: page.finalUrl, quote, origin: "lookup" });
+  }
+  // Within a kind, the rules that most often send a filing back first (a digitally signed or locked
+  // PDF, a name too long or with special characters), then page order.
+  const out: PermitFilingRule[] = [];
+  for (const r of [...found].sort((a, b) => Number(FILING_RULE_FIRST.test(b.quote)) - Number(FILING_RULE_FIRST.test(a.quote)))) {
+    if (out.length >= MAX_FILING_RULES || out.filter((o) => o.kind === r.kind).length >= MAX_FILING_RULES_PER_KIND) continue;
+    out.push(r);
+  }
+  return found.filter((r) => out.includes(r));
+}
+/** The agency's ELECTRONIC SUBMITTAL / FILE-NAMING GUIDE linked from a page we read (on its own
+ *  domain or an official host): where most filing rules live. Not a solar checklist, so the
+ *  document reader above never picks it. */
+const SUBMITTAL_GUIDE_LINK = /\bsubmittal (?:standards|guidelines?|requirements)\b|\b(?:electronic|digital|online) (?:plan )?(?:submittal|submission|plan review)\b|\bfile naming\b|\bnaming (?:standards|conventions|guidelines)\b|\buploading? (?:guide|instructions|requirements|standards)\b|\bplan submittal guide/i;
+export function submittalGuideLinks(pages: ReadPage[], names: string[], state?: string): Array<{ href: string; text: string }> {
+  const out: Array<{ href: string; text: string }> = [];
+  for (const page of pages) {
+    if (!page.ok || page.kind !== "html") continue;
+    const dom = registrableDomain(portalHostOf(page.finalUrl));
+    for (const l of page.links) {
+      const host = portalHostOf(l.href);
+      if (!host || (registrableDomain(host) !== dom && !isOfficialAgencyHost(host, names, state))) continue;
+      if (/translate|facebook|twitter|mailto|[?&]splash=|isexternal/i.test(l.href)) continue;
+      if (!SUBMITTAL_GUIDE_LINK.test(l.text) || FEE_LINK.test(l.text) || isPermitPlatformUrl(l.href)) continue;
+      if (!out.some((o) => o.href === l.href)) out.push({ href: l.href, text: l.text });
+    }
+  }
+  return out;
 }
 
 // ── Documents worth reading for documents / fees ─────────────────────────────────────────
