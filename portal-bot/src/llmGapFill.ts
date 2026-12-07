@@ -16,7 +16,7 @@ import { selectWithFallback } from "./comboboxFill";
 import { assertFilerIdentityHeld, FilerIdentityStop, filerIdentityFieldForSelect, filerIdentityStopMessage, selectFilerIdentity } from "./filerIdentitySelect";
 import { redactStatusText } from "./safeAction";
 import { typeaheadBoxReason } from "./typeaheadFill";
-import { isTypeQuestion } from "./adapters/typeChoice";
+import { isOtherWorkOption, isTypeQuestion } from "./adapters/typeChoice";
 
 // ---------------------------------------------------------------------------
 // LLM-assisted gap-fill (hybrid staging).
@@ -273,11 +273,21 @@ export function gapFillMayAnswer(
   if ((f.questions ?? []).some((q) => isSubmitIntentField(q))) return false;
   if ((f.options ?? []).some((o) => isSubmitIntentField(o))) return false;
   if (value != null && isSubmitIntentField(value)) return false;
-  // #373: WHICH KIND OF APPLICATION THIS IS is never the gap-fill's to answer. A choice read under a
-  // type question ("What type of application do you need today?") is answered by the learner's
-  // matched pick or the recorded step, or by a person; a gap-fill guess is the nearest option.
-  if (isTypeQuestion(f.groupPrompt)) return false;
-  if ((f.options ?? []).length > 0 && (isTypeQuestion(f.label) || (f.questions ?? []).some((q) => isTypeQuestion(q)))) return false;
+  // #373: WHICH KIND OF APPLICATION THIS IS is never the gap-fill's to answer when the choice is a list
+  // of DIFFERENT applications ("What type of application do you need today?" over re-roof, sewer,
+  // fence): that is the learner's matched pick, the recorded step, or a person; a gap-fill guess is
+  // the nearest option. The evidence is an option (or, on a radio/checkbox, its own label, or the
+  // value) naming another kind of work (typeChoice.isOtherWorkOption). A list under "Application
+  // Type" that names none (Residential/Commercial, Level 1/2/3) is a classification of the same
+  // application and stays the gap-fill's, as before #373.
+  const underTypeQuestion = isTypeQuestion(f.groupPrompt)
+    || ((f.options ?? []).length > 0 && (isTypeQuestion(f.label) || (f.questions ?? []).some((q) => isTypeQuestion(q))));
+  if (underTypeQuestion) {
+    const otherWork = (f.options ?? []).some((o) => isOtherWorkOption(o))
+      || (isTypeQuestion(f.groupPrompt) && isOtherWorkOption(f.label))
+      || (value != null && isOtherWorkOption(value));
+    if (otherWork) return false;
+  }
   return true;
 }
 

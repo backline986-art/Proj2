@@ -17,7 +17,14 @@
 //     (applicationEntry.permitTypeCandidates — the chooser's own vocabulary and exclusions)
 //     positively matches it for the job's track, never because it is the nearest one;
 //   - a type choice that offers no match is a stop that names the options, and quotes the page's
-//     own sentence when it points somewhere else (plan submittal, email, the counter).
+//     own sentence when it points somewhere else (plan submittal, email, the counter);
+//   - the question wording alone is NOT that evidence. "Application Type" / "Permit Type" is also
+//     the label a portal puts on a classification of the SAME application (Residential/Commercial,
+//     Level 1/2/3, New/Revision, Over the counter/Plan review). So the stop and every refusal need
+//     POSITIVE evidence that the list is a list of DIFFERENT applications: an offered option that
+//     names another kind of work (OTHER_WORK_PATTERNS: re-roof, siding, mechanical, plumbing,
+//     sewer, tank, fence…). A list where no option names another kind of work stays the planner's,
+//     as before #373, and a stored pick is refused at replay only when it itself names one.
 // The learner's page pass and fill door, the gap-fill gate and the replay guard all ask here.
 import { permitTypeCandidates } from "./applicationEntry";
 
@@ -28,6 +35,44 @@ export type TypeChoiceTrack = "solar" | "electrical" | "structural";
 export function typeChoiceTrackOf(discipline: string | null | undefined): TypeChoiceTrack {
   const d = String(discipline ?? "");
   return /elec/i.test(d) ? "electrical" : /struct|build/i.test(d) ? "structural" : "solar";
+}
+
+/** The tracks a type-choice option is held to for a run's discipline: the discipline's own track
+ *  when it names one; with NO discipline, every track (many small cities permit PV as an electrical
+ *  permit, others as a building permit). The learn and the replay agree on this. */
+export const ALL_TYPE_CHOICE_TRACKS: readonly TypeChoiceTrack[] = ["solar", "electrical", "structural"];
+export function typeChoiceTracksOf(discipline: string | null | undefined): readonly TypeChoiceTrack[] {
+  const t = typeChoiceTrackOf(discipline);
+  return t === "solar" ? ALL_TYPE_CHOICE_TRACKS : [t];
+}
+/** The tracks named for a message: "solar", "electrical", "solar, electrical or building". */
+export function typeChoiceTracksName(tracks: readonly TypeChoiceTrack[]): string {
+  const names = [...new Set(tracks)].map((t) => (t === "structural" && tracks.length > 1 ? "building" : t));
+  return names.length <= 1 ? (names[0] ?? "solar") : `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`;
+}
+
+/** ANOTHER KIND OF WORK: an option naming one of these is positively a different application from a
+ *  solar / PV / electrical / building one. The only evidence that a list under a type question is a
+ *  list of DIFFERENT applications (and not a class, level, action, size or review path of the same
+ *  one). Bare "roof" is absent on purpose ("Solar Permit - Roof Mount"), so are the discipline words
+ *  a solar job files under (electrical, building). */
+export const OTHER_WORK_PATTERNS: readonly RegExp[] = [
+  /\bre-?roof(?:ing)?\b|\broofing\b/i,
+  /\b(?:re-?)?siding\b/i,
+  /\bmechanical\b|\bhvac\b|\bfurnace\b|\bheat\s+pump\b|\bair\s+condition(?:er|ing)\b/i,
+  /\bplumbing\b|\bwater\s+heater\b|\bgas\s+(?:line|piping|appliance)s?\b/i,
+  /\bsewer\b|\bseptic\b|\btanks?\b/i,
+  /\bfenc(?:e|es|ing)\b/i,
+  /\bdemolition\b/i,
+  /\b(?:swimming\s+)?pools?\b|\bhot\s+tubs?\b|\bspas?\b/i,
+  /\bfire\s+(?:sprinkler|alarm|suppression)s?\b|\bsprinklers?\b|\birrigation\b/i,
+  /\bdecks?\b|\bpatio\b|\bsheds?\b|\bretaining\s+walls?\b|\bdriveways?\b|\bgrading\b/i,
+  /\bfireplace\b|\bwood\s*stove\b|\bwindows?\b/i,
+  /^signs?\b|\bsign\s+permit\b/i,
+];
+export function isOtherWorkOption(option: string | null | undefined): boolean {
+  const t = clean(option);
+  return !!t && t.length <= 120 && OTHER_WORK_PATTERNS.some((re) => re.test(t));
 }
 
 /** A question that asks WHICH KIND of application, permit or record is being made. The wording of
@@ -124,7 +169,13 @@ export function isPlaceholderOption(o: string): boolean {
 /** The options this choice offers that the matcher positively matches for the track. The matcher's
  *  first tier with a hit wins (a type naming the JOB outranks one naming the discipline), so the
  *  set is read over the whole list, never option by option. */
-export function matchedTypeOptions(options: readonly string[], track: TypeChoiceTrack, opts: { ownNames?: readonly string[] } = {}): string[] {
+export function matchedTypeOptions(options: readonly string[], track: TypeChoiceTrack | readonly TypeChoiceTrack[], opts: { ownNames?: readonly string[] } = {}): string[] {
+  // Several tracks (a run with no discipline): the options any of them names, each by its own tiers.
+  if (typeof track !== "string") {
+    const out: string[] = [];
+    for (const t of track) for (const m of matchedTypeOptions(options, t, opts)) if (!out.includes(m)) out.push(m);
+    return out;
+  }
   const offered = options.map(clean).filter((o) => o && !isPlaceholderOption(o));
   const direct = [...new Set(permitTypeCandidates(offered, track, { ownNames: opts.ownNames }))];
   if (direct.length) return direct;
@@ -151,14 +202,13 @@ export function isPolarityList(options: readonly string[]): boolean {
 
 /** One option on its own: does the matcher name it for this track? (The fallback for a control met
  *  without its list, e.g. a replay step or a control revealed after the page was read.) */
-export function typeOptionMatches(option: string, track: TypeChoiceTrack, opts: { ownNames?: readonly string[] } = {}): boolean {
+export function typeOptionMatches(option: string, track: TypeChoiceTrack | readonly TypeChoiceTrack[], opts: { ownNames?: readonly string[] } = {}): boolean {
   return matchedTypeOptions([option], track, opts).length === 1;
 }
 
 /** A replay that does not know the job's track (no permit type on the project, no discipline on the
- *  recipe) holds an option to EVERY track: a solar, electrical or building type passes, and a
- *  re-roof or a fence permit is still refused. */
-export const ALL_TYPE_CHOICE_TRACKS: readonly TypeChoiceTrack[] = ["solar", "electrical", "structural"];
+ *  recipe) holds an option to EVERY track (ALL_TYPE_CHOICE_TRACKS): a solar, electrical or building
+ *  type passes, and a re-roof or a fence permit is still refused. */
 export function typeOptionMatchesSome(option: string, tracks: readonly TypeChoiceTrack[], opts: { ownNames?: readonly string[] } = {}): boolean {
   return tracks.some((t) => typeOptionMatches(option, t, opts));
 }
@@ -171,12 +221,15 @@ export interface TypeChoiceGroup {
   members: number[];
   options: string[];
   matched: string[];
+  /** At least one option names another kind of work (isOtherWorkOption): the positive evidence that
+   *  this is a list of DIFFERENT applications. Without it the list is the planner's. */
+  differentKinds: boolean;
 }
 
 /** Every type choice on a page. Radios group by their name; checkboxes (one name each, often) by
  *  the question they are read under; a select is its own group. A radio group whose FIRST member
  *  carries the question speaks for all of them (the extractor gives the question to one radio). */
-export function typeChoiceGroupsOf(fields: readonly TypeChoiceControl[], track: TypeChoiceTrack, opts: { ownNames?: readonly string[] } = {}): TypeChoiceGroup[] {
+export function typeChoiceGroupsOf(fields: readonly TypeChoiceControl[], track: TypeChoiceTrack | readonly TypeChoiceTrack[], opts: { ownNames?: readonly string[] } = {}): TypeChoiceGroup[] {
   const groups: TypeChoiceGroup[] = [];
   const byKey = new Map<string, TypeChoiceGroup>();
   // Radio groups first: one question for the whole group, from any member's own questions; the
@@ -199,7 +252,7 @@ export function typeChoiceGroupsOf(fields: readonly TypeChoiceControl[], track: 
       const q = typeQuestionOf(f);
       if (!q) return;
       const options = (f.options ?? []).map(clean).filter((o) => o && !isPlaceholderOption(o));
-      groups.push({ question: q, kind: "select", members: [i], options, matched: matchedTypeOptions(options, track, opts) });
+      groups.push({ question: q, kind: "select", members: [i], options, matched: matchedTypeOptions(options, track, opts), differentKinds: options.some(isOtherWorkOption) });
       return;
     }
     if (f.fieldType !== "radio" && f.fieldType !== "checkbox") return;
@@ -211,7 +264,7 @@ export function typeChoiceGroupsOf(fields: readonly TypeChoiceControl[], track: 
     const key = rk ? `radio:${rk}` : `${f.fieldType}:${q.toLowerCase()}`;
     let g = byKey.get(key);
     if (!g) {
-      g = { question: q, kind: "checkable", members: [], options: [], matched: [] };
+      g = { question: q, kind: "checkable", members: [], options: [], matched: [], differentKinds: false };
       byKey.set(key, g);
       groups.push(g);
     }
@@ -219,8 +272,43 @@ export function typeChoiceGroupsOf(fields: readonly TypeChoiceControl[], track: 
     const label = clean(f.label);
     if (label && !g.options.includes(label)) g.options.push(label);
   });
-  for (const g of groups) if (g.kind === "checkable") g.matched = matchedTypeOptions(g.options, track, opts);
+  for (const g of groups) {
+    if (g.kind !== "checkable") continue;
+    g.matched = matchedTypeOptions(g.options, track, opts);
+    g.differentKinds = g.options.some(isOtherWorkOption);
+  }
   return groups.filter((g) => !isPolarityList(g.options));
+}
+
+/** THE STOP: a type choice that offers two or more options, names another kind of work among them
+ *  and offers nothing this job's track(s) match. One option is not a choice of type; a match (or
+ *  several: roof vs ground mount) is the planner's, through the fill door; a list that names no other
+ *  kind of work (a class, level, action, size or review path) is the planner's, as before #373. */
+export function typeChoiceStops(g: Pick<TypeChoiceGroup, "options" | "matched" | "differentKinds">): boolean {
+  return g.options.length >= 2 && g.matched.length === 0 && g.differentKinds;
+}
+
+/** THE FILL DOOR on a pick of `option`: "" = allowed, else why it is refused. With the choice read
+ *  (`group`): only a list of different applications holds its picks to the matched options. Without
+ *  it (a lone control met later, a link under a type question): only an option that itself names
+ *  another kind of work, and that no track matches, is refused. */
+export function typeChoicePickRefusal(group: Pick<TypeChoiceGroup, "options" | "matched" | "differentKinds"> | null, option: string, tracks: readonly TypeChoiceTrack[], opts: { ownNames?: readonly string[] } = {}): string {
+  const opt = clean(option);
+  if (group) {
+    if (!group.differentKinds) return "";
+    // `option` is the option the pick names ("" when a written value names none, or several).
+    return opt && group.matched.includes(opt) ? "" : "not a matched option of a list of different applications";
+  }
+  return storedTypePickRefused(opt, tracks, opts) ? "names another kind of work" : "";
+}
+
+/** THE REPLAY'S RULE for a stored pick (and a lone pick at learn): refused only when the option
+ *  itself names another kind of work and no track matches it. A stored "Level 2", "Residential" or
+ *  "Alteration" under "Application Type" replays as recorded. */
+export function storedTypePickRefused(option: string, tracks: readonly TypeChoiceTrack[], opts: { ownNames?: readonly string[] } = {}): boolean {
+  const opt = clean(option);
+  if (!opt || isPolarityList([opt]) || !isOtherWorkOption(opt)) return false;
+  return !typeOptionMatches(opt, tracks, opts);
 }
 
 /** Sentences on the page that send this kind of application somewhere else: a plan-submittal or
@@ -239,27 +327,39 @@ export function otherProcessSentence(bodyText: string | null | undefined, around
   // learner's body text is one collapsed line), so each of `around` (the question, the options) is
   // a sentence break; then lines, then sentences.
   let text = String(bodyText ?? "");
-  for (const a of [...around].map(clean).filter((x) => x.length >= 3).sort((x, y) => y.length - x.length)) {
-    text = text.split(a).join("\n");
+  const aroundClean = [...around].map(clean).filter((x) => x.length >= 3);
+  // Where the question sits (the first of `around`), so a footer's "in person" or a payment note's
+  // "by mail" loses to the sentence beside the list when several match.
+  const qText = aroundClean[0] ?? "";
+  for (const a of [...aroundClean].sort((x, y) => y.length - x.length)) {
+    text = text.split(a).join(a === qText ? "\n\u0000\n" : "\n");
   }
-  const sentences = text.split(/\n+/).flatMap((line) => clean(line).split(/(?<=[.!?])\s+/));
-  for (const s of sentences) {
-    if (s.length < 12 || s.length > 300) continue;
-    if (OTHER_PROCESS_PATTERNS.some((re) => re.test(s))) return s.trim();
+  const lines = text.split(/\n+/);
+  const sentences: Array<{ s: string; at: number }> = [];
+  let qAt = -1;
+  for (const line of lines) {
+    if (line === "\u0000") { if (qAt < 0) qAt = sentences.length; continue; }
+    // Only real sentences count toward the distance (the gaps between split-out options are empty).
+    for (const s of clean(line).split(/(?<=[.!?])\s+/)) if (s) sentences.push({ s, at: sentences.length });
   }
-  return "";
+  const hits = sentences.filter(({ s }) => s.length >= 12 && s.length <= 300 && OTHER_PROCESS_PATTERNS.some((re) => re.test(s)));
+  if (!hits.length) return "";
+  if (qAt < 0) return hits[0].s.trim();
+  // Nearest to the question; a tie goes to the one after it (the list's own paragraph).
+  const dist = (at: number): number => (at >= qAt ? at - qAt : qAt - at + 0.5);
+  return hits.reduce((best, h) => (dist(h.at) < dist(best.at) ? h : best)).s.trim();
 }
 
 /** The stop's reason, named: "this portal does not offer a <track> application online". */
 const an = (word: string): string => (/^[aeiou]/i.test(word) ? `an ${word}` : `a ${word}`);
-export function typeNotOfferedReason(track: TypeChoiceTrack): string {
-  return `this portal does not offer ${an(track)} application online`;
+export function typeNotOfferedReason(track: TypeChoiceTrack | readonly TypeChoiceTrack[]): string {
+  return `this portal does not offer ${an(typeof track === "string" ? track : typeChoiceTracksName(track))} application online`;
 }
 
 /** The stop's whole message: the reason, the question, the options it offered, the page's own
  *  pointer elsewhere when it gave one, and what was (not) done. */
-export function typeNotOfferedMessage(args: { track: TypeChoiceTrack; question: string; options: readonly string[]; elsewhere: string; page: number }): string {
+export function typeNotOfferedMessage(args: { track: TypeChoiceTrack | readonly TypeChoiceTrack[]; question: string; options: readonly string[]; elsewhere: string; page: number }): string {
   const offered = args.options.slice(0, 12).map((o) => `"${o.slice(0, 60)}"`).join(", ");
   const said = args.elsewhere ? ` The page says: "${args.elsewhere.slice(0, 240)}"` : "";
-  return `Stopped on page ${args.page}: ${typeNotOfferedReason(args.track)}. The page asks "${args.question.slice(0, 120)}" and offers ${offered || "nothing"}, and none of them is ${an(args.track)} application.${said} Nothing was selected, the page was not advanced, and no type step was recorded. A person decides how this job is filed here; the steps before this page were recorded.`;
+  return `Stopped on page ${args.page}: ${typeNotOfferedReason(args.track)}. The page asks "${args.question.slice(0, 120)}" and offers ${offered || "nothing"}, and none of them is ${an(typeof args.track === "string" ? args.track : typeChoiceTracksName(args.track))} application.${said} Nothing was selected, the page was not advanced, and no type step was recorded. A person decides how this job is filed here; the steps before this page were recorded.`;
 }

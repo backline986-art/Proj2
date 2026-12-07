@@ -27,7 +27,7 @@ export const LEARN_ANSWER_NOTE_PREFIX = "replayed the learn's answer:";
 export const LEFT_FOR_PERSON_NOTE_PREFIX = "not answered by the replay:";
 import { collectPortalErrorBanner } from "../safeAction";
 import { GROUP_TOGGLE_CSS, groupHeadingOfControl, recordTypeGroupOf, tagToggleByText, toggledListOpen } from "./recordTypeGroup";
-import { ALL_TYPE_CHOICE_TRACKS, isBareNavigation, isPolarityList, optionNamedBy, typeChoiceTrackOf, typeOptionMatchesSome, typeQuestionOf, type TypeChoiceTrack } from "./typeChoice";
+import { ALL_TYPE_CHOICE_TRACKS, isBareNavigation, optionNamedBy, storedTypePickRefused, typeChoiceTrackOf, typeOptionMatchesSome, typeQuestionOf, type TypeChoiceTrack } from "./typeChoice";
 import { SERVICE_FEEDER_200A_FIELD, SERVICE_FEEDER_400A_FIELD, isServiceFeeder200Label, isServiceFeeder400Label } from "../../../shared/src/serviceLineLabels";
 import { contactFieldKind, contactKeyFor, contactRoleOfStep, isContactOpener, type ContactFieldKind, type ContactRole, type ContactTrack } from "../../../shared/src/contactRoles";
 import { structureTypeMeaning } from "../../../backend/src/permitProcess";
@@ -8390,9 +8390,11 @@ export class RecipeAdapter extends BasePortalAdapter {
    * A PERSON. A recipe learned before the fill door existed can carry "Re-Roof RESIDENTIAL" ticked
    * under "What type of application do you need today?"; a recipe learned for one track can be
    * replayed for another. Old recipes carry no marker, so the question is read off the LIVE control
-   * (the learner's own extractor, typeChoice.typeQuestionOf) and the option it would pick is held to
-   * the record-type matcher (typeChoice.typeOptionMatches). "" = not a type choice, a match, or
-   * unreadable (an unknown never blocks here; the step runs as before).
+   * (the learner's own extractor, typeChoice.typeQuestionOf), and the option it would pick is refused
+   * only when it ITSELF names another kind of work that no track of this job matches
+   * (typeChoice.storedTypePickRefused). A stored "Level 2", "Residential" or "Alteration" under
+   * "Application Type" is a classification of the same application and replays as recorded. "" = not
+   * a type choice, not another kind of work, a match, or unreadable (an unknown never blocks here).
    */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private async recordedTypePickRefusal(step: RecipeStep, scoped: any): Promise<string> {
@@ -8415,9 +8417,8 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (!q) return "";
     const value = step.action === "select" ? this.resolveValue(step) : "";
     const option = step.action === "select" ? (optionNamedBy(f.options ?? [], value) || value) : String(f.label ?? "");
-    if (isPolarityList([option])) return "";
     const { tracks, name } = this.typeChoiceTracks();
-    if (typeOptionMatchesSome(option, tracks)) return "";
+    if (!storedTypePickRefused(option, tracks)) return "";
     return `the recorded step picks "${option.slice(0, 60)}" for "${q.slice(0, 100)}", which is not this job's application (${name} track) — a person decides the application type here; nothing was picked`;
   }
 

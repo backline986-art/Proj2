@@ -12,7 +12,7 @@
 //
 //   MUST PASS
 //     [1] a type list as a CHECKBOX GROUP with no solar option -> the learn stops (stopReason
-//         type_not_offered, "this portal does not offer a solar application online"), names the
+//         type_not_offered, "…does not offer a solar, electrical or building application online"), names the
 //         options and quotes the page's plan-submittal sentence; nothing ticked, Next never
 //         requested, no type step in the recipe, the planner never asked about the page.
 //     [2] the same as a RADIO GROUP on another layout (role=radiogroup, question in a <p>, a table)
@@ -30,8 +30,19 @@
 //     [12] REPLAY of the learn's own record-type picks (person-verified #166, or the record-type
 //         pass's, and the category it ticked): a stored "Residential Alteration" or "Residential" on a
 //         combo job replays and advances, as the learn made it (the learn's type-choice pass leaves those lists alone).
+//     [12] (#373 review) the same "Residential Alteration" stored as an ORDINARY pick replays too: it
+//         names no other kind of work, so it is a classification, never refused at replay.
+//     [13] (#373 review) the question wording alone is not evidence. Each row of the review's table, a
+//         select under "Application Type" / "Permit Type" whose options name no other kind of work
+//         (Residential/Commercial, Level 1/2/3, New/Revision/Renewal, New Construction/Alteration/…,
+//         Private/Customer Generation, Inverter-based sizes, Over the counter/Plan review): a learn with
+//         no discipline does NOT stop, the planner's pick is recorded and Next is pressed, and the
+//         learned steps replay and advance. "Permit Type: Electrical / Mechanical / Plumbing" as a
+//         radio group with no discipline: "Electrical" goes through, as the replay accepts it.
 //   MUST EXCLUDE
-//     [12] the same option stored as an ordinary pick still stops for a person.
+//     [12] an ordinary stored pick of "Re-Roof" on the same list still stops for a person.
+//     [13] the Electrical / Mechanical / Plumbing list on the STRUCTURAL track stops (a building-permit
+//         run; the list names other kinds of work and no building application).
 //     [11] a bare Yes/No radio group with no question of its own under a type-question heading -> not
 //         a type list: the pick is recorded and the walk advances.
 //     [7] two plausible solar types (roof-mount vs ground-mount tiles) -> the existing "ambiguous"
@@ -79,6 +90,18 @@ const D_OPTIONS = ["Fence", "Re-Roof", "Water Heater Replacement"];
 const C_SOLAR = "Residential Solar Photovoltaic";
 // [12] a record-type list whose types fall outside the type vocabulary for a combo job.
 const R_OPTIONS = ["Residential Alteration", "Fence", "Re-Roof"];
+// [13] the review's table: lists a solar job legitimately answers under a type-sounding label.
+const TABLE: Array<{ question: string; options: string[]; pick: string }> = [
+  { question: "Application Type", options: ["Residential", "Commercial"], pick: "Residential" },
+  { question: "Application Type", options: ["Level 1", "Level 2", "Level 3"], pick: "Level 2" },
+  { question: "Application Type", options: ["New", "Revision", "Renewal"], pick: "New" },
+  { question: "Permit Type", options: ["New Construction", "Alteration", "Addition", "Repair"], pick: "Alteration" },
+  { question: "Application Type", options: ["Private Generation", "Customer Generation - Net Billing"], pick: "Customer Generation - Net Billing" },
+  { question: "Select application type", options: ["Inverter-based ≤ 25 kW", "Inverter-based > 25 kW"], pick: "Inverter-based ≤ 25 kW" },
+  { question: "Permit Type", options: ["Over the counter", "Plan review"], pick: "Over the counter" },
+];
+const EMP_OPTIONS = ["Electrical", "Mechanical", "Plumbing"];
+const htmlEsc = (t: string): string => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 const PAGES: Record<string, string> = {
   // [1] checkbox group under a fieldset legend, the plan-submittal sentence beside it.
@@ -127,6 +150,12 @@ const PAGES: Record<string, string> = {
   "/r": shell(`<h1>Select a Record Type</h1><fieldset><legend>Choose one of the following available record types.</legend>
     ${R_OPTIONS.map((o, i) => `<div><input type="radio" name="rt" id="r${i}" data-v="${o}"><label for="r${i}">${o}</label></div>`).join("")}
     </fieldset><div id="err" style="color:#b00"></div><button type="button" id="next">Next</button>${nextScript("/r-next", "input[type=radio]")}`),
+  // [13] the review's table, one select page per row; and Electrical / Mechanical / Plumbing as radios.
+  ...Object.fromEntries(TABLE.map((row, n) => [`/x${n}`, shell(`<h2>Start</h2><div><label for="sel${n}">${htmlEsc(row.question)}</label><select id="sel${n}" name="sel${n}"><option value="">Select…</option>${row.options.map((o) => `<option>${htmlEsc(o)}</option>`).join("")}</select></div>
+    <div id="err" style="color:#b00"></div><button type="button" id="next">Next</button>${nextScript(`/x${n}-next`, "select")}`)])),
+  "/emp": shell(`<h2>Start</h2><fieldset><legend>Permit Type</legend>
+    ${EMP_OPTIONS.map((o, i) => `<div><input type="radio" name="emp" id="emp${i}" data-v="${o}"><label for="emp${i}">${o}</label></div>`).join("")}
+    </fieldset><div id="err" style="color:#b00"></div><button type="button" id="next">Next</button>${nextScript("/emp-next", "input[type=radio]")}`),
   // [10] the type list as LINKS under a heading that asks the question.
   "/g": shell(`<h2>Which type of permit do you need?</h2><ul>
     <li><a href="/g-next?picked=Fence">Fence Permit</a></li><li><a href="/g-next?picked=Re-Roof">Re-Roof Permit</a></li><li><a href="/g-next?picked=Sewer">Sewer Repair Permit</a></li></ul>`),
@@ -202,13 +231,14 @@ const brief = (r: Run): string => JSON.stringify({ ok: r.result.ok, stop: r.resu
 const NOT_OFFERED = (track: string): RegExp => new RegExp(`this portal does not offer an? ${track} application online`);
 
 // ── [1] checkbox group, no solar option, solar track ───────────────────────────────────────────────
-console.log("\n[1] a checkbox type list with no solar option (solar track)");
+console.log("\n[1] a checkbox type list with no solar option (no discipline: every track)");
 {
   const r = await learn("/a", "", stubPlanner(["Re-Roof RESIDENTIAL"]));
   console.log(`   ${brief(r)}`);
   const msg = String(r.result.message ?? "");
   check("[1] the learn STOPS, named: stopReason type_not_offered, not ok", r.result.ok === false && r.result.stopReason === "type_not_offered", brief(r));
-  check("[1] ...with the reason 'this portal does not offer a solar application online'", NOT_OFFERED("solar").test(msg), msg);
+  // No discipline: the run is held to every track (#373 review), and the reason names them all.
+  check("[1] ...with the reason 'this portal does not offer a solar, electrical or building application online'", NOT_OFFERED("solar, electrical or building").test(msg), msg);
   check("[1] ...naming every option the page offered", A_OPTIONS.every((o) => msg.includes(`"${o}"`)), msg);
   check("[1] ...and quoting the page's own plan-submittal sentence", msg.includes(ELSEWHERE), msg);
   check("[1] nothing was ticked", r.checked.length === 0, JSON.stringify(r.checked));
@@ -333,8 +363,41 @@ for (const [tag, note] of [["verified", "record type (verified): Residential Alt
 {
   const w = await replay("/r", [{ action: "check", selector: { label: "Residential Alteration" }, value: "true", note: "Residential Alteration" } as RecipeStep, nextStep], { permitType: "combo" });
   console.log(`   R12 ordinary ${JSON.stringify(w).slice(0, 400)}`);
-  check("[12] (must exclude) the same option stored as an ordinary pick still STOPS for a person, Next never requested",
-    !w.ok && /a person decides the application type/.test(w.message) && !w.hits.some((h) => h.startsWith("/r-next")), JSON.stringify(w));
+  check("[12] (must pass, #373 review) the same option stored as an ORDINARY pick replays and advances: it names no other kind of work",
+    !/a person decides the application type/.test(w.message) && w.hits.some((h) => h === `/r-next?picked=${encodeURIComponent("Residential Alteration")}`), JSON.stringify(w));
+}
+{
+  const w = await replay("/r", [{ action: "check", selector: { label: "Re-Roof" }, value: "true", note: "Re-Roof" } as RecipeStep, nextStep], { permitType: "combo" });
+  console.log(`   R12 re-roof ${JSON.stringify(w).slice(0, 400)}`);
+  check("[12] (must exclude) an ordinary stored pick of \"Re-Roof\" on the same list STOPS for a person, nothing ticked, Next never requested",
+    !w.ok && /a person decides the application type/.test(w.message) && w.checked.length === 0 && !w.hits.some((h) => h.startsWith("/r-next")), JSON.stringify(w));
+}
+
+// ── [13] the review's table: a type-sounding label over a classification of the same application ───
+console.log("\n[13] the review's table: no stop, the pick goes through, the learned steps replay");
+for (const [n, row] of TABLE.entries()) {
+  const tag = `${row.question}: ${row.options.join(" / ")}`;
+  const r = await learn(`/x${n}`, "", stubPlanner([], row.pick));
+  console.log(`   L13.${n} ${brief(r)}`);
+  const picked = `/x${n}-next?picked=${encodeURIComponent(row.pick)}`;
+  check(`[13] ${tag}: the learn does NOT stop, the pick "${row.pick}" is recorded and Next is pressed`,
+    r.result.stopReason !== "type_not_offered" && !r.events.some((e) => e.type === "type_choice_pick_refused" || e.type === "type_choice_not_offered")
+      && r.steps.some((s) => s.action === "select") && r.hits.includes(picked), brief(r));
+  // The learned steps, through the real write path, replayed on a job with no discipline known.
+  const learned = r.steps.filter((s) => s.action === "select" || (s.action === "click" && /next/i.test(labelOf(s))));
+  const w = await replay(`/x${n}`, learned, {});
+  console.log(`   R13.${n} ${JSON.stringify(w).slice(0, 300)}`);
+  check(`[13] ${tag}: the learned pick replays and advances`, learned.length >= 2 && !/a person decides the application type/.test(w.message) && w.hits.includes(picked), JSON.stringify({ learned: learned.map((s) => `${s.action}:${labelOf(s)}=${s.value ?? ""}`), w }));
+}
+{
+  const r = await learn("/emp", "", stubPlanner(["Electrical"]));
+  console.log(`   L13.emp ${brief(r)}`);
+  check("[13] Permit Type: Electrical / Mechanical / Plumbing, NO discipline: no stop, \"Electrical\" is recorded and Next is pressed",
+    r.result.stopReason !== "type_not_offered" && r.steps.some((s) => s.action === "check" && labelOf(s) === "Electrical") && r.hits.includes("/emp-next?picked=Electrical"), brief(r));
+  const s = await learn("/emp", "structural", stubPlanner(["Electrical"]));
+  console.log(`   L13.emp-structural ${brief(s)}`);
+  check("[13] (must exclude) the same list on the STRUCTURAL track stops (type_not_offered), nothing ticked, Next never requested",
+    s.result.stopReason === "type_not_offered" && s.checked.length === 0 && !s.hits.some((h) => h.startsWith("/emp-next")), brief(s));
 }
 
 // ── [7] two plausible solar types: the existing ambiguous memo, unchanged ──────────────────────────
