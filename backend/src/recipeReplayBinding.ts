@@ -96,6 +96,7 @@ import { DECLARED_VALUATION_FIELD, rebindsToValuation } from "./valuation";
 import { companyFactStamp, isCompanyAttestationStep } from "../../shared/src/companyFacts";
 import { mountKindForProject } from "./codeReviewRules";
 import { licenceKeyForLabel, licenceKindWords } from "../../shared/src/licenceKinds";
+import { ampsKeyInPowerBox } from "../../shared/src/outputAmps";
 import { isPerJobAnswerKey, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence } from "../../shared/src/perJobQuestions";
 import {
   contactFieldKind, contactKeyFor, contactKeyForRole, contactRoleOfStep, isContactOpener, type ContactRole, type ContactTrack,
@@ -419,6 +420,15 @@ export function bindRecipeForReplay(input: {
       step = { ...step, field: DECLARED_VALUATION_FIELD };
       delete step.value;
       record("rebound", `valuation box bound to this project's declared valuation, not ${was}`);
+    }
+
+    // R-AMPS (#424) — a box asking for POWER is never filled from the inverter output current
+    // (shared/outputAmps.ampsKeyInPowerBox, the question the replay adapter asks of the same label): left
+    // blank for a person and said so before the run, never "1.21" typed as watts.
+    if ((step.action === "fill" || step.action === "select") && step.field && step.field !== REPLAY_BLANK_FIELD && ampsKeyInPowerBox(step.field, label)) {
+      const why = `"${label.slice(0, 50)}" asks for power (watts / kW / VA); the inverter output current on file is in amps — left blank for a person, never ${step.field}`;
+      step = { ...step, value: "", field: REPLAY_BLANK_FIELD, operatorItem: why };
+      record("blanked", why);
     }
 
     // R9 — a licence step reads the kind its LABEL names (licenceKeyForLabel — the replay adapter asks
