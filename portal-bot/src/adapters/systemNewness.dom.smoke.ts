@@ -75,7 +75,9 @@ const PAGES: Record<string, string> = {
   "/p1b": SELECT_PAGE(["Modify an existing solar system", "Install a new solar system"]),
   "/p2": RADIO_PAGE([["newInst", "New installation"], ["addExist", "Addition to existing system"]]),
   "/p2r": RADIO_PAGE([["addExist", "Addition to existing system"], ["newInst", "New installation"]]),
-  "/review": "<!doctype html><html><body><h1>Review your application</h1><p>Please review before submitting.</p><button id=\"submit\">Submit Application</button></body></html>",
+  // One fillable control on the review page: the replay's after-advance wait for interactive controls
+  // ends at once instead of running out its 12 s on every replay (the smoke stays inside the runner's budget).
+  "/review": "<!doctype html><html><body><h1>Review your application</h1><p>Please review before submitting.</p><label for=\"notes\">Notes to reviewer</label><input id=\"notes\" name=\"notes\"><button id=\"submit\">Submit Application</button></body></html>",
 };
 const hits: string[] = [];
 const server = http.createServer((q, r) => {

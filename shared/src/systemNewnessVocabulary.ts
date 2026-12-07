@@ -18,7 +18,7 @@
 
 export type SystemNewness = "new" | "existing";
 
-export const SYSTEM_NEWNESS_VOCABULARY: Readonly<{ system: RegExp; existing: RegExp; new: RegExp; reason: string }> = Object.freeze({
+export const SYSTEM_NEWNESS_VOCABULARY: Readonly<{ system: RegExp; existing: RegExp; new: RegExp; buildingWork: RegExp; notTheQuestion: RegExp; reason: string }> = Object.freeze({
   /** The option must name the generating system: a system, PV / solar, generation, net metering, the
    *  interconnection, the facility, or the installation (of the system — "New installation"). */
   system: /\b(?:systems?|pv|photo\s?voltaics?|solar|generat(?:ing|ion|or)s?|net[\s-]?meter(?:ed|ing)?|nem|interconnect(?:ion|ed)?|facilit(?:y|ies)|installation)\b/i,
@@ -27,13 +27,21 @@ export const SYSTEM_NEWNESS_VOCABULARY: Readonly<{ system: RegExp; existing: Reg
   existing: /\b(?:existing|addition|additions|add[\s-]?on|modif(?:y|ies|ied|ication|ications)|change|changes|changing)\b/i,
   /** ...or a word that makes it a new one. */
   new: /\bnew\b/i,
-  reason: "an option speaks new vs existing only when it names the generating system together with new / existing / addition / modification / change",
+  /** A BUILDING WORK TYPE that happens to name solar never speaks: "Addition/Alteration - Solar PV" and
+   *  "New Construction - Solar PV" describe the work on the BUILDING (a rooftop PV job on an existing
+   *  house is an alteration of it, though the system is new), not whether the generating system exists. */
+  buildingWork: /\b(?:alteration|alterations|construction|remodel|renovation|repair|repairs|re-?roof|demolition|tenant improvement)\b/i,
+  /** A question whose own words name a permit's work type or record type is never this question,
+   *  whatever its options say ("Type of Work", "Record Type", "Permit Type", "Scope of Work"). */
+  notTheQuestion: /\b(?:type of work|work (?:type|class|classification|scope)|scope of work|record type|permit type|construction type|occupancy)\b/i,
+  reason: "an option speaks new vs existing only when it names the generating system together with new / existing / addition / modification / change, and is not a building work type",
 });
 
-/** Which side one option's own text speaks, or null (it names no generating system, or no side). */
+/** Which side one option's own text speaks, or null (it names no generating system, or no side, or it
+ *  is a building work type). */
 export function systemNewnessOfOption(text: unknown): SystemNewness | null {
   const t = String(text ?? "").replace(/\s+/g, " ").trim();
-  if (!t || !SYSTEM_NEWNESS_VOCABULARY.system.test(t)) return null;
+  if (!t || !SYSTEM_NEWNESS_VOCABULARY.system.test(t) || SYSTEM_NEWNESS_VOCABULARY.buildingWork.test(t)) return null;
   if (SYSTEM_NEWNESS_VOCABULARY.existing.test(t)) return "existing";
   if (SYSTEM_NEWNESS_VOCABULARY.new.test(t)) return "new";
   return null;

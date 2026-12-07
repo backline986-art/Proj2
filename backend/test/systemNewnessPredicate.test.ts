@@ -80,6 +80,16 @@ check("E4 options with no existing-system vocabulary leave the control untouched
   keyOf("Project includes any of the following", { control: "select", answer: "Not Applicable", options: ["Not Applicable", "Pool", "Spa"] }) === null);
 check("E4 options that speak only ONE side are not the question",
   keyOf("Program", { control: "select", options: ["New Net Metering application", "Rebates"] }) === null);
+check("E3b a building work type that names solar is not this key: 'Addition/Alteration - Solar PV' as an old literal or among its options",
+  keyOf("Type of Work", { control: "select", answer: "Addition/Alteration - Solar PV" }) === null
+  && keyOf("Work Description", { control: "select", answer: "Addition/Alteration - Solar PV" }) === null
+  && keyOf("Work Description", { control: "select", options: ["New Construction - Solar PV", "Addition/Alteration - Solar PV"] }) === null);
+check("E3b a record-type radio ('Solar PV - New Installation' under 'Select a Record Type') is not this key",
+  keyOf(perJobQuestionText({ action: "check", selector: { label: "Solar PV - New Installation" }, fingerprint: { section: "Select a Record Type" } }),
+    perJobStepEvidence({ action: "check", selector: { label: "Solar PV - New Installation" } })) === null
+  && keyOf("Record Type", { control: "choice", options: ["Solar PV - New Installation", "Solar PV - Addition to Existing System"] }) === null);
+check("E3b ...while a utility's own question with the same nouns still is (P1/P2 unaffected)",
+  keyOf("Application Type", { control: "select", options: ["New solar installation", "Addition to an existing solar system"] }) === SYSTEM_NEWNESS_KEY);
 check("E6 a storage label keeps its own rule, never this key (options speak the vocabulary)",
   keyOf("Energy storage", { control: "select", options: ["New battery system", "Battery added to existing system"] }) === null);
 check("E6 an export-limiting label keeps its own rule",

@@ -39,7 +39,7 @@
 // Pure: imports only the vocabulary data, so backend (bank, binders, planner, staging) and portal-bot
 // can share it.
 
-import { systemNewnessOfOption, type SystemNewness } from "./systemNewnessVocabulary";
+import { SYSTEM_NEWNESS_VOCABULARY, systemNewnessOfOption, type SystemNewness } from "./systemNewnessVocabulary";
 export { systemNewnessOfOption, SYSTEM_NEWNESS_VOCABULARY, type SystemNewness } from "./systemNewnessVocabulary";
 
 export interface PerJobQuestionRule {
@@ -293,11 +293,13 @@ const cleanedOptions = (options: unknown): string[] =>
  * "Rebates") or a building work type ("New" / "Addition" / "Alteration") never is. With no options
  * (an old recipe's literal), the recorded answer itself must speak the vocabulary. Only a dropdown or a
  * choice group: a text box is never answered by choosing. The caller has already found that no label
- * rule claims the text (perJobAnswerKeyFor).
+ * rule claims the text (perJobAnswerKeyFor); a question whose own words name a permit's work type or
+ * record type ("Type of Work", "Record Type") is never this one, whatever its options say.
  */
-function systemNewnessKeyFor(_text: string, evidence: PerJobEvidence): PerJobAnswerKey | null {
+function systemNewnessKeyFor(text: string, evidence: PerJobEvidence): PerJobAnswerKey | null {
   const control = evidence?.control ?? null;
   if (control !== "select" && control !== "choice") return null;
+  if (SYSTEM_NEWNESS_VOCABULARY.notTheQuestion.test(String(text ?? ""))) return null;
   const options = cleanedOptions(evidence.options);
   if (options.length) {
     const sides = new Set(options.map(systemNewnessOfOption));

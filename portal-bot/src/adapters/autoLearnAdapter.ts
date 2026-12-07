@@ -3266,8 +3266,11 @@ export class AutoLearnAdapter extends BasePortalAdapter {
    * as the new-vs-existing question: the planner's fills on it are dropped, and THIS job's answer
    * (options.systemNewness) mapped onto its options (systemNewnessOptionFor) is filled instead, bound to
    * the key — a select by its option text, a radio group by ticking the option whose label it is, never
-   * by position. A radio group's question is its legend / group prompt / section. Returns null when
-   * every such control was answered; otherwise the question for a person (nothing is filled).
+   * by position. A radio group's question is its legend / group prompt / section. A control the job's
+   * answer does not map onto keeps NO fill (the planner's pick is dropped). Returns null when every such
+   * control was answered; otherwise the first unanswerable one, as the question for a person. Run on
+   * every planner reply (askPlanner — the rescan and gap doors too), and again on the walk's own plan,
+   * where a non-null answer ends the page unfilled.
    */
   private systemNewnessPass(fields: ExtractedField[], plan: LearnPlanResponse): { message: string; question: unknown } | null {
     const answer = String(this.options.systemNewness ?? "").trim();
@@ -3281,12 +3284,13 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       return { message: `"${label.replace(/\s+/g, " ").trim().slice(0, 120)}" asks whether this is a new system or a change to an existing one (options: ${shown}) — ${why}.`, question };
     };
     const fills = plan.fills ?? (plan.fills = []);
-    const replaceFills = (indices: number[], fill: { selectorIndex: number; value: string; field: string }): void => {
+    const replaceFills = (indices: number[], fill: { selectorIndex: number; value: string; field: string } | null): void => {
       const drop = new Set(indices);
       const kept = fills.filter((f) => !drop.has(f.selectorIndex));
       fills.length = 0;
-      fills.push(...kept, fill);
+      fills.push(...kept, ...(fill ? [fill] : []));
     };
+    let stop: { message: string; question: unknown } | null = null;
     for (let i = 0; i < fields.length; i++) {
       const f = fields[i];
       const options = Array.isArray(f.options) ? f.options : [];
@@ -3294,8 +3298,8 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       if (isSensitiveLabel(f.label)) continue;
       if (perJobAnswerKeyFor(String(f.label ?? ""), { control: perJobControlOfField({ fieldType: f.fieldType, options }), options }) !== SYSTEM_NEWNESS_KEY) continue;
       const pick = systemNewnessOptionFor(answer, options);
-      if (!pick) return stopFor(String(f.label ?? ""), "select", options);
-      replaceFills([i], { selectorIndex: i, value: pick, field: SYSTEM_NEWNESS_KEY });
+      replaceFills([i], pick ? { selectorIndex: i, value: pick, field: SYSTEM_NEWNESS_KEY } : null);
+      if (!pick) { stop = stop ?? stopFor(String(f.label ?? ""), "select", options); continue; }
       this.debug?.event({ type: "system_newness_answered", label: String(f.label ?? "").slice(0, 60), answer: pick });
     }
     const groups = new Map<string, number[]>();
@@ -3312,11 +3316,11 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       if (!question || perJobAnswerKeyFor(question, { control: "choice", options: labels }) !== SYSTEM_NEWNESS_KEY) continue;
       const pick = systemNewnessOptionFor(answer, labels);
       const at = pick ? indices[labels.indexOf(pick)] : -1;
-      if (at < 0) return stopFor(question, "radio", labels);
-      replaceFills(indices, { selectorIndex: at, value: String(fields[at].label ?? ""), field: SYSTEM_NEWNESS_KEY });
+      replaceFills(indices, at >= 0 ? { selectorIndex: at, value: String(fields[at].label ?? ""), field: SYSTEM_NEWNESS_KEY } : null);
+      if (at < 0) { stop = stop ?? stopFor(question, "radio", labels); continue; }
       this.debug?.event({ type: "system_newness_answered", label: question.slice(0, 60), answer: pick });
     }
-    return null;
+    return stop;
   }
   /** #176: NO OFFERED RECORD TYPE CAN BE TAKEN FOR THIS JOB'S CLASS — set by accelaRecordTypePass when,
    *  with no person-verified type, the labels a preference tier matched all name the OTHER class
@@ -12740,7 +12744,12 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     this.plannerCalls++;
     const settled = (): void => { this.plannerCalls--; this.noteActivity("planner replied"); };
     try {
-      return this.planner(this.scrubPlanRequest(req)).finally(settled);
+      // #379: every reply — the walk's, a rescan's, a gap pass's — answers new vs existing from THIS job
+      // (systemNewnessPass, in the reply's own index space); a control it cannot map keeps no fill.
+      return this.planner(this.scrubPlanRequest(req)).then((plan) => {
+        if (plan && Array.isArray(req.fields)) this.systemNewnessPass(req.fields, plan);
+        return plan;
+      }).finally(settled);
     } catch (e) {
       settled();
       throw e;

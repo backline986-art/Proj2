@@ -68,6 +68,17 @@ await check("E3 a recorded 'New' in a Type of Work select is never bound to the 
   const r2 = recipes.convertLiteralsToBoundFields([{ action: "fill", selector: { label: "Notes" }, note: "Notes", value: "New system" } as RecipeStep], { [KEY]: "New system" });
   assert.notEqual(r2.steps[0].field, KEY, "a value equal to the job's answer bound by value");
 });
+await check("the key and its conflict note are never offered to the planner as a binding target", async () => {
+  const { plannerFieldView } = await import("../src/autoLearn");
+  const view = plannerFieldView({ homeownerName: "A Person", [KEY]: "Existing system", [SYSTEM_NEWNESS_CONFLICT_KEY]: "x" });
+  assert.deepEqual(Object.keys(view), ["homeownerName"]);
+});
+await check("a required control the recipe never recorded maps the job's answer onto its own options (unrecordedControls)", async () => {
+  const { answerForUnrecordedControl } = await import("../../portal-bot/src/unrecordedControls");
+  const control = { label: "Application Type", fieldType: "select", options: ["-- Select --", "New system", "Change to an existing system"] };
+  assert.deepEqual(answerForUnrecordedControl(control as never, { [KEY]: "Existing system" }, "residential_nem" as never), { kind: "bound", key: KEY, value: "Change to an existing system" });
+  assert.deepEqual(answerForUnrecordedControl(control as never, { [KEY]: "" }, "residential_nem" as never), { kind: "bound", key: KEY, value: "" });
+});
 await check("E1/E2/E5 a terms checkbox, a constant and a policy-default radio stay as recorded", () => {
   const steps = [
     { action: "check", selector: { label: "I agree to the terms and conditions" }, note: "I agree to the terms and conditions" },
@@ -221,6 +232,16 @@ await check("P3 an unknown job stops at the stage before a browser opens, naming
   assert.equal(seen.called, 0, "a browser was opened");
   assert.match(msg, /Application Type/, msg);
   assert.equal(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM submissions WHERE project_id = ? AND status = 'submitted'", [p])?.n ?? 0, 0);
+  // THE STOP HAS A WAY OUT: the REAL question bank (no injected source) asks the question this old
+  // recipe's literal holds; a person answers it on the panel, and the same stage then proceeds.
+  const asked = (await intake.unansweredPortalQuestions(db, projectOf(p))).find((q) => q.key === KEY);
+  assert.ok(asked, `the real bank does not ask it: ${JSON.stringify(await intake.unansweredPortalQuestions(db, projectOf(p)))}`);
+  assert.ok(asked!.options.includes("New system"), JSON.stringify(asked));
+  await intake.answerPortalQuestions(db, p, { [KEY]: "New system" }, "Panel Person");
+  const again = stubbed();
+  await repo.prepareSubmission(db, p, "nem" as never);
+  assert.equal(again.called, 1, "the answered job still did not reach the runner");
+  assert.equal(again.opts?.draftSubmitStamp ?? null, null, "a NEW answer against the recorded EXISTING kept the stamp");
 });
 
 // ── P5: the learn's stop reaches a person as a portal question ──────────────
