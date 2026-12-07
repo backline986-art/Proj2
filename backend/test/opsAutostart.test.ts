@@ -70,7 +70,7 @@ fs.writeFileSync(standInStart, "@echo off\r\nrem stand-in for the -WhatIf plan; 
 let r = await ps(["-File", path.join(OPS, "install-autostart.ps1"), "-WhatIf", "-Port", String(testPort), "-TaskName", `${TEST_TASK}-server`, "-StartScript", standInStart]);
 await check("install-autostart -WhatIf exits 0 with the full plan", () => {
   assert.equal(r.code, 0, r.out);
-  assert.match(r.out, /action\s+powershell\.exe .*run-prod-supervised\.ps1" -Port \d+ -PollSeconds 30 -StartScript ".*start-prod-pinned\.cmd"/);
+  assert.match(r.out, /action\s+powershell\.exe .*run-prod-supervised\.ps1" -Port \d+ -PollSeconds 30 -StartScript ".*start-prod-pinned\.cmd" -ProcessPattern "\*prod-pinned\*server\.ts\*"/);
   assert.ok(r.out.includes(`-Port ${testPort}`), r.out);
   assert.match(r.out, /trigger\s+Logon/);
   assert.match(r.out, /trigger\s+Time repeating every PT5M/);
@@ -81,6 +81,45 @@ await check("install-autostart -WhatIf exits 0 with the full plan", () => {
   assert.match(r.out, /Nothing registered \(-WhatIf\)\./);
   assert.doesNotMatch(r.out, /New Alias/);
 });
+
+// #558: the launcher is this machine's choice and is never guessed. A copy of the ops scripts in a
+// scratch "repo" makes "is the pinned launcher there?" deterministic whatever this checkout holds.
+const fakeRepo = path.join(ISOLATED_CWD, "fakerepo");
+const fakeOps = path.join(fakeRepo, "scripts", "ops");
+fs.mkdirSync(fakeOps, { recursive: true });
+for (const f of ["install-autostart.ps1", "OpsTasks.psm1", "run-prod-supervised.ps1"]) fs.copyFileSync(path.join(OPS, f), path.join(fakeOps, f));
+const liveStandIn = path.join(ISOLATED_CWD, "whatif", "start-prod-live.cmd");
+fs.writeFileSync(liveStandIn, "@echo off\r\nrem stand-in for a live-folder launcher; never run\r\n");
+const LIVE_PATTERN = "*\\SOLAR-Proj\\node_modules\\*backend/src/server.ts*";
+r = await ps(["-File", path.join(fakeOps, "install-autostart.ps1"), "-WhatIf", "-Port", String(testPort), "-TaskName", `${TEST_TASK}-server`]);
+await check("MUST-EXCLUDE: no -StartScript and no pinned launcher -> refused with what to pass, nothing guessed", () => {
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /No -StartScript given and the pinned launcher is not here/);
+  assert.match(r.out, /-ProcessPattern/);
+  assert.doesNotMatch(r.out, /Scheduled task plan/);
+});
+r = await ps(["-File", path.join(fakeOps, "install-autostart.ps1"), "-WhatIf", "-Port", String(testPort), "-TaskName", `${TEST_TASK}-server`, "-StartScript", liveStandIn]);
+await check("MUST-EXCLUDE: a non-pinned launcher without -ProcessPattern is refused (the pinned pattern would never match it)", () => {
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /-ProcessPattern is required with this start script/);
+  assert.doesNotMatch(r.out, /Scheduled task plan/);
+});
+r = await ps(["-File", path.join(fakeOps, "install-autostart.ps1"), "-WhatIf", "-Port", String(testPort), "-TaskName", `${TEST_TASK}-server`, "-StartScript", liveStandIn, "-ProcessPattern", LIVE_PATTERN]);
+await check("a live launcher with -ProcessPattern: the pattern is passed through to the supervisor", () => {
+  assert.equal(r.code, 0, r.out);
+  assert.ok(r.out.includes(`-StartScript "${liveStandIn}" -ProcessPattern "${LIVE_PATTERN}"`), r.out);
+  assert.match(r.out, /Nothing registered \(-WhatIf\)\./);
+});
+const fakePinned = path.join(fakeRepo, ".probe", "start-prod-pinned.cmd");
+fs.mkdirSync(path.dirname(fakePinned), { recursive: true });
+fs.writeFileSync(fakePinned, "@echo off\r\nrem stand-in pinned launcher; never run\r\n");
+r = await ps(["-File", path.join(fakeOps, "install-autostart.ps1"), "-WhatIf", "-Port", String(testPort), "-TaskName", `${TEST_TASK}-server`]);
+await check("no -StartScript with the pinned launcher present: it and its own pattern are used", () => {
+  assert.equal(r.code, 0, r.out);
+  assert.ok(r.out.includes(`-StartScript "${fakePinned}" -ProcessPattern "*prod-pinned*server.ts*"`), r.out);
+});
+fs.rmSync(fakePinned);
+
 r = await ps(["-File", path.join(OPS, "install-watchdog.ps1"), "-WhatIf", "-TaskName", `${TEST_TASK}-watchdog`]);
 await check("install-watchdog -WhatIf: boot + every 5 min, S4U, watchdog.ts --once", () => {
   assert.equal(r.code, 0, r.out);
@@ -96,6 +135,19 @@ await check("install-watchdog -Interactive: logon trigger, interactive, every 10
   assert.match(r.out, /trigger\s+Logon/);
   assert.match(r.out, /repeating every PT10M/);
   assert.match(r.out, /logon type Interactive/);
+  assert.match(r.out, /action\s+.*node(\.exe)? "[^"]*cli\.mjs"/i);
+  assert.doesNotMatch(r.out, /conhost/i, "without -Headless the task runs node directly");
+});
+r = await ps(["-File", path.join(OPS, "install-watchdog.ps1"), "-WhatIf", "-Interactive", "-Headless", "-TaskName", `${TEST_TASK}-watchdog`]);
+await check("install-watchdog -Interactive -Headless: runs node under conhost --headless (no window flash)", () => {
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /action\s+\S*conhost\.exe --headless "[^"]*node(\.exe)?" "[^"]*cli\.mjs" "[^"]*watchdog\.ts" --once/i);
+  assert.match(r.out, /logon type Interactive/);
+});
+r = await ps(["-File", path.join(OPS, "install-watchdog.ps1"), "-WhatIf", "-Headless", "-TaskName", `${TEST_TASK}-watchdog`]);
+await check("MUST-EXCLUDE: -Headless without -Interactive is refused (S4U already has no window)", () => {
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /-Headless applies only with -Interactive/);
 });
 r = await ps(["-File", path.join(OPS, "install-offbox-sync.ps1"), "-WhatIf", "-IntervalHours", "2", "-Destination", path.join(ISOLATED_CWD, "cloud"), "-TaskName", `${TEST_TASK}-offbox`]);
 await check("install-offbox-sync -WhatIf: every 2 h, offbox-sync.ts --to <destination>", () => {
@@ -202,6 +254,22 @@ await check("a missing start script is a loud exit 2, not a silent loop", () => 
   assert.equal(r.code, 2, r.out);
   assert.match(r.out, /START SCRIPT NOT FOUND/);
 });
+// #557: the scheduled task passes no -LogFile. Under Windows PowerShell 5.1, $PSScriptRoot is empty
+// inside param() defaults, so defaults computed there threw before a line was logged (exit 1). Run
+// the copy in the scratch repo with NO -LogFile and NO -StartScript: both defaults must resolve
+// against that repo (and the log must land there, never in this checkout's data\logs).
+fs.mkdirSync(path.dirname(fakePinned), { recursive: true });
+fs.writeFileSync(fakePinned, "@echo off\r\nrem stand-in pinned launcher; never run\r\n");
+r = await ps(["-File", path.join(fakeOps, "run-prod-supervised.ps1"), "-Port", String(await freePort()), "-DryRun", "-MaxCycles", "1", "-PollSeconds", "1", "-ProcessPattern", ""]);
+await check("#557 the supervisor runs with its DEFAULT -LogFile and -StartScript under powershell -File (5.1)", () => {
+  assert.equal(r.code, 0, r.out);
+  assert.doesNotMatch(r.out, /Cannot bind argument|empty string/);
+  assert.ok(r.out.includes(`would start: ${fakePinned}`), r.out);
+  const log = path.join(fakeRepo, "data", "logs", "autostart.log");
+  assert.ok(fs.existsSync(log), `no default log at ${log}`);
+  assert.match(fs.readFileSync(log, "utf8"), /supervisor up/);
+});
+
 await check("the supervisor logs to its log file", () => {
   const log = fs.readFileSync(path.join(ISOLATED_CWD, "restart", "autostart.log"), "utf8");
   assert.match(log, /supervisor up/);

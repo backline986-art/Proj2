@@ -41,7 +41,7 @@ const bundle = [
   cut("function", "esc"), cut("function", "humanize"), cut("function", "fmtDate"), cut("function", "correctionSlaBadge"),
   cut("const", "JURISDICTION_CRITERION_LABELS"), cut("const", "JURISDICTION_STATUS_LABELS"), cut("function", "jurisdictionProposalsHtml"),
   cut("const", "REVIEW_RULE_FIELD_LABELS"), cut("const", "REVIEW_RULE_STATUS_LABELS"), cut("function", "reviewRuleProposalsHtml"),
-  cut("function", "correctionTriageHtml"), cut("const", "CORRECTION_LEAD_CHARS"), cut("function", "correctionCardHtml"),
+  cut("function", "correctionTriageHtml"), cut("const", "CORRECTION_LEAD_CHARS"), cut("function", "correctionReasonHtml"), cut("function", "correctionCardHtml"),
 ].join("\n\n");
 type Card = (correction: Record<string, unknown>, triage: Record<string, unknown> | null, projectStatus: string) => string;
 // eslint-disable-next-line no-new-func
@@ -142,6 +142,17 @@ check("ESCAPED: an injected tag in every field reaches the HTML only as text", (
   }), { ...TRIAGE, actions: [evil] }, "waiting_on_designer");
   assert.ok(!html.includes("<x-evil"), "a raw tag reached innerHTML");
   assert.ok(html.includes("&lt;x-evil"), "the injected value vanished instead of being escaped");
+});
+
+check("WHY IT WAS SENT BACK: the reason and who recorded it, escaped, with a control to change it", () => {
+  const suggested = correctionCardHtml(base({ rejectionReasonLabel: "Fire setbacks / roof access pathways", rejectionReasonBy: "keywords" }), null, "correction_triaged");
+  assert.ok(inline(suggested).includes("Why it was sent back:</strong> Fire setbacks / roof access pathways"));
+  assert.ok(suggested.includes("suggested from its words"));
+  assert.ok(suggested.includes(">Change</button>"));
+  const none = correctionCardHtml(base(), null, "correction_triaged");
+  assert.ok(none.includes("not recorded") && none.includes(">Record</button>"));
+  const evil = correctionCardHtml(base({ rejectionReasonLabel: "<x-evil>", rejectionReasonBy: "<x-evil>" }), null, "correction_triaged");
+  assert.ok(!evil.includes("<x-evil"));
 });
 
 if (failures) { console.error(`\n${failures} correction card render check(s) FAILED.`); process.exit(1); }

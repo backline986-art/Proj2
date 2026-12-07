@@ -54,7 +54,26 @@
     ac_disconnect: 'AC disconnect',
     storage_mode_declaration: 'Battery operating mode',
     owner_signature: 'Owner signature',
+    site_photos: 'Site / equipment photos',
+    // The utility's interconnection rules: each carries a value (a number, or "not accepted").
+    meter_collar: 'Rule: meter collars',
+    line_side_tap: 'Rule: line-side taps',
+    ringless_meter_base: 'Rule: ringless meter bases',
+    disconnect_distance_ft: 'Rule: disconnect distance from the meter (ft)',
+    transformer_review_kw: 'Rule: transformer review above (kW AC)',
+    meter_clearance_in: 'Rule: clear space at the meter (in)',
+    homeowner_email_verification: 'Rule: homeowner verifies by email',
+    placard_wording: 'Rule: placard wording (quoted)',
   };
+  // Which rules carry a number and which a yes/no (the server keeps the value only when the words state it).
+  const LIMIT_KEYS = ['disconnect_distance_ft', 'transformer_review_kw', 'meter_clearance_in'];
+  const ACCEPTED_KEYS = ['meter_collar', 'line_side_tap', 'ringless_meter_base'];
+  function valueText(item) {
+    if (LIMIT_KEYS.includes(item.key) && Number.isFinite(Number(item.limit))) return ` (${Number(item.limit)})`;
+    if (ACCEPTED_KEYS.includes(item.key) && item.accepted === false) return ' (not accepted)';
+    if (ACCEPTED_KEYS.includes(item.key) && item.accepted === true) return ' (accepted)';
+    return '';
+  }
   const KEYS = Object.keys(KINDS);
 
   // "Verified from <host>, <date>": the official tier's words (owner, 2026-11-13). The same shape as
@@ -98,7 +117,7 @@
         : ` <button type="button" class="secondary" style="font-size:11px;padding:1px 6px" data-req-verify="${i}">Verify…</button>`;
     const superseded = item.inEffect === false ? ' <span class="muted" data-req-superseded>(superseded)</span>' : '';
     return `<li data-req-item="${esc(item.key)}" data-req-tier="${esc(item.tier)}">
-      <strong>${esc(KINDS[item.key] || item.key)}</strong> — ${esc(missingText(item))}
+      <strong>${esc(KINDS[item.key] || item.key)}${esc(valueText(item))}</strong> — ${esc(missingText(item))}
       <span class="badge ${BADGE[item.tier] || 'badge-none'}" data-req-provenance>${esc(provenance(item))}</span>${superseded}${action}
       <div class="muted" style="font-size:11px;margin:1px 0 3px">${source} — ${quote}</div>
     </li>`;
@@ -111,6 +130,7 @@
       <div style="display:grid;gap:4px;max-width:560px;margin-top:4px">
         <label>Item <select data-req-field="key">${options}</select></label>
         <label>When missing <select data-req-field="whenMissing"><option value="warning">warn</option><option value="blocker">block (the page makes it mandatory)</option></select></label>
+        <label>Rule value <input type="text" maxlength="12" data-req-field="value" placeholder="a number, or &quot;no&quot; when the page says not accepted (rules only)"></label>
         <label>Page name <input type="text" maxlength="200" data-req-field="sourceName" placeholder="e.g. the utility's interconnection page"></label>
         <label>Page URL <input type="url" maxlength="500" data-req-field="sourceUrl" placeholder="https://…"></label>
         <label>The page's own words <textarea rows="2" maxlength="600" data-req-field="quote" placeholder="Copy the sentence that names the item, word for word"></textarea></label>
@@ -155,6 +175,9 @@
       sourceName: str(item && item.sourceName),
       sourceUrl: httpUrl(item && item.sourceUrl),
       quote: str(item && item.quote),
+      // A rule's value, only on a rule that carries one.
+      ...(item && item.limit != null && Number.isFinite(Number(item.limit)) ? { value: String(item.limit) } : {}),
+      ...(item && typeof item.accepted === 'boolean' ? { value: item.accepted ? 'yes' : 'no' } : {}),
     };
   }
 
@@ -172,6 +195,15 @@
     if (quote.length < 8) return { ok: false, reason: 'Copy the page\'s own words that name the item.' };
     const item = { key, whenMissing: v.whenMissing === 'blocker' ? 'blocker' : 'warning', sourceUrl: sourceUrl.slice(0, 500), quote: quote.slice(0, 600) };
     if (str(v.sourceName)) item.sourceName = str(v.sourceName).slice(0, 200);
+    const value = str(v.value).toLowerCase();
+    if (LIMIT_KEYS.includes(key)) {
+      const n = Number(value.replace(/[^0-9.]/g, ''));
+      if (!value || !Number.isFinite(n) || n <= 0) return { ok: false, reason: 'Give the number the page states for this rule.' };
+      item.limit = n;
+    } else if (ACCEPTED_KEYS.includes(key)) {
+      if (!/^(no|yes)$/.test(value)) return { ok: false, reason: 'Say "no" when the page says it is not accepted, "yes" when it is.' };
+      item.accepted = value === 'yes';
+    }
     return { ok: true, body: { requirements: [item], mode: 'merge' } };
   }
 

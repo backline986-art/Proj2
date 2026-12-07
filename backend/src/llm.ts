@@ -860,7 +860,10 @@ export function isTransientLlmError(err: unknown): boolean {
   // and its message often carries a number that would otherwise read as a server error
   // ("max_tokens 500000 exceeds the limit").
   if (/\bapi_?key\b|unauthorized|authentication|invalid_request|permission|not_found/i.test(m)) return false;
-  return /overloaded|rate.?limit|\b429\b|\b5\d\d\b|timeout|timed out|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|network|fetch failed|stream (error|ended)/i.test(m);
+  // "terminated" / "other side closed" / UND_ERR_SOCKET: undici's errors when the connection closes
+  // part-way through the reply. Seen on two full-plan-set reads in one run (2026-12-03), each lost
+  // to Unsorted because it was not retried.
+  return /overloaded|rate.?limit|\b429\b|\b5\d\d\b|timeout|timed out|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|network|fetch failed|stream (error|ended)|\bterminated\b|other side closed|UND_ERR_SOCKET/i.test(m);
 }
 
 /** Should instrument()'s OWN retry loop re-send this call?
@@ -2276,13 +2279,13 @@ IDENTITY / SITE
 - meter: meter number/serial
 SYSTEM / EQUIPMENT
 - dcKw (number), acKw (number): system size kW DC / AC
-- interco: interconnection method (e.g. "Net Metering", "Load-side breaker", "Supply-side tap")
+- interco: interconnection method as the one-line draws it (e.g. "Load-side breaker", "Supply-side tap", "Line-side tap", "Feeder tap"). Say "Feeder tap" for a tap on feeder conductors; a tap is never "backfed breaker". "Supply side" and "line side" name ONE method: a sheet using both words is not a conflict
 - moduleMake, moduleModel, moduleWattage (number), moduleQty (number)
 - invMake, invModel, invQty (number) — for string inverters
-- invOutputW: string-inverter rated output CURRENT in amps (number; from datasheet/SLD)
+- invOutputA: string-inverter rated output CURRENT in AMPS per unit (number, e.g. 32; from datasheet/SLD). Never the watt or kW rating.
 - invRatedPowerW: string-inverter rated (nameplate) AC output POWER in WATTS per unit (number, e.g. 7600 for a 7.6 kW inverter), as the datasheet or the SLD's inverter table prints it. Omit if not stated; never compute it from the amps.
 - pvMicroMake, pvMicroModel, pvMicroQty (number) — for MICROINVERTERS (e.g. Enphase, AP Systems). Use these instead of inv* when the system uses microinverters.
-- pvMicroOutputW: microinverter rated output CURRENT in amps per unit (number; from the micro datasheet)
+- pvMicroOutputA: microinverter rated output CURRENT in AMPS per unit (number, e.g. 1.21; from the micro datasheet). Never the watt or VA rating.
 - pvMicroRatedPowerW: microinverter rated continuous AC output POWER in WATTS (VA) per unit (number, e.g. 290), as its datasheet or the SLD prints it. Omit if not stated; never compute it from the amps.
 - moduleVoc (number, volts), moduleIsc (number, amps), moduleVocTempCoeff (number, %/°C, negative as printed, e.g. -0.27): the MODULE's open-circuit voltage, short-circuit current and Voc temperature coefficient, read from the module DATASHEET page of the plan set (when the SLD's module table disagrees with the datasheet, the DATASHEET wins and say so in notes — a table copied from an older set is common). Omit when no datasheet page states them.
 - pvMicroMaxDcInputV (number, volts): the microinverter's maximum DC input voltage from its datasheet. Omit if not stated.
@@ -2313,7 +2316,7 @@ EXISTING SYSTEM (system ADDITIONS: the plan set shows an existing PV system rema
 ELECTRICAL (read from the SLD / one-line and load calc — critical for plan review)
 - busRating: main service panel (MSP) busbar rating in amps (e.g. "200A")
 - mainBreaker: main breaker / main service rating in amps (e.g. "200A")
-- pvBreaker: PV backfeed breaker / OCPD size in amps (e.g. "40A")
+- pvBreaker: the PV OUTPUT OVERCURRENT DEVICE in amps (e.g. "40A"). Which device depends on interco: on a LOAD-SIDE connection it is the backfed PV breaker in the panel ("(N) 30A/2P PV BREAKER" -> "30A"); on a SUPPLY-SIDE (line-side) tap or a FEEDER tap there is no backfed breaker, and it is the FUSE rating in the PV disconnect ("60A FUSIBLE DISCONNECT W/ (2) 40A FUSES" -> "40A", never the 60A switch rating). A fuse rating printed in the tap's disconnect is STATED, not inferred. A BRANCH breaker inside a combiner (e.g. a micro combiner's 20A branch breakers) is NEVER the PV breaker. Omit when the sheets print neither.
 - acDiscReq: AC/manual disconnect — "yes/required/provided/shown" if a lockable visible load-break disconnect is shown, else note the exception
 - acDiscQty: how many AC disconnects the equipment schedule lists (a number, e.g. "1", "2")
 - acDiscAmps: the AC disconnect's amp rating from the equipment schedule (e.g. "60A")

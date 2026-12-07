@@ -708,7 +708,7 @@ The lines that matter on a client's first day:
 | **Automatic portal submit** / **Automatic filing email** | `PORTAL_ALLOW_FINAL_SUBMIT` and `FILING_EMAIL_ALLOW_SEND`. Off is the safe default for a new install: every filing then ends with a person's click or a person's send (§7) |
 | **Filing destinations to confirm** | how many authorities are waiting on a person in Destinations to confirm, and how many of those are only in a service area (§3.5) |
 | **Saved-login encryption key**, **Sign-in**, **Who can reach the server** | the same preconditions as §3.1, plus whether the server is reachable by anyone but staff |
-| **Automatic backups** / **Off-machine copy** | whether a backup exists and how old it is |
+| **Automatic backups** / **Off-machine copy: database** / **Off-machine copy: documents** | whether a backup exists and how old it is. The documents line is ok only after a recent off-machine copy of the job documents with no failed file (`docs/OPERATIONS.md` §5.2) |
 
 Run it before the first Company setup link or status email goes to a real client, and again
 after any change to `.env`. A red line is a reason not to send that client anything yet.

@@ -23,12 +23,13 @@
 // ---------------------------------------------------------------------------
 
 import type { SiteVouch } from "../../shared/src/types";
-import { isOfficialSourceHost } from "../../shared/src/officialSource";
+import { isGovernmentHost, isOfficialSourceHost, landingTierFor, quoteText, siteOfHost, sourceHostOf } from "../../shared/src/officialSource";
 import { findSiteVouches, mergeVouches } from "./governmentVouches";
 import type { AppDb } from "./db";
 import type { CitedFact, EligibilityLimits, LLMProvider, ProjectRecord, WebLookupResult } from "../../shared/src/types";
 import { hostFitsTrackAndEntity, isInformationalPageUrl, namedInterconnectionPlatforms, portalHostOf } from "./portalChannel";
 import { logger } from "./logger";
+import { normalizeUtilityName, utilityFilingKey } from "./utilityKey";
 import { knownPowerClerkUtility } from "./utilityIdentity";
 import { isVerifiedKnowledge, knowledgeProfileKey } from "./knowledgeBase";
 import { portalEntityEvidence } from "./portalRecipes";
@@ -112,13 +113,9 @@ export interface UtilityFilingLookup {
 
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : v == null ? "" : String(v).trim());
 
-/** "PGE", "Portland General Electric Co." → normalized words. EXACT key, no fuzzy bridge. */
-export function normalizeUtilityName(utility: string): string {
-  return str(utility).toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\b(inc|co|corp|company|llc)\b/g, " ").replace(/\s+/g, " ").trim();
-}
-export function utilityFilingKey(state: string, utility: string): string {
-  return `${str(state).toLowerCase()}|${normalizeUtilityName(utility)}`;
-}
+// The row's key lives in a leaf module (utilityKey.ts) so pure readers can use it without this
+// module's import tree; re-exported here for every existing caller.
+export { normalizeUtilityName, utilityFilingKey };
 
 // ── Store: the utility_filing_lookups table is created by db.ts migration v37 (never lazily
 // here — a CREATE TABLE inside a read path broke the "reads write nothing" invariant). ──────────
@@ -612,6 +609,119 @@ const LIMIT_CONFIRM_MAX_READS = 3;
 
 const isTimeout = (r: Pick<WebLookupResult, "timedOut" | "error">) => Boolean(r.timedOut) || /\b(?:abort(?:ed)?|timed? ?out)\b/i.test(str(r.error));
 
+// ── THE UTILITY'S PUBLISHED REVIEW TIME, OFFICIAL ────────────────────────────────────────────
+// (owner 2026-12-05: "Published review time can be auto verified"; Helm's review of #618.) Official only
+// when ALL hold: Keelix itself read the cited page and found the quote, naming the value, in its bytes
+// (landingTierFor); the quote does not deny the time ("no longer reviewed within…"); and the page is
+// BOUND TO THIS UTILITY — its host is one of the utility's own official hosts (a person's record or a
+// government page's vouch), or it is a general government host whose bytes name this utility near the
+// quote, in the utility's state where the host names a state. A stamp is honoured on read only while
+// it is younger than OFFICIAL_REVIEW_TIME_MAX_AGE_DAYS and its binding still holds.
+
+/** An official review-time stamp older than this is ignored on read: the next lookup must confirm it. */
+export const OFFICIAL_REVIEW_TIME_MAX_AGE_DAYS = 180;
+/** How near the quote (characters of the page's text, either side) the utility must be named. */
+const NAME_WINDOW = 600;
+
+export type ReviewTimeBinding = "own_host" | "names_utility";
+export type StampedReviewTime = CitedFact<string> & { tier?: "official"; fetchedAt?: string; boundBy?: ReviewTimeBinding };
+
+/** Is the URL's host one of these exact hosts' sites (never "any government host")? */
+export function hostIsOneOf(url: string, hosts: readonly string[]): boolean {
+  const site = siteOfHost(sourceHostOf(url));
+  if (!site || !site.includes(".")) return false;
+  return hosts.some((h) => {
+    const hs = siteOfHost(h);
+    // A .us locality's two last labels are its state ("or.us"): compare the whole host there.
+    if (/\.[a-z]{2}\.us$/.test(sourceHostOf(url))) return sourceHostOf(url).replace(/^www\./, "") === str(h).toLowerCase().replace(/^www\./, "");
+    return Boolean(hs) && hs === site;
+  });
+}
+
+/** The forms a page may name the utility by: its name, and its name without a corporate suffix. */
+function utilityNameForms(utility: string): string[] {
+  const full = str(utility).replace(/\s+/g, " ");
+  const bare = full.replace(/[,.]?\s+(?:inc|co|company|corp|corporation|llc|l\.l\.c)\.?$/i, "").trim();
+  return [...new Set([full, bare].filter((f) => f.length >= 3))];
+}
+
+/** The text names this utility within NAME_WINDOW characters of the quote. */
+export function pageNamesUtilityNearQuote(pageText: string, quote: string, utility: string): boolean {
+  const page = quoteText(pageText);
+  const q = quoteText(quote);
+  const at = q ? page.indexOf(q) : -1;
+  if (at < 0) return false;
+  const window = page.slice(Math.max(0, at - NAME_WINDOW), at + q.length + NAME_WINDOW).toLowerCase();
+  return utilityNameForms(utility).some((f) => new RegExp(`(^|[^a-z0-9])${f.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z0-9]|$)`).test(window));
+}
+
+/** A government host that names a state ("salem.or.us", "puc.state.or.us") names it; others say none. */
+function hostState(url: string): string {
+  const m = /(?:^|\.)([a-z]{2})\.us$/.exec(sourceHostOf(url));
+  return m ? m[1].toUpperCase() : "";
+}
+
+/** The quote denies or dates the time: the value sits under "no longer", "not", "previously"… */
+export function quoteDeniesReviewTime(quote: string, value: string): boolean {
+  const q = quoteText(quote).toLowerCase();
+  const span = /\d{1,3}/.exec(str(value))?.[0] ?? "";
+  const at = span ? q.search(new RegExp(`(^|[^0-9])${span}([^0-9]|$)`)) : -1;
+  const before = at >= 0 ? q.slice(Math.max(0, at - 80), at) : q;
+  return /\b(?:no longer|not|never|previously|formerly|used to|was|were|prior to|until)\b|n't\b/.test(before);
+}
+
+/** The binding a stamp would carry, or null: own host first, else a government page naming the utility. */
+export function reviewTimeBinding(
+  rt: { sourceUrl?: string; quote?: string }, input: { utility: string; state: string; ownHosts: readonly string[]; pageText?: string },
+): ReviewTimeBinding | null {
+  const url = str(rt.sourceUrl);
+  if (hostIsOneOf(url, input.ownHosts)) return "own_host";
+  if (!isGovernmentHost(sourceHostOf(url))) return null;
+  const hs = hostState(url);
+  if (hs && hs !== str(input.state).toUpperCase()) return null;
+  return input.pageText !== undefined && pageNamesUtilityNearQuote(input.pageText, str(rt.quote), input.utility) ? "names_utility" : null;
+}
+
+/** One stated review time, read on its own page: tier "official" with fetchedAt and its binding when
+ *  every test above holds; otherwise the fact as it came, without any tier. Never throws. */
+export async function stampOfficialReviewTime(
+  rt: CitedFact<string>, ctx: { utility: string; state: string; ownHosts: readonly string[] }, reader: PageReader | null,
+): Promise<StampedReviewTime> {
+  const { tier: _t, fetchedAt: _f, boundBy: _b, ...bare } = rt as StampedReviewTime;
+  const sourceUrl = str(bare.sourceUrl);
+  if (!bare.value || !reader || !isOfficialSourceHost(sourceUrl, ctx.ownHosts)) return bare;
+  if (quoteDeniesReviewTime(str(bare.quote), str(bare.value))) return bare;
+  try {
+    const page = await reader.read(sourceUrl);
+    const text = page && page.ok && page.text ? page.text : undefined;
+    const now = new Date().toISOString();
+    const landed = landingTierFor({ sourceUrl, quote: str(bare.quote), value: str(bare.value), fetchedAt: now, retrievedText: text, verifiedAuthorityHosts: ctx.ownHosts });
+    if (landed.tier !== "official") return bare;
+    const boundBy = reviewTimeBinding(bare, { ...ctx, pageText: text });
+    return boundBy ? { ...bare, tier: "official", fetchedAt: now, boundBy } : bare;
+  } catch {
+    return bare;
+  }
+}
+
+/** ON READ: does this stored stamp still hold today? Fresh (under the max age), not denied, and still
+ *  bound: the host is among the utility's own hosts now, or a government host the stamp recorded as
+ *  naming the utility (in its state where the host names one). */
+export function officialReviewTimeHolds(
+  rt: StampedReviewTime | null | undefined, input: { utility: string; state: string; ownHosts: readonly string[]; now?: Date },
+): boolean {
+  if (!rt || rt.tier !== "official" || !rt.value) return false;
+  const at = Date.parse(str(rt.fetchedAt));
+  if (!Number.isFinite(at)) return false;
+  if ((input.now ?? new Date()).getTime() - at > OFFICIAL_REVIEW_TIME_MAX_AGE_DAYS * 86_400_000) return false;
+  if (quoteDeniesReviewTime(str(rt.quote), str(rt.value))) return false;
+  const url = str(rt.sourceUrl);
+  if (hostIsOneOf(url, input.ownHosts)) return true;
+  if (rt.boundBy !== "names_utility" || !isGovernmentHost(sourceHostOf(url))) return false;
+  const hs = hostState(url);
+  return !hs || hs === str(input.state).toUpperCase();
+}
+
 export async function runUtilityFilingLookup(
   db: AppDb,
   llm: Pick<LLMProvider, "webLookup">,
@@ -720,6 +830,23 @@ export async function runUtilityFilingLookup(
     }
   }
   const siteVouches = mergeVouches(existing?.siteVouches, siteVouchRun.vouches, siteVouchRun.read);
+  // THE UTILITY'S PUBLISHED REVIEW TIME, OFFICIAL WHEN IT EARNS IT (owner 2026-12-05: "Published review
+  // time can be auto verified"). The same one rule as a permit office's time (lookupFactTiers): its page
+  // is on the utility's official host (government, a person's record, or a government page's vouch —
+  // this run's included), and Keelix reads that page itself and finds the quote, naming the value, in
+  // the bytes. Then it lands tier "official" with its fetchedAt; otherwise it stays seeded.
+  let reviewTime = parsed.reviewTime?.value ? parsed.reviewTime : undefined;
+  if (reviewTime) {
+    try {
+      const { utilityOfficialHosts } = await import("./utilityRequirements");
+      const { vouchedHosts } = await import("./governmentVouches");
+      const hosts = [...new Set([...utilityOfficialHosts(db, input.state, input.utility), ...vouchedHosts(siteVouches, { kind: "utility", state: input.state, names: [input.utility] })])];
+      reviewTime = await stampOfficialReviewTime(reviewTime, { utility: input.utility, state: input.state, ownHosts: hosts }, await getReader());
+      if ((reviewTime as { tier?: string }).tier === "official") parsed.dropped.push(`review time: official (quote read on ${reviewTime.sourceUrl})`);
+    } catch (err) {
+      logger.warn("utility-filing", `could not confirm ${input.utility}'s review time on its page: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
   const save = saveUtilityFilingLookup(db, {
     state: input.state, utility: input.utility,
     ...(siteVouches.length ? { siteVouches } : {}),
@@ -730,7 +857,7 @@ export async function runUtilityFilingLookup(
     ...(parsed.fees?.length ? { fees: parsed.fees } : existing?.fees?.length ? { fees: existing.fees } : {}),
     // ...and the earlier fees' held-for-a-person list with them (a new set of fees is judged afresh below).
     ...(!parsed.fees?.length && existing?.fees?.length && existing.feesHeld?.length ? { feesHeld: existing.feesHeld } : {}),
-    ...(parsed.reviewTime?.value ? { reviewTime: parsed.reviewTime } : existing?.reviewTime?.value ? { reviewTime: existing.reviewTime } : {}),
+    ...(reviewTime ? { reviewTime } : existing?.reviewTime?.value ? { reviewTime: existing.reviewTime } : {}),
     ...(parsed.serviceArea?.value ? { serviceArea: parsed.serviceArea } : existing?.serviceArea?.value ? { serviceArea: existing.serviceArea } : {}),
     lookedUpAt: new Date().toISOString(),
   });

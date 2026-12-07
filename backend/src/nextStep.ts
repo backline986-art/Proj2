@@ -24,7 +24,7 @@
 //   3  portal_paused           a live browser is waiting on a human at MFA/CAPTCHA
 //   4  automation_running      a staging/autopilot job is in flight — wait for it
 //   4b track_held              every track still to file is on a person's "do not stage again" hold
-//                              (track_holds, v96): who held it and why, never "stage it again"
+//                              (track_holds, v104): who held it and why, never "stage it again"
 //   5  staging_failed          a track's newest staging run failed; nothing staged for it
 //   6  qc_not_run / qc_failed / qc_review_pending   QC work (QC items only — S6)
 //   7  gate_blocked            submit-gate / reviewer blockers (detail tier only)
@@ -85,9 +85,11 @@ import { clientAsksForProject } from "./clientAsks";
 import { installerHandoffRecords, type InstallerHandoffRecord } from "./installerHandoff";
 import { SIGNATURE_REQUEST_CONFIRMED_ACTION, reduceNemSignatureState } from "./signatureTrack";
 import { visionRelaxedBlockers } from "./reviewerVision";
+import { reviewerBlockerFindings } from "./reviewerEngine";
 import { overriddenBlockers } from "./reviewerOverrides";
 import { startedAtLabel } from "./formAcquisitionPlan";
 import { paymentNeededForRun } from "./feePause";
+import { pauseReasonLabel } from "../../shared/src/pauseReason";
 import { feeDueReadings, feePaidMarks, trackFeeDueFrom } from "./feeDue";
 import { projectClassStatusFor } from "./projectClassHold";
 import {
@@ -184,7 +186,7 @@ export function reviewerGateRead(db: AppDb, project: ProjectRecord): {
   const report = withoutCodeResearch(() => reviewerGateReportFor(db, project));
   const asBlocker = (finding: ReviewerFinding): ReviewerBlocker => ({ code: finding.id, detail: finding.title, tracks: tracksHeld(findingHoldScope(finding)) });
   return {
-    blockers: report.findings.filter((finding) => finding.severity === "blocker").map(asBlocker),
+    blockers: reviewerBlockerFindings(report).map(asBlocker),
     visionRelaxed: visionRelaxedBlockers(report).map((finding) => ({ ...asBlocker(finding), finding })),
     overridden: overriddenBlockers(report).map((finding) => ({ ...asBlocker(finding), finding })),
   };
@@ -475,7 +477,7 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
   } catch { secondStageRows = []; }
   const secondStages = groupBy(secondStageRows, (r) => s(r.project_id));
 
-  // A person's "do not stage again" holds (v96) — one query; each track's hold chosen by the same
+  // A person's "do not stage again" holds (v104) — one query; each track's hold chosen by the same
   // selection the staging doors use (pickTrackHold). (An older schema has no such table: none held.)
   let holdRows: Row[] = [];
   try {
@@ -747,7 +749,7 @@ export function decideNextStep(facts: NextStepFacts): NextStep {
   // A track that rides in the permit application (#664) is unfinished only THROUGH the permit: it is
   // never staged, held or failed on its own.
   const unfinished = facts.tracks.filter((t) => !t.filed && !t.done && !t.followsPermit);
-  // A PERSON'S HOLD (v96): a held track is still unfinished (never "all filed"), but it is never one
+  // A PERSON'S HOLD (v104): a held track is still unfinished (never "all filed"), but it is never one
   // to stage, re-stage or approve — every staging rule below reads `stageable`, never the held ones.
   const heldTracks = unfinished.filter((t) => t.held);
   const stageable = unfinished.filter((t) => !t.held);
@@ -830,17 +832,21 @@ export function decideNextStep(facts: NextStepFacts): NextStep {
   const paused = unfinished.filter((t) => t.latestRun?.status === "paused_for_human");
   if (facts.reopenPause) {
     return make("portal_paused", "me", "today",
-      `The correction reopen on the portal is paused for a person (${facts.reopenPause.pauseReason ?? "human input"}) — finish it in the open browser.`,
+      `The correction reopen on the portal is paused (${pauseReasonLabel(facts.reopenPause.pauseReason)}) — finish it in the open browser.`,
       [why(`Paused ${facts.reopenPause.startedAt.slice(0, 16).replace("T", " ")}`, "portalRuns")], null, facts.reopenPause.startedAt);
   }
   if (paused.length) {
     // A replay that stopped BEFORE the review page left a draft on the portal: staging again would
     // start a second one. The person finishes that page, continues to review, and submits there.
     const beforeReview = paused[0].latestRun?.pauseReason === "stopped_before_review";
+    // THE RUN'S OWN REASON (shared/src/pauseReason.ts), never a raw code or a blanket "MFA". No pause
+    // is told to "stage again" outright: even a security-code / CAPTCHA pause can come after a draft
+    // exists (mid-run, on the review page), and a second stage would open a second application.
+    const reason = paused[0].latestRun?.pauseReason;
     return make("portal_paused", "me", "today",
       beforeReview
         ? `The ${trackList(paused)} portal run stopped before the portal's review page — finish that page in the open browser (every attachment listed), continue to review, verify and submit there, then record the confirmation.`
-        : `The ${trackList(paused)} portal run is paused for a person (${paused[0].latestRun?.pauseReason ?? "human input"}) — finish it in the open browser${paused.some((t) => t.held) ? " (the track is on hold: it is not staged again)" : ", then stage again"}.`,
+        : `The ${trackList(paused)} portal run is paused (${pauseReasonLabel(reason)}) — finish it in the open browser${paused.some((t) => t.held) ? " (the track is on hold: it is not staged again)" : "; check the portal for a draft before staging again"}.`,
       paused.map((t) => why(`${TRACK_NAME[t.track]}: paused ${t.latestRun?.startedAt.slice(0, 16).replace("T", " ")}${t.latestRun?.errorMessage ? ` — ${t.latestRun.errorMessage.slice(0, 240)}` : ""}`, "portalRuns")),
       null, paused[0].latestRun?.startedAt);
   }
@@ -858,7 +864,7 @@ export function decideNextStep(facts: NextStepFacts): NextStep {
       step ? [why(`${step.label} (${startedAtLabel(step.since)})`)] : [], null, facts.jobInFlight.since);
   }
 
-  // 4b. EVERY TRACK STILL TO FILE IS ON A PERSON'S HOLD ("do not stage again", v96): nothing below is
+  // 4b. EVERY TRACK STILL TO FILE IS ON A PERSON'S HOLD ("do not stage again", v104): nothing below is
   //     automation's or a Stage's to do. Said with who held it and why; never "stage it again".
   if (heldTracks.length && !stageable.length) {
     const first = heldTracks[0];
@@ -1184,6 +1190,10 @@ export function compactNextStep(step: NextStep): NextStepCompact {
     gateChecked: step.gateChecked, allFiled: step.allFiled, gateCanOverrule: step.gateCanOverrule, hasStagedDraft: step.hasStagedDraft,
     ...(step.filedTracks?.length ? { filedTracks: step.filedTracks } : {}),
     ...(step.heldTracks?.length ? { heldTracks: step.heldTracks } : {}),
+    // HOW LONG THIS STEP HAS WAITED (process review 2026-12-01): the board and the projects table
+    // print "N days" from it. Absent when the rule has no real timestamp: the card then shows no
+    // age, never "today".
+    ...(step.since ? { since: step.since } : {}),
   };
 }
 

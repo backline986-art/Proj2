@@ -18,6 +18,7 @@ import {
 import { namesWorkersComp, workersCompAffidavitItem } from "./formFieldChecks";
 import { HttpError } from "./httpError";
 import { firstEmail } from "../../shared/src/emailAddress";
+import { ampsKeyInPowerBox, outputAmpsKeyOf, outputAmpsValue } from "../../shared/src/outputAmps";
 import { contractorLicenceLabel } from "../../shared/src/licenceKinds";
 import { logger } from "./logger";
 import type { PageFrame, PageGeometry, SnapLine } from "./formRowGeometry";
@@ -695,6 +696,31 @@ function prescriptiveComputed(name: string, ctx: FillContext): string {
   return answer;
 }
 
+/** A recognized BCD 5952 prints exactly nine Yes/No rows (recoverBcd5952Checklist refuses any other
+ *  count), so nine is the denominator whatever subset of rows a map or the recovery could place. */
+const BCD_5952_ROW_COUNT = 9;
+const CHECKLIST_ROW_SOURCE = /^computed\.(presc|bcd)([A-Z][A-Za-z0-9]*?)(Yes|No)$/;
+/** The truss/rafter and Method 1/2 squares are parts of the framing and attachment rows, and
+ *  prescAll is an overall verdict: none is a row of its own. */
+const NOT_A_CHECKLIST_ROW = /^(Truss|Rafter|Method1|Method2|All)$/;
+
+/** HOW MANY OF A RECOGNIZED CHECKLIST'S ROWS THE FILL ANSWERS (process review 2026-12-01: a
+ *  checklist answering 1 of its 9 rows read as a green "filled" form). A row is answered when its Yes
+ *  or its No mark resolves (a No is an answer); a row no source places, or whose facts are unknown,
+ *  is not. Same sources and the same context as the marks drawn on the form. */
+export function checklistRowsAnswered(sources: string[], ctx: FillContext): { answered: number; total: number } {
+  const rows = new Set<string>();
+  for (const s of sources) {
+    const m = CHECKLIST_ROW_SOURCE.exec(String(s ?? ""));
+    if (m && !NOT_A_CHECKLIST_ROW.test(m[2])) rows.add(`${m[1]}${m[2]}`);
+  }
+  let answered = 0;
+  for (const row of rows) {
+    if (resolveSource(`computed.${row}Yes`, ctx).trim() || resolveSource(`computed.${row}No`, ctx).trim()) answered++;
+  }
+  return { answered: Math.min(answered, BCD_5952_ROW_COUNT), total: BCD_5952_ROW_COUNT };
+}
+
 function computed(name: string, ctx: FillContext): string {
   if (name.startsWith("bcd")) {
     const m = name.match(/^bcd([A-Z][A-Za-z0-9]*?)(Yes|No)$/);
@@ -995,6 +1021,9 @@ function computed(name: string, ctx: FillContext): string {
   }
 }
 
+/** The parser-snapshot key a "snapshot.<key>" source reads ("" for any other source). */
+const snapshotSourceKey = (source: unknown): string => (typeof source === "string" && source.startsWith("snapshot.") ? source.slice("snapshot.".length) : "");
+
 export function resolveSource(source: FieldSource, ctx: FillContext): string {
   if (!source) return "";
   if (source.startsWith("lit:")) return source.slice(4);
@@ -1009,10 +1038,15 @@ export function resolveSource(source: FieldSource, ctx: FillContext): string {
       const lic = ctx.licences ? licenceSourceValue(source, ctx) : null;
       return lic ?? str(ctx.client[key]);
     }
-    case "snapshot":
+    case "snapshot": {
+      // The inverter output current under either of its names reads the amps key, else the old one
+      // (#424, shared/outputAmps): a form map written before the rename still finds the amps.
+      const amps = outputAmpsKeyOf(key);
+      if (amps) return str(outputAmpsValue(ctx.snapshot as Record<string, unknown>, amps));
       // An email cell takes an email address or nothing (looksLikeEmail, #71/#92): a name stored in
       // the email slot resolves blank, so no form prints it (nonEmailCells names the cell instead).
       return EMAIL_SNAPSHOT_SOURCE.test(source) ? firstEmail(ctx.snapshot[key]) : str(ctx.snapshot[key]);
+    }
     case "computed":
       return computed(key, ctx);
     default:
@@ -1609,6 +1643,10 @@ export interface FilledFormResult {
    *  this job, a value refused as the wrong shape for its box, an attestation never made
    *  automatically. Never left silently blank. */
   operatorItems?: string[];
+  /** A recognized prescriptive checklist (BCD 5952): how many of its rows the fill answers
+   *  (bcdChecklistFacts.bcd5952RowsAnswered; a No is an answer). Fewer than total = the form is not
+   *  done, whatever `status` says: the screen shows "N of M rows answered", never a green filled form. */
+  checklistRows?: { answered: number; total: number };
 }
 
 export async function fillForm(
@@ -1681,6 +1719,15 @@ export async function fillLoadedForm(
   // A ROW THAT PASSED ON A STANDING ASSUMPTION IS SAID AS ONE (bcdChecklistFacts.bcd5952AssumedFacts —
   // the roof layer count, operator ruling 2026-09-28), so a person can see it and answer otherwise.
   const assumedChecklistRows = checklist.recognized ? bcd5952AssumedFacts(ctx.project).map((f) => f.assumed) : [];
+  // HOW MANY ROWS IT ANSWERS, carried on both "filled" results below (the screen's amber "N of M").
+  const checklistRows = checklist.recognized
+    ? { checklistRows: checklistRowsAnswered([
+      ...checklist.overlays.map((f) => f.source),
+      ...(def.overlayFields ?? []).map((f) => f.source),
+      ...Object.values(def.checkboxes ?? {}).map((r) => r.source),
+      ...Object.values(def.textFields ?? {}),
+    ], checklistCtx) }
+    : {};
   const checklistMessage = checklist.recognized
     ? "BCD 5952: filled independently supported answers. Review the completed PDF before filing."
       + (unresolvedChecklistRows.length ? ` Still needs evidence: ${unresolvedChecklistRows.join("; ")}.` : "")
@@ -1910,6 +1957,8 @@ export async function fillLoadedForm(
         if (bound) overlaySource = bound.source;
       }
       let text = resolveSource(overlaySource, ctx);
+      // A BOX ASKING FOR POWER NEVER TAKES THE OUTPUT CURRENT (#424, shared/outputAmps): left blank.
+      if (text && ampsKeyInPowerBox(snapshotSourceKey(overlaySource), printed)) text = "";
       // The printed label names its licence (unverified maps) — the same rule as a widget's caption.
       let overlayRef: LicenceSourceRef | null = null;
       if (def.unverifiedMap && printed && ctx.licences) {
@@ -2086,7 +2135,7 @@ export async function fillLoadedForm(
     return { formId: def.id, formName: resultFormName, status: "filled", outputPath, filledFieldCount: drawn,
       unmappedRequested: [...checklist.omittedTextFields, ...missingRequired.filter((l) => !nonEmail.required.has(l)), ...nonEmail.labels], message: completionMessage,
       ...(Object.keys(requestedFieldOwners).length ? { requestedFieldOwners } : {}),
-      operatorItems: operatorItemLabels(operatorItems) };
+      operatorItems: operatorItemLabels(operatorItems), ...checklistRows };
   }
 
   const form = doc.getForm();
@@ -2177,6 +2226,12 @@ export async function fillLoadedForm(
       if (dupLicenceBlocked.has(fieldName)) {
         const a = licRef ? licenceAnswerFor(licRef, ctx) : null;
         operatorItems.push({ field: fieldName, label: `${label} (the same licence number as ${dupLicenceBlocked.get(fieldName)} — this slot asks for a different licence${a?.label ? ` than the ${a.label}` : ""}; enter it by hand)` });
+        continue;
+      }
+      // A BOX ASKING FOR POWER NEVER TAKES THE OUTPUT CURRENT (#424, shared/outputAmps — the predicate the
+      // learn planner and the replay ask too): the amps on file are not the watt rating it asks for.
+      if (value && ampsKeyInPowerBox(snapshotSourceKey(effectiveSource), `${widget.name} ${widget.caption ?? ""}`)) {
+        operatorItems.push({ field: fieldName, label: `${label} (asks for power; the inverter output current on file is in amps — enter the rating by hand)` });
         continue;
       }
       if (value && attestsAttachedDocument(`${widget.name} ${widget.caption ?? ""}`)) {
@@ -2345,6 +2400,7 @@ export async function fillLoadedForm(
     message: completionMessage,
     ...(Object.keys(requestedFieldOwners).length ? { requestedFieldOwners } : {}),
     operatorItems: operatorItemLabels(openItems),
+    ...checklistRows,
   };
 }
 

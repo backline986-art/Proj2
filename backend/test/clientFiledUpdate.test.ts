@@ -96,7 +96,10 @@ await check("(a) THE POINT: an auto-submit the portal ACCEPTED tells the client 
   assert.equal(notes.length, 1, `expected one "we filed it" note, found ${notes.length}`);
   assert.match(notes[0].body, /Portland/, "the note does not name the agency");
   assert.match(notes[0].body, new RegExp(RECORD), "the note does not carry the record number");
-  assert.match(notes[0].body, /Nothing needed from you/, "the note does not say whether anything is needed");
+  // What happens next — and never "Nothing needed from you", which this note cannot know (an open
+  // ask, a signature or a client-paid fee may still be waiting; process review 2026-12-01).
+  assert.match(notes[0].body, /We are watching it and will tell you the day it moves/, "the note does not say what happens next");
+  assert.doesNotMatch(notes[0].body, /Nothing needed from you/i, "the note claims nothing is needed from the client");
   const emails = filedEmails(projectId);
   assert.equal(emails.length, 1, `expected one filed email, found ${emails.length}`);
   assert.equal(emails[0].delivery_status, "draft", "SMTP unset must record a draft");
@@ -210,7 +213,7 @@ await check("(g) a monitor reading can never send it: 'filed' is not a monitor o
   assert.equal(notifier.shouldNotifyClient("waiting", null, { trusted: true }), false);
 });
 
-await check("(h) the usual review time is quoted only from a MEASURED median of at least 3 filings", async () => {
+await check("(h) the usual review time is quoted only from a MEASURED median of at least 5 filings (#507)", async () => {
   const projectId = fx.newProject();
   const detail = repo.getProjectDetail(db, projectId);
   const key = (await import("../src/knowledgeBase")).knowledgeProfileKey({ state: "OR", ahj: "", utility: "PGE" });
@@ -222,7 +225,9 @@ await check("(h) the usual review time is quoted only from a MEASURED median of 
     [`kb-${projectId}`, key, now, now, now],
   );
   assert.equal(filing.usualReviewDays(db, { nem: true, state: "OR", agency: "PGE", utility: "PGE" }), null, "one filing was quoted as the usual time");
-  db.run("UPDATE permit_utility_knowledge SET timeline_sample_count = 3 WHERE profile_key = ?", [key]);
+  db.run("UPDATE permit_utility_knowledge SET timeline_sample_count = 4 WHERE profile_key = ?", [key]);
+  assert.equal(filing.usualReviewDays(db, { nem: true, state: "OR", agency: "PGE", utility: "PGE" }), null, "four filings were quoted as the usual time (#507: five)");
+  db.run("UPDATE permit_utility_knowledge SET timeline_sample_count = 5 WHERE profile_key = ?", [key]);
   assert.equal(filing.usualReviewDays(db, { nem: true, state: "OR", agency: "PGE", utility: "PGE" }), 17.6);
   tracks.markTrackSubmitted(db, detail.project, "nem", { applicationNumber: NEM_RECORD });
   await settle();

@@ -39,7 +39,7 @@ import type { CodeReference, EssLocationClass, JurisdictionEssRules, ProjectReco
 import { essModelDefaults, essRuleStricter, type EssRuleKey } from "../../shared/src/essRules";
 import { officialCitationFor, quoteNamesValue, sourceHostOf } from "../../shared/src/officialSource";
 import type { EffectiveCodeContext } from "./codeProfiles";
-import { packageReadSources, PARSED_FIELDS_SOURCE, residentialCodeRef, type DesignTextSource } from "./designCriteria";
+import { packageReadSources, PARSED_FIELDS_SOURCE, residentialCodeRef, ruleBarFacts, type DesignTextSource } from "./designCriteria";
 import { adoptedNecEdition } from "./necEditions";
 import { codeFamilyOf, modelBaseOf } from "./codeFamilies";
 
@@ -457,6 +457,8 @@ function measured(input: {
   return {
     id: input.id,
     severity: block ? "blocker" : "warning",
+    // #510 S2: the rule bar (a cited jurisdiction rule, a value stated unambiguously on the sheets).
+    policyFacts: ruleBarFacts(block, block ? "verified" : input.rule.origin === "model" ? "model" : "seeded"),
     category: "electrical",
     title: input.title,
     message: `${input.message}${why}`,

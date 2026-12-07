@@ -21,7 +21,8 @@
 
 import type { PrescriptiveLimits, ProjectRecord } from "../../shared/src/types";
 import { assumedRoofLayersNote, classifyRoofCovering, roofingRowAgainst } from "./roofCovering";
-import { engineeredGroundMount } from "./mountKind";
+import { engineeredGroundMount, isGroundMount } from "./mountKind";
+import { readStructureFields } from "./structureTypeField";
 import { readBallastedRacking } from "./ballastRacking";
 import { describeSnowLabelIssue, planSheets, readSnowLabels } from "./planAttachmentRead";
 import { usStateCode } from "./usState";
@@ -47,6 +48,15 @@ export interface PermitPathResolution {
   needsEngineeredDocs: boolean;
   /** The documents an engineered submittal must include (client/engineer-provided). */
   requiredEngineeredDocs: string[];
+  /** SETTLED DESIGN FACTS that put the roof design outside the prescriptive provisions (#487;
+   *  designOffPrescriptiveReasons), when they decided the engineered verdict. ABSENT otherwise, so a
+   *  resolution with no design reason is byte-identical to before (jurisdictionPermitPaths pins it). */
+  designReasons?: string[];
+  /** The engineered verdict rests ONLY on designReasons (no operator / plan-set / numeric-screen
+   *  reason beside them). resolveStampRequirement then makes the sealed letter an ADVISORY: the
+   *  design needs engineering, but no cited rule of this jurisdiction holds the job for it (#510).
+   *  Present only with designReasons. */
+  engineeredByDesignOnly?: boolean;
 }
 
 /** EVERYTHING resolvePermitPath reads is the parser snapshot — see `snap`/`num`
@@ -247,6 +257,56 @@ export function hasStampedStructuralEvidence(project: PermitPathInputs): boolean
   return affirmed;
 }
 
+/** Upload types that ARE the stamped engineering. `structural` is deliberately absent: that is the
+ *  framing sheet cut out of the plan set, which a design HAS while still owing the sealed
+ *  calculation (codeReviewRules' Portland note). */
+export const STAMPED_ENGINEERING_DOC_TYPES: readonly string[] = ["structural_letter", "stamped_plans", "engineering_letter"];
+
+/**
+ * IS STAMPED ENGINEERING IN THE PACKAGE? ONE ANSWER (#419).
+ *
+ * Two rules used to answer this differently: the code rules looked only at uploaded document types,
+ * the permit-path finding and the engineered-documents worksheet only at the parser's reading of the
+ * plan set. One report could then hold "no stamped engineering in the package" beside "a stamped
+ * letter was detected", and say the letter was "not yet in the uploaded files" while a correctly
+ * typed letter sat on the project. Every caller now reads this one function, and the answer says
+ * HOW it knows, because the tiers do not carry the same authority:
+ *
+ *   "document"  a file typed as the sealed letter / stamped plans is attached.
+ *   "confirmed" a named person confirmed a `structural` document is the engineer's sealed letter
+ *               (#198). Only its seal, an image, is left to verify.
+ *   "plan-set"  the parser's assessment of the plan set says a sealed report / stamp is in it
+ *               (hasStampedStructuralEvidence). A READING, not a credit: owner ruling 2026-10-08
+ *               (structuralLetter.ts) keeps the stamped-engineering hold until a person confirms, so
+ *               this tier never releases city.struct.stamped-engineering-missing. It only changes
+ *               what the report SAYS (read in the plan set, confirm it) so no two lines disagree.
+ *   "none"      nothing above.
+ *
+ * Precedence runs in that order. A scanned letter typed "other" is not read here (a content look is
+ * #412's question); it stays "none" until a person types or confirms it.
+ */
+export type StampedEngineeringTier = "document" | "confirmed" | "plan-set" | "none";
+export interface StampedEngineeringAnswer {
+  tier: StampedEngineeringTier;
+  /** A file or a person stands behind it: document | confirmed. */
+  onFile: boolean;
+  /** The parser read a seal in the plan set (independent of the tier that won). */
+  readInPlanSet: boolean;
+  /** The attached type that answered "document". */
+  docType?: string;
+}
+export function stampedEngineeringInPackage(
+  project: PermitPathInputs,
+  opts: { uploadedDocTypes?: readonly string[]; confirmation?: { confirmedBy: string; confirmedAt: string } | null } = {},
+): StampedEngineeringAnswer {
+  const readInPlanSet = hasStampedStructuralEvidence(project);
+  const docType = (opts.uploadedDocTypes ?? []).map(String).find((t) => STAMPED_ENGINEERING_DOC_TYPES.includes(t));
+  if (docType) return { tier: "document", onFile: true, readInPlanSet, docType };
+  if (opts.confirmation) return { tier: "confirmed", onFile: true, readInPlanSet };
+  if (readInPlanSet) return { tier: "plan-set", onFile: false, readInPlanSet };
+  return { tier: "none", onFile: false, readInPlanSet };
+}
+
 // WHICH STRUCTURAL PAGES LOOK LIKE THE ENGINEER'S LETTER — A SUGGESTION, NEVER A CREDIT (#198).
 //
 // Owner ruling 2026-10-08 (on #218): text matching only SUGGESTS; a named person's one-click
@@ -289,6 +349,34 @@ export function certificationScore(text: string): number {
   if (!body.trim() || body === "[no text layer]") return 0;
   return (hasCertifyingClause(body) ? 2 : 0) + (CREDENTIAL_MENTION.test(body) ? 1 : 0)
     + (LETTER_HEADING.test(body) ? 1 : 0) + (DESIGN_BASIS.test(body) ? 1 : 0);
+}
+
+// ---------------------------------------------------------------------------
+// IS THIS DESIGN PRESCRIPTIVE? THE SETTLED DESIGN FACTS (#487).
+//
+// The prescriptive screen below measured the jurisdiction's numbers (snow, dead load, spacing, wind,
+// roofing, ballast) and nothing about WHAT the structure is. So a job the reviewer itself called
+// "a manufactured home on the prescriptive path" still resolved prescriptive: the prescriptive
+// checklist was asked for, the sealed-letter requirement stayed off, and the structural application
+// was never the one built. The finding, the path and the document list each had their own answer.
+//
+// This is the one place the path learns from the DESIGN. Only SETTLED facts route it: a statement in
+// a structure-type field (the operator's intake answer or the parser's own field; structureTypeField
+// is the same reader codeReviewRules.structureType uses). Facts that are only READ from plan text
+// (a deck-mount detail, a manufactured home the text suggests, a detail contradicting a note) do NOT
+// route: measured on stored first submissions, the deck-mount text reading sat on 21 of 57 sets the
+// agencies approved first time, so it stays the reviewer's WARNING, whose words say what follows if a
+// person confirms it. A person settles it by answering the intake question (or the path dropdown),
+// and then this predicate routes it. Universal: no state, city or product is named here.
+export function designOffPrescriptiveReasons(project: PermitPathInputs): string[] {
+  const out: string[] = [];
+  // A ground array does not sit on the house: the structure under it is not the roof's.
+  if (isGroundMount(project)) return out;
+  const stated = readStructureFields(project).stated;
+  if (stated?.kind === "manufactured_home") {
+    out.push(`the structure is recorded as a manufactured home (${stated.excerpt}; ${stated.source}): the prescriptive rooftop-PV provisions assume conventional light-frame construction, so the array needs an engineered design that carries the new load to the foundation`);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -350,7 +438,16 @@ export function resolveStampRequirement(
   //    structural review (outside Oregon, no prescriptive path on file) is not a demand for an
   //    Oregon-style PE package: the jurisdiction's own rule below decides the stamp there.
   const own = resolvePermitPath(project);
-  if (own.needsEngineeredDocs) {
+  // THE DESIGN NEEDS ENGINEERING; NO CITED RULE HOLDS THE JOB FOR IT (#487, #510). A manufactured home
+  // is engineered everywhere, but which document the agency takes (an engineer's letter, the state
+  // manufactured-housing program's paperwork) is the state's rule, not on file: on its own it asks for
+  // the sealed letter as an advisory, never a staging hold. It never LOWERS a rule that does hold: the
+  // jurisdiction's CONFIRMED threshold below still decides first, and only where nothing confirmed
+  // fires does the design advisory stand in for the hearsay notes.
+  const designOnly = own.needsEngineeredDocs && own.engineeredByDesignOnly === true;
+  const designAdvisory = (): StampRequirement => done(true, "engineered_path",
+    `The design needs engineering: ${(own.designReasons ?? []).join("; ")}. Collect the engineer's sealed letter / calculations (and confirm what ${inputs.jurisdictionLabel || "the jurisdiction"} accepts) before submittal.`, true);
+  if (own.needsEngineeredDocs && !designOnly) {
     return done(true, "engineered_path",
       own.standardReview
         ? "Stamped structural review: the plan set / operator calls for a wet/digital PE stamp on the structural sheets and a sealed engineering letter — file them with the AHJ's building application."
@@ -369,6 +466,7 @@ export function resolveStampRequirement(
     const basis = (inputs.stampThresholdBasis || "a seeded reference note").trim();
     const whereLower = where === "This jurisdiction" ? "this jurisdiction" : where;
     if (threshold <= 0) {
+      if (!confirmed && designOnly) return designAdvisory();
       return confirmed
         ? done(true, "jurisdiction_threshold",
           `${where} requires stamped/sealed structural certification on every rooftop PV permit, regardless of system size.`)
@@ -376,6 +474,7 @@ export function resolveStampRequirement(
           `A stamped/sealed structural letter may be required at any system size — per ${basis}, not confirmed on ${whereLower}'s own published rules. Confirm with ${whereLower} before submittal.`, true);
     }
     if (dcKw > 0 && dcKw > threshold) {
+      if (!confirmed && designOnly) return designAdvisory();
       return confirmed
         ? done(true, "jurisdiction_threshold",
           `${where} requires a stamped structural letter above ${threshold} kW DC (this system is ${dcKw} kW DC).`)
@@ -386,6 +485,7 @@ export function resolveStampRequirement(
 
   // 3. The learned process profile. Hearsay from imports/research, so it is an
   //    advisory the operator confirms — never a hard block on its own.
+  if (designOnly) return designAdvisory();
   if (inputs.processProfileRequiresStamp) {
     return done(true, "process_profile",
       `${where} process profile indicates a structural stamp/letter may be required. Confirm before submittal.`, true);
@@ -459,6 +559,10 @@ export function resolvePermitPath(project: PermitPathInputs, opts: PermitPathOpt
   // form finder's "the PRESCRIPTIVE route". Outside a split jurisdiction an engineered / PE plan set
   // is simply a STAMPED structural review: one building application, with the stamped documents.
   const splitApplies = prescriptiveSplitApplies(project, opts.limits);
+  // #487: the settled design facts. Read once; the operator's and the plan set's own verdicts (steps
+  // 1-3) still decide first, and a design reason only ever moves a job TOWARD engineering.
+  const designReasons = designOffPrescriptiveReasons(project);
+  let byDesignOnly = false;
   const finalize = (path: PermitPath, source: PermitPathResolution["source"], explicitStandardReview = false): PermitPathResolution => {
     // Standard review: the explicit no-choice route (step 3.5), or ANY engineered verdict where the
     // split does not exist — the operator's / the plan set's "engineered" then means "stamped", not
@@ -467,7 +571,11 @@ export function resolvePermitPath(project: PermitPathInputs, opts: PermitPathOpt
     // The stamped package is demanded by Oregon's engineered path, and by a plan set / operator that
     // SAYS engineered anywhere (a stamped structural review carries its stamp). The no-choice route
     // (structural-screen) asks for what that jurisdiction's own rule asks for — see `standardReview`.
-    const engineeredPackage = path === "engineered" && (!standardReview || source === "parser" || source === "operator");
+    // A design that needs engineering (#487) owes the engineered package in EVERY jurisdiction: a
+    // manufactured home is outside the prescriptive provisions whether or not the state publishes a
+    // prescriptive path. Whether that package can HOLD the job is resolveStampRequirement's call.
+    const designDriven = path === "engineered" && source === "structural-screen" && designReasons.length > 0;
+    const engineeredPackage = path === "engineered" && (!standardReview || source === "parser" || source === "operator" || designDriven);
     return {
       path,
       source,
@@ -475,6 +583,7 @@ export function resolvePermitPath(project: PermitPathInputs, opts: PermitPathOpt
       basis,
       needsEngineeredDocs: engineeredPackage,
       requiredEngineeredDocs: engineeredPackage ? ENGINEERED_REQUIRED_DOCS : [],
+      ...(designDriven ? { designReasons, engineeredByDesignOnly: byDesignOnly } : {}),
     };
   };
 
@@ -590,6 +699,12 @@ export function resolvePermitPath(project: PermitPathInputs, opts: PermitPathOpt
   // they land. Never "prescriptive": no Oregon number judges a Florida roof.
   if (stateCode && !record && !hasResearchedLimits) {
     const where = project.ahj || stateCode;
+    if (designReasons.length) {
+      // The standard review, of a design that needs engineering: the stamped package is owed here too.
+      basis.push(`Rooftop PV goes through ${where}'s standard structural (building) review, and the design needs engineering: ${designReasons.join("; ")}. File the engineer's sealed letter / calculations with the building application.`);
+      byDesignOnly = true;
+      return finalize("engineered", "structural-screen", true);
+    }
     basis.push(
       jurisdiction.hasPrescriptivePath === false
         ? `${where} publishes no prescriptive rooftop-PV path${jurisdiction.sourceUrl ? ` (${jurisdiction.sourceUrl})` : ""}, so rooftop PV goes through standard structural review.`
@@ -719,6 +834,9 @@ export function resolvePermitPath(project: PermitPathInputs, opts: PermitPathOpt
   // (bcdChecklistFacts.bcd5952FailedRows) is a permit-path WARNING on the submit gate naming the
   // clause (repository.ts getSubmitGateReport). To route on them instead, push each failed row
   // (except roofing, and framing when the spacing check above already failed) into screenFailures.
+  // The settled design facts join the screen (#487): the same verdict, the same document list.
+  byDesignOnly = screenFailures.length === 0 && designReasons.length > 0;
+  screenFailures.push(...designReasons);
   if (screenFailures.length) {
     basis.push(`Structural prescriptive screen failed: ${screenFailures.join("; ")}.`);
     return finalize("engineered", "structural-screen");

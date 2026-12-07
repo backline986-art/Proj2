@@ -27,6 +27,7 @@ export function startMonitorScheduler(db: AppDb): void {
   }
 
   let running = false;
+  let lastFollowupSweep = 0;
   const tick = async (): Promise<void> => {
     if (running) return; // never overlap a slow run with the next interval
     running = true;
@@ -116,6 +117,31 @@ export function startMonitorScheduler(db: AppDb): void {
         if (r.reminded > 0) logger.info("monitor", `client request reminders: ${r.reminded} sent, ${r.closed} ask(s) closed.`);
       } catch (err) {
         logger.warn("monitor", `client request reminders failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+
+      // AGENCY FOLLOW-UPS (owner 2026-12-04): a status-check email to the agency for each filing whose
+      // review ran past its expected time plus grace, to a person-verified address only, once per
+      // interval (reviewFollowups.ts). Off unless REVIEW_FOLLOWUP_ALLOW_SEND=1; read at most hourly.
+      if (Date.now() - lastFollowupSweep >= 60 * 60 * 1000) {
+        lastFollowupSweep = Date.now();
+        try {
+          const { runReviewFollowups } = await import("./reviewFollowups");
+          const r = await runReviewFollowups(db);
+          if (r.sent > 0 || r.failed > 0) logger.info("monitor", `agency follow-ups: ${r.sent} sent, ${r.failed} failed (${r.due} due).`);
+        } catch (err) {
+          logger.warn("monitor", `agency follow-ups failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+
+      // AN AGENCY'S NOTICE SYSTEM, SECOND SIGNAL (#502): re-read up to two agencies' own official
+      // pages per tick for a vendor host their mail already shows (noticeSystems.recheckNoticeSystems).
+      // Public pages only, through the shared host throttle; never a vendor's host, never a door.
+      try {
+        const { recheckNoticeSystems } = await import("./noticeSystems");
+        const r = await recheckNoticeSystems(db, { limit: 2 });
+        if (r.checked > 0) logger.info("monitor", `notice systems: ${r.checked} official page check(s), ${r.confirmed} confirmed.`);
+      } catch (err) {
+        logger.warn("monitor", `notice system checks failed: ${err instanceof Error ? err.message : String(err)}`);
       }
 
       if (permit.checked > 0 || emailMatches > 0 || imapMatches > 0 || gmailMatches > 0) {

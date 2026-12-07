@@ -29,6 +29,9 @@ import path from "node:path";
 import type { AhjProcessProfile, JurisdictionCodeProfile } from "../../shared/src/types";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "saratoga-springs-seed-"));
+// #484: this suite's jobs stand for jobs whose plan set is on file (they upload no document), so the
+// review runs on them as it did before the no-plan-set guard. A test seam only (repository.ts).
+process.env.AUTOPILOT_TEST_SEAMS = "1"; process.env.REVIEW_PRESUMES_PLAN_SET = "1";
 process.env.AUTOPILOT_DB_PATH = path.join(tmp, "t.sqlite");
 process.env.SEED_TEST_INSTALLER = "false";
 process.env.AUTOPILOT_AUTO_START = "0";

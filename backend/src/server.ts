@@ -1,9 +1,10 @@
 import "dotenv/config";
-import { validate, portalCredentialCreateSchema, portalCredentialUpdateSchema, autoLearnSchema, codeProfileResearchSchema, codeProfileVerifySchema, jurisdictionQcScreenSchema, permitProcessVerifySchema, reviewSubjectSchema, utilityFilingVerifySchema, jobScopeSchema, utilityStorageModesSchema, utilityApplicationRequirementsSchema, nemTrackKeepSchema } from "./validation";
+import { validate, portalCredentialCreateSchema, portalCredentialUpdateSchema, autoLearnSchema, codeProfileResearchSchema, codeProfileVerifySchema, jurisdictionQcScreenSchema, permitProcessVerifySchema, reviewSubjectSchema, utilityFilingVerifySchema, jobScopeSchema, utilityStorageModesSchema, utilityStageMeaningSchema, utilityStageMeaningWithdrawSchema, utilityApplicationRequirementsSchema, nemTrackKeepSchema } from "./validation";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import express, { type NextFunction, type Request, type Response } from "express";
 import cors from "cors";
+import { notFoundPageHtml } from "./notFoundPage";
 import fs from "node:fs";
 import path from "node:path";
 import { applyStateDirEnvDefaults, dbPath as stateDbPath, learnRunsDir, portalProfilesDir } from "./statePaths";
@@ -15,7 +16,7 @@ import { collectDiagnostics, logErrorBlock, logger, maskPublicTokenPath, request
 import { buildInfo, publicBuildInfo, versionString } from "./buildInfo";
 import { COPYRIGHT_NOTICE, PROVENANCE_ID } from "../../shared/src/provenance";
 import { checkConcurrencyConfig, readConcurrencyConfig } from "./concurrencyConfig";
-import { deleteKnowledgeProfile, findLearnedProfileForProject, retractCorrectionLearning, saveVerifiedAhjProfile, saveVerifiedUtilityProfile } from "./knowledgeBase";
+import { deleteKnowledgeProfile, verifiedFilingFor, retractCorrectionLearning, saveVerifiedAhjProfile, saveVerifiedUtilityProfile } from "./knowledgeBase";
 import {
   listPortalRecipes,
   getPortalRecipe,
@@ -54,7 +55,8 @@ import type { EvidenceTopic } from "./projectEvidence";
 import { createClient, deleteClient, getClient, listClients, updateClient } from "./clients";
 import { enqueueJob, getJob, inFlightJobCount, jobWorkerRunning, listJobs, processNextJob, startJobWorker } from "./jobQueue";
 import { isPublicJobType } from "./publicJobTypes";
-import { createUser, getUserWorkload, listUsers, updateUser, assignProjectToUser } from "./users";
+import { createUser, getUserWorkload, listUsers, updateUser } from "./users";
+import { assignJobs, assignDroppedJob, resolveDropAssignee } from "./jobAssignee";
 import { listBackups, runBackup, startBackupScheduler } from "./backup";
 import { startArtifactRetention } from "./artifactRetention";
 import { startMonitorScheduler } from "./scheduler";
@@ -92,6 +94,7 @@ import {
   updateCustomer,
 } from "./crm";
 import { clientPortalPayload, clientPortalUrl, ensureClientPortalToken, publicProjectStatusPayload, trackLabel } from "./clientPortal";
+import { clientLinkForStaff } from "./clientLinkGuard";
 import { buildClientTimeline, clearProjectMilestone, projectMilestones, recordProjectMilestone } from "./clientTimeline";
 import { scanStaleStatusClassifications } from "./permitMonitor";
 import { getKpiReport, requestNoticedAt } from "./kpi";
@@ -110,6 +113,7 @@ import { officialFormDocument, officialFormWords } from "./officialFormDocument"
 import { createSignature, deleteSignature, getSignatureImage, listSignatures, setDefaultSignature } from "./signatures";
 import { addAuditLog } from "./audit";
 import { cancelPortalRun } from "./stageCancel";
+import { pauseReasonLabel } from "../../shared/src/pauseReason";
 import { buildAuthUrl, exchangeCodeForTokens, gmailStatus, pollGmail } from "./gmail";
 import { imapStatus, pollImap, upsertImapSource } from "./emailPoller";
 import { projectFieldHistory } from "./fieldHistory";
@@ -128,6 +132,7 @@ import {
   recordDesignRevisionsReceived,
   reopenCorrectionOnPortal,
   resolveCorrection,
+  setCorrectionRejectionReason,
   listOverdueCorrections,
   setCorrectionsSlaDays,
   addProjectNote,
@@ -165,6 +170,7 @@ import {
   getReviewerReport,
   getReviewerReportWithVision,
   getReviewerReportHtml,
+  reviewerReportHistory,
   readStageResults,
   humanVerify,
   suggestReviewValues,
@@ -176,6 +182,9 @@ import {
   syncOperationsPlan,
   updateOperationStep,
   runEmailTracker,
+  listUnmatchedEmails,
+  attachUnmatchedEmail,
+  dismissUnmatchedEmail,
   runProjectWorkflow,
   runPermitChecksNow,
   createRunApproval,
@@ -190,6 +199,7 @@ import { getUtilityFilingLookup, nemFiledWithPermit, verifyUtilityFilingLookup }
 import { runQcForProject } from "./qc";
 import { personJobScope, setPersonJobScope } from "./jobScope";
 import { clearUtilityStorageModes, recordUtilityStorageModes } from "./utilityStorageModes";
+import { recordUtilityStageMeaning, withdrawUtilityStageMeaning } from "./utilityStageMeanings";
 import { projectsDroppedFor, setNemTrackKept } from "./nemTrackDrop";
 import { clearUtilityApplicationRequirements, recordUtilityApplicationRequirements, utilityRequirementsView } from "./utilityRequirements";
 import { stagedReviewScreenshotFile } from "./stagedReviews";
@@ -206,6 +216,7 @@ import { FINAL_SUBMIT_GATE_SENTENCE } from "../../shared/src/portalSafety";
 import { resolveListenHost } from "./listenHost";
 import { disableConsoleQuickEdit } from "./consoleQuickEdit";
 import { projectClassHoldReason } from "./projectClassHold";
+import { rejectionReasons, sideForTrack } from "./rejectionReasons";
 
 // First thing, before the first log line: a click in this window must never freeze the
 // server (#360). Runs only when stdout is a real Windows console; see consoleQuickEdit.ts.
@@ -571,6 +582,15 @@ app.post("/api/projects", (req, res) => {
   // The intake form's "Job class" (#688) rides in the payload; createProject takes it as the
   // class column, never a parser key.
   const created = createProject(db, payload, scope.orgId);
+  // A job a signed-in staff member saves from the Parser is theirs, as a dropped folder is (#432);
+  // `assignTo: "nobody"` on the body leaves it unassigned. No person (API key, sign-in off): nobody.
+  try {
+    const signedIn = AUTH_ENABLED ? currentUser(db, req) : null;
+    const assignee = resolveDropAssignee(db, scope.orgId, signedIn, req.body?.assignTo);
+    if (assignDroppedJob(db, created.project.id, assignee, scope.orgId, staffActorName(req, undefined, "front-end parser"))) {
+      created.project.assignedUserId = assignee;
+    }
+  } catch { /* an unknown assignee never loses the save */ }
   // THE LOCAL PIPELINE RUNS ITSELF from here (operator ruling 2026-09-21): a freshly parsed
   // project queues QC -> doc package -> reviewer gate automatically, stopping cold at
   // ready_to_stage. Staging is still a person's action. After the response, never blocking it.
@@ -1041,7 +1061,7 @@ app.post("/api/projects/:id/find-ahj-form", asyncHandler(async (req, res) => {
       // registry) instead of paying for a second one; the audit says so.
       const { ensureAhjFormsForProject } = await import("./ahjFormAuto");
       const all = await ensureAhjFormsForProject(db, llm, detail.project);
-      ensure = all.results[0] ?? { status: "not_found" as const, message: "No forms needed/found." };
+      ensure = all.results[0] ?? { status: "not_found" as const, message: "No form was found for this jurisdiction, and none is listed as required." };
       additional = all.results.slice(1).map((r) => ({ formType: r.formType, status: r.status, message: r.message }));
       joined = all.joined;
     }
@@ -1078,18 +1098,14 @@ app.get("/api/projects/:id/submittal-email", (req, res) => {
       companyName = client.companyName || client.legalBusinessName || client.dba || "";
     } catch { /* no client */ }
   }
-  // Fold in what the form-finder learned about this AHJ (submission method /
-  // platform), so email-submittal AHJs are detected even when the seeded profile
-  // doesn't say "email" — the learned KB profile does.
-  const learned = findLearnedProfileForProject(
-    db,
-    { state: detail.project.state, ahj: detail.project.ahj, utility: detail.project.utility },
-    { requireDocs: false },
-  );
+  // How this AHJ takes filings is ONE answer (#500): a person-verified KB row's method here, else the
+  // per-job lookup's cited record (buildSubmittalEmailDraft reads permitProcess.citedFilingMethodFor).
+  // An unverified row's method / "Email" pseudo-platform is an uncited research guess and is not read.
+  const verified = verifiedFilingFor(db, detail.project);
   res.json(buildSubmittalEmailDraft(detail.project, {
     companyName,
-    learnedMethod: learned?.submissionMethod || "",
-    learnedPlatform: learned?.portalPlatform || "",
+    learnedMethod: verified.submissionMethod || "",
+    learnedPlatform: verified.portalPlatform || "",
   }));
 });
 
@@ -1218,7 +1234,9 @@ app.post("/api/clients/:id/credential-requests", (req, res) => {
     ttlHours: Number(body.ttlHours) || undefined,
   });
   const base = String(process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
-  res.json({ ...made, url: `${base}/credentials?token=${made.token}` });
+  // linkProblem: the same warning the company setup link carries — staff are told before copying
+  // a link a client could not open. The address itself is never chosen here.
+  res.json({ ...made, ...clientLinkForStaff(`${base}/credentials?token=${made.token}`) });
 });
 
 app.get("/api/clients/:id/credential-requests", (req, res) => {
@@ -1804,8 +1822,8 @@ app.get("/api/public/portal/:token", (req, res) => {
 });
 
 // Public (no auth): "Send a new job" on the company's tracking page (clientPortalUpload.ts). Four
-// labelled boxes, one multipart POST; the files run through email intake's own per-job pipeline
-// under the token's client and ITS org (rule 6). Rate-limited per address on top of the per-link
+// labelled boxes, one multipart POST; the files are stored and answered at once, then run through
+// email intake's own per-job pipeline in a background job under the token's client and ITS org (rule 6). Rate-limited per address on top of the per-link
 // daily cap; never cached.
 const portalUploadLimiter = publicRateLimit({ windowMs: 10 * 60_000, max: 60, maxMisses: 20 });
 const portalUploadPublic = [portalUploadLimiter, (_req: Request, res: Response, next: NextFunction) => {
@@ -1848,10 +1866,9 @@ app.post(
       if (!isIntakeSlot(field) || typeof value === "string") continue;
       files.push({ filename: String(value.name || "").slice(0, 200), content: Buffer.from(await value.arrayBuffer()), slot: field });
     }
-    const { page, projectId } = await submitPortalJob(db, token, files);
-    sseBroadcast({ type: "intake_submitted", ...(projectId ? { projectId } : {}), message: page.outcome === "received"
-      ? "A client sent files from their portal page; they are in Email intake, Unsorted."
-      : `A client sent a new job from their portal page: ${page.address}.` });
+    // Answered once the files are stored and the read is queued: the read (and the dashboard event
+    // when it places the job) runs in the background job (clientPortalUpload.runPortalUploadJob).
+    const { page } = submitPortalJob(db, token, files);
     res.json(page);
   }),
 );
@@ -1861,7 +1878,7 @@ app.post("/api/clients/:id/portal-link", (req, res) => {
   const clientId = String(req.params.id);
   const token = ensureClientPortalToken(db, clientId);
   addAuditLog(db, null, "human", currentUser(db, req)?.email || "operator", "client.portal_link_shared", { clientId });
-  res.json({ url: clientPortalUrl(token) });
+  res.json(clientLinkForStaff(clientPortalUrl(token)));
 });
 
 // Public (no auth): submit answers for an intake request.
@@ -1955,6 +1972,20 @@ app.post("/api/email-tracker/sources", (req, res) => {
   res.status(201).json(configureEmailTrackingSource(db, { ...(req.body || {}), orgId: requestOrg(db, req).id }));
 });
 
+// MAIL THAT MATCHED NO JOB (#474). Rows carry their own org (stamped from the source row); every
+// handler reads through reqOrgFilter and an id outside it is a 404 (unmatchedRowInScope).
+app.get("/api/email-tracker/unmatched", (req, res) => {
+  res.json(listUnmatchedEmails(db, reqOrgFilter(db, req), { status: String(req.query.status || ""), limit: Number(req.query.limit || 100) }));
+});
+app.post("/api/email-tracker/unmatched/:id/attach", asyncHandler(async (req, res) => {
+  const projectId = String((req.body || {}).projectId || "").trim();
+  if (!projectId) throw new HttpError(400, "Choose the job to attach this message to.");
+  res.json(await attachUnmatchedEmail(db, String(req.params.id), projectId, reqOrgFilter(db, req), currentUser(db, req)?.email || "operator"));
+}));
+app.post("/api/email-tracker/unmatched/:id/not-a-job", (req, res) => {
+  res.json(dismissUnmatchedEmail(db, String(req.params.id), reqOrgFilter(db, req), currentUser(db, req)?.email || "operator"));
+});
+
 app.post("/api/email-tracker/run", asyncHandler(async (req, res) => {
   // orgId comes from the SESSION, never the body — otherwise a caller could post
   // {orgId:"..."} and fuzzy-match their inbound email against another tenant's
@@ -1978,6 +2009,19 @@ app.post("/api/knowledge-base/import-mbox", express.json({ limit: process.env.MB
     }),
   );
 }));
+
+// The file doors' mailbox options (#428): the sender prefilter is on unless `allSenders` is set;
+// `senderDomains` adds domains that send notices (comma-separated or a list); `since` / `until` bound
+// the messages' dates. Read from the JSON body or the upload's query string.
+function mboxImportOptionsFrom(src: Record<string, unknown>): { senderPrefilter: boolean; senderDomains?: string[]; since?: string; until?: string } {
+  const flag = (v: unknown): boolean => v === true || /^(?:1|true|yes)$/i.test(String(v ?? ""));
+  const list = (v: unknown): string[] | undefined => {
+    const items = (Array.isArray(v) ? v : String(v ?? "").split(",")).map((x) => String(x).trim()).filter(Boolean);
+    return items.length ? items.slice(0, 200) : undefined;
+  };
+  const date = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim().slice(0, 40) : undefined);
+  return { senderPrefilter: !flag(src.allSenders), senderDomains: list(src.senderDomains), since: date(src.since), until: date(src.until) };
+}
 
 app.post("/api/knowledge-base/import-mbox-file", asyncHandler(async (req, res) => {
   // Stream the upload straight to a temp file, then import via the same on-disk
@@ -2019,6 +2063,7 @@ app.post("/api/knowledge-base/import-mbox-file", asyncHandler(async (req, res) =
         defaultState: req.query.defaultState ? String(req.query.defaultState) : undefined,
         defaultAhj: req.query.defaultAhj ? String(req.query.defaultAhj) : undefined,
         defaultUtility: req.query.defaultUtility ? String(req.query.defaultUtility) : undefined,
+        ...mboxImportOptionsFrom(req.query),
       }),
     );
   } finally {
@@ -2054,6 +2099,7 @@ app.post("/api/knowledge-base/import-mbox-path", asyncHandler(async (req, res) =
       defaultState: req.body?.defaultState,
       defaultAhj: req.body?.defaultAhj,
       defaultUtility: req.body?.defaultUtility,
+      ...mboxImportOptionsFrom(req.body ?? {}),
     }),
   );
 }));
@@ -2080,7 +2126,19 @@ app.get("/api/projects/:id/llm-usage", (req, res) => {
 app.get("/api/projects/:id/field-history", (req, res) => {
   const exists = db.get<{ id: string }>("SELECT id FROM projects WHERE id = ?", [String(req.params.id)]);
   if (!exists) throw new HttpError(404, "Project not found.");
-  res.json({ fields: projectFieldHistory(db, String(req.params.id)) });
+  const fields = projectFieldHistory(db, String(req.params.id));
+  // WHICH FILE EACH READING CAME FROM (#483): the history names documents by id; their file names are
+  // read from the job's own documents here (a document since deleted has no name to show).
+  const cited = new Set(fields.flatMap((f) => f.changes.map((c) => c.documentId)).filter(Boolean) as string[]);
+  const documents = Object.fromEntries(listProjectDocuments(db, String(req.params.id)).filter((d) => cited.has(d.id)).map((d) => [d.id, d.originalFilename]));
+  res.json({ fields, documents });
+});
+// Every recorded run of the plan review on this job, each with the plan set it was made from (#483).
+// Reads only. Under /api/projects/:id, so the project scope guard applies.
+app.get("/api/projects/:id/reviewer-report/history", (req, res) => {
+  const exists = db.get<{ id: string }>("SELECT id FROM projects WHERE id = ?", [String(req.params.id)]);
+  if (!exists) throw new HttpError(404, "Project not found.");
+  res.json({ reviews: reviewerReportHistory(db, String(req.params.id)) });
 });
 
 app.get("/api/projects/:id/historical-failures", (req, res) => {
@@ -2407,6 +2465,21 @@ app.post("/api/corrections/:id/reopen-portal", asyncHandler(async (req, res) => 
 
 // Close a correction (first writer of closed_at/resubmitted). `resubmitted: true`
 // records that the corrected package was resubmitted, completing cycle-time KPIs.
+// WHY IT WAS SENT BACK (common rejection reasons, owner's list 2026-12-03): the catalogue's reasons for
+// this correction's side, and a person setting one ("" clears). Scope: subroutes of
+// /api/corrections/:id, so the child scope guard 404s another tenant's correction first and the
+// deny-by-default entitlement gate applies — no new top-level path.
+app.get("/api/corrections/:id/rejection-reasons", (req, res) => {
+  const row = db.get<{ track: string; rejection_reason: string }>("SELECT track, rejection_reason FROM corrections WHERE id = ?", [String(req.params.id)]);
+  if (!row) throw new HttpError(404, "Correction not found.");
+  const side = sideForTrack(row.track);
+  res.json({ current: row.rejection_reason || "", side, reasons: rejectionReasons().filter((r) => r.side === side).map((r) => ({ id: r.id, label: r.label })) });
+});
+app.patch("/api/corrections/:id/rejection-reason", (req, res) => {
+  const reason = typeof req.body?.reason === "string" ? req.body.reason : "";
+  res.json(setCorrectionRejectionReason(db, String(req.params.id), reason, currentUser(db, req)?.email || "operator"));
+});
+
 app.post("/api/corrections/:id/resolve", (req, res) => {
   const correction = resolveCorrection(db, String(req.params.id), {
     resubmitted: Boolean(req.body?.resubmitted),
@@ -3148,6 +3221,35 @@ app.put("/api/projects/:id/utility-filing/storage-modes", (req, res) => {
   runQcForProject(db, projectId);
   res.json({ record: r.record });
 });
+// WHAT ONE PORTAL STAGE MEANS AT THIS PROJECT'S UTILITY (owner, 2026-12-04; utilityStageMeanings.ts).
+// Same tenancy and keying as the storage-mode routes: shared knowledge on the utility's filing row,
+// keyed by the project's own state + utility. A NAMED PERSON records it (rule 3); DELETE withdraws it.
+// Nothing is re-read here: the monitor's next check of the filing (an open filing is read daily) or a
+// Re-check reads the stage under the record, and the drift check offers that re-check meanwhile.
+app.put("/api/projects/:id/utility-filing/stage-meanings", (req, res) => {
+  const projectId = String(req.params.id);
+  const { project } = getProjectDetail(db, projectId);
+  const b = validate(utilityStageMeaningSchema, req.body);
+  const verifiedBy = namedPersonDecider(req, "decidedBy",
+    "Sign in to record what a utility's stage means.",
+    "Name the person recording it: what a utility's stage means is recorded by a named person.");
+  const r = recordUtilityStageMeaning(db, { state: project.state, utility: project.utility }, { stage: b.stage, meaning: b.meaning, note: b.note, verifiedBy });
+  if (!r.saved) throw new HttpError(r.reason.startsWith("No filing record") ? 409 : 400, r.reason);
+  addAuditLog(db, projectId, "human", verifiedBy, "utility_filing.stage_meaning_recorded", { utility: project.utility, state: project.state, stage: r.record?.stage, meaning: b.meaning });
+  res.json({ record: r.record });
+});
+app.delete("/api/projects/:id/utility-filing/stage-meanings", (req, res) => {
+  const projectId = String(req.params.id);
+  const { project } = getProjectDetail(db, projectId);
+  const b = validate(utilityStageMeaningWithdrawSchema, req.body);
+  const verifiedBy = namedPersonDecider(req, "decidedBy",
+    "Sign in to withdraw what a utility's stage means.",
+    "Name the person withdrawing it.");
+  const r = withdrawUtilityStageMeaning(db, { state: project.state, utility: project.utility }, b.stage);
+  if (!r.withdrawn) throw new HttpError(404, "No recorded meaning for that stage at this utility.");
+  addAuditLog(db, projectId, "human", verifiedBy, "utility_filing.stage_meaning_withdrawn", { utility: project.utility, state: project.state, stage: b.stage });
+  res.json({ withdrawn: true });
+});
 app.delete("/api/projects/:id/utility-filing/storage-modes", (req, res) => {
   const projectId = String(req.params.id);
   const { project } = getProjectDetail(db, projectId);
@@ -3301,6 +3403,68 @@ app.delete("/api/projects/:id/filing-email", asyncHandler(async (req, res) => {
   addAuditLog(db, projectId, "human", by, "filing_email.withdrawn", { track, authority: authority.name, kind: authority.kind });
   res.json({ track, authority, record: null, usable: false });
 }));
+// AGENCY FOLLOW-UPS (owner 2026-12-04): a status-check email to the agency when a review runs past
+// its expected time (reviewFollowups.ts). Not a filing and never a status change.
+//   GET    /api/review-followups  every filing in review for the caller's org and where its follow-up
+//          stands. A read. A new top-level path: tenant-scoped (reqOrgFilter), declared in routeScope.test.
+//   PUT    .../review-followups/contact  a NAMED PERSON verifies where the track's agency answers status
+//          questions (address in the words of the agency's own page). The only writer of that address.
+//   DELETE .../review-followups/contact?track=  a named person withdraws it.
+//   POST   .../review-followups/send  a named person sends the follow-up that is DUE now: every rule
+//          the automatic send keeps still holds (verified address, client switch, one per interval).
+app.get("/api/review-followups", asyncHandler(async (req, res) => {
+  const { reviewFollowupQueue, followupAutoSendOn, followupGraceDays, followupIntervalDays, followupMaxPerFiling } = await import("./reviewFollowups");
+  const { smtpConfigured } = await import("./clientNotifier");
+  res.json({
+    items: reviewFollowupQueue(db, reqOrgFilter(db, req)),
+    settings: { autoSend: followupAutoSendOn(), smtp: smtpConfigured(), graceDays: followupGraceDays(), intervalDays: followupIntervalDays(), maxPerFiling: followupMaxPerFiling() },
+  });
+}));
+app.put("/api/projects/:id/review-followups/contact", asyncHandler(async (req, res) => {
+  const fe = await import("./filingEmail");
+  const rf = await import("./reviewFollowups");
+  const { isConfirmingPerson } = await import("./feeConfirm");
+  const projectId = String(req.params.id);
+  const { project } = getProjectDetail(db, projectId);
+  const track = filingEmailTrack(req.body?.track);
+  const verifiedBy = namedPersonDecider(req, "verifiedBy",
+    "Sign in to verify an agency's status address.",
+    "Name the person verifying: an agency's status address is verified by a named person.", isConfirmingPerson);
+  const authority = fe.authorityForTrack(project, track);
+  if (!authority) throw new HttpError(400, track === "nem" ? "The project names no utility." : "The project names no AHJ for this track.");
+  const r = rf.setFollowupContact(db, authority, { address: String(req.body?.address ?? ""), sourceUrl: String(req.body?.sourceUrl ?? ""), quote: String(req.body?.quote ?? "") }, verifiedBy);
+  if (!r.saved) throw new HttpError(400, r.reason, { problems: r.problems });
+  addAuditLog(db, projectId, "human", verifiedBy, "review_followup.contact_verified", { track, authority: authority.name, kind: authority.kind, address: r.record?.address, sourceUrl: r.record?.sourceUrl });
+  res.json({ track, authority, record: r.record });
+}));
+app.delete("/api/projects/:id/review-followups/contact", asyncHandler(async (req, res) => {
+  const fe = await import("./filingEmail");
+  const rf = await import("./reviewFollowups");
+  const { isConfirmingPerson } = await import("./feeConfirm");
+  const projectId = String(req.params.id);
+  const { project } = getProjectDetail(db, projectId);
+  const track = filingEmailTrack(req.query.track ?? req.body?.track);
+  const by = namedPersonDecider(req, "verifiedBy",
+    "Sign in to withdraw an agency's status address.",
+    "Name the person withdrawing an agency's status address.", isConfirmingPerson);
+  const authority = fe.authorityForTrack(project, track);
+  if (!authority || !rf.clearFollowupContact(db, authority)) throw new HttpError(404, "No status address is on file for this track's agency.");
+  addAuditLog(db, projectId, "human", by, "review_followup.contact_withdrawn", { track, authority: authority.name, kind: authority.kind });
+  res.json({ track, authority, record: null });
+}));
+app.post("/api/projects/:id/review-followups/send", asyncHandler(async (req, res) => {
+  const rf = await import("./reviewFollowups");
+  const { isConfirmingPerson } = await import("./feeConfirm");
+  const projectId = String(req.params.id);
+  getProjectDetail(db, projectId);
+  const track = filingEmailTrack(req.body?.track);
+  const by = namedPersonDecider(req, "decidedBy",
+    "Sign in to send an agency follow-up.",
+    "Name the person sending: an agency follow-up is sent by a named person.", isConfirmingPerson);
+  const r = await rf.sendReviewFollowup(db, projectId, track, { by: { kind: "person", name: by } });
+  if (r.status === "refused") throw new HttpError(409, r.reason);
+  res.status(r.sent ? 200 : 502).json(r);
+}));
 app.get("/api/projects/:id/filing-email/drafts/:sendId/eml", asyncHandler(async (req, res) => {
   const fe = await import("./filingEmail");
   const { project } = getProjectDetail(db, String(req.params.id));
@@ -3408,14 +3572,33 @@ app.put("/api/users/:id", (req, res) => {
   res.json(updateUser(db, req.params.id, req.body || {}, actor));
 });
 app.get("/api/users/workload", (req, res) => { res.json(getUserWorkload(db, reqOrgFilter(db, req))); });
+// WHO HOLDS A JOB (#432, #435). `take: true` gives it to the signed-in person ("take this job");
+// otherwise `userId` (null/empty = nobody). Taking over someone else's job is never refused (owner,
+// 2026-12-03: "You can just switch jobs"): it is recorded as project.taken_over with both names, and
+// the reply says whose job it was so the page can show it.
 app.post("/api/projects/:id/assign", (req, res) => {
-  const assignee = req.body?.userId ? String(req.body.userId) : null;
-  assignProjectToUser(db, req.params.id, assignee, requestOrg(db, req).id);
-  const assigneeRow = assignee ? db.get<{ name: string; email: string }>("SELECT name, email FROM users WHERE id = ?", [assignee]) : undefined;
-  addAuditLog(db, String(req.params.id), "human", staffActorName(req, undefined, "dashboard"), "project.assigned", {
-    userId: assignee, assignee: assigneeRow ? String(assigneeRow.name || assigneeRow.email || "") : "",
-  });
-  res.json({ ok: true });
+  const me = AUTH_ENABLED ? currentUser(db, req) : null;
+  let assignee: string | null;
+  if (req.body?.take === true) {
+    if (!me) throw new HttpError(400, "Sign in to take a job: \"take this job\" gives it to the signed-in person.");
+    assignee = me.id;
+  } else {
+    assignee = req.body?.userId ? String(req.body.userId) : null;
+  }
+  const [change] = assignJobs(db, [String(req.params.id)], assignee, requestOrg(db, req).id,
+    staffActorName(req, undefined, "dashboard"), req.body?.take === true ? "take" : "picker");
+  res.json({ ok: true, change });
+});
+// BULK ASSIGN (#432): several jobs to one person (or nobody) in one act, one audit row per job that
+// changed. Not under the /api/projects/:id guard's reach (no :id): assignJobs checks EVERY id
+// against the caller's org before writing, and one outside it is a 404 that writes nothing (rule 6).
+app.post("/api/projects/bulk-assign", (req, res) => {
+  const me = AUTH_ENABLED ? currentUser(db, req) : null;
+  const take = req.body?.take === true;
+  if (take && !me) throw new HttpError(400, "Sign in to take jobs.");
+  const assignee = take ? me!.id : (req.body?.userId ? String(req.body.userId) : null);
+  const changes = assignJobs(db, req.body?.projectIds, assignee, requestOrg(db, req).id, staffActorName(req, undefined, "dashboard"), "bulk");
+  res.json({ ok: true, changed: changes.filter((c) => c.kind !== "unchanged").length, changes });
 });
 
 // Customers / leads
@@ -3505,6 +3688,17 @@ app.get("/api/projects/:id/documents/:docId", (req, res) => {
   res.setHeader("Content-Disposition", `${disposition}; filename="${file.filename.replace(/[^A-Za-z0-9._-]+/g, "_")}"`);
   res.sendFile(file.path);
 });
+// "THIS FILE IS THE PLAN SET" (#484): a person names the plan set among the job's documents, and
+// that choice wins over the door's own typing (planSetChoice.namePlanSetDocument: the row is
+// retyped, never copied). Under /api/projects/:id, so the project scope guard applies (rule 6).
+app.post("/api/projects/:id/documents/:docId/plan-set", asyncHandler(async (req, res) => {
+  const { namePlanSetDocument } = await import("./planSetChoice");
+  const out = namePlanSetDocument(db, String(req.params.id), String(req.params.docId), staffActorName(req, undefined, "dashboard"));
+  // The plan set changed: the local chain splits it, QC re-judges its document rows, and the plan
+  // review can run (guarded inside: chain-owned statuses only).
+  try { enqueueStageSteps(db, String(req.params.id)); } catch { /* convenience, never the choice */ }
+  res.json(out);
+}));
 app.delete("/api/projects/:id/documents/:docId", (req, res) => {
   const out = deleteProjectDocument(db, String(req.params.id), String(req.params.docId));
   // A removal changes the documents QC judged, like an upload does — re-drive the chain so its
@@ -4054,11 +4248,22 @@ app.post("/api/batch-import/job-drop/preview", asyncHandler(async (req, res) => 
 }));
 app.post("/api/batch-import/job-drop/start", asyncHandler(async (req, res) => {
   const { startDrop } = await import("./bulkJobDrop");
-  res.status(201).json(startDrop(db, requestScope(db, req), req.body || {}, currentUser(db, req)?.email || "operator"));
+  // The dropper owns the drop's jobs (#432, owner 2026-12-03): signed in, the person who starts it
+  // is each new job's assignee unless the drop screen says "nobody" (assignTo) or names a colleague.
+  // An API key or sign-in off has no person: nobody is assigned.
+  const signedIn = AUTH_ENABLED ? currentUser(db, req) : null;
+  res.status(201).json(startDrop(db, requestScope(db, req), req.body || {}, signedIn?.email || "operator",
+    (orgId) => resolveDropAssignee(db, orgId, signedIn, (req.body || {}).assignTo)));
 }));
 app.get("/api/batch-import/job-drops", asyncHandler(async (req, res) => {
   const { listBulkDrops } = await import("./bulkJobDrop");
   res.json(listBulkDrops(db, reqOrgFilter(db, req)));
+}));
+// THE DOOR'S QUESTION, ANSWERED (#484): "this file is the plan set" for one folder of a drop. The
+// folder is looked up among the caller's own org's folder jobs (another org's drop is a 404).
+app.post("/api/batch-import/job-drop/plan-set", asyncHandler(async (req, res) => {
+  const { nameDropPlanSet } = await import("./bulkJobDrop");
+  res.json(nameDropPlanSet(db, requestScope(db, req), req.body || {}, staffActorName(req, undefined, "dashboard")));
 }));
 
 // Check folder scan job status + get full result. SCOPED to the caller's org: a folder_scan
@@ -4678,7 +4883,8 @@ app.post("/api/projects/:id/prepare-submission", (req, res) => {
         // A FEE STOP (#576): the payment sentence (amount, portal, pay there) — never MFA wording.
         sseBroadcast({ type: "run_paused", projectId, message: run.errorMessage || "Payment needed on the portal. Pay there, then press We paid the portal on the track.", data: { pauseReason: "fee_payment" } });
       } else if (run.pauseReason === "mfa_captcha") {
-        sseBroadcast({ type: "run_paused", projectId, message: "Portal requires attention — MFA or CAPTCHA detected. Complete it in the browser, then resume.", data: { pauseReason: run.pauseReason } });
+        // There is no Resume button. The pause can come after a draft exists, so: check the portal first.
+        sseBroadcast({ type: "run_paused", projectId, message: `Portal paused: ${pauseReasonLabel(run.pauseReason)}. Complete it in the open browser; check the portal for a draft before staging again.`, data: { pauseReason: run.pauseReason } });
       } else if (run.status === "failed") {
         const why = run.errorMessage || "see the run log on the project for details";
         sseBroadcast({ type: "run_failed", projectId, message: `Portal run failed: ${why}` });
@@ -4786,7 +4992,8 @@ app.post("/api/projects/:id/human-verify", (req, res) => {
     action: action as "approve" | "edit" | "reject",
     fieldValue: req.body?.fieldValue,
     notes: req.body?.notes,
-    verifiedBy: staffActorName(req, undefined, "dashboard"),
+    // No fallback label: an unnamed click is not a person's check (#421; humanVerify audits it as "dashboard").
+    verifiedBy: staffActorName(req, undefined, ""),
   });
   maybeResumeAutopilot(db, String(req.params.id), "a human review item was verified"); // may unblock QC
   // humanVerify re-runs QC, so a verified item can carry a project to qc_passed. /qc already
@@ -5265,7 +5472,10 @@ app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
     err instanceof HttpError
       ? err
       : bodyParserStatus === 413 || bodyParserType === "entity.too.large"
-        ? new HttpError(413, `Upload is too large. For a big .zip of project PDFs, raise BATCH_ZIP_LIMIT in your .env (default 2gb) or unzip it locally and use the "Scan Folder" path instead. For a big .mbox file, paste its full local path and click Import Path.`)
+        // A client's page (/api/public/*) gets client words; the .env advice is for the operator.
+        ? new HttpError(413, /^\/api\/public\//i.test(req.path)
+          ? "That file is too large to send here. Send a smaller PDF or photo."
+          : `Upload is too large. For a big .zip of project PDFs, raise BATCH_ZIP_LIMIT in your .env (default 2gb) or unzip it locally and use the "Scan Folder" path instead. For a big .mbox file, paste its full local path and click Import Path.`)
         : new HttpError(bodyParserStatus && bodyParserStatus >= 400 && bodyParserStatus < 600 ? bodyParserStatus : 500, err instanceof Error ? err.message : "Unknown error.");
   // 5xx are real bugs — print a copy-pasteable block. 4xx are client errors — one line.
   // A tokenized public path logs with its token masked; a client's onboarding answer (a refusal can
@@ -5278,6 +5488,13 @@ app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
   // limited", "rejected the API key") reaches the dashboard as written; the generic line stands in
   // only when no safe message exists (an uncaught Error's message may carry a path or a stack).
   const operatorFacing = err instanceof HttpError && httpError.details?.operatorFacing === true;
+  // A link opened IN A BROWSER that leads nowhere (a mistyped page, an old reviewer-report link)
+  // gets a branded page, not raw JSON. API callers keep the JSON body.
+  if (httpError.status === 404 && req.method === "GET" && (!/^\/api\//i.test(req.path) || /^\/api\/public\/review\//i.test(req.path))
+    && req.accepts(["json", "html"]) === "html") {
+    res.status(404).type("html").send(notFoundPageHtml(/^\/api\/public\/review\//i.test(req.path)));
+    return;
+  }
   res.status(httpError.status).json({
     error: httpError.status >= 500 && !operatorFacing ? "Internal error. Details are in the server log." : httpError.message,
     details: httpError.details,

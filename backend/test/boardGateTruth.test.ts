@@ -56,7 +56,7 @@ const NAMES = [
   "GATE_ANSWER_TTL_MS", "gateStampFor", "boardStepFor", "compactGateAnswer", "rowNeedsGateAnswer", "rememberGateAnswer",
   "scheduleBoardRerender", "hydrateBoardGates",
   "boardAttention", "legacyBoardAttention", "nextStepFor", "NEXT_STEPS", "NEEDS_ME_PILLS", "needsMeCounts",
-  "BOARD_WHO_SHORT", "boardWhoHtml", "boardReviewCountChip", "BOARD_TRACK_WORD", "boardFiledHeldChips", "boardCardHtml",
+  "BOARD_WHO_SHORT", "boardWhoHtml", "boardReviewCountChip", "stepAgeDays", "stepAgeHtml", "BOARD_TRACK_WORD", "boardFiledHeldChips", "boardCardHtml",
   "STATUS_LABELS", "statusLabel", "PRE_STAGE_STATUSES", "statusBoxView", "currentNextStep", "NEXT_STEP_BUTTON_LABELS", "renderStatusBox",
   "qcVerdict", "qcCounts",
 ];
@@ -73,7 +73,7 @@ const load = (state: Record<string, unknown>, stubs: Record<string, unknown> = {
 const nemTrack = { track: "nem", filed: false, filedAt: null, done: false, latestRun: null, onPortal: false, stagedRun: null, gapFillMissing: [], feeDue: false, paymentDue: false };
 const facts = { projectId: "p", status: "ready_to_stage", stageDetail: "qc_passed", archived: false, ahj: "City of Tigard", utility: "PGE", operatorHold: null, openCorrections: [], jobInFlight: null, tracks: [nemTrack], reopenPause: null, qcRan: true, qcFails: [], qcReview: [], portalReadings: 0, approvedRunIds: [] };
 const listReady = compactNextStep(decideNextStep(facts as any));                     // list tier: no gate
-const fullBlocked = decideNextStep({ ...facts, gate: { decision: "blocked", blockers: [{ id: "permit-requirements", title: "PermitFlow reviewer and history check", nextAction: "Clear AHJ blocker callouts." }] }, reviewerBlockers: [] } as any);
+const fullBlocked = decideNextStep({ ...facts, gate: { decision: "blocked", blockers: [{ id: "permit-requirements", title: "Permit reviewer and history check", nextAction: "Clear AHJ blocker callouts." }] }, reviewerBlockers: [] } as any);
 const fullReady = decideNextStep({ ...facts, gate: { decision: "ready_to_stage", blockers: [] }, reviewerBlockers: [] } as any);
 check("SETUP: the list tier's answer is ready_to_stage, unchecked, and the server says the gate can overrule it",
   listReady.key === "ready_to_stage" && listReady.gateChecked === false && listReady.gateCanOverrule === true, JSON.stringify(listReady));

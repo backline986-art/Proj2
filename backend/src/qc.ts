@@ -1,4 +1,6 @@
 import type { AppDb } from "./db";
+import { BILL_FIELDS, billFieldReadOnPlan, billFieldStanding, customerBillOnFile, isBillField, waitingOnBillMessage, type BillFieldStanding } from "./billFields";
+import { implausibleOutputAmps, PLAUSIBLE_OUTPUT_AMPS } from "../../shared/src/outputAmps";
 import { officialSourceWords, sourceHostOf } from "../../shared/src/officialSource";
 import { cecListing, cecTableCount, inverterSettingsByStandingAnswer, jobInverterForCec, jobInverterUl1741Sb, type CecUl1741SbAnswer } from "./cecEquipment";
 import { evaluateBaselineRules } from "./baselineRules";
@@ -11,10 +13,14 @@ import { id } from "./ids";
 import { parseJson } from "./json";
 import { fieldAliases, parserField } from "./normalize";
 import { logger } from "./logger";
-import { documentInventory, owedMissingDocuments, requiredListCheck, sheetContentGaps } from "./requiredDocuments";
-import { startedAtLabel } from "./formAcquisitionPlan";
+import { PARSE_WITHHELD_ISSUE_TYPE } from "./parseReview";
+import { syncWithheldReadingItems } from "./withheldReadings";
+import { documentInventory, keelixFormGapWords, owedMissingDocuments, requiredListCheck, sheetContentGaps } from "./requiredDocuments";
+import { formDeadLinks, startedAtLabel } from "./formAcquisitionPlan";
 import { planSetTextForProject, shippedPlanSetOutlinedPages } from "./projectDocuments";
+import { scorePage } from "./docSplitter";
 import { capturedDisconnectPart, planTextNamesAcDisconnect } from "./acDisconnectIntake";
+import { interconnectionKind, isTapInterconnection, pvOcpdDescription, readPvOutputOcpd, type InterconnectionKind, type PvOcpdReading } from "./pvOutputOcpd";
 import { planSetImageDisconnectRead } from "./planSetImageReads";
 import { outlinedPagesMissingSheetNote, outlinedPagesReport } from "./outlinedTextPages";
 import { nowIso } from "./time";
@@ -35,6 +41,7 @@ import { isPlaceholderBatteryModel } from "../../shared/src/batteryControls";
 import type { JobScope } from "../../shared/src/types";
 import { COMMERCIAL_HOLD_LABEL, PROBABLY_COMMERCIAL_LABEL } from "../../shared/src/projectClass";
 import { projectClassStatusFor } from "./projectClassHold";
+import { todoRowFor } from "./checkPolicy";
 
 // Look up whether the AHJ for this project uses a portal platform that requires
 // individual sheets to be split and uploaded separately (e.g. ProjectDox, EnerGov).
@@ -223,7 +230,8 @@ function permitPathStandardReview(ctx: QcContext): boolean {
 // runs. Once a bill or meter photo IS on file and the value is still missing, it is a real
 // failure again: something read the document and could not find it.
 export const WAITING_ON_BILL_ISSUE_TYPE = "Waiting on the customer's utility bill";
-const BILL_FIELDS = new Set(["accountNumber", "meterNumber"]);
+// The fields, the bill-on-file reader and the one standing predicate live in billFields.ts (#511), so
+// the reviewer and the submit gate answer the same question QC does.
 
 // AN AHJ NAME ONE LETTER OFF THE ADDRESS CITY IS A QUESTION, NOT A PASS (intake test 2026-09-29:
 // "AHJ: CITY OF SMONROE" for an address in Monroe, OR reached ready_to_stage and a lookup was
@@ -236,32 +244,119 @@ const BILL_FIELDS = new Set(["accountNumber", "meterNumber"]);
 // gate holds — no new gate. The predicate and the KB exclusion live in ahjNearMiss.ts.
 export { AHJ_NEAR_MISS_ISSUE_TYPE };
 
-/** A utility bill or a meter photo is on file for this project. */
-export function customerBillOnFile(db: AppDb, projectId: string): boolean {
-  try {
-    const row = db.get<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM project_documents WHERE project_id = ? AND doc_type IN ('utility_bill', 'meter_photo')",
-      [projectId],
-    );
-    return Number(row?.n ?? 0) > 0;
-  } catch {
-    // No documents table: nothing is on file, which is the wait.
-    return false;
-  }
+/** A utility bill or a meter photo is on file for this project (billFields.ts, the one reader). */
+export { customerBillOnFile };
+
+/** The bill field's standing through the one predicate (billFields.billFieldStanding). */
+function billStanding(check: Check, value: string, ctx: QcContext): BillFieldStanding | null {
+  if (!isBillField(check.fieldName)) return null;
+  return billFieldStanding({
+    value,
+    billOnFile: value ? undefined : customerBillOnFile(ctx.db, ctx.projectId),
+    readOnPlan: billFieldReadOnPlan(ctx.payload as Record<string, unknown>, check.fieldName),
+  });
 }
 
-function waitingOnBillMessage(check: Check): string {
-  const what = check.fieldName === "meterNumber" ? "meter number (on the bill, or read off a meter photo)" : "account number";
-  return `Waiting on the customer's utility bill — the ${what} is read from it, never typed from memory. `
-    + "Upload the bill (or send the customer an intake request). Only the interconnection (NEM) application needs it; the permit side proceeds meanwhile.";
+// THE PV OUTPUT OCPD ROW SPEAKS THE INTERCONNECTION'S LANGUAGE (#415). The field is "the PV output
+// overcurrent device": a backfed breaker on a load-side connection, the PV disconnect's fuses on a
+// supply-side or feeder tap. The 120% busbar rule is a load-side rule, so a tap's message never cites
+// it (12-job re-run, 2026-12-02: taps blocked on "Enter the backfed PV breaker", citing 120%). The
+// method is the job's own recorded one (pvOutputOcpd.interconnectionKind, the classifier the reviewer
+// uses for supply side).
+function pvOcpdMessage(kind: InterconnectionKind): string {
+  if (isTapInterconnection(kind)) {
+    const tap = kind === "feeder-tap" ? "feeder tap" : "supply-side (line-side) tap";
+    return `Enter the PV output overcurrent device in amps (e.g. 40). On this ${tap} there is no backfed breaker: it is the fuse rating in the PV disconnect (e.g. 40 A fuses in a 60 A fusible disconnect), read off the SLD. It must be at least 1.25 × the inverter output current. The 120% busbar rule does not apply to a tap.`;
+  }
+  if (kind === "load-side") return "Enter the backfed PV breaker / OCPD size in amps (e.g. 40). Read it off the SLD — it must be ≥ 1.25 × the inverter output current and pass the 120% rule.";
+  return "Enter the PV output overcurrent device in amps (e.g. 40): the backfed PV breaker on a load-side connection, or the fuse rating in the PV disconnect on a supply-side / feeder tap. It must be at least 1.25 × the inverter output current; a load-side breaker must also pass the 120% busbar rule.";
+}
+
+/** The sheets state the device but the field is empty: still a blocker, naming the value to enter. */
+function pvOcpdStatedMessage(read: PvOcpdReading, kind: InterconnectionKind): string {
+  const what = read.device === "fuse" ? `${read.amps} A fuses in the PV disconnect` : `a ${read.amps} A PV breaker`;
+  const where = read.page != null ? ` (page ${read.page}: "${read.excerpt}")` : ` ("${read.excerpt}")`;
+  const tap = isTapInterconnection(kind) ? ` On a ${kind === "feeder-tap" ? "feeder" : "supply-side"} tap those fuses are the overcurrent device; there is no backfed breaker and the 120% busbar rule does not apply.` : "";
+  return `The plan set states the PV output overcurrent device as ${what}${where}.${tap} Enter ${read.amps} in PV breaker/OCPD to confirm it.`;
+}
+
+/** The job's recorded interconnection method, classified. */
+function interconnectionKindOf(payload: ParserPayload): InterconnectionKind {
+  return interconnectionKind(parserField(payload, "interconnectionMethod") || clean(payload.interconnectionMethod));
+}
+
+/** A value on file that is still no value: zero where a quantity must be above zero, a storage mode
+ *  that classifies as none, a placeholder battery model. */
+function valueUnusable(check: Check, value: string, payload: ParserPayload): boolean {
+  if (check.positiveNumber && !(Number.parseFloat(value.replace(/[^0-9.-]/g, "")) > 0)) return true;
+  if (check.storageMode && !storageOperatingMode(payload)) return true;
+  if (check.batteryModel && isPlaceholderBatteryModel(value)) return true;
+  return false;
+}
+
+// ── #510 S1: KEELIX'S OWN DATA GAPS ARE STAFF TO-DOS, NEVER A QC FAIL ────────────────────────────
+// The check-policy table (backend/data/reference-check-policy.json) names the critical field rows
+// `data-gap` (rule R2): a missing homeowner name, module make or PV breaker is an input a FORM needs,
+// not a reason a city returns the plans. A strictness run on 27 plan sets the agencies approved found
+// these rows failing QC — and so holding every filing — on 25 of 27. Now such a row is written as a
+// WARNING and files an advisory review item (repository.isCriticalReviewItem); the input is held
+// where it is used instead: the Stage of the track whose form needs it refuses while it is missing
+// (repository.missingFormInputsFor), and Approve & auto-submit refuses until a person enters or
+// confirms it (the approval sheet's to-dos). QC still passes before review (#418): with only data
+// gaps open, QC passes and the plan review runs.
+
+/** Every QC field row (PV, storage, existing system), by field name. */
+const ALL_FIELD_CHECKS: readonly Check[] = [...criticalChecks, ...storageChecks, ...storageAdditionChecks];
+
+/** Is this QC rule one of Keelix's own data gaps (policy kind data-gap)? */
+export function isDataGapRule(ruleId: string): boolean {
+  return todoRowFor(ruleId)?.kind === "data-gap";
+}
+
+/** A pending review item on this field was filed by a data-gap QC row: advisory, never a gate hold.
+ *  Read at call time (repository.isCriticalReviewItem), so no import order can leave it unset. */
+export function isDataGapReviewField(fieldName: string): boolean {
+  return ALL_FIELD_CHECKS.some((c) => c.fieldName === fieldName && isDataGapRule(c.ruleId));
+}
+
+/** The QC field rows, for the to-do list: field, rule id and the row's own name. */
+export function qcFieldRules(): Array<{ fieldName: string; ruleId: string; ruleName: string }> {
+  return ALL_FIELD_CHECKS.map((c) => ({ fieldName: c.fieldName, ruleId: c.ruleId, ruleName: c.ruleName }));
+}
+
+/** THE SAME ANSWER QC GIVES: is this data-gap field still no value on this snapshot (empty, or a value
+ *  that is no value — valueUnusable)? A to-do in this state is never confirmable by a tick: a person
+ *  enters the value. */
+export function dataGapFieldMissing(ruleId: string, payload: ParserPayload): boolean {
+  const check = ALL_FIELD_CHECKS.find((c) => c.ruleId === ruleId);
+  if (!check) return false;
+  const aliases = check.aliases ?? fieldAliases[check.fieldName] ?? [check.fieldName];
+  const value = aliases.map((alias) => clean(payload[alias])).find(Boolean) || parserField(payload, check.fieldName);
+  return !value || valueUnusable(check, value, payload);
+}
+
+/** The value a QC row reads: the first of its aliases that holds one, else the parser field. */
+function checkValue(check: Check, payload: ParserPayload): string {
+  const aliases = check.aliases ?? fieldAliases[check.fieldName] ?? [check.fieldName];
+  return aliases.map((alias) => clean(payload[alias])).find(Boolean) || parserField(payload, check.fieldName);
+}
+
+/** AN OUTPUT CURRENT NO RESIDENTIAL INVERTER PUTS OUT IS QUESTIONED (#424, shared/outputAmps): the amps
+ *  above PLAUSIBLE_OUTPUT_AMPS, on the PV inverter-output row only. null = plausible (or no value). */
+function implausibleInverterOutput(check: Check, payload: ParserPayload): number | null {
+  return check.ruleId === "critical.inverter_output" ? implausibleOutputAmps(checkValue(check, payload)) : null;
+}
+
+/** The question, in words: never a refusal, and the value is not changed. */
+function implausibleOutputMessage(amps: number): string {
+  return `The inverter output current on file reads ${amps} A, more than any residential inverter puts out (${PLAUSIBLE_OUTPUT_AMPS} A). It may be the watt rating. Confirm the rated output current in amps from the datasheet, or correct it. Nothing was changed.`;
 }
 
 function statusFor(check: Check, ctx: QcContext): QcStatus {
   const { db, ahj, state, payload } = ctx;
-  const aliases = check.aliases ?? fieldAliases[check.fieldName] ?? [check.fieldName];
-  const value = aliases.map((alias) => clean(payload[alias])).find(Boolean) || parserField(payload, check.fieldName);
+  const value = checkValue(check, payload);
   if (!check.required) return "pass";
-  if (BILL_FIELDS.has(check.fieldName) && !value && !customerBillOnFile(db, ctx.projectId)) return "warning";
+  if (billStanding(check, value, ctx)?.state === "waiting_on_bill") return "warning";
 
   if (check.fieldName === "splitPages") {
     // Only require human review when the AHJ's portal platform needs individual
@@ -314,9 +409,9 @@ function statusFor(check: Check, ctx: QcContext): QcStatus {
   if (check.fieldName === "ahj" && value && ctx.ahjNearMiss) return "warning";
 
   if (!value) return check.severity === "warning" ? "warning" : "fail";
-  if (check.positiveNumber && !(Number.parseFloat(value.replace(/[^0-9.-]/g, "")) > 0)) return "fail";
-  if (check.storageMode && !storageOperatingMode(payload)) return "fail";
-  if (check.batteryModel && isPlaceholderBatteryModel(value)) return "fail";
+  if (valueUnusable(check, value, payload)) return "fail";
+  // On file, but more amps than any residential inverter: asked, never failed (it may be watts, #424).
+  if (implausibleInverterOutput(check, payload) != null) return "warning";
   if (check.fieldName === "locates") {
     if (/not run|waiting/i.test(value)) return "warning";
     // Roof mount with no excavation — locates are not applicable.
@@ -431,32 +526,54 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
     } catch { /* advisory: a missing column on an old schema never breaks QC (and never drops a track) */ }
 
     for (const check of checksForScope(scope.scope)) {
-      const qcStatus = statusFor(check, ctx);
+      // #510 S1: the row's own verdict, and what QC records. A data-gap row that would fail is written
+      // as a WARNING (a staff to-do, never a QC fail); `raw` still drives the review item's re-open
+      // and the PV OCPD reading, so a still-missing value stays in front of a person.
+      const raw = statusFor(check, ctx);
+      const qcStatus: QcStatus = raw === "fail" && isDataGapRule(check.ruleId) ? "warning" : raw;
+      // THE PV OUTPUT OCPD (#415): the row's words follow the interconnection method. A job parsed
+      // before the intake read (pvOutputOcpd.supplementPvOutputOcpd) whose sheets STATE the device stays
+      // a BLOCKER — the field prints on application documents and AHJ forms, so an empty one must not
+      // pass (Helm's review of #469) — but its message names the stated value, so one entry fills it.
+      const pvKind = check.ruleId === "critical.pv_breaker" ? interconnectionKindOf(payload) : null;
+      let pvStated: PvOcpdReading | null = null;
+      if (pvKind && raw === "fail") {
+        let sheets = clean(payload.planSetExtractedText);
+        if (!sheets) { try { sheets = planSetTextForProject(db, projectId); } catch { sheets = ""; } }
+        pvStated = readPvOutputOcpd(sheets, pvKind);
+      }
       if (qcStatus === "fail") failCount += 1;
       if (qcStatus === "fail" && !BILL_FIELDS.has(check.fieldName) && !priorFails.has(check.ruleId)) newFailsOutsideBill += 1;
       if (qcStatus === "warning") warningCount += 1;
 
-      const waitingOnBill = qcStatus === "warning" && check.severity === "blocker" && BILL_FIELDS.has(check.fieldName);
+      const standing = raw === "warning" && check.severity === "blocker" ? billStanding(check, "", ctx) : null;
+      const waitingOnBill = standing?.state === "waiting_on_bill";
       // critical.ahj warning = the near-miss question (statusFor returns "warning" for ahj on nothing else).
-      const ahjNearMiss = check.fieldName === "ahj" && qcStatus === "warning" ? ctx.ahjNearMiss : null;
+      const ahjNearMiss = check.fieldName === "ahj" && raw === "warning" ? ctx.ahjNearMiss : null;
+      // critical.inverter_output warning = the implausible-amps question (#424).
+      const ampsQuestion = raw === "warning" ? implausibleInverterOutput(check, payload) : null;
       const message = qcStatus === "pass"
         ? (check.fieldName === "permitPath" && permitPathStandardReview(ctx)
           ? "Permit path: standard structural review — this jurisdiction files one building application, so there is no path choice to confirm."
-          : `${check.ruleName} present.`)
-        : waitingOnBill ? waitingOnBillMessage(check)
+          : pvKind && isTapInterconnection(pvKind) ? `PV output overcurrent device present (${pvOcpdDescription(pvKind)}).`
+            : `${check.ruleName} present.`)
+        : standing?.state === "waiting_on_bill" && isBillField(check.fieldName) ? waitingOnBillMessage(check.fieldName, standing.readOnPlan)
           : ahjNearMiss ? ahjNearMissMessage(ctx.ahj, ctx.city, ctx.state, ahjNearMiss)
-            : check.message;
+          : ampsQuestion != null ? implausibleOutputMessage(ampsQuestion)
+            : pvStated && pvKind ? pvOcpdStatedMessage(pvStated, pvKind)
+              : pvKind ? pvOcpdMessage(pvKind)
+                : check.message;
       db.run(
         `INSERT INTO qc_results (id, project_id, qc_status, rule_id, rule_name, message, severity, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id(), projectId, qcStatus, check.ruleId, check.ruleName, message, waitingOnBill || ahjNearMiss ? "warning" : check.severity, createdAt],
+        [id(), projectId, qcStatus, check.ruleId, check.ruleName, message, waitingOnBill || ahjNearMiss || ampsQuestion != null || qcStatus !== raw ? "warning" : check.severity, createdAt],
       );
 
       if (BILL_FIELDS.has(check.fieldName) && qcStatus !== "pass") {
         // The review item says which it is NOW: a wait (advisory — the gate does not count it as
         // pending critical work) or, once a bill is on file, the ordinary blocker.
         const issueType = waitingOnBill ? WAITING_ON_BILL_ISSUE_TYPE : check.ruleName;
-        ensureReviewItem(db, projectId, check.fieldName, issueType, parserField(payload, check.fieldName), message, qcStatus === "fail");
+        ensureReviewItem(db, projectId, check.fieldName, issueType, parserField(payload, check.fieldName), message, raw === "fail");
         db.run(
           "UPDATE human_review_items SET issue_type = ?, notes = ?, updated_at = ? WHERE project_id = ? AND field_name = ? AND status = 'pending'",
           [issueType, message, nowIso(), projectId, check.fieldName],
@@ -493,7 +610,7 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
         // Re-open a still-failing BLOCKER (qcStatus "fail") even if it was previously
         // resolved — otherwise an approval that didn't populate the field leaves QC
         // failing with no item to fix (a silent trap). Warnings are not re-opened.
-        ensureReviewItem(db, projectId, check.fieldName, check.ruleName, parserField(payload, check.fieldName), message, qcStatus === "fail");
+        ensureReviewItem(db, projectId, check.fieldName, check.ruleName, parserField(payload, check.fieldName), message, raw === "fail");
       } else {
         // A check that now passes (e.g. splitPages/permitPath no longer applicable
         // for this AHJ, or a value got filled) should clear any stale pending item
@@ -567,8 +684,46 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
           [id(), projectId, `${outlinedPagesReport(unreadPlanPages)} Read ${unreadPlanPages.length === 1 ? "that sheet" : "those sheets"} and check ${unreadPlanPages.length === 1 ? "its" : "their"} values by hand.`, createdAt],
         );
       }
-      for (const d of gateDocs.owed) {
+      // A FORM KEELIX FILLS ITSELF, SAID BY WHAT STAGE LACKS (#513; owner ruling 2026-12-02). A form
+      // Stage can produce now is not owed at all (filled/acquired at staging, said as a pass row
+      // below). A form still owed is a row someone must act on, said at QC on the day the plan set
+      // lands, naming the input: form downloads switched off on this server (Stage cannot fetch it, so
+      // staging will stop on it: turn them on or attach it), the permit path, or a blank. It counts
+      // in clientOwed like any owed file. The gate's own hold is unchanged (owedMissingDocuments).
+      //
+      // #580 (Helm triage 2026-12-05): A FORM KEELIX FILLS THAT STAGE CANNOT PRODUCE NOW is a to-do on
+      // the approval sheet, never a QC error and never a plan-review hold: missing it is a gap in
+      // Keelix's paperwork, not a defect in the plan set (the accuracy re-score found the three forms
+      // holding 28 of 36 held plan sets the agencies approved first time). It is still said here, as a
+      // warning on the day the plan set lands, naming why and what a person does, in the sheet's own
+      // words (keelixFormGapWords). Approve & auto-submit refuses while it is open, and Stage still
+      // stops and names it after its own fill. A form type the policy table does not put in the to-do
+      // lane is said as before, and a file a person supplies (`owed`) is unchanged.
+      const formDeadLinkUrls = gateDocs.keelixForms.length ? formDeadLinks(db, qcProject) : [];
+      for (const d of [...gateDocs.owed, ...gateDocs.keelixForms]) {
+        const hold = gateDocs.formHolds.get(d);
         warningCount += 1;
+        if (hold && todoRowFor(`docs.${d.docType}`)) {
+          const words = keelixFormGapWords(d, hold, formDeadLinkUrls);
+          db.run(
+            `INSERT INTO qc_results (id, project_id, qc_status, rule_id, rule_name, message, severity, created_at)
+             VALUES (?, ?, 'warning', ?, 'Required document', ?, 'warning', ?)`,
+            [id(), projectId, `docs.${d.docType}`,
+              `${d.label}${where}: a to-do on the approval sheet, not a plan-review hold. ${words.reason} ${String(d.why || "")} ${words.action} Approve & auto-submit refuses until it is resolved, and Stage stops and names it if it still cannot produce it.`.replace(/\s+/g, " ").trim(),
+              createdAt],
+          );
+          continue;
+        }
+        if (hold?.kind === "downloads_off") {
+          say("warning", "error", d.docType, d.label,
+            `Keelix fills this at staging, but form downloads are switched off on this server: turn them on or attach it${hold.sourceUrl ? ` (Stage downloads it from ${hold.sourceUrl})` : ""}. ${String(d.why || "")} Staging will refuse without it.`.replace(/\s+/g, " "));
+          continue;
+        }
+        if (hold) {
+          say("warning", "error", d.docType, d.label,
+            `Keelix fills this form at staging, but cannot yet. Missing: ${hold.input}. ${String(d.why || "")} Staging will refuse without it.`.trim());
+          continue;
+        }
         const unread = outlinedPagesMissingSheetNote(d.docType, unreadPlanPages);
         say("warning", "error", d.docType, d.label,
           `${String(d.why || "")}${unread ? ` The ${unread}.` : ""} Staging will refuse without it.`.trim());
@@ -590,6 +745,15 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
         );
       }
       for (const d of inv.missingAdvisory) {
+        // An application the AHJ takes only as portal answers: the staged run enters it (#513).
+        if (d.enteredInPortal) {
+          db.run(
+            `INSERT INTO qc_results (id, project_id, qc_status, rule_id, rule_name, message, severity, created_at)
+             VALUES (?, ?, 'pass', ?, 'Required document', ?, 'info', ?)`,
+            [id(), projectId, `docs.${d.docType}`, `${d.label}${where}: nothing to attach; the staged portal run enters its answers.`, createdAt],
+          );
+          continue;
+        }
         warningCount += 1;
         const unread = outlinedPagesMissingSheetNote(d.docType, unreadPlanPages);
         say("warning", "warning", d.docType, d.label, `${String(d.why || "")}${unread ? ` The ${unread}.` : ""}`.trim());
@@ -614,6 +778,10 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
       // attached; a missing item is named; an unknown list is said to be unknown — never
       // "every document ... is attached" on a list nobody has confirmed.
       const list = requiredListCheck(db, qcProject, inv);
+      // What is left for a person once staging's own steps are taken out (#513).
+      const portalEntered = inv.missingAdvisory.filter((d) => d.enteredInPortal);
+      const clientOwed = gateDocs.owed;
+      const clientAdvisory = inv.missingAdvisory.filter((d) => !d.enteredInPortal);
       const filledNote = gateDocs.filledAtStaging.length
         ? ` Filled at staging from a stored template: ${gateDocs.filledAtStaging.map((d) => d.label).join("; ")}.`
         : "";
@@ -623,7 +791,7 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
           `INSERT INTO qc_results (id, project_id, qc_status, rule_id, rule_name, message, severity, created_at)
            VALUES (?, ?, 'warning', 'docs.complete', 'Required documents', ?, 'warning', ?)`,
           [id(), projectId,
-            `The list of documents this filing needs${where} is not yet confirmed — no cited per-job process lookup and no shipped profile names it. ${!gateDocs.owed.length && !inv.missingAdvisory.length ? "The universal set (plan set, site plan, SLD, specs) is attached; " : ""}confirm the AHJ's own submittal list before staging.${filledNote}`,
+            `The list of documents this filing needs${where} is not yet confirmed — no cited per-job process lookup and no shipped profile names it. ${!clientOwed.length && !clientAdvisory.length ? "The universal set (plan set, site plan, SLD, specs) is attached; " : ""}confirm the AHJ's own submittal list before staging.${filledNote}`,
             createdAt],
         );
       }
@@ -632,7 +800,7 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
       // and fills) is not missing: QC already says so in its own pass row, so it is not counted again
       // here. Everything else stays as it was: an item no document slot can hold is still a warning
       // (a workers' comp affidavit is a real requirement Keelix cannot see, not a verified one).
-      const madeAtStaging = new Set([...gateDocs.filledAtStaging, ...gateDocs.acquiredAtStaging].map((d) => d.docType));
+      const madeAtStaging = new Set([...gateDocs.filledAtStaging, ...gateDocs.acquiredAtStaging, ...portalEntered].map((d) => d.docType));
       const listMissing = list.source === "unknown" ? [] : list.missing;
       const stagingMakes = listMissing.filter((m) => m.docTypes.some((t) => madeAtStaging.has(t)));
       const stillMissing = listMissing.filter((m) => !stagingMakes.includes(m));
@@ -656,7 +824,7 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
             `Every document on the required list${where} is attached or made at staging (list from ${list.sourceLabel}).${stagingNote}${filledNote}`,
             createdAt],
         );
-      } else if (!listMissing.length && !gateDocs.owed.length && !inv.missingAdvisory.length) {
+      } else if (!listMissing.length && !clientOwed.length && !clientAdvisory.length) {
         const applied = list.items.filter((i) => !i.skipped).length;
         db.run(
           `INSERT INTO qc_results (id, project_id, qc_status, rule_id, rule_name, message, severity, created_at)
@@ -747,8 +915,9 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
     // where the gate is clear (#134).
     let disconnectPartOnPlanSet = "";
     let planSetNamesAcDisconnect = false;
+    let planSetText = "";
+    try { planSetText = clean(payload.planSetExtractedText) || planSetTextForProject(db, projectId); } catch { planSetText = ""; }
     try {
-      const planSetText = clean(payload.planSetExtractedText) || planSetTextForProject(db, projectId);
       disconnectPartOnPlanSet = capturedDisconnectPart(payload as Record<string, unknown>, planSetText);
       // An image-only plan set has no text to name it: the server's own image read of the job's
       // stored plan set answers instead (planSetImageReads, the one reader the gate uses too, #135).
@@ -771,7 +940,7 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
          createdAt],
       );
     }
-    for (const baseline of evaluateBaselineRules(baselinePayload, codeCtx, eligibility, { requirements: utilityRequirements, reportUnresearched: true, scope: scope.scope, disconnectPartOnPlanSet, planSetNamesAcDisconnect, inverterUl1741SbOnCecList: ul1741Sb?.certified === true, inverterSettingsByStandingAnswer: inverterSettingsByStandingAnswer(ul1741Sb) }, { records: jurisdictionRecords })) {
+    for (const baseline of evaluateBaselineRules(baselinePayload, codeCtx, eligibility, { requirements: utilityRequirements, reportUnresearched: true, scope: scope.scope, disconnectPartOnPlanSet, planSetNamesAcDisconnect, inverterUl1741SbOnCecList: ul1741Sb?.certified === true, inverterSettingsByStandingAnswer: inverterSettingsByStandingAnswer(ul1741Sb) }, { records: jurisdictionRecords }, { planSetText, sheetsOnFile: sheetKindsOnFile(db, projectId, planSetText) })) {
       if (baseline.qcStatus === "fail") failCount += 1;
       if (baseline.qcStatus === "fail" && !priorFails.has(baseline.ruleId)) newFailsOutsideBill += 1;
       if (baseline.qcStatus === "warning") warningCount += 1;
@@ -926,6 +1095,14 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
     addAuditLog(db, projectId, "system", "qc gate", QC_STATUS_WRITTEN_ACTION, { from: currentStatus, to: nextStatus });
   });
 
+  // EVERY WITHHELD READING HAS AN ITEM THAT OFFERS IT (#413): a pending item QC filed above on the
+  // field takes the reader's value into its empty box; a withheld reading nothing else asks about gets
+  // an advisory item of its own, and one whose field has since been given a value is closed. After the
+  // verdict on purpose (these items never count toward it) and best-effort: it must never break QC.
+  try { syncWithheldReadingItems(db, projectId, payload); } catch (err) {
+    logger.warn("qc", "withheld-reading items not synced", { projectId, err: err instanceof Error ? err.message : String(err) });
+  }
+
   // THE FEE THIS FILING WILL COST, ASKED AT QC — the same day-the-plan-set-lands
   // moment the document demands above moved to. If the fee table cannot answer for
   // a track this project files, queue background research (a JOB, like
@@ -1004,9 +1181,12 @@ export function runQcForProject(db: AppDb, projectId: string, options: QcRunOpti
 // Auto-resolve a still-pending review item for a check that now passes. Only
 // touches 'pending' rows — an explicit human approve/edit/reject is left alone.
 function resolvePendingReviewItem(db: AppDb, projectId: string, fieldName: string): void {
+  // Never a withheld reading's own item (#413): that one is not this check's question. QC passing on
+  // the field (an alias answered it, or the row is optional) does not answer whether the reader's
+  // withheld value is right; withheldReadings.syncWithheldReadingItems closes it once the field holds one.
   db.run(
-    "UPDATE human_review_items SET status = 'approved', notes = 'Auto-resolved: QC check passed.', updated_at = ? WHERE project_id = ? AND field_name = ? AND status = 'pending'",
-    [nowIso(), projectId, fieldName],
+    "UPDATE human_review_items SET status = 'approved', notes = 'Auto-resolved: QC check passed.', updated_at = ? WHERE project_id = ? AND field_name = ? AND status = 'pending' AND issue_type != ?",
+    [nowIso(), projectId, fieldName, PARSE_WITHHELD_ISSUE_TYPE],
   );
 }
 
@@ -1022,20 +1202,30 @@ function ensureReviewItem(
   // Dedupe against ANY existing item for this field — not just pending ones.
   // If the coordinator already approved/edited/rejected this field, re-running
   // QC must NOT resurrect it as a new pending item (that trapped the submit gate).
-  const existing = db.get<{ id: string; status: string }>(
-    `SELECT id, status FROM human_review_items
+  // (The reader's withheld reading reaches this item's box after the verdict, from ONE writer:
+  // withheldReadings.syncWithheldReadingItems, #413.)
+  const existing = db.get<{ id: string; status: string; issue_type: string }>(
+    `SELECT id, status, issue_type FROM human_review_items
      WHERE project_id = ? AND field_name = ?
      LIMIT 1`,
     [projectId, fieldName],
   );
   if (existing) {
+    // A WITHHELD READING'S OWN ITEM GIVES WAY TO QC'S (#413). It is advisory and was filed because
+    // nothing else asked about the field; now this check does, so the row becomes this check's item
+    // (its type, its message, and with them its hold on the gate) and keeps the offer it carries.
+    // A dismissed one comes back only for a still-failing blocker, like any other resolved item.
+    const adopt = existing.issue_type === PARSE_WITHHELD_ISSUE_TYPE && (existing.status === "pending" || reopenIfResolved);
     // Exception: a BLOCKER that is STILL failing after being approved/edited/rejected
     // means the field is still empty — re-open it so it's fixable again instead of
     // silently trapping progress. (A rejected REQUIRED blocker would otherwise wedge
     // the whole project with no way to enter a value.) Re-opening also refreshes the
     // shown value to whatever is currently on file so a saved-but-still-failing entry
     // isn't blanked. Warnings are never churned — rejecting a warning is a valid skip.
-    if (reopenIfResolved && existing.status !== "pending") {
+    const reopen = reopenIfResolved && existing.status !== "pending";
+    if (adopt) {
+      db.run("UPDATE human_review_items SET status = 'pending', issue_type = ?, parser_value = ?, notes = ?, updated_at = ? WHERE id = ?", [issueType, parserValue, notes, nowIso(), existing.id]);
+    } else if (reopen) {
       db.run("UPDATE human_review_items SET status = 'pending', parser_value = ?, notes = ?, updated_at = ? WHERE id = ?", [parserValue, notes, nowIso(), existing.id]);
     }
     return;
@@ -1048,4 +1238,25 @@ function ensureReviewItem(
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [id(), projectId, issueType, fieldName, parserValue, "", "", "pending", notes, ts, ts],
   );
+}
+
+/**
+ * The sheet kinds the job's stored documents show (#581), for the QC package checks: the doc types on
+ * file (an upload, or a part the splitter already cut), plus every kind the backend splitter's own page
+ * classifier (docSplitter.scorePage, the rule that cuts the package) files a page of the plan-set text
+ * as. The extracted text is one line per page (batchImport.extractPdfText). Reads only: nothing is cut
+ * or written here. A failed read is no evidence.
+ */
+function sheetKindsOnFile(db: AppDb, projectId: string, planSetText: string): string[] {
+  const kinds = new Set<string>();
+  try {
+    for (const row of db.query<{ doc_type: string }>("SELECT DISTINCT doc_type FROM project_documents WHERE project_id = ?", [projectId])) {
+      if (row.doc_type) kinds.add(String(row.doc_type));
+    }
+  } catch { /* no documents read */ }
+  for (const page of planSetText.split(/\n+/)) {
+    if (!page.trim()) continue;
+    try { for (const t of scorePage(page).docTypes) kinds.add(t); } catch { /* an unreadable page shows nothing */ }
+  }
+  return [...kinds];
 }

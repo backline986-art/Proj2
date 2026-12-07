@@ -1,7 +1,7 @@
 import type { AhjProcessProfile, CodeReference, ProjectRecord, ReviewerFinding, ReviewerFindingEvidence, ReviewerReport, StatePermitRule, UtilityApplicationRequirement, UtilityRequirementKey, UtilityRequirementList } from "../../shared/src/types";
 import { isCheckRecord } from "./checkRecords";
 import { looksLikeEmail } from "../../shared/src/emailAddress";
-import { evaluateDesignCodeFindings, mountKindForProject, isMlpeDesignForProject } from "./codeReviewRules";
+import { evaluateDesignCodeFindings, mountKindForProject, isMlpeDesignForProject, SPEC_SHEET_SOURCE } from "./codeReviewRules";
 import { pvWorksheetFindings, serviceRatingConsistencyFindings, type PvWorksheetGateInput } from "./pvWorksheetGate";
 import { extractRoofPlanDimensions, type DesignTextSource } from "./designCriteria";
 import { findAhjProcessProfile } from "./processProfiles";
@@ -11,18 +11,29 @@ import { evidenceForTopic, evidenceLines, fieldValue, requirementsForTopic, type
 import { nowIso } from "./time";
 import { hasMpuScope } from "./serviceScope";
 import { resolveValuation } from "./valuation";
-import { requirementForGate, requirementMayBlock, resolveUtilityRequirements } from "./utilityRequirements";
+import { requirementForGate, requirementHoldNote, requirementMayBlock, resolveUtilityRequirements } from "./utilityRequirements";
 import { describeImageDisconnectRead, type PlanSetImageDisconnectRead } from "./acDisconnectIntake";
 import { batteryStatus } from "../../shared/src/batteryControls";
 import { sourceHostOf } from "../../shared/src/officialSource";
-import { resolvePermitPath, resolveStampRequirement, hasStampedStructuralEvidence } from "./permitPath";
+import { resolvePermitPath, resolveStampRequirement, stampedEngineeringInPackage, type StampedEngineeringAnswer } from "./permitPath";
 import { evaluatePermitPrecedentFindings } from "./permitPrecedents";
+import { evaluateAgencyAskFindings } from "./agencyReviewAsks";
 import { citeStateSealRule, statePrescriptiveFindings } from "./stateRules";
+import { letterPlanSetFindings } from "./letterPlanSet";
 import type { EffectiveCodeContext } from "./codeProfiles";
 import type { ParcelJurisdictionReading } from "./parcelJurisdiction";
 import { inverterSettingsByStandingAnswer, type CecUl1741SbAnswer } from "./cecEquipment";
 import type { JobScope } from "../../shared/src/types";
 import { deriveJobScope, jobScopeLabel, scopeHasNewPv, storageFactGaps } from "./jobScope";
+import { billCrossCheckFindings } from "./billCrossChecks";
+import { interconnectionRuleFindings } from "./utilityInterconnectionRules";
+import { disconnectSitingFindings } from "./disconnectSiting";
+import { planSheets } from "./planAttachmentRead";
+import { interconnectionKind } from "./pvOutputOcpd";
+import { planSetConsistencyFindings } from "./planSetConsistencyChecks";
+import { sealCoverageFinding } from "./sealCoverage";
+import type { SealPageValue } from "./planSetImageReads";
+import { billFieldReadOnPlan, billFieldStanding, waitingOnBillMessage, waitingOnBillTitle, type BillFieldName } from "./billFields";
 
 function payload(project: ProjectRecord, key: string): string {
   return fieldValue(project, key);
@@ -116,6 +127,9 @@ export function buildReviewerReport(
     uploadedDocTypes?: string[];
     /** Per-document text for the design-criteria rules (one source per document). */
     documentTexts?: DesignTextSource[];
+    /** Each document's stored reading-order text (#351): read only by the electrical sizing and
+     *  wire-table readers, never by another rule or a prompt builder. */
+    layoutDocumentTexts?: DesignTextSource[];
     /** A filed state PV worksheet read by position + upload times (pvWorksheetGate). */
     pvWorksheet?: PvWorksheetGateInput;
     /** A named person's standing confirmation that a `structural` document is the engineer's
@@ -146,9 +160,30 @@ export function buildReviewerReport(
      *  draft 09, parcelJurisdiction.readParcelJurisdiction — the cache, read only). undefined = not
      *  read here: the profile's callout stands, worded "not checked". */
     parcelJurisdiction?: ParcelJurisdictionReading;
+    /** When the job's permit was FILED (timelineSamples.earliestSubmittedAt, permit track): the code
+     *  basis is judged on that day, not on the day the report is re-read (#512). Absent = not filed. */
+    filedAt?: string | null;
+    /** A utility bill or meter photo is on file (billFields.customerBillOnFile, the reader QC and the
+     *  gate use, #511). false = none: a missing account / meter number is a wait for the utility
+     *  filing (a note), not a blocker. undefined = not read here: an unknown is not reassurance, so a
+     *  missing one stays today's blocker (held on the utility filing only, gateScope). */
+    billOnFile?: boolean;
+    /** What the image read of THIS job's stored plan set saw in each page's seal block
+     *  (planSetImageReads.sealPageReads, #488). undefined / {} = no such read: nothing is said. */
+    sealPageReads?: Record<string, SealPageValue>;
+    /** Is any plan document on file for this job (projectDocuments.planDocumentUploaded, the
+     *  `plan-set-absent` gate row's own answer, #484)? false = none: nothing is reviewed, and the
+     *  report is the one line saying so (NO_PLAN_SET_LINE) with no findings. undefined = not read
+     *  here (the standalone gate, a rule test): an unknown never skips the review. */
+    planSetOnFile?: boolean;
   } = {},
 ): ReviewerReport {
   const profile = findAhjProcessProfile(project);
+  // NO PLAN SET ON FILE: NOTHING WAS REVIEWED, AND THE REPORT SAYS ONLY THAT (#484). A job whose
+  // only PDF was filed as something else still got two dozen findings worded as findings about the
+  // plans, all of them built from fields nobody read off a plan set. Every rule below reads the
+  // job's fields and the documents' text as the plans' own statement, so none of them runs.
+  if (opts.planSetOnFile === false) return notReviewedReport(project.id, profile);
   const findings: ReviewerFinding[] = [];
   // THE GATE READS #673'S ONE SCOPE (draft 06). A storage scope installs no new array: the roof,
   // fire-pathway, framing, attachment, rapid-shutdown and module findings do not run, and the
@@ -158,11 +193,14 @@ export function buildReviewerReport(
   const newArray = scopeHasNewPv(scope);
 
   const standalone = isStandaloneReviewSubject(project);
-  addCoreProjectFindings(project, findings, scope);
+  addCoreProjectFindings(project, findings, scope, opts.billOnFile);
   // Valuation, homeowner email/phone and company assignment feed the portal APPLICATION; the
   // standalone gate files nothing and its form has none of those fields.
   if (!standalone) addSubmittalDataFindings(project, findings);
-  findings.push(...evaluateDesignCodeFindings(project, profile, opts.codeContext, opts.uploadedDocTypes ?? [], opts.documentTexts ?? [], opts.structuralCertification ?? null, scope));
+  findings.push(...evaluateDesignCodeFindings(project, profile, opts.codeContext, opts.uploadedDocTypes ?? [], opts.documentTexts ?? [], opts.structuralCertification ?? null, scope, opts.filedAt ?? undefined, opts.layoutDocumentTexts ?? []));
+  // The engineer's letter against the plan set it is filed with (#447): plan date / revision, module
+  // count, racking / module brand, site address. Warnings only; an unread side raises nothing.
+  findings.push(...letterPlanSetFindings(project, opts.documentTexts ?? []));
   // The state's own cited rules (#595 PR2): refuse a prescriptive filing the rules send engineered,
   // name the reasons, and cite the state's seal rule on an out-of-state seal.
   if (opts.stateRules?.length) {
@@ -172,19 +210,46 @@ export function buildReviewerReport(
   // What issued permits in this AHJ already carried (#147): a callout on a reused product, a
   // warning — never a blocker — on a departure along a dimension the AHJ has corrected before.
   if (opts.codeContext) findings.push(...evaluatePermitPrecedentFindings(project, opts.codeContext));
+  // What this agency has asked earlier applications for, in its notices' review comments (#430):
+  // one callout of seeded candidates — never compared with the plan, never a warning or a blocker.
+  if (opts.codeContext) findings.push(...evaluateAgencyAskFindings(opts.codeContext));
   // Iowa City correction themes: the filed PV worksheet against the plan, and the one-line's
   // service ratings against the rest of the set (the package's own words, not parser notes).
   if (opts.pvWorksheet) findings.push(...pvWorksheetFindings(project, opts.pvWorksheet));
   findings.push(...serviceRatingConsistencyFindings(project, [String(project.parserSnapshot?.planSetExtractedText ?? ""), ...(opts.documentTexts ?? []).map((d) => d.text)].join("\n")));
   addPlanSetFindings(project, findings, newArray);
+  // The plan set's own address against the job's, and a resubmittal's revision marks (common rejections).
+  if (!standalone) findings.push(...planSetConsistencyFindings(project, [String(project.parserSnapshot?.planSetExtractedText ?? ""), ...(opts.documentTexts ?? []).map((d) => d.text)].join("\n")));
   // The AHJ's array-placement rules (roof pathways, setbacks) are about an array; a storage scope has none.
   if (newArray) addPlacementRuleFindings(project, opts.codeContext, findings, opts.documentTexts ?? []);
-  const utilityAliases = addUtilityFindings(project, findings,
-    opts.utilityRequirements === undefined ? resolveUtilityRequirements(null, project.state, project.utility) : opts.utilityRequirements,
-    opts.planSetImageDisconnectRead ?? null, opts.inverterUl1741Sb ?? null);
+  const utilityList = opts.utilityRequirements === undefined ? resolveUtilityRequirements(null, project.state, project.utility) : opts.utilityRequirements;
+  const utilityAliases = addUtilityFindings(project, findings, utilityList,
+    opts.planSetImageDisconnectRead ?? null, opts.inverterUl1741Sb ?? null, opts.billOnFile);
+  // The application against the customer's bill (account, meter, service address) and a third-party
+  // owner's details: the comparisons the approval sheet makes, said on the review too (billCrossChecks);
+  // then the utility's own interconnection rules (meter collar, line-side tap, disconnect distance, meter
+  // base, transformer, clearance, site photos, email verification), from its requirement record.
+  const packageText = [String(project.parserSnapshot?.planSetExtractedText ?? ""), ...(opts.documentTexts ?? []).map((d) => d.text)].join("\n");
+  if (!standalone) findings.push(...billCrossCheckFindings(project, packageText));
+  if (!standalone) findings.push(...interconnectionRuleFindings(project, utilityList, packageText, opts.uploadedDocTypes ?? []));
+  // Where the disconnects sit and every power source at the site (#491, #492): the designer's sheets
+  // (spec / data sheets left out), the gate's one interconnection predicate, the one battery predicate,
+  // and the utility's own disconnect words from its record (the standalone gate files with no utility).
+  findings.push(...disconnectSitingFindings({
+    sheets: planSheets(project, (opts.documentTexts ?? []).filter((d) => !SPEC_SHEET_SOURCE.test(d.label))),
+    supplySide: interconnectionKind([project.interconnectionMethod, (project.parserSnapshot as Record<string, unknown> | undefined)?.interco].map((v) => String(v ?? "")).join("\n")) === "supply-side",
+    battery: batteryStatus(project.parserSnapshot as Record<string, unknown> | undefined) === "yes",
+    utilityList: standalone ? null : utilityList,
+    utilityName: String(project.utility ?? ""),
+  }));
   addProfileFindings(project, profile, findings, opts.uploadedDocTypes ?? []);
+  // Seal coverage page by page (#488), from the stored image read of each page's seal block. An
+  // unread page is never an unsealed one; no read, no finding.
+  const sealFinding = sealCoverageFinding(opts.sealPageReads ?? {}, { stampRequired: resolvePermitPath(project).needsEngineeredDocs });
+  if (sealFinding) findings.push(sealFinding);
   addParcelJurisdictionFindings(project, profile, opts.parcelJurisdiction, findings);
-  addPermitPathFindings(project, findings);
+  addPermitPathFindings(project, findings,
+    stampedEngineeringInPackage(project, { uploadedDocTypes: opts.uploadedDocTypes ?? [], confirmation: opts.structuralCertification ?? null }));
   addInstallerCallouts(project, profile, findings);
 
   // Deduplicate findings. Two subsystems independently check the same topics with
@@ -324,15 +389,65 @@ export function buildReviewerReport(
       mustShowAhjPreviewWindow: true,
       finalSubmitButtonAloneIsEnough: false,
       requirements: [
-        "Show actual AHJ/utility portal final-review screen when a real adapter is running.",
-        "Show internal final review packet when using mock/manual staging.",
-        "Block final submit staging if blocker findings remain.",
-        "Human must compare final portal fields, uploaded files, fees, and acknowledgements before clicking submit.",
-        "Final AHJ preview: see the actual AHJ/utility final-review page (never only a submit button), compare every field and upload, then submit by hand.",
+        ...FINAL_SUBMIT_REQUIREMENTS,
         ...moved.map((f) => `${f.title}: ${f.message}`),
       ],
     },
   };
+}
+
+/** The one line a job with no plan document gets instead of a review (#484). */
+export const NO_PLAN_SET_LINE = "No plan set on file: nothing was reviewed.";
+
+const FINAL_SUBMIT_REQUIREMENTS = [
+  "Show actual AHJ/utility portal final-review screen when a real adapter is running.",
+  "Show internal final review packet when using mock/manual staging.",
+  "Block final submit staging if blocker findings remain.",
+  "Human must compare final portal fields, uploaded files, fees, and acknowledgements before clicking submit.",
+  "Final AHJ preview: see the actual AHJ/utility final-review page (never only a submit button), compare every field and upload, then submit by hand.",
+];
+
+/** The whole report of a job with no plan document on file: the one line, no findings. The
+ *  repository's chokepoint (buildReviewerReportFor) answers with it before reading anything else. */
+export function noPlanSetReviewerReport(project: ProjectRecord): ReviewerReport {
+  return notReviewedReport(project.id, findAhjProcessProfile(project));
+}
+
+function notReviewedReport(projectId: string, profile: AhjProcessProfile | null): ReviewerReport {
+  return {
+    projectId,
+    generatedAt: nowIso(),
+    matchedProcessProfile: profile,
+    findings: [],
+    installerCallouts: [],
+    notReviewed: { reason: "no_plan_set", message: NO_PLAN_SET_LINE },
+    finalSubmitGate: { mustShowAhjPreviewWindow: true, finalSubmitButtonAloneIsEnough: false, requirements: [...FINAL_SUBMIT_REQUIREMENTS] },
+  };
+}
+
+/**
+ * THE FINDINGS THAT HOLD, FOR EVERY READER THAT COUNTS BLOCKERS (#484). A report that reviewed nothing
+ * has no findings, and "no blockers" must never read as a clean gate: such a report answers with ONE
+ * hold, its own line, under the `plan-set-absent` id (the Stage precondition's own row, an outside
+ * row of the check policy: never lowered, never relaxed). Every other report answers with its
+ * blocker findings, exactly as the severity filter it replaced did.
+ */
+export function reviewerBlockerFindings(report: Pick<ReviewerReport, "findings" | "notReviewed">): ReviewerFinding[] {
+  const blockers = report.findings.filter((item) => item.severity === "blocker");
+  if (!report.notReviewed) return blockers;
+  return [...blockers, {
+    id: "plan-set-absent",
+    severity: "blocker",
+    category: "plan_set",
+    title: report.notReviewed.message,
+    message: "Upload the plan set (Documents), or say which file on the job is the plan set; the review runs once one is on file.",
+    cityFeedback: "",
+    designTeamAction: "",
+    evidenceNeeded: ["The plan set (PDF)"],
+    codeReferences: [],
+    installerCallout: false,
+    evidenceStatus: "missing",
+  }];
 }
 
 function maskIdentifier(value: string): string {
@@ -616,6 +731,15 @@ export function borrowedTopicEvidence(
   return { evidenceFound, evidenceStatus: evidenceStatusOut };
 }
 
+// Why a check record could not run, in the evidence label (#416, #349): "not found in the plan text"
+// when the input was searched for and not found (the sheets may still state it), never for a value
+// the parse read and withheld or a table the reader could not parse.
+const NOT_CHECKED_LABEL: Record<NonNullable<ReviewerFinding["notCheckedReason"]>, string> = {
+  not_on_plans: "Input not found in the plan text",
+  unconfirmed: "Input read, waiting for a person to confirm",
+  unreadable: "Input could not be read",
+};
+
 function attachEvidence(project: ProjectRecord, profile: AhjProcessProfile | null, finding: ReviewerFinding): ReviewerFinding {
   if (finding.evidenceFound?.length) return finding;
   // A CHECK RECORD (review-audit draft 07) is its own evidence: the recompute that passed, or the
@@ -627,7 +751,7 @@ function attachEvidence(project: ProjectRecord, profile: AhjProcessProfile | nul
       evidenceStatus: passed ? "verified" : "missing",
       evidenceFound: [{
         kind: passed ? "field_value" : "absence_check",
-        label: passed ? "Recomputed from the plan's own values" : "Input not on the plans",
+        label: passed ? "Recomputed from the plan's own values" : NOT_CHECKED_LABEL[finding.notCheckedReason ?? "not_on_plans"],
         source: "Rule engine",
         excerpt: finding.message,
         confidence: passed ? "high" : "low",
@@ -752,11 +876,12 @@ export function renderReviewerReportHtml(project: ProjectRecord, report: Reviewe
       <h1>AHJ Reviewer Gate</h1>
       <p class="meta">${esc(project.homeownerName || "Unnamed")} | ${esc(project.projectAddress || "No address")} | AHJ: ${esc(project.ahj || "Missing")} | Utility: ${esc(project.utility || "Missing")}</p>
       <div class="counts">
-        <span class="pill">${blockers.length} blocker(s)</span>
+        ${report.notReviewed ? `<span class="pill">Not reviewed</span>` : `<span class="pill">${blockers.length} blocker(s)</span>
         <span class="pill">${warnings.length} warning(s)</span>
-        <span class="pill">${report.installerCallouts.length} installer callout(s)</span>
+        <span class="pill">${report.installerCallouts.length} installer callout(s)</span>`}
         <span class="pill">Generated ${esc(new Date(report.generatedAt).toLocaleString())}</span>
       </div>
+      ${report.notReviewed ? `<p class="not-reviewed"><strong>${esc(report.notReviewed.message)}</strong></p>` : ""}
     </header>
     <section class="summary">
       <h2>Final Submit Gate</h2>
@@ -764,14 +889,14 @@ export function renderReviewerReportHtml(project: ProjectRecord, report: Reviewe
       <ul>${report.finalSubmitGate.requirements.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>
       <p class="meta">Matched process profile: ${report.matchedProcessProfile ? `${esc(report.matchedProcessProfile.state)} / ${esc(report.matchedProcessProfile.ahj)} / ${esc(report.matchedProcessProfile.submissionMethod)}` : "none"}</p>
     </section>
-    <section>
+    ${report.notReviewed ? "" : `<section>
       <h2>City-Style Correction Comments</h2>
       ${report.findings.filter((f) => !isCheckRecord(f)).map(renderFinding).join("")}
-    </section>
+    </section>`}
     ${report.findings.some(isCheckRecord) ? `
     <section class="summary">
       <h2>Checks Run</h2>
-      <p class="meta">What the measured rules checked: passed with the arithmetic, or not checked because an input is not on the plans. Display only; none of these is a correction.</p>
+      <p class="meta">What the measured rules checked: passed with the arithmetic, or not checked and why (an input not found in the plan text, read but waiting for a person, or found but not readable). Display only; none of these is a correction.</p>
       <ul>${report.findings.filter(isCheckRecord).map((f) => `<li><strong>${f.checkOutcome === "passed" ? "Passed" : "Not checked"} — ${esc(f.title)}:</strong> ${esc(f.message)}${f.ruleBasis ? ` <span>(${esc(f.ruleBasis.label)})</span>` : ""}</li>`).join("")}</ul>
     </section>` : ""}
     ${report.installerCallouts.length ? `
@@ -820,7 +945,40 @@ function addStandaloneCoreFindings(project: ProjectRecord, findings: ReviewerFin
   }
 }
 
-function addCoreProjectFindings(project: ProjectRecord, findings: ReviewerFinding[], scope: JobScope = "pv"): void {
+// THE ACCOUNT AND METER NUMBERS ARE THE UTILITY'S (#511). No agency holds a permit for either; only
+// the interconnection application asks. With no bill or meter photo on file a missing one is a NOTE
+// worded as the wait ("waiting on the bill", or "read on the plan, waiting on the bill to confirm"
+// when the parse read one and withheld it under rule 2) — the same standing QC's critical.account /
+// critical.meter rows and the gate's single-project-record check take, through the one predicate
+// (billFields.billFieldStanding). With a bill on file and the value still missing, the blocker stands,
+// held on the utility filing only (gateScope.criticalFieldHoldScope). No value is read or moved here.
+function billFieldFinding(project: ProjectRecord, id: "account" | "meter", field: BillFieldName, value: string | null, message: string, billOnFile: boolean | undefined): ReviewerFinding | null {
+  const readOnPlan = billFieldReadOnPlan(project.parserSnapshot as Record<string, unknown> | undefined, field);
+  const standing = billFieldStanding({ value, billOnFile, readOnPlan });
+  if (standing.state === "present") return null;
+  if (standing.state === "missing") return finding(`reviewer.core.${id}`, "blocker", "project_data", "Critical project field missing", message, true);
+  const label = field === "accountNumber" ? "Utility account" : "Meter number";
+  return finding(`reviewer.core.${id}`, "callout", "utility_nem", waitingOnBillTitle(field, standing.readOnPlan), waitingOnBillMessage(field, standing.readOnPlan), true, {
+    designTeamAction: "Nothing on the plan set. Upload the customer's utility bill (or a meter photo), or send the customer an intake request.",
+    evidenceNeeded: [field === "accountNumber" ? "Customer's utility bill" : "Customer's utility bill or a meter photo"],
+    evidenceStatus: "missing",
+    evidenceFound: [{
+      kind: "absence_check",
+      label: standing.readOnPlan ? `${label} — read on the plan and withheld; no bill on file` : `${label} — no bill or meter photo on file`,
+      source: "Project documents",
+      excerpt: standing.readOnPlan
+        ? "The parse read this number on the plan set and withheld it (rule 2): a plan's reading is never saved. It is taken from the customer's bill or a meter photo."
+        : "No utility bill or meter photo is on file for this job.",
+      confidence: "low",
+      pageHint: "",
+      screenshotPath: "",
+      verifier: "rule_engine",
+      note: "A wait for the interconnection (NEM) application only; the permit side is not held by it.",
+    }],
+  });
+}
+
+function addCoreProjectFindings(project: ProjectRecord, findings: ReviewerFinding[], scope: JobScope = "pv", billOnFile?: boolean): void {
   if (isStandaloneReviewSubject(project)) { addStandaloneCoreFindings(project, findings); return; }
   const newArray = scopeHasNewPv(scope);
   const batteryKw = Number.parseFloat(payload(project, "batteryOutputKw").replace(/[^0-9.-]/g, ""));
@@ -838,6 +996,11 @@ function addCoreProjectFindings(project: ProjectRecord, findings: ReviewerFindin
     ["interconnection", project.interconnectionMethod, "Interconnection method missing."],
   ];
   for (const [id, value, message] of required) {
+    if (id === "account" || id === "meter") {
+      const bill = billFieldFinding(project, id, id === "account" ? "accountNumber" : "meterNumber", value == null ? null : String(value), message, billOnFile);
+      if (bill) findings.push(bill);
+      continue;
+    }
     if (value == null || value === "") findings.push(finding(`reviewer.core.${id}`, "blocker", "project_data", "Critical project field missing", message, true));
   }
   // THE STORAGE FACTS, REQUIRED (#673's list, jobScope.storageFactGaps — the same facts QC's storage
@@ -1170,6 +1333,17 @@ const REQUIREMENT_WORDS: Record<UtilityRequirementKey, RequirementWords> = {
   owner_signature: genericWords("owner signature"),
   module_spec: genericWords("module spec sheet"),
   inverter_spec: genericWords("inverter spec sheet"),
+  // Not read by this list (no evidence topic): site photos and the interconnection rules are checked by
+  // utilityInterconnectionRules.ts. Worded here for the record's completeness.
+  site_photos: genericWords("site / equipment photos"),
+  meter_collar: genericWords("meter collar rule"),
+  line_side_tap: genericWords("line-side tap rule"),
+  ringless_meter_base: genericWords("ringless meter base rule"),
+  disconnect_distance_ft: genericWords("disconnect distance rule"),
+  transformer_review_kw: genericWords("transformer review rule"),
+  meter_clearance_in: genericWords("meter clearance rule"),
+  homeowner_email_verification: genericWords("homeowner email verification"),
+  placard_wording: genericWords("placard wording rule"),
 };
 
 /** The item's citation as the finding shows it — only when its row quotes the source (an uncited item
@@ -1206,7 +1380,13 @@ export function requirementFindingId(item: Pick<UtilityApplicationRequirement, "
  * bar). No list on file = one callout that the utility side was not reviewed, never silence. A storage
  * item is asked only on a job with a battery. Returns each finding's dedupe family (id -> alias).
  */
-function addUtilityFindings(project: ProjectRecord, findings: ReviewerFinding[], list: UtilityRequirementList | null, imageDisconnectRead: PlanSetImageDisconnectRead | null = null, inverterUl1741Sb: CecUl1741SbAnswer | null = null): Map<string, string> {
+// The utility item that asks for the same bill field the core finding does (its dedupe twin, #511).
+const BILL_ITEM_FIELD: Partial<Record<UtilityRequirementKey, BillFieldName>> = {
+  account_verification: "accountNumber",
+  meter_photo: "meterNumber",
+};
+
+function addUtilityFindings(project: ProjectRecord, findings: ReviewerFinding[], list: UtilityRequirementList | null, imageDisconnectRead: PlanSetImageDisconnectRead | null = null, inverterUl1741Sb: CecUl1741SbAnswer | null = null, billOnFile?: boolean): Map<string, string> {
   const aliases = new Map<string, string>();
   const utilityName = String(project.utility ?? "").trim();
   if (list && list.requirements.length) {
@@ -1222,6 +1402,12 @@ function addUtilityFindings(project: ProjectRecord, findings: ReviewerFinding[],
       // The settings item: the operator's standing answer that installs are commissioned with the
       // utility's settings, on an inverter the list certifies (owner, 2026-11-13). Both, or it asks.
       if (item.key === "inverter_settings" && inverterSettingsByStandingAnswer(inverterUl1741Sb)) continue;
+      // WAITING ON THE CUSTOMER'S BILL (#511): the utility's account-verification / meter-photo item is
+      // the same fact as the core field's wait (no bill or meter photo on file). The core note says it,
+      // and the gate holds the utility filing on it (billWaitFields) — the twin does not restate it as a
+      // warning or blocker on every job. Once a bill or photo is on file, the item is checked as before.
+      const billField = BILL_ITEM_FIELD[item.key];
+      if (billField && billFieldStanding({ value: project[billField], billOnFile }).state === "waiting_on_bill") continue;
       const textCheck = evidenceForTopic(project, topic);
       if (textCheck.confidence === "high") continue;
       // AN IMAGE-ONLY PLAN SET (#135): the package text names no AC disconnect because the plan set
@@ -1235,12 +1421,14 @@ function addUtilityFindings(project: ProjectRecord, findings: ReviewerFinding[],
         ? { ...textCheck, present: true, confidence: "medium", excerpts: [imageLine], sources: [IMAGE_READ_SOURCE], hits: [{ sourceLabel: IMAGE_READ_SOURCE, excerpt: imageLine, pageHint: fromImage.sheet || "Plan set" }] }
         : textCheck;
       const words = REQUIREMENT_WORDS[item.key];
+      // #510 S2: the RULE stays at requirementMayBlock; the item's tier (policyFacts.checklistTier below)
+      // is the check policy's to decide (R6), so a seeded quoted item is lowered THROUGH applyPolicyLive:
+      // it keeps policyFrom/policy, the approver ticks it, and a tier drop after Approve stops the run.
       const mayBlock = requirementMayBlock(item);
       const severity: ReviewerFinding["severity"] = !check.present && mayBlock ? "blocker" : "warning";
-      // Why a "blocker" item only warns: its row does not quote the utility's own words for it.
-      const uncitedNote = !check.present && item.whenMissing === "blocker" && !mayBlock
-        ? " Not a blocker: the utility's own words for this item are not on file — a person can record them."
-        : "";
+      // Why a "blocker" item only warns: its row does not quote the utility's own words for it, or the
+      // quote is not yet verified or read from the utility's official page.
+      const uncitedNote = !check.present && item.whenMissing === "blocker" ? requirementHoldNote(item) : "";
       const id = requirementFindingId(item);
       findings.push(finding(
         id,
@@ -1271,6 +1459,11 @@ function addUtilityFindings(project: ProjectRecord, findings: ReviewerFinding[],
           } : {}),
         },
       ));
+      // #510 S2: the list item's own tier for the check policy (a checklist row, R6).
+      findings[findings.length - 1].policyFacts = {
+        outcome: check.present ? "unclear" : "absent", readings: check.present ? [] : [{ reader: "text", agrees: true }],
+        checklistTier: item.tier === "verified" || item.tier === "official" ? item.tier : "seeded", requirementMayBlock: requirementMayBlock(item),
+      };
       const alias = REQUIREMENT_ALIAS[item.key];
       if (alias) aliases.set(id, alias);
     }
@@ -1332,6 +1525,7 @@ function addProfileFindings(project: ProjectRecord, profile: AhjProcessProfile |
     jurisdictionLabel: profile.ahj,
   });
   if (stampReq.required && stampReq.source === "process_profile" && !stampReq.satisfiedByEvidence
+      && !stampedEngineeringInPackage(project, { uploadedDocTypes }).onFile
       && !/stamp|engineer|structural letter|calc/i.test(stampText + docs)) {
     findings.push(finding("reviewer.profile.structural-stamp", "warning", "structural", "Structural stamp/letter may be required", stampReq.reason, true));
   }
@@ -1342,9 +1536,12 @@ function addProfileFindings(project: ProjectRecord, profile: AhjProcessProfile |
   if (profile.requiresCustomerSignature && ownerAuthorization.confidence !== "high") {
     // Homeowner-provided document — the autopilot doesn't generate it. Advisory callout
     // (never a service-side gap): just remind the operator the installer includes it.
+    // NOT FOUND IN THE PACKAGE WARNS (common rejection, owner's list 2026-12-03: "owner signature or
+    // authorization missing"): the agency returns a package without it. Still the installer's document,
+    // never a hold (the profile's flag is not a cited rule, #510).
     findings.push(finding(
       "reviewer.profile.customer-signature",
-      "callout",
+      ownerAuthorization.present ? "callout" : "warning",
       "ahj_profile",
       "Customer/owner authorization (installer-provided)",
       `${profile.ahj} may require a signed owner authorization. This is provided by the installer/homeowner with the package, not produced here.`,
@@ -1453,12 +1650,28 @@ function addParcelJurisdictionFindings(project: ProjectRecord, profile: AhjProce
   ));
 }
 
+// WHAT THE PERMIT-PATH LINE SAYS ABOUT THE STAMPED DOCUMENTS: the one answer (#419), worded by how it
+// knows. A typed file is "on file"; a person's confirmation is "confirmed, verify the seal"; the
+// parser's reading of the plan set is "reads as bound in the plan set, not yet confirmed" — the
+// stamped-engineering hold (codeReviewRules) still stands on that tier, and this line now says so
+// instead of "detected" beside it.
+function stampedDocsHeadline(a: StampedEngineeringAnswer): string {
+  if (a.tier === "document" || a.tier === "confirmed") return "stamped structural docs on file";
+  if (a.tier === "plan-set") return "stamped structural docs read in the plan set, not yet confirmed";
+  return "collect stamped structural docs";
+}
+function stampedDocsSentence(a: StampedEngineeringAnswer): string {
+  if (a.tier === "document") return `The engineer's sealed document is attached (${String(a.docType ?? "").replace(/_/g, " ")}). Confirm the seal is current and on the structural sheets.`;
+  if (a.tier === "confirmed") return "A person confirmed the engineer's structural letter in the plan set; the seal is an image, so verify it is current and on the structural sheets.";
+  return "The plan set reads as carrying a PE-stamped plan set / structural letter, but no sealed document is attached on its own and no person has confirmed one. That reading is text, not a seal: it counts once a person confirms the letter (or it is attached as its own document).";
+}
+
 // Permit-path findings — prescriptive vs engineered (non-prescriptive). On the
 // engineered path the AHJ requires sealed structural documentation, so we make sure
 // the PE-stamped plans + structural letter are collected (a real gap, surfaced as a
 // warning when they're not already in hand). The path itself is always a callout so
 // the operator can see and confirm the routing that drives which application uploads.
-function addPermitPathFindings(project: ProjectRecord, findings: ReviewerFinding[]): void {
+function addPermitPathFindings(project: ProjectRecord, findings: ReviewerFinding[], stamped: StampedEngineeringAnswer): void {
   const path = resolvePermitPath(project);
 
   // OUTSIDE OREGON with no prescriptive path on file there is no path CHOICE (permitPath.ts,
@@ -1470,14 +1683,14 @@ function addPermitPathFindings(project: ProjectRecord, findings: ReviewerFinding
     // jurisdiction): the stamped documents are owed, and the words stay the jurisdiction's — one
     // building application, never "the structural one, not the prescriptive one".
     if (path.needsEngineeredDocs) {
-      const haveStamp = hasStampedStructuralEvidence(project);
+      const haveStamp = stamped.tier !== "none";
       findings.push(finding(
         "reviewer.permit-path.stamped-review",
         haveStamp ? "callout" : "warning",
         "structural",
-        haveStamp ? "Stamped structural review — stamped structural docs detected" : "Stamped structural review — collect stamped structural docs",
+        `Stamped structural review — ${stampedDocsHeadline(stamped)}`,
         haveStamp
-          ? `${path.basis.join(" ")} A PE-stamped plan set / structural letter was detected in the uploads. Confirm the seal is current and on the structural sheets, then file them with the AHJ's building application.`
+          ? `${path.basis.join(" ")} ${stampedDocsSentence(stamped)} Then file them with the AHJ's building application.`
           : `${path.basis.join(" ")} This submittal needs a PE-stamped plan set + structural engineering letter/calcs, which are NOT yet in the uploaded files. Collect them from the installer/engineer of record before submitting, and file them with the AHJ's building application.`,
         true,
         {
@@ -1506,14 +1719,14 @@ function addPermitPathFindings(project: ProjectRecord, findings: ReviewerFinding
   }
 
   if (path.path === "engineered") {
-    const haveStamp = hasStampedStructuralEvidence(project);
+    const haveStamp = stamped.tier !== "none";
     findings.push(finding(
       "reviewer.permit-path.engineered",
       haveStamp ? "callout" : "warning",
       "structural",
-      haveStamp ? "Engineered path — stamped structural docs detected" : "Engineered path — collect stamped structural docs",
+      `Engineered path — ${stampedDocsHeadline(stamped)}`,
       haveStamp
-        ? `Non-prescriptive (engineered) path: a PE-stamped plan set / structural letter was detected in the uploads. Confirm the seal is current and on the structural sheets, then upload ONLY the structural application (not the prescriptive one).`
+        ? `Non-prescriptive (engineered) path: ${stampedDocsSentence(stamped)} Then upload ONLY the structural application (not the prescriptive one).`
         : `Non-prescriptive (engineered) path: this submittal needs a PE-stamped plan set + structural engineering letter/calcs, which are NOT yet in the uploaded files. Collect them from the installer/engineer of record before submitting. Upload ONLY the structural application (not the prescriptive one).`,
       true,
       {

@@ -91,6 +91,7 @@ import type {
   LLMProvider, ParserExtractionResponse, ParserPayload, ProjectRecord,
 } from "../../shared/src/types";
 import { PARSE_REVIEW_KEY, parseReviewFromExtraction, raiseParseReviewItem, type UncertainRead } from "./parseReview";
+import { disagreeingReadings, documentPlaces, listedReadingsAgree, placesPhrase, readingBacking, type IntakeDocumentTexts } from "./readingCorroboration";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import { addAuditLog } from "./audit";
 import { enqueueStageSteps } from "./autoStageSteps";
@@ -99,19 +100,23 @@ import { BRAND } from "./clientUpdates";
 import { clientEmailsOffFor, ensureStatusShareToken, formatProjectAddress, sendEmail, smtpConfigured, statusShareUrl } from "./clientNotifier";
 import { mapEmailText, renderEmail, type EmailContent, type EmailSection } from "./emailLayout";
 import { addCommunication } from "./crm";
+import { beginDropRead, finishDropRead, type AttachedReading } from "./attachedReading";
 import { clientLinkRefusal } from "./clientLinkGuard";
 import { describeKind, isImageKind, looksLikeCad, sniffFileKind } from "./fileTypes";
 import { HttpError } from "./httpError";
 import { intakeAuthRefusal } from "./intakeAuth";
+import { intakeAddressSetting, intakeTagFrom } from "./intakeAddress";
 import { id } from "./ids";
 import { text } from "./json";
 import { logger } from "./logger";
 import { fieldAliases, normalizeProject, normalizeTokens } from "./normalize";
 import { saveProjectDocument } from "./projectDocuments";
+import { askAboutPlanSet, personNamedPlanSetFiles, withReadSourceFlag } from "./planSetChoice";
 import { isPlannerSecretKey, projectSecretValuesById } from "./projectSecrets";
-import { createProject, getProjectDetail } from "./repository";
+import { createProject, getProjectDetail, updateProject } from "./repository";
 import { INTAKE_FIELD_LABELS, createIntakeRequest, missingIntakeFields } from "./intakeRequests";
 import { alertStaffOnUnsortedIntake } from "./staffAlerts";
+import { PORTAL_UPLOAD_KEY_PREFIX, PORTAL_UPLOAD_SENDER } from "./portalUploadRows";
 import { backendDataDir } from "./statePaths";
 import { nowIso } from "./time";
 
@@ -146,31 +151,13 @@ export interface IntakeOptions {
 // The intake address.
 // ---------------------------------------------------------------------------
 
-export function intakeAddressSetting(): { local: string; domain: string } | null {
-  const m = /^([^@\s+]+)@([^@\s]+)$/.exec(String(process.env.EMAIL_INTAKE_ADDRESS ?? "").trim().toLowerCase());
-  return m ? { local: m[1], domain: m[2] } : null;
-}
+// The address predicate itself lives in the leaf intakeAddress.ts, so goLiveCheck asks the very
+// question the poller routes by (#559) without importing this module.
+export { intakeAddressSetting, intakeTagFrom };
 
 /** Intake is configured (EMAIL_INTAKE_ADDRESS is an address). */
 export function intakeEnabled(): boolean {
   return intakeAddressSetting() !== null;
-}
-
-/** The tag an intake recipient carries: "" for the bare intake address, null when no recipient is
- *  the intake address at all. A tagged recipient wins over a bare one. */
-export function intakeTagFrom(recipients: string[], addr = intakeAddressSetting()): string | null {
-  if (!addr) return null;
-  let found: string | null = null;
-  for (const r of recipients) {
-    const m = /^([^@\s]+)@([^@\s]+)$/.exec(String(r).trim().toLowerCase());
-    if (!m || m[2] !== addr.domain) continue;
-    const [base, ...tagParts] = m[1].split("+");
-    if (base !== addr.local) continue;
-    const tag = tagParts.join("+");
-    if (tag) return tag;
-    found = "";
-  }
-  return found;
 }
 
 /** Where a client's Reply to the intake acknowledgement goes (#540): the intake address with the
@@ -365,6 +352,25 @@ async function planLayoutTextOf(content: Buffer): Promise<{ text: string; pageCo
   }
 }
 
+/**
+ * WHY NO SLOT CAN TAKE THIS FILE, from its bytes, name and box alone (no text is read), or undefined
+ * when it is usable. The ONE refusal ladder: sortAttachments runs it before reading any text, and the
+ * portal send runs it before answering, so the client is told at once that a file is empty or not
+ * a PDF or a photo (clientPortalUpload.submitPortalJob). `i` is the file's place in the job.
+ */
+export function intakeFileRefusal(a: IntakeJobFile, i: number): string | undefined {
+  const name = (a.filename || `attachment-${i + 1}`).trim().slice(0, 200);
+  const content = Buffer.isBuffer(a.content) ? a.content : Buffer.from(a.content ?? []);
+  const kind = sniffFileKind(content);
+  if (i >= MAX_FILES) return `More than ${MAX_FILES} files in one job; send the rest separately.`;
+  if (!content.length) return "The file is empty.";
+  if (content.length > maxFileBytes()) return `Larger than ${Math.round(maxFileBytes() / 1024 / 1024)} MB.`;
+  if (looksLikeCad(name, kind)) return "A CAD drawing, not a submittable document: export the plan set to PDF and send that.";
+  if (kind !== "pdf" && !isImageKind(kind)) return `${describeKind(kind, name)}, not a PDF or a photo.`;
+  if (a.slot) return slotRefusal(a.slot, kind);
+  return undefined;
+}
+
 /** Sniff, refuse what no slot can take, read each PDF's text, and give every usable file a slot. */
 async function sortAttachments(attachments: IntakeJobFile[]): Promise<WorkingFile[]> {
   const files: WorkingFile[] = [];
@@ -373,12 +379,8 @@ async function sortAttachments(attachments: IntakeJobFile[]): Promise<WorkingFil
     const content = Buffer.isBuffer(a.content) ? a.content : Buffer.from(a.content ?? []);
     const kind = sniffFileKind(content);
     const f: WorkingFile = { name, size: content.length, content, kind, pdfText: "" };
-    if (i >= MAX_FILES) f.refused = `More than ${MAX_FILES} files in one job; send the rest separately.`;
-    else if (!content.length) f.refused = "The file is empty.";
-    else if (content.length > maxFileBytes()) f.refused = `Larger than ${Math.round(maxFileBytes() / 1024 / 1024)} MB.`;
-    else if (looksLikeCad(name, kind)) f.refused = "A CAD drawing, not a submittable document: export the plan set to PDF and send that.";
-    else if (kind !== "pdf" && !isImageKind(kind)) f.refused = `${describeKind(kind, name)}, not a PDF or a photo.`;
-    else if (a.slot && slotRefusal(a.slot, kind)) f.refused = slotRefusal(a.slot, kind);
+    const refused = intakeFileRefusal(a, i);
+    if (refused) f.refused = refused;
     else if (kind === "pdf") f.pdfText = await pdfTextOf(content);
     // The box the client put it in IS its slot: no guess from the name overrides a person's choice.
     if (!f.refused && a.slot) f.docType = a.slot;
@@ -416,8 +418,11 @@ export const PARSER_PROJECT_FIELDS: ReadonlySet<string> = new Set([
   "owner", "street", "city", "state", "zip", "ahj", "utility", "account", "meter", "dcKw", "acKw", "interco",
   "moduleMake", "moduleModel", "moduleWattage", "moduleQty", "invMake", "invModel", "invQty", "batteryMake",
   "batteryModel", "batteryQty", "batteryCapacityKwh", "batteryOutputKw", "essInverterModel", "essBreaker", "batteryMode",
-  "newModulesOnSchedule", "newModulesOnSld", "roofMaterial", "mounting", "rackingSystem", "roofRafterSpan", "invOutputW",
-  "pvMicroMake", "pvMicroModel", "pvMicroQty", "pvMicroOutputW", "inverterSettings", "moduleVoc",
+  "newModulesOnSchedule", "newModulesOnSld", "roofMaterial", "mounting", "rackingSystem", "roofRafterSpan", "invOutputA",
+  "pvMicroMake", "pvMicroModel", "pvMicroQty", "pvMicroOutputA", "inverterSettings", "moduleVoc",
+  // The output current's names before #424 (a read made against the old prompt): saved, and moved under
+  // the amps keys at createProject (shared/outputAmps).
+  "invOutputW", "pvMicroOutputW",
   "moduleIsc", "moduleVocTempCoeff", "pvMicroMaxDcInputV", "modulesPerString", "siteLowTempC",
   "dwellingUnits", "constructionCategory", "invMaxDcInputV", "siteHighTempC", "acConductor",
   "acConductorCount", "acRunLengthFt", "roofMaterialSubtype", "tileAttachmentMethod", "attachmentHardware",
@@ -460,34 +465,57 @@ export const withheldWhenLow = (key: string): boolean => IDENTITY_AND_ROUTING_FI
  * as a value PRINTED beside its label and merely not repeated on a second document — stated, not
  * guessed. It is saved and still listed (`saved: true`). A low-confidence field with no uncertainty
  * row, or with any other kind, stays withheld.
+ * ONE MORE IS KEPT (#413, owner ruling 2026-12-02): a reading a SECOND SOURCE BACKS. The answer comes
+ * from the documents' own text (readingCorroboration.ts), not from the model's label for its own
+ * confidence, which is what made the same evidence save on one job and withhold on the next: an
+ * equipment name or model that is printed in the reader's own excerpt and on a second page, the bill
+ * or the letter, with no different value anywhere, is saved and listed with where it is printed.
+ * Without `documents` (a caller that holds no text) nothing is backed and the rule above stands alone.
  * NEVER FOR WHO AND WHERE (withheldWhenLow): the owner, the address, the AHJ, the utility, the
  * account and the meter decide which job this is and where its filings go. The kind is the model's
  * own label, and nothing here checks it against the page (the Parser page does, with a person
  * looking). So a low-confidence one of these is ALWAYS withheld, whatever its kind — a job with no
  * address then lands unsorted for a person, as it always did — and its reading still goes to
- * `uncertain` for the record.
+ * `uncertain` for the record. Being printed on every sheet does not change that (the ruling keeps
+ * these strict): where it is printed is recorded, and the review item offers the value for one click.
  */
 
-export function payloadFromExtraction(extraction: Pick<ParserExtractionResponse, "fields" | "lowConfidenceFields" | "uncertainties">): { payload: ParserPayload; unsure: string[]; uncertain: UncertainRead[] } {
+export function payloadFromExtraction(
+  extraction: Pick<ParserExtractionResponse, "fields" | "lowConfidenceFields" | "uncertainties" | "conflicts">,
+  /** The documents' own text, as this door read it: where a second printing of a reading is looked for. */
+  documents?: IntakeDocumentTexts | null,
+): { payload: ParserPayload; unsure: string[]; uncertain: UncertainRead[] } {
   const payload: ParserPayload = {};
   const unsure: string[] = [];
   const uncertain: UncertainRead[] = [];
   const low = new Set(extraction.lowConfidenceFields ?? []);
+  const places = documentPlaces(documents);
   for (const [key, field] of Object.entries(extraction.fields ?? {})) {
     if (!PARSER_PROJECT_FIELDS.has(key)) continue;
     const value = field?.value;
     if (value == null || value === "" || (Array.isArray(value) && !value.length)) continue;
     if (low.has(key)) {
       const rows = (extraction.uncertainties ?? []).filter((u) => u?.field === key);
-      const statedOnly = !withheldWhenLow(key) && rows.length > 0 && rows.every((u) => u.kind === "unconfirmed");
+      const identity = withheldWhenLow(key);
+      const statedOnly = !identity && rows.length > 0 && rows.every((u) => u.kind === "unconfirmed");
+      const excerpt = field?.evidence?.excerpt;
+      // An account / meter reading is never searched for or described (rule 2): it has no backing.
+      const backing = isPlannerSecretKey(key) ? null : readingBacking(key, { value, excerpt }, places);
+      // Two different values on the documents go to a person, whatever else is printed twice. A
+      // "conflicting" label with nothing listed to compare is still a disagreement nobody checked.
+      const disagree = disagreeingReadings(extraction.conflicts, key, value).length > 0
+        || (rows.some((u) => u.kind === "conflicting") && !listedReadingsAgree(extraction.conflicts, key, value));
+      const backed = !identity && !disagree && Boolean(backing?.backed);
+      const saved = statedOnly || backed;
       uncertain.push({
         field: key, value,
         kind: rows.find((u) => u.kind !== "unconfirmed")?.kind ?? rows[0]?.kind ?? "unsure",
         reason: rows.map((u) => u.reason).filter(Boolean).join(" ") || "the read marked this value low confidence and gave no reason",
-        sheet: field?.evidence?.sheet, excerpt: field?.evidence?.excerpt,
-        saved: statedOnly,
+        sheet: field?.evidence?.sheet, excerpt,
+        saved,
+        ...(backing?.printedOn.length ? { printedOn: placesPhrase(backing.printedOn) } : {}),
       });
-      if (!statedOnly) { unsure.push(key); continue; }
+      if (!saved) { unsure.push(key); continue; }
     }
     payload[key] = value as ParserPayload[string];
   }
@@ -593,7 +621,9 @@ function safeName(name: string): string {
   return name.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 120) || "file";
 }
 
-interface StoredFile extends EmailIntakeFile { stored?: string }
+/** `stored`: where the kept copy is on disk. `slot`: the box a client put it in on their portal
+ *  page (the background read places it there). Neither ever leaves the server (mapRow). */
+interface StoredFile extends EmailIntakeFile { stored?: string; slot?: IntakeSlot }
 
 function mapRow(row: Row): EmailIntakeView {
   let files: StoredFile[] = [];
@@ -610,7 +640,7 @@ function mapRow(row: Row): EmailIntakeView {
     subject: text(row.subject),
     clientId: text(row.client_id) || null,
     projectId: text(row.project_id) || null,
-    files: files.map(({ stored: _stored, ...f }) => f),
+    files: files.map(({ stored: _stored, slot: _slot, ...f }) => f),
     replyStatus: text(row.reply_status),
     receivedAt: text(row.received_at),
     createdAt: text(row.created_at),
@@ -657,7 +687,11 @@ function keepFiles(rowId: string, attachments: IntakeJobFile[], working: Working
     const w = working?.[i];
     const name = w?.name ?? (a.filename || `attachment-${i + 1}`).slice(0, 200);
     const content = Buffer.isBuffer(a.content) ? a.content : Buffer.from(a.content ?? []);
-    const out: StoredFile = { name, size: content.length, ...(w?.docType ? { docType: w.docType } : {}), ...(w?.refused ? { refused: w.refused } : {}) };
+    const out: StoredFile = {
+      name, size: content.length, ...(a.slot ? { slot: a.slot } : {}),
+      ...(w?.docType ? { docType: w.docType } : {}), ...(w?.refused ? { refused: w.refused } : {}),
+      ...(w?.planSetQuestion ? { planSetQuestion: w.planSetQuestion } : {}),
+    };
     if (content.length && content.length <= maxFileBytes()) {
       const stored = path.join(dir, `${i + 1}-${safeName(name)}`);
       fs.writeFileSync(stored, content);
@@ -675,7 +709,7 @@ const FIELD_LABELS: Record<string, string> = {
   owner: "Homeowner name", street: "Project address", city: "City", state: "State", zip: "ZIP", ahj: "Permitting jurisdiction (AHJ)",
   utility: "Utility", account: "Utility account number", meter: "Meter number", dcKw: "System size (DC kW)", acKw: "System size (AC kW)",
   moduleMake: "Module make", moduleModel: "Module model", moduleQty: "Module count", invMake: "Inverter make", invModel: "Inverter model",
-  moduleWattage: "Module wattage", invQty: "Inverter count", invOutputW: "Inverter output current (A)", invRatedPowerW: "Inverter rated power (W)", pvMicroRatedPowerW: "Microinverter rated power (W)",
+  moduleWattage: "Module wattage", invQty: "Inverter count", invOutputA: "Inverter output current (A)", invOutputW: "Inverter output current (A)", pvMicroOutputA: "Microinverter output current (A)", invRatedPowerW: "Inverter rated power (W)", pvMicroRatedPowerW: "Microinverter rated power (W)",
   existingBuildingArea: "Existing house floor area (sq ft)", buildingHeightFeet: "Building height (ft)", buildingHeightInches: "Building height (remaining inches)", numberOfStories: "Number of storeys", numberOfBuildings: "Number of buildings",
   batteryMake: "Battery make", batteryModel: "Battery model", batteryQty: "Battery count",
   pvMicroMake: "Microinverter make", pvMicroModel: "Microinverter model", pvMicroQty: "Microinverter count",
@@ -830,6 +864,10 @@ export type IntakeJobPlacement =
     extraction: ParserExtractionResponse | null; unsure: string[]; missing: string[]; refused: EmailIntakeFile[];
     /** Attached because the message is a reply to this project's acknowledgement (#540). */
     viaReply: boolean;
+    /** What an attaching drop's read changed on the job (#483, attachedReading.ts). */
+    reading?: AttachedReading;
+    /** Every file was already on this job: nothing was read and nothing changed (#483). */
+    sameFiles?: boolean;
   };
 
 /**
@@ -864,6 +902,8 @@ export async function placeIntakeJob(db: AppDb, input: {
   const files = await sortAttachments(input.files);
   const usable = files.filter((f) => !f.refused);
   if (!usable.length) return { outcome: "unsorted", reason: "no_usable_attachments", files };
+  // "IS THIS THE PLAN SET?" (#484, planSetChoice.ts): asked of the typed files, set on the file.
+  const planSetAsk = await askAboutPlanSet(files);
 
   // THE PARSE: the documents' own text only — never the email body (rule 2).
   const textOf = (docType: string) => usable.find((f) => f.docType === docType)?.pdfText ?? "";
@@ -873,6 +913,11 @@ export async function placeIntakeJob(db: AppDb, input: {
   const planLayout = planFile && planFile.pdfText.trim() ? await planLayoutTextOf(planFile.content) : null;
   const texts = { planText: planLayout ? planLayout.text : textOf("plan_set"), utilityBillText: textOf("utility_bill"), structuralLetterText: textOf("structural_letter") };
   let extraction: ParserExtractionResponse | null = null;
+  // THE SAME FILES AGAIN ARE NOT READ AGAIN (#483, attachedReading.ts): every usable file already on
+  // ONE of this client's recent jobs, byte for byte and in the same slot, means a read could change
+  // nothing there. The model is not called, and nothing on that job changes.
+  const dropRead = beginDropRead(db, { orgId, clientId: client.id, since: new Date(Date.now() - dedupeDays() * 86_400_000).toISOString(), files: usable });
+  if (dropRead.sameJob) return sameFilesPlacement(db, dropRead.sameJob, files);
   if (texts.planText.trim() || texts.utilityBillText.trim() || texts.structuralLetterText.trim()) {
     // The plan set's own bytes ride beside the text: its image-only pages (datasheets pasted in as
     // pictures) are read by vision and merged under the text read, exactly as the Parser page does.
@@ -883,7 +928,7 @@ export async function placeIntakeJob(db: AppDb, input: {
     && !input.otherLicenceVouched) {
     return { outcome: "unsorted", reason: "plan_set_names_another_client", files };
   }
-  const { payload, unsure, uncertain } = extraction ? payloadFromExtraction(extraction) : { payload: {} as ParserPayload, unsure: [], uncertain: [] };
+  const { payload, unsure, uncertain } = extraction ? payloadFromExtraction(extraction, texts) : { payload: {} as ParserPayload, unsure: [], uncertain: [] };
   // WHAT THIS PARSE DID NOT SETTLE, saved with the project it creates: the withheld readings, the
   // conflicts, and the plan-set pages nobody read (over the image-page cap, outlined text, over the
   // text bound). The door is the caller's own source ("email_intake", "bulk_drop").
@@ -893,7 +938,8 @@ export async function placeIntakeJob(db: AppDb, input: {
     ? Array.from({ length: planLayout.pageCount - planLayout.pagesRead }, (_, i) => planLayout.pagesRead + 1 + i).filter((p) => !visionRead.has(p))
       .map((page) => ({ page, reason: `past the first ${planLayout.pagesRead} pages; text not read` }))
     : [];
-  const parseReview = parseReviewFromExtraction(input.source, extraction, uncertain, payload, pastCap);
+  // No plan set among the files: the record's first line names the file and slot the fields came from (#484).
+  const parseReview = withReadSourceFlag(parseReviewFromExtraction(input.source, extraction, uncertain, payload, pastCap), input.source, planSetAsk);
   if (parseReview) payload[PARSE_REVIEW_KEY] = parseReview;
   const probe = normalizeProject("probe", payload);
 
@@ -913,15 +959,17 @@ export async function placeIntakeJob(db: AppDb, input: {
   } else {
     projectId = createProject(db, { ...payload, clientId: client.id }, orgId).project.id;
     // One advisory review-queue item names what was withheld and what was not read (it never holds a
-    // gate). Only on CREATE: an attach applies no payload, so its parse changed nothing on the job.
+    // gate). An attach that brings a new plan set raises its own (attachedReading.saveAttachedReading).
     try { raiseParseReviewItem(db, projectId, parseReview); } catch (err) { logger.warn("email-intake", `parse review item not raised for project ${projectId}: ${err instanceof Error ? err.message : String(err)}`); }
   }
   const existingDocs = new Set(
     db.query<Row>("SELECT doc_type, original_filename, size_bytes FROM project_documents WHERE project_id = ?", [projectId])
       .map((d) => `${text(d.doc_type)}|${text(d.original_filename)}|${Number(d.size_bytes)}`),
   );
+  // A file a person named the plan set on this job is never filed again under the door's guess (#484).
+  const namedPlanSets = personNamedPlanSetFiles(db, projectId);
   for (const f of usable) {
-    if (existingDocs.has(`${f.docType}|${f.name}|${f.size}`)) continue;
+    if (existingDocs.has(`${f.docType}|${f.name}|${f.size}`) || namedPlanSets.has(`${f.name}|${f.size}`)) continue;
     try {
       saveProjectDocument(db, projectId, { filename: f.name, docType: f.docType, contentType: f.kind === "pdf" ? "application/pdf" : `image/${f.kind}`, buffer: f.content, source: input.source, uploadedBy: input.uploadedBy });
     } catch (err) {
@@ -929,17 +977,39 @@ export async function placeIntakeJob(db: AppDb, input: {
       f.refused = err instanceof HttpError || err instanceof Error ? err.message : String(err);
     }
   }
+  // WHAT AN ATTACHING DROP READ IS SAVED ON THE JOB (#483, attachedReading.ts): blanks filled, a new
+  // plan set's differing readings replace the automatic ones (never a person's, never who the job is
+  // for or where it files), each history row naming the file it was read from. On a create, intake's
+  // own readings are marked with their files. Before the chain is queued, so it judges the saved job.
+  const reading = finishDropRead(db, projectId, dropRead, {
+    attached: Boolean(existingId), extraction, payload, parseReview, files: usable.filter((f) => !f.refused), door: input.source,
+    // Who the job is for and where it files: the door's own one answer (also what is never saved low).
+    identity: (key) => IDENTITY_AND_ROUTING_FIELDS.has(key),
+    save: (edit, opts) => { updateProject(db, projectId, edit, opts); },
+  });
   // The chain is queued after the files are on the project, so its first step sees the plan set.
   try { enqueueStageSteps(db, projectId); } catch { /* the chain is a convenience, not the intake */ }
 
   const project = getProjectDetail(db, projectId).project;
-  const docTypes = new Set(db.query<Row>("SELECT doc_type FROM project_documents WHERE project_id = ?", [projectId]).map((d) => text(d.doc_type)));
-  const missing = [
+  const refused = files.filter((f) => f.refused).map(({ name, size, refused: why }) => ({ name, size, refused: why }));
+  return { outcome: existingId ? "attached" : "created", projectId, project, files, extraction, unsure, missing: jobMissing(db, project), refused, viaReply, ...(reading ? { reading } : {}) };
+}
+
+/** What the job still lacks for the first reply: the identity fields and the two documents. */
+function jobMissing(db: AppDb, project: ProjectRecord): string[] {
+  const docTypes = new Set(db.query<Row>("SELECT doc_type FROM project_documents WHERE project_id = ?", [project.id]).map((d) => text(d.doc_type)));
+  return [
     ...IDENTITY_FIELDS.filter(([k]) => project[k] == null || String(project[k]).trim() === "").map(([, label]) => label),
     ...MISSING_DOCS.filter(([t]) => !docTypes.has(t)).map(([, label]) => label),
   ];
+}
+
+/** A drop whose every usable file is already on one job (#483): attached there, nothing read,
+ *  nothing changed: no document filed again, no field written, no chain queued. */
+function sameFilesPlacement(db: AppDb, projectId: string, files: WorkingFile[]): IntakeJobPlacement {
+  const project = getProjectDetail(db, projectId).project;
   const refused = files.filter((f) => f.refused).map(({ name, size, refused: why }) => ({ name, size, refused: why }));
-  return { outcome: existingId ? "attached" : "created", projectId, project, files, extraction, unsure, missing, refused, viaReply };
+  return { outcome: "attached", projectId, project, files, extraction: null, unsure: [], missing: jobMissing(db, project), refused, viaReply: false, sameFiles: true };
 }
 
 /** A person's re-run of one kept message (#541). */
@@ -1047,7 +1117,7 @@ async function processOne(db: AppDb, raw: Buffer, opts: IntakeOptions, result: E
   }
 
   const status: EmailIntakeStatus = existingId ? "attached" : "created";
-  const placedFiles = files.map(({ name, size, docType, refused: why }) => ({ name, size, ...(why ? { refused: why } : { docType }) }));
+  const placedFiles = files.map(({ name, size, docType, refused: why, planSetQuestion }) => ({ name, size, ...(why ? { refused: why } : { docType }), ...(planSetQuestion ? { planSetQuestion } : {}) }));
   const fields = { orgId, clientId: client.id, projectId, status, reason: "" as const, replyStatus, files: placedFiles };
   const item = rerun ? updateRow(db, { ...fields, id: rowId }) : insertRow(db, { ...base, ...fields });
   // Placed: the files are on the project now, so the kept copies (and the raw message) go.
@@ -1098,31 +1168,114 @@ export async function processIntakeMessages(db: AppDb, raws: Buffer[], opts: Int
   return result;
 }
 
-/** What the intake lists name as the "sender" of a job a client sent from their portal page. */
-export const PORTAL_UPLOAD_SENDER = "client portal";
+// ---------------------------------------------------------------------------
+// A JOB A CLIENT SENT FROM THEIR PORTAL PAGE (clientPortalUpload.ts), in two steps so the client is
+// answered as soon as the files are safe (owner 2026-12-02: "can we make the client upload faster?").
+//
+//   receivePortalUpload  — synchronous: the files are written under email-intake/<row id>/ (the
+//                          same place an unsorted email's files are kept) and the intake row is
+//                          written with status 'reading'. That row IS the job's place in the
+//                          per-link daily cap from this moment on, so it is counted exactly once.
+//   settlePortalUpload   — after the background read (placeIntakeJob): the SAME row becomes
+//                          created/attached (its kept copies go: the files are on the project now)
+//                          or unsorted with its reason, its files kept and the staff alert an
+//                          unsorted email raises. Only a row still 'reading' is settled, so a job
+//                          the queue re-runs after a restart never settles one twice.
+//
+// Staff see a placed one under Recent and an unplaced one under Unsorted, as for email. Nothing is
+// replied: the client's page and tracker show the client the outcome.
+// ---------------------------------------------------------------------------
+export { PORTAL_UPLOAD_SENDER };
 
-/**
- * A JOB A CLIENT SENT FROM THEIR PORTAL PAGE (clientPortalUpload.ts), recorded as an intake row beside
- * the emailed ones, so staff see it in the same Email intake lists: placed ones under Recent, and an
- * unplaced one under Unsorted with its files kept and the same staff alert an unsorted email raises.
- * `placement` null means the pipeline threw (reason "failed"). Nothing is replied: the page itself
- * shows the client the outcome.
- */
-export function recordPortalUpload(db: AppDb, input: { client: IntakeClient; files: IntakeJobFile[]; placement: IntakeJobPlacement | null }): EmailIntakeView {
-  const { client, placement } = input;
+/** Store a portal job's files and write its 'reading' row. Synchronous by design (see above). On a
+ *  write that fails, nothing is left behind and the error is the caller's. `refused[i]` is the
+ *  refusal intakeFileRefusal already gave file i (the send answers it at once); it is written onto
+ *  the kept file so staff see it, and a job with no usable file at all is settled by the caller
+ *  (settlePortalUpload, reason no_usable_attachments) with no read queued. */
+export function receivePortalUpload(db: AppDb, input: { client: IntakeClient; files: IntakeJobFile[]; refused?: Array<string | undefined> }): EmailIntakeView {
+  const { client } = input;
   const rowId = id();
   const orgId = client.org_id || DEFAULT_ORG_ID;
   const receivedAt = nowIso();
   const subject = `Sent from the portal page of ${client.company_name || "a client"}`;
-  const base = { id: rowId, key: `client-portal:${rowId}`, orgId, clientId: client.id, sender: PORTAL_UPLOAD_SENDER, tag: "", subject, replyStatus: "", receivedAt };
-  if (placement && placement.outcome !== "unsorted") {
-    const files: StoredFile[] = placement.files.map(({ name, size, docType, refused }) => ({ name, size, ...(refused ? { refused } : { docType }) }));
-    return insertRow(db, { ...base, projectId: placement.projectId, status: placement.outcome, reason: "", files });
+  try {
+    const files = keepFiles(rowId, input.files, null).map((f, i) => {
+      const refused = input.refused?.[i];
+      return refused ? { ...f, refused } : f;
+    });
+    return insertRow(db, {
+      id: rowId, key: `${PORTAL_UPLOAD_KEY_PREFIX}${rowId}`, orgId, clientId: client.id, projectId: null, status: "reading", reason: "",
+      sender: PORTAL_UPLOAD_SENDER, tag: "", subject, replyStatus: "", receivedAt, files,
+    });
+  } catch (err) {
+    fs.rmSync(intakeDir(rowId), { recursive: true, force: true });
+    throw err;
   }
-  const reason: EmailIntakeReason = placement ? placement.reason : "failed";
-  const item = insertRow(db, { ...base, projectId: null, status: "unsorted", reason, files: keepFiles(rowId, input.files, placement?.files ?? null) });
-  void alertStaffOnUnsortedIntake(db, { orgId, intakeId: rowId, from: PORTAL_UPLOAD_SENDER, receivedAt, reason, files: input.files.length });
-  return item;
+}
+
+/** The kept files of a portal job's row, as the pipeline takes them (each in its box). `index[j]` is
+ *  the kept-list position of `files[j]`; a file that was not kept (empty, or over the per-file size)
+ *  is not read here, and settlePortalUpload names why. */
+export function keptPortalUploadFiles(db: AppDb, rowId: string): { files: IntakeJobFile[]; index: number[] } {
+  const row = db.get<Row>("SELECT files_json FROM email_intake_messages WHERE id = ?", [rowId]);
+  let stored: StoredFile[] = [];
+  try { stored = JSON.parse(text(row?.files_json) || "[]"); } catch { stored = []; }
+  const dir = path.resolve(intakeDir(rowId));
+  const files: IntakeJobFile[] = [];
+  const index: number[] = [];
+  stored.forEach((f, i) => {
+    // Only a copy inside this row's own folder is ever read back.
+    if (!f.stored || !path.resolve(f.stored).startsWith(dir + path.sep)) return;
+    files.push({ filename: f.name, content: fs.readFileSync(f.stored), ...(f.slot ? { slot: f.slot } : {}) });
+    index.push(i);
+  });
+  return { files, index };
+}
+
+/**
+ * Write the background read's outcome onto the portal job's row. `placement` null = the read threw
+ * (reason "failed"). `index` maps each placement file back to its kept file (keptPortalUploadFiles).
+ * Returns null when the row is no longer 'reading' (already settled: nothing is written twice).
+ */
+export function settlePortalUpload(db: AppDb, rowId: string, placement: IntakeJobPlacement | null, index: number[] = []): EmailIntakeView | null {
+  const row = db.get<Row>("SELECT * FROM email_intake_messages WHERE id = ? AND status = 'reading'", [rowId]);
+  if (!row) return null;
+  let kept: StoredFile[] = [];
+  try { kept = JSON.parse(text(row.files_json) || "[]"); } catch { kept = []; }
+  // What the read said of each file, laid back onto the kept list; a file that was never kept
+  // (empty, or over the per-file size) says so instead of vanishing.
+  const merged: StoredFile[] = kept.map((f) => ({ ...f }));
+  placement?.files.forEach((w, j) => {
+    const at = index[j];
+    if (at === undefined || !merged[at]) return;
+    merged[at] = { ...merged[at], ...(w.refused ? { refused: w.refused } : {}), ...(!w.refused && w.docType ? { docType: w.docType } : {}) };
+  });
+  for (const f of merged) {
+    if (f.stored || f.refused) continue;
+    f.refused = f.size ? `Larger than ${Math.round(maxFileBytes() / 1024 / 1024)} MB.` : "The file is empty.";
+  }
+  const placedProject = placement && placement.outcome !== "unsorted" ? placement : null;
+  const status: EmailIntakeStatus = placedProject ? placedProject.outcome : "unsorted";
+  const reason: EmailIntakeReason | "" = placedProject ? "" : placement && placement.outcome === "unsorted" ? placement.reason : "failed";
+  const files: StoredFile[] = placedProject ? merged.map(({ stored: _s, slot: _slot, ...f }) => f) : merged;
+  db.run(
+    `UPDATE email_intake_messages SET project_id = ?, status = ?, reason = ?, files_json = ?, resolved_at = ?
+     WHERE id = ? AND status = 'reading'`,
+    [placedProject ? placedProject.projectId : null, status, reason, JSON.stringify(files), placedProject ? nowIso() : "", rowId],
+  );
+  // Placed: the files are on the project now, so the kept copies go. The row is settled already, so
+  // a copy that cannot be removed (a file held open on Windows) is left for a sweep, never thrown:
+  // a throw here would re-run a job whose row says it is done, and lose the dashboard notice.
+  if (placedProject) {
+    try { fs.rmSync(intakeDir(rowId), { recursive: true, force: true }); }
+    catch (err) { logger.warn("email-intake", `portal upload's kept copies not removed: ${err instanceof Error ? err.message : String(err)}`, { intakeId: rowId }); }
+  } else {
+    void alertStaffOnUnsortedIntake(db, {
+      orgId: text(row.org_id) || DEFAULT_ORG_ID, intakeId: rowId, from: PORTAL_UPLOAD_SENDER, receivedAt: text(row.received_at),
+      reason: reason as EmailIntakeReason, files: kept.length,
+    });
+  }
+  return mapRow(db.get<Row>("SELECT * FROM email_intake_messages WHERE id = ?", [rowId])!);
 }
 
 /** Split an MBOX file's text into raw messages (the "From " separator line removed, the

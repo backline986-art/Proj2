@@ -1,6 +1,7 @@
 import type { AppDb } from "./db";
 import type { PermitCheckOutcome, PermitCheckSource, ReadingFreshness } from "../../shared/src/types";
 import { logger } from "./logger";
+import { normalizeUtilityName, utilityFilingKey } from "./utilityKey";
 
 export interface PermitStatusClassification {
   outcome: PermitCheckOutcome;
@@ -124,6 +125,40 @@ export const UNCONFIRMED_READING_LABEL = "Reported, unconfirmed";
 // signal we get — it has to be read as the correction it is.
 const correctionPattern =
   /\b(correction|corrections|deficien(?:cy|cies)|rejected|returned|revision required|resubmit|resubmittal|required revisions|additional information|add(?:'?l|itional)\.?\s+info(?:rmation)?\.?\s+(?:needed|required|requested)|info(?:rmation)?\s+requested|incomplete|review comments|not approved|denied|failed review|revise and resubmit)\b/i;
+const correctionPatternAll = new RegExp(correctionPattern.source, "gi");
+
+// AN ACKNOWLEDGEMENT OF REQUESTED INFORMATION IS NOT A NEW REQUEST (#497). "We received the
+// information requested. It is in review." read as a correction on "information requested" — a
+// false "Correction requested" to the client. The requested-information phrase is excused only
+// where it is the OBJECT of a received / thank-you-for verb ("we have received the additional
+// information", "thank you for the information requested") or its subject is said to have been
+// received ("the additional information requested has been received"). Only determiners may sit
+// between the verb and the phrase, so "we received your plans and additional information is
+// required" still asks. Information phrases only: "corrections received" is not touched. THE ONE
+// ANSWER for the reading (statesCorrection) and the email ask test (knowledgeBase
+// emailAsksForInformation).
+const ACK_BEFORE_INFO =
+  /\b(?:received|receipt\s+of|thank(?:s|\s+you)\s+for(?:\s+(?:sending|submitting|providing|uploading))?|(?:we|i)\s+(?:have\s+)?(?:got|accepted))\s+(?:(?:the|your|all|of|our|this|that|any)\s+){0,3}$/i;
+const ACK_AFTER_INFO =
+  /^\s*(?:(?:you|we)\s+)?(?:requested\s+)?(?:has|have|was|were|is|are)\s+(?:now\s+)?(?:been\s+)?(?:received|accepted)\b/i;
+const INFO_WORD = /\binfo(?:rmation)?\b/i;
+
+export function acknowledgesRequestedInformation(text: string, index: number, phrase: string): boolean {
+  if (!INFO_WORD.test(phrase)) return false;
+  const before = text.slice(0, index);
+  const start = Math.max(before.lastIndexOf(". "), before.lastIndexOf("\n"), before.lastIndexOf("! "), before.lastIndexOf("? "), before.lastIndexOf("; "));
+  const lead = before.slice(start + 1);
+  const tail = text.slice(index + phrase.length, index + phrase.length + 80);
+  return ACK_BEFORE_INFO.test(lead) || ACK_AFTER_INFO.test(tail);
+}
+
+/** Correction language, less any requested-information phrase the text only acknowledges. */
+function statesCorrection(text: string): boolean {
+  for (const m of text.matchAll(correctionPatternAll)) {
+    if (!acknowledgesRequestedInformation(text, m.index ?? 0, m[0])) return true;
+  }
+  return false;
+}
 
 // A BARE STATED STATUS. Accela states "Record Status: Issued" or "Record Status: Finaled" with no
 // other words, and issuedPattern wants a phrase ("permit issued", "status: issued") — the stated
@@ -349,8 +384,8 @@ export function isAuthWallText(rawStatusText: string): boolean {
 // "Approved" that showed grey as "Reviewed by the utility": "count as approved? Yes". Every
 // caller has the target row in hand — pass trackKind(target_type, permit_type); a caller with no
 // target passes "permit" and says why.
-export function classifyPermitStatusText(rawStatusText: string, track: TrackKind): PermitStatusClassification {
-  const result = classifyStatusOnly(rawStatusText, track);
+export function classifyPermitStatusText(rawStatusText: string, track: TrackKind, context: StatusReadingContext = NO_READING_CONTEXT): PermitStatusClassification {
+  const result = classifyStatusOnly(rawStatusText, track, context);
   const condition = recordConditionOf(rawStatusText);
   return condition
     ? { ...result, message: `${result.message} The record also carries a condition: "${condition}".` }
@@ -432,6 +467,139 @@ export function powerClerkStageOf(rawStatusText: string): string {
   return only(POWERCLERK_PROGRAM_STAGE);
 }
 
+// ---------------------------------------------------------------------------
+// WHAT A STAGE MEANS AT ONE UTILITY — DATA, NEVER CODE (owner, 2026-12-04). The platform vocabulary
+// below reads a stage by its words, the strict default: "AHJ Inspection & Signatures Needed" names
+// an inspection and signatures owed, so it reads "Waiting on inspection and signatures". At some
+// utilities that same stage is ALREADY the interconnection approval: the owner, on a PacifiCorp
+// record parked there, "this is NEM approved in PAC talk … we're good to build here" — the
+// passed final inspection is uploaded later, then PTO (which Keelix does not do).
+//
+// So the meaning is a per-utility RECORD on the utility's filing row (utility_filing_lookups
+// .stage_meanings_json, migration v102; utilityStageMeanings.ts), written only by a NAMED PERSON:
+// the stage as the utility prints it, and that it means "approved, clear to build". This module
+// takes the records in hand (it reads no database) and acts on one only when it is a person's
+// (stageMeaningUsable) and names THIS stage exactly (stageKey: case, spacing, "&"/"and" and the
+// tenant's program prefix aside). No record, a seeded or unnamed one, or another stage: the
+// platform vocabulary answers as before. Only the NEM track, only a stage PowerClerk states.
+// ---------------------------------------------------------------------------
+
+/** The meanings a person may record for a stage. Only one today: the interconnection approval. */
+export const UTILITY_STAGE_MEANINGS = ["approved"] as const;
+export type UtilityStageMeaningKind = (typeof UTILITY_STAGE_MEANINGS)[number];
+
+export interface UtilityStageMeaning {
+  /** The stage as the utility prints it (its program prefix may be left on; stageKey drops it). */
+  stage: string;
+  meaning: UtilityStageMeaningKind;
+  /** Who stands behind it. Only "person" acts; a record with no tier never does (fail closed). */
+  tier?: "person" | "official" | "seeded";
+  verifiedBy: string;
+  verifiedAt: string;
+  /** The person's own words on why ("approved in PAC terms; final inspection uploaded later"). */
+  note?: string;
+}
+
+/** What the reader knows about the filing beyond the words: the utility's recorded stage meanings. */
+export interface StatusReadingContext {
+  /** The utility's name, for the message only. */
+  utility?: string;
+  utilityStages?: readonly UtilityStageMeaning[];
+}
+const NO_READING_CONTEXT: StatusReadingContext = Object.freeze({});
+
+/** One spelling for comparing stages: no program prefix, "&" is "and", case and spacing ignored. */
+export function stageKey(stage: string): string {
+  return String(stage || "")
+    .trim()
+    .replace(/^[A-Z][A-Z0-9&]{0,5}\s+-\s+/, "")
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** A record that may change a reading: a person's, naming a stage, a known meaning, who and when. */
+export function stageMeaningUsable(r: UtilityStageMeaning | null | undefined): r is UtilityStageMeaning {
+  if (!r || typeof r !== "object") return false;
+  return r.tier === "person"
+    && stageKey(r.stage).length >= 3
+    && (UTILITY_STAGE_MEANINGS as readonly string[]).includes(r.meaning)
+    && Boolean(String(r.verifiedBy || "").trim())
+    && Boolean(String(r.verifiedAt || "").trim());
+}
+
+/** Every record on the utility's filing row, parsed; [] for none or unreadable. Pure. */
+export function parseStageMeanings(raw: unknown): UtilityStageMeaning[] {
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (!text) return [];
+  try {
+    const list = JSON.parse(text);
+    return Array.isArray(list) ? list.filter((r) => r && typeof r === "object") as UtilityStageMeaning[] : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * THE READING CONTEXT FOR ONE JOB: its utility's recorded stage meanings, keyed by the job's own
+ * state + utility (the same key as every utility-filing record). A read. Fails closed to no context
+ * (the platform vocabulary answers) on any error — a missing column or row never breaks a reading.
+ */
+export function statusReadingContextFor(db: AppDb, projectId: string): StatusReadingContext {
+  try {
+    const project = db.get<{ state?: string; utility?: string }>("SELECT state, utility FROM projects WHERE id = ?", [projectId]);
+    const utility = String(project?.utility ?? "").trim();
+    if (!project || !normalizeUtilityName(utility)) return NO_READING_CONTEXT;
+    const row = db.get<{ stage_meanings_json?: string }>(
+      "SELECT stage_meanings_json FROM utility_filing_lookups WHERE profile_key = ?",
+      [utilityFilingKey(String(project.state ?? ""), utility)],
+    );
+    const utilityStages = parseStageMeanings(row?.stage_meanings_json);
+    return utilityStages.length ? { utility, utilityStages } : NO_READING_CONTEXT;
+  } catch {
+    return NO_READING_CONTEXT;
+  }
+}
+
+/**
+ * A STOP OR A CORRECTION IS NEVER AN APPROVAL (Helm's review of #588). A stage the platform reads
+ * as the utility asking for changes ("Changes Needed From Customer"), or as a stop for a person
+ * ("Application Withdrawn", "Application Cancelled", a failed inspection, an expiry), may not be
+ * recorded as approval at any utility: one confirm would finish the track on a cancelled
+ * application and tell the client it is clear to build. The writer refuses it and the reader
+ * ignores such a record however it was written. A stage the platform does not know stays
+ * recordable: that is what a utility's record is for.
+ */
+export function stageRefusesApproval(stage: string): boolean {
+  const cleaned = String(stage || "").trim().replace(/^[A-Z][A-Z0-9&]{0,5}\s+-\s+/, "");
+  if (!cleaned) return true;
+  if (stopNoticeOf(cleaned, cleaned, { proseAlways: true })) return true;
+  const platform = classifyPowerClerkStage(cleaned, "nem");
+  if (platform.outcome === "correction_flagged") return true;
+  return platform.outcome === "needs_human_review" && platform.statusLabel !== UNMATCHED_STATUS_LABEL;
+}
+
+/** The usable record for this stage at this utility, or null. */
+export function recordedStageMeaning(stage: string, context: StatusReadingContext): UtilityStageMeaning | null {
+  const key = stageKey(stage);
+  if (!key || stageRefusesApproval(stage)) return null;
+  return (context.utilityStages || []).find((r) => stageMeaningUsable(r) && stageKey(r.stage) === key) ?? null;
+}
+
+function readingFromRecordedMeaning(stage: string, record: UtilityStageMeaning, context: StatusReadingContext): PermitStatusClassification {
+  const at = String(context.utility || "").trim() || "this utility";
+  const when = String(record.verifiedAt || "").slice(0, 10);
+  return nemApproved(
+    POWERCLERK_STAGE_LABELS.approvedToBuild,
+    0.9,
+    `Utility stage "${stage}": at ${at} this stage means the interconnection application is approved and the installer is clear to build `
+      + `(recorded by ${String(record.verifiedBy).trim()}${when ? ` on ${when}` : ""}). Your submission scope on this track is complete. `
+      + "What follows at the utility: the passed final inspection goes on this record once the job passes, then permission to operate, which Keelix does not handle.",
+  );
+}
+
 /** The stored labels the PowerClerk vocabulary writes. Matching keys for clientPortal's
  *  PUBLIC_CHECK_LABELS, which words each for the client — never shown raw. */
 export const POWERCLERK_STAGE_LABELS = {
@@ -440,6 +608,8 @@ export const POWERCLERK_STAGE_LABELS = {
   signatures: "Waiting on signatures",
   changesNeeded: "Utility asked for changes",
   closed: "Application cancelled or withdrawn",
+  /** A stage a person recorded as this utility's approval (UtilityStageMeaning, "approved"). */
+  approvedToBuild: "Interconnection approved, clear to build",
 } as const;
 
 // What a stage says is OWED, and that it is still owed (never "Inspection Complete").
@@ -518,10 +688,120 @@ function classifyPowerClerkStage(stage: string, track: TrackKind): PermitStatusC
   return powerClerkVocabulary(stage) ?? general;
 }
 
-function classifyStatusOnly(rawStatusText: string, track: TrackKind): PermitStatusClassification {
+// ---------------------------------------------------------------------------
+// A STOP FOR A PERSON (#427). Three notices end or stall a filing, and none of them is a correction
+// we can answer or a review in progress: the application was cancelled, withdrawn or voided; an
+// inspection failed; the permit is about to expire (or has). They were read as "Ready for issue" (a
+// withdrawn utility application whose letter mentions "associated fees"), "In review" (a failed final
+// inspection) or dropped (a voided application). Each now reads as needs_human_review with its own
+// stored label, so the review item and the client's line say what happened.
+//
+// MEANING WORDS ONLY, never a sender's name (placeNameGuard). Narrow on purpose: the subject of the
+// cancel/void verb is the application/permit/record itself (an inspection that "has been cancelled"
+// is a rescheduling, not a closed filing), and an expiry is a NOTICE of expiry, never the "permits
+// expire 180 days after issuance" sentence a page or issuance letter carries. "Denied" is not here:
+// it stays a correction (correctionPattern), which a person answers either way.
+// ---------------------------------------------------------------------------
+export type StopNoticeKind = "closed" | "failed_inspection" | "expiring";
+
+export const STOP_NOTICE_LABELS: Record<StopNoticeKind, string> = {
+  closed: POWERCLERK_STAGE_LABELS.closed,
+  failed_inspection: "Inspection failed",
+  expiring: "Permit expiring or expired",
+};
+
+/** An id as agencies print it ("APP-100002", "REP2026-0001", "451-25-000001-STR"): has a digit. */
+const RECORD_ID = String.raw`(?:[A-Z0-9*-]*[0-9][A-Z0-9*-]*\s+)?`;
+const RECORD_NOUN = String.raw`\b(?:application|permit|project|record)(?:\s+(?:number|no\.?|#))?\s*:?\s*`;
+
+const STOP_CLOSED: RegExp[] = [
+  new RegExp(`${RECORD_NOUN}${RECORD_ID}(?:has\\s+been|was)\\s+(?:cancell?ed|withdrawn|voided)\\b`, "i"),
+  /\b(?:we\s+have|has\s+been|have\s+been)\s+withdrawn\s+(?:your|the|this)\s+(?:application|permit|project)\b/i,
+  /\bapplication\s+(?:void(?:ed)?|withdrawn|cancell?ed)\b/i,
+];
+const STOP_FAILED_INSPECTION: RegExp[] = [
+  /\bresult\s*(?:was|is)?\s*:?\s*\**\s*(?:fail(?:ed|ure)?|disapproved|not\s+approved)\b/i,
+  /\binspection\s+(?:has\s+|was\s+)?(?:failed|disapproved|not\s+approved)\b/i,
+  /\bfailed\s+(?:the\s+)?(?:\w+\s+){0,2}inspection\b/i,
+];
+const STOP_EXPIRING: RegExp[] = [
+  /\b(?:upcoming|pending|approaching)\s+(?:permit\s+)?expiration\b/i,
+  /\bexpiration\s+(?:notice|warning)\b/i,
+  /\b(?:permit|application)\s+(?:is\s+)?(?:about|set|scheduled|due)\s+to\s+expire\b/i,
+  new RegExp(String.raw`\b(?:application|permit)(?:\s+(?:number|no\.?|#))?\s*:?\s*` + RECORD_ID + String.raw`(?:has|have)\s+expired\b`, "i"),
+  /\bpermit\s+expir(?:ing|ed)\b/i,
+];
+/** A status the text STATES, bare ("Withdrawn", "Void", "Expired"), read as a stop. */
+const STATED_STOP: Array<[RegExp, StopNoticeKind]> = [
+  [/^(?:withdrawn|void(?:ed)?|cancell?ed|application\s+(?:withdrawn|void(?:ed)?|cancell?ed))\b/i, "closed"],
+  [/^expired\b/i, "expiring"],
+];
+/** A labelled status in the text ("Record Status: In Review", "Status: Complete"). */
+const LABELLED_STATUS = /\bstatus\s*:\s*([^|\n]{1,60})/i;
+/** The sentence a match sits in, up to the match: "The final inspection for your permit has been
+ *  cancelled" names the INSPECTION as what was cancelled, not the permit. */
+function leadOf(value: string, index: number): string {
+  const before = value.slice(0, index);
+  const start = Math.max(before.lastIndexOf(". "), before.lastIndexOf("\n"), before.lastIndexOf("! "), before.lastIndexOf("? "));
+  return before.slice(start + 1);
+}
+
+/**
+ * Which stop this text announces, or null. The one answer for the email bucket and the reading.
+ *
+ * A TEXT THAT STATES ITS STATUS IS ANSWERED BY THAT STATUS ONLY (Helm's review of #468). A record
+ * page lists every past inspection ("Rough Electrical Result: Fail 05/01"), related records ("BLD19-0007
+ * Permit Expired") and help text ("how do I get my application withdrawn?"); none of that is this
+ * record's state. So where the text carries a stated or labelled status, only that value is read for
+ * a stop (STATED_STOP); the prose patterns are for text with no stated status — an email, a pasted line.
+ */
+export function stopNoticeOf(text: string, stated = "", opts: { proseAlways?: boolean } = {}): StopNoticeKind | null {
+  const value = String(text || "");
+  const labelled = LABELLED_STATUS.exec(value)?.[1] ?? "";
+  const head = String(stated || labelled || "").trim();
+  if (head || LABELLED_STATUS.test(value)) {
+    for (const [re, kind] of STATED_STOP) if (re.test(head)) return kind;
+    // An EMAIL is prose even when it quotes a status ("... has been voided. Current status: Closed.",
+    // a subject "Permit status: your application has been withdrawn"): the email bucket asks with
+    // proseAlways, so a labelled value that is not itself a stop leaves the prose reading on.
+    if (!opts.proseAlways) return null;
+  }
+  const closed = STOP_CLOSED.some((re) => {
+    const m = re.exec(value);
+    return Boolean(m) && !/\binspections?\b/i.test(leadOf(value, m!.index) + m![0]);
+  });
+  if (closed) return "closed";
+  if (STOP_FAILED_INSPECTION.some((re) => re.test(value))) return "failed_inspection";
+  if (STOP_EXPIRING.some((re) => re.test(value))) return "expiring";
+  return null;
+}
+
+function stopReading(kind: StopNoticeKind): PermitStatusClassification {
+  const message: Record<StopNoticeKind, string> = {
+    closed: "The agency shows this application cancelled, withdrawn or void. Confirm whether that was intended before anything else is filed.",
+    failed_inspection: "An inspection failed. Read the inspector's notes and tell the installer what it needs before the re-inspection.",
+    expiring: "The agency says the permit is about to expire (or has). Check what keeps it alive (an inspection or an extension) before it lapses.",
+  };
+  return {
+    outcome: "needs_human_review",
+    statusLabel: STOP_NOTICE_LABELS[kind],
+    confidence: 0.86,
+    reviewedByAhj: false,
+    readyForIssue: false,
+    issueFeeDue: false,
+    message: message[kind],
+  };
+}
+
+function classifyStatusOnly(rawStatusText: string, track: TrackKind, context: StatusReadingContext): PermitStatusClassification {
   if (track === "nem") {
     const stage = powerClerkStageOf(rawStatusText);
-    if (stage) return classifyPowerClerkStage(stage, track);
+    if (stage) {
+      // The utility's own recorded meaning of THIS stage answers first: a person said what it is.
+      const recorded = recordedStageMeaning(stage, context);
+      if (recorded) return readingFromRecordedMeaning(stage, recorded, context);
+      return classifyPowerClerkStage(stage, track);
+    }
   }
   const stated = extractStatedStatus(rawStatusText);
   // Keep the full text when the portal states nothing — that is the old behaviour, and the
@@ -607,7 +887,13 @@ function classifyScannedText(text: string, stated: string, track: TrackKind): Pe
     };
   }
 
-  if (correctionPattern.test(text)) {
+  // A STOP FOR A PERSON (#427): withdrawn / void, a failed inspection, an expiring permit. After
+  // "issued" (an issued page that lists a past failed inspection is still issued), ahead of the
+  // correction words a withdrawal letter quotes ("we have not received the requested information").
+  const stop = stopNoticeOf(text, stated);
+  if (stop) return stopReading(stop);
+
+  if (statesCorrection(text)) {
     return {
       outcome: "correction_flagged",
       statusLabel: "Correction flagged",
@@ -931,7 +1217,7 @@ export function classificationDrift(stored: {
   outcome?: string | null;
   statusLabel?: string | null;
   rawStatusText?: string | null;
-}, track: TrackKind): StoredClassificationDrift {
+}, track: TrackKind, context: StatusReadingContext = NO_READING_CONTEXT): StoredClassificationDrift {
   const raw = String(stored.rawStatusText ?? "").trim();
   const storedOutcome = String(stored.outcome ?? "").trim();
   const storedStatusLabel = String(stored.statusLabel ?? "").trim();
@@ -955,7 +1241,7 @@ export function classificationDrift(stored: {
   // THE SAME KIND THE WRITER USED. The row was classified as its target's track; judged as the
   // other one, every NEM row would read stale (its "Approved" is nem_approved on the NEM track
   // and reviewed_by_ahj on the permit track) or none would.
-  const current = classifyPermitStatusText(raw, track);
+  const current = classifyPermitStatusText(raw, track, context);
   return {
     stale: current.outcome !== storedOutcome || current.statusLabel !== storedStatusLabel,
     storedOutcome,
@@ -1017,12 +1303,18 @@ export function staleStatusClassifications(db: AppDb, projectIds: string[]): Sta
     ids,
   );
   const stale: StaleStatusReading[] = [];
+  const contexts = new Map<string, StatusReadingContext>();
   for (const row of rows) {
+    const rowTrack = trackKind(String(row.target_type || ""), String(row.permit_type || ""));
+    // The SAME context the writer used: a utility's recorded stage meaning re-reads as it was written
+    // (and a meaning recorded since makes the older reading stale, so a re-check is offered).
+    const projectKey = String(row.project_id || "");
+    if (rowTrack === "nem" && !contexts.has(projectKey)) contexts.set(projectKey, statusReadingContextFor(db, projectKey));
     const reread = classificationDrift({
       outcome: String(row.outcome || ""),
       statusLabel: String(row.status_label || ""),
       rawStatusText: String(row.raw_status_text || ""),
-    }, trackKind(String(row.target_type || ""), String(row.permit_type || "")));
+    }, rowTrack, rowTrack === "nem" ? contexts.get(projectKey) : NO_READING_CONTEXT);
     // PROVENANCE APPLIES TO THE RE-READ TOO. "What today's rules say about this row" is what
     // today's WRITER would persist for it, and the writer refuses a finishing outcome from an
     // email, a retired target or the other track's family (readingMayFinishTrack). A legacy

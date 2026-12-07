@@ -1,8 +1,20 @@
 <#
 .SYNOPSIS
   Registers the "SolarAutopilot-Server" scheduled task: at logon (and every few minutes after, in
-  case the supervisor itself died) it runs run-prod-supervised.ps1, which starts
-  .probe\start-prod-pinned.cmd when nothing serves the port and restarts it whenever it exits.
+  case the supervisor itself died) it runs run-prod-supervised.ps1, which starts -StartScript
+  when nothing serves the port and restarts it whenever it exits.
+
+  WHICH LAUNCHER. -StartScript is the launcher production uses on this machine; -ProcessPattern
+  is a -like pattern matching that server's node.exe command line, so the supervisor recognises a
+  server that is still booting and never starts a second copy. Both are this machine's choice and
+  are NOT guessed:
+    * no -StartScript: the pinned launcher .probe\start-prod-pinned.cmd is used only if it exists
+      (with its own pattern, *prod-pinned*server.ts*); if it does not, the installer refuses and
+      says what to pass.
+    * a -StartScript other than start-prod-pinned.cmd needs -ProcessPattern; without one the
+      installer refuses (the pinned pattern would never match that server).
+  For a launcher that runs `npm start` from the install folder (docs/OPERATIONS.md, section 3):
+    -StartScript .probe\start-prod-live.cmd -ProcessPattern "*\SOLAR-Proj\node_modules\*backend/src/server.ts*"
 
 .DESCRIPTION
   RUNS AS YOU, AT LOGON, ON YOUR DESKTOP - ON PURPOSE. Production runs with PORTAL_HEADLESS=false:
@@ -27,6 +39,7 @@ param(
   [string]$TaskName = "SolarAutopilot-Server",
   [int]$Port = 4173,
   [string]$StartScript = "",
+  [string]$ProcessPattern = "",
   [ValidateRange(1, 60)][int]$RepeatMinutes = 5,
   [ValidateRange(5, 600)][int]$PollSeconds = 30
 )
@@ -38,13 +51,34 @@ Import-Module (Join-Path $PSScriptRoot "OpsTasks.psm1") -Force
 $WhatIfPreference = $savedWhatIf
 
 $repo = Get-OpsRepoRoot
-if (-not $StartScript) { $StartScript = Join-Path $repo ".probe\start-prod-pinned.cmd" }
+$pinnedLauncher = Join-Path $repo ".probe\start-prod-pinned.cmd"
+$pinnedPattern = "*prod-pinned*server.ts*"
+if (-not $StartScript) {
+  # Never guess a launcher (#558): the pinned one only if it is really there.
+  if (-not (Test-Path $pinnedLauncher)) {
+    throw ("No -StartScript given and the pinned launcher is not here ($pinnedLauncher). Pass the launcher production " +
+      "uses and a pattern for its server, for example:  -StartScript .probe\start-prod-live.cmd -ProcessPattern " +
+      "`"*\SOLAR-Proj\node_modules\*backend/src/server.ts*`"  (docs/OPERATIONS.md, section 3).")
+  }
+  $StartScript = $pinnedLauncher
+}
 $supervisor = Join-Path $PSScriptRoot "run-prod-supervised.ps1"
 if (-not (Test-Path $StartScript)) { throw "Start script not found: $StartScript" }
 if (-not (Test-Path $supervisor)) { throw "Supervisor not found: $supervisor" }
+$StartScript = (Resolve-Path $StartScript).Path
+if (-not $ProcessPattern) {
+  if ((Split-Path $StartScript -Leaf) -ieq "start-prod-pinned.cmd") {
+    $ProcessPattern = $pinnedPattern
+  } else {
+    throw ("-ProcessPattern is required with this start script ($StartScript): the supervisor matches it against " +
+      "node.exe command lines to see a server that is still booting, and the pinned default ($pinnedPattern) would " +
+      "never match this one, so it could start a second copy. List them with: Get-CimInstance Win32_Process " +
+      "-Filter `"Name = 'node.exe'`" | Select-Object CommandLine")
+  }
+}
 
 $user = Get-OpsUser
-$argLine = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File `"$supervisor`" -Port $Port -PollSeconds $PollSeconds -StartScript `"$StartScript`""
+$argLine = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File `"$supervisor`" -Port $Port -PollSeconds $PollSeconds -StartScript `"$StartScript`" -ProcessPattern `"$ProcessPattern`""
 $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $argLine -WorkingDirectory $repo
 $atLogon = New-ScheduledTaskTrigger -AtLogOn -User $user
 # Re-launch the supervisor if it was killed; IgnoreNew makes this a no-op while it runs.
@@ -54,10 +88,11 @@ $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -Execution
   -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $task = New-ScheduledTask -Action $action -Trigger @($atLogon, $again) -Settings $settings -Principal $principal `
-  -Description "Solar Autopilot production server (pinned). Starts .probe\start-prod-pinned.cmd when port $Port is free; restarts it when it exits; never a second copy. Installed by scripts\ops\install-autostart.ps1."
+  -Description "Solar Autopilot production server. Starts $(Split-Path $StartScript -Leaf) when port $Port is free; restarts it when it exits; never a second copy. Installed by scripts\ops\install-autostart.ps1."
 
 $notes = @(
   "port $Port, start script $StartScript",
+  "a booting server is recognised by a node.exe command line like: $ProcessPattern",
   "log: $(Join-Path $repo 'data\logs\autostart.log')"
 )
 $listening = [bool](Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)

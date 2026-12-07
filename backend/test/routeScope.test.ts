@@ -164,6 +164,11 @@ const UNSCOPED_BY_DESIGN: Record<string, string> = {
   "/api/imap": "operator-level mail integration",
   "/api/email-tracker/sources": "creates a source stamped with the caller's org",
   "/api/email-tracker/run": "takes the org from the session, never the body",
+  // Unmatched mail (#474): each row carries its own org (stamped from the source row); attach and
+  // not-a-job read through reqOrgFilter and 404 a row outside it (unmatchedRowInScope), and attach
+  // 404s a job outside the row's org (emailUnmatched.test boots no server: it calls the same functions).
+  "/api/email-tracker/unmatched/:id/attach": "rows carry their own org; reqOrgFilter, 404 outside it; the job must be in the row's org",
+  "/api/email-tracker/unmatched/:id/not-a-job": "rows carry their own org; reqOrgFilter, 404 outside it",
   // Email-in intake (#489): each row is stamped with its client's org (else the polling source's)
   // and the handlers 404 a row outside reqOrgFilter (emailIntake.rowInScope; emailIntake.test).
   "/api/email-intake": "rows carry their client's org; handlers read through reqOrgFilter and 404 outside it",
@@ -188,6 +193,7 @@ const SCOPED_LIST_ROUTES: Record<string, string> = {
   "/api/users": "reqOrgFilter",
   "/api/users/workload": "reqOrgFilter",
   "/api/email-tracker": "reqOrgFilter",
+  "/api/email-tracker/unmatched": "reqOrgFilter",
   "/api/email-intake": "reqOrgFilter",
   "/api/customers": "reqOrgFilter",
   "/api/kpi": "reqOrgFilter",
@@ -203,6 +209,8 @@ const SCOPED_LIST_ROUTES: Record<string, string> = {
   "/api/go-live": "reqOrgFilter",
   // Late invoices (#199): the org's own sent invoices past due; a read.
   "/api/billing/overdue": "reqOrgFilter",
+  // Agency follow-ups (owner 2026-12-04): the org's own filings in review and their follow-ups; a read.
+  "/api/review-followups": "reqOrgFilter",
 };
 
 const topLevel = (p: string): string => {

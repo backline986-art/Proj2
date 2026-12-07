@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
-import { currentMessageText, decodeEncodedWords, decodeMimeBody } from "./mimeText";
+import { currentMessageText, decodeEncodedWords, decodeMimeBody, mimeAttachments } from "./mimeText";
 import fs from "node:fs";
 import readline from "node:readline";
 import type {
+  AgencyAskTally,
   AhjProcessProfile,
   CitedFact,
   CommonCorrectionPattern,
@@ -26,16 +27,18 @@ import { DEFAULT_ORG_ID } from "./db";
 import { id } from "./ids";
 import { asJson, bool, parseJson, text } from "./json";
 import { FALLBACK_PROFILE_IDS, findApplicationProfile } from "./applicationDocs";
-import { classifyChannelWords, isStatewidePortalUrl, permitProcessKey, savePermitProcessLookup } from "./permitProcess";
+import { citedFilingMethodFor, classifyChannelWords, getPermitProcessLookup, isStatewidePortalUrl, permitProcessKey, savePermitProcessLookup, UNCITED_FILING_METHOD } from "./permitProcess";
 import { usStateCode } from "./permitPath";
 import { enrichMboxLearningWithLlm, stripUrlsFromModelMemory } from "./llm";
 import { allAhjProcessProfiles, findAhjProcessProfile } from "./processProfiles";
 import { hasMpuScope } from "./serviceScope";
 import { nowIso } from "./time";
 import { logger } from "./logger";
+import { STOP_NOTICE_LABELS, acknowledgesRequestedInformation, stopNoticeOf, type StopNoticeKind } from "./permitMonitor";
 import { inferPlatform, isRecognizedPlatform, looksLikeBareUrl } from "./portalPlatformRules";
 import { isInformationalPageUrl, isUtilityPlatformUrl, portalHostOf, recipeDisciplineForTrack } from "./portalChannel";
-import { portalRequiredUploadLine, requirementSlots } from "./requirementSlots";
+import { parsePortalRequiredUpload, portalRequiredUploadLine, requirementSlots } from "./requirementSlots";
+import { addressDomains, bodyOnlyPointsToAttachment, buildSenderPrefilter, dateInWindow, messagePassesSenderPrefilter, pdfAttachmentText, senderDomainPasses, windowBound, type SenderPrefilter } from "./mboxNotice";
 import { HttpError } from "./httpError";
 import { foreignKnownTenant, knownPowerClerkPortalFor, knownPowerClerkUtility, knownTenantOwner, pacifiCorpBrand, provablyDifferentUtility, sameUtilityEntity, utilityIdentityOf, type UtilityIdentity } from "./utilityIdentity";
 import { SECRET_DIGIT_CLASS, SECRET_SEPARATOR_DASHES, SECRET_SEPARATOR_INVISIBLE } from "../../shared/src/portalSafety";
@@ -535,6 +538,9 @@ export interface ClassifiedMboxMessage {
   date: string;
   rawSearchText: string;
   redactedText: string;
+  /** The NEWEST message of the body only (mimeText.currentMessageText: no quoted history, no
+   *  signature block), unredacted — read in-process (emailOwesOrWarns), never logged or sent. */
+  newestText: string;
   record: MboxExtractedLearningRecord;
   state: string;
   portalName: string;
@@ -570,6 +576,12 @@ function mboxSourceSignatures(sourceLabel: string, subject: string, date: string
 
 function hashValue(value: string): string {
   return value ? crypto.createHash("sha256").update(clean(value).toLowerCase()).digest("hex").slice(0, 24) : "";
+}
+
+/** The mailbox import's address hash of a text (agencyEstimate: a job Keelix timed is not counted
+ *  again from its mail). */
+export function mboxAddressHash(value: string): string {
+  return extractAddressHash(value);
 }
 
 function extractAddressHash(value: string): string {
@@ -1748,33 +1760,316 @@ function hasAnyText(value: string, patterns: RegExp[]): boolean {
   return patterns.some((pattern) => pattern.test(value));
 }
 
-function classifyMboxBucket(value: string): { bucket: MboxEmailBucket; workflow: MboxExtractedLearningRecord["workflow"]; confidence: number } {
+// WHAT A NOTICE MEANS, READ BY MEANING WORDS (#427). The 2026-12 mailbox re-review found the bucket
+// misreading the notice templates that make up much of real agency and utility mail: a utility's
+// "Revision Needed" filed as a permit inspection notice, a withdrawn application as a fee request
+// ("including any associated fees"), "Notice of Required Revisions" / "Resubmittal Required" /
+// "Application Void" dropped, a receipt of our corrections upload read as a new correction, a failed
+// final inspection as an inspection notice. The order below is the fix: a stop for a person first,
+// then a receipt of something we sent, then a correction, then a fee, then the rest. Never a sender's
+// name (placeNameGuard): only words that say what the notice means.
+
+/** A receipt of something WE sent, said in the subject ("Corrections Upload Accepted", "Permit
+ *  Request Submission Received"). */
+const MBOX_RECEIPT_SUBJECT = /\b(?:upload|submission|submittal|resubmittal|resubmission|request|application|documents?|payments?|revisions?)\s+(?:has\s+been\s+|have\s+been\s+|was\s+)?(?:received|accepted)\b/i;
+/** Words in a receipt's BODY that say more than "received": a correction, a denial or return, a
+ *  missing item, a fee to pay (Helm's review of #468). */
+const MBOX_RECEIPT_MORE = /\b(?:corrections?|deficien\w*|rejected|revise|resubmit\w*|revisions?|review\s+comments|plan\s+check\s+comments|check\s?sheets?|denied|disapproved|not\s+approved|returned|failed|incomplete|missing|provide|please\s+(?:upload|submit|resubmit)|required\s+documents?|additional\s+information|more\s+information|cannot\s+process|on\s+hold|hold|fees?|payment|invoice|pay)\b/i;
+/** A missing-item word, for whether a stated approval stands. */
+const MBOX_MISSING_ITEM = /\b(?:missing|incomplete|provide|please\s+upload|please\s+submit|required\s+documents?|additional\s+information|more\s+information|cannot\s+process|hold)\b/i;
+/** A VERDICT or present state: counts whatever leads its sentence ("After review, the application
+ *  was denied"; "When you can, provide the missing licence number"). */
+const MBOX_VERDICT = /\b(?:denied|disapproved|rejected|returned|not\s+approved|failed|on\s+hold|placed\s+on\s+hold|incomplete|missing|cannot\s+process|can\s?not\s+process|void(?:ed)?|deficien\w*)\b/i;
+/** An OBLIGATION: counts whatever leads its sentence ("Once you log in you will see the plan check
+ *  comments that must be addressed"). "Required details" (an adjective) is not one. */
+const MBOX_OBLIGATION = /\b(?:must|needs?\s+to|(?:is|are|be|been)\s+required|requires?|shall|ha(?:ve|s)\s+to)\b/i;
+/** A lead that puts a bare mention or ask LATER or in a maybe. */
+const MBOX_LATER_LEAD = /\b(?:if|should|may|might|whether|when|once|after|will|would)\b/i;
+const SENTENCES = /(?<=[.!?;])\s+|\n+/;
+
+/**
+ * DOES THIS SENTENCE SAY `words` NOW? The one rule for a receipt's body and for a stated approval
+ * (Helm's re-review of #468): a verdict or present state, or an obligation, always counts; only a
+ * bare mention or ask with neither is excused by a later / maybe lead ("A plan reviewer will evaluate
+ * your checksheet responses"; "If we need more information we will send a list"; "Once your system
+ * is installed and inspected, please upload ...").
+ */
+function sentenceSaysNow(sentence: string, words: RegExp): boolean {
+  const m = words.exec(sentence);
+  if (!m) return false;
+  if (MBOX_VERDICT.test(sentence) || MBOX_OBLIGATION.test(sentence)) return true;
+  return !MBOX_LATER_LEAD.test(sentence.slice(0, m.index));
+}
+
+/** A CONSEQUENCE ON A CLOCK: what happens to the filing if nobody acts ("will be considered withdrawn",
+ *  "will be closed", "will expire"), with or without "if no response". */
+const MBOX_CLOCK = /\bwill\s+(?:be\s+)?(?:(?:considered|deemed)\s+)?(?:withdrawn|closed|cancell?ed|void(?:ed)?|expired?|denied|abandoned)\b/i;
+/** The agency waiting on the applicant, said outright. */
+const MBOX_AWAITING_APPLICANT = /\b(?:awaiting|pending|waiting\s+(?:on|for))\s+(?:the\s+)?applicant\b|\baction\s+(?:is\s+)?(?:required|needed)\b/i;
+
+/**
+ * DOES THIS EMAIL'S NEWEST MESSAGE ASK SOMETHING OF US OR WARN OF A DEADLINE? (#497, Helm's review of
+ * PR #523). A status email is "In review" only when it neither asks nor warns: "Action is required
+ * from you in the portal before review can continue" or "if no response is received within 30 days
+ * the application will be considered withdrawn" goes to a person. The verdict and obligation word
+ * classes are #468's (MBOX_VERDICT, MBOX_OBLIGATION) — the same that decide whether a receipt says
+ * more than "received" — and they count whatever leads their sentence. Newest message only: quoted
+ * history is not what this email says.
+ */
+export function emailOwesOrWarns(newest: string): boolean {
+  return String(newest || "")
+    .split(SENTENCES)
+    .some((sentence) => MBOX_VERDICT.test(sentence) || MBOX_OBLIGATION.test(sentence) || MBOX_CLOCK.test(sentence) || MBOX_AWAITING_APPLICANT.test(sentence));
+}
+
+/** Does a receipt's body (its newest message, WITHOUT the subject) say anything but "received"? */
+function receiptSaysMore(newest: string): boolean {
+  return String(newest || "")
+    .split(SENTENCES)
+    .some((sentence) => sentenceSaysNow(sentence, MBOX_RECEIPT_MORE) || Boolean(stopNoticeOf(sentence, "", { proseAlways: true })));
+}
+
+/** Is every missing item in the text only a later / maybe ask? Only then does a stated approval
+ *  outrank it. */
+function missingItemsAllLater(text: string): boolean {
+  return String(text || "")
+    .split(SENTENCES)
+    .every((sentence) => !sentenceSaysNow(sentence, MBOX_MISSING_ITEM));
+}
+/** An approval stated outright ("System Design Approved", "your design is approved"). */
+const MBOX_APPROVAL_STATED = /\b(?:is|are|has\s+been|have\s+been|was|were)\s+(?:now\s+)?approved\b|\b(?:design|application|plans?|permit|interconnection)\s+approved\b/i;
+/** Words that say an email is about a filing at all, for a correction or stop that carries no solar word. */
+const MBOX_FILING_WORDS = /\b(?:application|permit|project|record|plans?|drawings?|submittal|resubmittal|inspection)\b/i;
+/** The stored label a receipt carries (emailStatusText reads it: a receipt is "received", whatever
+ *  else its subject says). */
+export const MBOX_RECEIPT_STATUS_LABEL = "Submission received";
+
+// ---------------------------------------------------------------------------------------------
+// NOTHING AN AGENCY SENDS IS DROPPED BEFORE A PERSON CAN SEE IT (#498, owner ruling 2026-12-03:
+// "98 yes"). A replay of 236 made-up notices found a third dropped as "not relevant" before anything
+// read them: the word lists matched one spelling only ("Corrections Required", "Deficiency",
+// "rejection", "Invoices", "Payment is required", "HoldForReview" all missed), there was no stage at
+// all for an application closed / expired / withdrawn / void, for "Action Required", "returned to
+// you", "Step Blocked" or "Pending Payment", and a notice carrying a record number but no solar or
+// permit word ("Application Closed - SOL-25-0007") failed the relevance gate. The rules below:
+//   1. Word FAMILIES, and glued forms read apart ("HoldForReview" -> "Hold For Review").
+//   2. New person-visible stages, never a positive reading: closed (cancelled / withdrawn / void /
+//      closed, with the record's number as the subject), expiring ("Expires in 30 days"), payment
+//      due, and applicant action (action required, returned to you, step blocked, a deadline).
+//   3. A notice from a sender already known to send notices (a government domain, a permit-platform
+//      or utility-platform domain, a host a knowledge row files at: mboxNotice.senderDomainPasses)
+//      that no rule sorts is "agency_notice_unsorted": a person opens it. Never "not relevant".
+//   4. Only mail that is account housekeeping (a password reset, a sign-in code, a newsletter, a
+//      survey) and names no record, or mail that says no stage and comes from an unknown sender, is
+//      still dropped.
+// Meaning words only, never a sender's or place's name (placeNameGuard).
+// ---------------------------------------------------------------------------------------------
+
+/** Glued words read apart ("HoldForReview", "Ready_To_Issue"): the original text, plus its split
+ *  copy when that differs, so a rule that wants the glued spelling ("PowerClerk") still finds it. */
+function withGluedWordsApart(text: string): string {
+  const apart = String(text || "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/_+/g, " ");
+  return apart === text ? text : `${text}\n${apart}`;
+}
+
+/** A record number as agencies print it: letters and digits joined by a dash, with a run of three
+ *  digits ("SOL-25-0007", "24-000123", "BLD23-00001", "APP-112491"). A model number
+ *  ("IQ8PLUS-72-2-US"), a size ("7.2-kW") or a time ("8-10 am") is not one (Helm's review of #540). */
+// Not a date ("2026-12-03", "12-03-2026") or a phone number ("541-555-0100").
+const MBOX_RECORD_TOKEN = String.raw`(?<![\w-])(?!\d{4}-\d{1,2}-\d{1,2}(?![\w-]))(?!\d{1,2}-\d{1,2}-\d{2,4}(?![\w-]))(?!\d{3}-\d{3}-\d{4}(?![\w-]))(?=[A-Z0-9-]*\d{3})(?=[A-Z0-9]+-)[A-Z0-9]+(?:-[A-Z0-9]+)+(?![\w-])`;
+const MBOX_RECORD_TOKEN_RE = new RegExp(MBOX_RECORD_TOKEN, "i");
+
+/** CLOSED, with the record itself as what was closed. stopNoticeOf (permitMonitor) wants the noun
+ *  "application / permit / record" ahead of "has been / was"; an email names the record by its number
+ *  ("SOL-25-0007 was withdrawn", "Permit SOL-25-0007 voided") or says it in a title ("Application
+ *  Closed"). A cancelled INSPECTION is a rescheduling (the sentence's lead names an inspection), and a
+ *  consequence on a clock ("will be cancelled if ...") is a warning, not a closing: neither matches,
+ *  as "will be" is not one of the verbs' leads. */
+const MBOX_CLOSED: RegExp[] = [
+  new RegExp(String.raw`${MBOX_RECORD_TOKEN}\s+(?:has\s+been\s+|have\s+been\s+|was\s+|is\s+(?:now\s+)?)?(?:withdrawn|voided|void|cancell?ed|closed)\b`, "i"),
+  /\b(?:application|permit|project|record|case)\s+(?:has\s+been\s+|was\s+|is\s+(?:now\s+)?)?(?:withdrawn|voided|void|cancell?ed|closed)\b/i,
+  /\b(?:withdrawn|voided|cancell?ed)\s*[:-]\s*(?:application|permit|project|record)?\s*\S*\d/i,
+];
+/** EXPIRED, with the record's number as what expired ("Permit SOL-25-0007 has expired" is
+ *  stopNoticeOf's own). */
+const MBOX_EXPIRED = new RegExp(String.raw`${MBOX_RECORD_TOKEN}\s+(?:has\s+|have\s+)?expired\b`, "i");
+/** EXPIRING ON A CLOCK ("Expires in 30 days", "will expire within 14 days"): a to-do for a person.
+ *  Never the "permits expire 180 days after issuance" rule a page or an issuance letter states. */
+const MBOX_EXPIRES_IN = /\b(?:expires?|expiring|will\s+expire)\s+(?:in|within)\s+\d+\s+days?\b/i;
+/** Sign-in and account words, whose "expires in 30 days" is a password's or a link's, not a permit's. */
+const MBOX_ACCOUNT_WORDS = /\b(?:password|passcode|sign[-\s]?in|log[-\s]?in|link|code|session|subscription|account)\b/i;
+
+/** THE AGENCY IS WAITING ON THE APPLICANT, said outright. "No action required" is not one. */
+const MBOX_APPLICANT_ACTION = /\b(?:action\s+(?:is\s+)?(?:required|needed)|(?:returned|sent\s+back)\s+to\s+(?:you|the\s+applicant)|step\s+blocked|(?:awaiting|pending|waiting\s+(?:on|for))\s+(?:the\s+)?applicant|applicant\s+action)\b/i;
+const MBOX_NO_ACTION = /\bno\s+(?:further\s+)?(?:action|response)\s+(?:is\s+)?(?:required|needed|necessary)\b/gi;
+
+/** A FEE TO PAY, in its word family ("Invoices", "Payment is required", "Pending Payment"). */
+const MBOX_FEE = /\b(?:fees?|invoices?|payment\s+due|balance\s+due|amount\s+due|pay\s+online|payment\s+request(?:ed)?|payments?\s+(?:is\s+|are\s+)?(?:required|due|requested|needed|pending|owed)|pending\s+payment|awaiting\s+payment|permit\s+fee)\b/i;
+
+/** Account housekeeping a portal or agency also sends: never a notice about a filing unless it names
+ *  a record. ("Land survey required" is a permit requirement, so "survey" alone is not one.) */
+const MBOX_HOUSEKEEPING = /\b(?:reset\s+(?:your\s+)?password|password\s+(?:reset|change|expir\w*)|verify\s+your\s+(?:e-?mail|account|address)|verification\s+code|one[-\s]time\s+(?:code|passcode|password)|(?:sign[-\s]?in|log[-\s]?in|security)\s+code|newsletter|(?:take|complete)\s+(?:our|a|the|this)\s+(?:short\s+|quick\s+|brief\s+)?survey|customer\s+(?:satisfaction\s+)?survey|tell\s+us\s+how\s+we\s+did|how\s+did\s+we\s+do|webinar)\b/i;
+
+/** Which of the new stages (#498) the email's own words say, read from its subject and newest
+ *  message, glued words apart. */
+function noticeStageOf(askText: string): { closed: boolean; expiring: boolean; applicantAction: boolean; clock: boolean } {
+  const ask = withGluedWordsApart(askText);
+  const closed = MBOX_CLOSED.some((re) => {
+    const m = re.exec(ask);
+    if (!m) return false;
+    // "The final inspection SOL-25-0007 was cancelled": the inspection, not the filing.
+    const lead = ask.slice(0, m.index);
+    const sentenceLead = lead.slice(Math.max(lead.lastIndexOf(". "), lead.lastIndexOf("\n")) + 1);
+    return !/\binspections?\b/i.test(sentenceLead + m[0]);
+  });
+  const expiring = MBOX_EXPIRED.test(ask)
+    || ask.split(SENTENCES).some((sentence) => MBOX_EXPIRES_IN.test(sentence) && !MBOX_ACCOUNT_WORDS.test(sentence));
+  const applicantAction = MBOX_APPLICANT_ACTION.test(ask.replace(MBOX_NO_ACTION, " "));
+  const clock = MBOX_CLOCK.test(ask);
+  return { closed, expiring, applicantAction, clock };
+}
+
+/** The attached files' names, read as words ("Invoice_SOL-25-0007.pdf" -> "Invoice SOL-25-0007"),
+ *  for a cover email whose subject and body say nothing (#498). Names only: nothing is decoded. */
+export function attachmentNamesOf(headers: Record<string, string>, encodedBody: string): string[] {
+  const names: string[] = [];
+  mimeAttachments(headers, encodedBody, (a) => {
+    const name = String(a.filename || "").replace(/\.[A-Za-z0-9]{1,5}$/, "").replace(/[_+.]+/g, " ").trim();
+    if (name && names.length < 5) names.push(name.slice(0, 120));
+    return false; // names only: nothing is decoded or kept
+  });
+  return names;
+}
+
+/** Is this sender one already known to send permit / interconnection notices? (Relevance only:
+ *  it decides that a person sees what no rule sorts, never what the notice means.) */
+function fromKnownNoticeSender(from: string, prefilter: SenderPrefilter): boolean {
+  return addressDomains(from).some((domain) => senderDomainPasses(domain, prefilter));
+}
+
+/** The shared host lists alone (government, permit platform, utility platform). */
+const DEFAULT_NOTICE_SENDERS = buildSenderPrefilter({});
+
+type MboxBucketParts = { askText: string; subject: string; newest: string; knownSender?: boolean };
+
+function classifyMboxBucket(rawValue: string, rawParts: MboxBucketParts = { askText: rawValue, subject: "", newest: rawValue }): { bucket: MboxEmailBucket; workflow: MboxExtractedLearningRecord["workflow"]; confidence: number; stop?: StopNoticeKind; receipt?: boolean } {
+  // Glued words read apart (#498): "HoldForReview", "ReadyToIssue", "Corrections_Required".
+  const value = withGluedWordsApart(rawValue);
+  const parts = { ...rawParts, askText: withGluedWordsApart(rawParts.askText), subject: withGluedWordsApart(rawParts.subject) };
   const lower = value.toLowerCase();
   const nem = /\b(nem|net meter|net-meter|interconnection|powerclerk|pto|permission to operate|customer generation|utility application|export|meter photo|inverter settings)\b/i.test(value);
   const permit = /\b(permit|building|electrical|inspection|inspector|plans examiner|ahj|jurisdiction|devhub|projectdox|epermitting|accela|energov)\b/i.test(value);
+  // A UTILITY PLATFORM'S EMAIL IS ABOUT THE UTILITY'S APPLICATION, whatever else it says (#427). A
+  // utility's closeout letter asks for "a revised, approved electrical inspection" and its design
+  // approval names the "Inspection" still owed: the words "electrical" / "inspection" made it a
+  // permit email and filed the utility's notice on the PERMIT track. The platform names below are
+  // the ones the two word lists above already carry.
+  const utilityPlatform = /\bpowerclerk\b/i.test(value);
+  const permitPlatform = /\b(devhub|projectdox|epermitting|accela|energov)\b/i.test(value);
   // "Checksheet" is Portland's word for its correction letter ("A checksheet has been issued for your
-  // permit") — without it the letter's "issued" bucketed it as a permit approval (#522).
-  const correction = /\b(correction|required correction|deficien|rejected|revise|resubmit|review comments|not approved|failed review|plan check comments|check ?sheets?)\b/i.test(value);
-  const approval = /\b(approved|approval|accepted|issued|ready to issue|ready for issue|permit issued|interconnection approved|application approved|pto granted|permission to operate)\b/i.test(value);
+  // permit") — without it the letter's "issued" bucketed it as a permit approval (#522). "Corrections",
+  // "resubmittal" and "revision(s) needed / required" are #427's: "Notice of Required Revisions",
+  // "Resubmittal Required", "Ready For Corrections Upload" and a utility's "Revision Needed" were missed.
+  // Word families (#498): "Deficiency" / "deficiencies", "rejection", "Revisions" (plural, as a
+  // notice's title), "resubmission required". "Denied" / "disapproved" read as the correction the
+  // reading classifier already makes of them (permitMonitor.correctionPattern): a person answers it.
+  const correction = /\b(corrections?|required correction|deficien\w*|reject(?:ed|ions?)|denied|disapproved|revise|resubmit|resubmittal|resubmission\s+(?:required|needed)|revisions|revisions?\s+(?:needed|required|requested)|required\s+revisions?|review comments|not approved|failed review|plan check comments|check ?sheets?)\b/i.test(value);
+  const approval = /\b(approved|approval|accepted|issued|issuance|ready to issue|ready for issue|permit issued|interconnection approved|application approved|pto granted|permission to operate)\b/i.test(value);
   const missingInfo = /\b(missing|incomplete|provide|please upload|please submit|required documents?|additional information|more information|cannot process|hold)\b/i.test(value);
-  const fee = /\b(fee|fees|invoice|payment due|balance due|pay online|payment required|permit fee)\b/i.test(value);
+  const fee = MBOX_FEE.test(value);
   const inspection = /\b(inspection|final inspection|inspection scheduled|inspection result|certificate of completion|coc|final notice|passed final)\b/i.test(value);
   const status = /\b(received|submitted|under review|in review|processing|routed|assigned|queued|pending review|status update)\b/i.test(value);
   const solarSignal = /\b(solar|photovoltaic|\bpv\b|battery|powerwall|ess|permit|inspection|interconnection|nem|net meter|customer generation|powerclerk)\b/i.test(value);
+  const stage = noticeStageOf(parts.askText);
+  const stop: StopNoticeKind | null = stopNoticeOf(parts.askText, "", { proseAlways: true })
+    ?? (stage.closed ? "closed" : stage.expiring ? "expiring" : null);
+  const askedNow = emailAsksForInformation(parts.askText);
+  const receiptSubject = MBOX_RECEIPT_SUBJECT.test(parts.subject);
+  const applicantAction = stage.applicantAction || stage.clock;
+  const recordNamed = MBOX_RECORD_TOKEN_RE.test(parts.askText);
+  const knownSender = Boolean(parts.knownSender);
 
-  const workflow: MboxExtractedLearningRecord["workflow"] = nem && permit ? "both" : nem ? "nem" : permit ? "permit" : "unknown";
-  if (!solarSignal) return { bucket: "spam_irrelevant", workflow, confidence: 0.96 };
-  if (fee) return { bucket: "fee_request", workflow: workflow === "unknown" ? "permit" : workflow, confidence: 0.9 };
-  if (inspection) return { bucket: "inspection_final_notice", workflow: "permit", confidence: 0.88 };
+  const workflow: MboxExtractedLearningRecord["workflow"] = utilityPlatform && !permitPlatform ? "nem" : nem && permit ? "both" : nem ? "nem" : permit ? "permit" : "unknown";
+  // A notice with no NEM word is the jurisdiction's — an unknown track is a permit, never guessed
+  // into the utility's queue (permitMonitor.trackKind).
+  const permitOr = (w: MboxExtractedLearningRecord["workflow"]): MboxExtractedLearningRecord["workflow"] => (w === "unknown" ? "permit" : w);
+  // A correction or stop with no solar word ("Project BLD23-00001 requires corrections", "Your
+  // application has been voided") is still about a filing; the project match decides whose.
+  //
+  // A STAGE THE EMAIL STATES ABOUT A NAMED FILING is read, whatever else it lacks (#498): a stop, a
+  // correction, a fee, an applicant action or a receipt, with a filing word or a record number.
+  // Account housekeeping naming no record is dropped first, from any sender.
+  // A hold or an issuance that names a record ("SOL-25-0007 HoldForReview", "Notice of issuance
+  // SOL-25-0007") is a stage too, but not one a rule reads alone: it lands unsorted, for a person.
+  const heldOrIssued = recordNamed && (approval || /\b(?:on\s+hold|hold\s+for\s+review|placed\s+on\s+hold)\b/i.test(parts.askText));
+  const stated = Boolean(stop || correction || fee || applicantAction || receiptSubject || heldOrIssued);
+  if (MBOX_HOUSEKEEPING.test(parts.askText) && !recordNamed && !stop && !correction && !applicantAction) {
+    return { bucket: "spam_irrelevant", workflow, confidence: 0.9 };
+  }
+  if (!solarSignal && !(stated && (MBOX_FILING_WORDS.test(value) || recordNamed))) {
+    // A known notice sender's mail about a filing is never dropped: a person opens it.
+    if (knownSender && (stated || recordNamed || MBOX_FILING_WORDS.test(value) || approval || missingInfo || status)) {
+      return { bucket: "agency_notice_unsorted", workflow: permitOr(workflow), confidence: 0.6 };
+    }
+    return { bucket: "spam_irrelevant", workflow, confidence: 0.96 };
+  }
+  // 1. A STOP FOR A PERSON: withdrawn / cancelled / void, a failed inspection, an expiring permit.
+  if (stop) return { bucket: "stop_notice", workflow: permitOr(workflow), confidence: 0.88, stop };
+  // 2. A RECEIPT OF WHAT WE SENT, said in the subject, whose body says nothing but "received" (no
+  //    correction, denial, return, missing item or fee to pay now).
+  //    The SUBJECT's own word is excused ("Corrections Upload Accepted"), never the body's.
+  if (receiptSubject && !askedNow && !receiptSaysMore(parts.newest)) {
+    return { bucket: "status_update", workflow: permitOr(workflow), confidence: 0.8, receipt: true };
+  }
+  // 3. A correction outranks a fee or an inspection the same letter mentions.
   if (correction && nem) return { bucket: "nem_correction", workflow: workflow === "permit" ? "both" : "nem", confidence: 0.9 };
-  if (correction && permit) return { bucket: "permit_correction", workflow: workflow === "nem" ? "both" : "permit", confidence: 0.9 };
+  if (correction) return { bucket: "permit_correction", workflow: workflow === "nem" ? "both" : permitOr(workflow), confidence: 0.9 };
+  if (fee) return { bucket: "fee_request", workflow: permitOr(workflow), confidence: 0.9 };
+  // A utility's mention of the jurisdiction's inspection is not an inspection notice.
+  if (inspection && workflow !== "nem") return { bucket: "inspection_final_notice", workflow: "permit", confidence: 0.88 };
+  // An approval stated outright beats an ask that is not a present ask ("Once your system is installed
+  // and inspected, please upload ..."): a design approval is not a request for information. A present
+  // ask ("approved; please upload the signed form") still reads as the request it always did.
+  if (MBOX_APPROVAL_STATED.test(parts.askText) && !emailAsksForInformation(parts.askText, { afterIsConditional: true }) && missingItemsAllLater(parts.askText)) {
+    if (nem) return { bucket: "nem_approval", workflow: workflow === "permit" ? "both" : "nem", confidence: 0.88 };
+    if (permit) return { bucket: "permit_approval", workflow: workflow === "nem" ? "both" : "permit", confidence: 0.88 };
+  }
   if (missingInfo && nem) return { bucket: "nem_correction", workflow: workflow === "permit" ? "both" : "nem", confidence: 0.82 };
   if (missingInfo && permit) return { bucket: "missing_info_request", workflow: workflow === "nem" ? "both" : "permit", confidence: 0.82 };
   if (approval && nem) return { bucket: "nem_approval", workflow: workflow === "permit" ? "both" : "nem", confidence: 0.88 };
   if (approval && permit) return { bucket: "permit_approval", workflow: workflow === "nem" ? "both" : "permit", confidence: 0.88 };
+  // A status email that asks or warns stays a status update: emailStatusText reads it as the agency
+  // waiting on the applicant (emailOwesOrWarns), never "In review" (Helm's review of PR #523).
   if (status) return { bucket: "status_update", workflow, confidence: 0.74 };
+  // THE AGENCY WAITS ON THE APPLICANT (#498): "Action Required", "returned to you", "Step Blocked",
+  // or a consequence on a clock ("will be cancelled if not submitted in 30 days" is a warning, not a
+  // cancellation). After a correction, a fee and an information request, which say what to do.
+  if (applicantAction) return { bucket: "applicant_action", workflow: permitOr(workflow), confidence: 0.8 };
+  // A notice about a filing that no rule above reads goes to a person (#498): any from a known
+  // sender; from an unknown sender only a stage stated about a named record ("Notice of issuance
+  // SOL-25-0007", "SOL-25-0007 HoldForReview"). A bare approval or ask word, or a dashed token alone,
+  // from anyone else (a designer's spec sheet, a supplier's order, a crew's schedule) stays dropped
+  // as on main (Helm's review of #540). An approval is never guessed from a bare "issuance".
+  if (knownSender || heldOrIssued) return { bucket: "agency_notice_unsorted", workflow: permitOr(workflow), confidence: 0.6 };
   if (lower.trim()) return { bucket: "spam_irrelevant", workflow, confidence: 0.75 };
   return { bucket: "spam_irrelevant", workflow: "unknown", confidence: 0.99 };
+}
+
+// Words that make a message say something of its own: what classifyMboxBucket reads as a solar /
+// permit / interconnection signal, and verdict words a notice states (denied, void, failed ...).
+const NOTICE_SUBSTANCE = /\b(?:solar|photovoltaic|pv|battery|powerwall|ess|permits?|permitting|inspections?|inspector|interconnection|nem|net[\s-]?meter\w*|customer\s+generation|powerclerk|applications?|approv\w*|issued|issuance|deni\w*|reject\w*|void\w*|cancel\w*|withdr[ae]w\w*|fail\w*|pass(?:ed)?|correct\w*|revis\w*|resubmit\w*|missing|incomplete|required|requir\w*|fees?|payment|invoice|expir\w*|hold)\b/i;
+
+/** Does the newest message, read alone, say nothing of its own (no bucket, no notice word)? Only
+ *  then may an attached notice stand in for it (#428). */
+function newestMessageSaysNothing(text: string): boolean {
+  const t = String(text || "").trim();
+  if (!t) return true;
+  return classifyMboxBucket(t).bucket === "spam_irrelevant" && !NOTICE_SUBSTANCE.test(t);
+}
+
+/** Test hook: the bucket, workflow and stop kind of one message's text (pure). */
+export function classifyMboxBucketForTest(combined: string, subject: string, newestMessage: string, opts: { knownSender?: boolean } = {}) {
+  return classifyMboxBucket(combined, { askText: `${subject}\n${newestMessage}`, subject, newest: newestMessage, knownSender: opts.knownSender });
 }
 
 /**
@@ -1787,10 +2082,14 @@ function classifyMboxBucket(value: string): { bucket: MboxEmailBucket; workflow:
  * requested", "we cannot process", "on hold pending". An ask led by a condition ("if", "should",
  * "may") or a negation ("no documents are missing") never counts. Pure; regex only.
  */
-const INFORMATION_ASK = /\b(?:please\s+(?:re-?upload|upload|submit|resubmit|revise|correct)|(?:additional\s+)?(?:information|documents?|documentation|items?)\s+(?:is\s+|are\s+)?(?:needed|required|requested|missing|outstanding)|(?:cannot|can\s?not|unable\s+to)\s+(?:process|proceed|continue)|on\s+hold\s+(?:pending|until)|placed\s+on\s+hold|(?:application|submittal|submission|package)\s+(?:is|was)\s+incomplete)\b/i;
+const INFORMATION_ASK = /\b(?:please\s+(?:re-?upload|upload|submit|resubmit|revise|correct)|(?:additional\s+)?(?:information|documents?|documentation|items?)\s+(?:is\s+|are\s+)?(?:needed|required|requested|missing|outstanding)|(?:cannot|can\s?not|unable\s+to)\s+(?:process|proceed|continue)|on\s+hold\s+(?:pending|until)|placed\s+on\s+hold|(?:application|submittal|submission|package)\s+(?:is|was)\s+incomplete|(?:missing|outstanding)\s+(?:elements?|items?)\s+(?:from|for|on|in)\s+(?:your|the|this)\s+[\w-]+(?:\s+[\w-]+)?\s+(?:are|is)\s+(?:as\s+follows|listed\s+below))\b/i;
 const CONDITIONAL_OR_NEGATED = /\b(?:if|should|may|might|in\s+case|whether|no|none|nothing)\b/i;
+// An ask for LATER ("Once your system is installed and inspected, please upload ..."). Counted as
+// conditional only where the caller asks (classifyMboxBucket: does a stated approval stand?); the
+// correction path keeps reading it as the ask it may be.
+const AFTER_SOMETHING = /\b(?:once|after|when)\b/i;
 
-export function emailAsksForInformation(text: string): boolean {
+export function emailAsksForInformation(text: string, opts: { afterIsConditional?: boolean } = {}): boolean {
   return String(text || "")
     .split(/(?<=[.!?])\s+|\n+/)
     .some((sentence) => {
@@ -1798,7 +2097,10 @@ export function emailAsksForInformation(text: string): boolean {
       // Only what LEADS UP TO the ask can make it conditional or negated: "if more information is
       // needed" / "no documents are missing" do not ask; "please upload it no later than Friday"
       // and "please upload it; if you have questions, call" do.
-      return Boolean(ask) && !CONDITIONAL_OR_NEGATED.test(sentence.slice(0, ask!.index));
+      const lead = sentence.slice(0, ask?.index ?? 0);
+      // "We have received the information requested" acknowledges an earlier ask; it asks nothing (#497).
+      return Boolean(ask) && !CONDITIONAL_OR_NEGATED.test(lead) && !(opts.afterIsConditional && AFTER_SOMETHING.test(lead))
+        && !acknowledgesRequestedInformation(sentence, ask!.index, ask![0]);
     });
 }
 
@@ -1838,13 +2140,26 @@ const MBOX_CORRECTION_STATED = /\b(?:corrections?\s+(?:are\s+|is\s+)?(?:required
  * Fee and inspection emails keep their own categories (they are not deficiencies).
  */
 function correctionTaxonomy(askText: string, bucket: MboxEmailBucket): { category: string | null; subcategory: string | null; requiredAction: string | null; docs: string[] } {
-  if (bucket === "fee_request") return { category: "Fees", subcategory: "Payment", requiredAction: "Pay required fee or capture fee due before issuance.", docs: [] };
+  // Worded so the reading of the email never hears its own words: "fee due before issuance" read
+  // as "Ready for issue" on every emailed fee request (#427), an intake fee included.
+  if (bucket === "fee_request") return { category: "Fees", subcategory: "Payment", requiredAction: "Record the fee the agency asked for; a person pays it on the portal.", docs: [] };
   if (bucket === "inspection_final_notice") return { category: "Inspection", subcategory: "Final notice", requiredAction: "Record inspection/final status and update project stage.", docs: [] };
   const none = { category: null, subcategory: null, requiredAction: null, docs: [] as string[] };
   if (bucket !== "permit_correction" && bucket !== "nem_correction" && bucket !== "missing_info_request") return none;
   if (!emailAsksForInformation(askText) && !MBOX_CORRECTION_STATED.test(askText)) return none;
   const hit = MBOX_DEFICIENCY_PATTERNS.find((p) => p.re.test(askText));
   return hit ? { category: hit.category, subcategory: hit.subcategory, requiredAction: hit.action, docs: [hit.doc] } : none;
+}
+
+/** An attached letter from the line that holds its first ask or stated correction (the whole text
+ *  when it has none). */
+function fromFirstAsk(text: string): string {
+  const value = String(text || "");
+  const at = [INFORMATION_ASK.exec(value)?.index, MBOX_CORRECTION_STATED.exec(value)?.index]
+    .filter((i): i is number => typeof i === "number")
+    .sort((a, b) => a - b)[0];
+  if (at === undefined) return value;
+  return value.slice(value.lastIndexOf("\n", at) + 1);
 }
 
 function statusLabelForBucket(bucket: MboxEmailBucket): string {
@@ -1857,6 +2172,9 @@ function statusLabelForBucket(bucket: MboxEmailBucket): string {
     missing_info_request: "Missing information request",
     fee_request: "Fee request",
     inspection_final_notice: "Inspection/final notice",
+    stop_notice: "Stop: a person checks",
+    applicant_action: "Action required from the applicant",
+    agency_notice_unsorted: "Agency notice, not sorted: a person opens it",
     spam_irrelevant: "Irrelevant",
   };
   return map[bucket];
@@ -1869,6 +2187,9 @@ function timelineSignalForBucket(bucket: MboxEmailBucket): string | null {
   if (bucket === "fee_request") return "fee_due";
   if (bucket === "inspection_final_notice") return "inspection_or_final";
   if (bucket === "status_update") return "review_status";
+  if (bucket === "stop_notice") return "stop_for_person";
+  if (bucket === "applicant_action") return "applicant_action";
+  if (bucket === "agency_notice_unsorted") return "notice_for_person";
   return null;
 }
 
@@ -1891,9 +2212,7 @@ function splitMboxMessages(mboxText: string): string[] {
  * or watched before decoding is still recognised, so nothing is imported twice and a watched
  * mailbox's old notices are never matched to a job again.
  */
-function parseMessage(message: string): { headers: Record<string, string>; body: string; rawBody: string; subject: string } {
-  const cleaned = message.replace(/^From [^\n]+\n/, "");
-  const [rawHeaders, ...bodyParts] = cleaned.split(/\n\n/);
+function parseHeaderBlock(rawHeaders: string): Record<string, string> {
   const headers: Record<string, string> = {};
   let current = "";
   for (const line of rawHeaders.split("\n")) {
@@ -1907,9 +2226,27 @@ function parseMessage(message: string): { headers: Record<string, string>; body:
       headers[current] = line.slice(index + 1).trim();
     }
   }
-  const rawBody = bodyParts.join("\n\n").replace(/--[a-z0-9_=-]+/gi, "\n");
-  const body = decodeMimeBody(headers, bodyParts.join("\n\n")) || rawBody;
-  return { headers, body, rawBody, subject: decodeEncodedWords(headers.subject || "") };
+  return headers;
+}
+
+/** A message's headers only (what parseMessage reads), without splitting its body: the sender
+ *  prefilter and the date window decide from these before the body is touched. */
+function messageHeaders(message: string): Record<string, string> {
+  const cleaned = message.replace(/^From [^\n]+\n/, "");
+  const end = cleaned.indexOf("\n\n");
+  return parseHeaderBlock(end >= 0 ? cleaned.slice(0, end) : cleaned);
+}
+
+function parseMessage(message: string): { headers: Record<string, string>; body: string; rawBody: string; encodedBody: string; decodedBody: string; subject: string } {
+  const cleaned = message.replace(/^From [^\n]+\n/, "");
+  const [rawHeaders, ...bodyParts] = cleaned.split(/\n\n/);
+  const headers = parseHeaderBlock(rawHeaders);
+  const encodedBody = bodyParts.join("\n\n");
+  const rawBody = encodedBody.replace(/--[a-z0-9_=-]+/gi, "\n");
+  // decodedBody is "" when the message has no readable text part; body then falls back to the raw text.
+  const decodedBody = decodeMimeBody(headers, encodedBody);
+  const body = decodedBody || rawBody;
+  return { headers, body, rawBody, encodedBody, decodedBody, subject: decodeEncodedWords(headers.subject || "") };
 }
 
 function safeDate(value: string): string {
@@ -1921,18 +2258,33 @@ function buildMboxLearningRecord(input: {
   combined: string;
   /** The decoded body (parseMessage): the newest message of it is what the email asks. */
   body: string;
+  /** The body is the attached notice's text (#428): a letter, not a reply chain. */
+  bodyFromAttachment?: boolean;
   subject: string;
   from: string;
   date: string;
   defaults: { state?: string; ahj?: string; utility?: string };
+  /** The attached files' names (attachmentNamesOf): read only when the email itself says nothing. */
+  attachmentNames?: string[];
+  /** Who is known to send notices (mboxNotice.buildSenderPrefilter); default: the shared host lists. */
+  senderPrefilter?: SenderPrefilter;
 }): { record: MboxExtractedLearningRecord; state: string; portalName: string } {
-  const bucket = classifyMboxBucket(input.combined);
+  // What this email asks is read from its newest message only, never the quoted history or footer.
+  // An attached letter has no reply chain (its signature rule "______" is not a quote marker): it is
+  // read from its first ask on, so the sample is the ask and not the letterhead and addressee.
+  const newest = input.bodyFromAttachment ? fromFirstAsk(input.body) : currentMessageText(input.body);
+  // A COVER EMAIL ("See attached", a pointer and a footer) is read by its attachments' NAMES (#498):
+  // "Invoice_SOL-25-0007.pdf" says what the cover does not.
+  const names = (input.attachmentNames ?? []).filter(Boolean);
+  const cover = names.length > 0 && newestMessageSaysNothing(`${input.subject}\n${newest}`.replace(/^\s*(?:re|fwd?|fw)\s*:\s*/i, ""));
+  const attachmentLine = cover ? `\nAttachment: ${names.join("; ")}` : "";
+  const askText = `${input.subject}\n${newest}${attachmentLine}`;
+  const knownSender = fromKnownNoticeSender(input.from, input.senderPrefilter ?? DEFAULT_NOTICE_SENDERS);
+  const bucket = classifyMboxBucket(`${input.combined}${attachmentLine}`, { askText, subject: input.subject, newest, knownSender });
   const utility = input.defaults.utility || inferUtility(input.combined);
   const jurisdiction = input.defaults.ahj || inferAhj(input.combined);
   const state = input.defaults.state || inferState(input.combined, jurisdiction, utility);
   const portalName = inferPortal(input.combined, state);
-  // What this email asks is read from its newest message only, never the quoted history or footer.
-  const askText = `${input.subject}\n${currentMessageText(input.body)}`;
   const taxonomy = correctionTaxonomy(askText, bucket.bucket);
   // A readable sample: the subject and the newest message, redacted (was headers and HTML noise).
   const sample = redactSample(askText);
@@ -1951,7 +2303,8 @@ function buildMboxLearningRecord(input: {
     preventable: isPreventableBucket(bucket.bucket),
     requiredDocuments: taxonomy.docs,
     timelineSignal: timelineSignalForBucket(bucket.bucket),
-    statusLabel: statusLabelForBucket(bucket.bucket),
+    // A stop says which stop; a receipt says it is one (emailStatusText reads both).
+    statusLabel: bucket.stop ? STOP_NOTICE_LABELS[bucket.stop] : bucket.receipt ? MBOX_RECEIPT_STATUS_LABEL : statusLabelForBucket(bucket.bucket),
     classifier: "deterministic",
     confidence: bucket.confidence,
     sample,
@@ -1979,9 +2332,12 @@ function correctionForMboxRecord(record: MboxExtractedLearningRecord): NonNullab
 
 function mergeLlmRecord(base: MboxExtractedLearningRecord, llm: Partial<MboxExtractedLearningRecord> | null): MboxExtractedLearningRecord {
   if (!llm) return base;
+  // A MODEL NEVER DROPS WHAT THE RULES KEPT (#498): a notice the rules read (or sent to a person as
+  // unsorted) is not turned into "not relevant" by an enrichment answer.
+  const llmType = (llm.type as MboxEmailBucket) || base.type;
   return {
     ...base,
-    type: (llm.type as MboxEmailBucket) || base.type,
+    type: llmType === "spam_irrelevant" && base.type !== "spam_irrelevant" ? base.type : llmType,
     workflow: llm.workflow || base.workflow,
     jurisdiction: llm.jurisdiction || base.jurisdiction,
     utility: llm.utility || base.utility,
@@ -2004,8 +2360,12 @@ export async function classifyMboxMessages(input: {
   defaultState?: string;
   defaultAhj?: string;
   defaultUtility?: string;
+  /** Hosts knowledge rows file at, and the operator's extra notice domains: their mail that no rule
+   *  sorts goes to a person (#498). The shared host lists apply either way. */
+  knownSenderHosts?: string[];
 }): Promise<{ messages: ClassifiedMboxMessage[]; llmReviewRecommended: number }> {
   const sourceLabel = input.sourceLabel || "Imported MBOX";
+  const senderPrefilter = buildSenderPrefilter({ knownHosts: input.knownSenderHosts ?? [] });
   const messages: ClassifiedMboxMessage[] = [];
   let llmReviewRecommended = 0;
 
@@ -2025,6 +2385,8 @@ export async function classifyMboxMessages(input: {
       from,
       date,
       defaults: { state: input.defaultState, ahj: input.defaultAhj, utility: input.defaultUtility },
+      attachmentNames: attachmentNamesOf(parsed.headers, parsed.encodedBody),
+      senderPrefilter,
     });
     let record = built.record;
     if (record.confidence < 0.72 || record.type === "spam_irrelevant") {
@@ -2044,6 +2406,7 @@ export async function classifyMboxMessages(input: {
       date,
       rawSearchText: combined,
       redactedText: redactEmailText(combined),
+      newestText: currentMessageText(body),
       record,
       state: built.state,
       portalName: built.portalName,
@@ -2058,28 +2421,32 @@ export async function classifyMboxMessages(input: {
 // holding the whole file — or even a >512MB slice — in a single JS string.
 // readline yields one line at a time; we accumulate a message and flush it
 // when the next mbox "From " separator line appears.
-async function* streamMboxMessagesFromFile(filePath: string, maxMessages: number): AsyncGenerator<string> {
+//
+// THE WHOLE MAILBOX (#428). This used to stop at MBOX_MESSAGE_CAP = 10,000 messages; an export is
+// newest first, so a 129,000-message box taught only its newest 8%. There is no message cap now.
+// What bounds memory is one message at a time: a single message is kept to MBOX_MESSAGE_MAX_CHARS
+// (a 40 MB video attachment is not a notice; its lines past the cap are dropped, the message is
+// still read for its headers and text).
+const MBOX_MESSAGE_MAX_CHARS = 32 * 1024 * 1024;
+async function* streamMboxMessagesFromFile(filePath: string): AsyncGenerator<string> {
   const rl = readline.createInterface({
     input: fs.createReadStream(filePath, { encoding: "utf8" }),
     crlfDelay: Infinity,
   });
   let current: string[] = [];
-  let count = 0;
+  let chars = 0;
   for await (const line of rl) {
     if (/^From .+/.test(line) && current.length) {
       const msg = current.join("\n").trim();
       current = [];
-      if (msg) {
-        yield msg;
-        if (++count >= maxMessages) {
-          rl.close();
-          return;
-        }
-      }
+      chars = 0;
+      if (msg) yield msg;
     }
+    if (chars > MBOX_MESSAGE_MAX_CHARS) continue;
     current.push(line);
+    chars += line.length + 1;
   }
-  if (current.length && count < maxMessages) {
+  if (current.length) {
     const msg = current.join("\n").trim();
     if (msg) yield msg;
   }
@@ -2089,19 +2456,74 @@ async function* messagesFromArray(messages: string[]): AsyncGenerator<string> {
   for (const message of messages) yield message;
 }
 
-const MBOX_MESSAGE_CAP = 10000;
+/** Options every mailbox import takes (#428). */
+export type MboxImportOptions = {
+  /** Classify only mail whose sender can send a notice (mboxNotice.messagePassesSenderPrefilter).
+   *  On for the file doors; a pasted mailbox and the email tracker's watched file keep reading all. */
+  senderPrefilter?: boolean;
+  /** More sender domains the operator says send notices (an agency on a .org / .com domain). */
+  senderDomains?: string[];
+  /** Only messages dated inside this window (ISO date or timestamp; either end may be left open). */
+  since?: string;
+  until?: string;
+};
+
+/** Test seam: the model enrichment call (llm.enrichMboxLearningWithLlm). */
+export type MboxImportDeps = { enrich?: typeof enrichMboxLearningWithLlm };
+
+const MBOX_EXTRACTED_RECORDS_KEPT = 100;
+
+/**
+ * THE TEXT A MESSAGE IS CLASSIFIED FROM: its decoded body, or — when the newest message only points
+ * to its attachment ("Please see attached document.") — the attached PDFs' text (mboxNotice.ts),
+ * which then goes through everything a body goes through, redaction included. One answer for the
+ * import and the relearn, so a relearn never reads a notice back down to its pointer line.
+ */
+async function noticeBody(parsed: ReturnType<typeof parseMessage>): Promise<{ body: string; bodyFromAttachment: boolean; attachment: "read" | "unreadable" | null }> {
+  const body = parsed.body.slice(0, 12000);
+  // THE EMAIL'S OWN WORDS ARE NEVER DROPPED (Helm's review of #472): the attachment stands in only
+  // when the newest message, read alone, says nothing — a pointer and a footer, or no text at all.
+  // "Corrections are required ... the marked-up plans are attached" is read as written.
+  const newest = currentMessageText(parsed.decodedBody);
+  if (!bodyOnlyPointsToAttachment(newest) || !newestMessageSaysNothing(newest)) return { body, bodyFromAttachment: false, attachment: null };
+  const attached = await pdfAttachmentText(parsed.headers, parsed.encodedBody);
+  if (attached.text) return { body: attached.text, bodyFromAttachment: true, attachment: "read" };
+  return { body, bodyFromAttachment: false, attachment: attached.pdfs ? "unreadable" : null };
+}
+
+/** The hosts knowledge rows file at: a domain that takes filings sends that filing's notices. */
+export function knowledgePortalHosts(db: AppDb): string[] {
+  try {
+    return db.query<{ portal_url: string }>("SELECT DISTINCT portal_url FROM permit_utility_knowledge WHERE portal_url IS NOT NULL AND portal_url != ''")
+      .map((r) => portalHostOf(r.portal_url))
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
 
 // Shared importer: consumes a stream of raw mbox message blocks and learns from
 // each. Both the in-memory (string) and streaming (file path) entry points use
 // this so behavior stays identical regardless of how the messages were read.
+//
+// WHAT IS LEARNED HERE IS NEVER VERIFIED (rule 3's tiers: seeded < official < human-verified): every
+// fact lands as confidence "learned", and a learned row's document list only ever ADVISES
+// (requiredDocuments.kbApplicationDocItems) — a line in the one shape that blocks (a portal-required
+// upload, requirementSlots.parsePortalRequiredUpload) is written only by a portal learn, never from mail.
 async function runMboxImport(
   db: AppDb,
   rawMessages: AsyncIterable<string>,
   // orgId: the importing session's / job's org. Required — the failure rows are org-scoped.
-  input: { orgId: string; sourceLabel?: string; defaultState?: string; defaultAhj?: string; defaultUtility?: string },
+  input: { orgId: string; sourceLabel?: string; defaultState?: string; defaultAhj?: string; defaultUtility?: string } & MboxImportOptions,
+  deps: MboxImportDeps = {},
 ): Promise<MboxKnowledgeImportResult> {
+  const enrich = deps.enrich ?? enrichMboxLearningWithLlm;
   const touched = new Set<string>();
+  // The first records only (the result shows a sample): a whole mailbox is ~100k records.
   const extractedRecords: MboxExtractedLearningRecord[] = [];
+  const keepRecord = (record: MboxExtractedLearningRecord): void => {
+    if (extractedRecords.length < MBOX_EXTRACTED_RECORDS_KEPT) extractedRecords.push(record);
+  };
   const bucketCounts = {
     permit_approval: 0,
     permit_correction: 0,
@@ -2111,6 +2533,9 @@ async function runMboxImport(
     missing_info_request: 0,
     fee_request: 0,
     inspection_final_notice: 0,
+    stop_notice: 0,
+    applicant_action: 0,
+    agency_notice_unsorted: 0,
     spam_irrelevant: 0,
   } satisfies Record<MboxEmailBucket, number>;
   let messagesScanned = 0;
@@ -2119,34 +2544,75 @@ async function runMboxImport(
   let skippedMessages = 0;
   let duplicateMessages = 0;
   let llmReviewRecommended = 0;
+  let prefilteredOut = 0;
+  let outsideDateWindow = 0;
+  let attachmentNoticesRead = 0;
+  let attachmentNoticesUnreadable = 0;
+  // Which senders the prefilter dropped (domains only, counted): an agency on a .org / .com domain
+  // that no knowledge row names is found here and added to senderDomains.
+  const droppedDomains = new Map<string, number>();
   const sourceLabel = input.sourceLabel || "Imported MBOX";
+  const noticeSenders = buildSenderPrefilter({ extraDomains: input.senderDomains, knownHosts: knowledgePortalHosts(db) });
+  const prefilter = input.senderPrefilter ? noticeSenders : null;
+  const since = windowBound(input.since);
+  const until = windowBound(input.until, true);
+  // Each agency's notice system (#502): sender domain and link hosts of the notices read below,
+  // folded into the notice-system table once the import is done (noticeSystems.ts). Never wording.
+  const noticeEvidence: import("./noticeSystems").NoticeEvidence[] = [];
+  const noticeSystems = await import("./noticeSystems");
+  // The importer's and its clients' own domains: their systems' mail is never an agency's (rule 6).
+  const ownSites = noticeSystems.ownSitesOf(db);
+  // What each agency's notices asked for in their "Comment:" lines (#430): seeded candidates, read
+  // only from messages this import records (a duplicate was read when it was first imported).
+  const agencyAsks = await import("./agencyReviewAsks");
+  const askTally = agencyAsks.emptyAgencyAskTally();
 
   for await (const raw of rawMessages) {
     messagesScanned += 1;
-    const parsed = parseMessage(raw);
+    // BEFORE ANY CLASSIFICATION: the date window and the sender prefilter, from the headers alone.
+    // A message they drop is never classified, never stored and never sent to a model.
+    const headers = messageHeaders(raw);
+    if (!dateInWindow(headers.date || "", since, until)) {
+      outsideDateWindow += 1;
+      continue;
+    }
+    let parsed: ReturnType<typeof parseMessage> | null = null;
+    if (prefilter && !messagePassesSenderPrefilter(headers, prefilter, () => (parsed ??= parseMessage(raw)).body)) {
+      prefilteredOut += 1;
+      const domain = addressDomains(headers.from || "")[0] || "(no sender)";
+      droppedDomains.set(domain, (droppedDomains.get(domain) ?? 0) + 1);
+      continue;
+    }
+    parsed ??= parseMessage(raw);
     const subject = parsed.subject;
     const from = decodeEncodedWords(parsed.headers.from || "");
     const date = parsed.headers.date || "";
-    const body = parsed.body.slice(0, 12000);
-    const combined = `${subject}\n${from}\n${body}`;
     // The signature is made of the RAW subject and body, frozen (parseMessage): see there.
     const { sourceSignature, legacySourceSignature } = mboxSourceSignatures(sourceLabel, parsed.headers.subject || "", date, parsed.rawBody.slice(0, 12000));
     if (db.get<Row>("SELECT id FROM mbox_learning_records WHERE source_signature IN (?, ?)", [sourceSignature, legacySourceSignature])) {
       duplicateMessages += 1;
       continue;
     }
+    // "Please see attached document.": the notice is the attached PDF (noticeBody).
+    const { body, bodyFromAttachment, attachment } = await noticeBody(parsed);
+    if (attachment === "read") attachmentNoticesRead += 1;
+    else if (attachment === "unreadable") attachmentNoticesUnreadable += 1;
+    const combined = `${subject}\n${from}\n${body}`;
 
     const built = buildMboxLearningRecord({
       combined,
       body,
+      bodyFromAttachment,
       subject,
       from,
       date,
       defaults: { state: input.defaultState, ahj: input.defaultAhj, utility: input.defaultUtility },
+      attachmentNames: attachmentNamesOf(parsed.headers, parsed.encodedBody),
+      senderPrefilter: noticeSenders,
     });
     let record = built.record;
     if (record.confidence < 0.72 || record.type === "spam_irrelevant") {
-      const llm = await enrichMboxLearningWithLlm({
+      const llm = await enrich({
         redactedEmailText: redactEmailText(combined),
         deterministicRecord: record,
       });
@@ -2157,7 +2623,7 @@ async function runMboxImport(
 
     if (record.type === "spam_irrelevant") {
       skippedMessages += 1;
-      extractedRecords.push(record);
+      keepRecord(record);
       continue;
     }
 
@@ -2170,12 +2636,15 @@ async function runMboxImport(
       ahj,
       utility,
       portalName: record.portalName || built.portalName,
-      requiredDocuments: record.requiredDocuments,
+      // Never the one line shape that blocks a filing (see above): mail only ever advises.
+      requiredDocuments: record.requiredDocuments.filter((line) => !parsePortalRequiredUpload(line)),
       timelineNote: record.timelineSignal ? `${record.statusLabel}: ${record.timelineSignal}` : undefined,
       correction,
       sources: [learnedSource(shouldCreateFailureExample(record) ? "learned_correction" : "learned_permit_status", sourceLabel)],
       confidence: "learned",
-      notes: "Imported from MBOX permitting/NEM message. Raw email was not stored; extracted record is redacted.",
+      notes: bodyFromAttachment
+        ? "Imported from an MBOX permitting/NEM notice whose text was in its attached PDF. Raw email and attachment were not stored; extracted record is redacted."
+        : "Imported from MBOX permitting/NEM message. Raw email was not stored; extracted record is redacted.",
     };
     const profile = upsertKnowledge(db, facts, {
       projectId: null,
@@ -2186,6 +2655,7 @@ async function runMboxImport(
         subject: redactSample(subject),
         fromDomain: (from.match(/@([^>\s]+)/)?.[1] || "").toLowerCase(),
         hasDate: Boolean(date),
+        fromAttachment: bodyFromAttachment,
         correctionCategory: record.correctionCategory,
         correctionSubcategory: record.correctionSubcategory,
         preventable: record.preventable,
@@ -2204,8 +2674,20 @@ async function runMboxImport(
       duplicateMessages += 1;
       continue;
     }
-    extractedRecords.push(record);
+    keepRecord(record);
     learningEvents += 1;
+    const recipients = [parsed.headers.to, parsed.headers.cc, parsed.headers["delivered-to"], parsed.headers["x-original-to"]].filter(Boolean).join(", ");
+    const evidence = noticeSystems.noticeEvidenceOf({ state, agency: ahj, workflow: record.workflow, from, to: recipients, body: parsed.decodedBody || parsed.rawBody, date }, ownSites);
+    if (evidence) noticeEvidence.push(evidence);
+    try {
+      agencyAsks.addAgencyAskTally(askTally, agencyAsks.learnAgencyReviewAsks(db, {
+        state, ahj, utility, workflow: record.workflow, date, body, bodyFromAttachment,
+        fromOwnSite: noticeSystems.sitesNamedIn(from).some((site) => ownSites.has(site)),
+      }));
+    } catch (err) {
+      // A candidate is never worth the import: the message's record and example are already written.
+      logger.warn("knowledge", `agency review asks not recorded: ${err instanceof Error ? err.message : String(err)}`);
+    }
 
     if (facts.correction) {
       insertHistoricalFailureExample(db, {
@@ -2221,6 +2703,13 @@ async function runMboxImport(
     }
   }
 
+  let noticeSystemResult: MboxKnowledgeImportResult["noticeSystems"];
+  try {
+    noticeSystemResult = noticeSystems.recordNoticeEvidence(db, noticeEvidence);
+  } catch (err) {
+    logger.warn("knowledge", `notice systems not recorded: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
   return {
     messagesScanned,
     learningEvents,
@@ -2229,27 +2718,35 @@ async function runMboxImport(
     skippedMessages,
     duplicateMessages,
     llmReviewRecommended,
+    prefilteredOut,
+    prefilteredSenderDomains: [...droppedDomains].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 20).map(([domain, count]) => ({ domain, count })),
+    outsideDateWindow,
+    attachmentNoticesRead,
+    attachmentNoticesUnreadable,
     bucketCounts,
-    extractedRecords: extractedRecords.slice(0, 100),
+    ...(noticeSystemResult ? { noticeSystems: noticeSystemResult } : {}),
+    agencyAsks: askTally,
+    extractedRecords,
   };
 }
 
 export async function importMboxKnowledge(
   db: AppDb,
-  input: { orgId: string; mboxText: string; sourceLabel?: string; defaultState?: string; defaultAhj?: string; defaultUtility?: string },
+  input: { orgId: string; mboxText: string; sourceLabel?: string; defaultState?: string; defaultAhj?: string; defaultUtility?: string } & MboxImportOptions,
+  deps: MboxImportDeps = {},
 ): Promise<MboxKnowledgeImportResult> {
-  const messages = splitMboxMessages(input.mboxText).slice(0, MBOX_MESSAGE_CAP);
-  return runMboxImport(db, messagesFromArray(messages), input);
+  return runMboxImport(db, messagesFromArray(splitMboxMessages(input.mboxText)), input, deps);
 }
 
 // Streaming variant for large local files — never loads the whole mbox into a
 // string, so multi-GB Gmail/Outlook exports import without blowing the heap or
-// Node's ~512MB max-string limit.
+// Node's ~512MB max-string limit. The FILE doors prefilter by sender unless told otherwise (#428).
 export async function importMboxKnowledgeFromFile(
   db: AppDb,
-  input: { orgId: string; filePath: string; sourceLabel?: string; defaultState?: string; defaultAhj?: string; defaultUtility?: string },
+  input: { orgId: string; filePath: string; sourceLabel?: string; defaultState?: string; defaultAhj?: string; defaultUtility?: string } & MboxImportOptions,
+  deps: MboxImportDeps = {},
 ): Promise<MboxKnowledgeImportResult> {
-  return runMboxImport(db, streamMboxMessagesFromFile(input.filePath, MBOX_MESSAGE_CAP), input);
+  return runMboxImport(db, streamMboxMessagesFromFile(input.filePath), { ...input, senderPrefilter: input.senderPrefilter ?? true }, deps);
 }
 
 export type MboxRelearnResult = {
@@ -2265,6 +2762,9 @@ export type MboxRelearnResult = {
   byCategory: Record<string, number>;
   profilesRebuilt: number;
   dryRun: boolean;
+  /** The agencies' review asks read from the matched messages' "Comment:" lines (#430); on a dry run
+   *  counted, nothing written. */
+  agencyAsks: AgencyAskTally;
 };
 
 /**
@@ -2291,11 +2791,18 @@ async function relearnMboxMessages(
 ): Promise<MboxRelearnResult> {
   const dryRun = Boolean(input.dryRun);
   const labels = db.query<Row>("SELECT DISTINCT source_label FROM mbox_learning_records").map((r) => text(r.source_label));
+  // An already-imported mailbox teaches its agencies' review asks here (#430): a plain re-import
+  // skips every message as a duplicate. Idempotent: a notice read twice moves no date.
+  const agencyAsks = await import("./agencyReviewAsks");
+  const noticeSystems = await import("./noticeSystems");
+  const ownSites = noticeSystems.ownSitesOf(db);
   const result: MboxRelearnResult = {
     messagesScanned: 0, matched: 0, notImported: 0, bucketChanged: 0,
     failureExamplesBefore: 0, failureExamplesAfter: 0, byCategory: {}, profilesRebuilt: 0, dryRun,
+    agencyAsks: agencyAsks.emptyAgencyAskTally(),
   };
   const touched = new Set<string>();
+  const relearnSenders = buildSenderPrefilter({ knownHosts: knowledgePortalHosts(db) });
   for await (const raw of rawMessages) {
     result.messagesScanned += 1;
     const parsed = parseMessage(raw);
@@ -2311,14 +2818,17 @@ async function relearnMboxMessages(
     result.matched += 1;
     const subject = parsed.subject;
     const from = decodeEncodedWords(parsed.headers.from || "");
-    const body = parsed.body.slice(0, 12000);
+    const { body, bodyFromAttachment } = await noticeBody(parsed);
     const built = buildMboxLearningRecord({
       combined: `${subject}\n${from}\n${body}`,
       body,
+      bodyFromAttachment,
       subject,
       from,
       date,
       defaults: { state: text(row.state), ahj: text(row.jurisdiction), utility: text(row.utility) },
+      attachmentNames: attachmentNamesOf(parsed.headers, parsed.encodedBody),
+      senderPrefilter: relearnSenders,
     });
     const record = built.record;
     if (record.type !== text(row.bucket)) result.bucketChanged += 1;
@@ -2332,6 +2842,12 @@ async function relearnMboxMessages(
       result.failureExamplesAfter += 1;
       const key = text(record.correctionSubcategory);
       result.byCategory[key] = (result.byCategory[key] ?? 0) + 1;
+    }
+    if (record.type !== "spam_irrelevant") {
+      agencyAsks.addAgencyAskTally(result.agencyAsks, agencyAsks.learnAgencyReviewAsks(db, {
+        state: text(row.state), ahj: text(row.jurisdiction), utility: text(row.utility), workflow: record.workflow,
+        date, body, bodyFromAttachment, fromOwnSite: noticeSystems.sitesNamedIn(from).some((site) => ownSites.has(site)),
+      }, { dryRun }));
     }
     if (dryRun) continue;
     db.transaction(() => {
@@ -2384,14 +2900,14 @@ export async function relearnMboxKnowledgeFromFile(
   db: AppDb,
   input: { orgId: string; filePath: string; dryRun?: boolean },
 ): Promise<MboxRelearnResult> {
-  return relearnMboxMessages(db, streamMboxMessagesFromFile(input.filePath, MBOX_MESSAGE_CAP), input);
+  return relearnMboxMessages(db, streamMboxMessagesFromFile(input.filePath), input);
 }
 
 export async function relearnMboxKnowledge(
   db: AppDb,
   input: { orgId: string; mboxText: string; dryRun?: boolean },
 ): Promise<MboxRelearnResult> {
-  return relearnMboxMessages(db, messagesFromArray(splitMboxMessages(input.mboxText).slice(0, MBOX_MESSAGE_CAP)), input);
+  return relearnMboxMessages(db, messagesFromArray(splitMboxMessages(input.mboxText)), input);
 }
 
 export function learnFromPermitStatus(
@@ -2573,13 +3089,38 @@ export function saveResearchedAhjProfile(
   const scrub = (s: string): string => (provenance.modelMemory ? stripUrlsFromModelMemory(s) : s);
   const formsPageSegment = research.formsPageUrl && /^https?:\/\//i.test(research.formsPageUrl) && !provenance.modelMemory
     ? `Forms page: ${research.formsPageUrl}` : "";
-  const referenceSegment = referenceLinkSegment(research.referenceUrl, provenance.modelMemory);
-  const platform = portalPlatformLabel(research.portalPlatform);
+  // ONE CITED ANSWER TO "HOW DOES THIS AGENCY TAKE FILINGS" (#500). This research cites no agency page
+  // for its method, so it stores none: not in submission_method, not as a "Submission:" note segment,
+  // not as an "Email" / "in person" pseudo-platform or portal name. The method is the per-job lookup's
+  // cited record (permitProcess.citedFilingMethodFor), read by the stage text; this row says "unknown"
+  // only where it has nothing at all, and never fills a person-verified row's blank (rule 3).
+  // A portal URL that differs from the lookup's cited answer is not written beside it as the portal:
+  // it is kept as a reference link (the "retired portal" case). Forms, documents and notes still land.
+  let cited: ReturnType<typeof citedFilingMethodFor> = null;
+  let citedHosts: string[] = [];
+  try {
+    const lk = getPermitProcessLookup(db, input.state, input.ahj);
+    cited = citedFilingMethodFor({ state: input.state, ahj: input.ahj }, null, lk);
+    citedHosts = (lk?.permits ?? []).flatMap((p) => [p.portalUrl?.value, p.channel?.value?.kind === "portal" ? p.channel.value.value : ""])
+      .map((u) => portalHostOf(clean(u))).filter(Boolean);
+  } catch { cited = null; }
+  const researchedUrl = provenance.modelMemory ? "" : clean(research.portalUrl);
+  const urlBesideCited = Boolean(cited) && Boolean(researchedUrl) && !citedHosts.includes(portalHostOf(researchedUrl));
+  const portalUrl = urlBesideCited ? "" : researchedUrl;
+  const referenceSegment = referenceLinkSegment(urlBesideCited ? researchedUrl : research.referenceUrl, provenance.modelMemory);
+  const notAPlatform = (v: string) => /^\s*(?:e-?mail|in[\s-]?person|mail|paper|counter|walk[\s-]?in|fax|drop[\s-]?off|unknown)\b/i.test(v);
+  const rawPlatform = portalPlatformLabel(research.portalPlatform);
+  const platform = notAPlatform(rawPlatform) ? "" : rawPlatform;
+  const rawName = scrub(research.portalName);
+  const portalName = notAPlatform(rawName) || (urlBesideCited && looksLikeBareUrl(rawName)) ? "" : rawName;
+  const existingRow = db.get<Row>("SELECT submission_method, verified_at FROM permit_utility_knowledge WHERE profile_key = ?", [profileKey(input)]);
+  // Only research and a person's verified save write this column on an AHJ row, so an unverified
+  // row's method is an earlier research guess: it is replaced by "unknown", not kept beside.
+  const submissionMethod = existingRow && isVerifiedKnowledge(existingRow) ? undefined : UNCITED_FILING_METHOD;
   const platformSegment = platform ? scrub(`Portal platform: ${platform} (reuse existing ${platform} portal automation; only the entry URL + login differ per AHJ).`) : "";
   const noteParts = [
     "AI-researched AHJ profile — verify against the official site before relying on it.",
     provenance.note,
-    research.submissionMethod ? `Submission: ${research.submissionMethod}.` : "",
     research.submissionSteps.length ? `Steps: ${research.submissionSteps.join(" → ")}` : "",
     research.tips.length ? `Tips: ${research.tips.join(" | ")}` : "",
   ].filter(Boolean).map(scrub).filter(Boolean);
@@ -2587,10 +3128,10 @@ export function saveResearchedAhjProfile(
     state: input.state,
     ahj: input.ahj,
     utility: input.utility,
-    portalName: scrub(research.portalName),
-    portalUrl: provenance.modelMemory ? "" : research.portalUrl,
+    portalName,
+    portalUrl,
     portalPlatform: platform,
-    submissionMethod: research.submissionMethod,
+    submissionMethod,
     requiredDocuments: research.requiredDocuments.map(scrub).filter(Boolean),
     sources: [provenance.source],
     confidence: "seeded",
@@ -2931,6 +3472,20 @@ export function findLearnedProfileForProject(
   const fuzzy = findKnowledgeByName(db, "ahj", input.ahj, input.state);
   if (fuzzy && (!requireDocs || fuzzy.requiredDocuments.length)) return fuzzy;
   return null;
+}
+
+/** A PERSON-VERIFIED filing method / platform for this AHJ (isVerifiedKnowledge — hard rule 3), for
+ *  describePermitType's `learned`. An unverified row's method is an uncited research guess and is
+ *  never returned (#500): the cited answer is permitProcess.citedFilingMethodFor. Empty when none. */
+export function verifiedFilingFor(db: AppDb | null, project: { state?: string; ahj?: string; utility?: string }): { submissionMethod?: string; portalPlatform?: string } {
+  if (!db) return {};
+  try {
+    const learned = findLearnedProfileForProject(db, { state: project.state, ahj: project.ahj, utility: project.utility }, { requireDocs: false });
+    if (!learned || !isVerifiedKnowledge(learned)) return {};
+    return { submissionMethod: learned.submissionMethod || "", portalPlatform: learned.portalPlatform || "" };
+  } catch {
+    return {};
+  }
 }
 
 /** A ROW WRITTEN BEFORE THE WRITE DOOR (portal-truth D2) may still hold an information page as its

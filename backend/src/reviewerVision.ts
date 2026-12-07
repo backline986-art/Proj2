@@ -13,7 +13,10 @@ import { AMENDMENT_NOT_MET_ID } from "./amendmentChecks";
 import { PRIOR_CORRECTION_ID } from "./ahjReviewRules";
 import { PRECEDENT_DEPARTURE_ID } from "./permitPrecedents";
 import { WIRE_TABLE_FINDING_IDS } from "./wireTableArithmetic";
+import { BRANCH_COUNTS_FINDING_ID } from "./branchCounts";
 import { ESS_MEASURED_FINDING_IDS } from "./essReview";
+import { applyRoofPlanRead, attachmentPlanElsewhere, parseRoofPlanRead, ROOF_PLAN_READ_FINDING_IDS, ROOF_PLAN_UNREAD_ID, roofPlanReadPrompt, roofPlanReadQuestion } from "./roofPlanRead";
+import { LETTER_PLAN_SET_FINDING_IDS } from "./letterPlanSet";
 import { nowIso } from "./time";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import { projectSecretValuesById } from "./projectSecrets";
@@ -133,9 +136,17 @@ export const MEASURED_FINDING_IDS: ReadonlySet<string> = new Set([
   // The stated Pg against the state minimum for the permit path (Oregon: 36 / 25 psf) is arithmetic.
   "city.struct.ground-snow-below-state-minimum",
   "city.struct.anchor-spacing-exceeds-ahj", // 48" o.c. > the jurisdiction's 24" is arithmetic
+  // The plan's spacing against a maximum the same package states (#493): a comparison of two
+  // statements. A sheet showing an attachment layout does not make 48" fit under 39".
+  "city.struct.anchor-spacing-over-stated-max",
   // The stated Vult against the prescriptive path's cap for the stated exposure is arithmetic too
   // (issue #111); a sheet showing a wind note cannot say the speed is within the cap.
   "city.struct.wind-exceeds-prescriptive-cap",
+  // The plan's weight table against its own numbers and the bound module data sheet (#448,
+  // planLoadTable.ts): a sheet showing the table shows it is there, never that its numbers add up.
+  "city.struct.module-weight-mismatch",
+  "city.struct.load-table-math",
+  "city.struct.load-table-ballast-missing",
   // The listings check reads the whole package text (cut sheets included). An image showing a
   // UL mark on one sheet is not the module AND racking listing it asks for.
   "city.plan.ul-listings-missing",
@@ -153,6 +164,9 @@ export const MEASURED_FINDING_IDS: ReadonlySet<string> = new Set([
   // the supply-side bonding jumper, ampacity vs OCPD, raceway fill, load center spaces. A picture of
   // the table shows it is there, never that its numbers add up.
   ...WIRE_TABLE_FINDING_IDS,
+  // The one-line's branch labels against each other and the equipment total (branchCounts.ts, #486):
+  // a picture of the one-line shows the labels are there, never that they add up.
+  BRANCH_COUNTS_FINDING_ID,
   // A stated (or vision-measured) pathway width / ridge setback against the required one is
   // arithmetic (issue #142). A sheet showing a pathway does not make it wide enough.
   FIRE_PATHWAY_BELOW_ID,
@@ -175,6 +189,13 @@ export const MEASURED_FINDING_IDS: ReadonlySet<string> = new Set([
   // the battery does not make it small enough or far enough away. (Its "detail not shown" twin is
   // absence, so vision may relax that one.)
   ...ESS_MEASURED_FINDING_IDS,
+  // What the roof plan DRAWS under the modules and the attachment points (roofPlanRead.ts, #493): a
+  // reading of the drawing, already made by vision. "Is it on the sheet?" must not relax it.
+  ...ROOF_PLAN_READ_FINDING_IDS,
+  // The engineer's letter against the plan set (letterPlanSet.ts, #447): plan date / revision, module
+  // count, brand, site address. A sheet image cannot reconcile two documents, and "site" / "racking"
+  // in their titles would map them to plan topics.
+  ...LETTER_PLAN_SET_FINDING_IDS,
 ]);
 
 /** False when the finding reports a measured result rather than missing evidence. */
@@ -320,14 +341,35 @@ ${wants}
 
 Report only dimensions written on the sheet (a dimension string, a callout or a note such as 36" FIRE ACCESS PATHWAY or 18" SETBACK FROM RIDGE). Do not estimate from the drawing's scale. If the sheet states several pathway widths, report the NARROWEST. Hip/valley and eave clearances are not pathway widths. Convert feet to inches (3'-0" = 36).
 
+Tie every label to the roof line it is drawn on BEFORE you report it:
+- A ridge setback is a dimension drawn at the RIDGE line (the horizontal peak). A "FIRE SETBACK" label drawn along a hip, valley, rake or eave is NOT the ridge setback, even when its number is 18"; report it only in "observed", naming its line.
+- A pathway width is the width of a clear path that runs from the eave (the lowest roof edge) up to the ridge on an array plane. A strip along a rake counts only where it runs from eave to ridge; the distance from the array to a rake or eave is not a pathway width.
+- If you cannot tell which roof line a label sits on, report null for it.
+
 Return ONLY JSON:
 {
   "pathwayWidthIn": <number or null if no pathway width is stated>,
   "ridgeSetbackIn": <number or null if no ridge setback is stated>,
+  "pathwayEaveToRidge": "yes"|"no"|"unclear" (is a clear path from the eave to the ridge shown on EACH array plane?),
+  "accessPointShown": "yes"|"no"|"unclear" (is the firefighter access point / ladder location marked?),
+  "pathNearServiceEquipment": "<where the path sits relative to the service equipment (meter, main panel), as drawn, or empty>",
   "confidence": "high"|"medium"|"low",
-  "observed": "<the exact dimension strings you read, and where on the sheet>"
+  "observed": "<the exact dimension strings you read, the roof line each sits on, and where on the sheet>"
 }`;
 }
+
+/** Which question a MEASUREMENT verdict answers (#514): its prompt's hash, stamped when it is cached.
+ *  The roof-line rules above were added after verdicts that read a hip label as the ridge setback
+ *  were cached; a verdict without this stamp (or for another prompt) answers nothing, and the full
+ *  pass measures again — an old wrong-line reading never replays. */
+export function measurementQuestionFor(finding: ReviewerFinding): string {
+  return `measure:${crypto.createHash("sha1").update(measurePrompt(finding)).digest("hex").slice(0, 16)}`;
+}
+const answersMeasurement = (verdict: ReviewerVisionVerdict | null, finding: ReviewerFinding): verdict is ReviewerVisionVerdict =>
+  Boolean(verdict?.checked) && verdict!.question === measurementQuestionFor(finding);
+
+/** A yes/no/unclear fact the measurement reports in words, never as a number (#514). */
+const factOf = (raw: unknown): string => (raw === "yes" || raw === "no" ? raw : "unclear");
 
 function inchesOf(raw: unknown): number | null {
   const n = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() ? Number(raw) : NaN;
@@ -358,14 +400,57 @@ async function measureOne(llm: LLMProvider, pdfPath: string, pages: string[], fi
     measured.pathwayWidthIn != null ? `pathway ${measured.pathwayWidthIn} in` : "",
     measured.ridgeSetbackIn != null ? `ridge setback ${measured.ridgeSetbackIn} in` : "",
   ].filter(Boolean).join(", ");
+  // Facts, reported as facts: whether the path runs eave to ridge, the access point, and where the
+  // path sits relative to the service equipment (which side an agency prefers is its own setting).
+  const near = typeof raw.pathNearServiceEquipment === "string" ? raw.pathNearServiceEquipment.trim().slice(0, 200) : "";
+  const facts = `Eave-to-ridge path on each array plane: ${factOf(raw.pathwayEaveToRidge)}. Access point marked: ${factOf(raw.accessPointShown)}.${near ? ` Path relative to the service equipment: ${near}.` : ""}`;
   const note = present
-    ? `Vision measured on the plan sheet (page ${page}, ${confidence} confidence): ${read}\n${observed}`.trim()
-    : `Vision read no pathway width or ridge setback on the plan sheet (page ${page}, ${confidence} confidence)\n${observed}`.trim();
-  return { checked: true, present, confidence, page, observed, note, measured };
+    ? `Vision measured on the plan sheet (page ${page}, ${confidence} confidence): ${read}\n${facts}\n${observed}`.trim()
+    : `Vision read no pathway width or ridge setback on the plan sheet (page ${page}, ${confidence} confidence)\n${facts}\n${observed}`.trim();
+  return { checked: true, present, confidence, page, observed, note, measured, question: measurementQuestionFor(finding) };
 }
 
 const isMeasurementTarget = (finding: ReviewerFinding): boolean =>
   finding.id === FIRE_PATHWAY_UNMEASURED_ID && !!finding.roofPlanRequired?.length;
+
+// THE ROOF-PLAN READ (#493): what the roof plan DRAWS under the modules and under the attachment
+// points (roofPlanRead.ts). One call, on the single best-scored roof/site plan page, from its OWN
+// budget of one per pass (ROOF_PLAN_READ_CHECKS), asked after the relax checks. It never takes a slot
+// from a relax check (which could turn a relaxed finding back into a hold); sharing the slots starved
+// it, since a first pass on an ordinary job spends all MAX_VISION_CHECKS on relax checks. So a pass
+// makes at most MAX_VISION_CHECKS + 1 calls, once per plan-set version (the verdict is cached, with
+// the question it answered; a cached read of a different prompt is no read).
+export const ROOF_PLAN_READ_CHECKS = 1;
+const isRoofPlanReadTarget = (finding: ReviewerFinding): boolean => finding.id === ROOF_PLAN_UNREAD_ID;
+
+function roofPlanReadAnswers(verdict: ReviewerVisionVerdict | null): verdict is ReviewerVisionVerdict {
+  return !!verdict && verdict.checked && verdict.question === roofPlanReadQuestion();
+}
+
+async function readRoofPlanOne(llm: LLMProvider, pdfPath: string, pages: string[], secrets: string[] = []): Promise<ReviewerVisionVerdict> {
+  const question = roofPlanReadQuestion();
+  const page = selectTopPagesForTopic(pages, "siteRoofPlan", "", "", 1)[0] ?? 1;
+  let base64: string;
+  try {
+    const image = await renderPdfPageForVision(pdfPath, page, secrets);
+    if (!image.ok) return { checked: false, present: false, confidence: "low", page, observed: "", note: notSentNote(page, image.reason), question };
+    base64 = image.png.toString("base64");
+  } catch {
+    return { checked: false, present: false, confidence: "low", page, observed: "", note: "Could not render the roof plan page for a vision read.", question };
+  }
+  let raw: Record<string, unknown>;
+  try {
+    raw = await llm.visionExtract({ imageBase64: base64, mimeType: "image/png", prompt: roofPlanReadPrompt() });
+  } catch (err) {
+    return { checked: false, present: false, confidence: "low", page, observed: "", note: `Vision call failed: ${(err as Error).message || String(err)}`, question };
+  }
+  const roofPlanRead = parseRoofPlanRead(raw, attachmentPlanElsewhere(pages, page));
+  const confidence = raw.confidence === "high" || raw.confidence === "medium" || raw.confidence === "low" ? raw.confidence : "low";
+  const observed = typeof raw.observed === "string" ? raw.observed : "";
+  const present = roofPlanRead.obstructionsUnderModules != null || roofPlanRead.attachmentsDrawn != null;
+  const note = `Vision read the roof plan drawing (page ${page}, ${confidence} confidence)\n${observed}`.trim();
+  return { checked: true, present, confidence, page, observed, note, roofPlanRead, question };
+}
 
 // Apply a verdict to a finding: vision confirmation upgrades the evidence status
 // and relaxes a text-derived WARNING or BLOCKER to a non-blocking callout when the
@@ -411,18 +496,24 @@ export function applyCachedVisionVerdicts(db: AppDb, report: ReviewerReport, opt
   const sig = sourceSig(pdfPath);
   const before = opts.verdictsWrittenBefore;
   let changed = false;
-  const findings = report.findings.map((finding) => {
+  const findings = report.findings.flatMap((finding): ReviewerFinding[] => {
+    if (isRoofPlanReadTarget(finding)) {
+      const read = readCache(db, report.projectId, finding.id, sig, before);
+      if (!roofPlanReadAnswers(read)) return [finding];
+      changed = true;
+      return applyRoofPlanRead(finding, read);
+    }
     if (isMeasurementTarget(finding)) {
       const measured = readCache(db, report.projectId, finding.id, sig, before);
-      if (!measured || !measured.checked) return finding;
+      if (!answersMeasurement(measured, finding)) return [finding];
       changed = true;
-      return applyRoofPlanMeasurement(finding, measured);
+      return [applyRoofPlanMeasurement(finding, measured)];
     }
-    if (!needsVision(finding)) return finding;
+    if (!needsVision(finding)) return [finding];
     const cached = readCache(db, report.projectId, finding.id, sig, before);
-    if (!cached || !cached.checked || !answersQuestion(cached, finding)) return finding;
+    if (!cached || !cached.checked || !answersQuestion(cached, finding)) return [finding];
     changed = true;
-    return applyVerdict(finding, cached);
+    return [applyVerdict(finding, cached)];
   });
   if (!changed) return report;
   return { ...report, findings, installerCallouts: findings.filter((item) => item.installerCallout) };
@@ -464,9 +555,22 @@ export async function applyVisionToReviewerReport(
 
   let budget = opts.cacheOnly || loaded === null ? 0 : MAX_VISION_CHECKS;
   const findings: ReviewerFinding[] = [];
+  // The roof-plan read is asked after the relax checks, from its own budget (see readRoofPlanOne).
+  let roofPlanTarget: { at: number; finding: ReviewerFinding } | null = null;
   for (const finding of report.findings) {
+    if (isRoofPlanReadTarget(finding)) {
+      const read = readCache(db, report.projectId, finding.id, sig);
+      if (roofPlanReadAnswers(read)) findings.push(...applyRoofPlanRead(finding, read));
+      else {
+        roofPlanTarget = { at: findings.length, finding };
+        findings.push(finding);
+      }
+      continue;
+    }
     if (isMeasurementTarget(finding)) {
-      let measured = readCache(db, report.projectId, finding.id, sig);
+      const cachedMeasure = readCache(db, report.projectId, finding.id, sig);
+      // A verdict for another question (an older prompt, another requirement) is no verdict.
+      let measured = answersMeasurement(cachedMeasure, finding) ? cachedMeasure : null;
       if (!measured && budget > 0) {
         budget -= 1;
         measured = await measureOne(llm, pdfPath, pages, finding, secrets);
@@ -494,6 +598,13 @@ export async function applyVisionToReviewerReport(
       if (verdict.checked) writeCache(db, report.projectId, finding.id, sig, verdict);
     }
     findings.push(verdict ? applyVerdict(finding, verdict) : finding);
+  }
+  const roofPlanBudget = opts.cacheOnly || loaded === null ? 0 : ROOF_PLAN_READ_CHECKS;
+  if (roofPlanTarget && roofPlanBudget > 0) {
+    const read = await readRoofPlanOne(llm, pdfPath, pages, secrets);
+    if (read.checked) writeCache(db, report.projectId, roofPlanTarget.finding.id, sig, read);
+    // An unchecked read (not sent, render or call failed) is not cached; the finding says why.
+    findings.splice(roofPlanTarget.at, 1, ...applyRoofPlanRead(roofPlanTarget.finding, read));
   }
 
   return {
