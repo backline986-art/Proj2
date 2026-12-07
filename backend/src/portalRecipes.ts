@@ -2686,6 +2686,14 @@ export function equipmentPartsOf(values: Record<string, string | undefined>): Eq
     batteryMake: v("batteryManufacturer", "batteryMake"), batteryModel: v("batteryModel"),
   };
 }
+/** The EXISTING system's make and model per side (no battery parts: only its joined key exists). */
+export function existingEquipmentPartsOf(values: Record<string, string | undefined>): EquipmentParts {
+  const v = (k: string) => String(values[k] ?? "").trim();
+  return {
+    moduleMake: v("existingModuleMake"), moduleModel: v("existingModuleModel"),
+    inverterMake: v("existingInverterMake"), inverterModel: v("existingInverterModel"),
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Post-learn binding pass.
@@ -2923,6 +2931,7 @@ export function convertLiteralsToBoundFields(
   const portalConstants: Array<{ value: string; note?: string }> = [];
   const withheldEquipment: LiteralBindingResult["withheldEquipment"] = [];
   const parts = equipmentPartsOf(projectFields);
+  const existingParts = existingEquipmentPartsOf(projectFields);
   // The address-component key each step's LABEL names (#236) — over the whole recipe, because a bare
   // "Direction" is a street direction only on the page that searches an address.
   const componentKeys = addressComponentKeysForSteps(steps);
@@ -2952,7 +2961,7 @@ export function convertLiteralsToBoundFields(
     // AN EQUIPMENT MAKE / MODEL IS THE JOB'S EQUIPMENT, BEFORE ANY VALUE MATCH (#391). A combined
     // "Manufacturer and Model" literal ("<make> <model>") equals no single project value, so it used
     // to be kept as a "portal-specific literal" and replayed one customer's equipment on every job.
-    const equipment = equipmentBindingFor(step, parts);
+    const equipment = equipmentBindingFor(step, parts, existingParts);
     if (equipment) {
       if ("field" in equipment) {
         bound.push({ value: step.value as string, field: equipment.field, note: step.note });
@@ -3108,7 +3117,7 @@ export function convertLiteralsToBoundFields(
  *    combined key — unless the label or section names other equipment or the existing system;
  *  - otherwise (an optimizer, an existing module / inverter combined box, no match): withheld.
  */
-export function equipmentBindingFor(step: RecipeStep, parts: EquipmentParts): { field: string } | { withhold: string } | null {
+export function equipmentBindingFor(step: RecipeStep, parts: EquipmentParts, existingParts: EquipmentParts = {}): { field: string } | { withhold: string } | null {
   const literal = String(step.value ?? "").trim();
   if (!literal) return null;
   const label = String(step.selector?.label || step.note || "");
@@ -3124,15 +3133,17 @@ export function equipmentBindingFor(step: RecipeStep, parts: EquipmentParts): { 
   }
   if (reading.side === "optimizer") return withhold("asks for an optimizer, which no project key holds");
   if (reading.side === "unknown") {
+    // An unnamed side of the EXISTING system is read against the existing system's parts only.
+    const against = reading.existing ? existingParts : parts;
     const sides = (["module", "inverter", "battery"] as const).filter((side) => {
-      const make = parts[`${side}Make`];
-      const model = parts[`${side}Model`];
+      const make = against[`${side}Make`];
+      const model = against[`${side}Model`];
       if (reading.part === "make") return sameEquipmentText(literal, make);
       if (reading.part === "model") return sameEquipmentText(literal, model);
       return decomposeMakeModel(literal, make, model) !== null;
     });
     if (sides.length !== 1) return withhold("asks for equipment whose side the page does not name");
-    const order = reading.part === "makeModel" ? decomposeMakeModel(literal, parts[`${sides[0]}Make`], parts[`${sides[0]}Model`]) ?? reading.order : reading.order;
+    const order = reading.part === "makeModel" ? decomposeMakeModel(literal, against[`${sides[0]}Make`], against[`${sides[0]}Model`]) ?? reading.order : reading.order;
     const key = equipmentKeyFor({ ...reading, side: sides[0] }, order);
     return key ? { field: key } : withhold("asks for equipment no project key holds");
   }
