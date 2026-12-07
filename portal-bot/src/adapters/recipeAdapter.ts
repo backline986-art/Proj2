@@ -24,6 +24,7 @@ export const LEARN_ANSWER_NOTE_PREFIX = "replayed the learn's answer:";
 export const LEFT_FOR_PERSON_NOTE_PREFIX = "not answered by the replay:";
 import { collectPortalErrorBanner } from "../safeAction";
 import { GROUP_TOGGLE_CSS, groupHeadingOfControl, recordTypeGroupOf, tagToggleByText, toggledListOpen } from "./recordTypeGroup";
+import { ALL_TYPE_CHOICE_TRACKS, isBareNavigation, optionNamedBy, typeChoiceTrackOf, typeOptionMatchesSome, typeQuestionOf, type TypeChoiceTrack } from "./typeChoice";
 import { SERVICE_FEEDER_200A_FIELD, SERVICE_FEEDER_400A_FIELD, isServiceFeeder200Label, isServiceFeeder400Label } from "../../../shared/src/serviceLineLabels";
 import { contactFieldKind, contactKeyFor, contactRoleOfStep, isContactOpener, type ContactFieldKind, type ContactRole, type ContactTrack } from "../../../shared/src/contactRoles";
 import { structureTypeMeaning } from "../../../backend/src/permitProcess";
@@ -8280,8 +8281,55 @@ export class RecipeAdapter extends BasePortalAdapter {
     return false;
   }
 
+  /** The tracks a recorded type pick is held to at replay: the project's permit type, else the
+   *  discipline the learn stored on the recipe (typeChoice.typeChoiceTrackOf); with neither known,
+   *  every track (a re-roof is still no track's application). */
+  private typeChoiceTracks(): { tracks: readonly TypeChoiceTrack[]; name: string } {
+    const d = String(this.fieldValues?.permitType ?? "").trim() || String(this.recipe?.discipline ?? "").trim();
+    if (!d) return { tracks: ALL_TYPE_CHOICE_TRACKS, name: "solar, electrical or building" };
+    const t = typeChoiceTrackOf(d);
+    return { tracks: [t], name: t };
+  }
+
+  /**
+   * #373 — A STORED STEP THAT PICKS AN APPLICATION TYPE THE MATCHER DOES NOT NAME FOR THIS JOB STOPS FOR
+   * A PERSON. A recipe learned before the fill door existed can carry "Re-Roof RESIDENTIAL" ticked
+   * under "What type of application do you need today?"; a recipe learned for one track can be
+   * replayed for another. Old recipes carry no marker, so the question is read off the LIVE control
+   * (the learner's own extractor, typeChoice.typeQuestionOf) and the option it would pick is held to
+   * the record-type matcher (typeChoice.typeOptionMatches). "" = not a type choice, a match, or
+   * unreadable (an unknown never blocks here; the step runs as before).
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async recordedTypePickRefusal(step: RecipeStep, scoped: any): Promise<string> {
+    if (step.action === "check" && /^(false|no|off|0|unchecked)$/i.test(String(step.value ?? "").trim())) return "";
+    if (!scoped || typeof scoped.first !== "function") return "";
+    const one = scoped.first();
+    if (typeof one?.evaluateAll !== "function") return "";
+    const raws = await one.evaluateAll(extractFieldsInPage).catch(() => null) as RawField[] | null;
+    const raw = Array.isArray(raws) && raws.length === 1 ? raws[0] : null;
+    if (!raw) return "";
+    const f = toExtractedField(raw);
+    const q = typeQuestionOf(f, f.fieldType === "radio");
+    if (!q) return "";
+    const value = step.action === "select" ? this.resolveValue(step) : "";
+    const option = step.action === "select" ? (optionNamedBy(f.options ?? [], value) || value) : String(f.label ?? "");
+    const { tracks, name } = this.typeChoiceTracks();
+    if (typeOptionMatchesSome(option, tracks)) return "";
+    return `the recorded step picks "${option.slice(0, 60)}" for "${q.slice(0, 100)}", which is not this job's application (${name} track) — a person decides the application type here; nothing was picked`;
+  }
+
   private async executeStepInner(step: RecipeStep, pastReview: boolean): Promise<boolean> {
     this.dismissalTarget = null;
+    // #373: a recorded permit-type click (the learner's chooser, "permit type: …") must name THIS job's
+    // track: a recipe learned on one track and replayed on another would file the other's permit.
+    {
+      const m = /^permit type:\s*(.+)$/i.exec(String(step.note ?? "").trim());
+      const { tracks, name } = this.typeChoiceTracks();
+      if (step.action === "click" && m && !isBareNavigation(m[1]) && !typeOptionMatchesSome(m[1], tracks)) {
+        throw new ReplayGuardRefusal(`the recorded permit type "${m[1].slice(0, 60)}" is not this job's application (${name} track) — a person decides the application type here; nothing was clicked`);
+      }
+    }
     // ONE CONTACT, ONE IDENTITY at replay (see trackContactBlock) — before the step runs, so a
     // dialog Continue is preceded by the dialog made the section identity.
     await this.trackContactBlock(step).catch(() => null);
@@ -8609,6 +8657,11 @@ export class RecipeAdapter extends BasePortalAdapter {
     // #237 (1) — A NON-ADVANCING CLICK THAT RESOLUTION, RESCUES AND ALL, LEFT ON A HIDDEN CONTROL is
     // skipped, named, instead of waited for (10 s) and clicked into a 30 s timeout.
     if (step.action === "click" && await this.learnStateSkip(step, "after", scoped)) return false;
+    // #373: A RECORDED PICK ON A TYPE CHOICE MUST STILL BE THIS JOB'S TYPE. Read on the live control.
+    if (step.action === "check" || step.action === "select") {
+      const why = await this.recordedTypePickRefusal(step, scoped);
+      if (why) throw new ReplayGuardRefusal(why);
+    }
     switch (step.action) {
       case "goto": {
         // F3 — DOMCONTENTLOADED, NOT LOAD. Live run 99baa5d0: the entry goto was answered with

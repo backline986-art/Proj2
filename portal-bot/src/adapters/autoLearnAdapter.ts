@@ -25,6 +25,7 @@ import type { LoginStatus, LoginDetail } from "./loginFlow";
 import { enterApplicationFlow, isExcludedEntryLabel, normalizeEntryLabel, chooseApplicationType, scanChoiceTiles } from "./applicationEntry";
 import { explainProgramChoice, explainRecordTypeChoice, jobClassOf, namesJobClassAndDiscipline, offeredLabels, programClassFit, programSelector, scanProgramGroups, type ProgramGroup, type ProgramJob, type RecordTypeChoice } from "./applicationProgram";
 import { planHiddenReveal, planLabelProxy } from "./revealHidden";
+import { optionNamedBy, otherProcessSentence, typeChoiceGroupsOf, typeChoiceTrackOf, typeNotOfferedMessage, typeNotOfferedReason, typeOptionMatches, typeQuestionOf, typeQuestionOfLink, type TypeChoiceGroup } from "./typeChoice";
 import { describeTaggedToggle, GROUP_TOGGLE_CSS, recordTypeGroupNote, recordTypeOfCatalogButton, tagToggleByText, toggleSelectorCandidates, type GroupToggleInfo } from "./recordTypeGroup";
 import { looksLikeConsentWall, planConsentDismissal } from "./consentBanner";
 import { chooseRow, scanRowChoices, markAddressRow, type AddressRowPick } from "./rowChooser";
@@ -3217,6 +3218,11 @@ export class AutoLearnAdapter extends BasePortalAdapter {
    *  kind, radio group and section) is refused. Re-read on every iteration the page is planned, so
    *  a re-plan of the same page keeps the guard; null when the page does not offer it. */
   private verifiedRecordTypeOnPage: { label: string; fieldType: ExtractedField["fieldType"]; group?: string; section?: string } | null = null;
+  /** #373: the TYPE CHOICES on the page the planner is about to be asked about (typeChoice.ts): each
+   *  question that asks which kind of application this is, the controls that answer it and the
+   *  options the record-type matcher names for this job's track. Read by the fill door, which takes
+   *  only a matched option of a choice. Reset on every page. */
+  private typeChoicesOnPage: Array<TypeChoiceGroup & { controls: ExtractedField[] }> = [];
   /** #166: the verified record type was ticked (and recorded) once this run. */
   private verifiedRecordTypeTicked = false;
   /** The verified pick was a catalog BUTTON (a navigation): the walk re-reads the page next. */
@@ -7621,6 +7627,77 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       && String(field.section ?? "") === String(on.section ?? "");
   }
 
+  /** The track this run's permit type is matched for (typeChoice.typeChoiceTrackOf). */
+  private typeChoiceTrack(): ReturnType<typeof typeChoiceTrackOf> {
+    return typeChoiceTrackOf(this.permitDiscipline);
+  }
+
+  /** #373: read the page's type choices (typeChoice.typeChoiceGroupsOf) for the fill door, and return
+   *  the stop when one of them offers no option the matcher names for this track. A choice that holds
+   *  the person-verified record type this page offers is that pass's, never this one's. */
+  private async typeChoicePass(fields: ExtractedField[], bodyText: string, pageCount: number): Promise<{ message: string } | null> {
+    this.typeChoicesOnPage = [];
+    const track = this.typeChoiceTrack();
+    const groups = typeChoiceGroupsOf(fields, track, { ownNames: this.contactIdentity.ownNames });
+    const on = this.verifiedRecordTypeOnPage;
+    for (const g of groups) {
+      const controls = g.members.map((i) => fields[i]);
+      if (on && controls.some((f) => sameRecordType(f.label || "", on.label) || this.sameRecordTypeList(f, on))) continue;
+      this.typeChoicesOnPage.push({ ...g, controls });
+    }
+    for (const g of this.typeChoicesOnPage) {
+      this.debug?.event({ type: "type_choice_read", page: pageCount, track, question: g.question.slice(0, 100), kind: g.kind, options: g.options.slice(0, 12).map((o) => o.slice(0, 60)), matched: g.matched.slice(0, 6) });
+    }
+    // Two or more options and none of them this job's: the portal does not offer it here. One option
+    // is not a choice of type; a match (or several: roof vs ground mount) is the planner's, through
+    // the fill door.
+    const unmatched = this.typeChoicesOnPage.find((g) => g.options.length >= 2 && g.matched.length === 0);
+    if (!unmatched) return null;
+    // The page's own words, read whole (lines kept) only now: the loop's body text is one collapsed
+    // line cut to a status snippet, and the sentence that says where this application goes is often
+    // below the list. Redacted like any capture (digit runs, email addresses); the snippet when the
+    // read fails.
+    const fullText = await this.page?.locator("body").innerText({ timeout: 3000 }).catch(() => "") ?? "";
+    const readable = fullText ? redactCaptureText(this.scrubSecrets(String(fullText)), 20_000) : bodyText;
+    const elsewhere = otherProcessSentence(readable, [unmatched.question, ...unmatched.options]);
+    this.debug?.event({ type: "type_choice_not_offered", page: pageCount, track, reason: typeNotOfferedReason(track), question: unmatched.question.slice(0, 100), options: unmatched.options.slice(0, 12).map((o) => o.slice(0, 60)), elsewhere: elsewhere.slice(0, 240) });
+    return { message: typeNotOfferedMessage({ track, question: unmatched.question, options: unmatched.options, elsewhere, page: pageCount }) };
+  }
+
+  /** #373: the fill door's answer for a pick on a type choice. "" = not a type choice, or a matched
+   *  option; otherwise why the pick is refused. A control met without its page reading (revealed
+   *  later, a rescan) is judged on its own question and its option alone. */
+  private typeChoiceRefusal(field: ExtractedField, option: string): string {
+    const track = this.typeChoiceTrack();
+    const own = (f: ExtractedField): boolean => f === field
+      || (f.fieldType === field.fieldType && String(f.label ?? "") === String(field.label ?? "") && String(f.group ?? "") === String(field.group ?? ""));
+    const g = this.typeChoicesOnPage.find((x) => x.controls.some(own));
+    const opt = String(option ?? "").replace(/\s+/g, " ").trim();
+    if (g) {
+      // A select's value is what the planner wrote: the option it names (exact, else the one that
+      // contains it). A value naming none of the options, or several, is not a match.
+      const named = field.fieldType === "select" ? optionNamedBy(g.options, opt) : opt;
+      return named && g.matched.includes(named) ? "" : `"${opt.slice(0, 60)}" is not this job's application (${track} track) (the choice "${g.question.slice(0, 80)}" offers ${g.matched.length ? g.matched.map((m) => `"${m.slice(0, 60)}"`).join(" | ") : "none"} for this job)`;
+    }
+    const q = typeQuestionOf(field);
+    if (!q) return "";
+    return typeOptionMatches(opt, track, { ownNames: this.contactIdentity.ownNames }) ? "" : `"${opt.slice(0, 60)}" is not this job's application (${track} track) (asked "${q.slice(0, 80)}")`;
+  }
+
+  /** #373: the navigate door's answer for a link or button offered under a type question ("Which type
+   *  of permit?" over a list of links): "" unless it is a type option the matcher does not name for
+   *  this track. A catalog button ("Apply Re-Roof") is judged by the type behind its verb. */
+  private typeChoiceNavRefusal(field: ExtractedField): string {
+    if (field.tile) return "";
+    const q = typeQuestionOfLink(field);
+    if (!q) return "";
+    const label = String(field.label ?? "").replace(/\s+/g, " ").trim();
+    const option = recordTypeOfCatalogButton(label) ?? label;
+    const track = this.typeChoiceTrack();
+    return typeOptionMatches(option, track, { ownNames: this.contactIdentity.ownNames }) ? ""
+      : `"${option.slice(0, 60)}" is offered under "${q.slice(0, 80)}" and is not this job's application (${track} track)`;
+  }
+
   /**
    * #166 — THE PERSON-VERIFIED RECORD TYPE IS THE PICK, BEFORE THE PLANNER IS ASKED.
    *
@@ -8947,9 +9024,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         // signature pass typed the signer on a page never read, and the run said "filled 1 page(s)".
         let typeChosen = false;
         if (!applicationStarted && this.page) {
-          const track = /elec/i.test(this.permitDiscipline) ? "electrical"
-            : /struct|build/i.test(this.permitDiscipline) ? "structural"
-            : "solar";
+          const track = typeChoiceTrackOf(this.permitDiscipline);
           const picked = await chooseApplicationType(this.page, track, { ownNames: this.contactIdentity.ownNames }).catch(() => null);
           if (picked && picked.ok && this.typeLabelsChosen.has(normalizeEntryLabel(picked.choice.label))) {
             // The type was chosen this run already; the page it opened carries the same label (a
@@ -9198,6 +9273,20 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           this.debug?.event({ type: "record_type_pick_navigated", page: pageCount });
           await this.waitForDynamicFieldsSettle().catch(() => null);
           continue;
+        }
+      }
+      // #373 — A TYPE CHOICE THAT OFFERS NOTHING FOR THIS JOB IS A STOP, BEFORE THE PLANNER.
+      // "What type of application do you need today?" over re-roof, re-siding, sewer and tank, and no
+      // solar, PV, building or electrical option: the planner ticked "Re-Roof RESIDENTIAL" and pressed
+      // Next. Whatever the list is drawn as (checkbox group, radio group, select), a choice whose
+      // options the record-type matcher does not name for this track stops here, named, with the
+      // options offered and the page's own pointer elsewhere. Nothing is ticked, Next is not pressed,
+      // and no type step is recorded. A choice the person-verified record type settled (#166) is
+      // that pass's. A choice with a match goes to the planner, and the fill door takes only a match.
+      {
+        const stop = await this.typeChoicePass(fields, bodyText, pageCount);
+        if (stop) {
+          return { ...fail(steps, this.portalName, stop.message, null, pageCount, portalNotices), stopReason: "type_not_offered" };
         }
       }
       // THE PAGE MUST STILL BE THE ONE READ (#410). A pass above can leave another page on screen
@@ -9903,6 +9992,14 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           this.debug?.event({ type: "navigate_tile_rejected", page: pageCount, label: (navField.label || "").slice(0, 60) });
           pendingHint = `"${(navField.label || "").slice(0, 40)}" is a choice tile (a permit type) and is never clicked by the planner. ` +
             `If this page has another way forward — a link or button that starts or continues the application — use that; otherwise return no navigation.`;
+        } else if (navField && this.typeChoiceNavRefusal(navField)) {
+          // #373: A TYPE OFFERED AS A LINK IS TAKEN ONLY WHEN IT MATCHES. The chooser enters a matching
+          // type by its vocabulary before the planner is asked; a link under "Which type of permit?"
+          // that the matcher does not name for this track is the nearest option, never the answer.
+          const why = this.typeChoiceNavRefusal(navField);
+          this.debug?.event({ type: "type_choice_nav_refused", page: pageCount, label: (navField.label || "").slice(0, 60), why });
+          pendingHint = `${why}: a permit type is never chosen as the nearest option. ` +
+            `If this page has another way forward that is not a choice of application type, use that; otherwise return no navigation.`;
         } else if (navField && (isDashboard ? this.isOffLimitsDashboardTarget(navField) : this.isOffLimitsButton(navField))) {
           // The planner picked a control that reaches into the operator's existing records
           // (or, on a dashboard, anything that isn't starting a new application). Refuse and
@@ -13351,6 +13448,22 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           discipline: this.permitDiscipline,
           why: "the offered type is a different permit discipline than this filing",
         });
+        return null;
+      }
+    }
+
+    // DETERMINISTIC GUARD (#373): A TYPE CHOICE TAKES ONLY A MATCH. On a control that answers "what
+    // type of application / permit / record" (typeChoice.ts — the question's wording, in any
+    // rendering), the planner, a rescan or any later writer may pick only an option the record-type
+    // matcher names for this job's track. Anything else is refused: nothing ticked or selected,
+    // nothing recorded, so no recipe can inherit a nearest-option permit type. Clearing a box is
+    // never a pick.
+    if (isCheckable || field.fieldType === "select") {
+      const picking = field.fieldType === "select" ? value.trim() !== "" : !/^(false|no|off|0|unchecked)$/i.test(value.trim());
+      const option = field.fieldType === "select" ? value : String(field.label ?? "");
+      const why = picking ? this.typeChoiceRefusal(field, option) : "";
+      if (why) {
+        this.debug?.event({ type: "type_choice_pick_refused", label: String(field.label ?? "").slice(0, 70), value: value.slice(0, 60), discipline: this.permitDiscipline, why });
         return null;
       }
     }
