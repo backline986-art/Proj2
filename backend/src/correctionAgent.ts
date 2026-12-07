@@ -465,7 +465,9 @@ function projectPrivacy(db: AppDb, projectId: string): { who: { homeownerName: s
   try { project = getProjectDetail(db, projectId).project; } catch { project = null; }
   return {
     who: { homeownerName: project?.homeownerName ?? "", projectAddress: project?.projectAddress ?? "" },
-    secrets: project ? projectSecretValues(project) : [],
+    // (#423: with the readings the documents disagreed on, which the project row does not hold —
+    // projectSecretValues reads them by the project id from this db.)
+    secrets: project ? projectSecretValues(project, { db }) : [],
   };
 }
 //

@@ -791,6 +791,8 @@ export function buildPortalPlanner(
   // (c) EMBEDDED filter — the last pass over everything the planner will send: a secret
   //     inside ANY field's text (the design digest above all; a description or note that
   //     quotes the meter) is redacted in place. The digest redacts at its source too.
+  // (#423: allSecrets carries the readings the documents disagreed on — projectSecretValuesById
+  //  reads them into the one known-values list.)
   Object.assign(projectFields, redactFieldValues(projectFields, allSecrets));
 
   let jurisdictionContext = "";

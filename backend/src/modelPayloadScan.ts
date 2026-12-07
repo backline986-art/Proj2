@@ -148,11 +148,16 @@ function contextKnownSecrets(): { known: KnownSecret[]; stated: Set<string> } {
       if (row) {
         let parserSnapshot: unknown = {};
         try { parserSnapshot = row.parser_json ? JSON.parse(row.parser_json) : {}; } catch { parserSnapshot = {}; }
-        const project = { accountNumber: row.account_number, meterNumber: row.meter_number, parserSnapshot, projectAddress: row.project_address, zip: row.zip };
+        const project = { id: ctx.projectId, accountNumber: row.account_number, meterNumber: row.meter_number, parserSnapshot, projectAddress: row.project_address, zip: row.zip };
         // #622: the ids the project's own stored text prints (its documents, its corrections and the
         // portal records they came from) are known values too, so an id printed away from its label
-        // in a prompt is still found.
-        out.push(...projectKnownSecrets(project, { texts: projectStoredTexts(db, ctx.projectId), stored: false }));
+        // in a prompt is still found. #423: so are the account / meter readings the documents
+        // DISAGREED on (the parse saved neither) — projectKnownSecrets reads them by the id, in their
+        // OWN try after the project's values (#641 re-review): NOT strict here. This function's one try
+        // keeps whatever `out` holds when it fails, so a strict throw would drop the saved account and
+        // meter, every printed id and the portal passwords below. A failed readings read loses only the
+        // readings (projectSecrets warns); a list short by the readings beats an empty one at this door.
+        out.push(...projectKnownSecrets(project, { texts: projectStoredTexts(db, ctx.projectId), stored: false, db }));
         for (const n of statedNonSecretNumbers(project)) stated.add(n);
         if (row.client_id) clientIds = [row.client_id];
       }
