@@ -126,6 +126,12 @@ await check("P7 a NEW answer beside existing-system evidence is a named conflict
   assert.equal(v[KEY], "");
   assert.match(v[SYSTEM_NEWNESS_CONFLICT_KEY], /existing system/i);
 });
+await check("the intake reads the key as the replay map does: evidence answers it (not asked), a conflict keeps it open (asked)", async () => {
+  const asked = async (id: string) => (await intake.unansweredPortalQuestions(db, projectOf(id))).some((q) => q.key === KEY);
+  assert.equal(await asked(pEvidence), false, "a job whose evidence answers EXISTING was asked");
+  assert.equal(await asked(pConflict), true, "a job in conflict was not asked again");
+  assert.equal(await asked(pUnknown), true, "an unknown job was not asked");
+});
 intake.setPortalQuestionSource(null);
 
 // ── R10 and the stage gate ──────────────────────────────────────────────────
