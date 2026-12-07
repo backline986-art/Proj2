@@ -3062,7 +3062,14 @@ export class RecipeAdapter extends BasePortalAdapter {
       ? live.personActedSinceHandOver(this.page, 2000) : undefined;
     const at = Date.now();
     const bs = this.handedOverBackstop;
-    if (!bs) { this.noteHumanSubmit(label, at, personInput); return; }
+    if (!bs) {
+      // #282 — in a failed step's window the click commits on sight (no backstop holds it), and is kept
+      // as the committed click: a capture that finds the review (or error) page reopens the watch for
+      // the person's next submit, and the page after it is judged from when they clicked.
+      if (this.fixWindowReading) this.lastCommittedClick = { label, at, abortsBefore: 0, requestsBefore: 0, personInput };
+      this.noteHumanSubmit(label, at, personInput);
+      return;
+    }
     if (this.pendingHumanClick) this.clickFloor = Math.max(this.clickFloor, this.pendingHumanClick.at);
     this.pendingHumanClick = { label, at, abortsBefore: bs.aborts.length, requestsBefore: bs.humanRequests.length, personInput };
     this.judgeHumanClick();
@@ -3330,12 +3337,19 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (!page || typeof this.options.onHumanFixStep !== "function") return false;
     // The page binding can be exposed only once: a watch this run already armed forwards fixes too.
     if (this.submitWatch) return this.submitWatch;
-    return armHumanCaptureOnPage(page, (step) => {
-      // THE PERSON'S SUBMIT IN THIS WINDOW (Helm, #257 review): no submit capture runs here (a failed
-      // run is not a staged filing), but a filing made in it must not be invisible. The sighting is
-      // handed on ONCE, as the signal step itself (the backend records it and never merges it), and
-      // nothing after it is reported.
+    // #282 — WHAT THE PAGES SHOWED BEFORE THE PERSON'S SUBMIT, the reading their completion page is judged
+    // against (judgeCompletion), as a hand-over's review reading is: taken now, then refreshed from each
+    // page the person reaches, until their submit is sighted.
+    await this.armFixWindowReading();
+    this.submitWatch = armHumanCaptureOnPage(page, (step) => {
+      // THE PERSON'S SUBMIT IN THIS WINDOW (Helm, #257 review): a filing made in it must not be
+      // invisible. The sighting is handed on ONCE, as the signal step itself (the backend records it
+      // and never merges it), and nothing after it is reported.
       if (String(step.note || "").includes(HUMAN_SUBMIT_OBSERVED_NOTE)) {
+        // #282 — AND IT IS THE SAME SIGHTING THE REVIEW WINDOW'S WATCH GETS: the runner's capture
+        // (index.ts armSubmitCapture, registered through armSubmitWatch on this same binding) reads the
+        // page it led to, so the person's filing is recorded whatever the run's stop reason.
+        this.sightHumanSubmit(step.value || undefined);
         if (this.humanFixLatched) return;
         this.humanFixLatched = true;
         try { this.options.onHumanFixStep?.(step); } catch { /* the person's window must never break */ }
@@ -3343,6 +3357,29 @@ export class RecipeAdapter extends BasePortalAdapter {
       }
       this.forwardHumanFix(step);
     }, { oneShot: false }).catch(() => false);
+    return this.submitWatch;
+  }
+
+  /** #282 — the window was left at a failed step: no review page was handed over, so there is no review
+   *  reading. The person walks the portal's pages from here; every number any of them showed before
+   *  their submit is never taken for the filing's, and the last page's submit control is what "the
+   *  form is gone" is read against. Read only; never refreshed while a submit is sighted. */
+  private fixWindowReading = false;
+  private async armFixWindowReading(): Promise<void> {
+    const page = this.page as { on?: (ev: string, fn: () => void) => void } | null;
+    if (this.fixWindowReading || !page) return;
+    this.fixWindowReading = true;
+    const take = async (): Promise<void> => {
+      if (this.humanSubmit) return;
+      const read = await this.readReviewForCapture().catch(() => null);
+      // A submit sighted while the page was being read: that read may be the completion's, never kept.
+      if (!read || this.humanSubmit) return;
+      const prior = this.reviewReading;
+      this.reviewReading = { ...read, numbers: new Set([...(prior?.numbers ?? []), ...read.numbers]) };
+    };
+    await take();
+    if (!this.reviewReading) this.reviewReading = { numbers: new Set(), filingControl: "", completionPhrase: null };
+    if (typeof page.on === "function") page.on("load", () => { void take(); });
   }
 
   /** #333 — HAND THE REVIEW PAGE TO THE PERSON, before the run's read-only housekeeping. The backstop
