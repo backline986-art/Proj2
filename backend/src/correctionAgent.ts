@@ -14,7 +14,8 @@ import type { AppDb } from "./db";
 import type { AgentToolDef, CorrectionBucket, CorrectionReadingOrigin, JurisdictionCriteriaProposal, JurisdictionReviewRuleProposal, ProjectDetail, ProjectRecord } from "../../shared/src/types";
 import { createLLMProvider } from "./llm";
 import { getProjectDetail, applyCorrectionProposals } from "./repository";
-import { designNotesDigest, projectSecretValues } from "./autoLearn";
+import { designNotesDigest, projectSecretValues, redactSecretValues } from "./autoLearn";
+import { projectSecretValuesById, redactPrintedSecretIds, statedNonSecretNumbers } from "./projectSecrets";
 import { assigneeForBucket, humanizeBucket } from "./corrections";
 import { relearnCorrection, isLearningExcluded, isLearnableCorrectionBucket } from "./knowledgeBase";
 import { extractAhjRequiredCriteria } from "./designCriteria";
@@ -66,6 +67,21 @@ export async function triageCorrection(
   input: { correctionId: string; projectId: string; correctionText: string },
 ): Promise<CorrectionTriage> {
   const project = safeProject(db, input.projectId);
+  // RULE 2 AT THE BUILDER (#622). Three carriers reach the model here: the agency's correction text
+  // (the user prompt and get_correction), the portal record page (get_portal_record_text) and the
+  // design digest (get_project_summary). Each is scrubbed before it is handed over, with every secret
+  // the project holds — the saved ones AND every id its own stored text prints (its documents, its
+  // corrections, the portal records: projectSecretValuesById) — and then by the shared predicate, so a
+  // letter-prefixed or dashed id the old door pattern passed is withheld. Secrets that cannot be read:
+  // nothing is sent (fails closed), and the triage says so.
+  const secrets = projectSecretValuesById(db, input.projectId);
+  if (secrets === null) {
+    logger.warn("correction-agent", "correction triage not run: the project's secret values could not be read (rule 2)", { correctionId: input.correctionId });
+    return { provider: "claude", actions: [], proposals: [], message: "Correction triage not run: the project's account and meter numbers could not be read to keep them out of the model (rule 2). Triage this correction by hand." };
+  }
+  const stated = statedNonSecretNumbers(project);
+  const scrub = (t: string) => redactPrintedSecretIds(redactSecretValues(t, secrets), { stated });
+  const correctionText = scrub(input.correctionText.slice(0, 8000));
   const proposals: CorrectionDataProposal[] = [];
   const actions: string[] = [];
   let bucket: CorrectionBucket | undefined;
@@ -78,7 +94,7 @@ export async function triageCorrection(
       name: "get_correction",
       description: "The correction/rejection under review. For a portal reading this is what was read off the record page — its conditions / review comments — not the page around them.",
       input_schema: { type: "object", properties: {} },
-      handler: () => ({ kind: "text", text: input.correctionText.slice(0, 4000) }),
+      handler: () => ({ kind: "text", text: correctionText.slice(0, 4000) }),
     },
     {
       // The page the correction was read from (corrections.source_text) — record header, status,
@@ -87,13 +103,13 @@ export async function triageCorrection(
       name: "get_portal_record_text",
       description: "The full portal record page the correction was read from (record header, status, contacts, project description), as context. Empty when the correction was not read off a portal page.",
       input_schema: { type: "object", properties: {} },
-      handler: () => ({ kind: "text", text: portalRecordText(db, input.correctionId).slice(0, 4000) || "(none: this correction was not read off a portal page)" }),
+      handler: () => ({ kind: "text", text: scrub(portalRecordText(db, input.correctionId).slice(0, 8000)).slice(0, 4000) || "(none: this correction was not read off a portal page)" }),
     },
     {
       name: "get_project_summary",
       description: "The project's captured data (equipment, sizes, AHJ, utility, interconnection) plus a digest of design notes from the plan set.",
       input_schema: { type: "object", properties: {} },
-      handler: () => ({ kind: "json", value: projectSummary(project) }),
+      handler: () => ({ kind: "json", value: projectSummary(project, secrets) }),
     },
     {
       name: "get_documents_list",
@@ -165,7 +181,7 @@ export async function triageCorrection(
   const run = await llm.runToolAgent({
     label: "correctionTriage",
     system: CORRECTION_SYSTEM,
-    user: `A correction has been received for this project. Triage it.\n\nCORRECTION:\n${input.correctionText.slice(0, 4000)}`,
+    user: `A correction has been received for this project. Triage it.\n\nCORRECTION:\n${correctionText.slice(0, 4000)}`,
     tools,
     maxIterations: 8,
     effort: "medium",
@@ -288,7 +304,7 @@ function documentList(db: AppDb, projectId: string): Array<{ docType: string; fi
   }
 }
 
-function projectSummary(project: ProjectRecord | null): Record<string, unknown> {
+export function projectSummary(project: ProjectRecord | null, secrets: readonly string[] = []): Record<string, unknown> {
   if (!project) return { note: "project not found" };
   const snap = (project.parserSnapshot || {}) as Record<string, unknown>;
   const pick = (k: string) => (snap[k] == null ? undefined : String(snap[k]).slice(0, 80));
@@ -306,7 +322,7 @@ function projectSummary(project: ProjectRecord | null): Record<string, unknown> 
     inverterModel: pick("invModel") || pick("inverterModel") || pick("pvMicroModel"),
     moduleMake: pick("moduleManufacturer") || pick("moduleMake"),
     moduleModel: pick("moduleModel"),
-    designNotes: designNotesDigest(project, 2000),
+    designNotes: redactPrintedSecretIds(redactSecretValues(designNotesDigest(project, 2000), secrets)),
   };
 }
 
