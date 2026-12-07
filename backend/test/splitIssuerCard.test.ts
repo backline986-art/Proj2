@@ -40,7 +40,7 @@ const cut = (name: string): string => {
 const names = [
   "esc", "httpUrl", "linkifyText", "fmtDate", "humanize", "statusBadge",
   "TRACK_STATUS_CLASS", "TRACK_CHANNEL_BASIS", "OFF_TOOL_CHANNEL", "offToolChannelHtml", "trackChannelHtml",
-  "trackPrerequisitesHtml", "ESS_STEP_BASIS", "trackEssStepHtml", "trackNextActionText", "screenshotMisses", "screenshotKey",
+  "trackPrerequisitesHtml", "FILING_RULE_LABEL", "trackFilingRulesHtml", "ESS_STEP_BASIS", "trackEssStepHtml", "trackNextActionText", "screenshotMisses", "screenshotKey",
   "TRACK_ISSUER_KEY", "TRACK_ISSUER_SOURCE", "trackIssuerHtml", "trackIssuerEditHtml", "saveTrackIssuer", "FEE_RESPONSIBILITY_TEXT", "trackPaymentHtml", "trackPaidFormHtml", "trackFeeDueHtml", "trackSecondStageHtml", "STAGE_GAP_LINK", "trackStageGapsHtml", "trackCardHtml",
 ];
 const bundle = names.map(cut).join("\n;\n");

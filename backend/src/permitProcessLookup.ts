@@ -29,7 +29,7 @@
 // never overwritten), and its fees land through feeSchedules.saveFeeSchedule — including the
 // DELEGATION (City of Jefferson's fees are collected by Marion County) the fee researcher had read
 // and then discarded.
-import type { BatteryPermittingAnswer, BatteryPermittingKind, CitedFact, LLMProvider, PermitFeeAnswer, PermitFilingChannel, PermitFilingChannelKind, PermitProcessDiscipline, PermitProcessLookup, PermitProcessPermitAnswer, PermitSecondStageAnswer, WebLookupResult } from "../../shared/src/types";
+import type { BatteryPermittingAnswer, BatteryPermittingKind, CitedFact, LLMProvider, PermitFeeAnswer, PermitFilingChannel, PermitFilingChannelKind, PermitFilingRule, PermitProcessDiscipline, PermitProcessLookup, PermitProcessPermitAnswer, PermitSecondStageAnswer, WebLookupResult } from "../../shared/src/types";
 import type { AppDb } from "./db";
 import { quoteNamesSystem } from "./secondStage";
 import { hostFitsTrackAndEntity, isInformationalPageUrl, isPathTenantedHost, portalUrlsInText, isPermitPlatformUrl, isVendorDomain, isVendorRootOrMarketing, portalHostOf, portalTenantKey, portalTenantOf, salesforceTenantKind, trackSafeUrl, type PortalEntity } from "./portalChannel";
@@ -46,7 +46,7 @@ import { stampOfficialLookupFacts } from "./lookupFactTiers";
 import { bracketDescribesPercentOfCost, feeLedgerFromPages, feeScheduleProfileKey, saveFeeSchedule } from "./feeSchedules";
 import { stateSurchargeRuleFor } from "./stateFeeRules";
 import { parseBracketRow } from "./pdfTables";
-import { candidateNamedBy, chooseRecordType, classifyDocument, datedFeeScheduleLinks, newestLinkedFeeSchedules, priorYearOfFeeSource, DOCUMENT_URL, staleOrOtherFeeSource, detectPlatform, documentLinks, excerptFor, extractCodeEditions, extractPrerequisites, isAgencyOwnDomain, isAgencyOwnUrl, isOfficialAgencyHost, linksAnotherModule, platformOfUrl, readPortalCatalog, registrableDomain, resolvePortalFromPages, solarRecordTypeCandidates, tenantContradictsAgency, wordsNameAnotherJurisdiction, type PortalCatalog, type PortalResolution, type RecordTypeCandidate } from "./permitPlatformCatalog";
+import { candidateNamedBy, chooseRecordType, classifyDocument, datedFeeScheduleLinks, newestLinkedFeeSchedules, priorYearOfFeeSource, DOCUMENT_URL, staleOrOtherFeeSource, detectPlatform, documentLinks, excerptFor, extractCodeEditions, extractFilingRules, extractPrerequisites, selectFilingRules, submittalGuideLinks, isAgencyOwnDomain, isAgencyOwnUrl, isOfficialAgencyHost, linksAnotherModule, platformOfUrl, readPortalCatalog, registrableDomain, resolvePortalFromPages, solarRecordTypeCandidates, tenantContradictsAgency, wordsNameAnotherJurisdiction, type PortalCatalog, type PortalResolution, type RecordTypeCandidate } from "./permitPlatformCatalog";
 import { createPageReader, feeLinePrintedTogether, isRefusal, quoteOnPage, type PageReader, type ReadPage } from "./agencyPageReader";
 import { documentFetchDisabled } from "./documentFetch";
 import { classifyPrerequisites } from "./permitProcessPrerequisites";
@@ -1069,6 +1069,10 @@ export interface AgencyEvidence {
   docs: Array<{ page: ReadPage; kind: "fees" | "checklist"; excerpt: string }>;
   prerequisites: CitedFact<string>[];
   codes: CitedFact<string[]> | null;
+  /** HOW THE AGENCY WANTS THE FILES (city how-to pages, 2026-12-07): rules its pages and its linked
+   *  electronic-submittal guide state (file names, format, upload window, authorization form…), each
+   *  its own sentence, cited. Display only. */
+  filingRules?: PermitFilingRule[];
   /** Every URL we read successfully (a page the lookup read counts as seen). */
   seen: string[];
   /** pageKey(url) -> the text we read (for the quote-on-page door). */
@@ -1254,11 +1258,23 @@ export async function readAgencyEvidence(reader: PageReader, input: {
     const c = extractCodeEditions(pg);
     if (c) { codes = { value: c.editions, sourceUrl: c.sourceUrl, quote: c.quote, origin: "lookup" }; break; }
   }
+  // HOW THE AGENCY WANTS THE FILES (city how-to pages, 2026-12-07): the rules its own pages state,
+  // and ONE more read — the electronic-submittal / file-naming guide those pages link on the agency's
+  // own domain, where most of the rules live (a general guide, so the solar-checklist reader above
+  // never picks it). Same polite reader, same budget rules.
+  const guideReads: ReadPage[] = [];
+  const guide = submittalGuideLinks(okPages, names, input.state)
+    .find((l) => onAgency(l.href) && !pages.some((p) => pageKey(p.url) === pageKey(l.href)) && !docPages.some((d) => pageKey(d.page.url) === pageKey(l.href)));
+  if (guide) guideReads.push(await reader.read(guide.href));
+  // Ranked across every page before the cap (selectFilingRules): the guide first, then the checklist,
+  // then the agency's general pages.
+  const filingRules: PermitFilingRule[] = selectFilingRules(
+    [...guideReads.filter((p) => p.ok && p.text), ...docs.filter((d) => d.kind === "checklist").map((d) => d.page), ...okPages].map((pg) => extractFilingRules(pg)));
   const seen: string[] = [];
   const pageTexts = new Map<string, string>();
-  // Every read the reader made (agency pages, hops, portal checks, documents) — the catalog reads
-  // come later and are cited by their own URL.
-  const allReads = [...pages, ...docPages.map((d) => d.page)];
+  // Every read the reader made (agency pages, hops, portal checks, documents, the submittal guide) —
+  // the catalog reads come later and are cited by their own URL.
+  const allReads = [...pages, ...docPages.map((d) => d.page), ...guideReads];
   if (portal?.portalPage) allReads.push(portal.portalPage);
   const gone: string[] = [];
   for (const pg of allReads) {
@@ -1288,7 +1304,7 @@ export async function readAgencyEvidence(reader: PageReader, input: {
   }
   // The resolver read the page that links the portal it resolved (a hop page is not in okPages).
   if (portal) agencyLinks.push({ page: portal.sourceUrl, href: portal.url });
-  return { agencyDomain, pages, portal, platformPages: [...new Set(platformPages)], platformReads, docs, prerequisites: prerequisites.slice(0, 6), codes, seen: [...new Set(seen)], pageTexts, gone, agencyLinks, ...(feeLeads.length ? { feeLeads } : {}), ...(datedCurrent.length ? { datedCurrent } : {}) };
+  return { agencyDomain, pages, portal, platformPages: [...new Set(platformPages)], platformReads, docs, prerequisites: prerequisites.slice(0, 6), codes, ...(filingRules.length ? { filingRules } : {}), seen: [...new Set(seen)], pageTexts, gone, agencyLinks, ...(feeLeads.length ? { feeLeads } : {}), ...(datedCurrent.length ? { datedCurrent } : {}) };
 }
 
 /** THIS AHJ'S OWN KB EVIDENCE for the portal door: the portals its permit_utility_knowledge rows
@@ -1922,6 +1938,8 @@ export async function runPermitProcessLookup(
     // Asked everywhere (#247), kept the same way: a re-run that could not establish it keeps the earlier answer.
     groundMountZoning: part1.groundMountZoning?.value ? part1.groundMountZoning : existing?.groundMountZoning?.value ? existing.groundMountZoning : part1.groundMountZoning,
     ...(ev?.codes ? { codes: ev.codes } : existing?.codes ? { codes: existing.codes } : {}),
+    // How the agency wants the files (city how-to pages): this run's rules, else the earlier row's.
+    ...(ev?.filingRules?.length ? { filingRules: ev.filingRules } : existing?.filingRules?.length ? { filingRules: existing.filingRules } : {}),
     // Battery permitting and review time (lookup-battery-and-fees): this run's cited answers, else the
     // earlier row's (a re-run that found none forgets nothing).
     ...(part1.batteryPermitting?.length ? { batteryPermitting: part1.batteryPermitting } : existing?.batteryPermitting?.length ? { batteryPermitting: existing.batteryPermitting } : {}),
