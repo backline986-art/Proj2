@@ -21,7 +21,11 @@ import { runReviewPack, reviewPackFor } from "./reviewPacks";
 import { createLLMProvider, StubLLMProvider } from "./llm";
 import { extractPdfPagesCounted } from "./batchImport";
 import { renderPdfPageForVision } from "./pageImages";
-import { projectSecretValues } from "./projectSecrets";
+import { TEXTLESS_PAGE_WHY, visionSheetGate, type VisionSheetGate } from "./visionSheetGate";
+import { printedKindsNotSaved, printedSecretKindsInWords, printedSecretValues, projectKnownSecrets, redactPrintedSecretIds, statedNonSecretNumbers, unheldPrintedSecretKinds, type KnownSecret } from "./projectSecrets";
+import { withModelSecrets } from "./modelPayloadScan";
+import { redactSecretValues } from "../../shared/src/portalSafety";
+import { DESIGN_NOTE_SOURCES } from "../../shared/src/exportLimiting";
 import { readImageSheetListings } from "./imageSheetListings";
 import { IMAGE_SHEET_LISTING_COVERAGE_KEY, IMAGE_SHEET_LISTING_READINGS_KEY, packageListings } from "./codeReviewRules";
 import { addAuditLog } from "./audit";
@@ -178,8 +182,18 @@ export async function runStandaloneReview(
   // next review runs against seeded adopted-code data without anyone asking.
   if (!ctx.verified) ensureCodeProfilesResearched(db, subject.state, subject.ahj);
   const project = reviewSubjectToProject(subject, submissionId);
-  // The subject's own account/meter (and any parser alias): what no page image may show (rule 2).
-  const secrets = projectSecretValues(project);
+  // The subject's own account/meter (and any parser alias), and every id its own text prints under a
+  // label (#622 part B; the plan set's text is added once it is read below): what no page image may
+  // show and no text may carry (rule 2). Every model call below runs with them in scope, so the door's
+  // value scan (modelPayloadScan) knows them on this route too — it has no project context.
+  const knownSecrets: KnownSecret[] = projectKnownSecrets(project);
+  const secrets: string[] = [...new Set(knownSecrets.map((k) => k.value))];
+  const addPrintedIds = (texts: readonly unknown[]) => {
+    for (const k of printedSecretValues(texts, statedNonSecretNumbers(project))) {
+      if (!knownSecrets.some((x) => x.kind === k.kind && x.value === k.value)) knownSecrets.push(k);
+      if (!secrets.includes(k.value)) secrets.push(k.value);
+    }
+  };
   const snapshot = project.parserSnapshot as Record<string, string>;
   // What the title-block-only-sheet read found is written by that read alone, never by the caller.
   delete snapshot[IMAGE_SHEET_LISTING_READINGS_KEY];
@@ -187,11 +201,31 @@ export async function runStandaloneReview(
   const llm = opts.llm ?? createLLMProvider();
   const pack = reviewPackFor(subject.workType);
 
+  // RULE 2 WHEN THE SUBJECT HOLDS NO VALUE TO MASK WITH (#622). The sheet mask and the text scrub are
+  // keyed on values: the account/meter the subject posts, and (part B) every id the plan prints under
+  // a label, which is read off its text. A plan set that prints a meter, account or utility-id label
+  // whose id cannot be read, of a kind the subject did NOT post (projectSecrets.unheldPrintedSecretKinds,
+  // the one test), sends nothing to the AI pass: no sheet and no text, because neither can be cleaned of
+  // a number nobody can find. The report says the AI review did not run and why (runReviewPack).
+  const withheldWhy = (texts: readonly unknown[]): string | undefined => {
+    const unheld = unheldPrintedSecretKinds(texts, project);
+    return unheld.length
+      ? `AI review not run (rule 2): the plan prints a label for ${printedSecretKindsInWords(unheld)} whose value cannot be read from its text and was not given with this review, so none of its sheets or text were sent to the AI pass. Give it with the review (it is used only to mask it), or have a person read the sheets.`
+      : undefined;
+  };
+  // A sheet with no usable text layer (under 40 letters and digits: outlinedTextPages.hasUsableTextLayer)
+  // is never sent (#622 part B): the mask finds a number in the text layer, and that sheet has none to
+  // find it in, whatever the subject gave.
+
   // Persist the plan set (if provided) so the report's evidence can be revisited.
   let plansetPath = "";
   let pageImagesBase64: string[] = [];
   let extractedText = subject.fields?.splitPagesText ? String(subject.fields.splitPagesText) : "";
   let unreadPages: { read: number; total: number | null } | null = null;
+  addPrintedIds([extractedText]);
+  let aiWithheld = withheldWhy([extractedText, ...DESIGN_NOTE_SOURCES.map((key) => snapshot[key])]);
+  let sheetsNotSent = 0;
+  let sheetGate: VisionSheetGate | null = null;
   if (planset && planset.buffer.length > 0) {
     fs.mkdirSync(REVIEW_FILES_DIR(), { recursive: true });
     plansetPath = path.join(REVIEW_FILES_DIR(), `${submissionId}.pdf`);
@@ -207,15 +241,29 @@ export async function runStandaloneReview(
       if (!extractedText) extractedText = fullText.slice(0, REVIEW_AI_TEXT_CHARS);
       // The solar pack's plan-text checks read splitPagesText — every page of it.
       if (fullText && !snapshot.splitPagesText) snapshot.splitPagesText = fullText;
+      addPrintedIds([fullText, ...pages]);
+      aiWithheld = aiWithheld ?? withheldWhy([fullText]);
       // Render the first sheets for the AI vision pass (intake triage).
-      const renderCount = Math.min(pages.length || 1, REVIEW_AI_PAGE_IMAGES);
+      const renderCount = aiWithheld ? 0 : Math.min(pages.length || 1, REVIEW_AI_PAGE_IMAGES);
       // RULE 2 (#612): each sheet through the reviewer's mask; a sheet carrying a secret it cannot
       // paint over is not sent (the AI pass then sees fewer sheets, never the number).
+      // #622: the one per-sheet answer (visionSheetGate): no usable text layer, or mostly picture while
+      // the plan prints a label of a kind the subject gave no value of → that sheet is not sent.
+      sheetGate = await visionSheetGate(planset.buffer, pages, printedKindsNotSaved([extractedText, fullText, ...DESIGN_NOTE_SOURCES.map((key) => snapshot[key])], project));
       for (let p = 1; p <= renderCount; p++) {
+        const refusedWhy = sheetGate.why(p);
+        if (refusedWhy) {
+          sheetsNotSent++;
+          logger.warn("review", `plan sheet ${p} not sent to the AI review: ${refusedWhy === TEXTLESS_PAGE_WHY ? "it has no usable text layer, so an account or meter number on it could not be found or painted over" : "it is mostly a picture and the plan prints an account or meter number that was not given, which the picture may carry"}`);
+          continue;
+        }
         try {
           const image = await renderPdfPageForVision(plansetPath, p, secrets, 1.4);
           if (image.ok) pageImagesBase64.push(image.png.toString("base64"));
-          else logger.warn("review", `plan sheet ${p} not sent to the AI review: ${image.reason}`);
+          else {
+            sheetsNotSent++;
+            logger.warn("review", `plan sheet ${p} not sent to the AI review: ${image.reason}`);
+          }
         } catch { /* skip unrenderable page */ }
       }
     } catch (err) {
@@ -230,9 +278,14 @@ export async function runStandaloneReview(
     if (pack.deterministic && pages.length) {
       const shown = packageListings(project);
       const want = { module: !shown.module, racking: !shown.racking };
-      if (want.module || want.racking) {
+      if ((want.module || want.racking) && aiWithheld) {
+        // The same refusal (#622): no sheet of this plan set goes to any vision read.
+        snapshot[IMAGE_SHEET_LISTING_COVERAGE_KEY] = "The plan set's sheets were not checked for listing marks by vision: the plan prints an account or meter number that was not given with this review (rule 2).";
+      } else if (want.module || want.racking) {
         try {
-          const read = await readImageSheetListings(llm instanceof StubLLMProvider ? null : llm, planset.buffer, pages, { want, secrets });
+          // The gate is set beside the page texts above; were it missing, every kind counts as unsaved.
+          const gate = sheetGate ?? await visionSheetGate(null, pages, ["meter", "account", "utility-id"]);
+          const read = await withModelSecrets(knownSecrets, () => readImageSheetListings(llm instanceof StubLLMProvider ? null : llm, planset.buffer, pages, { want, secrets, sheetGate: gate }));
           snapshot[IMAGE_SHEET_LISTING_READINGS_KEY] = JSON.stringify(read.readings);
           if (read.coverage) snapshot[IMAGE_SHEET_LISTING_COVERAGE_KEY] = read.coverage;
         } catch (err) {
@@ -245,7 +298,21 @@ export async function runStandaloneReview(
     }
   }
 
-  const { report, ai } = await runReviewPack({
+  // Every sheet the solar pack would have shown the AI pass was refused for rule 2: say so, rather
+  // than leave an AI section that reads as if the review ran and found nothing.
+  if (!aiWithheld && pack.deterministic && sheetsNotSent > 0 && pageImagesBase64.length === 0) {
+    aiWithheld = "AI review not run (rule 2): none of the plan set's first sheets could be sent without risking an account or meter number (a sheet with no usable text layer, or a number that could not be painted over). Have a person read the sheets.";
+  }
+  if (aiWithheld) {
+    pageImagesBase64 = [];
+    extractedText = "";
+  }
+  // The plan text the AI pass reads, scrubbed of the subject's own account/meter (#622): the mask
+  // covered the sheets and nothing covered the text. The call runs with the same values in scope.
+  // Then every id still printed under a label (the shared predicate, part B).
+  extractedText = redactPrintedSecretIds(redactSecretValues(extractedText, secrets), { stated: statedNonSecretNumbers(project) });
+
+  const { report, ai } = await withModelSecrets(knownSecrets, () => runReviewPack({
     workType: subject.workType,
     project,
     ctx,
@@ -255,7 +322,8 @@ export async function runStandaloneReview(
     // AI second opinion beside the deterministic solar pack only when there is
     // something visual/textual for it to read.
     includeAiSecondOpinion: pack.deterministic && (pageImagesBase64.length > 0),
-  });
+    aiWithheld,
+  }));
   // A set longer than the text cap: the report names what the text checks never read.
   if (unreadPages) report.findings.push(unreadPagesFinding(unreadPages.read, unreadPages.total));
 

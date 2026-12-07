@@ -816,7 +816,9 @@ function renderFinding(finding: ReviewerFinding): string {
             ? "⚠ Vision saw something but could not confirm it — not treated as verified"
             : "⚠ Vision could not confirm on the plan sheet"
       } (page ${esc(String(v.page))}, ${esc(v.confidence)} confidence)</strong><br><span>${esc(v.observed || v.note)}</span></div>`
-    : "";
+    // Vision did not look, and the note says why (#622: a printed meter/account number Keelix has
+    // not saved). Warn styling, never a pass.
+    : v && v.note ? `<div class="vision-verdict warn"><span>${esc(v.note)}</span></div>` : "";
   return `
     <article class="finding ${findingClass(finding.severity)}">
       <div class="finding-head">

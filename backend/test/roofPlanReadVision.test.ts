@@ -42,8 +42,13 @@ const client = createClient(db, { companyName: "Roof Plan Read Test Solar", ccbL
 const created = createProject(db, { clientId: client.id, owner: "Synthetic Owner", street: "1 Test St", city: "Testfield", state: "WA", ahj: "City of Testfield", utility: "Test Power", dcKw: "6", acKw: "5" }).project;
 const pdf = await PDFDocument.create();
 const font = await pdf.embedFont(StandardFonts.Helvetica);
-pdf.addPage([612, 792]).drawText("PV-1 SITE PLAN", { x: 40, y: 740, size: 14, font });
-pdf.addPage([612, 792]).drawText("PV-2 ROOF PLAN - ARRAY LAYOUT", { x: 40, y: 740, size: 14, font });
+// Each sheet carries a title block like a real one: #622 never sends a sheet with no usable text layer
+// (under 40 letters and digits), and these two titles alone are under that bar.
+for (const [i, title] of ["PV-1 SITE PLAN", "PV-2 ROOF PLAN - ARRAY LAYOUT"].entries()) {
+  const page = pdf.addPage([612, 792]);
+  page.drawText(title, { x: 40, y: 740, size: 14, font });
+  page.drawText(`ROOF PLAN READ TEST SOLAR - SYNTHETIC OWNER RESIDENCE - SHEET ${i + 1} OF 2`, { x: 40, y: 40, size: 8, font });
+}
 const pdfPath = path.join(tmpDir, "plan-set.pdf");
 fs.writeFileSync(pdfPath, await pdf.save());
 db.run(
