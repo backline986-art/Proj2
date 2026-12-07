@@ -91,23 +91,27 @@ export function controlReadsUnanswered(el: Element): boolean {
  */
 export async function sweepEmptyRequiredControls(
   page: Page,
-): Promise<{ empty: EmptyRequired[]; requiredSeen: string[] }> {
+): Promise<{ empty: EmptyRequired[]; requiredSeen: string[]; unreadable?: true }> {
   if (!page || typeof page.evaluate !== "function") return { empty: [], requiredSeen: [] };
   // The page runs the sweep with THE answered-reading (controlReadsUnanswered) handed in as source —
   // the same function text a single-control caller evaluates. The __name shim first: tsx/esbuild
   // wraps the sweep's inner arrow functions in __name(…) calls the page does not define.
   const swept = await page.evaluate(
     `globalThis.__name = globalThis.__name || function (fn) { return fn; };\n(${sweepInPage.toString()})(${controlReadsUnanswered.toString()}, ${JSON.stringify(SWEPT_BLANK_ATTR)})`,
-  ).catch(() => ({ empty: [], requiredSeen: [] })) as { empty: EmptyRequired[]; requiredSeen: string[] };
+  ).catch(() => null) as { empty: EmptyRequired[]; requiredSeen: string[] } | null;
 
   // NORMALISE BEFORE RETURNING. The .catch above absorbs a page that throws, but not a page
   // that RESOLVES with something else — a stub, a page mid-navigation, an evaluate the portal
   // interrupted. This is a diagnostic: the worst it may ever do is report nothing. Iterating
   // an undefined here would abort a filing that was otherwise going fine, which is the only
   // outcome worse than a missing warning.
+  // #568: …and SAYS it reported nothing because it could not read the page (`unreadable`). Every
+  // diagnostic caller ignores the flag as before; the approved final-submit click refuses on it,
+  // because "could not tell" is never "nothing is empty".
   return {
     empty: Array.isArray(swept?.empty) ? swept.empty : [],
     requiredSeen: Array.isArray(swept?.requiredSeen) ? swept.requiredSeen : [],
+    ...(!swept || !Array.isArray(swept.empty) ? { unreadable: true as const } : {}),
   };
 }
 

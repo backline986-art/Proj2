@@ -109,6 +109,25 @@ function busbarJob(ahj: string, sheets = SHEETS): string {
   return id;
 }
 
+// ── #645: the shipped table warns on the busbar, then this suite raises it back ──────────────────────
+// #645 ships five measured-false rows (the busbar, both OCPD screens, the code basis, the fire pathway) as
+// warn only. (W645) pins that on the real gate first. This suite pins the S2 MECHANISM, built on the
+// busbar, the pathway and the code basis, so it then raises those five back to hold in THIS process's
+// loaded table (the cached object the gate reads; no production seam): every case below reads as it
+// will the day a row is fixed, re-measured and raised again.
+const MEASURED_FALSE_645 = ["city.code.basis-mismatch", "city.elec.sizing-ocpd-under-125", BUSBAR, "city.elec.sizing-ocpd-over-ampacity", "city.fire.pathway-below-required"];
+await check("(W645) MUST-PASS: on the SHIPPED table the (P1) busbar under a verified, dated NEC 2020 warns (R5), its blocker kept in policyFrom", () => {
+  saveVerified(profile("ZZ", "Shipville", [NEC("2020", "2021-01-01")]));
+  const f = gateFinding(busbarJob("Shipville"), BUSBAR);
+  assert.ok(f, "the busbar screen did not fire on the fixture (setup)");
+  assert.deepEqual([f!.severity, f!.policyFrom, f!.policy?.rule], ["warning", "blocker", "R5"], JSON.stringify(f!.policy));
+});
+for (const id of MEASURED_FALSE_645) {
+  const row = policy.loadPolicyTable().rows.find((r) => r.id === id);
+  if (!row) throw new Error(`no policy row ${id}`);
+  row.defaultSeverity = "hold";
+}
+
 // ── (P1)/(P2) the busbar holds under a verified, dated edition, citing that edition's section ──────────
 await check("(P1) MUST-PASS: busbar over 120% with two agreeing readers under a verified, dated NEC 2020 holds, citing 705.12(B)(3)(2)", () => {
   saveVerified(profile("ZZ", "Holdville", [NEC("2020", "2021-01-01")]));

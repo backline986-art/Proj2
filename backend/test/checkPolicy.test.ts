@@ -24,7 +24,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ReviewerFinding } from "../../shared/src/types";
 import {
-  decideSeverity, loadPolicyTable, policyShadowFor, policyTableProblems, resolvePolicyRow,
+  applyPolicyLive, decideSeverity, loadPolicyTable, policyShadowFor, policyTableProblems, resolvePolicyRow,
   type PolicyAgencyInput, type PolicyFindingInput, type PolicyRow, type PolicyTable,
 } from "../src/checkPolicy";
 
@@ -44,6 +44,19 @@ const rowOf = (t: PolicyTable, id: string): PolicyRow => {
   if (!r) throw new Error(`no row ${id}`);
   return r;
 };
+// #645: five rows were measured false and ship as warn only until each is fixed and re-measured.
+// The R4..R10 mechanism below was built on two of them (the busbar, the fire pathway); it is still
+// exercised on a COPY of the table with those five raised back to hold, so the mechanism stays pinned
+// for the day a row is raised again. The shipped table's own five are pinned in "#645" below.
+const MEASURED_FALSE_645 = [
+  "city.code.basis-mismatch",
+  "city.elec.sizing-ocpd-under-125",
+  "city.elec.sizing-busbar-120",
+  "city.elec.sizing-ocpd-over-ampacity",
+  "city.fire.pathway-below-required",
+] as const;
+const mech = clone(table);
+for (const id of MEASURED_FALSE_645) rowOf(mech, id).defaultSeverity = "hold";
 
 // ── The table ──────────────────────────────────────────────────────────────────────────────────
 console.log("table");
@@ -55,7 +68,7 @@ check("the shipped table passes every table check", () => {
   assert.deepEqual(policyTableProblems(table), []);
 });
 check("must exclude: a hold-eligible row with no cite fails the table check", () => {
-  const t = clone(table);
+  const t = clone(mech);
   rowOf(t, "city.elec.sizing-ocpd-under-125").cites = [];
   assert.ok(policyTableProblems(t).some((p) => p.startsWith("city.elec.sizing-ocpd-under-125: hold-capable with no cite")));
 });
@@ -195,7 +208,7 @@ check("R3: a reading-quality row keeps its default", () => {
   assert.deepEqual([d.severity, d.rule], ["warn", "R3"]);
 });
 check("R4: an exact-key verified per-agency row lowers; another key or a seeded row does not", () => {
-  const t = clone(table);
+  const t = clone(mech);
   rowOf(t, BUSBAR).perAgency = [{ profileKey: "zz|testville city|unknown", severity: "warn", tier: "verified", requirement: "synthetic" }];
   assert.equal(decideSeverity(certainValue(BUSBAR), agencyNec("2020"), t).rule, "R4");
   assert.equal(decideSeverity(certainValue(BUSBAR), { ...agencyNec("2020"), profileKey: "zz|other city|unknown" }, t).rule, "R10");
@@ -208,7 +221,7 @@ check("R5: a row that is not hold-eligible returns its default; a seeded per-age
   assert.deepEqual([d.severity, d.rule], ["warn", "R5"]);
 });
 check("R6 must pass: busbar with two agreeing readers under a verified, dated NEC 2020 holds", () => {
-  const d = decideSeverity(certainValue(BUSBAR), agencyNec("2020"), table);
+  const d = decideSeverity(certainValue(BUSBAR), agencyNec("2020"), mech);
   assert.deepEqual([d.severity, d.rule], ["hold", "R10"]);
 });
 check("R6 must exclude: seeded edition, undated newer edition, unconfirmed 2023 cell, unmapped edition, no edition", () => {
@@ -223,7 +236,7 @@ check("R6 must exclude: seeded edition, undated newer edition, unconfirmed 2023 
     ["none", agencyNone(), /no electrical edition on file/],
   ];
   for (const [label, agency, why] of cases) {
-    const d = decideSeverity(certainValue(BUSBAR), agency, table);
+    const d = decideSeverity(certainValue(BUSBAR), agency, mech);
     assert.equal(d.severity, "warn", label);
     assert.equal(d.rule, "R6", label);
     assert.match(d.reason, why, label);
@@ -234,12 +247,12 @@ check("R6/R8: an older edition still in its phase-in must carry the cite too", (
     { family: "electrical", year: "2020", tier: "verified", effectiveDate: "2021-01-01", successorMandatoryDate: "2027-06-01" },
     { family: "electrical", year: "2023", tier: "verified", effectiveDate: "2026-10-01" },
   ] };
-  assert.match(decideSeverity(certainValue(BUSBAR), phaseIn, table).reason, /NEC 2023/);
+  assert.match(decideSeverity(certainValue(BUSBAR), phaseIn, mech).reason, /NEC 2023/);
   const cutoffPassed: PolicyAgencyInput = { ...agencyNone(), editions: [
     { family: "electrical", year: "2017", tier: "verified", effectiveDate: "2018-01-01", successorMandatoryDate: "2021-01-01" },
     { family: "electrical", year: "2020", tier: "verified", effectiveDate: "2021-01-01" },
   ] };
-  assert.equal(decideSeverity(certainValue(BUSBAR), cutoffPassed, table).severity, "hold");
+  assert.equal(decideSeverity(certainValue(BUSBAR), cutoffPassed, mech).severity, "hold");
 });
 check("R6: a checklist row needs a verified or official list item (and requirementMayBlock for a utility item)", () => {
   const f: PolicyFindingInput = { checkId: "reviewer.utility.one-line", outcome: "absent", unreadPages: 0, ownSeverity: "hold",
@@ -252,30 +265,30 @@ check("R6: a required local value from a model default never holds", () => {
   const f: PolicyFindingInput = { checkId: "city.fire.pathway-below-required", outcome: "violated", ownSeverity: "hold",
     readings: [{ reader: "text", agrees: true }, { reader: "vision", agrees: true, checked: true, confidence: "high" }] };
   const residential: PolicyAgencyInput = { ...agencyNone(), editions: [{ family: "residential", year: "2021", tier: "verified", effectiveDate: "2023-10-01" }] };
-  assert.equal(decideSeverity(f, { ...residential, valueTier: "model" }, table).rule, "R6");
-  assert.equal(decideSeverity(f, { ...residential, valueTier: "seeded" }, table).rule, "R6");
-  assert.equal(decideSeverity(f, { ...residential, valueTier: "official" }, table).severity, "hold");
+  assert.equal(decideSeverity(f, { ...residential, valueTier: "model" }, mech).rule, "R6");
+  assert.equal(decideSeverity(f, { ...residential, valueTier: "seeded" }, mech).rule, "R6");
+  assert.equal(decideSeverity(f, { ...residential, valueTier: "official" }, mech).severity, "hold");
 });
 check("R7: parser-only or slot-only evidence warns (read, please confirm)", () => {
   for (const reader of ["parser", "slot", "withheld"] as const) {
-    const d = decideSeverity({ checkId: BUSBAR, outcome: "violated", readings: [{ reader, agrees: true }], ownSeverity: "hold" }, agencyNec("2020"), table);
+    const d = decideSeverity({ checkId: BUSBAR, outcome: "violated", readings: [{ reader, agrees: true }], ownSeverity: "hold" }, agencyNec("2020"), mech);
     assert.deepEqual([d.severity, d.rule], ["warn", "R7"], reader);
   }
 });
 check("R9: a contradicting reading, one reader, or an unread page warns", () => {
   const contradicted = decideSeverity({ checkId: BUSBAR, outcome: "violated", ownSeverity: "hold",
-    readings: [{ reader: "parser", agrees: true }, { reader: "sheet", agrees: true }, { reader: "sheet", agrees: false }] }, agencyNec("2020"), table);
+    readings: [{ reader: "parser", agrees: true }, { reader: "sheet", agrees: true }, { reader: "sheet", agrees: false }] }, agencyNec("2020"), mech);
   assert.equal(contradicted.rule, "R9");
-  const single = decideSeverity({ checkId: BUSBAR, outcome: "violated", ownSeverity: "hold", readings: [{ reader: "sheet", agrees: true }] }, agencyNec("2020"), table);
+  const single = decideSeverity({ checkId: BUSBAR, outcome: "violated", ownSeverity: "hold", readings: [{ reader: "sheet", agrees: true }] }, agencyNec("2020"), mech);
   assert.equal(single.rule, "R9");
   const absence: PolicyFindingInput = { checkId: "city.elec.rapid-shutdown-missing", outcome: "absent", unreadPages: 1, ownSeverity: "hold",
     readings: [{ reader: "text", agrees: true }, { reader: "vision", agrees: true, checked: true, confidence: "high" }] };
-  assert.equal(decideSeverity(absence, agencyNec("2020"), table).rule, "R9");
-  assert.equal(decideSeverity({ ...absence, unreadPages: 0 }, agencyNec("2020"), table).severity, "hold");
+  assert.equal(decideSeverity(absence, agencyNec("2020"), mech).rule, "R9");
+  assert.equal(decideSeverity({ ...absence, unreadPages: 0 }, agencyNec("2020"), mech).severity, "hold");
 });
 check("the same finding gets the same severity on every job with the same inputs", () => {
-  const a = decideSeverity(certainValue(BUSBAR), agencyNec("2017"), table);
-  const b = decideSeverity(certainValue(BUSBAR), agencyNec("2017"), table);
+  const a = decideSeverity(certainValue(BUSBAR), agencyNec("2017"), mech);
+  const b = decideSeverity(certainValue(BUSBAR), agencyNec("2017"), mech);
   assert.deepEqual(a, b);
 });
 
@@ -295,7 +308,7 @@ check("shadow records disagreements and unmapped ids and changes no finding", ()
     finding("reviewer.core.ahj", "callout", { overriddenFrom: "blocker" }),
   ] };
   const before = JSON.stringify(report);
-  const shadow = policyShadowFor(report, agencyNone(), table);
+  const shadow = policyShadowFor(report, agencyNone(), mech);
   assert.equal(JSON.stringify(report), before, "the report's findings changed");
   assert.equal(shadow.judged, 5);
   assert.deepEqual(shadow.unmapped, ["zz.never.seen"]);
@@ -305,6 +318,68 @@ check("shadow records disagreements and unmapped ids and changes no finding", ()
   assert.equal(by.has("zz.never.seen"), false);
   assert.deepEqual([by.get(BUSBAR)?.policy, by.get(BUSBAR)?.rule], ["warn", "R6"]);
   assert.equal(by.get("reviewer.core.ahj")?.live, "hold", "the live side is the rule's own severity, before the override");
+});
+
+// ── #645: the five measured-false rows warn only ───────────────────────────────────────────────
+// The reviewer precision audit and the Wave 2 score (2026-12-05) measured these five false (none meets
+// the hold bar), so they warn until each is fixed and re-measured. Each is given the strongest input
+// that held before: on the raised copy it still holds (the positive control), on the shipped table it
+// warns under R5. Every other hold row keeps hold.
+console.log("#645");
+const strongestInput645 = (id: (typeof MEASURED_FALSE_645)[number]): { f: PolicyFindingInput; agency: PolicyAgencyInput } => {
+  if (id === "city.fire.pathway-below-required") {
+    return {
+      f: { checkId: id, outcome: "violated", ownSeverity: "hold", readings: [{ reader: "text", agrees: true }, { reader: "vision", agrees: true, checked: true, confidence: "high" }] },
+      agency: { ...agencyNone(), editions: [{ family: "residential", year: "2021", tier: "verified", effectiveDate: "2023-10-01" }], valueTier: "official" },
+    };
+  }
+  if (id === "city.code.basis-mismatch") return { f: certainValue(id), agency: { ...agencyNone(), valueTier: "official" } };
+  return { f: certainValue(id), agency: agencyNec("2020") };
+};
+check("#645 must pass: the five rows ship as warn, keep their cites and say why", () => {
+  for (const id of MEASURED_FALSE_645) {
+    const r = rowOf(table, id);
+    assert.equal(r.defaultSeverity, "warn", id);
+    assert.ok(r.cites.length > 0, `${id}: cites kept, so raising it again is one field`);
+    assert.ok(!(r.perAgency ?? []).some((p) => p.severity === "hold"), `${id}: no per-agency hold raises it`);
+    assert.match((r as PolicyRow & { notes?: string }).notes ?? "", /#645/, id);
+  }
+});
+check("#645 must pass: on the input that held before, each of the five now warns (R5), never holds", () => {
+  for (const id of MEASURED_FALSE_645) {
+    const { f, agency } = strongestInput645(id);
+    assert.deepEqual([decideSeverity(f, agency, mech).severity, id], ["hold", id], "positive control: the raised copy holds on this input");
+    const d = decideSeverity(f, agency, table);
+    assert.deepEqual([d.severity, d.rule, d.rowId], ["warn", "R5", id]);
+  }
+});
+check("#645 must pass: live, a blocker from each of the five stays visible as a warning, its own severity kept", () => {
+  for (const id of MEASURED_FALSE_645) {
+    const { f, agency } = strongestInput645(id);
+    const live = finding(id, "blocker", { policyFacts: { outcome: f.outcome, readings: f.readings, ...(agency.valueTier ? { valueTier: agency.valueTier } : {}) } as ReviewerFinding["policyFacts"] });
+    const raised = finding(id, "blocker", { policyFacts: live.policyFacts });
+    applyPolicyLive([raised], agency, mech);
+    assert.equal(raised.severity, "blocker", `${id}: positive control, the raised copy keeps it a blocker`);
+    assert.equal(applyPolicyLive([live], agency, table), 1, id);
+    assert.deepEqual([live.severity, live.policyFrom, live.policy?.rule, live.policy?.severity], ["warning", "blocker", "R5", "warn"], id);
+  }
+});
+check("#645 must exclude: every other hold row keeps hold (the set is exactly the earlier one minus the five)", () => {
+  const holds = table.rows.filter((r) => r.defaultSeverity === "hold").map((r) => r.id).sort();
+  assert.deepEqual(holds, [
+    "city.code.amendment-not-met", "city.elec.labels-edition-missing", "city.elec.load-side-calc-missing",
+    "city.elec.pvws-arith", "city.elec.pvws-form", "city.elec.rapid-shutdown-edition-evidence",
+    "city.elec.rapid-shutdown-missing", "city.elec.sizing-string-voc", "city.elec.supply-side-detail-missing",
+    "city.ess.measured", "city.fire.pathways-missing", "city.plan.site-roof-missing", "city.plan.sld-missing",
+    "city.struct.anchor-spacing-exceeds-ahj", "city.struct.attachment-detail-missing", "city.struct.design-criteria-below-ahj",
+    "city.struct.framing-missing", "city.struct.ground-snow-below-state-minimum", "city.struct.loads-missing",
+    "city.struct.seal-out-of-state", "city.struct.span-table-incomplete", "city.struct.tile-attachment-missing",
+    "docs.agency-checklist-item", "reviewer.profile.electrical-stamp", "reviewer.utility.item", "state.struct.prescriptive-refused",
+  ]);
+});
+check("#645 must exclude: the string Voc check on the same certain input still holds (R10) on the shipped table", () => {
+  const d = decideSeverity(certainValue("city.elec.sizing-string-voc"), agencyNec("2020"), table);
+  assert.deepEqual([d.severity, d.rule], ["hold", "R10"]);
 });
 
 // ── The rule-1 boundary ────────────────────────────────────────────────────────────────────────
