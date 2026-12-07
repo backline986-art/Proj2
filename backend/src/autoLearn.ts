@@ -1729,6 +1729,9 @@ async function autoLearnPortalInner(
       // silence about a battery is not the same as the project stating there isn't one.
       // The one tri-state parse (shared batteryControls) the learner and replay read too.
       hasBattery: parseHasBattery((project.parserSnapshot as Record<string, unknown> | undefined)?.hasBattery),
+      // #379: THIS job's new-vs-existing answer ("" = unknown), the replay map's own value — the learner
+      // maps it onto the control's options and stops the page, named, when it cannot.
+      systemNewness: resolveRecipeFieldValues(db, project, portalType, learnTrack, issuerTrack)[SYSTEM_NEWNESS_KEY] ?? "",
       siteIdentity: {
         city: project.city,
         zip: project.zip,

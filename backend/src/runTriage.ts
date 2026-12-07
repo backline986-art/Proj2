@@ -25,7 +25,7 @@ import { logger } from "./logger";
 import { id } from "./ids";
 import { nowIso } from "./time";
 import { closeAnsweredPortalQuestionItems, closeLegacyTriageNotesFor, portalAnswerOnFile } from "./intakeRequests";
-import { asksAPersonForThisJob, perJobPortalQuestionOfField, textNamesPortalQuestion, type PerJobPortalQuestion } from "../../shared/src/perJobQuestions";
+import { asksAPersonForThisJob, parsePerJobPortalQuestion, perJobPortalQuestionOfField, textNamesPortalQuestion, type PerJobPortalQuestion } from "../../shared/src/perJobQuestions";
 
 const SAFE_RUN_ID = /^[A-Za-z0-9._-]+$/;
 const FIX_KINDS = ["equipment_alias", "kb_note", "learned_topic", "data_gap", "code_bug", "none"] as const;
@@ -197,6 +197,18 @@ export function blankPerJobQuestions(dir: string): PerJobPortalQuestion[] {
       if (label && misses.some((m) => m === label || (label.length >= 40 && m.startsWith(label)))) add(asQuestion(f));
     }
   }
+  // #379 — a learn that STOPPED at a per-job question (new vs existing system, select or radio group)
+  // says so in its timeline, with the question in the portal's words and options: asked of a person
+  // through the same read-back every stored question takes (parsePerJobPortalQuestion).
+  try {
+    for (const line of fs.readFileSync(path.join(dir, "events.jsonl"), "utf8").split("\n")) {
+      if (!line.includes("per_job_question_left")) continue;
+      try {
+        const e = JSON.parse(line) as Record<string, unknown>;
+        if (e.type === "per_job_question_left") add(parsePerJobPortalQuestion(e.question));
+      } catch { /* skip a torn line */ }
+    }
+  } catch { /* no timeline in this bundle */ }
   return out;
 }
 

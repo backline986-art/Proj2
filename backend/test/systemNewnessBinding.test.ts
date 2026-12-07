@@ -217,4 +217,18 @@ await check("P3 an unknown job stops at the stage before a browser opens, naming
   assert.equal(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM submissions WHERE project_id = ? AND status = 'submitted'", [p])?.n ?? 0, 0);
 });
 
+// ── P5: the learn's stop reaches a person as a portal question ──────────────
+await check("P5 a learn stopped at the question is read back by triage as a portal question, in the portal's words and options", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { blankPerJobQuestions } = await import("../src/runTriage");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "newness-triage-"));
+  const question = { key: KEY, label: "Application Type", options: APP_TYPE_OPTIONS, control: "select" };
+  fs.writeFileSync(path.join(dir, "events.jsonl"), `${JSON.stringify({ t: "x", type: "per_job_question_left", page: 1, key: KEY, question })}\n`);
+  const qs = blankPerJobQuestions(dir);
+  assert.deepEqual(qs.map((q) => [q.key, q.label, q.options.join("|")]), [[KEY, "Application Type", APP_TYPE_OPTIONS.join("|")]]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 finish("system-newness binding");
