@@ -1777,6 +1777,9 @@ export interface ApprovalSheetOpenItem {
   kind: "reviewer_warning" | "form_mapping" | "gate_warning" | "todo";
   /** On a todo only: no value is on file, so no tick can confirm it — a person enters the value. */
   missing?: boolean;
+  /** On a missing todo only (#580): what is not on file is a form Keelix fills at staging, not a value —
+   *  its action says how it gets produced (downloads on, the permit path, or the blank). */
+  keelixForm?: boolean;
   /** What an acknowledgement names: the finding id, "form:<templateId>", or the gate check id. */
   id: string;
   title: string;
@@ -2179,6 +2182,11 @@ export interface CodeEdition {
   origin?: CodeEditionOrigin;
   /** READ-TIME ONLY (getCodeProfile): this AHJ inherits the entry from its state's row. */
   inheritedFrom?: "state";
+  /** READ-TIME ONLY (#510 S6; codeProfiles.mapRow, never stored): the entry was read on the adopting
+   *  jurisdiction's own official page, by an official citation on ITS OWN row that still names its
+   *  code and year (editionLanding.officialEditionSourceOf). Shown "Verified from <host>, <date>",
+   *  never as a person's verify. `effectiveDate` / `mandatoryDate`: that date is backed too. */
+  officialSource?: { host: string; sourceUrl: string; fetchedAt: string; effectiveDate: boolean; mandatoryDate: boolean };
 }
 
 /** The NEC editions the plan-review rules know article by article (backend/src/necEditions.ts). */
@@ -2454,6 +2462,53 @@ export interface JurisdictionReviewRuleProposal {
    *  applied / refused: after an approval. */
   status: "proposed" | "already_approved" | "applied" | "refused";
   statusNote?: string;
+}
+
+/** What an agency has ASKED FOR BEFORE, read from the "Comment:" lines of its notices (#430;
+ *  backend/src/agencyReviewAsks.ts). One row of agency_review_asks — SHARED across orgs like
+ *  jurisdiction_review_rules, so the row holds a closed-vocabulary topic only: never the reviewer's
+ *  sentence, a record number, a homeowner or an address (those stay in the org-scoped
+ *  historical_failure_examples). Always `seeded`: an email comment is not an adopted rule, so it is
+ *  never verified, never official and never a check — the reviewer gate shows it as a note. */
+export interface AgencyReviewAsk {
+  /** codeProfileKey({state, ahj}) of the agency whose notice carried the comment. */
+  profileKey: string;
+  state: string;
+  ahj: string;
+  /** rule: a review ask of this agency. prerequisite: another office's approval it wants first. */
+  kind: "rule" | "prerequisite";
+  /** The vocabulary entry the comment matched (agencyReviewAsks.ts). */
+  topic: string;
+  /** The deficiency category / subcategory and correction bucket of that entry (the same names the
+   *  mail importer's correction taxonomy files under). */
+  category: string;
+  subcategory: string;
+  bucket: CorrectionBucket;
+  /** The vocabulary's own wording of the ask ("rafter spans within the prescriptive span table ..."). */
+  ask: string;
+  confidence: "seeded";
+  /** The dates of the earliest and the latest notice that carried it (the emails' Date headers, ISO). */
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
+/** What one import (or re-read) of agency mail made of the notices' "Comment:" lines (#430). */
+export interface AgencyAskTally {
+  /** Comment lines read on messages whose agency and date are known. */
+  comments: number;
+  /** Review asks (rule) and other-office-first asks (prerequisite) read; a topic seen twice counts twice. */
+  rules: number;
+  prerequisites: number;
+  /** Payment-only comments ("Current balance = ...", "Ready for payment ..."): a fee fact, never a rule.
+   *  The message itself stays the import's fee_request record; no amount is written anywhere new. */
+  feeFacts: number;
+  /** Comments that ask something no vocabulary entry names: counted, never stored. */
+  unrecognized: number;
+  /** Comment lines on messages that cannot teach an agency (no agency or state, a utility notice, an
+   *  undated message, our own outgoing mail): read, not stored. */
+  skipped: number;
+  /** agency_review_asks rows created or whose dates moved (0 on a dry run). */
+  rowsWritten: number;
 }
 
 /** Where a correction was READ: the permit/NEM target the monitor checked. A monitor correction
@@ -2922,10 +2977,12 @@ export interface ElectricalSizingParserFields {
   mainBreaker?: string | number;
   /** The PV backfeed breaker / inverter output circuit OCPD, amps. */
   pvBreaker?: string | number;
-  /** Per-unit rated output CURRENT in amps despite the name (llm.ts). */
-  invOutputW?: string | number;
+  /** A string inverter's per-unit rated output CURRENT, amps (llm.ts). Stored as invOutputW before
+   *  #424; that old name is read as an alias during the migration (shared/outputAmps). */
+  invOutputA?: string | number;
   invQty?: string | number;
-  pvMicroOutputW?: string | number;
+  /** A microinverter's per-unit rated output CURRENT, amps (old name pvMicroOutputW, read as an alias). */
+  pvMicroOutputA?: string | number;
   pvMicroQty?: string | number;
   moduleVoc?: string | number;
   moduleVocTempCoeff?: string | number;
@@ -3024,7 +3081,7 @@ export interface JurisdictionCodeProfile {
     sourceUrl: string;
     /** "ess_rules_research": an ESS rule a code research read (ESS data follow-up); "reference": an ESS
      *  rule the shipped reference file carried onto an existing row, field by field. */
-    kind?: "ahj_correction" | "design_criteria_research" | "ess_rules_research" | "reference";
+    kind?: "ahj_correction" | "design_criteria_research" | "ess_rules_research" | "reference" | "edition_research";
     field?: string;
     quote?: string;
     at?: string;
@@ -3036,6 +3093,10 @@ export interface JurisdictionCodeProfile {
      *  verification is the row's verifiedAt, nothing else). Absent = seeded. */
     tier?: "official";
     fetchedAt?: string;
+    /** "edition_research" only (#510 S6): the host RECORDED as the authority's own (not a government
+     *  host) that made the page official at landing. The read accepts a non-government host only on
+     *  this record (editionLanding.editionCitationBacks). */
+    authorityHost?: string;
   }>;
   /** The last design-criteria lookup's checklist: each item found / weak / not found / not researched. */
   designCriteriaLookup?: DesignCriteriaLookupRecord;
@@ -3386,7 +3447,8 @@ export interface ReviewerReportHistoryEntry {
 
 /** #510 S1: one staff to-do (a Keelix data or knowledge gap), never a plan-review hold. */
 export interface PolicyTodo {
-  /** Unique on the report: "todo:field:<field>", "todo:finding:<findingId>" or "todo:plan-set-unreadable". */
+  /** Unique on the report: "todo:field:<field>", "todo:finding:<findingId>", "todo:form:<docType>" or
+   *  "todo:plan-set-unreadable". */
   id: string;
   /** The policy-table row it resolved to. */
   rowId: string;
@@ -3395,6 +3457,14 @@ export interface PolicyTodo {
   field?: string;
   /** The reviewer finding it came from, when it came from one (the finding stays, as a callout). */
   findingId?: string;
+  /** #580: the application form this to-do is about (its document slot, e.g. "solar_checklist"): a form
+   *  Keelix fills at staging that Stage cannot produce now. Always `missing` (no tick confirms a form
+   *  that is not there); it clears only when Stage can produce the form or it is on file. Stage's own
+   *  document gate refuses without it, so the form-input Stage refusal never names it. */
+  docType?: string;
+  /** What a person does about it, when that is not "enter the value" (a form to-do: turn downloads on,
+   *  set the permit path, or find / upload the blank). */
+  action?: string;
   /** missing = no value on file (never confirmable by a tick: a person enters it); read_unconfirmed =
    *  a value on file that a read left for a person and no person has confirmed or changed since (#421);
    *  open = any other to-do (a finding to read, a knowledge gap). */
@@ -3402,7 +3472,7 @@ export interface PolicyTodo {
   title: string;
   text: string;
   /** The filings whose application form needs this input (gateScope vocabulary). Absent = not a form
-   *  input: listed for staff, never ticked. */
+   *  input: listed for staff, never ticked. On a form to-do: the filings that carry that form. */
   neededBy?: "all" | "nem" | "permit" | "building" | "electrical" | "electrical+nem";
   /** What the person reads, including the value shown (never the value of a secret field, rule 2). */
   contentHash: string;
@@ -3697,6 +3767,8 @@ export interface MboxKnowledgeImportResult {
   bucketCounts: Record<MboxEmailBucket, number>;
   /** Agencies' notice systems read from sender domains and link hosts (#502). */
   noticeSystems?: { evidence: number; rowsWritten: number; items: number };
+  /** Agencies' review asks read from their notices' "Comment:" lines, kept as seeded candidates (#430). */
+  agencyAsks?: AgencyAskTally;
   /** The first 100 records only (a sample): a whole mailbox is tens of thousands. */
   extractedRecords: MboxExtractedLearningRecord[];
 }

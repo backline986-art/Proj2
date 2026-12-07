@@ -112,7 +112,7 @@ import { logger } from "./logger";
 import { fieldAliases, normalizeProject, normalizeTokens } from "./normalize";
 import { saveProjectDocument } from "./projectDocuments";
 import { askAboutPlanSet, personNamedPlanSetFiles, withReadSourceFlag } from "./planSetChoice";
-import { isPlannerSecretKey, projectSecretValuesById } from "./projectSecrets";
+import { isPlannerSecretKey, projectSecretValuesById, statedNonSecretNumbers } from "./projectSecrets";
 import { createProject, getProjectDetail, updateProject } from "./repository";
 import { runQcForProject } from "./qc";
 import { billFieldConflictReadings, recordBillFieldReadings } from "./billFieldReadings";
@@ -420,8 +420,11 @@ export const PARSER_PROJECT_FIELDS: ReadonlySet<string> = new Set([
   "owner", "street", "city", "state", "zip", "ahj", "utility", "account", "meter", "dcKw", "acKw", "interco",
   "moduleMake", "moduleModel", "moduleWattage", "moduleQty", "invMake", "invModel", "invQty", "batteryMake",
   "batteryModel", "batteryQty", "batteryCapacityKwh", "batteryOutputKw", "essInverterModel", "essBreaker", "batteryMode",
-  "newModulesOnSchedule", "newModulesOnSld", "roofMaterial", "mounting", "rackingSystem", "roofRafterSpan", "invOutputW",
-  "pvMicroMake", "pvMicroModel", "pvMicroQty", "pvMicroOutputW", "inverterSettings", "moduleVoc",
+  "newModulesOnSchedule", "newModulesOnSld", "roofMaterial", "mounting", "rackingSystem", "roofRafterSpan", "invOutputA",
+  "pvMicroMake", "pvMicroModel", "pvMicroQty", "pvMicroOutputA", "inverterSettings", "moduleVoc",
+  // The output current's names before #424 (a read made against the old prompt): saved, and moved under
+  // the amps keys at createProject (shared/outputAmps).
+  "invOutputW", "pvMicroOutputW",
   "moduleIsc", "moduleVocTempCoeff", "pvMicroMaxDcInputV", "modulesPerString", "siteLowTempC",
   "dwellingUnits", "constructionCategory", "invMaxDcInputV", "siteHighTempC", "acConductor",
   "acConductorCount", "acRunLengthFt", "roofMaterialSubtype", "tileAttachmentMethod", "attachmentHardware",
@@ -708,7 +711,7 @@ const FIELD_LABELS: Record<string, string> = {
   owner: "Homeowner name", street: "Project address", city: "City", state: "State", zip: "ZIP", ahj: "Permitting jurisdiction (AHJ)",
   utility: "Utility", account: "Utility account number", meter: "Meter number", dcKw: "System size (DC kW)", acKw: "System size (AC kW)",
   moduleMake: "Module make", moduleModel: "Module model", moduleQty: "Module count", invMake: "Inverter make", invModel: "Inverter model",
-  moduleWattage: "Module wattage", invQty: "Inverter count", invOutputW: "Inverter output current (A)", invRatedPowerW: "Inverter rated power (W)", pvMicroRatedPowerW: "Microinverter rated power (W)",
+  moduleWattage: "Module wattage", invQty: "Inverter count", invOutputA: "Inverter output current (A)", invOutputW: "Inverter output current (A)", pvMicroOutputA: "Microinverter output current (A)", invRatedPowerW: "Inverter rated power (W)", pvMicroRatedPowerW: "Microinverter rated power (W)",
   existingBuildingArea: "Existing house floor area (sq ft)", buildingHeightFeet: "Building height (ft)", buildingHeightInches: "Building height (remaining inches)", numberOfStories: "Number of storeys", numberOfBuildings: "Number of buildings",
   batteryMake: "Battery make", batteryModel: "Battery model", batteryQty: "Battery count",
   pvMicroMake: "Microinverter make", pvMicroModel: "Microinverter model", pvMicroQty: "Microinverter count",
@@ -882,6 +885,34 @@ export type IntakeJobPlacement =
  * The org is the client's (rule 6) and nothing the files say changes it. Throws only on a failure
  * the caller records as `failed`.
  */
+/** The values this read gave under a secret key (account, meter, utility ids) — confident or
+ *  withheld alike. Held in memory only; never saved by themselves. */
+export function readSecretValues(extraction: Pick<ParserExtractionResponse, "fields"> | null | undefined): string[] {
+  return Object.entries(extraction?.fields ?? {})
+    .filter(([k, f]) => isPlannerSecretKey(k) && (typeof f?.value === "string" || typeof f?.value === "number"))
+    .map(([, f]) => String(f.value).trim())
+    .filter((v) => v.length >= 4);
+}
+
+/**
+ * RULE 2 AT THE SAVE (#622). Every TEXT the intake payload will store under a non-secret key — the
+ * narratives the read wrote (sitePlanNotesText, electricalCalcText, projectDescriptionText…) and any
+ * other prose — is scrubbed of the read's own secret values in place. The secret keys themselves (a
+ * confident account or meter the job saves) are never touched. A read value that is a number the job
+ * states under a non-secret field (its zip, its house number, a phone: a misread) is not used, so a
+ * zip is never scrubbed out of the address line of a narrative.
+ */
+export function scrubSavedTextWithReadSecrets(payload: ParserPayload, readSecrets: readonly string[]): void {
+  const stated = statedNonSecretNumbers({ projectAddress: payload.projectAddress ?? payload.street, zip: payload.zip, parserSnapshot: payload });
+  const secrets = readSecrets.filter((v) => !stated.has(v.normalize("NFKC").replace(/\D/g, "")));
+  if (!secrets.length) return;
+  for (const [key, value] of Object.entries(payload)) {
+    if (typeof value !== "string" || !value || isPlannerSecretKey(key)) continue;
+    const scrubbed = redactSecretValues(value, secrets);
+    if (scrubbed !== value) payload[key] = scrubbed;
+  }
+}
+
 export async function placeIntakeJob(db: AppDb, input: {
   client: IntakeClient;
   files: IntakeJobFile[];
@@ -928,6 +959,10 @@ export async function placeIntakeJob(db: AppDb, input: {
     return { outcome: "unsorted", reason: "plan_set_names_another_client", files };
   }
   const { payload, unsure, uncertain } = extraction ? payloadFromExtraction(extraction, texts) : { payload: {} as ParserPayload, unsure: [], uncertain: [] };
+  // RULE 2 (#622): the narratives this read wrote are saved as project data and every later builder
+  // reads them; the read's OWN secret values (a withheld meter included, which is known only here,
+  // in memory) are scrubbed out of them before anything is saved, as the intake reply already does.
+  scrubSavedTextWithReadSecrets(payload, readSecretValues(extraction));
   // WHAT THIS PARSE DID NOT SETTLE, saved with the project it creates: the withheld readings, the
   // conflicts, and the plan-set pages nobody read (over the image-page cap, outlined text, over the
   // text bound). The door is the caller's own source ("email_intake", "bulk_drop").
@@ -1108,9 +1143,7 @@ async function processOne(db: AppDb, raw: Buffer, opts: IntakeOptions, result: E
   if (projectSecrets === null) {
     logger.warn("email-intake", `reply withheld for project ${projectId}: its secret values could not be read to scrub it`);
   } else {
-    const readSecrets = Object.entries(extraction?.fields ?? {})
-      .filter(([k, f]) => isPlannerSecretKey(k) && (typeof f?.value === "string" || typeof f?.value === "number"))
-      .map(([, f]) => String(f.value));
+    const readSecrets = readSecretValues(extraction);
     const form = await firstReplyForm(db, projectId);
     const email = intakeReplyEmail({
       project, attached: Boolean(existingId), link: statusShareUrl(ensureStatusShareToken(db, projectId)),

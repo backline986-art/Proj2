@@ -18,9 +18,10 @@
 //     button that answers through the ordinary human-verify edit (a named person's pick, #421);
 //   - presence-only callers (openBillFieldConflicts): QC, the reviewer and the withheld-reading offer
 //     say "two different meter numbers" (sources named, never a value) instead of "missing";
-//   - the secret scrubbers (storedBillFieldReadingValues): projectSecrets.projectSecretValuesById and
-//     the model payload scan's job context (modelPayloadScan.contextKnownSecrets), so a reading printed
-//     anywhere in a model-bound text is redacted like the job's own account / meter number.
+//   - the secret scrubbers (storedBillFieldReadingsByKind): projectSecrets.projectKnownSecrets reads
+//     them by the project id into THE ONE known-values list (#622), so every value-keyed door — the
+//     image mask, the planner's filter, the digest, the emails, a shared rule row and the model payload
+//     scan's job context — redacts a reading like the job's own account / meter number.
 //
 // RULE 2 IS UNCHANGED. No reading goes into the parser snapshot, the parse-review record, a review item,
 // a QC or reviewer message, the project detail, an audit row or a log line. The readings stay after a

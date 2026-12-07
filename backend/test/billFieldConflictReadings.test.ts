@@ -288,6 +288,21 @@ await check("P4: a person's pick saves that number through the ordinary edit; th
   assert.deepEqual(R.storedBillFieldReadingValues(db, projectId).sort(), [PLAN_METER, BILL_METER].sort());
 });
 
+await check("P6: ONE known-values list (#622's projectKnownSecrets) carries both readings — every door keyed on it knows the one not picked", async () => {
+  const S = await import("../src/projectSecrets");
+  const record = getProjectDetail(db, projectId).project;
+  // The record no longer names the plan's reading anywhere (the pick saved the bill's): only the store does.
+  assert.ok(!JSON.stringify(record).includes(PLAN_METER), "fixture: the record itself carries the unpicked reading");
+  const known = S.projectKnownSecrets(record);
+  assert.ok(known.some((s) => s.kind === "meter" && s.value === PLAN_METER), "projectKnownSecrets(record) (the image mask, the emails, the evidence reader) lacks the unpicked reading");
+  assert.ok(S.projectSecretValues(record).includes(PLAN_METER), "projectSecretValues(record) lacks it");
+  assert.ok(S.projectSecretValues(record, { db }).includes(PLAN_METER), "projectSecretValues(record, { db }) (staging captures, a shared rule row) lacks it");
+  assert.ok((S.projectSecretValuesById(db, projectId) ?? []).includes(PLAN_METER), "projectSecretValuesById (planner, intake, the door) lacks it");
+  assert.ok((S.projectKnownSecretsById(db, projectId) ?? []).some((s) => s.kind === "meter" && s.value === PLAN_METER), "projectKnownSecretsById lacks it");
+  // A record with no id (a preview never saved) has no readings to find, and nothing breaks.
+  assert.ok(!S.projectSecretValues({ ...record, id: undefined } as never).includes(PLAN_METER));
+});
+
 await check("X1: after the pick the reading NOT picked is still in no table but the store", () => {
   assert.deepEqual(sweep([PLAN_METER]), []);
 });

@@ -3,6 +3,7 @@ import { currentMessageText, decodeEncodedWords, decodeMimeBody, mimeAttachments
 import fs from "node:fs";
 import readline from "node:readline";
 import type {
+  AgencyAskTally,
   AhjProcessProfile,
   CitedFact,
   CommonCorrectionPattern,
@@ -39,6 +40,7 @@ import { isInformationalPageUrl, isUtilityPlatformUrl, portalHostOf, recipeDisci
 import { parsePortalRequiredUpload, portalRequiredUploadLine, requirementSlots } from "./requirementSlots";
 import { addressDomains, bodyOnlyPointsToAttachment, buildSenderPrefilter, dateInWindow, messagePassesSenderPrefilter, pdfAttachmentText, senderDomainPasses, windowBound, type SenderPrefilter } from "./mboxNotice";
 import { HttpError } from "./httpError";
+import { pickAliasKey, utilityAliasNames } from "./utilityKey";
 import { foreignKnownTenant, knownPowerClerkPortalFor, knownPowerClerkUtility, knownTenantOwner, pacifiCorpBrand, provablyDifferentUtility, sameUtilityEntity, utilityIdentityOf, type UtilityIdentity } from "./utilityIdentity";
 import { SECRET_DIGIT_CLASS, SECRET_SEPARATOR_DASHES, SECRET_SEPARATOR_INVISIBLE } from "../../shared/src/portalSafety";
 import { addAuditLog } from "./audit";
@@ -98,6 +100,23 @@ function profileKey(input: { state?: string; ahj?: string; utility?: string }): 
 
 export function knowledgeProfileKey(input: { state?: string; ahj?: string; utility?: string }): string {
   return profileKey(input);
+}
+
+/**
+ * THIS UTILITY'S OWN KB ROW (utility-wide: no AHJ) in this state, under ANY of its spellings (#647):
+ * the alias group's state-pinned keys (utilityAliasNames — data, state-scoped), a row a person
+ * verified first, then the job's own spelling's, then a sibling's (pickAliasKey, the one rule the
+ * filing lookups use too). With no alias group this is exactly the job's own key. Read-only.
+ */
+export function utilityKnowledgeRow(db: AppDb, state: string | undefined, utility: string | undefined): Row | null {
+  const names = utilityAliasNames(state, utility);
+  if (!names.length) return null;
+  const keys = [...new Set(names.map((n) => profileKey({ state, ahj: "", utility: n })))];
+  const rows = keys.length < 2
+    ? [db.get<Row>("SELECT * FROM permit_utility_knowledge WHERE profile_key = ?", [keys[0]])].filter((r): r is Row => Boolean(r))
+    : db.query<Row>(`SELECT * FROM permit_utility_knowledge WHERE profile_key IN (${keys.map(() => "?").join(", ")})`, keys);
+  const key = pickAliasKey(keys, rows.map((r) => ({ key: text(r.profile_key), verified: isVerifiedKnowledge(r) })));
+  return rows.find((r) => text(r.profile_key) === key) ?? null;
 }
 
 // A CREDENTIAL TYPED INTO A SHARED TABLE REACHES EVERY TENANT, AND THEN THE MODEL.
@@ -2561,6 +2580,10 @@ async function runMboxImport(
   const noticeSystems = await import("./noticeSystems");
   // The importer's and its clients' own domains: their systems' mail is never an agency's (rule 6).
   const ownSites = noticeSystems.ownSitesOf(db);
+  // What each agency's notices asked for in their "Comment:" lines (#430): seeded candidates, read
+  // only from messages this import records (a duplicate was read when it was first imported).
+  const agencyAsks = await import("./agencyReviewAsks");
+  const askTally = agencyAsks.emptyAgencyAskTally();
 
   for await (const raw of rawMessages) {
     messagesScanned += 1;
@@ -2674,6 +2697,15 @@ async function runMboxImport(
     const recipients = [parsed.headers.to, parsed.headers.cc, parsed.headers["delivered-to"], parsed.headers["x-original-to"]].filter(Boolean).join(", ");
     const evidence = noticeSystems.noticeEvidenceOf({ state, agency: ahj, workflow: record.workflow, from, to: recipients, body: parsed.decodedBody || parsed.rawBody, date }, ownSites);
     if (evidence) noticeEvidence.push(evidence);
+    try {
+      agencyAsks.addAgencyAskTally(askTally, agencyAsks.learnAgencyReviewAsks(db, {
+        state, ahj, utility, workflow: record.workflow, date, body, bodyFromAttachment,
+        fromOwnSite: noticeSystems.sitesNamedIn(from).some((site) => ownSites.has(site)),
+      }));
+    } catch (err) {
+      // A candidate is never worth the import: the message's record and example are already written.
+      logger.warn("knowledge", `agency review asks not recorded: ${err instanceof Error ? err.message : String(err)}`);
+    }
 
     if (facts.correction) {
       insertHistoricalFailureExample(db, {
@@ -2711,6 +2743,7 @@ async function runMboxImport(
     attachmentNoticesUnreadable,
     bucketCounts,
     ...(noticeSystemResult ? { noticeSystems: noticeSystemResult } : {}),
+    agencyAsks: askTally,
     extractedRecords,
   };
 }
@@ -2747,6 +2780,9 @@ export type MboxRelearnResult = {
   byCategory: Record<string, number>;
   profilesRebuilt: number;
   dryRun: boolean;
+  /** The agencies' review asks read from the matched messages' "Comment:" lines (#430); on a dry run
+   *  counted, nothing written. */
+  agencyAsks: AgencyAskTally;
 };
 
 /**
@@ -2773,9 +2809,15 @@ async function relearnMboxMessages(
 ): Promise<MboxRelearnResult> {
   const dryRun = Boolean(input.dryRun);
   const labels = db.query<Row>("SELECT DISTINCT source_label FROM mbox_learning_records").map((r) => text(r.source_label));
+  // An already-imported mailbox teaches its agencies' review asks here (#430): a plain re-import
+  // skips every message as a duplicate. Idempotent: a notice read twice moves no date.
+  const agencyAsks = await import("./agencyReviewAsks");
+  const noticeSystems = await import("./noticeSystems");
+  const ownSites = noticeSystems.ownSitesOf(db);
   const result: MboxRelearnResult = {
     messagesScanned: 0, matched: 0, notImported: 0, bucketChanged: 0,
     failureExamplesBefore: 0, failureExamplesAfter: 0, byCategory: {}, profilesRebuilt: 0, dryRun,
+    agencyAsks: agencyAsks.emptyAgencyAskTally(),
   };
   const touched = new Set<string>();
   const relearnSenders = buildSenderPrefilter({ knownHosts: knowledgePortalHosts(db) });
@@ -2818,6 +2860,12 @@ async function relearnMboxMessages(
       result.failureExamplesAfter += 1;
       const key = text(record.correctionSubcategory);
       result.byCategory[key] = (result.byCategory[key] ?? 0) + 1;
+    }
+    if (record.type !== "spam_irrelevant") {
+      agencyAsks.addAgencyAskTally(result.agencyAsks, agencyAsks.learnAgencyReviewAsks(db, {
+        state: text(row.state), ahj: text(row.jurisdiction), utility: text(row.utility), workflow: record.workflow,
+        date, body, bodyFromAttachment, fromOwnSite: noticeSystems.sitesNamedIn(from).some((site) => ownSites.has(site)),
+      }, { dryRun }));
     }
     if (dryRun) continue;
     db.transaction(() => {
@@ -3554,10 +3602,15 @@ function findKnowledgeByName(
   const wanted = clean(value);
   if (!wanted) return null;
   const stateNorm = normalize(state || "");
-  // 1) Exact profile_key candidates (cheap, precise).
+  // 1) Exact profile_key candidates (cheap, precise). A utility's state-pinned row is read under every
+  //    spelling of its alias group (#647: a person-verified row under one spelling is found under both).
+  if (kind === "utility") {
+    const own = utilityKnowledgeRow(db, state, wanted);
+    if (own) return withoutInformationalPortal(mapKnowledge(own));
+  }
   const exactKeys =
     kind === "utility"
-      ? [profileKey({ state, utility: wanted }), profileKey({ utility: wanted })]
+      ? [profileKey({ utility: wanted })]
       : [profileKey({ state, ahj: wanted }), profileKey({ ahj: wanted })];
   for (const key of exactKeys) {
     const row = db.get<Row>("SELECT * FROM permit_utility_knowledge WHERE profile_key = ?", [key]);

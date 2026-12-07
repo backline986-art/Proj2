@@ -42,7 +42,7 @@ import { activeStructuralLetterConfirmation, confirmedByLine } from "./structura
 import { duplicateUploads, splitCutFiles, uploadedSubmissionDocuments } from "./submissionDocuments";
 import { acModuleSheetPagesOfPart } from "./docSplitter";
 import { filledFormsByDocType, applicationKindForPath, loadStoredTemplates, formAllowedForPath, formContradictsPath } from "./ahjForms";
-import { resolvePermitPath, resolveStampRequirement, hasStampedStructuralEvidence } from "./permitPath";
+import { resolvePermitPath, resolveStampRequirement, stampedEngineeringInPackage } from "./permitPath";
 import { codeLimitProvenance, resolveEffectiveCodeContext } from "./codeProfiles";
 import { findAhjProcessProfile, ahjProcessKnowledgeStatus, AHJ_PROCESS_REFERENCE_ENV } from "./processProfiles";
 import { findKnowledgeForLearn, isVerifiedKnowledge } from "./knowledgeBase";
@@ -57,6 +57,7 @@ import {
 import { filledApplicationForms, heldUnfillableAgencyBlanks } from "./ahjForms";
 import { parsePortalRequiredUpload, requirementSlots } from "./requirementSlots";
 import { deadLinkSentence, stageAcquiresForm, stageAcquisitionFor, type StageAcquiredForm, type StageAcquisition } from "./formAcquisitionPlan";
+import { disciplineFor } from "./docDiscipline";
 import {
   designText, INVERTER_LISTING_PATTERNS, inverterListingShown, LOAD_SIDE_CALC_PATTERNS, MODULE_LISTING_PATTERNS, packageListings, POWER_SOURCE_DIRECTORY_PATTERNS, RAPID_SHUTDOWN_PATTERNS, SUPPLY_SIDE_DETAIL_PATTERNS,
 } from "./codeReviewRules";
@@ -463,8 +464,13 @@ function present(
   // inside the uploaded plan set. Count it present when a stamped-structural file exists
   // OR the parse of the real uploaded plan set shows a current stamp/seal/letter.
   if (docType === "structural_letter") {
-    if (docsByType.stamped_plans || docsByType.engineering_letter) return { present: true, via: "attached file" };
-    if (planSetPresent(docsByType) && hasStampedStructuralEvidence(project)) return { present: true, via: "stamp in plan set" };
+    // ONE ANSWER (#419): stampedEngineeringInPackage. A person's confirmation is read later
+    // (documentInventory), so it is not passed here. `structural_letter` itself was answered above from
+    // `uploads` (which a caller may narrow), so it is not re-read from docsByType: only the two other
+    // stamped types count here, exactly as before.
+    const stamped = stampedEngineeringInPackage(project, { uploadedDocTypes: Object.keys(docsByType).filter((t) => docsByType[t] && t !== "structural_letter") });
+    if (stamped.tier === "document") return { present: true, via: "attached file" };
+    if (planSetPresent(docsByType) && stamped.tier === "plan-set") return { present: true, via: "stamp in plan set" };
     return { present: false, via: "" };
   }
   if (PLAN_SHEET_HINTS[docType] && sheetInPlanSet(project, docType, docsByType)) {
@@ -1757,6 +1763,46 @@ export interface OwedDocuments {
 /** An application-family row (a form the system acquires and fills), not a file a person supplies. */
 export function isApplicationFormRow(d: Pick<DocPresence, "docType" | "altDocTypes">): boolean {
   return [d.docType, ...(d.altDocTypes || [])].some((k) => APPLICATION_DOC_TYPES.has(k));
+}
+
+/**
+ * #580: A FORM KEELIX FILLS BUT CANNOT PRODUCE NOW, IN WORDS — one wording for QC's row and the approval
+ * sheet's to-do. `reason` says why Stage cannot produce it (the input it lacks, from formHoldFor);
+ * `action` says what a person does about it. Never "not attached": the form is Keelix's to make, and the
+ * plan set is not short of anything.
+ */
+export function keelixFormGapWords(d: DocPresence, hold: FormHold | undefined, deadLinks: string[] = []): { reason: string; action: string } {
+  if (hold?.kind === "downloads_off") {
+    return {
+      reason: `Keelix fills this form at staging, but form downloads are switched off on this server${hold.sourceUrl ? ` (Stage downloads it from ${hold.sourceUrl})` : ""}.`,
+      action: "Turn form downloads on for this server (Stage then downloads and fills it), or attach the filled form.",
+    };
+  }
+  if (hold?.kind === "path_unknown") {
+    return {
+      reason: `Keelix fills this form at staging, but cannot yet. Missing: ${hold.input}.`,
+      action: "Set the permit path (Manual entry → Permit path); Stage then picks and fills the form.",
+    };
+  }
+  const find = owedDocumentAction(d, deadLinks);
+  return {
+    reason: `Keelix fills this form at staging, but cannot yet. Missing: ${hold?.input ?? "a fillable blank of it"}.`,
+    action: `${find.charAt(0).toUpperCase()}${find.slice(1)}.`,
+  };
+}
+
+/**
+ * #580: THE FILINGS THAT CARRY THIS FORM, in the gate-scope vocabulary — the same lane / discipline
+ * answer Stage's own document gate gives (repository.stagingMissingDocuments): a form Keelix fills is a
+ * permit-lane row; its discipline names the permit that files it (structural → the building permit,
+ * electrical → the electrical permit and a panel upgrade); a combination row, or one naming no
+ * discipline, is every permit filing's. A combination permit or a trackless stage carries every one.
+ */
+export function keelixFormScope(d: Pick<DocPresence, "docType" | "discipline">): "permit" | "building" | "electrical" {
+  const discipline = d.discipline || disciplineFor(d.docType);
+  if (discipline === "structural") return "building";
+  if (discipline === "electrical") return "electrical";
+  return "permit";
 }
 
 /**

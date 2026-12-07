@@ -1299,6 +1299,41 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
       `);
     },
   },
+  {
+    // v103 (#430). Kept beside v46 (jurisdiction_review_rules) for the same reason v46 sits beside v5:
+    // the list runs sorted by version. Helm renumbers at merge if the queue changes.
+    version: 103,
+    name: "agency_review_asks",
+    up: (db) => {
+      // WHAT AN AGENCY HAS ASKED FOR BEFORE (#430, agencyReviewAsks.ts), read from the "Comment:"
+      // lines of its notices. SHARED ACROSS ORGS ON PURPOSE like jurisdiction_review_rules, so a row
+      // is one (agency, kind, topic) where the topic is an entry of a closed vocabulary: the
+      // reviewer's sentence, the record number, the homeowner and the address are never columns
+      // (they stay in the org-scoped historical_failure_examples). The ask's wording, category and
+      // bucket are the vocabulary's, read at load time. first/last_seen_at: the notices' own dates.
+      // confidence is 'seeded' and the CHECK keeps it so: an email comment is not an adopted rule, so
+      // no write can make a row verified or official (rule 3). No status column: a candidate is a note
+      // on the reviewer gate, never a check, and nothing approves it here (a comparable check runs only
+      // through #146's one approval, POST /api/corrections/:id/apply).
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS agency_review_asks (
+          profile_key TEXT NOT NULL,
+          state TEXT NOT NULL,
+          ahj TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('rule', 'prerequisite')),
+          topic TEXT NOT NULL,
+          confidence TEXT NOT NULL DEFAULT 'seeded' CHECK (confidence = 'seeded'),
+          source TEXT NOT NULL DEFAULT 'mail' CHECK (source = 'mail'),
+          first_seen_at TEXT NOT NULL,
+          last_seen_at TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (profile_key, kind, topic)
+        );
+        CREATE INDEX IF NOT EXISTS idx_agency_review_asks_state ON agency_review_asks(state);
+      `);
+    },
+  },
   // v6: standalone review-gate submissions. org_id ships now (default 'org-default')
   // so the multi-tenant phase scopes rows without another migration.
   {
@@ -4361,8 +4396,8 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
     },
   },
   {
-    // v103 (#423; main holds v102). Helm renumbers at merge if the queue changes — nothing here depends on the number.
-    version: 103,
+    // v104 (#423; main holds v103, #430). Helm renumbers at merge if the queue changes — nothing here depends on the number.
+    version: 104,
     name: "bill_field_readings",
     up: (db) => {
       // THE READINGS OF AN ACCOUNT / METER NUMBER THE DOCUMENTS DISAGREE ON, KEPT FOR STAFF (#423,

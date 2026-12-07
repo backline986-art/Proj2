@@ -108,7 +108,7 @@ import { statewideDecisionFor, statewideUrlRefusal } from "./statewideEvidence";
 import { RESEARCH_UNCONFIRMED_REASON, researchNamedPlatform, researchSaysPortalUnconfirmed, researchWithFittedUrl } from "./researchedPortalUrl";
 import { bindRecipeForReplay, describeReplayBinding } from "./recipeReplayBinding";
 import { recipeStageGaps, stageGapsRefusal, type RecipeStageGap } from "./recipeStageGaps";
-import { agencyListStatusResolver, documentInventory, missingFilledAtStaging, owedDocumentAction, owedMissingDocuments, requiredListCheck, type DocumentInventory, type DocPresence } from "./requiredDocuments";
+import { agencyListStatusResolver, documentInventory, keelixFormGapWords, keelixFormScope, missingFilledAtStaging, owedDocumentAction, owedMissingDocuments, requiredListCheck, type DocumentInventory, type DocPresence } from "./requiredDocuments";
 import { deadLinkSentence, formDeadLinks, startedAtLabel, type StageAcquiredForm } from "./formAcquisitionPlan";
 import { agencyListReplacesLine, issuingAgencyDocumentList } from "./applicationDocsAgency";
 import { STAGE_COUNT, stageForStatus, isBlockedProject } from "./projectStage";
@@ -149,7 +149,7 @@ import { nemTrackDropFor } from "./utilityStorageModes";
 import { nemFiledWithPermit } from "./utilityFilingLookup";
 import { recordStagedReview, supersedeStagedReviews, takeStagedReviewCapture } from "./stagedReviews";
 import { saveSubmissionConfirmation } from "./submissionConfirmation";
-import { projectSecretValues, projectSecretValuesById, projectSecretValuesWithReadings } from "./projectSecrets";
+import { projectSecretValues, projectSecretValuesById } from "./projectSecrets";
 import { lastUnreadableByTarget, scrubUnreadableReason, UNREADABLE_AUDIT_ACTION } from "./lastUnreadable";
 import { earliestSubmittedAt, recordTimelineSample, trackForTarget } from "./timelineSamples";
 import { agencyStatedReviewTime, turnaroundForProfiles, turnaroundStaffLine } from "./agencyEstimate";
@@ -210,7 +210,7 @@ import { billFieldStanding } from "./billFields";
 import { openBillFieldConflicts } from "./billFieldReadings";
 import { resolveJobScope } from "./jobScope";
 import { loadStoredTemplates, formAllowedForPath } from "./ahjForms";
-import { acknowledgementItems, acknowledgementProblems, learnedCauseItem, planSetBinding, readAcknowledgements, todoItems, todoProblems, unverifiedFormMappings } from "./approvalReviewItems";
+import { acknowledgementItems, acknowledgementProblems, learnedCauseItem, missingTodoProblem, planSetBinding, readAcknowledgements, todoItems, todoProblems, unverifiedFormMappings } from "./approvalReviewItems";
 import { submissionDocumentsByType, uploadDocumentGuard } from "./submissionDocuments";
 import { disciplineFor } from "./docDiscipline";
 import { resolvePermitPath, usStateCode } from "./permitPath";
@@ -233,7 +233,8 @@ import { normalizeProjectClass, parseProjectClassConfirmation, servicePhaseOf, s
 import { projectClassHoldReason, projectClassStatusFor } from "./projectClassHold";
 import { separateCounterFor } from "./ahjRowCitations";
 import { applyPolicyLive, checkPolicyLiveNow, setCheckPolicyLiveForTests, policyEditionsFor, policyJudgingDay, policyLoweredBlockers, policyShadowFor, type PolicyAgencyInput } from "./checkPolicy";
-import { buildPolicyTodos, isSecretField, lowerTodoFindings, missingFormInputs } from "./policyTodos";
+import { buildPolicyTodos, isSecretField, lowerTodoFindings, missingFormInputs, type KeelixFormGap } from "./policyTodos";
+import { withOutputAmpsKeys } from "../../shared/src/outputAmps";
 
 // THE ONE SEAM A TEST MAY STUB: the recipe-replay launcher prepareSubmission calls. Everything
 // around it — the gates, the run row, the outcome, the demotion, the heal write, the approval —
@@ -534,6 +535,33 @@ function withPolicyShadow(report: ReviewerReport, agency: PolicyAgencyInput | nu
  * FAILS CLOSED: the to-dos ARE the stops (Stage's form-input refusal, the approval's ticks). If they
  * cannot be computed, nothing is lowered — the report stays exactly as built.
  */
+/**
+ * #580: THE FORMS KEELIX FILLS THAT STAGE CANNOT PRODUCE NOW, as the to-do lane's input — read off the
+ * one answer QC and the submit gate read (owedMissingDocuments' keelixForms, with formHolds' reason),
+ * each scoped to the filings that carry it (keelixFormScope: Stage's own lane / discipline answer).
+ * Reads only. FAILS CLOSED on its own: if the required-document list cannot be read, one to-do says so
+ * on every permit filing (Approve & auto-submit refuses; Stage's own document gate reads the same list),
+ * and every other to-do stands.
+ */
+function keelixFormGapsFor(db: AppDb, project: ProjectRecord): KeelixFormGap[] {
+  try {
+    const gateDocs = owedMissingDocuments(db, project, documentInventory(db, project));
+    if (!gateDocs.keelixForms.length) return [];
+    const deadLinks = formDeadLinks(db, project);
+    return gateDocs.keelixForms.map((d) => ({
+      docType: d.docType, label: d.label, scope: keelixFormScope(d), ...keelixFormGapWords(d, gateDocs.formHolds.get(d), deadLinks),
+    }));
+  } catch (err) {
+    logger.warn("reviewer-gate", `Keelix-side application forms could not be checked: ${err instanceof Error ? err.message : String(err)}`);
+    return [{
+      docType: "unreadable", label: "Keelix's application forms", scope: "permit",
+      title: "Keelix's application forms: could not be checked",
+      reason: "The required-document list could not be read, so whether Stage can produce this filing's application forms is not known.",
+      action: "Open the project's required documents and try again; Stage counts them after its own fill and stops if a form is missing.",
+    }];
+  }
+}
+
 function withPolicyTodos(db: AppDb, project: ProjectRecord, report: ReviewerReport): ReviewerReport {
   const before = report.findings.map((f) => f.severity);
   try {
@@ -549,6 +577,8 @@ function withPolicyTodos(db: AppDb, project: ProjectRecord, report: ReviewerRepo
       findings: report.findings, qcRows, pendingItems, fieldWrites, planSetUnreadable: planSetUnreadableReason(db, project.id),
       // The same scope QC uses (#673), so a missing form input is asked of the snapshot itself.
       scopeRuleIds: checksForScope(resolveJobScope(db, project.id, project.parserSnapshot).scope).map((c) => c.ruleId),
+      // #580: the forms Keelix fills that Stage cannot produce now.
+      keelixForms: keelixFormGapsFor(db, project),
     }, lowered);
   } catch (err) {
     report.findings.forEach((f, i) => { f.severity = before[i]; delete f.policyFrom; });
@@ -560,7 +590,31 @@ function withPolicyTodos(db: AppDb, project: ProjectRecord, report: ReviewerRepo
 
 /** The application package for a project as stored, shared inside one synchronous read (readMemo.ts). */
 function applicationPackageFor(db: AppDb, project: ProjectRecord): ReturnType<typeof buildApplicationDocumentPackage> {
-  return memoRead(db, `appdocs:${project.id}`, () => JSON.stringify(project), () => buildApplicationDocumentPackage(project));
+  return memoRead(db, `appdocs:${project.id}`, () => JSON.stringify(project), () => buildApplicationDocumentPackage(project, null, packageDocumentInputs(db, project)));
+}
+
+/** What the engineered-documents line reads off the project's files (#419): the attached doc types
+ *  and a named person's standing confirmation of the engineer's letter. Read INSIDE A GUARD at both
+ *  package doors (applicationPackageFor, assembleApplicationDocumentPackage): building the package
+ *  read no document before #419, and an unguarded read here threw the whole packet instead of letting
+ *  it answer missingDocumentsStatus "unavailable" (Helm's review). A failed read comes back as
+ *  documentsUnread, never as an empty list: "no file could be read" is not "no file is attached". */
+function packageDocumentInputs(
+  db: AppDb,
+  project: ProjectRecord,
+): Pick<NonNullable<Parameters<typeof buildApplicationDocumentPackage>[2]>, "uploadedDocTypes" | "structuralConfirmation" | "documentsUnread"> {
+  try {
+    return {
+      uploadedDocTypes: Object.keys(projectDocsByType(db, project.id)),
+      structuralConfirmation: activeStructuralLetterConfirmation(db, project.id),
+    };
+  } catch (err) {
+    logger.warn("application-docs", "the project's documents could not be read: the engineered-documents line says UNREAD", {
+      projectId: project.id,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return { documentsUnread: true };
+  }
 }
 
 /** The audit row for a gate that let a filing through on a vision verdict (#226): staging
@@ -699,7 +753,9 @@ function nemTrackExemptionFromRow(row: ProjectRow): { nemTrackExemption?: NemTra
 }
 
 export function mapProject(row: ProjectRow): ProjectRecord {
-  const parserSnapshot = parseJson<ParserPayload>(row.parser_json, {});
+  // A job saved before #424 reads its inverter output current under the amps key (shared/outputAmps):
+  // translated in memory, nothing is written on a read.
+  const parserSnapshot = withOutputAmpsKeys(parseJson<ParserPayload>(row.parser_json, {}));
   return {
     id: row.id,
     clientId: row.client_id,
@@ -6329,7 +6385,7 @@ function assembleApplicationDocumentPackage(db: AppDb, projectId: string) {
   const detail = getProjectDetail(db, projectId);
   const client = detail.project.clientId ? (() => { try { return getClient(db, detail.project.clientId!); } catch { return null; } })() : null;
   // Each issuing-agency line's status from the inventory the fill and the gate read (agency-apps-close MF3).
-  const pkg = buildApplicationDocumentPackage(detail.project, client, { agencyStatus: agencyListStatusResolver(db, detail.project) });
+  const pkg = buildApplicationDocumentPackage(detail.project, client, { agencyStatus: agencyListStatusResolver(db, detail.project), ...packageDocumentInputs(db, detail.project) });
 
   // A MISSING DOCUMENT IS NOT A MISSING FIELD, AND THE PACKET SCREEN SAID IT WAS.
   //
@@ -9778,8 +9834,8 @@ export function approvalAcknowledgementRefusals(
   const given = raw == null ? null : readAcknowledgements(raw);
   const problems = [
     // #510 S1: a form input still not on file is refused before any tick is read: no tick confirms it.
-    ...todoItems(reviewerGateReportFor(db, project).todos ?? [], track).filter((i) => i.missing)
-      .map((i) => `not on file: ${i.title} (a tick cannot confirm it; enter the value)`),
+    // #580: so is a form Keelix fills that Stage cannot produce now (its own wording, missingTodoProblem).
+    ...todoItems(reviewerGateReportFor(db, project).todos ?? [], track).filter((i) => i.missing).map(missingTodoProblem),
     ...acknowledgementProblems(required, given, planSetBinding(db, project.id)),
   ];
   // Record only what was asked and matched: the plan set the server holds and the items it needs.
@@ -12096,7 +12152,7 @@ export async function prepareSubmission(
       // STAGED_REVIEW_WALK=0 turns the walk off (the Stage then runs exactly as before #436): it is a
       // second tab GETting each step page of a live draft, so an operator can stop it without a deploy.
       const stagedReview = track === "nem" && !resolvedAutoSubmit && process.env.STAGED_REVIEW_WALK !== "0"
-        ? { secrets: projectSecretValuesWithReadings(db, stagedProject) }
+        ? { secrets: projectSecretValues(stagedProject, { db }) }
         : null;
       if (stagedReview) stagedReviewFor = { recipeId: recipe.id, stepsSignature: replayStepsSig };
       // #340 — THIS REPLAY CAN BE STOPPED: a person's cancel (POST /api/portal-runs/:id/cancel) aborts
@@ -12111,8 +12167,8 @@ export async function prepareSubmission(
         ? openRunFixCapture(db, {
             runId, projectId, recipeId: recipe.id, recipeVersion: Number(recipe.version ?? 0), stepsSignature: replayStepsSig,
             originalIndex: replayBinding.originalIndex,
-            fields: secretFreeFields(boundValues, projectSecretValuesWithReadings(db, stagedProject)),
-            secretValues: projectSecretValuesWithReadings(db, stagedProject),
+            fields: secretFreeFields(boundValues, projectSecretValues(stagedProject, { db })),
+            secretValues: projectSecretValues(stagedProject, { db }),
             accountNumber: stagedProject.accountNumber, meterNumber: stagedProject.meterNumber,
             clientId: portalProject.clientId ?? null,
             permitPath: track === "nem" ? null : resolvePermitPath(portalProject).path,
@@ -12747,7 +12803,7 @@ export async function prepareSubmission(
       if (stagedCapture && stagedReviewFor && track === "nem" && runStatus === "awaiting_human_submit" && !clicked) {
         recordStagedReview(db, {
           runId, projectId, track: "nem", recipeId: stagedReviewFor.recipeId, stepsSignature: stagedReviewFor.stepsSignature,
-          capture: stagedCapture, secrets: projectSecretValuesWithReadings(db, stagedProject),
+          capture: stagedCapture, secrets: projectSecretValues(stagedProject, { db }),
         });
       }
 

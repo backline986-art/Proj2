@@ -18,6 +18,10 @@
 //     the check back, and an unnamed click (the route's "dashboard" label) never was one.
 //   · a secret field's tick binds to the field's newest write (its row id), not its value (rule 2);
 //     a to-do a pending review item raised shows that item's question and binds to it.
+//   · #580: a FORM Keelix fills at staging that Stage cannot produce now (the policy row
+//     docs.keelix-filled-form; requiredDocuments.owedMissingDocuments' keelixForms) is a MISSING to-do
+//     on every filing that carries it, with its reason: never a plan-review hold, never tickable, and
+//     not a Stage form input (Stage acquires and fills it, and its own document gate refuses after).
 //
 // RULE 2: a secret field's VALUE (account, meter and the like) is never in a to-do's text or hash.
 // RULE 1: everything here only ADDS stops. Nothing in this module decides a click; the refusal it
@@ -58,7 +62,30 @@ export interface PolicyTodoInput {
   /** The QC field rule ids this job's scope runs (qc.checksForScope of the resolved job scope): the
    *  rows whose form inputs are asked of the snapshot itself, with or without a QC row. */
   scopeRuleIds: readonly string[];
+  /** #580: the forms Keelix fills that Stage cannot produce now (requiredDocuments.owedMissingDocuments'
+   *  keelixForms, the answer QC and the gate read), each with its reason and what a person does. */
+  keelixForms?: readonly KeelixFormGap[];
 }
+
+/** #580: one application form Keelix fills at staging that Stage cannot produce now. */
+export interface KeelixFormGap {
+  /** The document slot ("solar_checklist", "building_application", …). */
+  docType: string;
+  /** The inventory's label ("Solar prescriptive checklist, filled"). */
+  label: string;
+  /** The filings that carry it (requiredDocuments.keelixFormScope). */
+  scope: "permit" | "building" | "electrical";
+  /** Why Stage cannot produce it, and what a person does (requiredDocuments.keelixFormGapWords). */
+  reason: string;
+  action: string;
+  /** The to-do's own title, when "<form>: Keelix cannot fill it yet" would not be true (the list of
+   *  forms could not be read at all: an unknown is never said as "cannot fill"). */
+  title?: string;
+}
+
+/** The policy row of a form Keelix fills (backend/data/reference-check-policy.json), named when the
+ *  table cannot be read: the to-do is a stop, so it never waits on the table. */
+const KEELIX_FORM_ROW = "docs.keelix-filled-form";
 
 /**
  * R2 LIVE ON THE GATE REPORT: a finding whose row is a data or knowledge gap reads as a CALLOUT, with
@@ -198,7 +225,27 @@ export function buildPolicyTodos(input: PolicyTodoInput, lowered: Array<{ findin
       contentHash: sha(["todo", field, state, secret ? "" : value, revision, questions]),
     });
   }
-  const out = [...fieldTodos, ...findingTodos];
+  // #580: A FORM KEELIX FILLS BUT CANNOT PRODUCE NOW is a to-do on the sheet of every filing that
+  // carries it, never a plan-review hold. Always MISSING: no tick confirms a form that is not there, so
+  // the approve route and the run (automaticSubmitRefusals' existing `unacknowledgedSinceApproval`
+  // input) refuse while it is open. At staging its hold is Stage's own document gate, after Stage's own
+  // acquisition and fill (missingFormInputs leaves it out). Two rows for one slot are one to-do, held
+  // by every filing either names.
+  const formTodos = new Map<string, PolicyTodo>();
+  for (const f of input.keelixForms ?? []) {
+    const id = `todo:form:${f.docType}`;
+    const prior = formTodos.get(id);
+    const scope: NonNullable<PolicyTodo["neededBy"]> = prior && prior.neededBy !== f.scope ? "permit" : f.scope;
+    const title = prior?.title ?? (f.title || `${f.label.replace(/, filled$/, "")}: Keelix cannot fill it yet`);
+    const text = prior?.text ?? f.reason;
+    const action = prior?.action ?? f.action;
+    formTodos.set(id, {
+      id, rowId: todoRowFor(`docs.${f.docType}`, table)?.id ?? KEELIX_FORM_ROW, kind: "data-gap", state: "missing", docType: f.docType,
+      title, text, action, neededBy: scope,
+      contentHash: sha(["todo", "form", f.docType, scope, title, text, action]),
+    });
+  }
+  const out = [...fieldTodos, ...findingTodos, ...formTodos.values()];
   if (input.planSetUnreadable) {
     out.push({
       id: "todo:plan-set-unreadable", rowId: "critical.process", kind: "data-gap", state: "open",
@@ -209,7 +256,9 @@ export function buildPolicyTodos(input: PolicyTodoInput, lowered: Array<{ findin
   return out;
 }
 
-/** The to-dos that are form inputs for this track and still MISSING: the Stage refusal's list. */
+/** The to-dos that are form inputs for this track and still MISSING: the Stage refusal's list. A form
+ *  Keelix fills (#580, `docType`) is not one: Stage acquires and fills it itself, and its own document
+ *  gate refuses afterwards, in words, if it still could not. */
 export function missingFormInputs(todos: readonly PolicyTodo[], holds: (scope: NonNullable<PolicyTodo["neededBy"]>) => boolean): PolicyTodo[] {
-  return todos.filter((t) => t.state === "missing" && t.neededBy && holds(t.neededBy));
+  return todos.filter((t) => t.state === "missing" && !t.docType && t.neededBy && holds(t.neededBy));
 }
