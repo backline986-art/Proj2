@@ -81,6 +81,7 @@ import { isCheckRecord } from "./checkRecords";
 import { correctionFilingStamp, correctionOverdueSql, touchProjectMetrics, type CorrectionFilingInput } from "./kpi";
 import fs from "node:fs";
 import path from "node:path";
+import { legacyPortalProfileDir, openPortalProfileDir, portalProfileDir, portalProfileKey, stageProfileScope, PROFILE_REKEYED_NOTE, type PortalProfileScope } from "./portalProfileDir";
 import { portalProfilesDir } from "./statePaths";
 import { closeStageCancel, openStageCancel, stageCancelOpen } from "./stageCancel";
 import { pauseReasonLabel } from "../../shared/src/pauseReason";
@@ -1148,13 +1149,33 @@ function mapAudit(row: Row): AuditLog {
 // and must log in again. That is deliberate — copying the old shared profile forward would
 // carry the very cookies this separates. A portal with MFA will pause for a human on that
 // first run, which is the designed behaviour, not a failure.
-function portalProfileDir(profileBase: string, clientId: string | null, portalType: string, portalUrl?: string): string {
-  let host = "";
-  try { host = portalUrl ? new URL(portalUrl).hostname.toLowerCase().replace(/[^a-z0-9.-]+/g, "_") : ""; }
-  catch { host = ""; }
-  const parts = clientId ? [profileBase, clientId, portalType] : [profileBase, portalType];
-  if (host) parts.push(host);
-  return path.join(...parts);
+// The directory itself now comes from ONE function, portalProfileDir.ts (#375): host, or host + tenant on a
+// shared vendor instance, under <client>/<AHJ|utility|status-read>/ — the stage uses it too.
+//
+// ENTERING A DOOR'S PROFILE (#375): created empty when new; when an older directory this door used
+// still exists, the portal signs in again once — recorded (host and door only, never a user name),
+// never copied. Returns true when that happened, so the caller can say it in the run's message.
+function enterPortalProfile(
+  db: AppDb,
+  projectId: string | null,
+  userDataDir: string,
+  predecessors: Array<string | null | undefined>,
+  ctx: { door: "stage" | "correction_reopen" | "status_read"; scope: PortalProfileScope; portalUrl: string; track?: string | null },
+): boolean {
+  let opened: { created: boolean; predecessor: string | null };
+  try { opened = openPortalProfileDir(userDataDir, predecessors); }
+  catch (err) {
+    logger.warn("portal", `browser profile directory not prepared: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+  if (!opened.created || !opened.predecessor) return false;
+  try {
+    addAuditLog(db, projectId, "system", ctx.door.replace("_", " "), "portal.profile_rekeyed", {
+      host: portalHostOf(ctx.portalUrl), scope: ctx.scope, door: ctx.door, ...(ctx.track !== undefined ? { track: ctx.track ?? "permit" } : {}),
+      note: "this portal now has its own browser profile; nothing was copied, so it signs in again once",
+    });
+  } catch { /* the audit row is best-effort; never fail a run over it */ }
+  return true;
 }
 
 export function createProject(
@@ -7596,7 +7617,13 @@ export async function reopenCorrectionOnPortal(
   const clientId = detail.project.clientId ?? "";
   const profileBase = portalProfilesDir();
   const portalType = scopeType === "utility" ? "utility" : "AHJ";
+  // THE SAME DOOR AS THE STAGE (#375): one directory per portal (host, or host + tenant), under the
+  // track's scope — so a stage window and a reopen window on one portal are one profile, and the
+  // prior-window rule (portal-bot beginPortalSession) keeps either from taking the other over.
   const userDataDir = portalProfileDir(profileBase, clientId || null, portalType, portalUrl);
+  const reopenProfileRekeyed = enterPortalProfile(db, projectId, userDataDir,
+    [legacyPortalProfileDir(profileBase, clientId || null, portalType, portalUrl)],
+    { door: "correction_reopen", scope: portalType, portalUrl, track: reopenFiling ?? null });
   const credential = clientId
     ? (getDecryptedCredential(db, clientId, portalType)
         ?? getDecryptedCredentialByUrl(db, clientId, portalUrl)
@@ -7639,7 +7666,8 @@ export async function reopenCorrectionOnPortal(
   const pauseReason = typeof result.pauseReason === "string" && result.pauseReason ? result.pauseReason : null;
   const ok = result.ok === true;
   const needsHuman = result.needsHuman === true;
-  const message = String(result.message ?? "");
+  // A portal that got a fresh profile on this run (#375) says it signs in again once.
+  const message = String(result.message ?? "") + (reopenProfileRekeyed ? PROFILE_REKEYED_NOTE : "");
   const offeredForms = Array.isArray(result.offeredForms) ? (result.offeredForms as unknown[]).map((f) => String(f)) : [];
   const driftWarnings = Array.isArray(result.driftWarnings) ? (result.driftWarnings as unknown[]).map((w) => String(w)).slice(0, 20) : [];
   const runId = id();
@@ -7653,7 +7681,7 @@ export async function reopenCorrectionOnPortal(
        human_action_required, screenshots_path, logs_path, result_json, pause_reason, permit_type)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [runId, projectId, null, "correction_reopen", runStatus, ts, nowIso(), ok ? "" : message.slice(0, 500), 1, "", "",
-      asJson({ ...result, correctionId, targetId: text(target.id), actor: "RecipeAdapter (correction reopen)" }),
+      asJson({ ...result, ...(reopenProfileRekeyed ? { message, profileRekeyed: true } : {}), correctionId, targetId: text(target.id), actor: "RecipeAdapter (correction reopen)" }),
       pauseReason, text(target.permit_type) || (targetType === "nem" ? "nem" : "permit")],
   );
   addAuditLog(db, projectId, "portal_bot", "correction reopen", ok ? "correction.reopened_on_portal" : pauseReason ? "correction.reopen_paused" : "correction.reopen_stopped", {
@@ -9292,6 +9320,8 @@ async function checkPermitTargets(
         // verify and submit in. A status read never shares a profile with a window a person uses.
         const recipePortalType = scopeType === "utility" ? "utility" : "AHJ";
         const userDataDir = portalProfileDir(profileBase, clientId ?? null, "status-read", recipe.portalUrl);
+        enterPortalProfile(db, projectId, userDataDir, [legacyPortalProfileDir(profileBase, clientId ?? null, "status-read", recipe.portalUrl)],
+          { door: "status_read", scope: "status-read", portalUrl: recipe.portalUrl });
         const credential = clientId
           ? (getDecryptedCredential(db, clientId, recipePortalType)
               ?? getDecryptedCredentialByUrl(db, clientId, recipe.portalUrl)
@@ -9349,6 +9379,10 @@ async function checkPermitTargets(
       // A profile of its own (#517): with no portal URL this was <client>/<type> — staging's own
       // profile (prepareSubmission), whose left-open review window checkStatusWithAdapter closes.
       const userDataDir = portalProfileDir(profileBase, clientId ?? null, "status-read", safeTargetPortalUrl);
+      if (safeTargetPortalUrl) {
+        enterPortalProfile(db, projectId, userDataDir, [legacyPortalProfileDir(profileBase, clientId ?? null, "status-read", safeTargetPortalUrl)],
+          { door: "status_read", scope: "status-read", portalUrl: safeTargetPortalUrl });
+      }
       const credential = clientId
         ? (getDecryptedCredential(db, clientId, portalType)
             ?? (safeTargetPortalUrl ? getDecryptedCredentialByUrl(db, clientId, safeTargetPortalUrl) : null)
@@ -9466,6 +9500,9 @@ async function checkPermitTargets(
         portalRead = true;
         signedInRan = true;
         const linkHost = portalHostOf(linkUrl);
+        const linkReadDir = portalProfileDir(profileBase, clientId, "status-read", linkUrl);
+        enterPortalProfile(db, projectId, linkReadDir, [legacyPortalProfileDir(profileBase, clientId, "status-read", linkUrl)],
+          { door: "status_read", scope: "status-read", portalUrl: linkUrl });
         let signInPage = "";
         let withheld = "";
         let held: "login_refused" | "login_sends_code" | null = null;
@@ -9491,7 +9528,7 @@ async function checkPermitTargets(
             return getDecryptedCredentialByUrl(db, clientId, signInPageUrl);
           },
           headless: true,
-          userDataDir: portalProfileDir(profileBase, clientId, "status-read", linkUrl),
+          userDataDir: linkReadDir,
         })).catch((err) => ({ text: null, reason: err instanceof HostPausedError ? err.message : `the signed-in record read failed: ${err instanceof Error ? err.message.slice(0, 160) : String(err)}`, signedIn: false, loginRefused: false }));
         // LOGIN HEALTH, the learn's own bookkeeping (recordLoginOutcome): a login the portal accepted
         // clears a stale mark, one it refused sets it — so neither the next check nor the next stage
@@ -11551,7 +11588,10 @@ export async function prepareSubmission(
       ?? undefined
     : undefined;
 
-  // Per-client browser profile so sessions never bleed across clients.
+  // Per-client browser profile so sessions never bleed across clients. This is the directory a run
+  // keeps only when it has no portal to key on (the mock adapter; a run with no http(s) portal URL):
+  // once the actor and the portal are known (below, beside auditPortalType) a real run takes its
+  // portal's own directory (#375) — this one stays as the older directory a migration notices.
   const profileBase = portalProfilesDir();
   const userDataDir = clientId
     ? path.join(profileBase, clientId, portalType)
@@ -11889,16 +11929,34 @@ export async function prepareSubmission(
   // WHAT THE AUDIT TRAIL CALLS THIS RUN'S PORTAL (dry run 2026-09-28, B12: 45 of 45 real staging runs
   // were audited portalType "mock"). `portalType` above is the portal_profiles row's type, "mock" when
   // there is none — and nothing writes portal_profiles, so every real run fell back to it. That
-  // variable stays exactly as it is: it keys the credential lookup, the per-client browser profile
-  // directory, the staging overlay and the field resolver, and renaming it would log every client out
-  // of every portal. The AUDIT value is its own, from the dispatch decision: "mock" only when the mock
+  // variable stays exactly as it is: it keys the credential lookup, the staging overlay and the field
+  // resolver. The AUDIT value is its own, from the dispatch decision: "mock" only when the mock
   // adapter is the one that ran; a stored profile's type when there is one; else the host the run
   // was pointed at; else the track's kind of portal.
+  // THE PORTAL THIS RUN IS POINTED AT — one value, read by the audit AND the browser profile below,
+  // so the profile's host is the audited host by construction: the recipe's portal, else the entry
+  // URL, else the credential's.
+  const runPortalUrl = String(recipe?.portalUrl ?? "") || portalEntryUrl || credentialUrl;
   const auditPortalType = runActorLabel === "MockPortalAdapter"
     ? "mock"
     : isRealPortal
       ? portalType
-      : (portalHostOf(String(recipe?.portalUrl ?? "") || portalEntryUrl || credentialUrl) || (track === "nem" ? "utility_portal" : "permit_portal"));
+      : (portalHostOf(runPortalUrl) || (track === "nem" ? "utility_portal" : "permit_portal"));
+  // ONE BROWSER PROFILE PER PORTAL DOOR (#375). The profile was <client>/<portalType> — "mock" for
+  // every real run — so a window a person had open on one portal made a run on an unrelated portal,
+  // for the same client, wait 15 minutes and fail ("a window is still open on this portal"). A real
+  // run now takes <client>/<AHJ|utility>/<portal key> (portalProfileDir.ts: the host, or host + tenant
+  // on a shared vendor instance, from portalChannel's predicates only) — the same directory a
+  // correction reopen of that portal takes, so the two are one door and the prior-window rule keeps
+  // either from taking the other's window. Never from a portal_profiles row. The mock adapter, and a
+  // run with no http(s) portal URL, keep the old directory exactly. The lease's loginUrl is untouched.
+  const stageScope = stageProfileScope(track, recipe?.scopeType ?? null);
+  const perPortalDir = runActorLabel !== "MockPortalAdapter" && portalProfileKey(runPortalUrl)
+    ? portalProfileDir(profileBase, clientId || null, stageScope, runPortalUrl)
+    : "";
+  if (perPortalDir) stageOptions.userDataDir = perPortalDir;
+  // Said once, in this run's message, when the portal got a fresh profile (set at the first launch).
+  let profileRekeyedNote = "";
   // DISCIPLINE GATE input (see portalChannel.recipeDisciplineFromSteps): the ACA
   // learner bakes the learn project's permit discipline into the recorded jurisdiction
   // row + record-type steps. Recipes ARE keyed per discipline (migration v14,
@@ -12030,7 +12088,18 @@ export async function prepareSubmission(
   // handed for cleanup never showed. Written at each launch below — not at the run row, since several
   // branches after it open nothing (kill-switch, host/entity/discipline conflicts) — and a headed
   // retry is a second browser, so a second row. The learn path writes its own (autoLearnPortal).
+  let stageProfileEntered = false;
   const ledgerStagingLaunch = (purpose: string, url: string): void => {
+    // The browser opens on this run's per-portal profile: created empty when new, never copied into;
+    // an older directory that still exists means the portal signs in again once (#375). Once a run.
+    if (perPortalDir && !stageProfileEntered) {
+      stageProfileEntered = true;
+      if (enterPortalProfile(db, projectId, perPortalDir,
+        [userDataDir, legacyPortalProfileDir(profileBase, clientId || null, stageScope, runPortalUrl)],
+        { door: "stage", scope: stageScope, portalUrl: runPortalUrl, track: track ?? null })) {
+        profileRekeyedNote = PROFILE_REKEYED_NOTE;
+      }
+    }
     try {
       recordDraftTouch(buildDraftTouch({
         portalUrl: url, projectId, purpose,
@@ -12830,7 +12899,7 @@ export async function prepareSubmission(
               : `automation (final submit approved by ${runApproval?.approver || "no recorded approver"})`)
             : "",
           evidenceDir,
-          awaitingPayment
+          (awaitingPayment
             // A FEE STOP (#576): the payment sentence, and whether the approved click happened.
             ? `${trackLabelText}${portalLabel}: ${paymentSentence}`
               + (clicked
@@ -12855,7 +12924,9 @@ export async function prepareSubmission(
                 ? `${trackLabelText}${portalLabel} run CANCELLED — nothing was submitted. ${cancelMessage}`
               : adapterFailed
                 ? `${trackLabelText}${portalLabel} run FAILED before review — nothing was staged on the portal. ${failureMessage}`
-                : `${trackLabelText}${portalLabel} staged to final review only. Automation did not click final submit.${borrowedNote}`,
+                : `${trackLabelText}${portalLabel} staged to final review only. Automation did not click final submit.${borrowedNote}`)
+            // A FRESH PROFILE FOR THIS PORTAL (#375), whatever the outcome — a pause for a code is that case.
+            + profileRekeyedNote,
           ts,
         ],
       );
@@ -12866,7 +12937,7 @@ export async function prepareSubmission(
         // to 'submitted' on a filing the portal did not confirm (the submissions row and the
         // duplicate guard carry the click).
         acceptedFiling ? "submitted" : (pauseReason || adapterFailed || runCancelled || clicked) ? detail.project.status : "awaiting_human_submit",
-        awaitingPayment
+        (awaitingPayment
           ? `${trackLabelText}${portalLabel}: ${paymentSentence}`
           : clicked
           ? (acceptedFiling
@@ -12878,7 +12949,7 @@ export async function prepareSubmission(
               ? `${trackLabelText}${portalLabel} run cancelled — not staged. ${cancelMessage}`
             : adapterFailed
               ? `${trackLabelText}${portalLabel} run failed — not staged. ${failureMessage}`
-              : `${trackLabelText}${portalLabel} staged. Human must verify and submit manually.${borrowedNote}`,
+              : `${trackLabelText}${portalLabel} staged. Human must verify and submit manually.${borrowedNote}`) + profileRekeyedNote,
         // THE THREE OUTCOMES A PROSE LINE COULD NEVER BE FILTERED ON. A paused run and a failed
         // run BOTH leave the status untouched at its pre-run value, so status alone cannot tell
         // an operator that anything happened — before this column, the only difference between

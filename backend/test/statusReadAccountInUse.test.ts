@@ -208,6 +208,9 @@ await check("(r1) #517 MUST-PASS the recipe read takes a profile of its own, nev
   const reopenDir = path.join(clientRoot, "utility", HOST);
   assert.notEqual(path.resolve(scrapes[0].userDataDir), path.resolve(reopenDir), "the status read took the correction reopen's profile");
   assert.ok(/status-read/.test(scrapes[0].userDataDir), `not a profile of its own: ${scrapes[0].userDataDir}`);
+  // #375: the one function, with the status read's own scope.
+  const { portalProfileDir } = await import("../src/portalProfileDir");
+  assert.equal(path.resolve(scrapes[0].userDataDir), path.resolve(portalProfileDir(PROFILES, client.id, "status-read", LOGIN)));
 });
 
 await check("(r2) #517 MUST-PASS a reopen window left open on <client>/utility/<host> survives a sweep that runs the recipe read for that client and host", async () => {

@@ -303,7 +303,7 @@ has to record that portal before their first filing there. §6 and §8 tell you 
 **Two questions their security or legal reviewer will ask, answered before they ask.** A
 company handing over government-portal logins gets a review, and both of these are in §5 with
 the detail: (1) their live portal SESSIONS — cookies and saved logins — are isolated per
-customer at `portal-profiles/<clientId>/<portalType>/` and sit there **unencrypted**, outside
+customer, one directory per portal, at `portal-profiles/<clientId>/<AHJ|utility>/<portal host>/` (host + tenant on a shared vendor instance) and sit there **unencrypted**, outside
 `SESSION_ENCRYPTION_KEY`; (2) offboarding is now a real command —
 `npx tsx scripts/offboard-company.ts <clientId> --confirm <clientId>` removes their
 credentials, sessions, projects, documents and homeowner records — and §5 carries what it
@@ -801,7 +801,7 @@ finding the second half themselves is much worse.
 |---|---|---|
 | Portal username, password, security answers | `portal_credentials.encrypted_secret` in the SQLite DB | AES-256-GCM under `SESSION_ENCRYPTION_KEY`. The API never returns a password — only `hasSecret` and a username reference |
 | `portal_credentials.notes` | same table, **plaintext column** | nothing. It is also fed to the LLM as research context. Operational hints only |
-| **Live portal SESSION state — cookies, `Login Data`, local storage** | `portal-profiles/<clientId>/<portalType>/` on the server's disk (`repository.ts:5516-5518`; base overridable with `PORTAL_PROFILES_DIR`) | **nothing. It is a plain Chrome profile directory.** Gitignored, so it never reaches the repo, but it is NOT encrypted and it is outside `SESSION_ENCRYPTION_KEY` entirely |
+| **Live portal SESSION state — cookies, `Login Data`, local storage** | `portal-profiles/<clientId>/<scope>/<portal host>/` on the server's disk, one directory per portal (scope = AHJ, utility or status-read) (`backend/src/portalProfileDir.ts`; older `<clientId>/<portalType>/` and learn `<clientId>/<scope>-<host>/` directories may also exist; base overridable with `PORTAL_PROFILES_DIR`) | **nothing. It is a plain Chrome profile directory.** Gitignored, so it never reaches the repo, but it is NOT encrypted and it is outside `SESSION_ENCRYPTION_KEY` entirely |
 | Mirrored copies of that session state | `backups/portal-profiles/<clientId>/…`, written beside the DB snapshots by **every** `runBackup` (`backend/src/backup.ts`) | nothing. The backup deliberately mirrors `Cookies`, `Login Data`, `Local/Session Storage`, `Preferences` and friends, because a DB-only restore came back with every portal session dead. Note this contradicts `docs/SCALE_DEPLOYMENT.md` §1.5, which predates the mirror — the code is the authority |
 | Raw screenshots and Playwright traces of their portal | `data/learn-runs/<runId>/` | nothing (gitignored). JSON artifacts mask sensitive values; **the PNGs and the trace are raw renders and can show customer and homeowner data.** Self-pruned to the newest `AUTOLEARN_RUN_KEEP` (default 20) run folders — and only when a new run happens |
 
