@@ -27,7 +27,7 @@ export const LEARN_ANSWER_NOTE_PREFIX = "replayed the learn's answer:";
 export const LEFT_FOR_PERSON_NOTE_PREFIX = "not answered by the replay:";
 import { collectPortalErrorBanner } from "../safeAction";
 import { GROUP_TOGGLE_CSS, groupHeadingOfControl, recordTypeGroupOf, tagToggleByText, toggledListOpen } from "./recordTypeGroup";
-import { ALL_TYPE_CHOICE_TRACKS, isBareNavigation, optionNamedBy, storedTypePickRefused, typeChoiceTrackOf, typeOptionMatchesSome, typeQuestionOf, type TypeChoiceTrack } from "./typeChoice";
+import { ALL_TYPE_CHOICE_TRACKS, isBareNavigation, optionNamedBy, storedTypePickRefused, typeChoiceTracksName, typeChoiceTracksOf, typeOptionMatchesSome, typeQuestionOf, type TypeChoiceTrack } from "./typeChoice";
 import { SERVICE_FEEDER_200A_FIELD, SERVICE_FEEDER_400A_FIELD, isServiceFeeder200Label, isServiceFeeder400Label } from "../../../shared/src/serviceLineLabels";
 import { contactFieldKind, contactKeyFor, contactRoleOfStep, isContactOpener, type ContactFieldKind, type ContactRole, type ContactTrack } from "../../../shared/src/contactRoles";
 import { structureTypeMeaning } from "../../../backend/src/permitProcess";
@@ -8373,16 +8373,17 @@ export class RecipeAdapter extends BasePortalAdapter {
   }
 
   /** The tracks a recorded type pick is held to at replay: the project's permit type, else the
-   *  discipline the learn stored on the recipe (typeChoice.typeChoiceTrackOf); with neither known,
-   *  every track (a re-roof is still no track's application). */
+   *  discipline the learn stored on the recipe, each read as the learn reads it
+   *  (typeChoice.typeChoiceTracksOf: a value naming no discipline, "solar" or "combo", is every track);
+   *  with neither known, every track (a re-roof is still no track's application). */
   private typeChoiceTracks(): { tracks: readonly TypeChoiceTrack[]; name: string } {
     // Either source's track is accepted (the project's permit type AND the discipline the recipe was
     // learned under, as filingIsElectrical reads them): a recipe that works today is not refused
     // because one of the two says something else.
     const sources = [String(this.fieldValues?.permitType ?? "").trim(), String(this.recipe?.discipline ?? "").trim()].filter(Boolean);
     if (!sources.length) return { tracks: ALL_TYPE_CHOICE_TRACKS, name: "solar, electrical or building" };
-    const tracks = [...new Set(sources.map((d) => typeChoiceTrackOf(d)))];
-    return { tracks, name: tracks.join(" or ") };
+    const tracks = [...new Set(sources.flatMap((d) => typeChoiceTracksOf(d)))];
+    return { tracks, name: typeChoiceTracksName(tracks) };
   }
 
   /**
