@@ -836,7 +836,7 @@ export function sideFiledOnPortal(db: AppDb, projectId: string, side: "ahj" | "u
   for (const r of db.query<Row>(
     "SELECT permit_type FROM submissions WHERE project_id = ? UNION SELECT permit_type FROM portal_runs WHERE project_id = ?",
     [projectId, projectId])) {
-    if (onSide(r.permit_type) && !known.has(s(r.permit_type))) tracks.add(s(r.permit_type));
+    if (s(r.permit_type) && onSide(r.permit_type) && !known.has(s(r.permit_type))) tracks.add(s(r.permit_type));
   }
   for (const t of tracks) {
     const e = trackSubmittedAndTracked(db, projectId, t as SubmittalTrackType);
@@ -846,6 +846,21 @@ export function sideFiledOnPortal(db: AppDb, projectId: string, side: "ahj" | "u
     "SELECT permit_type FROM submissions WHERE project_id = ? AND status = 'awaiting_payment' UNION ALL SELECT permit_type FROM portal_runs WHERE project_id = ? AND status = 'awaiting_payment'",
     [projectId, projectId])) {
     if (onSide(r.permit_type)) { out.add(`The ${s(r.permit_type) || "permit"} track's application is waiting on payment on the portal; it is never staged again.`); break; }
+  }
+  // AN UNTAGGED ROW (permit_type NULL or blank — a legacy row) is on the permit side; trackFilingOnRecord's
+  // IN (...) never matches NULL, so its filing readings are asked here, the same ones.
+  if (!nem) {
+    const untagged = db.get<Row>(
+      `SELECT 1 AS hit FROM submissions WHERE project_id = ? AND COALESCE(permit_type, '') = ''
+          AND (status IN ('submitted', 'submitted_unconfirmed', 'awaiting_second_stage') OR (status = 'awaiting_payment' AND submitted_at IS NOT NULL))
+       UNION ALL
+       SELECT 1 AS hit FROM portal_runs WHERE project_id = ? AND COALESCE(permit_type, '') = ''
+          AND (status IN ('submitted', 'submitted_unconfirmed')
+            OR json_extract(result_json, '$.finalSubmitClicked') = 1
+            OR json_extract(result_json, '$.finalSubmitClickedByAutomation') = 1)
+       LIMIT 1`,
+      [projectId, projectId]);
+    if (untagged) out.add("An untagged filing of this project is on record on the permit side; it is never staged again.");
   }
   return Array.from(out);
 }

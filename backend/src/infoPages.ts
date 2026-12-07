@@ -634,8 +634,8 @@ interface PriorProgressReasons {
  *   - a confirmation number recorded on a submission or a portal run of this side.
  * NOT a reason any more (they locked a job out after one interrupted run, 2026-12-07): an earlier
  * learn that did not end clean, an earlier admitted pass, a staged / paused / interrupted run, a draft
- * on record. The next run starts the application anew (the entry pass never picks "Resume" or a
- * draft); the final submit still goes only through the one gate, and the network backstop still
+ * on record. (Whether a run opens an existing draft is not decided here: #302's continueDraft is
+ * unchanged.) The final submit still goes only through the one gate, and the network backstop still
  * blocks every request that is not a verified page's on a run that has entered nothing.
  * A read error is a reason (an unknown never reassures).
  */

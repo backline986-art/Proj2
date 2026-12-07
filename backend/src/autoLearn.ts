@@ -1366,6 +1366,15 @@ async function autoLearnPortalInner(
   // that throws later still has it on record. A learn with no project row (a benchmark), an unreadable
   // table or a start that could not be recorded gets no pass, never a failed learn.
   const infoPageProjectRow = (() => { try { return !!db.get<{ id: string }>("SELECT id FROM projects WHERE id = ?", [projectId]); } catch { return false; } })();
+  // #682: the admission refuses while a staging run of this project is IN FLIGHT (reserveInfoPagePassUse).
+  // A 'running' row whose process is gone is not in flight: recover it here, as the Stage door does
+  // (recoverInterruptedPortalRuns — a live row, this staging's own self-seed included, is untouched),
+  // so one crashed staging never locks the project's learns out. A failure leaves the row: it refuses
+  // (fail closed).
+  if (infoPageProjectRow) {
+    try { const { recoverInterruptedPortalRuns } = await import("./repository"); recoverInterruptedPortalRuns(db, { projectId }); }
+    catch { /* the row stays 'running': the admission refuses, never passes */ }
+  }
   const infoPageCall = {
     admitted: [] as Array<{ passId: string; where: string }>,
     /** The CURRENT attempt's admissions the callback reported (settle adds any it did not). */

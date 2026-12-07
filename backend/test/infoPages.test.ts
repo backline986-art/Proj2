@@ -1158,6 +1158,31 @@ await check("P4 (#682): a stage run INTERRUPTED (recoverInterruptedPortalRuns) f
   assert.equal(IP.infoPagePriorProgress(db, P, sfjsp, "ahj"), false);
   assert.equal(IP.infoPagePriorProgress(db, P, sfjsp, "utility"), false);
 });
+await check("#682 IN FLIGHT: a staging run left 'running' by a DEAD process does not lock a learn out (the learn door recovers it, the admission reserves); a LIVE one of the same project refuses; the staging's OWN self-seed learn (its run id) reserves beside its own live row", async () => {
+  const os = await import("node:os");
+  const live = `${os.hostname()}|${process.ppid}|live`; // the parent process: alive
+  const dead = `${os.hostname()}|999999|dead`;         // no such process
+  const runRow = (id: string, P: string, runner: string) => db.run("INSERT INTO portal_runs (id, project_id, run_type, status, started_at, permit_type, runner) VALUES (?, ?, 'prepare_submit', 'running', ?, 'structural', ?)", [id, P, new Date().toISOString(), runner]);
+  const reserving = (passId: string, out: { why?: ReadonlyArray<string> }) => { scripted = [async (input) => { out.why = await input.reserveInfoPagePass!({ passId, where: sfjsp }); return passedResult(); }]; };
+  const { P, passId } = await verifiedPage("In Flight Page");
+  runRow(`dead-${P}`, P, dead);
+  const a: { why?: ReadonlyArray<string> } = {};
+  reserving(passId, a);
+  await runLearn(P);
+  assert.deepEqual(a.why, [], `a dead staging run must not refuse: ${JSON.stringify(a.why)}`);
+  assert.equal(String(db.get<{ status: string }>("SELECT status FROM portal_runs WHERE id = ?", [`dead-${P}`])!.status), "interrupted", "the learn door recovered it");
+  runRow(`live-${P}`, P, live);
+  const b: { why?: ReadonlyArray<string> } = {};
+  reserving(passId, b);
+  await runLearn(P);
+  assert.deepEqual(b.why, [IP.INFO_PAGE_CONCURRENT_RUN_REFUSAL], JSON.stringify(b.why));
+  const c: { why?: ReadonlyArray<string> } = {};
+  reserving(passId, c);
+  handed = null; handedAll = [];
+  await autoLearn.autoLearnPortal(db, P, { scope: "ahj", portalUrl: `${ORIGIN}/permits/sfjsp?interviewID=Home`, createdBy: "auto-seed (staging)", permitType: "structural", runId: `live-${P}` });
+  assert.deepEqual(c.why, [], `the staging's own self-seed learn reserves: ${JSON.stringify(c.why)}`);
+  db.run("UPDATE portal_runs SET status = 'failed' WHERE id = ?", [`live-${P}`]);
+});
 await check("P6 (#682): a submission and a portal run PAUSED FOR A PERSON, a failed stage and a status not known here do not lock the job out; a SUBMITTED submission on the side does", async () => {
   const P = fx.newProject();
   db.run("INSERT INTO portal_runs (id, project_id, run_type, status, started_at, permit_type) VALUES (?, ?, 'prepare_submit', 'failed', '2026-10-15', 'structural')", [`rf-${P}`, P]);
