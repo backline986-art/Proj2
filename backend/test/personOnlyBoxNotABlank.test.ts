@@ -80,6 +80,11 @@ async function main(): Promise<void> {
   check("MUST-EXCLUDE a box that merely sits on the review page is still a blank",
     onReview.rung === "replayed_with_gaps", JSON.stringify(onReview));
 
+  const mismatch = scoreReplayOutcome({ ...base, requiredStillEmpty: [CAPTCHA], reviewMismatches: [{ field: "homeownerName", expected: "A Example", found: "B Example" }] });
+  check("MUST-PASS a review mismatch beside a CAPTCHA still says DO NOT SUBMIT, and still names the CAPTCHA box",
+    mismatch.rung === "replayed_clean" && /DO NOT SUBMIT/.test(mismatch.reason) && /only a person types/.test(mismatch.reason),
+    JSON.stringify(mismatch));
+
   const none = scoreReplayOutcome({ ...base, requiredStillEmpty: [] });
   check("MUST-PASS nothing empty: verified_accurate with no person-only words (base unchanged)",
     none.rung === "verified_accurate" && !/only a person types/.test(none.reason), JSON.stringify(none));

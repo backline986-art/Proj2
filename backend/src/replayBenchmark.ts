@@ -366,7 +366,7 @@ export function scoreReplayOutcome(outcome: ReplayOutcome): ReplayScore {
     const named = mismatches.slice(0, 3).map((m) => `${m.field} shows "${String(m.found).slice(0, 30)}"`).join(", ");
     return {
       rung: "replayed_clean", index: 4, owner: "recipe",
-      reason: `ran clean, but the review screen disagrees with the project on ${mismatches.length} field(s): ${named} — DO NOT SUBMIT without checking`,
+      reason: `ran clean, but the review screen disagrees with the project on ${mismatches.length} field(s): ${named} — DO NOT SUBMIT without checking${personOnlyTail(personOnly)}`,
     };
   }
 
