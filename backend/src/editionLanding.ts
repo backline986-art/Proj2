@@ -210,8 +210,11 @@ const UNTIL_WORD = /\b(?:until|till|through|thru)\b/gi;
  */
 const AFFIRMS = /\b(?:hereby\s+)?adopt(?:s|ed)\b|\benforces\b|\b(?:is|are|was|were|been|being|currently)\s+enforced\b|\bin\s+(?:effect|force)\b|\bbecame\s+effective\b|\btook\s+effect\b|\b(?:is|are)\s+(?:now\s+)?(?:effective|applicable|in\s+use)\b|\bapplies\b|\bgoverns\b|\b(?:shall|must)\s+(?:comply|conform|meet|be\s+(?:designed|installed|constructed|built|in\s+accordance))\b|\bsupersed(?:es|ing)\s+(?:all\s+|any\s+)?(?:prior|previous|earlier|older|former)\s+(?:editions?|versions?|codes?|adoptions?)\b/gi;
 /** Anywhere in the sentence that names the edition, wording that takes an affirmation back or makes it
- *  conditional. Over-refusal is the safe side: such a sentence lands seeded for a person to read. */
-const SENTENCE_UNDONE = /\b(?:not|never|nor|neither)\b|n['’]t\b|\bno\b(?!\.?\s*\d)|\bfail(?:s|ed|ure)?\b|\b(?:if|unless|once|whether|should|upon|when|whenever|provided\s+that|providing\s+that|subject\s+to|contingent|conditional\w*|conditioned)\b/i;
+ *  conditional. Over-refusal is the safe side: such a sentence lands seeded for a person to read.
+ *  #594 review round 4 adds three more: a date not yet set ("effective date to be determined", TBD,
+ *  TBA), a scope limit ("for commercial projects only", solely, limited to), and someone else's
+ *  adoption ("in effect in neighbouring / surrounding / other jurisdictions, cities or counties"). */
+const SENTENCE_UNDONE = /\b(?:not|never|nor|neither)\b|n['’]t\b|\bno\b(?!\.?\s*\d)|\bfail(?:s|ed|ure)?\b|\b(?:if|unless|once|whether|should|upon|when|whenever|provided\s+that|providing\s+that|subject\s+to|contingent|conditional\w*|conditioned)\b|\bto\s+be\s+(?:determined|announced|decided|confirmed|set)\b|\bTB[ADC]\b|\b(?:only|solely|exclusively|limited\s+to|restricted\s+to)\b|\b(?:neighbou?ring|surrounding|nearby|adjacent|adjoining|other|another)\s+(?:\w+\s+)?(?:jurisdictions?|cit(?:y|ies)|count(?:y|ies)|municipalit(?:y|ies)|towns?|townships?|villages?|boroughs?|communities|community|states?|parishes|parish)\b/i;
 /** "not effective until <date>": blanked only when that date is the edition's recorded effective date. */
 const NOT_UNTIL = /\bnot\s+(?:be\s+)?(?:effective|in\s+(?:effect|force)|enforced)\s+(?:until|before)\b/gi;
 /** "effective <full date>": affirming wording when the date is stated right after it. */

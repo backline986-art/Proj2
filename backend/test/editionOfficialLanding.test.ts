@@ -77,6 +77,14 @@ const reasonsOf = (e: Editions, edition: string) => (e.seeded.find((s) => s.edit
 
 // The busbar fixture (citePolicyS2Live): a load-side job whose own sheets state every input.
 const BUSBAR = "city.elec.sizing-busbar-120";
+// #645 ships the busbar row as warn only (measured false). This suite pins that an OFFICIAL edition lets
+// a hold-eligible row hold and a seeded one never does, so, as citePolicyS2Live does, it raises the
+// busbar back to hold in THIS process's loaded table (no production seam).
+{
+  const row = policy.loadPolicyTable().rows.find((r) => r.id === BUSBAR);
+  if (!row) throw new Error(`no policy row ${BUSBAR}`);
+  row.defaultSeverity = "hold";
+}
 const SHEETS = "ELECTRICAL ONE-LINE. BUS RATING: 200A. MAIN BREAKER: 200A. INVERTER MAXIMUM CONTINUOUS OUTPUT CURRENT: 48 A. PV BREAKER 60A.";
 function busbarFinding(ahj: string): ReviewerFinding | undefined {
   const id = fx.newProject({ state: "ZZ", ahj, city: ahj, invModel: "AC-7600-ZZ", invQty: "1", invOutputW: "48", pvBreaker: "60", busRating: "200", mainBreaker: "200" } as never);

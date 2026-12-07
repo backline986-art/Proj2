@@ -18,6 +18,9 @@
 //   (F32..F41) MUST-EXCLUDE: affirming wording with a condition before it, a negation after it, or a
 //             question ("If approved by voters, the City adopts...", "...the City adopts the 2023 NEC
 //             failed.", "in effect in Portland, not in Harrowgate", "Has the City adopted...?").
+//   (F42..F51) MUST-EXCLUDE (review round 4): an effective date to be determined / TBD / to be
+//             announced, a scope limit (only, solely, limited to), and someone else's adoption
+//             (neighbouring / neighboring / surrounding / other jurisdictions, cities or counties).
 //   (P1..P5)  MUST-EXCLUDE, page around the quote: a negating sentence, a "Draft Ordinance" label, a
 //             "PROPOSED CODE CHANGES." heading sentence, a heading line above, a status cell after.
 //   (A1..A8)  MUST-PASS: enforces, currently adopted, became effective, adopted effective <date>,
@@ -103,6 +106,21 @@ const TAKEN_BACK = [
   "Should the state act, the City adopts the 2023 NEC.",
 ];
 TAKEN_BACK.forEach((q, i) => check(`(F${i + 32}) MUST-EXCLUDE: ${JSON.stringify(q)}`, () => seeded(landQuote(q))));
+
+// #594 review round 4 (Helm, 2026-12-06): a date not yet set, a scope limit, and someone else's adoption.
+const NOT_SET_LIMITED_ELSEWHERE = [
+  "The state adopted the 2023 NEC with an effective date to be determined.",
+  "The state adopted the 2023 NEC, effective date TBD.",
+  "The 2023 NEC is adopted, with the effective date to be announced.",
+  "The 2023 NEC is in effect for commercial projects only.",
+  "The 2023 NEC applies solely to new commercial construction.",
+  "The 2023 NEC is adopted for use limited to commercial projects.",
+  "The 2023 NEC is in effect in neighbouring jurisdictions.",
+  "The 2023 NEC is in effect in neighboring cities.",
+  "Surrounding counties have adopted the 2023 NEC.",
+  "The 2023 NEC is enforced in other jurisdictions in the region.",
+];
+NOT_SET_LIMITED_ELSEWHERE.forEach((q, i) => check(`(F${i + 42}) MUST-EXCLUDE: ${JSON.stringify(q)}`, () => seeded(landQuote(q))));
 
 // ── (P) the page around the quote says it is not in force: seeded ──────────────────────────────────
 check("(P1) MUST-EXCLUDE: page \"Council has not yet decided whether the City adopts the 2023 NEC.\", quote its tail", () => {
