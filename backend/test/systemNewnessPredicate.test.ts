@@ -1,0 +1,130 @@
+// NEW VS EXISTING SYSTEM IS THE JOB'S ANSWER, READ FROM THE OPTIONS (#379) — the shared predicate,
+// vocabulary and mapping (shared/src/perJobQuestions.ts + systemNewnessVocabulary.ts).
+//
+// A learn on one job froze "Change to an existing … system" into an "Application Type" select of a
+// shared recipe; a new-system job replayed it and the portal refused (a change must be filed on the
+// original record). The label carries no signal — only the options do. Pinned here:
+//   MUST-PASS  P1 select options, P2 radio group read from its section, P3/P4 an old literal with no
+//              options, P6 ambiguous options give no answer, the job's answer (NEW only from a person,
+//              EXISTING from evidence, a conflict named), check steps read as a choice for every key.
+//   MUST-EXCLUDE  E1 a terms checkbox, E2 a program list and a constant, E3 a building work type with
+//              bare "New" / "Addition" / "Alteration", E4 options with no vocabulary, E6 storage /
+//              export labels keep their own rules.
+// Browser-free, no DB. Run: npx tsx backend/test/systemNewnessPredicate.test.ts
+import {
+  SYSTEM_NEWNESS_KEY, jobSystemNewness, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence,
+  samePerJobAnswer, systemNewnessOfAnswer, systemNewnessOfOption, systemNewnessOptionFor, asksAPersonForThisJob,
+  perJobPortalQuestionOfField,
+} from "../../shared/src/perJobQuestions";
+
+let failures = 0;
+let total = 0;
+const check = (label: string, ok: boolean, detail = ""): void => {
+  total++;
+  if (ok) console.log(`  ok   - ${label}`);
+  else { failures++; console.error(`  FAIL - ${label}${detail ? `\n         ${detail}` : ""}`); }
+};
+const keyOf = (text: string, ev: Parameters<typeof perJobAnswerKeyFor>[1]) => perJobAnswerKeyFor(text, ev);
+
+const P1 = ["-- Select --", "New system", "Change to an existing system"];
+const P2 = ["New installation", "Addition to existing system"];
+const P6 = ["New system", "Addition to existing system", "Addition of storage only to an existing system"];
+
+// ── the vocabulary ──────────────────────────────────────────────────────────
+check("vocabulary: 'New system' speaks NEW, 'Change to an existing system' speaks EXISTING",
+  systemNewnessOfOption("New system") === "new" && systemNewnessOfOption("Change to an existing system") === "existing");
+check("vocabulary: 'New installation' NEW, 'Addition to existing system' EXISTING, 'Modification to existing PV' EXISTING",
+  systemNewnessOfOption("New installation") === "new" && systemNewnessOfOption("Addition to existing system") === "existing"
+  && systemNewnessOfOption("Modification to existing PV") === "existing");
+check("E3 vocabulary: bare 'New' / 'Addition' / 'Alteration' / 'Existing building area' / 'Existing service' speak nothing",
+  ["New", "Addition", "Alteration", "Existing building area", "Existing service", "Existing panel"].every((o) => systemNewnessOfOption(o) === null));
+check("E2 vocabulary: a program choice ('Net Metering', 'Rebates') speaks nothing",
+  systemNewnessOfOption("Net Metering") === null && systemNewnessOfOption("Rebates") === null);
+
+// ── the predicate ───────────────────────────────────────────────────────────
+check("P1 a select labelled 'Application Type' with New / Change options is the key",
+  keyOf("Application Type", { control: "select", options: P1 }) === SYSTEM_NEWNESS_KEY);
+check("P1 ...and its recorded answer on the select (options known) keeps it the key",
+  keyOf("Application Type", { control: "select", answer: "Change to an existing system", options: P1 }) === SYSTEM_NEWNESS_KEY);
+const radioStep = {
+  action: "check", selector: { css: "#addExisting", label: "Addition to existing system" }, note: "Addition to existing system",
+  fingerprint: { section: "Is this a new installation or an addition to an existing system?" },
+};
+check("P2/P4 a check step is a choice, its question read from its section",
+  perJobQuestionText(radioStep) === "Is this a new installation or an addition to an existing system?"
+  && perJobStepEvidence(radioStep).control === "choice" && perJobStepEvidence(radioStep).answer === "Addition to existing system");
+check("P4 an old radio literal (no options) is the key by its recorded option",
+  keyOf(perJobQuestionText(radioStep), perJobStepEvidence(radioStep)) === SYSTEM_NEWNESS_KEY);
+check("P2 a learn radio group (options = the sibling labels) is the key",
+  keyOf("Is this a new installation or an addition to an existing system?", { control: "choice", options: P2 }) === SYSTEM_NEWNESS_KEY);
+const oldSelect = { action: "select", selector: { css: "#apptype", label: "Application Type" }, note: "Application Type", value: "Change to an existing system" };
+check("P3 an old select literal (no options) is the key by its recorded answer",
+  keyOf(perJobQuestionText(oldSelect), perJobStepEvidence(oldSelect)) === SYSTEM_NEWNESS_KEY);
+check("P6 an ambiguous option list is still the question (it offers both sides)",
+  keyOf("Application Type", { control: "select", options: P6 }) === SYSTEM_NEWNESS_KEY);
+check("a text box is never this key, whatever it holds",
+  keyOf("Application Type", { control: "text", answer: "New system" }) === null);
+
+check("E1 an 'I agree to the terms and conditions' checkbox (no section) is no per-job key",
+  keyOf(perJobQuestionText({ action: "check", selector: { label: "I agree to the terms and conditions" } }),
+    perJobStepEvidence({ action: "check", selector: { label: "I agree to the terms and conditions" } })) === null);
+check("E2 the program choice the recipe is FOR stays literal",
+  keyOf("Program", { control: "select", answer: "Net Metering", options: ["Net Metering", "Rebates"] }) === null
+  && keyOf("Program", { control: "select", answer: "Net Metering" }) === null);
+check("E2 a constant ('Customer Type = Residential') stays literal",
+  keyOf("Customer Type", { control: "select", answer: "Residential", options: ["Commercial", "Residential"] }) === null);
+check("E3 a permit 'Type of Work' select with bare New / Addition / Alteration is not this key (by options or by recorded 'New')",
+  keyOf("Type of Work", { control: "select", options: ["New", "Addition", "Alteration"] }) === null
+  && keyOf("Type of Work", { control: "select", answer: "New" }) === null);
+check("E4 options with no existing-system vocabulary leave the control untouched",
+  keyOf("Project includes any of the following", { control: "select", answer: "Not Applicable", options: ["Not Applicable", "Pool", "Spa"] }) === null);
+check("E4 options that speak only ONE side are not the question",
+  keyOf("Program", { control: "select", options: ["New Net Metering application", "Rebates"] }) === null);
+check("E6 a storage label keeps its own rule, never this key (options speak the vocabulary)",
+  keyOf("Energy storage", { control: "select", options: ["New battery system", "Battery added to existing system"] }) === null);
+check("E6 an export-limiting label keeps its own rule",
+  keyOf("Export limiting", { control: "select", options: ["New system", "Existing system"] }) === null);
+check("existing keys unchanged: ownership select still binds ownershipModel",
+  keyOf("Will the System be Customer-Owned or Third-Party Owned?", { control: "select", answer: "Customer-Owned" }) === "ownershipModel");
+check("radio support holds for every key: an ownership radio read with its section binds ownershipModel",
+  keyOf(perJobQuestionText({ action: "check", selector: { label: "Customer-Owned" }, fingerprint: { section: "Will the System be Customer-Owned or Third-Party Owned?" } }),
+    perJobStepEvidence({ action: "check", selector: { label: "Customer-Owned" } })) === "ownershipModel");
+
+// ── the job's answer ────────────────────────────────────────────────────────
+const unknown = jobSystemNewness({});
+check("NEW is never inferred from missing evidence (no answer, no evidence = unknown)", unknown.side === null && unknown.value === "");
+check("hasExistingSystem 'No' (or blank) is not a NEW answer", jobSystemNewness({ hasExistingSystem: "No" }).side === null);
+const ev = jobSystemNewness({ hasExistingSystem: "Yes" });
+check("affirmative evidence answers EXISTING", ev.side === "existing" && systemNewnessOfAnswer(ev.value) === "existing");
+const person = jobSystemNewness({ personAnswer: "New system" });
+check("a person's NEW answer answers NEW, in their own words", person.side === "new" && person.value === "New system");
+const clash = jobSystemNewness({ personAnswer: "New installation", hasExistingSystem: "Yes" });
+check("P7 a person's NEW beside existing evidence is a named conflict: unknown",
+  clash.side === null && clash.value === "" && /existing system/i.test(clash.conflict));
+check("a person's EXISTING with existing evidence agrees", jobSystemNewness({ personAnswer: "Existing", hasExistingSystem: "Yes" }).side === "existing");
+
+// ── the one mapping ─────────────────────────────────────────────────────────
+check("P1 NEW maps to 'New system', EXISTING to 'Change to an existing system'",
+  systemNewnessOptionFor("New system", P1) === "New system" && systemNewnessOptionFor("Existing system", P1) === "Change to an existing system");
+check("P2 NEW maps to 'New installation', EXISTING to 'Addition to existing system'",
+  systemNewnessOptionFor("New", P2) === "New installation" && systemNewnessOptionFor("Existing system", P2) === "Addition to existing system");
+check("an answer equal to one offered option's text picks that option",
+  systemNewnessOptionFor("Addition of storage only to an existing system", P6) === "Addition of storage only to an existing system");
+check("P6 EXISTING on an ambiguous list gives no answer (never a pick by position)", systemNewnessOptionFor("Existing system", P6) === null);
+check("an unknown answer gives no answer", systemNewnessOptionFor("", P1) === null && systemNewnessOptionFor("maybe", P1) === null);
+check("no option speaking the side gives no answer", systemNewnessOptionFor("New", ["Change to an existing system"]) === null);
+
+// ── same answer (the #330 stamp hand-off, P8) ───────────────────────────────
+check("P8 the recorded 'Change to an existing system' and the job's 'Existing system' are the same answer",
+  samePerJobAnswer(SYSTEM_NEWNESS_KEY, "Change to an existing system", "Existing system"));
+check("P8 ...and a NEW job's answer is a different one", !samePerJobAnswer(SYSTEM_NEWNESS_KEY, "Change to an existing system", "New system"));
+check("P8 an unknown job answer is never the same", !samePerJobAnswer(SYSTEM_NEWNESS_KEY, "Change to an existing system", ""));
+
+// ── a person is asked it ────────────────────────────────────────────────────
+check("the key is asked of a person (no standing answer)", asksAPersonForThisJob(SYSTEM_NEWNESS_KEY));
+const q = perJobPortalQuestionOfField({ label: "Application Type", fieldType: "select", options: P1 });
+check("P5 a learn field becomes a portal question for a person, in the portal's words and options",
+  q?.key === SYSTEM_NEWNESS_KEY && q.options.join("|") === "New system|Change to an existing system", JSON.stringify(q));
+
+console.log(`\n${total - failures}/${total} new-vs-existing predicate checks passed.`);
+if (failures) process.exit(1);

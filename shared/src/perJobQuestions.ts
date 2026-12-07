@@ -31,7 +31,16 @@
 // columns — are the ones whose recorded answer is always one job's, and whose portal wording the
 // resolver already renders ("Customer-Owned", "Behind the Meter", "Yes").
 //
-// Pure: no imports, so backend (bank, binders, planner, staging) and portal-bot can share it.
+// NEW VS EXISTING SYSTEM (#379) is the one person-answered key read from the OPTIONS rather than the
+// label: "Application Type" says nothing, "New system" / "Change to an existing system" says it all.
+// Its words are data (systemNewnessVocabulary.ts); the predicate, the job's answer and the one mapping
+// onto a control's options are below, read by every door like the rest of this file.
+//
+// Pure: imports only the vocabulary data, so backend (bank, binders, planner, staging) and portal-bot
+// can share it.
+
+import { systemNewnessOfOption, type SystemNewness } from "./systemNewnessVocabulary";
+export { systemNewnessOfOption, SYSTEM_NEWNESS_VOCABULARY, type SystemNewness } from "./systemNewnessVocabulary";
 
 export interface PerJobQuestionRule {
   id: string;
@@ -87,7 +96,7 @@ export const PER_JOB_QUESTION_RULES: PerJobQuestionRule[] = [
 
 /** The per-job keys ONLY A PERSON answers (intake / the portal-questions panel — never a document):
  *  the v17 answer columns. The binders and the stage gate act on these keys only. */
-export const PER_JOB_ANSWER_KEYS = ["ownershipModel", "systemConfiguration", "disconnectWithin10ft"] as const;
+export const PER_JOB_ANSWER_KEYS = ["ownershipModel", "systemConfiguration", "disconnectWithin10ft", "newOrExistingSystem"] as const;
 export type PerJobAnswerKey = typeof PER_JOB_ANSWER_KEYS[number];
 export function isPerJobAnswerKey(key: unknown): key is PerJobAnswerKey {
   return (PER_JOB_ANSWER_KEYS as readonly string[]).includes(String(key ?? ""));
@@ -148,6 +157,9 @@ const ANSWER_VOCABULARY: Record<PerJobAnswerKey, RegExp> = {
   ownershipModel: /^(?:(?:customer|host|homeowner|home owner|owner|self|utility customer) owned|third party(?: owned)?|third party (?:lease|ppa)|(?:lease|leased|ppa|power purchase(?: agreement)?|purchase|purchased|cash|loan|financed))$/,
   systemConfiguration: /^(?:behind the meter|community solar|stand ?alone)$/,
   disconnectWithin10ft: /^(?:yes|no|y|n|true|false)$/,
+  // Never reached through a label rule (no rule binds it): the key is read from the options and the
+  // recorded answer by systemNewnessKeyFor below. Its own canonical answers, for completeness.
+  newOrExistingSystem: /^(?:new|existing)(?: system)?$/,
 };
 const vocabNorm = (s: string): string => String(s ?? "").toLowerCase().replace(/[\s_\-–—/]+/g, " ").replace(/[.:]+$/, "").trim();
 /** A dropdown's placeholder ("-- Select --", "Please choose…") is not an answer. */
@@ -159,8 +171,14 @@ export function perJobRuleFor(text: string): PerJobQuestionRule | null {
   return PER_JOB_QUESTION_RULES.find((r) => r.re.test(t)) ?? null;
 }
 
-/** The text a recorded step's question is read from — the same string at every door. */
-export function perJobQuestionText(step: { selector?: { label?: string } | null; note?: string | null }): string {
+/** The text a recorded step's question is read from — the same string at every door.
+ *
+ *  A RADIO OPTION'S QUESTION LIVES IN ITS SECTION (#379, the batteryQuestionTextOfStep precedent): a
+ *  `check` step's label and note are the option it ticked ("Addition to existing system"), so its
+ *  question is the group's section ("Is this a new installation or an addition to an existing
+ *  system?"). A check with no section asks nothing this file can read (a terms box). */
+export function perJobQuestionText(step: { action?: string | null; selector?: { label?: string } | null; note?: string | null; fingerprint?: { section?: string } | null }): string {
+  if (step.action === "check") return String(step.fingerprint?.section ?? "").replace(/\s+/g, " ").trim();
   return `${step.selector?.label ?? ""} ${step.note ?? ""}`.trim();
 }
 
@@ -171,10 +189,12 @@ export function perJobQuestionText(step: { selector?: { label?: string } | null;
  */
 export type PerJobControl = "select" | "choice" | "text";
 
-/** A recorded step's control: a `select` step is a dropdown, a `fill` step a text box. */
+/** A recorded step's control: a `select` step is a dropdown, a `fill` step a text box, a `check` step
+ *  one option of a choice group (#379 — read with its section, perJobQuestionText). */
 export function perJobControlOfStep(step: { action?: string | null }): PerJobControl | null {
   if (step.action === "select") return "select";
   if (step.action === "fill") return "text";
+  if (step.action === "check") return "choice";
   return null;
 }
 
@@ -191,11 +211,12 @@ export function perJobControlOfField(field: { fieldType?: string | null; options
 
 /** The evidence a RECORDED step carries (its control, its frozen answer, and the option list a
  *  recorder stored beside it, when it did) — the save-time and replay binders read the same. */
-export function perJobStepEvidence(step: { action?: string | null; value?: string | null }): PerJobEvidence {
+export function perJobStepEvidence(step: { action?: string | null; value?: string | null; selector?: { label?: string } | null; note?: string | null }): PerJobEvidence {
   const raw = (step as { options?: unknown }).options;
   return {
     control: perJobControlOfStep(step),
-    answer: String(step.value ?? ""),
+    // A ticked radio's answer is the option it ticked (its label), never a value.
+    answer: step.action === "check" ? String(step.selector?.label || step.note || "") : String(step.value ?? ""),
     options: Array.isArray(raw) ? raw.map((o) => String(o ?? "")) : null,
   };
 }
@@ -229,7 +250,10 @@ const NOT_THE_OWNERSHIP_MODEL = /\bnames?\b|\baddress\b|\bphone\b|\be-?mail\b|\b
  */
 export function perJobAnswerKeyFor(text: string, evidence: PerJobEvidence): PerJobAnswerKey | null {
   const rule = perJobRuleFor(text);
-  if (!rule || !isPerJobAnswerKey(rule.binding)) return null;
+  // No label rule at all: the one question read from its options instead (#379). A label that matches
+  // ANY per-job rule keeps that rule's answer — storage, export, ownership... are never this key.
+  if (!rule) return systemNewnessKeyFor(text, evidence);
+  if (!isPerJobAnswerKey(rule.binding)) return null;
   const key = rule.binding;
   const control = evidence?.control ?? null;
   if (!control) return null;
@@ -245,6 +269,99 @@ export function perJobAnswerKeyFor(text: string, evidence: PerJobEvidence): PerJ
   const options = (evidence.options ?? []).map((o) => String(o ?? "").trim()).filter((o) => o && !PLACEHOLDER_OPTION.test(o));
   if (options.length && !options.some((o) => vocab.test(vocabNorm(o)))) return null;
   return key;
+}
+
+// ---------------------------------------------------------------------------
+// NEW VS EXISTING SYSTEM (#379) — the predicate, the job's answer, the one mapping.
+// ---------------------------------------------------------------------------
+
+/** The person-answered key for "is this application for a new system or a change to an existing one". */
+export const SYSTEM_NEWNESS_KEY = "newOrExistingSystem" as const;
+/** The replay map's companion key naming why the job's answer is unknown when two sources disagree
+ *  (a person's NEW against affirmative existing-system evidence). Never a bindable value. */
+export const SYSTEM_NEWNESS_CONFLICT_KEY = "newOrExistingSystemConflict" as const;
+/** The answers the key is asked with when the recipe recorded no options (both speak the vocabulary). */
+export const SYSTEM_NEWNESS_CANONICAL_OPTIONS: readonly string[] = Object.freeze(["New system", "Existing system"]);
+
+const cleanedOptions = (options: unknown): string[] =>
+  (Array.isArray(options) ? options : []).map((o) => String(o ?? "").replace(/\s+/g, " ").trim()).filter((o) => o && !PLACEHOLDER_OPTION.test(o));
+
+/**
+ * IS THIS CONTROL THE NEW-VS-EXISTING QUESTION? Read from the control's OPTIONS when it has them (the
+ * options seen at learn, or the live control's at replay): at least one option must speak NEW and at
+ * least one EXISTING — a real question offers both sides, so a program list ("Net Metering" /
+ * "Rebates") or a building work type ("New" / "Addition" / "Alteration") never is. With no options
+ * (an old recipe's literal), the recorded answer itself must speak the vocabulary. Only a dropdown or a
+ * choice group: a text box is never answered by choosing. The caller has already found that no label
+ * rule claims the text (perJobAnswerKeyFor).
+ */
+function systemNewnessKeyFor(_text: string, evidence: PerJobEvidence): PerJobAnswerKey | null {
+  const control = evidence?.control ?? null;
+  if (control !== "select" && control !== "choice") return null;
+  const options = cleanedOptions(evidence.options);
+  if (options.length) {
+    const sides = new Set(options.map(systemNewnessOfOption));
+    return sides.has("new") && sides.has("existing") ? SYSTEM_NEWNESS_KEY : null;
+  }
+  return systemNewnessOfOption(evidence.answer) ? SYSTEM_NEWNESS_KEY : null;
+}
+
+/** Which side a stored answer for the key says: the key's own words ("New", "Existing", "New system",
+ *  "Existing system"), or a portal option a person chose that speaks the vocabulary. null = unknown. */
+export function systemNewnessOfAnswer(value: unknown): SystemNewness | null {
+  const t = String(value ?? "").replace(/\s+/g, " ").trim();
+  if (/^new$/i.test(t)) return "new";
+  if (/^existing$/i.test(t)) return "existing";
+  return systemNewnessOfOption(t);
+}
+
+/**
+ * THE JOB'S ANSWER. EXISTING when the job carries affirmative existing-system evidence (hasExistingSystem
+ * "Yes" — that key keeps its "Yes"-or-blank meaning for every reader). NEW only from a person's explicit
+ * answer, never from missing evidence. A person's NEW beside affirmative existing evidence is a conflict:
+ * the answer is unknown and the conflict is named.
+ * `value` is what the replay map carries under SYSTEM_NEWNESS_KEY: the person's own words when they
+ * answered (a portal option they chose), else "Existing system" from the evidence, else "".
+ */
+export function jobSystemNewness(input: { personAnswer?: unknown; hasExistingSystem?: unknown }): { side: SystemNewness | null; value: string; conflict: string } {
+  const person = String(input.personAnswer ?? "").replace(/\s+/g, " ").trim();
+  const personSide = systemNewnessOfAnswer(person);
+  const evidence = /^(?:yes|true|y)$/i.test(String(input.hasExistingSystem ?? "").trim());
+  if (personSide === "new" && evidence) {
+    return { side: null, value: "", conflict: `a person answered "${person.slice(0, 60)}" (a new system), but the job carries evidence of an existing system on site (hasExistingSystem = Yes)` };
+  }
+  if (personSide) return { side: personSide, value: person, conflict: "" };
+  if (evidence) return { side: "existing", value: "Existing system", conflict: "" };
+  return { side: null, value: "", conflict: "" };
+}
+
+/**
+ * THE ONE MAPPING of the job's answer onto a control's options (the batteryDeclarationAnswer
+ * precedent). An answer equal to one offered option's text picks that option; otherwise exactly one
+ * option must speak the answer's side. None, several, or an unknown answer gives null — never a pick by
+ * position.
+ */
+export function systemNewnessOptionFor(value: unknown, options: unknown): string | null {
+  const side = systemNewnessOfAnswer(value);
+  if (!side) return null;
+  const offered = cleanedOptions(options);
+  const want = vocabNorm(String(value ?? ""));
+  const exact = offered.filter((o) => vocabNorm(o) === want);
+  if (exact.length === 1) return exact[0];
+  const speaking = offered.filter((o) => systemNewnessOfOption(o) === side);
+  return speaking.length === 1 ? speaking[0] : null;
+}
+
+/** DO TWO ANSWERS TO A PER-JOB KEY SAY THE SAME THING? For the new-vs-existing key, the same side;
+ *  for the others, the same words (separators and case ignored). An unknown on either side is not the
+ *  same. The replay binder reads it to tell a rebind that changed the answer (#379 P8). */
+export function samePerJobAnswer(key: string, a: unknown, b: unknown): boolean {
+  if (key === SYSTEM_NEWNESS_KEY) {
+    const sa = systemNewnessOfAnswer(a);
+    return !!sa && sa === systemNewnessOfAnswer(b);
+  }
+  const na = vocabNorm(String(a ?? ""));
+  return !!na && na === vocabNorm(String(b ?? ""));
 }
 
 // ---------------------------------------------------------------------------
