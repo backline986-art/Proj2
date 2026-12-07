@@ -109,7 +109,9 @@ check("...so the portal has nothing left to complain about",
 // project data. Refusing is right; the bug was that nothing took its place. The utility
 // was told there is a Tesla battery and never told how big it is: a required kWh field
 // left empty, which suspends an interconnection application rather than rejecting it.
-const yes = await run({ hasBattery: "Yes", essKwh: "27" });
+// The job's own battery make is on file (#391): a recorded make plays only when it IS this job's —
+// the learn roof's make is never filed for another job's battery.
+const yes = await run({ hasBattery: "Yes", essKwh: "27", batteryMake: "Tesla" });
 console.log(`   with battery -> Energy Storage=${JSON.stringify(yes.ess)} capacity=${JSON.stringify(yes.cap)} make=${JSON.stringify(yes.make)}`);
 
 check("A REAL BATTERY still files its declaration and its specs",
