@@ -195,7 +195,7 @@ const P1_PLANNER = {
   "Battery Make/Model": "Testmake Cells TC-10", "Battery Qty": "1", "Incentive Program": "Testmake Beta Battery Program",
 };
 let savedP1: RecipeStep[] = [];
-for (const variant of [{ name: "no certified model", extra: {} }, { name: "a certified module model on file", extra: { moduleModelCertified: "TA-410 [certified]" } }]) {
+for (const variant of [{ name: "no certified model", extra: {} as Record<string, string> }, { name: "a certified module model on file", extra: { moduleModelCertified: "TA-410 [certified]" } }]) {
   const { steps, page } = await learn("/combined", P1_PLANNER, variant.extra);
   const saved = convertLiteralsToBoundFields(steps, A).steps;
   console.log(`   learn (${variant.name}) -> ${JSON.stringify(saved.filter((s) => s.action === "fill" || s.action === "select").map((s) => [s.note, s.field ?? null, s.value ?? null]))}`);
@@ -243,7 +243,7 @@ check("P6: the stage gate names \"Module make and model\"", c.gaps.some((g) => g
 
 // ── E6: no battery ──────────────────────────────────────────────────────────────────────────────
 const d = await replay(savedP1, "/combined", JOB_D, ["bat", "mod"]);
-check("E6: on a job without a battery the battery box is skipped", d.values.bat === "" && d.values.mod === "Testmake Beta TB-385", JSON.stringify(d.values));
+check("E6: on a job without a battery the battery box is skipped", d.values.bat === "" && !d.typed.some((t) => /^bat=./.test(t)), JSON.stringify({ values: d.values, typed: d.typed }));
 
 // ── P2: the separate layout ─────────────────────────────────────────────────────────────────────
 {

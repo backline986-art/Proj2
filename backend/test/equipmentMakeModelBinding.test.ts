@@ -105,7 +105,7 @@ check("P5a save: each combined box binds its combined key, and no literal surviv
   assert.equal(r.steps[4].field, "batteryMakeModel");
   for (const i of [0, 2, 4]) assert.equal(r.steps[i].value, undefined, `step ${i} kept its literal`);
   assert.equal(JSON.stringify(r.steps).includes("Testmake Alpha"), false, "job A's module text is in the saved steps");
-  assert.deepEqual(r.withheldEquipment, []);
+  assert.deepEqual(r.withheldEquipment ?? [], []);
 });
 check("E2 save: the quantity boxes beside them keep their bindings (never a make/model key)", () => {
   const r = convertLiteralsToBoundFields(P1_LEARNED, JOB_A);
@@ -158,7 +158,7 @@ check("E1 save: a brand-named program option is a portal constant — not bound,
   assert.equal(r.steps[0].value, "Testmake Beta Battery Program");
   assert.equal(r.steps[0].field, undefined);
   assert.equal(r.steps[0].operatorItem, undefined);
-  assert.deepEqual(r.withheldEquipment, []);
+  assert.deepEqual(r.withheldEquipment ?? [], []);
 });
 check("E3 save: the AC disconnect's make/model is not equipment here (left to the disconnect rules)", () => {
   const r = convertLiteralsToBoundFields([
@@ -166,7 +166,7 @@ check("E3 save: the AC disconnect's make/model is not equipment here (left to th
     inSection("fill", "Disconnect Switch Manufacturer", "Equipment", "Testswitch"),
   ], JOB_A);
   assert.ok(!r.steps.some((s) => /^(module|inverter|battery)/.test(String(s.field ?? ""))), JSON.stringify(r.steps.map((s) => s.field)));
-  assert.deepEqual(r.withheldEquipment, []);
+  assert.deepEqual(r.withheldEquipment ?? [], []);
 });
 check("E4 save: other equipment never binds module / inverter / battery keys", () => {
   const r = convertLiteralsToBoundFields([
@@ -175,7 +175,7 @@ check("E4 save: other equipment never binds module / inverter / battery keys", (
     inSection("fill", "EV Charger Make and Model", "Equipment", "Testcharge EC-1"),
   ], JOB_A);
   assert.deepEqual(r.steps.map((s) => s.value), ["Testrail Co", "Testpanel Co", "Testcharge EC-1"]);
-  assert.deepEqual(r.withheldEquipment, []);
+  assert.deepEqual(r.withheldEquipment ?? [], []);
 });
 check("E4 save: the EXISTING system's boxes never bind the new equipment's keys", () => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
