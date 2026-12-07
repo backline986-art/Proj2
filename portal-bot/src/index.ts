@@ -513,6 +513,21 @@ export async function armSubmitCapture(
   } catch { /* watching is best-effort — a run must never fail because of it */ }
 }
 
+/**
+ * #282 — A WINDOW LEFT OPEN AT A FAILED STEP IS WATCHED FOR THE PERSON'S SUBMIT TOO. The person's fixes
+ * are reported (armFixCaptureAfterFailure), and — on the same page binding — their submit is read off
+ * the page it led to, exactly as in a window left at review (armSubmitCapture): a person who finishes
+ * the application and files it in that window is recorded whatever the run's stop reason. Hard rule 1
+ * is untouched: the person clicks; this only reads. Best-effort: a run never fails because of it.
+ */
+export async function armFixWindow(adapter: import("./adapter").PortalAdapter, options: StageOptions): Promise<void> {
+  let armed = false;
+  try { armed = (await adapter.armFixCaptureAfterFailure?.()) === true; } catch { /* best-effort */ }
+  // Only on a watch the fix capture armed: its reading of the pages before the submit is what the
+  // completion page is judged against. Without it the read would be the loose one, never used here.
+  if (armed) await armSubmitCapture(adapter, options);
+}
+
 export function trackOpenAdapter(userDataDir: string, adapter: import("./adapter").PortalAdapter, owner = ""): void {
   openStagingAdapters.set(userDataDir, adapter);
   openWindowOwners.set(userDataDir, owner);
@@ -632,7 +647,7 @@ async function runAdapter(
   // A headed, guided-manual run (stop at review, no autosubmit) leaves the browser open for
   // the human to submit. Set once we've staged cleanly to review; checked in finally.
   let leaveBrowserOpen = false;
-  // ...and whether that is a FAILED recipe step's window kept for the person's fix (no submit watch).
+  // ...and whether that is a FAILED recipe step's window kept for the person's fix (its submit is watched too, #282).
   let leftOpenForFix = false;
   // #281 — hold this run's portal login first (another run, or a person's open window, signed in
   // with the same login on this platform ends this run's session otherwise). Then re-staging the
@@ -859,9 +874,9 @@ async function runAdapter(
     // is released and the next run can launch.
     if (leftOpenForFix && options.userDataDir) {
       // The person finishes the step the replay could not; their fixes are reported, never merged
-      // here. No submit capture: a run that failed is not a staged filing (they mark it submitted).
+      // here; a submit they make in it is read and reported like one at review (#282).
       trackOpenAdapter(options.userDataDir, adapter, owner);
-      try { await adapter.armFixCaptureAfterFailure?.(); } catch { /* best-effort */ }
+      await armFixWindow(adapter, options);
     } else if (leaveBrowserOpen && options.userDataDir) {
       trackOpenAdapter(options.userDataDir, adapter, owner);
       // WATCH FOR THE OPERATOR'S SUBMIT. This is the window they file in, and the page that
