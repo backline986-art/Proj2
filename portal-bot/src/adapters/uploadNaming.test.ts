@@ -18,6 +18,7 @@
 //   K3 claimUploadName: return the name unchanged                    → C1, C2.
 //   K4 uploadPayloadFor: drop the rules                               → D1.
 //   K5 repository: drop onUploadRenamed / the honoured tiers         → D2.
+//   K6 claimUploadName: return the first claimed name whole          → C3, D1.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -77,6 +78,10 @@ check("(A3) the forms each constraint takes; 'less than N' allows N-1", () => {
   assert.equal(one("No spaces or special characters in file names.")?.noSpaces, true);
   assert.equal(one("File names may be no more than 50 characters long.")?.maxChars, 50);
   assert.equal(one("File names must be less than 35 characters.")?.maxChars, 34);
+  const under = one("Never use the owner name in a file name, and keep it under 40 characters.");
+  assert.equal(under?.maxChars, 39, JSON.stringify(under));
+  assert.equal(under?.noProjectInfo, true);
+  assert.equal(one("Keep file names below 30 characters.")?.maxChars, 29);
   assert.equal(one("Do not include the homeowner's name in the file name.")?.noProjectInfo, true);
   assert.equal(uploadNameRulesFrom(undefined), null);
 });
@@ -111,6 +116,14 @@ check("(C1) two files of one type under 'no project information' get two names, 
   const t2 = claimUploadName(c, "b", applyUploadNameRules("Spec Sheet.pdf", tight), tight);
   assert.ok(t1.length <= 14 && t2.length <= 14 && t1 !== t2, `${t1} | ${t2}`);
 });
+check("(C3) one image claimed as itself and then wrapped as a PDF keeps its base with the form's own extension; a second file stays distinct in both forms", () => {
+  const r = uploadNameRulesFrom(SAVED)!;
+  const claims = new Map<string, string>();
+  assert.equal(claimUploadName(claims, "/f/meter.jpg", applyUploadNameRules("boyd-meter.jpg", r, "meter_photo"), r), "Meter Photo.jpg");
+  assert.equal(claimUploadName(claims, "/f/meter.jpg", applyUploadNameRules("boyd-meter.pdf", r, "meter_photo"), r), "Meter Photo.pdf");
+  assert.equal(claimUploadName(claims, "/f/meter2.jpg", applyUploadNameRules("boyd-meter-2.jpg", r, "meter_photo"), r), "Meter Photo 2.jpg");
+  assert.equal(claimUploadName(claims, "/f/meter2.jpg", applyUploadNameRules("boyd-meter-2.pdf", r, "meter_photo"), r), "Meter Photo 2.pdf");
+});
 check("(C2) two long labels that differ only at the end never collide, even when the tail cannot be kept", () => {
   const r = { maxChars: 20, sources: [] };
   const claims = new Map<string, string>();
@@ -136,8 +149,10 @@ try {
     assert.equal((uploadPayloadFor(small, null).file as { name: string }).name, "terrence-boyd-plan-set.pdf");
     const photo = path.join(dir, `${uuid}-boyd-meter.jpg`);
     fs.writeFileSync(photo, "jpg");
-    const w = uploadPayloadFor(photo, Buffer.from("%PDF"), undefined, naming("meter_photo", photo));
-    assert.equal((w.file as { name: string }).name, "Meter Photo.pdf");
+    const asImage = uploadPayloadFor(photo, null, undefined, naming("meter_photo", photo)).file as { name: string; mimeType: string };
+    assert.deepEqual([asImage.name, asImage.mimeType], ["Meter Photo.jpg", "image/jpeg"]);
+    const w = uploadPayloadFor(photo, Buffer.from("%PDF"), undefined, naming("meter_photo", photo)).file as { name: string; mimeType: string };
+    assert.deepEqual([w.name, w.mimeType], ["Meter Photo.pdf", "application/pdf"], "the wrapped PDF carries .pdf, never the image's name");
     const big = path.join(dir, `${uuid}-boyd-plan-set-big.pdf`);
     fs.writeFileSync(big, Buffer.alloc(INLINE_UPLOAD_LIMIT, 0x25));
     const b = uploadPayloadFor(big, null, undefined, naming("plan_set", big));
@@ -155,6 +170,9 @@ try {
     assert.ok(/uploadNameRules: options\.uploadNameRules \?\? null/.test(idx) && /onUploadRenamed: options\.onUploadRenamed/.test(idx));
     const adapter = fs.readFileSync(path.join(here, "recipeAdapter.ts"), "utf8");
     assert.equal(adapter.split("\n").filter((l) => /uploadPayloadFor\(/.test(l) && /this\.uploadNamingFor\(/.test(l)).length, 3, "all three attach paths claim through the run");
+    assert.ok(/this\.sentUploadNames\.set\(filePath,/.test(adapter), "the name really sent is kept");
+    assert.ok(/fileName = this\.sentUploadNames\.get\(filePath\) \?\? fileName;/.test(adapter), "the owed path checks the list for the name really sent");
+    assert.ok(/const pdfFormName = nameOf\(true\);/.test(adapter), "before the attach, either form already listed counts");
   });
 } finally {
   for (const d of staged) removeUploadStaging(d);

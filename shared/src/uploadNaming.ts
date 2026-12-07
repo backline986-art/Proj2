@@ -63,8 +63,8 @@ export function uploadNameRulesFrom(rules: readonly RuleLike[] | null | undefine
     const t = s(r?.quote) || s(r?.value);
     if (!t) continue;
     let used = false;
-    const n = /(?:limit|maximum|max\.?|no more than|not (?:to )?exceed|up to|at most)[^.;]{0,60}?\b(\d{1,3})\s*(?:characters?|chars?)\b|\b(?:fewer|less) than\s+(\d{1,3})\s*(?:characters?|chars?)\b|\b(\d{1,3})\s*(?:characters?|chars?)\s*(?:or (?:less|fewer)|maximum|max\b|long at most)/i.exec(t);
-    // "less than 35 characters" allows 34 (Helm, #680).
+    const n = /(?:limit|maximum|max\.?|no more than|not (?:to )?exceed|up to|at most)[^.;]{0,60}?\b(\d{1,3})\s*(?:characters?|chars?)\b|\b(?:(?:fewer|less) than|under|below)\s+(\d{1,3})\s*(?:characters?|chars?)\b|\b(\d{1,3})\s*(?:characters?|chars?)\s*(?:or (?:less|fewer)|maximum|max\b|long at most)/i.exec(t);
+    // "less than / under / below 35 characters" allows 34 (Helm, #680).
     const num = n ? (n[2] ? Number(n[2]) - 1 : Number(n[1] ?? n[3])) : NaN;
     if (Number.isFinite(num) && num >= 8 && num <= 255) { out.maxChars = Math.min(out.maxChars ?? Infinity, num); used = true; }
     const clauses = clausesOf(t);
@@ -113,25 +113,28 @@ export function applyUploadNameRules(name: string, rules: UploadNameRules | null
   return `${base}${ext}`;
 }
 
-/** ONE RUN'S NAMES (#680 review): the same file keeps its name across every call; a DIFFERENT file
- *  that would get a name already given gets a counter (" 2", "_3"), still within the length limit, so
- *  no document is ever taken for another ("already listed") and skipped. */
+/** ONE RUN'S NAMES (#680 review): the claim is on a file's BASE name. The same file keeps its base on
+ *  every call and always carries the extension of the form it is sent in (an image wrapped as a PDF is
+ *  "Meter Photo.pdf", never a PDF named ".jpg"); a DIFFERENT file whose base is already given gets a
+ *  counter (" 2", "_3"), within the length limit, so no document is taken for another ("already
+ *  listed") and skipped. */
 export function claimUploadName(claims: Map<string, string>, fileKey: string, name: string, rules: UploadNameRules | null | undefined): string {
+  const ext = extOf(name);
+  const fit = (base: string) => base.slice(0, Math.max(1, (rules?.maxChars ?? 255) - ext.length)).replace(/[\s_-]+$/, "") || base.slice(0, 1);
   const mine = claims.get(fileKey);
-  if (mine) return mine;
+  if (mine) return `${fit(mine)}${ext}`;
+  const base0 = ext ? name.slice(0, name.length - ext.length) : name;
   const taken = new Set([...claims.values()].map((n) => n.toLowerCase()));
-  let out = name;
-  if (taken.has(out.toLowerCase())) {
-    const ext = extOf(name);
-    const base = ext ? name.slice(0, name.length - ext.length) : name;
-    const sep = rules?.noSpaces || !base.includes(" ") ? "_" : " ";
+  let base = base0;
+  if (taken.has(base.toLowerCase())) {
+    const sep = rules?.noSpaces || !base0.includes(" ") ? "_" : " ";
     for (let i = 2; i < 1000; i++) {
       const suffix = `${sep}${i}`;
       const room = (rules?.maxChars ?? 255) - ext.length - suffix.length;
-      const cand = `${base.slice(0, Math.max(1, room)).replace(/[\s_-]+$/, "")}${suffix}${ext}`;
-      if (!taken.has(cand.toLowerCase())) { out = cand; break; }
+      const cand = `${base0.slice(0, Math.max(1, room)).replace(/[\s_-]+$/, "")}${suffix}`;
+      if (!taken.has(cand.toLowerCase())) { base = cand; break; }
     }
   }
-  claims.set(fileKey, out);
-  return out;
+  claims.set(fileKey, base);
+  return `${base}${ext}`;
 }
