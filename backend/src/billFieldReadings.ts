@@ -7,7 +7,7 @@
 // the reviewer said "Meter number missing" — the person was shown NEITHER number and re-read both
 // documents by hand (12-job intake re-run, 2026-12-02).
 //
-// THE STORE. Each distinct reading is kept in its own table (bill_field_readings, migration v103),
+// THE STORE. Each distinct reading is kept in its own table (bill_field_readings, migration v104),
 // with the document it was read on (plan set, utility bill, meter photo) and the sheet. Two readings
 // are "different" the way the bill cross-check compares them (billCrossChecks.billNumberAgreement):
 // account numbers by their digits, meter numbers by letters and digits.

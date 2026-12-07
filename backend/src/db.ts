@@ -4396,7 +4396,7 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
     },
   },
   {
-    // v104 (#423; main holds v103, #430). Helm renumbers at merge if the queue changes — nothing here depends on the number.
+    // v104 (#423; main holds v103, #430). Nothing here depends on the number.
     version: 104,
     name: "bill_field_readings",
     up: (db) => {
