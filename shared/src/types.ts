@@ -6280,6 +6280,13 @@ export interface PermitProcessLookup {
   batteryPermitting?: Array<CitedFact<BatteryPermittingAnswer>>;
   /** The review time a page states ("Allow 10 business days for review"), cited. Display only. */
   reviewTime?: CitedFact<string>;
+  /** HOW THE AGENCY WANTS THE FILES (city how-to pages, 2026-12-07): rules its own pages state about
+   *  the upload itself — file names, file format (unlocked, no digital signatures), the window to
+   *  upload after the invite, an authorization form when the applicant is not the contractor, review
+   *  not starting until a fee is paid, how a resubmittal is named, when an issued permit lapses. Each
+   *  is the page's own sentence, cited (value = the sentence, so a quote names it and an official
+   *  page lands it "official"). Display only: never a filing door, never a blocker by itself. */
+  filingRules?: PermitFilingRule[];
   /** Pages the lookup was REFUSED (a challenge, 401/403/429, a host backed off after a refusal): a
    *  person reads them (lookup-door-fixes, 2026-11-10). Never retried in another style. */
   needsPersonRead?: Array<{ url: string; reason: string }>;
@@ -6294,6 +6301,10 @@ export interface PermitProcessLookup {
   verifiedAt?: string | null;
   verifiedBy?: string | null;
 }
+
+/** What a filing rule is about (permitPlatformCatalog.extractFilingRules). */
+export type PermitFilingRuleKind = "file_naming" | "file_format" | "upload_deadline" | "applicant_authorization" | "fee_before_review" | "resubmittal" | "permit_expiry";
+export type PermitFilingRule = CitedFact<string> & { kind: PermitFilingRuleKind };
 
 /** What LLMProvider.webLookup returns: the model's text and the search evidence around it. */
 export interface WebLookupResult {

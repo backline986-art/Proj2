@@ -5975,6 +5975,17 @@ function trackPrerequisitesHtml(t) {
     <ol style="margin:2px 0 0 18px;padding:0">${steps.map((p) => { const urls = [p.sourceUrl, ...(Array.isArray(p.alsoSourceUrls) ? p.alsoSourceUrls : [])].map(httpUrl).filter(Boolean); return `<li>${esc(p.step)}${urls.length ? ` — ${urls.map((u) => linkifyText(u)).join(", ")}` : ""}</li>`; }).join("")}</ol></div>`;
 }
 
+// HOW THE AGENCY WANTS THE FILES (city how-to pages, 2026-12-07): file names, format, the upload
+// window, an authorization form… — each the agency page's own sentence, cited. Collapsed by default
+// (read before uploading). Untrusted text: esc() everything; URLs only through httpUrl + linkifyText.
+const FILING_RULE_LABEL = { file_naming: "File names", file_format: "File format", upload_deadline: "Upload window", applicant_authorization: "Authorization", fee_before_review: "Fee before review", resubmittal: "Resubmittals", permit_expiry: "Permit lapses" };
+function trackFilingRulesHtml(t) {
+  const rules = Array.isArray(t.filingRules) ? t.filingRules.filter((r) => r && r.rule) : [];
+  if (!rules.length) return "";
+  return `<details class="track-filing-rules" style="margin:0 0 6px;font-size:12px"><summary><strong>How the agency wants the files</strong> <span class="muted">(${rules.length} rule${rules.length === 1 ? "" : "s"} from its own pages)</span></summary>
+    <ul style="margin:2px 0 0 18px;padding:0">${rules.map((r) => { const u = httpUrl(r.sourceUrl); return `<li><span class="muted">${esc(FILING_RULE_LABEL[r.kind] || "Rule")}:</span> ${esc(r.rule)}${u ? ` — ${linkifyText(u)}` : ""}${r.official ? ' <span class="badge badge-info">from the agency\'s site</span>' : ""}</li>`; }).join("")}</ul></details>`;
+}
+
 // BATTERY / ESS (#246): the fire review / separate ESS permit as the AHJ's records on file say it —
 // cited, a cited fire review that never says it covers the battery (hedged), a seeded note
 // (unverified), or "not on file, verify". Present only on a battery job's permit card. A cited
@@ -6534,6 +6545,7 @@ function trackCardHtml(t) {
     ${offToolChannelHtml(t)}
     ${trackChannelHtml(t)}
     ${trackPrerequisitesHtml(t)}
+    ${trackFilingRulesHtml(t)}
     ${trackEssStepHtml(t)}
     <p style="margin:0 0 6px;font-size:12px">→ ${linkifyText(trackNextActionText(t))}</p>
     ${trackPaymentHtml(t)}

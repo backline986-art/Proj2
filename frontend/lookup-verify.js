@@ -104,6 +104,7 @@
     add('Zoning for the unincorporated county', lookup.unincorporatedZoning);
     add('Ground-mount zoning', lookup.groundMountZoning, (v) => (v === 'required' ? 'required' : v === 'not_required' ? 'not required' : str(v)));
     add('Adopted codes', lookup.codes);
+    (Array.isArray(lookup.filingRules) ? lookup.filingRules : []).forEach((f) => add('How the agency wants the files', f));
     return out;
   }
 
