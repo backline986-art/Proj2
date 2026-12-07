@@ -143,6 +143,10 @@ await check("MUST-EXCLUDE (#682 review): a person's submit the replay SAW from i
   assert.ok(auto.some((x) => /a person submitted from the review window/.test(x)), JSON.stringify(auto));
   assert.deepEqual(readings(p, "utility"), free, "the NEM side is not filed");
   await assert.rejects(() => repo.prepareSubmission(db, p, permitTrack(p)), (e: { status?: number }) => e.status === 409);
+  // The sentence's way out still works: the capture form records the person's number on the track.
+  ST.markTrackSubmitted(db, project(p), permitTrack(p), { submittedBy: "Pat Filer", applicationNumber: "BLD-2026-77001" });
+  const captured = ST.trackSubmittedAndTracked(db, p, permitTrack(p));
+  assert.ok(captured?.via === "submitted" && captured.number === "BLD-2026-77001", JSON.stringify(captured));
   const q = fx.newProject();
   await stageAuto(q, reviewWindowReplay("draft"));
   assert.equal(ST.trackFilingOnRecord(db, q, permitTrack(q)), null, "a draft-created click is no filing");

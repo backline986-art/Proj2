@@ -741,12 +741,7 @@ export function trackFilingOnRecord(db: AppDb, projectId: string, track: Submitt
     // A PERSON'S SUBMIT THE RUN SAW (#378 "filed"): read off the run's own report, in any step's data or
     // at the top. Unparseable JSON reads as no report here (json_valid), never as a read error.
     `SELECT '' AS permit_number, '' AS application_number, started_at AS submitted_at, '${HUMAN_REVIEW_WINDOW_VIA}' AS via FROM portal_runs
-      WHERE project_id = ? AND permit_type IN (${ph}) AND json_valid(result_json)
-        AND (json_extract(result_json, '$.humanSubmittedInReviewWindow') = 1
-          OR json_extract(result_json, '$.humanClick.verdict') = 'filed'
-          OR EXISTS (SELECT 1 FROM json_each(result_json, '$.steps') st
-                      WHERE json_extract(st.value, '$.data.humanSubmittedInReviewWindow') = 1
-                         OR json_extract(st.value, '$.data.humanClick.verdict') = 'filed'))
+      WHERE project_id = ? AND permit_type IN (${ph}) AND ${HUMAN_REVIEW_WINDOW_FILED_SQL}
       ORDER BY started_at DESC LIMIT 1`,
     [projectId, ...family],
   ) ?? db.get<Row>(
@@ -760,6 +755,14 @@ export function trackFilingOnRecord(db: AppDb, projectId: string, track: Submitt
 
 /** The via of a person's submit the run saw from its driven review window (#378 "filed", #682 review). */
 export const HUMAN_REVIEW_WINDOW_VIA = "person_in_review_window";
+/** A portal_runs row whose own report says a person's submit from the review window FILED (#378): in any
+ *  step's data or at the top. Unparseable JSON reads as no report (json_valid), never as a read error. */
+const HUMAN_REVIEW_WINDOW_FILED_SQL = `(json_valid(result_json)
+        AND (json_extract(result_json, '$.humanSubmittedInReviewWindow') = 1
+          OR json_extract(result_json, '$.humanClick.verdict') = 'filed'
+          OR EXISTS (SELECT 1 FROM json_each(result_json, '$.steps') st
+                      WHERE json_extract(st.value, '$.data.humanSubmittedInReviewWindow') = 1
+                         OR json_extract(st.value, '$.data.humanClick.verdict') = 'filed')))`;
 
 /** #436 ruling 5 — the filing on record that refuses a Stage of the track, by name. */
 export interface TrackSubmittedEvidence {
@@ -890,7 +893,8 @@ export function sideFiledOnPortal(db: AppDb, projectId: string, side: "ahj" | "u
        SELECT 1 AS hit FROM portal_runs WHERE project_id = ? AND COALESCE(permit_type, '') = ''
           AND (status IN ('submitted', 'submitted_unconfirmed')
             OR json_extract(result_json, '$.finalSubmitClicked') = 1
-            OR json_extract(result_json, '$.finalSubmitClickedByAutomation') = 1)
+            OR json_extract(result_json, '$.finalSubmitClickedByAutomation') = 1
+            OR ${HUMAN_REVIEW_WINDOW_FILED_SQL})
        LIMIT 1`,
       [projectId, projectId]);
     if (untagged) out.add("An untagged filing of this project is on record on the permit side; it is never staged again.");
