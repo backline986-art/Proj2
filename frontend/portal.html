@@ -210,7 +210,7 @@
     .cta svg { flex: none; }
     .back { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-muted); font-size: 13px; font-weight: 600; text-decoration: none; margin-bottom: 18px; }
     .back:hover { color: var(--ink-text); }
-    /* Only the four upload boxes need the wider column; the brand bar and the hero keep one width
+    /* Only the upload boxes need the wider column; the brand bar and the hero keep one width
        on both views, so the mark does not jump between the tracker and the upload page. */
     .band .inner.wide { max-width: 960px; }
     .slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
@@ -560,7 +560,7 @@
         showDead(app, res, token);
       }
     }
-    // ---- SEND A NEW JOB (?view=upload). Four labelled boxes, one multipart POST to
+    // ---- SEND A NEW JOB (?view=upload). Five labelled boxes (the last, Other, sorted as email is), one multipart POST to
     // /api/public/portal/<token>/jobs (backend/src/clientPortalUpload.ts), which runs the files
     // through the same per-job pipeline as an emailed job. The form field name of each file IS its
     // box; the server checks the kind (a plan set must be a PDF) and refuses past the per-link cap.
@@ -579,6 +579,8 @@
         hint: "A recent bill showing the homeowner's name, service address and account." },
       { key: "meter_photo", title: "Meter photo", tag: "Recommended", multi: true, kinds: "PDF or photo",
         hint: "A clear, close photo of the electric meter with its number readable." },
+      { key: "other", title: "Other documents", tag: "Optional", multi: true, kinds: "PDF or photo",
+        hint: "Anything else for this job: spec sheets, an HOA letter, site photos. Not sure which box? Put it here and we'll sort it." },
     ];
     const fmtSize = (n) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
     const isPdf = (f) => /\.pdf$/i.test(f.name) || f.type === "application/pdf";
@@ -665,7 +667,7 @@
         }
         const n = SLOTS.filter((s) => picked[s.key].length).length;
         const hasPlan = picked.plan_set.length > 0;
-        app.querySelector("#sendCount").innerHTML = `${n} of 4 boxes filled<span class="muted">${hasPlan ? "Ready to send. You can add the rest later by sending them again." : "Add the plan set to send the job."}</span>`;
+        app.querySelector("#sendCount").innerHTML = `${n} of ${SLOTS.length} boxes filled<span class="muted">${hasPlan ? "Ready to send. You can add the rest later by sending them again." : "Add the plan set to send the job."}</span>`;
         sendBtn.disabled = !hasPlan;
       };
       const add = (slot, list) => {

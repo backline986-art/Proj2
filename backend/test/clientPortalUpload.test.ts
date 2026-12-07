@@ -1,4 +1,4 @@
-// "SEND A NEW JOB" ON THE CLIENT'S PORTAL PAGE (clientPortalUpload.ts): four labelled boxes, stored
+// "SEND A NEW JOB" ON THE CLIENT'S PORTAL PAGE (clientPortalUpload.ts): five labelled boxes, stored
 // and answered at once, then read in a background job (client_portal_upload) through email intake's
 // own per-job pipeline (emailIntake.placeIntakeJob).
 //
@@ -143,6 +143,8 @@ await run("an unknown or blank token reaches no client: 404 for the screen and f
   assert.match(info.accept.plan_set, /application\/pdf/);
   assert.doesNotMatch(info.accept.plan_set, /image\//, "the plan set box offers PDFs only");
   assert.match(info.accept.meter_photo, /image\/jpeg/);
+  assert.match(info.accept.other, /application\/pdf/);
+  assert.match(info.accept.other, /image\/jpeg/, "the Other box takes PDFs and photos");
 });
 
 await run("an empty job is refused before any read", async () => {
@@ -237,6 +239,40 @@ await run("a photo in the plan set box is refused, not taken as the plan set; th
   assert.match(photo.refused || "", /plan set must be a PDF/);
   assert.equal(projectsOf(acme.id).length, 2, "attached, not a third job");
   assert.ok(docsOf(firstProject).some((d) => d.original_filename === "plan-for-real.pdf"));
+});
+
+await run("the Other box names no slot: its files are sorted as an emailed job's are (plan set found, spec sheet kept as other, photo as photo)", async () => {
+  const SPEC = await pdf(["Datasheet", "Q.PEAK 400"]);
+  const sorter = createClient(db, { companyName: "Sorter Synthetic Solar", businessEmail: "office@sorter.example.test" });
+  const sorterToken = ensureClientPortalToken(db, sorter.id);
+  const PLAN_OTHER = await pdf(["PV-1 COVER SHEET", "SOLAR PHOTOVOLTAIC SYSTEM", "Address: 55 Elsewhere Court, Bend, OR 97701", "Module model Q.PEAK 400", "Inverter IQ8M"]);
+  const { page, row } = await send(sorterToken, [
+    { filename: "spec.pdf", content: SPEC, slot: "other" },
+    { filename: "everything.pdf", content: PLAN_OTHER, slot: "other" },
+    { filename: "roof.jpg", content: PHOTO, slot: "other" },
+  ]);
+  assert.equal(page.outcome, "reading");
+  assert.deepEqual(page.files.map((f) => [f.slot, f.slotLabel]), [["other", "Other document"], ["other", "Other document"], ["other", "Other document"]]);
+  assert.ok(page.files.every((f) => !f.refused));
+  assert.equal(row.status, "created");
+  assert.deepEqual(docsOf(row.project_id!).map((d) => [d.original_filename, d.doc_type]), [
+    ["everything.pdf", "plan_set"],
+    ["roof.jpg", "photo"],
+    ["spec.pdf", "other"],
+  ]);
+});
+
+await run("with the plan set box filled, a PDF in the Other box never becomes the plan set", async () => {
+  const BIG_OTHER = await pdf(["Homeowners association approval letter", "The board approves the rooftop solar array", "at 909 Quiet Lane, Salem, OR 97301", "Signed", "HOA secretary", "Dated October 2026"]);
+  const hoaClient = createClient(db, { companyName: "Hoa Synthetic Solar", businessEmail: "office@hoa.example.test" });
+  const { row } = await send(ensureClientPortalToken(db, hoaClient.id), [
+    { filename: "hoa.pdf", content: BIG_OTHER, slot: "other" },
+    { filename: "plan.pdf", content: await pdf(["PV-1 COVER SHEET", "Address: 12 Short St, Salem, OR 97301"]), slot: "plan_set" },
+  ]);
+  assert.ok(["created", "attached"].includes(row.status), row.status);
+  const docs = docsOf(row.project_id!);
+  assert.equal(docs.find((d) => d.original_filename === "hoa.pdf")?.doc_type, "other");
+  assert.equal(docs.find((d) => d.original_filename === "plan.pdf")?.doc_type, "plan_set");
 });
 
 await run("another client's token at the same address opens ITS OWN job (rule 6)", async () => {

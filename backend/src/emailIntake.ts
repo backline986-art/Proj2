@@ -292,8 +292,11 @@ export interface IntakeJobFile { filename?: string; content: Buffer | Uint8Array
 
 /** THE BOXES A CLIENT FILLS ON THEIR PORTAL PAGE, each the document type it lands as. A file in a box
  *  goes to that slot (when its kind fits) instead of being guessed from its name; the guess is still
- *  what places every file that came without a box. */
-export const INTAKE_SLOTS = ["plan_set", "structural_letter", "utility_bill", "meter_photo"] as const;
+ *  what places every file that came without a box. "other" (owner 2026-12-07) is the box for
+ *  anything else the job has (spec sheets, HOA letter, site photos): it names NO slot, so a file in
+ *  it is sorted exactly as an emailed attachment is (it can still be found to be the bill, or the
+ *  plan set when the plan set box is empty). */
+export const INTAKE_SLOTS = ["plan_set", "structural_letter", "utility_bill", "meter_photo", "other"] as const;
 export type IntakeSlot = typeof INTAKE_SLOTS[number];
 export function isIntakeSlot(v: unknown): v is IntakeSlot {
   return typeof v === "string" && (INTAKE_SLOTS as readonly string[]).includes(v);
@@ -383,7 +386,8 @@ async function sortAttachments(attachments: IntakeJobFile[]): Promise<WorkingFil
     if (refused) f.refused = refused;
     else if (kind === "pdf") f.pdfText = await pdfTextOf(content);
     // The box the client put it in IS its slot: no guess from the name overrides a person's choice.
-    if (!f.refused && a.slot) f.docType = a.slot;
+    // The Other box is not a choice of slot: its files are sorted below as if they came by email.
+    if (!f.refused && a.slot && a.slot !== "other") f.docType = a.slot;
     files.push(f);
   }
   const usable = files.filter((f) => !f.refused);
