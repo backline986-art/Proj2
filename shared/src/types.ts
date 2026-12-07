@@ -1777,6 +1777,9 @@ export interface ApprovalSheetOpenItem {
   kind: "reviewer_warning" | "form_mapping" | "gate_warning" | "todo";
   /** On a todo only: no value is on file, so no tick can confirm it — a person enters the value. */
   missing?: boolean;
+  /** On a missing todo only (#580): what is not on file is a form Keelix fills at staging, not a value —
+   *  its action says how it gets produced (downloads on, the permit path, or the blank). */
+  keelixForm?: boolean;
   /** What an acknowledgement names: the finding id, "form:<templateId>", or the gate check id. */
   id: string;
   title: string;
@@ -2969,10 +2972,12 @@ export interface ElectricalSizingParserFields {
   mainBreaker?: string | number;
   /** The PV backfeed breaker / inverter output circuit OCPD, amps. */
   pvBreaker?: string | number;
-  /** Per-unit rated output CURRENT in amps despite the name (llm.ts). */
-  invOutputW?: string | number;
+  /** A string inverter's per-unit rated output CURRENT, amps (llm.ts). Stored as invOutputW before
+   *  #424; that old name is read as an alias during the migration (shared/outputAmps). */
+  invOutputA?: string | number;
   invQty?: string | number;
-  pvMicroOutputW?: string | number;
+  /** A microinverter's per-unit rated output CURRENT, amps (old name pvMicroOutputW, read as an alias). */
+  pvMicroOutputA?: string | number;
   pvMicroQty?: string | number;
   moduleVoc?: string | number;
   moduleVocTempCoeff?: string | number;
@@ -3433,7 +3438,8 @@ export interface ReviewerReportHistoryEntry {
 
 /** #510 S1: one staff to-do (a Keelix data or knowledge gap), never a plan-review hold. */
 export interface PolicyTodo {
-  /** Unique on the report: "todo:field:<field>", "todo:finding:<findingId>" or "todo:plan-set-unreadable". */
+  /** Unique on the report: "todo:field:<field>", "todo:finding:<findingId>", "todo:form:<docType>" or
+   *  "todo:plan-set-unreadable". */
   id: string;
   /** The policy-table row it resolved to. */
   rowId: string;
@@ -3442,6 +3448,14 @@ export interface PolicyTodo {
   field?: string;
   /** The reviewer finding it came from, when it came from one (the finding stays, as a callout). */
   findingId?: string;
+  /** #580: the application form this to-do is about (its document slot, e.g. "solar_checklist"): a form
+   *  Keelix fills at staging that Stage cannot produce now. Always `missing` (no tick confirms a form
+   *  that is not there); it clears only when Stage can produce the form or it is on file. Stage's own
+   *  document gate refuses without it, so the form-input Stage refusal never names it. */
+  docType?: string;
+  /** What a person does about it, when that is not "enter the value" (a form to-do: turn downloads on,
+   *  set the permit path, or find / upload the blank). */
+  action?: string;
   /** missing = no value on file (never confirmable by a tick: a person enters it); read_unconfirmed =
    *  a value on file that a read left for a person and no person has confirmed or changed since (#421);
    *  open = any other to-do (a finding to read, a knowledge gap). */
@@ -3449,7 +3463,7 @@ export interface PolicyTodo {
   title: string;
   text: string;
   /** The filings whose application form needs this input (gateScope vocabulary). Absent = not a form
-   *  input: listed for staff, never ticked. */
+   *  input: listed for staff, never ticked. On a form to-do: the filings that carry that form. */
   neededBy?: "all" | "nem" | "permit" | "building" | "electrical" | "electrical+nem";
   /** What the person reads, including the value shown (never the value of a secret field, rule 2). */
   contentHash: string;

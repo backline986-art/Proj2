@@ -158,8 +158,10 @@ check("THE HEADLINE: a PRESCRIPTIVE filing with no checklist is BLOCKED, and the
 });
 
 check("AT QC, ON THE DAY THE PLAN SET LANDS — not at the portal three weeks later", () => {
-  // With form downloads OFF nothing fetches the BCD 5952 at Stage, so the checklist is the
-  // operator's to supply (with them on, Stage downloads it itself — gates-proper C1, next check).
+  // With form downloads OFF nothing fetches the BCD 5952 at Stage (with them on, Stage downloads it
+  // itself — gates-proper C1, next check). #580 (Helm triage 2026-12-05): a form Keelix fills is then an
+  // approval-sheet to-do, said here on the day the plan set lands as a WARNING (never severity error,
+  // never a plan-review hold); Approve & auto-submit refuses while it is open (keelixFormTodos.test.ts).
   process.env.AHJ_FORM_DOWNLOADS = "off";
   let rules: ReturnType<typeof docRules>;
   try { rules = docRules(missingChecklist.id); } finally { delete process.env.AHJ_FORM_DOWNLOADS; }
@@ -167,7 +169,9 @@ check("AT QC, ON THE DAY THE PLAN SET LANDS — not at the portal three weeks la
   assert.ok(row, `QC said nothing about the checklist: ${JSON.stringify(rules.map((r) => r.rule_id))}`);
   assert.equal(row!.qc_status, "warning",
     "documents must WARN at QC, never fail — a QC failure blocks staging and autopilot for every fresh parse");
-  assert.equal(row!.severity, "error", "a blocking document is not the same as an advisory one");
+  assert.equal(row!.severity, "warning", "a form Keelix fills is a to-do, never a QC error (#580)");
+  assert.match(row!.message, /a to-do on the approval sheet, not a plan-review hold/);
+  assert.match(row!.message, /Approve & auto-submit refuses until it is resolved/);
   assert.match(row!.message, /checklist/i);
   assert.match(row!.message, /Coos Bay/);
   assert.equal(rules.filter((r) => r.qc_status === "fail").length, 0,

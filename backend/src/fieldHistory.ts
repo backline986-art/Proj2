@@ -20,6 +20,7 @@ import type { ParserPayload } from "../../shared/src/types";
 import type { AppDb } from "./db";
 import { id } from "./ids";
 import { derivedAliasSources } from "./normalize";
+import { withOutputAmpsKeys } from "../../shared/src/outputAmps";
 import { nowIso } from "./time";
 
 /** Longer values are narratives (plan-set text, notes), not fields: they are not recorded. */
@@ -105,8 +106,11 @@ export function recordFieldChanges(
   after: Record<string, unknown> | null | undefined,
   by: FieldChangeBy,
 ): string[] {
-  const was = recordableFields(before);
-  const now = recordableFields(after);
+  // A stored job saved before #424 holds its output current under the old W name; the save moves it to
+  // the amps key (shared/outputAmps). That move is a rename, not a change: compared under the amps key,
+  // so no row is written for it and a person's earlier check of the value still stands (#421).
+  const was = recordableFields(before ? withOutputAmpsKeys(before) : before);
+  const now = recordableFields(after ? withOutputAmpsKeys(after) : after);
   const person = String(by.person ?? "").trim().slice(0, 120);
   const source = person ? "human" : String(by.source ?? "").trim().slice(0, 60) || "system";
   const ts = nowIso();
