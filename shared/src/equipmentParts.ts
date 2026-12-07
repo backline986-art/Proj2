@@ -26,6 +26,9 @@ export interface EquipmentPartReading {
   order: EquipmentOrder;
   /** The label or section says the EXISTING system's equipment. */
   existing: boolean;
+  /** Where the side came from: the label's own words, the section heading, or nowhere ("unknown").
+   *  A section-derived side is a guess the save binder checks against the recorded literal. */
+  sideFrom: "label" | "section" | "none";
 }
 
 /** The part words. "make" and "model" as whole words only ("Model Number" is a model; "remake" is not). */
@@ -44,14 +47,27 @@ const OTHER_EQUIPMENT = /main (?:service )?panel|service panel|sub ?panel|panelb
 const PROGRAM = /\b(?:program|programme|incentive|rebate|plan|tariff|financing|finance|loan|lease|ppa|offer)\b/;
 /** A kind / type / category of equipment ("Inverter Model Type", "Module Technology") is the portal's
  *  own list, not the job's make or model. */
-const TAXONOMY = /\b(?:type|types|category|kind|class|technology|chemistry|phase|listing|certification|standard)\b/;
+const TAXONOMY = /\b(?:type|types|category|kind|class|technology|chemistry|phase|listing|certification|standard|codes?|years?|editions?|versions?)\b/;
+/** "Make" as a verb ("Make a selection", "Make your choice") asks for nothing of the equipment. */
+const MAKE_VERB = /\bmake (?:a|an|the|your|one|selection|choice|sure)\b/;
+/** Words a BARE part label may carry beside its part words ("Manufacturer Name", "Model No.",
+ *  "Equipment Make and Model"). A label with any other subject ("Roofing Material Manufacturer",
+ *  "Truss Manufacturer", "Water Heater Model") names something this reading does not know: it is not
+ *  this job's equipment, and the section heading never lends it a side. */
+const BARE_FILLER = /\b(?:and|or|name|names|number|no|nbr|num|new|proposed|existing|the|of|equipment|unit|units|product|device|component|panel|panels|array|arrays|row)\b/g;
 const QUESTION_LEAD = /^(?:is|are|was|were|do|does|did|will|would|can|could|should|has|have|please (?:describe|explain|list|provide|confirm)|describe|explain|list)\b/;
 
 const OPTIMIZER = /\boptimi[sz]ers?\b/;
 const BATTERY = /\bbatter(?:y|ies)\b|\benergy storage\b|\bstorage\b|\bess\b/;
 const INVERTER = /\binverters?\b|\bmicro-?inverters?\b|\bmicros?\b/;
 // "PV" on its own names the module side, but a "PV System" is the whole system, not a module.
-const MODULE = /\bmodules?\b|\bsolar panels?\b|\bpv panels?\b|\bphotovoltaic\b|\bpv\b(?!\s*systems?\b)/;
+// A bare "Solar" in a part label ("Solar Manufacturer and Model", "Solar (or Wind Turbine) Manufacturer
+// and Model") names the generating equipment, the module — never a solar SYSTEM, installer, contractor,
+// company or program. A solar inverter or battery is read as those first (sideOf's order).
+const MODULE = /\bmodules?\b|\bsolar panels?\b|\bpv panels?\b|\bphotovoltaic\b|\bpv\b(?!\s*systems?\b)|\bsolar\b(?!\s*(?:systems?|installers?|contractors?|company|companies|programs?)\b)/;
+/** A heading that is a question or prose names no side: "Is the system using UL 1741 rated
+ *  inverters?" is about inverters, not about the box under it. */
+const headingNamesSide = (s: string): boolean => !!s && !/\?/.test(s) && !QUESTION_LEAD.test(s) && s.split(" ").length <= 9;
 const EXISTING = /\bexisting\b/;
 
 const clean = (s: unknown): string => String(s ?? "")
@@ -95,17 +111,40 @@ export function equipmentPartOf(label: unknown, section?: unknown): EquipmentPar
   if (l.split(" ").length > 9 || l.length > 70) return null;
   if (QUANTITY_OR_RATING.test(l)) return null;
   if (DISCONNECT.test(l) || DISCONNECT.test(s)) return null;
-  if (OTHER_EQUIPMENT.test(l) || PROGRAM.test(l) || TAXONOMY.test(l)) return null;
+  if (OTHER_EQUIPMENT.test(l) || PROGRAM.test(l) || TAXONOMY.test(l) || MAKE_VERB.test(l)) return null;
   const labelSide = sideOf(l);
-  // The section only counts when the label names no side of its own; it can still rule a bare
-  // "Manufacturer" out (an "EV Charger Information" or a disconnect section).
+  if (!labelSide) {
+    // A label that names no side must be a BARE part label: any other subject is something else's.
+    // Digits go first: a repeater's "Model Number1" or "Array 1 Model" is still bare.
+    const rest = l
+      .replace(/\d+/g, " ")
+      .replace(new RegExp(MAKE_WORD.source, "g"), " ")
+      .replace(new RegExp(MODEL_WORD.source, "g"), " ")
+      .replace(BARE_FILLER, " ");
+    if (/[a-z]/.test(rest)) return null;
+  }
+  // The section only counts when the label names no side of its own, and only a heading (never a
+  // question) lends one; it can still rule a bare "Manufacturer" out (an "EV Charger Information" or
+  // a disconnect section).
   if (!labelSide && (OTHER_EQUIPMENT.test(s) || PROGRAM.test(s))) return null;
-  const side = labelSide ?? sideOf(s) ?? "unknown";
+  const sectionSide = !labelSide && headingNamesSide(s) ? sideOf(s) : null;
+  const side: EquipmentSide = labelSide ?? sectionSide ?? "unknown";
+  const sideFrom: EquipmentPartReading["sideFrom"] = labelSide ? "label" : sectionSide ? "section" : "none";
   const part: EquipmentPart = hasMake && hasModel ? "makeModel" : hasMake ? "make" : "model";
   const order: EquipmentOrder = hasMake && hasModel && hasModel.index < hasMake.index ? "modelFirst" : "makeFirst";
   // An "Existing System" section makes its bare parts the existing system's, unless the label says new.
   const existing = EXISTING.test(l) || (EXISTING.test(s) && !/\bnew\b|\bproposed\b/.test(l));
-  return { side, part, order, existing };
+  return { side, part, order, existing, sideFrom };
+}
+
+/**
+ * May a recorded literal on this control that is NOT this job's part be blanked (replay) or withheld
+ * (save)? Not on a SELECT whose side nothing names: a select lists the portal's own words, and with no
+ * side word in the label or heading the reading cannot tell an equipment make from the portal's
+ * vocabulary, so it replays as recorded, as before #391. A fill, or a select with a side, may.
+ */
+export function mayBlankUnmatchedEquipmentLiteral(reading: EquipmentPartReading, action: unknown): boolean {
+  return !(reading.side === "unknown" && action === "select");
 }
 
 /** Does the label or section name other equipment with its own make and model, or the existing

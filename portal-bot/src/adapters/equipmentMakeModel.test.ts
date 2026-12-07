@@ -63,6 +63,22 @@ check("MUST-EXCLUDE: a brand-named program option and a quantity replay as recor
   assert.equal(replayWith(JOB_B).resolveValue(select("Inverter Type", "Microinverter")), "Microinverter");
 });
 
+// Review of PR #662: the live #391 page's solar box sits under a QUESTION about inverters.
+const LIVE_SOLAR_LABEL = "Solar (or Wind Turbine) Manufacturer and Model";
+const LIVE_QUESTION_SECTION = "Is the system using UL 1741 rated inverters?";
+check("P-LIVE: the solar box never plays the job's INVERTER pair; it plays only the job's module pair", () => {
+  assert.equal(replayWith(JOB_B).resolveValue(fill(LIVE_SOLAR_LABEL, "Testmake Grid TG-5000", LIVE_QUESTION_SECTION)), "", "the inverter's pair in the module's box");
+  assert.equal(replayWith(JOB_B).resolveValue(fill(LIVE_SOLAR_LABEL, "Testmake Alpha TA-410", LIVE_QUESTION_SECTION)), "", "another job's module");
+  assert.equal(replayWith(JOB_B).resolveValue(fill(LIVE_SOLAR_LABEL, "Testmake Beta TB-385", LIVE_QUESTION_SECTION)), "Testmake Beta TB-385");
+});
+check("MUST-EXCLUDE: portal-vocabulary selects with no side replay as recorded", () => {
+  assert.equal(replayWith(JOB_B).resolveValue(select("Applicable Model Code", "2021 Example Residential Code", "Permit")), "2021 Example Residential Code");
+  assert.equal(replayWith(JOB_B).resolveValue(select("Brand", "Testmake Roofing", "Equipment")), "Testmake Roofing");
+  assert.equal(replayWith(JOB_B).resolveValue(select("Make a selection", "Option A", "PV Module Information")), "Option A");
+  // MUST-PASS beside it: a side-less FILL holding another job's make is still blanked.
+  assert.equal(replayWith(JOB_B).resolveValue(fill("Manufacturer", "Testmake Inverters", "Equipment")), "");
+});
+
 const ARRAYS = {
   moduleMake: "Testmake Alpha", moduleModel: "TA-410", moduleMakeModel: "Testmake Alpha TA-410", moduleModelMake: "TA-410 Testmake Alpha",
   array1ModuleManufacturer: "Testmake Alpha", array1ModuleModel: "TA-410",

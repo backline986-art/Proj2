@@ -37,7 +37,7 @@ import { clientCompanyFactFields } from "./clients";
 import { COMPANY_IDENTIFIER_KEY, companyFactStamp, isCompanyAttestationStep, isCompanyIdentityLabel, looksLikePlaceholderIdentifier } from "../../shared/src/companyFacts";
 import { filingContactEmailSetting } from "./filingContact";
 import { FILING_CONTACT_EMAIL_KEY } from "../../shared/src/filingContactEmail";
-import { COMBINED_EQUIPMENT_KEY_SET, decomposeMakeModel, equipmentKeyFor, equipmentMakeModelFields, equipmentPartOf, namesOtherEquipmentOrExisting, sameEquipmentText, sideOfMakeModelLiteral, type EquipmentParts } from "../../shared/src/equipmentParts";
+import { COMBINED_EQUIPMENT_KEY_SET, decomposeMakeModel, equipmentKeyFor, equipmentMakeModelFields, equipmentPartOf, mayBlankUnmatchedEquipmentLiteral, namesOtherEquipmentOrExisting, sameEquipmentText, sideOfMakeModelLiteral, type EquipmentParts } from "../../shared/src/equipmentParts";
 import { isPlaceholderBatteryModel } from "../../shared/src/batteryControls";
 import { usStateCode } from "./permitPath";
 import { provablyDifferentUtility, sameUtilityEntity } from "./utilityIdentity";
@@ -3142,10 +3142,28 @@ export function equipmentBindingFor(step: RecipeStep, parts: EquipmentParts, exi
       if (reading.part === "model") return sameEquipmentText(literal, model);
       return decomposeMakeModel(literal, make, model) !== null;
     });
+    // A select whose side nothing names, holding none of this job's equipment, is the portal's own
+    // vocabulary ("Model Code" lists, a brand list of something else): the ordinary rules decide.
+    if (!sides.length && !mayBlankUnmatchedEquipmentLiteral(reading, step.action)) return null;
     if (sides.length !== 1) return withhold("asks for equipment whose side the page does not name");
     const order = reading.part === "makeModel" ? decomposeMakeModel(literal, against[`${sides[0]}Make`], against[`${sides[0]}Model`]) ?? reading.order : reading.order;
     const key = equipmentKeyFor({ ...reading, side: sides[0] }, order);
     return key ? { field: key } : withhold("asks for equipment no project key holds");
+  }
+  // A side the SECTION lent (the label names none) is a guess: when the recorded answer is another
+  // side's make / model and not this side's, the guess is wrong — never bind the box to the section's
+  // side (it would file this job's inverter in the module's box), withhold it for a person.
+  if (reading.sideFrom === "section" && !reading.existing) {
+    const matches = (side: "module" | "inverter" | "battery"): boolean => {
+      const make = parts[`${side}Make`];
+      const model = parts[`${side}Model`];
+      if (reading.part === "make") return sameEquipmentText(literal, make);
+      if (reading.part === "model") return sameEquipmentText(literal, model);
+      return decomposeMakeModel(literal, make, model) !== null;
+    };
+    const own = reading.side as "module" | "inverter" | "battery";
+    const other = (["module", "inverter", "battery"] as const).find((side) => side !== own && matches(side));
+    if (other && !matches(own)) return withhold(`sits under a heading that names the ${own}, but the answer recorded there was the ${other}'s`);
   }
   let order = reading.order;
   if (reading.part === "makeModel" && !reading.existing) {

@@ -91,6 +91,16 @@ const PAGES: Record<string, string> = {
       <label for="mm">Model and Manufacturer</label> <input id="mm">
     </section>
   </body></html>`,
+  // The live #391 page's shape (PR #662 review): the solar box sits under a heading that is a QUESTION
+  // about inverters. Label and heading as the portal shows them; the equipment is invented.
+  "/live": `<!doctype html><html><body>${TYPED_LOG}
+    <h1>Generating Facility</h1>
+    <section><h3>Is the system using UL 1741 rated inverters?</h3>
+      <label for="ul">UL 1741 rated</label> <select id="ul">${opt(["Yes", "No"])}</select>
+      <label for="solar">Solar (or Wind Turbine) Manufacturer and Model</label> <input id="solar">
+      <label for="inv">Inverter Manufacturer and Model</label> <input id="inv">
+    </section>
+  </body></html>`,
   "/old": `<!doctype html><html><body>${TYPED_LOG}
     <h1>Application</h1>
     <section><h3>Equipment</h3>
@@ -282,6 +292,25 @@ check("E6: on a job without a battery the battery box is skipped", d.values.bat 
   check("P4: both replay as job B's equipment", r.values.mod === "Testmake Beta TB-385" && r.values.invMfr === "Testmake Grid", JSON.stringify(r.values));
   check("P4: the binding's change list names both", r.binding.changes.filter((x) => x.kind === "rebound").length === 2, JSON.stringify(r.binding.changes));
   check("P4: job A's text is never typed or selected", !carriesJobA(r.typed.join("|")), JSON.stringify(r.typed));
+}
+
+// ── P-LIVE: the solar box under the inverter QUESTION (PR #662 review) ───────────────────────────
+{
+  const SOLAR = "Solar (or Wind Turbine) Manufacturer and Model";
+  const { steps, page } = await learn("/live", { "UL 1741 rated": "Yes", [SOLAR]: "Testmake Alpha TA-410", "Inverter Manufacturer and Model": "Testmake Inverters TI-7600" });
+  const saved = convertLiteralsToBoundFields(steps, A).steps;
+  const on = stepsOn(saved, SOLAR);
+  console.log(`   learn live -> ${JSON.stringify(saved.filter((s) => s.action === "fill" || s.action === "select").map((s) => [s.note, s.field ?? null, s.value ?? null]))}`);
+  check("P-LIVE learn: the solar box is saved once, bound to moduleMakeModel (never an inverter key), no value",
+    on.length === 1 && on[0].field === "moduleMakeModel" && on[0].value === undefined, JSON.stringify(on));
+  const held = await val(page, "solar");
+  check("P-LIVE learn: the solar box holds job A's MODULE pair, not its inverter pair", held === "Testmake Alpha TA-410", `held ${JSON.stringify(held)}`);
+  await page.context().close();
+  const r = await replay(saved, "/live", JOB_B, ["solar", "inv"]);
+  console.log(`   replay live job B -> ${JSON.stringify(r.values)}`);
+  check("P-LIVE replay: job B's module in the solar box, job B's inverter in the inverter box",
+    r.values.solar === "Testmake Beta TB-385" && r.values.inv === "Testmake Grid TG-5000", JSON.stringify(r.values));
+  check("P-LIVE replay: the inverter pair is never typed into the solar box", !r.typed.some((t) => /^solar=.*TG-5000/.test(t)), JSON.stringify(r.typed));
 }
 
 await browser.close();

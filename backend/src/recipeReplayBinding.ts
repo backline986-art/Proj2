@@ -115,7 +115,7 @@ import { looksLikeEmail } from "../../shared/src/emailAddress";
 import { ADDRESS_COMPONENT_KEYS, ADDRESS_COMPONENTS_UNREAD_KEY, addressComponentKeysForSteps, type AddressComponent } from "../../portal-bot/src/addressParse";
 import { FEE_LINE_FIELD_PREFIX, SERVICE_FEEDER_200A_FIELD, SERVICE_FEEDER_400A_FIELD, isServiceFeeder200Label, isServiceFeeder400Label } from "../../shared/src/serviceLineLabels";
 import { jobValueShape } from "../../portal-bot/src/jobValueShape";
-import { equipmentKeyFor, equipmentPartOf, literalIsJobsPart } from "../../shared/src/equipmentParts";
+import { equipmentKeyFor, equipmentPartOf, literalIsJobsPart, mayBlankUnmatchedEquipmentLiteral } from "../../shared/src/equipmentParts";
 export { sameFeeTier };
 
 
@@ -609,7 +609,7 @@ export function bindRecipeForReplay(input: {
           step = { ...step, field: key };
           delete step.value;
           record("rebound", `"${label.slice(0, 40)}" asks for the ${reading.existing ? "existing system's " : ""}${reading.side} ${reading.part === "makeModel" ? "make and model" : reading.part} — bound to this job's ${key}, not the recorded "${was.slice(0, 30)}" (the learn job's equipment)`);
-        } else if (!literalIsJobsPart(was, reading, input.fieldValues)) {
+        } else if (mayBlankUnmatchedEquipmentLiteral(reading, step.action) && !literalIsJobsPart(was, reading, input.fieldValues)) {
           const why = `"${label.slice(0, 40)}" asks for ${reading.side === "unknown" ? "equipment" : `the ${reading.existing ? "existing system's " : ""}${reading.side}`} ${reading.part === "makeModel" ? "make and model" : reading.part} and no key of this job holds it — left blank for a person, never the recorded "${was.slice(0, 30)}" (the learn job's equipment)`;
           step = { ...step, value: "", field: REPLAY_BLANK_FIELD, operatorItem: why };
           record("blanked", why);

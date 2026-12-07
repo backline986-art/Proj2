@@ -195,6 +195,40 @@ check("E4 save: the EXISTING system's boxes never bind the new equipment's keys"
   assert.equal(r.withheldEquipment.length, 2);
 });
 
+// Review of PR #662: the live #391 page (label and heading as the portal shows them; equipment invented).
+const LIVE_SOLAR_LABEL = "Solar (or Wind Turbine) Manufacturer and Model";
+const LIVE_QUESTION_SECTION = "Is the system using UL 1741 rated inverters?";
+check("P-LIVE save: the solar box under the inverter QUESTION binds the MODULE's combined key", () => {
+  const r = convertLiteralsToBoundFields([inSection("fill", LIVE_SOLAR_LABEL, LIVE_QUESTION_SECTION, "Testmake Alpha TA-410")], JOB_A);
+  assert.equal(r.steps[0].field, "moduleMakeModel");
+  assert.equal(r.steps[0].value, undefined);
+});
+check("P-LIVE save: a bare combined box under a question heading binds by its literal, never the heading's side", () => {
+  const r = convertLiteralsToBoundFields([inSection("fill", "Manufacturer and Model", LIVE_QUESTION_SECTION, "Testmake Alpha TA-410")], JOB_A);
+  assert.equal(r.steps[0].field, "moduleMakeModel");
+});
+check("P-SECTION save: a side the HEADING lent is withheld when the literal is another side's equipment", () => {
+  const wrong = convertLiteralsToBoundFields([inSection("fill", "Manufacturer and Model", "Inverter Information", "Testmake Alpha TA-410")], JOB_A);
+  assert.equal(wrong.steps[0].field, undefined, "never inverterMakeModel for the module's answer");
+  assert.equal(wrong.steps[0].value, undefined);
+  assert.match(String(wrong.steps[0].operatorItem), /inverter.*module/);
+  assert.equal(wrong.withheldEquipment.length, 1);
+  const wrongPart = convertLiteralsToBoundFields([inSection("fill", "Manufacturer", "Inverter Information", "Testmake Alpha")], JOB_A);
+  assert.equal(wrongPart.steps[0].field, undefined, "never inverterMake for the module's make");
+  // MUST-PASS: the heading agrees with the literal — bound as before.
+  const right = convertLiteralsToBoundFields([inSection("fill", "Manufacturer and Model", "Inverter Information", "Testmake Inverters TI-7600")], JOB_A);
+  assert.equal(right.steps[0].field, "inverterMakeModel");
+  assert.deepEqual(right.withheldEquipment, []);
+});
+check("MUST-EXCLUDE save: a select with no side holding none of the job's equipment keeps its literal", () => {
+  const r = convertLiteralsToBoundFields([
+    inSection("select", "Brand", "Equipment", "Testmake Roofing"),
+    inSection("select", "Applicable Model Code", "Permit", "2021 Example Residential Code"),
+  ], JOB_A);
+  assert.deepEqual(r.steps.map((s) => s.value), ["Testmake Roofing", "2021 Example Residential Code"]);
+  assert.deepEqual(r.withheldEquipment, []);
+});
+
 // ── THE REPLAY BINDER (R15) ─────────────────────────────────────────────────────────────────────
 const replay = (steps: RecipeStep[], fieldValues: Record<string, string>) => bindRecipeForReplay({
   steps, project: { state: "OR", ahj: "City of Testville", parserSnapshot: {} }, fieldValues, track: "nem", borrowed: null, agency: null,
@@ -249,6 +283,33 @@ check("E2/E3/E4 replay binder: quantities, the disconnect and other equipment ar
   ], JOB_B);
   assert.equal(b.changes.some((c) => /equipment/.test(c.reason) && /make|model/.test(c.reason)), false, JSON.stringify(b.changes));
   assert.equal(b.steps[2].value, "Testcharge EC-1");
+});
+
+check("P-LIVE replay binder: the solar box under the inverter QUESTION replays job B's MODULE, never its inverter", () => {
+  const b = replay([
+    inSection("fill", LIVE_SOLAR_LABEL, LIVE_QUESTION_SECTION, "Testmake Alpha TA-410"),
+    inSection("fill", LIVE_SOLAR_LABEL, LIVE_QUESTION_SECTION, "Testmake Alpha TA-410"),
+  ], JOB_B);
+  for (const s of b.steps) {
+    assert.equal(s.field, "moduleMakeModel", JSON.stringify(b.changes));
+    assert.equal(JOB_B[s.field!], "Testmake Beta TB-385");
+  }
+  assert.equal(b.steps.some((s) => /^inverter/.test(String(s.field))), false);
+});
+check("P-LIVE replay binder: a bare combined box under a question heading is blanked and named, never bound to a side", () => {
+  const b = replay([inSection("fill", "Manufacturer and Model", LIVE_QUESTION_SECTION, "Testmake Alpha TA-410")], JOB_B);
+  assert.equal(b.steps[0].field, REPLAY_BLANK_FIELD);
+  assert.match(String(b.steps[0].operatorItem), /left blank for a person/);
+});
+check("MUST-EXCLUDE replay binder: portal-vocabulary selects replay as recorded (code lists, a side-less brand list)", () => {
+  const b = replay([
+    inSection("select", "Applicable Model Code", "Permit", "2021 Example Residential Code"),
+    inSection("select", "Model Year", "Equipment", "2024"),
+    inSection("select", "Brand", "Equipment", "Testmake Roofing"),
+    inSection("select", "Roofing Material Manufacturer", "PV Module Information", "Testmake Shingles"),
+  ], JOB_B);
+  assert.deepEqual(b.steps.map((s) => s.value), ["2021 Example Residential Code", "2024", "Testmake Roofing", "Testmake Shingles"]);
+  assert.equal(b.steps.some((s) => s.field === REPLAY_BLANK_FIELD), false, JSON.stringify(b.changes));
 });
 
 // ── THE STAGE GATE ──────────────────────────────────────────────────────────────────────────────

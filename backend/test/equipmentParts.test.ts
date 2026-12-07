@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import {
   COMBINED_EQUIPMENT_KEYS, decomposeMakeModel, equipmentKeyFor, equipmentMakeModelFields, equipmentPartOf,
-  joinMakeModel, literalIsJobsPart, sideOfMakeModelLiteral,
+  joinMakeModel, literalIsJobsPart, mayBlankUnmatchedEquipmentLiteral, sideOfMakeModelLiteral,
 } from "../../shared/src/equipmentParts";
 import { isPlaceholderBatteryModel } from "../../shared/src/batteryControls";
 
@@ -59,6 +59,44 @@ check("MUST-EXCLUDE: quantities, ratings, the disconnect, other equipment, progr
     ["Is the inverter model listed on the CEC list?", ""], ["Inverter", ""], ["Please select...", "PV System"],
     ["PV Module", "Equipment"],
   ]) assert.equal(read(label, section), null, `${label} @ ${section}`);
+});
+// Review of PR #662: the live #391 page's solar box sits under a QUESTION about inverters. The label's
+// "Solar" is the module; a question heading lends no side; a label with another subject is not ours.
+const LIVE_SOLAR_LABEL = "Solar (or Wind Turbine) Manufacturer and Model";
+const LIVE_QUESTION_SECTION = "Is the system using UL 1741 rated inverters?";
+check("P-LIVE: the solar box under the inverter QUESTION is the module's, never the inverter's", () => {
+  assert.equal(read(LIVE_SOLAR_LABEL, LIVE_QUESTION_SECTION), "module/makeModel/makeFirst");
+  assert.equal(equipmentPartOf(LIVE_SOLAR_LABEL, LIVE_QUESTION_SECTION)!.sideFrom, "label");
+  assert.equal(read("Solar Manufacturer", "Equipment"), "module/make/makeFirst");
+  assert.equal(read("Solar Inverter Manufacturer", ""), "inverter/make/makeFirst", "a solar inverter is the inverter");
+  assert.equal(read("Solar Battery Make and Model", ""), "battery/makeModel/makeFirst", "a solar battery is the battery");
+});
+check("P-LIVE: a question heading lends NO side; a plain heading still does (sideFrom says which)", () => {
+  assert.equal(read("Manufacturer and Model", LIVE_QUESTION_SECTION), "unknown/makeModel/makeFirst");
+  assert.equal(equipmentPartOf("Manufacturer and Model", LIVE_QUESTION_SECTION)!.sideFrom, "none");
+  assert.equal(read("Model", "Does the inverter have a battery port"), "unknown/model/makeFirst");
+  assert.equal(read("Manufacturer and Model", "Inverter Information"), "inverter/makeModel/makeFirst");
+  assert.equal(equipmentPartOf("Manufacturer and Model", "Inverter Information")!.sideFrom, "section");
+  assert.equal(read("Manufacturer Name", "Inverter Information"), "inverter/make/makeFirst", "a bare label's filler words keep it bare");
+  assert.equal(read("Equipment Make and Model", "PV Module Information"), "module/makeModel/makeFirst");
+  assert.equal(read("Array 1 Model", "PV Module Information"), "module/model/makeFirst", "a repeater row's number keeps it bare");
+  assert.equal(read("Model Number1", "Inverter Information"), "inverter/model/makeFirst");
+});
+check("MUST-EXCLUDE: other subjects, code / year / edition lists, \"make\" as a verb, solar systems", () => {
+  for (const [label, section] of [
+    ["Applicable Model Code", "Permit"], ["Model Energy Code", "Inverter Information"], ["Model Year", "Equipment"],
+    ["Make a selection", "PV Module Information"], ["Roofing Material Manufacturer", "PV Module Information"],
+    ["Truss Manufacturer", "Inverter Information"], ["Water Heater Model", "Equipment"],
+    ["Wind Turbine Manufacturer", "Equipment"], ["Solar System Manufacturer", "Equipment"],
+    ["Solar Installer Make", ""], ["Inverter Code Edition", ""],
+  ]) assert.equal(read(label, section), null, `${label} @ ${section}`);
+});
+check("mayBlankUnmatchedEquipmentLiteral: never a select with no side; a fill, or a select with a side", () => {
+  assert.equal(mayBlankUnmatchedEquipmentLiteral(equipmentPartOf("Brand", "Equipment")!, "select"), false);
+  assert.equal(mayBlankUnmatchedEquipmentLiteral(equipmentPartOf("Manufacturer", LIVE_QUESTION_SECTION)!, "select"), false);
+  assert.equal(mayBlankUnmatchedEquipmentLiteral(equipmentPartOf("Manufacturer", "Equipment")!, "fill"), true);
+  assert.equal(mayBlankUnmatchedEquipmentLiteral(equipmentPartOf("Inverter Manufacturer")!, "select"), true);
+  assert.equal(mayBlankUnmatchedEquipmentLiteral(equipmentPartOf("Manufacturer", "Inverter Information")!, "select"), true);
 });
 check("keys: separate parts, combined by order, the existing system's own, none for an optimizer", () => {
   const k = (label: string, section = "") => equipmentKeyFor(equipmentPartOf(label, section)!);

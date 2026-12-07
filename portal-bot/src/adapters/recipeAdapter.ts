@@ -113,7 +113,7 @@ import { isVolatileControlId, volatileControlIdKind } from "../../../shared/src/
 import { COMPANY_SUFFIX_WORDS, ROW_PICK_WORDS } from "../../../shared/src/rowPick";
 import { isCompanyIdentityLabel } from "../../../shared/src/companyFacts";
 import { licenceKeyForLabel } from "../../../shared/src/licenceKinds";
-import { equipmentPartOf, joinMakeModel, literalIsJobsPart, readCombinedEquipmentKey } from "../../../shared/src/equipmentParts";
+import { equipmentPartOf, joinMakeModel, literalIsJobsPart, mayBlankUnmatchedEquipmentLiteral, readCombinedEquipmentKey } from "../../../shared/src/equipmentParts";
 import { ampsKeyInPowerBox } from "../../../shared/src/outputAmps";
 import { completionEvidence, labelWords } from "../../../shared/src/portalSafety";
 import { bareAnswerPolarity, batteryControlKind, batteryControlOfStep, batteryDeclarationAnswer, batteryQuestionTextOfStep, parseHasBattery } from "../../../shared/src/batteryControls";
@@ -5397,6 +5397,8 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (!literal) return null;
     const reading = equipmentPartOf(step.selector?.label || step.note, step.fingerprint?.section);
     if (!reading) return null;
+    // A select whose side nothing names may be the portal's own vocabulary: the other rules decide.
+    if (!mayBlankUnmatchedEquipmentLiteral(reading, step.action)) return null;
     if (literalIsJobsPart(literal, reading, this.fieldValues)) return applyFormatHint(literal, String(step.note ?? ""));
     const shown = String(step.selector?.label || step.note || "").replace(/\s+/g, " ").trim().slice(0, 40);
     const key = `equipment:${shown}`;
