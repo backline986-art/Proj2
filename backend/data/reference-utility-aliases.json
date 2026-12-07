@@ -1,0 +1,11 @@
+{
+  "_comment": "One utility, several names (#647). Each group lists the spellings that are ONE utility in the listed states (two-letter codes); a job naming any of them reads and writes the same utility filing row, and finds the same knowledge row. Loaded by backend/src/utilityKey.ts. A group merges only in its own states: a blank or other state merges nothing. A brand of the same parent that files in a different territory is its own group or none: Rocky Mountain Power is not listed here, so it keeps its own key until its own record says otherwise. Names only, never a portal host: the utility's own verified record still decides where its interconnection application goes (hard rule 5).",
+  "groups": [
+    {
+      "id": "pacific-power",
+      "names": ["Pacific Power", "PacifiCorp", "Pac Power"],
+      "states": ["OR", "WA", "CA"],
+      "reason": "Pacific Power is PacifiCorp's retail brand in these states; plan sets and bills carry either name for the same company and the same customer-generation program."
+    }
+  ]
+}

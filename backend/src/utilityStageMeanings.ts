@@ -22,7 +22,7 @@
 // ---------------------------------------------------------------------------
 
 import type { AppDb } from "./db";
-import { normalizeUtilityName, utilityFilingKey } from "./utilityKey";
+import { normalizeUtilityName, resolvedUtilityFilingKey } from "./utilityKey";
 import {
   parseStageMeanings,
   stageKey,
@@ -39,7 +39,7 @@ const str = (v: unknown): string => (typeof v === "string" ? v.trim() : v == nul
 export function utilityStageMeanings(db: AppDb, state: string, utility: string): { rowExists: boolean; records: UtilityStageMeaning[] } {
   if (!normalizeUtilityName(utility)) return { rowExists: false, records: [] };
   try {
-    const row = db.get<{ stage_meanings_json?: string }>("SELECT stage_meanings_json FROM utility_filing_lookups WHERE profile_key = ?", [utilityFilingKey(state, utility)]);
+    const row = db.get<{ stage_meanings_json?: string }>("SELECT stage_meanings_json FROM utility_filing_lookups WHERE profile_key = ?", [resolvedUtilityFilingKey(db, state, utility, "stage_meanings_json")]);
     return { rowExists: Boolean(row), records: row ? parseStageMeanings(row.stage_meanings_json) : [] };
   } catch {
     return { rowExists: false, records: [] };
@@ -79,7 +79,7 @@ export function recordUtilityStageMeaning(
   }
   const key = stageKey(record.stage);
   const next = [...records.filter((r) => stageKey(r.stage) !== key), record];
-  db.run("UPDATE utility_filing_lookups SET stage_meanings_json = ? WHERE profile_key = ?", [JSON.stringify(next), utilityFilingKey(where.state, where.utility)]);
+  db.run("UPDATE utility_filing_lookups SET stage_meanings_json = ? WHERE profile_key = ?", [JSON.stringify(next), resolvedUtilityFilingKey(db, where.state, where.utility, "stage_meanings_json")]);
   return { saved: true, reason: "recorded", record };
 }
 
@@ -90,6 +90,6 @@ export function withdrawUtilityStageMeaning(db: AppDb, where: { state: string; u
   const key = stageKey(stage);
   const next = records.filter((r) => stageKey(r.stage) !== key);
   if (next.length === records.length) return { withdrawn: false };
-  db.run("UPDATE utility_filing_lookups SET stage_meanings_json = ? WHERE profile_key = ?", [next.length ? JSON.stringify(next) : "", utilityFilingKey(where.state, where.utility)]);
+  db.run("UPDATE utility_filing_lookups SET stage_meanings_json = ? WHERE profile_key = ?", [next.length ? JSON.stringify(next) : "", resolvedUtilityFilingKey(db, where.state, where.utility, "stage_meanings_json")]);
   return { withdrawn: true };
 }
