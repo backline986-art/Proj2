@@ -13209,8 +13209,9 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       // #385 — A PICK A SELECT-REPLACEMENT BOX DID NOT KEEP is the same stop on such a box: "not held"
       // was a soft miss the walk advanced past, and the page's Next posted whatever the widget kept in
       // its hidden select (a neighbour's record, or free text). No manual-entry door for it: the list
-      // DID offer the job's address. A PLAIN box keeps its soft miss (its words were emptied with it;
-      // a widget that reads empty by design is still answered — widgetCorpus react-select).
+      // DID offer the job's address. A PLAIN box keeps today's soft miss (a widget whose box reads
+      // empty by design walks on — widgetCorpus react-select); a plain widget that keeps hidden state
+      // after a reject is NOT covered by this (follow-up issue filed from #385).
       if (out.outcome === "not_held" && out.pairedSelect) {
         const required = !!field.required || /\*/.test(String(field.label ?? "")) || out.pairedSelect?.required === true;
         if ((mode === "site" || required) && !this.typeaheadNoMatchStop) this.typeaheadNoMatchStop = { line, label };

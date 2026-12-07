@@ -6483,8 +6483,9 @@ export class RecipeAdapter extends BasePortalAdapter {
     // #385 — A PICK A SELECT-REPLACEMENT BOX DID NOT KEEP, ON A REQUIRED BOX, STOPS THE RUN: "not held"
     // was a soft miss the replay walked past, and the page's Next then posted whatever the widget kept
     // in its hidden select (the fill's paired-aware clear has put it back; nothing was accepted). A
-    // PLAIN box is different: its reject was emptied with the box itself, nothing of it is posted, and
-    // the required sweep before Next types and picks it again (typeaheadSelectedValue smoke, "T").
+    // PLAIN box keeps today's soft miss: the required sweep before Next types and picks it again
+    // (typeaheadSelectedValue smoke, "T"). A plain widget that keeps hidden state after the reject is
+    // NOT covered by this (follow-up issue filed from #385).
     if (out.outcome === "not_held" && out.pairedSelect?.required === true) {
       const msg = `Stopped for a person: ${line} The box is required, so the application does not go on without it; select this job's own record by hand (or correct the project's address) and run again.`;
       this.typeaheadFailureNamed = true;
