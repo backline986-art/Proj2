@@ -55,6 +55,10 @@ const FIELD_NAMES: Record<string, string> = {
   mainServiceRating: "Main service rating (A)",
   batteryManufacturer: "Battery manufacturer", batteryModel: "Battery model", batteryQuantity: "Battery quantity",
   essKwh: "Battery capacity (kWh)", batteryCapacityKwh: "Battery capacity (kWh)",
+  // #391 — one box asking for both parts: "" unless the job has BOTH, so the gate names the pair.
+  moduleMakeModel: "Module make and model", moduleModelMake: "Module make and model",
+  inverterMakeModel: "Inverter make and model", inverterModelMake: "Inverter make and model",
+  batteryMakeModel: "Battery make and model", batteryModelMake: "Battery make and model",
   installerCompanyName: "Installer company name", installerEmail: "Installer email", installerPhone: "Installer phone",
   installerAddress: "Installer address", installerStreet: "Installer street address", installerCityStateZip: "Installer city, state, zip",
   installerContactName: "Installer contact name", authorizedSignerName: "Authorized signer name",

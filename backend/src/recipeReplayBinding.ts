@@ -88,6 +88,15 @@
 //      binds to its key (the one label grammar, shared serviceLineLabels), any other label replays BLANK,
 //      named for a person — never the learn job's count. (Tigard: "Without Service or Feeder" = 1 and
 //      "With Service or Feeder" = 0 replayed beside two fee-bound siblings.)
+//   R15 EQUIPMENT MAKE / MODEL (#391) — an unbound fill/select literal on a control that asks for the
+//      module's, inverter's or battery's make, model, or make + model (shared/equipmentParts, the one
+//      reading the learner, the save binder and the replay adapter ask) binds to THIS job's key: the
+//      separate part's (moduleMake, inverterModel…), the combined key in the label's order (make first
+//      by default; a combined SELECT reads <side>Model, the certified-string path the learner binds),
+//      or the existing system's own keys. A control no key holds (an optimizer, an existing module /
+//      inverter combined box, a side the page does not name) keeps its literal only when it already IS
+//      this job's value for that part; otherwise it replays blank, named for a person. Never the learn
+//      job's equipment.
 import type { CitedFact, ProjectRecord, RecipeStep } from "../../shared/src/types";
 import { stateRulesFor } from "./permitProcess";
 import { feeBracketFieldKey, parseFeeBracketFieldKey, sameFeeTier, tierBoundsFromLabel } from "../../portal-bot/src/feeBracketQuantity";
@@ -106,6 +115,7 @@ import { looksLikeEmail } from "../../shared/src/emailAddress";
 import { ADDRESS_COMPONENT_KEYS, ADDRESS_COMPONENTS_UNREAD_KEY, addressComponentKeysForSteps, type AddressComponent } from "../../portal-bot/src/addressParse";
 import { FEE_LINE_FIELD_PREFIX, SERVICE_FEEDER_200A_FIELD, SERVICE_FEEDER_400A_FIELD, isServiceFeeder200Label, isServiceFeeder400Label } from "../../shared/src/serviceLineLabels";
 import { jobValueShape } from "../../portal-bot/src/jobValueShape";
+import { equipmentKeyFor, equipmentPartOf, literalIsJobsPart } from "../../shared/src/equipmentParts";
 export { sameFeeTier };
 
 
@@ -579,6 +589,31 @@ export function bindRecipeForReplay(input: {
         step = { ...step, field: componentKey };
         delete step.value;
         record("rebound", `"${label.slice(0, 40)}" bound to this project's ${words} "${value}"${was && was.toLowerCase() !== value.toLowerCase() ? `, not the recorded "${was}" (the learn job's address)` : ""}`);
+      }
+    }
+
+    // R15 — AN EQUIPMENT MAKE / MODEL IS THIS JOB'S EQUIPMENT (#391). An old recipe saved one job's
+    // "<make> <model>" (or a bare make select) as fixed text; recipes are shared across companies, so
+    // it would file that customer's equipment on every job. Before R2, which knows no equipment label.
+    if ((step.action === "fill" || step.action === "select") && !step.field && !step.sensitive
+        && String(step.value ?? "").trim() && !/^\s*policy default\s*:/i.test(note)) {
+      const reading = equipmentPartOf(original.selector?.label || note, original.fingerprint?.section);
+      if (reading) {
+        const was = String(step.value ?? "").trim();
+        const sideKnown = reading.side === "module" || reading.side === "inverter" || reading.side === "battery";
+        // A combined SELECT lists the portal's certified strings: it reads <side>Model, as the learner binds it.
+        const key = !sideKnown ? null
+          : step.action === "select" && reading.part === "makeModel" && !reading.existing ? `${reading.side}Model`
+          : equipmentKeyFor(reading);
+        if (key) {
+          step = { ...step, field: key };
+          delete step.value;
+          record("rebound", `"${label.slice(0, 40)}" asks for the ${reading.existing ? "existing system's " : ""}${reading.side} ${reading.part === "makeModel" ? "make and model" : reading.part} — bound to this job's ${key}, not the recorded "${was.slice(0, 30)}" (the learn job's equipment)`);
+        } else if (!literalIsJobsPart(was, reading, input.fieldValues)) {
+          const why = `"${label.slice(0, 40)}" asks for ${reading.side === "unknown" ? "equipment" : `the ${reading.existing ? "existing system's " : ""}${reading.side}`} ${reading.part === "makeModel" ? "make and model" : reading.part} and no key of this job holds it — left blank for a person, never the recorded "${was.slice(0, 30)}" (the learn job's equipment)`;
+          step = { ...step, value: "", field: REPLAY_BLANK_FIELD, operatorItem: why };
+          record("blanked", why);
+        }
       }
     }
 
