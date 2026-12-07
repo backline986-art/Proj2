@@ -11,7 +11,7 @@
 //   (n4) a filed permit beside an unstaged NEM: the answer names the NEM only, says the permit is
 //        filed with its number, and carries filedTracks (the board's "Filed" chip).
 //   (n5) a held track's staged draft is never offered for Approve (no staged_awaiting_submit for it).
-//   (n6) a held track whose run paused is never told "then stage again".
+//   (n6) a held track whose run paused is never told to stage again (it says it is on hold).
 //   (f1) the REAL facts loader (one batched query): held from track_holds by family, filedNumber from
 //        a person's filing row, and NO filedNumber from a tracking card's number alone (a draft's).
 //   (d1) the board chip and the card line, lifted from frontend/dashboard.js: Filed with its number,
@@ -101,9 +101,12 @@ await check("(n6) a held track whose run paused is never told 'then stage again'
   const paused = run("paused_for_human", { pauseReason: "mfa_captcha" });
   const step = ns.decideNextStep(facts({ tracks: [track("nem", { held: HELD, latestRun: paused }), track("combo", { filed: true })] }));
   assert.equal(step.key, "portal_paused");
-  assert.doesNotMatch(step.headline, /then stage again/);
+  // main's un-held wording (#409) is "check the portal for a draft before staging again"; a held
+  // track gets neither that nor the older "then stage again", and says it is on hold instead.
+  assert.doesNotMatch(step.headline, /stag(e|ing) again/);
+  assert.match(step.headline, /on hold/);
   const unheld = ns.decideNextStep(facts({ tracks: [track("nem", { latestRun: paused }), track("combo", { filed: true })] }));
-  assert.match(unheld.headline, /then stage again/, "MUST PASS: the un-held wording changed");
+  assert.match(unheld.headline, /before staging again/, "MUST PASS: the un-held wording changed");
 });
 
 await check("(f1) the real facts loader: held by family, filedNumber from a person's filing, never from a tracking card's number", () => {

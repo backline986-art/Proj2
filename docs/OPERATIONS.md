@@ -563,6 +563,24 @@ The October NEM fixes (#378 the review-page hand-over, #354, #400, #401, #385, #
    The dry run opens the database read-only; a live WAL database may refuse that, so dry-run on a `.backup` copy if it does (the script's header).
 5. **One supervised PacifiCorp replay** (`docs/HANDOFF.md`, "RESTORE SCRIPT": one supervised replay each). With the owner watching, on a real project ready to file: **Stage in portal** on the NEM track (not Approve & auto-submit), check the review page in the window, and submit by hand or leave the draft and note it. It proves the restored recipe replays on this build before anyone approves an automatic filing on it. PGE waits for #403 (its welcome page reads as the review step) and #410. The end-to-end proof through Approve & auto-submit is #427.
 
+### 7.2 After the re-pin that brings track holds: hold every track that must never be staged again
+
+A "do not stage this track again" note used to live only in the operator's notes. From this build it is data (`track_holds`), and while it stands Keelix will not stage, approve, auto-submit, autopilot, learn or replay that track. Nothing sets a hold automatically; a person sets each one after the re-pin, before anyone presses Stage.
+
+1. Open the project and go to its track cards.
+2. On each track that must not be staged again (a track filed by hand, a draft that must be reopened rather than recreated, a job whose every track is filed), open **Hold this track (do not stage again)**, type the reason (for example "filed by hand on the portal; a re-stage would duplicate it") and, with sign-in off, your own name. Save.
+3. The card now reads **On hold — do not stage again**, with who, when and why. The audit log has `track.hold_set`.
+
+A hold can only be set on a track the project requires (a 400 says so otherwise), and a placeholder name ("operator", "system") or a missing reason is refused with nothing written. **Clear hold** on the card lifts it (audited `track.hold_cleared`). A filed track can still be reopened through the correction path; a held one cannot until its hold is cleared.
+
+The same act through the API, for a person at the server's own console (sign-in off; with sign-in on, use the dashboard). `<project id>` is the full id, `<track>` one of the project's tracks (`combo`, `building`, `electrical`, `nem`…):
+
+```powershell
+$body = @{ reason = "filed by hand on the portal; a re-stage would duplicate it"; decidedBy = "<your name>" } | ConvertTo-Json
+Invoke-RestMethod -Method Post -ContentType "application/json" -Body $body `
+  -Uri "http://127.0.0.1:<PORT>/api/projects/<project id>/submittal-tracks/<track>/hold"
+```
+
 ## 8. Routine
 
 | When | What | Look for |
