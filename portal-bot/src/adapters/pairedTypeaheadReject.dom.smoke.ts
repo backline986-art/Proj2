@@ -18,6 +18,12 @@
 //   createbare   no record matches; the widget's create row is exactly the typed words, and picking it
 //                makes a NEW option whose value is the free text.
 //   rewriteblur  the pick holds P1, then the widget swaps it for P9 300 ms after the blur.
+//   swaponfocus  (replay) the pick holds P1 through the fill and its read-back; the widget swaps it for
+//                P9 when the next box ("Unit or suite") is focused — only the forward question
+//                (pairedSelectRefusal, before Next) can catch it.
+//   seam         fillTypeahead itself: after a rejected pick the hidden select is EMPTY (the paired-aware
+//                clear); a widget that writes the rejected record back on every change makes the answer
+//                a named question ("ask"), never "not held".
 // MUST-EXCLUDE for the last three, in learn AND replay: the property page never posts P9 or free text,
 // the box is never verified, the run stops naming the box; and nothing is ever filed.
 //
@@ -38,6 +44,7 @@ import { chromium } from "playwright";
 import { AutoLearnAdapter, type LearnPlanner, type LearnPlanResponse } from "./autoLearnAdapter";
 import { RecipeAdapter } from "./recipeAdapter";
 import { PORTAL_SAFETY_GLOBAL, PORTAL_SAFETY_IN_PAGE_SOURCE } from "../../../shared/src/portalSafety";
+import { fillTypeahead } from "../typeaheadFill";
 import type { PortalRecipe, ProjectRecord, RecipeStep } from "../../../shared/src/types";
 
 let failures = 0;
@@ -59,7 +66,7 @@ const FILE = "nav_file_5521";
 const SELECT_NAME = "d_zz_site";
 const NEIGHBOUR = "P9";
 
-type Scenario = "match" | "rewriteclick" | "createbare" | "rewriteblur";
+type Scenario = "match" | "rewriteclick" | "createbare" | "rewriteblur" | "swaponfocus" | "sticky";
 type Layout = "fixture" | "fieldset";
 const MATCH = [
   { v: "P2", t: "120 ZZ TEST WAY, TESTVILLE 00001" },
@@ -70,7 +77,7 @@ const NOMATCH = [
   { v: "P4", t: "14 ZZ TEST WAY, TESTVILLE 00001" },
   { v: "P2", t: "120 ZZ TEST WAY, TESTVILLE 00001" },
 ];
-const SUGGEST: Record<Scenario, Array<{ v: string; t: string }>> = { match: MATCH, rewriteclick: MATCH, rewriteblur: MATCH, createbare: NOMATCH };
+const SUGGEST: Record<Scenario, Array<{ v: string; t: string }>> = { match: MATCH, rewriteclick: MATCH, rewriteblur: MATCH, createbare: NOMATCH, swaponfocus: MATCH, sticky: MATCH };
 
 const SELECT = (id: string): string => `<select id="${id}" name="${SELECT_NAME}" class="form-select" aria-required="true" style="display:none" tabindex="-1"><option value=""></option></select>`;
 const CONTROL = (boxId: string): string => `<div class="zzl-control form-select single"><div class="zzl-input items"><input id="${boxId}" type="select-one" autocomplete="off" placeholder="Begin typing to search addresses" style="width:260px"></div>
@@ -92,7 +99,7 @@ document.querySelectorAll('.zzl-control').forEach(function (ctl) {
   var timer = null;
   function pick(it) {
     // rewriteclick: the widget writes ANOTHER record than the row that was clicked.
-    if (SC === 'rewriteclick' && it.v === 'P1') it = { v: '${NEIGHBOUR}', t: '14 ZZ TEST WAY, TESTVILLE 00001' };
+    if ((SC === 'rewriteclick' || SC === 'sticky') && it.v === 'P1') it = { v: '${NEIGHBOUR}', t: '14 ZZ TEST WAY, TESTVILLE 00001' };
     sel.innerHTML = '<option value=""></option>';
     var o = document.createElement('option'); o.value = it.v; o.textContent = it.t; o.selected = true; sel.appendChild(o); sel.value = it.v;
     sel.dispatchEvent(new Event('change', { bubbles: true }));
@@ -131,6 +138,16 @@ document.querySelectorAll('.zzl-control').forEach(function (ctl) {
     if (!sel.value) input.value = '';
     setTimeout(function () { dd.style.display = 'none'; }, 150);
     if (SC === 'rewriteblur' && sel.value === 'P1') setTimeout(function () { pick({ v: '${NEIGHBOUR}', t: '14 ZZ TEST WAY, TESTVILLE 00001' }); }, 300);
+  });
+  // swaponfocus: once, when the next box is focused, the held P1 becomes P9.
+  var swapped = false;
+  var unit = document.getElementById('zz_unit');
+  if (unit) unit.addEventListener('focus', function () {
+    if (SC === 'swaponfocus' && !swapped && sel.value === 'P1') { swapped = true; pick({ v: '${NEIGHBOUR}', t: '14 ZZ TEST WAY, TESTVILLE 00001' }); }
+  });
+  // sticky (rewriteclick's widget, plus): the widget writes its record back whenever its select is emptied.
+  sel.addEventListener('change', function () {
+    if (SC === 'sticky' && !sel.value) pick({ v: '${NEIGHBOUR}', t: '14 ZZ TEST WAY, TESTVILLE 00001' });
   });
 });
 </script>`;
@@ -215,7 +232,9 @@ const ENTRY = `${BASE}/a/wizard?begin=1`;
 const ONLY = (process.env.PAIRED_SMOKE_ONLY || "").split(",").filter(Boolean);
 const want = (k: string): boolean => !ONLY.length || ONLY.includes(k);
 const LAYOUTS: Layout[] = (["fixture", "fieldset"] as Layout[]).filter((l) => want(l) || !ONLY.some((o) => o === "fixture" || o === "fieldset"));
-const BAD_SCENARIOS: Scenario[] = (["rewriteclick", "createbare", "rewriteblur"] as Scenario[]).filter((s) => want(s) || !ONLY.some((o) => /^(rewriteclick|createbare|rewriteblur)$/.test(o)));
+const BAD_SCENARIOS: Scenario[] = ["rewriteclick", "createbare", "rewriteblur"];
+/** Sections: PAIRED_SMOKE_ONLY=seam | learn | replay (replay runs the match learn it replays), and/or a layout. */
+const section = (k: "seam" | "learn" | "replay"): boolean => !ONLY.some((o) => /^(seam|learn|replay)$/.test(o)) || ONLY.includes(k);
 
 // ------------------------------------------------------------------------------------------
 // Pairing precondition: in BOTH layouts the box pairs with its hidden select (else every
@@ -235,6 +254,38 @@ for (const layout of LAYOUTS) {
   }, PORTAL_SAFETY_GLOBAL);
   check(`precondition [${layout}]: the typing box pairs with the hidden select the form posts (pairedSelectInPage)`, pairedName === SELECT_NAME, pairedName);
   await ctx.close().catch(() => null);
+}
+
+// ------------------------------------------------------------------------------------------
+// THE SEAM — fillTypeahead itself, on the property page: what the hidden select holds after a reject
+// ------------------------------------------------------------------------------------------
+if (section("seam")) {
+  for (const layout of LAYOUTS) {
+    for (const sc of ["match", "rewriteclick", "createbare", "rewriteblur", "sticky"] as Scenario[]) {
+      const ctx = await browser.newContext();
+      await ctx.addInitScript("globalThis.__name = globalThis.__name || function (fn) { return fn; };");
+      await ctx.addCookies([{ name: "scenario", value: sc, url: BASE }, { name: "layout", value: layout, url: BASE }, { name: "walk", value: `seam-${layout}-${sc}`, url: BASE }]);
+      const pg = await ctx.newPage();
+      await pg.goto(ENTRY);
+      const out = await fillTypeahead(pg, pg.locator("input[type='select-one']").first(), {
+        value: "12 ZZ Test Way", mode: "site", site: { street: "12 ZZ Test Way", city: "Testville", zip: "00001", state: "ZZ" },
+      });
+      await pg.waitForTimeout(400);
+      const sel = await pg.locator(`select[name="${SELECT_NAME}"]`).evaluate((s) => ({ value: (s as HTMLSelectElement).value, options: Array.from((s as HTMLSelectElement).options).map((o) => o.value) }));
+      const detail = JSON.stringify({ out: { outcome: out.outcome, why: "why" in out ? out.why : "", pairedSelect: out.pairedSelect }, sel });
+      if (sc === "match") {
+        check(`seam [${layout}] match (MUST-PASS): picked, the select holds P1, and the outcome names the select with P1 accepted (required)`,
+          out.outcome === "picked" && sel.value === "P1" && out.pairedSelect?.accepted === "P1" && out.pairedSelect?.required === true, detail);
+      } else if (sc === "sticky") {
+        check(`seam [${layout}] sticky (MUST-EXCLUDE): the widget writes the rejected record back when its select is emptied — the answer is a named QUESTION ("ask"), never "not held"`,
+          out.outcome === "ask" && out.pairedSelect?.accepted === "", detail);
+      } else {
+        check(`seam [${layout}] ${sc} (MUST-EXCLUDE): the pick is rejected ("not held") and the hidden select is EMPTY afterwards — no ${NEIGHBOUR}, no free-text option left in it`,
+          out.outcome === "not_held" && sel.value === "" && !sel.options.some((v) => v === NEIGHBOUR || /zz test way/i.test(v)) && out.pairedSelect?.accepted === "", detail);
+      }
+      await ctx.close().catch(() => null);
+    }
+  }
 }
 
 // ------------------------------------------------------------------------------------------
@@ -301,7 +352,7 @@ const NAMES_BOX = /site address|search addresses/i;
 
 const learnedStep = new Map<Layout, RecipeStep>();
 for (const layout of LAYOUTS) {
-  if (want("match") || !ONLY.length || ONLY.includes("replay")) {
+  if (section("learn") || section("replay")) {
     const m = await learnWalk("match", layout);
     const step = m.steps.find((s) => s.action === "fill" && s.field === "street" && s.fillStrategy === "typeahead");
     if (step) learnedStep.set(layout, step);
@@ -309,7 +360,7 @@ for (const layout of LAYOUTS) {
       m.propertyPosts.length === 1 && m.propertyPosts[0].values[SELECT_NAME] === "P1" && m.reachedReview === true && m.filed === 0 && !!step && step.value === undefined, brief(m));
     lines.push(`  note - [match ${layout} learn] ${m.secs}s`);
   }
-  for (const sc of BAD_SCENARIOS) {
+  for (const sc of section("learn") ? BAD_SCENARIOS : []) {
     const w = await learnWalk(sc, layout);
     check(`${sc} [${layout}] (learn, MUST-EXCLUDE): the property page never posts ${NEIGHBOUR} or the typed words (posted: ${JSON.stringify(w.propertyPosts.map((h) => h.values[SELECT_NAME]))}); nothing filed`,
       !w.propertyPosts.some(badPost) && w.filed === 0, brief(w));
@@ -324,14 +375,14 @@ for (const layout of LAYOUTS) {
 // ------------------------------------------------------------------------------------------
 const VALUES = { street: "12 ZZ Test Way", city: "Testville", zip: "00001", state: "ZZ", homeownerName: "ZZ Test Owner" };
 interface Replay { ok: boolean; message: string; propertyPosts: Hit[]; filed: number; verified: string[]; drift: string[]; secs: number; brief: string }
-const replay = async (sc: Scenario, layout: Layout, step: RecipeStep): Promise<Replay> => {
+const replay = async (sc: Scenario, layout: Layout, step: RecipeStep, between: RecipeStep[] = []): Promise<Replay> => {
   const id = `r${++walkSeq}`;
   const ctx = await browser.newContext();
   await ctx.addInitScript({ content: "globalThis.__name = globalThis.__name || ((f) => f);" });
   await ctx.addCookies([{ name: "walk", value: id, url: BASE }, { name: "scenario", value: sc, url: BASE }, { name: "layout", value: layout, url: BASE }]);
   const page = await ctx.newPage();
   const next: RecipeStep = { action: "click", selector: { role: "button", name: "Next", exact: true }, note: "advance: Next" };
-  const steps: RecipeStep[] = [{ action: "goto", value: ENTRY, note: "open the application" }, step, next, { action: "stopForReview" } as RecipeStep];
+  const steps: RecipeStep[] = [{ action: "goto", value: ENTRY, note: "open the application" }, step, ...between, next, { action: "stopForReview" } as RecipeStep];
   const recipe = {
     id: `paired-replay-${id}`, scopeType: "ahj", profileKey: "zz|zz paired city|", state: "ZZ", ahj: "ZZ Paired City", utility: "",
     portalPlatform: "unknown", portalUrl: ENTRY, status: "complete", version: 1, steps, createdBy: "smoke", createdAt: "", updatedAt: "", notes: "",
@@ -351,11 +402,11 @@ const replay = async (sc: Scenario, layout: Layout, step: RecipeStep): Promise<R
     brief: JSON.stringify({ ok: result.ok, message: String(result.message ?? "").slice(0, 500), verified: ad.fieldsVerified, drift: ad.driftWarnings?.slice(-4), posts: mine.map((h) => `${h.method} ${h.url} ${JSON.stringify(h.values)}`) }),
   };
 };
-for (const layout of LAYOUTS) {
+for (const layout of section("replay") ? LAYOUTS : []) {
   const step = learnedStep.get(layout);
   if (!step) { check(`replay [${layout}]: the learned type-ahead step exists to replay (the match learn ran first)`, false, "no learned step"); continue; }
   const label = String(step.note ?? "");
-  if (want("match") || !ONLY.length || ONLY.includes("replay")) {
+  {
     const m = await replay("match", layout, step);
     check(`match [${layout}] (replay, MUST-PASS): types, picks the job's row — the property page posts Next with P1, the box is verified, nothing filed`,
       m.propertyPosts.length === 1 && m.propertyPosts[0].values[SELECT_NAME] === "P1" && m.filed === 0 && m.verified.length > 0, m.brief);
@@ -370,6 +421,17 @@ for (const layout of LAYOUTS) {
     check(`${sc} [${layout}] (replay, MUST-EXCLUDE): the run STOPS (not ok) and its message names the box`,
       !w.ok && NAMES_BOX.test(w.message), w.brief);
     lines.push(`  note - [${sc} ${layout} replay] ${w.secs}s`);
+  }
+  {
+    // The pick holds through the fill and its read-back; the NEXT step (the unit box) makes the widget
+    // swap it. Only the forward question before Next can catch it.
+    const unit: RecipeStep = { action: "fill", selector: { css: "#zz_unit" }, value: "Unit 1", note: "Unit or suite" };
+    const w = await replay("swaponfocus", layout, step, [unit]);
+    check(`swaponfocus [${layout}] (replay, MUST-EXCLUDE): a swap AFTER the read-back is caught before Next — the property page never posts ${NEIGHBOUR} (posted: ${JSON.stringify(w.propertyPosts.map((h) => h.values[SELECT_NAME]))}); nothing filed`,
+      !w.propertyPosts.some(badPost) && w.propertyPosts.length === 0 && w.filed === 0, w.brief);
+    check(`swaponfocus [${layout}] (replay, MUST-EXCLUDE): the run STOPS (not ok), its message names the box, and the box is no longer listed as verified`,
+      !w.ok && NAMES_BOX.test(w.message) && /not the record the run picked/.test(w.message) && !w.verified.some((v) => v && (v === label.slice(0, 60) || NAMES_BOX.test(v) || /street/i.test(v))), w.brief);
+    lines.push(`  note - [swaponfocus ${layout} replay] ${w.secs}s`);
   }
 }
 
