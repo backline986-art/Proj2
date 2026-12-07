@@ -116,7 +116,7 @@ import { licenceKeyForLabel } from "../../../shared/src/licenceKinds";
 import { ampsKeyInPowerBox } from "../../../shared/src/outputAmps";
 import { completionEvidence, labelWords } from "../../../shared/src/portalSafety";
 import { bareAnswerPolarity, batteryControlKind, batteryControlOfStep, batteryDeclarationAnswer, batteryQuestionTextOfStep, parseHasBattery } from "../../../shared/src/batteryControls";
-import { SYSTEM_NEWNESS_KEY, isPerJobAnswerKey, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence, samePerJobAnswer, systemNewnessOptionFor } from "../../../shared/src/perJobQuestions";
+import { SYSTEM_NEWNESS_KEY, asksAPersonForThisJob, isPerJobAnswerKey, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence, samePerJobAnswer, systemNewnessOptionFor } from "../../../shared/src/perJobQuestions";
 import { imageToPdfBytes, shouldConvertToPdf } from "../imageToPdf";
 import { removeUploadStaging, uploadPayloadFor, type PreparedUpload } from "./uploadPayload";
 import { attachmentTypeFor, isDocumentTypeList } from "./attachmentTypes";
@@ -8444,7 +8444,9 @@ export class RecipeAdapter extends BasePortalAdapter {
     if ((step.action === "select" || step.action === "check") && !step.field && !step.sensitive
         && !/^\s*policy default\s*:/i.test(String(step.note ?? ""))) {
       const unboundKey = perJobAnswerKeyFor(perJobQuestionText(step), perJobStepEvidence(step));
-      if (unboundKey) {
+      // Only a key a PERSON answers: a key the operator's standing answer settles (the disconnect distance)
+      // replays its recorded answer, as the binder leaves it.
+      if (unboundKey && asksAPersonForThisJob(unboundKey)) {
         const recorded = String(perJobStepEvidence(step).answer ?? "").trim();
         this.stopOnPerJobAnswer(step, `the recorded answer "${recorded.slice(0, 50)}" is another job's answer to a per-job question (${unboundKey}) and was not bound to this job, so it is not replayed`);
       }

@@ -79,6 +79,16 @@ await check("a required control the recipe never recorded maps the job's answer 
   assert.deepEqual(answerForUnrecordedControl(control as never, { [KEY]: "Existing system" }, "residential_nem" as never), { kind: "bound", key: KEY, value: "Change to an existing system" });
   assert.deepEqual(answerForUnrecordedControl(control as never, { [KEY]: "" }, "residential_nem" as never), { kind: "bound", key: KEY, value: "" });
 });
+await check("E5 a radio tick on a key the operator's standing answer settles (the disconnect distance 'Yes') stays as recorded at save and at replay", () => {
+  const tick = { action: "check", selector: { css: "#distYes", label: "Yes" }, note: "Yes",
+    fingerprint: { section: "Are the AC disconnect(s) for this installation within the state's required distance from the utility meter?" } } as RecipeStep;
+  assert.deepEqual(recipes.convertLiteralsToBoundFields([tick], {}).steps, [tick]);
+  const b = bind(fx.newProject(), [tick]);
+  assert.equal(b.steps[0].field, undefined, "the standing-answer tick was rebound, so every job would stop for a person");
+  // ...while a person-answered key's radio (ownership) is bound (radio support for every key a person answers).
+  const own = { action: "check", selector: { label: "Customer-Owned" }, note: "Customer-Owned", fingerprint: { section: "Will the System be Customer-Owned or Third-Party Owned?" } } as RecipeStep;
+  assert.equal(recipes.convertLiteralsToBoundFields([own], {}).steps[0].field, "ownershipModel");
+});
 await check("E1/E2/E5 a terms checkbox, a constant and a policy-default radio stay as recorded", () => {
   const steps = [
     { action: "check", selector: { label: "I agree to the terms and conditions" }, note: "I agree to the terms and conditions" },

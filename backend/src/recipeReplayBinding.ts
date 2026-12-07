@@ -97,7 +97,7 @@ import { companyFactStamp, isCompanyAttestationStep } from "../../shared/src/com
 import { mountKindForProject } from "./codeReviewRules";
 import { licenceKeyForLabel, licenceKindWords } from "../../shared/src/licenceKinds";
 import { ampsKeyInPowerBox } from "../../shared/src/outputAmps";
-import { SYSTEM_NEWNESS_CONFLICT_KEY, SYSTEM_NEWNESS_KEY, isPerJobAnswerKey, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence, samePerJobAnswer } from "../../shared/src/perJobQuestions";
+import { SYSTEM_NEWNESS_CONFLICT_KEY, SYSTEM_NEWNESS_KEY, asksAPersonForThisJob, isPerJobAnswerKey, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence, samePerJobAnswer } from "../../shared/src/perJobQuestions";
 import {
   contactFieldKind, contactKeyFor, contactKeyForRole, contactRoleOfStep, isContactOpener, type ContactRole, type ContactTrack,
 } from "../../shared/src/contactRoles";
@@ -465,7 +465,8 @@ export function bindRecipeForReplay(input: {
     if ((step.action === "fill" || step.action === "select" || step.action === "check") && !step.field && !step.sensitive
         && !/^\s*policy default\s*:/i.test(note)) {
       const perJobKey = perJobAnswerKeyFor(perJobQuestionText(step), perJobStepEvidence(step));
-      if (perJobKey) {
+      // A radio tick on a key the operator's standing answer settles stays as recorded (the save binder's rule).
+      if (perJobKey && (step.action !== "check" || asksAPersonForThisJob(perJobKey))) {
         const was = String(perJobStepEvidence(step).answer ?? "").trim();
         step = { ...step, field: perJobKey };
         if (step.action !== "check") delete step.value;

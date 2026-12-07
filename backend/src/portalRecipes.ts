@@ -46,7 +46,7 @@ import { disarmDraftCreatingSubmit, stepsEndOnHealedDraftSubmit } from "./portal
 import { firstEmail, looksLikeEmail } from "../../shared/src/emailAddress";
 import { contactKeyRole } from "../../shared/src/contactRoles";
 import { mountAdjective, mountKindForProject } from "./codeReviewRules";
-import { DISCONNECT_DISTANCE_QUESTION, SYSTEM_NEWNESS_CONFLICT_KEY, SYSTEM_NEWNESS_KEY, jobSystemNewness, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence, systemNewnessOfAnswer } from "../../shared/src/perJobQuestions";
+import { DISCONNECT_DISTANCE_QUESTION, SYSTEM_NEWNESS_CONFLICT_KEY, asksAPersonForThisJob, SYSTEM_NEWNESS_KEY, jobSystemNewness, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence, systemNewnessOfAnswer } from "../../shared/src/perJobQuestions";
 import { EXPORT_LIMITING_NO_EVIDENCE_KEY, exportLimitingFor } from "../../shared/src/exportLimiting";
 
 type Row = Record<string, unknown>;
@@ -2909,7 +2909,9 @@ export function convertLiteralsToBoundFields(
     // recorded tick stays as the option the learn saw, and the replay ticks THIS job's sibling.
     if (step.action === "check" && !step.field && !step.sensitive && !POLICY_DEFAULT_NOTE.test(String(step.note ?? ""))) {
       const checkKey = perJobAnswerKeyFor(perJobQuestionText(step), perJobStepEvidence(step));
-      if (!checkKey) return step;
+      // A key the operator's standing answer settles (the disconnect distance: "Yes") keeps its recorded
+      // tick: that tick IS the standing answer, and binding it would hold every job for a person.
+      if (!checkKey || !asksAPersonForThisJob(checkKey)) return step;
       const ticked = String(step.selector?.label || step.note || "");
       bound.push({ value: ticked, field: checkKey, note: step.note });
       const next: RecipeStep = { ...step, field: checkKey };
