@@ -154,6 +154,8 @@ console.log("\n2. MUST-EXCLUDE: a required box NO recorded step touches is empty
   check("noStep staging: the read-back says NOT complete and names the box",
     /Review screen checked against the project: .* — NOT complete: .*REQUIRED box\(es\) still EMPTY on the portal: "[^"]*Parcel Number/.test(s.msg), s.brief);
   check("noStep staging: never \"no mismatch\" beside it", !/no mismatch/i.test(s.msg), s.brief);
+  check("noStep staging (#277 must-exclude): the still-blank-after-two-passes warning still names an ordinary box",
+    /still blank on this page after two passes \([^)]*Parcel Number/.test(s.warnings), s.brief);
 }
 
 console.log("\n3. MUST-EXCLUDE: a required box whose recorded answer was withheld");
@@ -174,6 +176,13 @@ console.log("\n4. MUST-EXCLUDE: an empty text CAPTCHA box never becomes a click"
   const s = await run("captcha", false);
   check("captcha staging (readback): only the CAPTCHA is empty -> \"no mismatch\" kept, nothing named as still empty",
     /confirmed present, no mismatch\./.test(s.msg) && !/still EMPTY on the portal/.test(s.msg) && s.stillEmpty.some((n) => /characters you see/i.test(n)), s.brief);
+  // #277 — the CAPTCHA is not a re-assert that failed: no "still blank after two passes" drift warning
+  // names it (that warning kept every replay of such a portal from scoring clean), while it stays in
+  // requiredStillEmpty (asserted just above) and the approved click above still refused on it.
+  check("captcha staging (#277): no still-blank-after-two-passes drift warning names the CAPTCHA box",
+    !/still blank on this page after two passes/.test(s.warnings) && !/characters you see/i.test(s.warnings), s.brief);
+  check("captcha approved (#277): the refusal is unchanged while the drift line is gone",
+    /only a person types is empty/.test(o.warnings) && !/still blank on this page after two passes/.test(o.warnings), o.brief);
 }
 
 server.close();

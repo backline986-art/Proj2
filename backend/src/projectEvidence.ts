@@ -2,7 +2,7 @@ import type { HistoricalChecklistItem, ProjectRecord } from "../../shared/src/ty
 import { text } from "./json";
 import { AC_DISCONNECT_TEXT_PATTERNS, capturedDisconnectPart } from "./acDisconnectIntake";
 import { hasStampedStructuralEvidence } from "./permitPath";
-import { projectSecretValues } from "./projectSecrets";
+import { projectSecretValues, redactPrintedSecretIds, statedNonSecretNumbers } from "./projectSecrets";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 
 export type EvidenceConfidence = "high" | "medium" | "low";
@@ -73,14 +73,14 @@ function maskIdentifier(value: string): string {
   return `${"*".repeat(Math.max(0, cleaned.length - 4))}${cleaned.slice(-4)}`;
 }
 
-// An identifier after "account" / "meter" is masked only when it holds a digit: a WORD there
-// ("account number captured: ******7890") is not a number, and masking it printed
-// "account number ****ured: ******7890" on the submit gate (review-audit draft 04).
-function cleanExcerpt(value: string): string {
-  return value
-    .replace(/\s+/g, " ")
-    .replace(/\b(account(?:\s*(?:number|#|no\.?))?\s*[:#]?\s*)((?=[A-Z-]*\d)[A-Z0-9-]{5,})/gi, (_match, label: string, account: string) => `${label}${maskIdentifier(account)}`)
-    .replace(/\b(meter(?:\s*(?:number|#|no\.?))?\s*[:#]?\s*)((?=[A-Z-]*\d)[A-Z0-9-]{5,})/gi, (_match, label: string, meter: string) => `${label}${maskIdentifier(meter)}`)
+// A PRINTED ID IN AN EXCERPT IS WITHHELD WHOLE (#622). It is the one shared predicate's answer
+// (projectSecrets.redactPrintedSecretIds), not a pattern of its own: the old one masked only a
+// contiguous run right after the label and KEPT ITS LAST 4, so a grouped id ("#44 512 340") or one
+// after a dash ("METER# - 777 123 400") printed in full on the correction notice. A WORD after the
+// label ("account number captured: ******7890") is not an id and stays as it is.
+const WITHHELD_ID = "[number withheld]";
+export function cleanExcerpt(value: string): string {
+  return redactPrintedSecretIds(value.replace(/\s+/g, " "), { replace: () => WITHHELD_ID })
     .trim()
     .slice(0, 220);
 }
@@ -173,9 +173,12 @@ function buildSources(project: ProjectRecord, secrets: string[]): EvidenceSource
   // RULE 2 AT THE SOURCE (#260 review). An excerpt is a window cut from these texts and capped, and it
   // lands in a finding's evidence, its evidenceNeeded and the vision prompt. A window that ENDS inside
   // a meter number keeps a digit prefix the whole-number scrub can no longer match, so the texts are
-  // scrubbed whole, before any window — as the design digest does (autoLearn.digestLines).
+  // scrubbed whole, before any window — as the design digest does (autoLearn.digestLines). The values
+  // include every id the project's own text prints (#622); the shared predicate then takes any id still
+  // printed under a label (one the job states elsewhere is left to the label rule, not painted out).
+  const stated = statedNonSecretNumbers(project);
   for (const [key, label] of SOURCE_KEYS) {
-    const value = redactSecretValues(text(snapshot[key]).trim(), secrets);
+    const value = redactPrintedSecretIds(redactSecretValues(text(snapshot[key]).trim(), secrets), { stated });
     if (value) base.push({ label, text: value });
   }
   return base.filter((source) => text(source.text).trim());

@@ -3046,7 +3046,7 @@ const RESIDENTIAL_SECTIONS_SAME_AS_IRC: Readonly<Record<string, "all" | Readonly
  *  - adoptedEditionTier: the tier of THIS entry's family, from the layer that supplied it (the state's
  *    row for an inherited entry, the AHJ's own otherwise), never the merged row confidence: a verified
  *    state edition under a seeded city row is verified. "official" where the row is not person-verified
- *    and an official citation backs the family (S6 lands those).
+ *    and its own row's official citation still names the entry (S6 lands those: entry.officialSource).
  */
 /**
  * #510 S2: THE FACTS A RULE WITH ITS OWN CERTAINTY BAR STATES (design criteria, ground snow, fire
@@ -3087,7 +3087,11 @@ export function adoptedEditionTier(profile: JurisdictionCodeProfile, entry: Code
   const layer = profile.fieldSources?.[entry.inheritedFrom === "state" ? "adoptedCodes.state" : "adoptedCodes.ahj"]?.confidence ?? profile.confidence;
   if (layer === "verified") return "verified";
   if (layer === "official") return "official";
-  return family && officialCitationFor(profile.citations, `adoptedCodes.${family}`) ? "official" : "seeded";
+  // OFFICIAL PER ENTRY, FROM ITS OWN ROW (#510 S6): codeProfiles.mapRow stamps an entry only when ITS
+  // row holds an official edition-research citation that still names its code and year. Never the
+  // merged citations of a layered read: a state row's official cite must not lift the AHJ's seeded
+  // entry of the same family, nor the reverse.
+  return family && entry.officialSource ? "official" : "seeded";
 }
 
 const IRC_FALLBACK_URL = "https://codes.iccsafe.org/content/IRC2021P1/chapter-3-building-planning";

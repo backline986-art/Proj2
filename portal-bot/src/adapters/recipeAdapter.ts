@@ -125,7 +125,7 @@ import { readFeeStop, secretValuesOf, type FeeStopKind, type FeeStopReading } fr
 import { reviewComparison, scrapeReviewScreen as scrapeReviewScreenShared, typedValueCarriesSecret, typedValuesOnReview, utilityIdentifiersEnteredBySteps, withTypedValues, type ReviewMismatch, type TypedValue } from "../reviewScreenScraper";
 import { controlReadsUnanswered, pinEmptyRequiredControl, PINNED_CONTROL_ATTR, SWEPT_BLANK_ATTR, sweepEmptyRequiredControls, type EmptyRequired } from "../requiredControlSweep";
 import { openPortal } from "../browser";
-import { requiredEmptyRefusal, requiredEmptyForSummary, requiredEmptyTell } from "../requiredEmptyAtSubmit";
+import { isChallengeBox, requiredEmptyRefusal, requiredEmptyForSummary, requiredEmptyTell } from "../requiredEmptyAtSubmit";
 import { selectWithFallback, comboboxFaceInPage, type ComboboxPick } from "../comboboxFill";
 import { fillTypeahead, LOCATION_FORWARD_WORDS, locationResultRefusal, readLocationResultBoxes, typeaheadBoxReason, typeaheadFailureLine, typeaheadHeldValue, typeaheadPortalAnswered, TypeaheadStop, type LocationResultBox } from "../typeaheadFill";
 import { typeaheadMatchMode, type TypeaheadSite } from "../typeaheadMatch";
@@ -14034,8 +14034,16 @@ export class RecipeAdapter extends BasePortalAdapter {
         // field's own line above (a box the page clears on re-render, or a value this project
         // does not have — live Tigard, replay v13 of 2026-11-15, where "the portal clears them"
         // named the wrong fault); this line counts, names and hands over.
-        const names = remaining.slice(0, 5).map((b) => b.replace(/ — the portal flagged this field$/, "")).join(", ");
-        this.driftWarnings.push(`${remaining.length} required field(s) are still blank on this page after two passes (${names}) — each is named above with its reason; they need entering by hand before submit`);
+        // #277 — A BOX ONLY A PERSON TYPES (a CAPTCHA at review) IS NOT A RE-ASSERT THAT FAILED.
+        // Nothing ever fills it, so it is "still blank after two passes" on every filing, and as a
+        // drift warning it stopped every replay of that portal from scoring clean. It stays in the
+        // returned list (the caller puts it in requiredStillEmpty, where the approved final-submit
+        // click still refuses on it: requiredEmptyRefusal, #568); only this line leaves it out.
+        const stuck = remaining.filter((b) => !isChallengeBox(b));
+        if (stuck.length) {
+          const names = stuck.slice(0, 5).map((b) => b.replace(/ — the portal flagged this field$/, "")).join(", ");
+          this.driftWarnings.push(`${stuck.length} required field(s) are still blank on this page after two passes (${names}) — each is named above with its reason; they need entering by hand before submit`);
+        }
         break;
       }
     }
