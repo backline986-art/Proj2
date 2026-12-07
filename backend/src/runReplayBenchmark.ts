@@ -24,7 +24,7 @@ import { portalProfilesDir, runDataDir } from "./statePaths";
 import { openDatabase } from "./db";
 import { createProject, deleteProject } from "./repository";
 import { getDecryptedCredential, getDecryptedCredentialAny, getDecryptedCredentialByUrl, listPortalCredentials } from "./portalCredentials";
-import { mergeStepReport, scoreReplayOutcome, summarizeReplay, summarizeReliability, type ReplayRow, type PortalReliability, type ReplayScore } from "./replayBenchmark";
+import { mergeStepReport, scoreReplayOutcome, splitRequiredBlanks, summarizeReplay, summarizeReliability, type ReplayRow, type PortalReliability, type ReplayScore } from "./replayBenchmark";
 import { accountModelCalls, applyZeroModelExpectation, summarizeLabels, type ModelCallAccounting } from "./replayModelAccounting";
 import { getRecentLlmCalls } from "./llm";
 import { buildPortalPlanner } from "./autoLearn";
@@ -432,8 +432,10 @@ async function main(): Promise<void> {
         // on, and the scorecard was only carrying the first.
         reviewFieldsConfirmed: Number(o.reviewFieldsConfirmed ?? 0),
         healed: ((o.healedSteps as unknown[]) ?? []).length,
-        blanks: ((o.requiredStillEmpty as unknown[]) ?? []).length,
-        blankNames: ((o.requiredStillEmpty as string[]) ?? []).slice(0, 30),
+        // #277 — the scorer's own split: a CAPTCHA at review is not a blank (it is named apart).
+        blanks: splitRequiredBlanks(o.requiredStillEmpty as unknown[]).blanks.length,
+        blankNames: splitRequiredBlanks(o.requiredStillEmpty as unknown[]).blanks.slice(0, 30),
+        personOnlyNames: splitRequiredBlanks(o.requiredStillEmpty as unknown[]).personOnly.slice(0, 10),
         driftWarnings: ((o.driftWarnings as string[]) ?? []).slice(0, 30),
         // A step that "did not take" is recorded as SKIPPED, and the count alone sends
         // someone back to the portal to find out which. Name them.
