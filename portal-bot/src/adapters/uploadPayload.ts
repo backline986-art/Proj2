@@ -20,6 +20,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pdfNameFor } from "../imageToPdf";
+import { applyUploadNameRules, type UploadNameRules } from "../../../shared/src/uploadNaming";
 
 const STORED_UUID_PREFIX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i;
 
@@ -88,7 +89,7 @@ export function removeUploadStaging(dir: string | null | undefined): void {
 /** The payload for setInputFiles / FileChooser.setFiles. `pdf` is the image-wrapped PDF when
  *  the slot refuses the image but takes a PDF (see imageToPdf.ts), else null. Falls back to
  *  the raw path only when the file cannot be read, letting Playwright report the real error. */
-export function uploadPayloadFor(filePath: string, pdf: Buffer | null, displayName?: string): PreparedUpload {
+export function uploadPayloadFor(filePath: string, pdf: Buffer | null, displayName?: string, naming?: { rules?: UploadNameRules | null; docType?: string }): PreparedUpload {
   // A filled form is stored as "tmpl-<uuid>.pdf"; the portal's reviewer sees what it IS (D7's owed
   // attachments pass "Marion County ... Application (E-01).pdf"). Same extension as the stored file.
   const ext0 = path.extname(filePath) || ".pdf";
@@ -99,9 +100,12 @@ export function uploadPayloadFor(filePath: string, pdf: Buffer | null, displayNa
   // 13985c6 S6: "(E-01)" and dots broke it). Accents fold to their letters ("eléctrico" -> "electrico").
   const base = displayName ? displayName.normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/[^A-Za-z0-9 _-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 110).replace(/[\s_-]+$/, "") : "";
   const named = /[A-Za-z0-9]/.test(base) ? `${base}${ext0}` : "";
-  const name = named || uploadDisplayName(filePath);
+  // THE AGENCY'S OWN FILE-NAME RULES (shared/src/uploadNaming.ts), when the per-job lookup saved
+  // any for this agency: length, special characters, no address / project information. Applied
+  // last, to the name the portal sees; without rules the name is unchanged.
+  const name = applyUploadNameRules(named || uploadDisplayName(filePath), naming?.rules, naming?.docType);
   if (pdf) {
-    const pdfName = pdfNameFor(name);
+    const pdfName = applyUploadNameRules(pdfNameFor(name), naming?.rules, naming?.docType);
     if (pdf.byteLength < INLINE_UPLOAD_LIMIT) {
       return { file: { name: pdfName, mimeType: "application/pdf", buffer: pdf }, tempDir: null };
     }

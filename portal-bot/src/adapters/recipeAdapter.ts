@@ -1,3 +1,4 @@
+import type { UploadNameRules } from "../../../shared/src/uploadNaming";
 import fs from "fs";
 import path from "path";
 import type { PortalRecipe, ProjectRecord, RecipeSelector, RecipeStep, StagedReviewCapture } from "../../../shared/src/types";
@@ -2098,6 +2099,9 @@ export class RecipeAdapter extends BasePortalAdapter {
     private options: {
       autoSubmit?: boolean;
       beforeUpload?: (docType: string, file: string) => void;
+      /** The issuing agency's own file-name rules, read from its saved filing rules
+       *  (shared/src/uploadNaming.ts). Absent: names are unchanged. */
+      uploadNameRules?: UploadNameRules | null;
       /** A named person's approval of ONE run. Absent/null → the final submit is never clicked.
        *  There is no standing per-recipe arm. */
       runApproval?: RunApproval | null;
@@ -7464,7 +7468,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       if (!loc) continue;
       // The SAME payload the recorded upload step presents — never the raw stored path, whose
       // basename carries the on-disk UUID prefix into what the portal reviewer sees.
-      const payload = this.stageUpload(uploadPayloadFor(file, pdf));
+      const payload = this.stageUpload(uploadPayloadFor(file, pdf, undefined, { rules: this.options.uploadNameRules, docType: hit.docType }));
       this.options.beforeUpload?.(hit.docType, file);
       await this.noteUnrecordedWriteAt("data", `upload: ${label}`, loc);
       // A REFUSED ATTACH IS REPORTED, NEVER SWALLOWED. This was `.catch(() => false)` and a
@@ -9353,7 +9357,7 @@ export class RecipeAdapter extends BasePortalAdapter {
           ? await imageToPdfBytes(filePath).catch(() => null)
           : null;
         // The SAME payload builder the unrecorded-upload sweep uses (uploadPayload.ts).
-        const file = this.stageUpload(uploadPayloadFor(filePath, pdfBuf, step.docType ? this.uploadNames.get(step.docType) : undefined));
+        const file = this.stageUpload(uploadPayloadFor(filePath, pdfBuf, step.docType ? this.uploadNames.get(step.docType) : undefined, { rules: this.options.uploadNameRules, docType: step.docType }));
         // Custom Browse/Upload widgets tag their controls with data-al-upl at record time;
         // that attribute is gone on a fresh page, so re-tag before resolving the selector.
         //
@@ -9792,7 +9796,7 @@ export class RecipeAdapter extends BasePortalAdapter {
         }
       }
       this.uploadNames.set(o.docType, label);
-      const fileName = (() => { const p = uploadPayloadFor(filePath, null, label); removeUploadStaging(p.tempDir); return typeof p.file === "string" ? path.basename(p.file) : p.file.name; })();
+      const fileName = (() => { const p = uploadPayloadFor(filePath, null, label, { rules: this.options.uploadNameRules, docType: o.docType }); removeUploadStaging(p.tempDir); return typeof p.file === "string" ? path.basename(p.file) : p.file.name; })();
       if (await this.pageListsFile(fileName)) {
         this.attachmentLedger.push({ docType: o.docType, label, status: "already listed", detail: `"${fileName}" is already on the portal's list` });
         this.agingNotes.push(`owed document already listed on the portal: ${label} ("${fileName}") — not attached twice`);

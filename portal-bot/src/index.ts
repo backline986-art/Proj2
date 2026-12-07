@@ -1,3 +1,4 @@
+import type { UploadNameRules } from "../../shared/src/uploadNaming";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -241,6 +242,8 @@ function resolveStorageStatePath(encryptedStatePath: string | null | undefined):
 
 interface StageOptions {
   beforeUpload?: (docType: string, file: string) => void;
+  /** The issuing agency's own file-name rules (shared/src/uploadNaming.ts); recipe replays only. */
+  uploadNameRules?: UploadNameRules | null;
   encryptedStorageStatePath?: string;
   headless?: boolean;
   reviewerReport?: ReviewerReport;
@@ -964,6 +967,7 @@ export async function stageWithRecipe(
     stallTimeoutMs: options.stallTimeoutMs,
     onHumanFixStep: options.onHumanFixStep,
     infoPageAuto: options.infoPageAuto ?? null,
+    uploadNameRules: options.uploadNameRules ?? null,
   }), project, files, options));
 }
 
