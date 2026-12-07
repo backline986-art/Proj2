@@ -171,6 +171,25 @@ await check("P4 R10 rebinds an old radio literal (its section the question) and 
   assert.equal(b.steps[0].selector?.css, "#addExisting");
   assert.equal(b.perJobAnswerChanged, true);
 });
+await check("R1 review: an old 'Existing Customer without Generation' select replays as recorded, and the gate asks nothing", () => {
+  const step = { action: "select", phase: "fill", selector: { css: "#apptype", label: "Application Type" }, note: "Application Type", value: "Existing Customer without Generation" } as RecipeStep;
+  const b = bind(pUnknown, [step]);
+  assert.equal(b.steps[0].field, undefined, "rebound to the key");
+  assert.equal(b.steps[0].value, "Existing Customer without Generation");
+  assert.deepEqual(openPerJobQuestions(b.steps, valuesOf(pUnknown)), []);
+  assert.ok(!recipeStageGaps(b.steps, valuesOf(pUnknown), {}).some((g) => g.kind === "question" && g.key === KEY));
+});
+await check("R1 review: an old 'new system at an existing site' select is rebound and carries its recorded option for a same-side tie", () => {
+  const SITE_NEW = "This is a new generating system at an existing site.";
+  const step = { action: "select", phase: "fill", selector: { css: "#svc", label: "Description of Service:" }, note: "Description of Service:", value: SITE_NEW } as RecipeStep;
+  const onNew = bind(pNew, [step]);
+  assert.equal(onNew.steps[0].field, KEY);
+  assert.equal(onNew.steps[0].value, undefined);
+  assert.equal(onNew.steps[0].recordedAnswer, SITE_NEW);
+  assert.ok(!onNew.perJobAnswerChanged, "a NEW job read the recorded new-at-an-existing-site answer as changed");
+  assert.equal(bind(pEvidence, [step]).perJobAnswerChanged, true);
+  assert.equal(step.recordedAnswer, undefined, "the stored step was written");
+});
 await check("P3/P4 unknown job: the stage gate names the question (select by its label, radio by its section)", () => {
   const sel = bind(pUnknown, [oldSelect()]);
   assert.deepEqual(openPerJobQuestions(sel.steps, valuesOf(pUnknown)).map((q) => q.label), ["Application Type"]);

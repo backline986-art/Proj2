@@ -470,6 +470,8 @@ export function bindRecipeForReplay(input: {
         const was = String(perJobStepEvidence(step).answer ?? "").trim();
         step = { ...step, field: perJobKey };
         if (step.action !== "check") delete step.value;
+        // The recorded option breaks a same-side tie at replay only (systemNewnessOptionFor), never answers.
+        if (perJobKey === SYSTEM_NEWNESS_KEY && step.action !== "check" && was) step.recordedAnswer = was;
         // P8: the recorded answer is the one a #330 draft stamp was seen with; THIS job's differs (or
         // is unknown) — the stamp is withheld at staging.
         if (was && !samePerJobAnswer(perJobKey, was, input.fieldValues[perJobKey])) perJobAnswerChanged = true;

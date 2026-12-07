@@ -39,8 +39,8 @@
 // Pure: imports only the vocabulary data, so backend (bank, binders, planner, staging) and portal-bot
 // can share it.
 
-import { SYSTEM_NEWNESS_VOCABULARY, systemNewnessOfOption, type SystemNewness } from "./systemNewnessVocabulary";
-export { systemNewnessOfOption, SYSTEM_NEWNESS_VOCABULARY, type SystemNewness } from "./systemNewnessVocabulary";
+import { SYSTEM_NEWNESS_VOCABULARY, systemNewnessOfOption, systemNewnessOfTextUnambiguous, type SystemNewness } from "./systemNewnessVocabulary";
+export { systemNewnessOfOption, systemNewnessOfTextUnambiguous, SYSTEM_NEWNESS_VOCABULARY, type SystemNewness } from "./systemNewnessVocabulary";
 
 export interface PerJobQuestionRule {
   id: string;
@@ -305,7 +305,9 @@ function systemNewnessKeyFor(text: string, evidence: PerJobEvidence): PerJobAnsw
     const sides = new Set(options.map(systemNewnessOfOption));
     return sides.has("new") && sides.has("existing") ? SYSTEM_NEWNESS_KEY : null;
   }
-  return systemNewnessOfOption(evidence.answer) ? SYSTEM_NEWNESS_KEY : null;
+  // An old literal is rebound only when its recorded answer speaks ONE side alone (#379 review: an
+  // "Existing Customer without Generation" literal speaks neither and keeps replaying as recorded).
+  return systemNewnessOfTextUnambiguous(evidence.answer) ? SYSTEM_NEWNESS_KEY : null;
 }
 
 /** Which side a stored answer for the key says: the key's own words ("New", "Existing", "New system",
@@ -341,9 +343,12 @@ export function jobSystemNewness(input: { personAnswer?: unknown; hasExistingSys
  * THE ONE MAPPING of the job's answer onto a control's options (the batteryDeclarationAnswer
  * precedent). An answer equal to one offered option's text picks that option; otherwise exactly one
  * option must speak the answer's side. None, several, or an unknown answer gives null — never a pick by
- * position.
+ * position. When several speak the side, the option an old recipe RECORDED breaks the tie only if it is
+ * one of them (it speaks the same side as this job's answer): "a new system at an existing site" over
+ * "...at a new construction site" for a NEW job, exactly as that recipe replayed before; never for the
+ * other side, and never a guess.
  */
-export function systemNewnessOptionFor(value: unknown, options: unknown): string | null {
+export function systemNewnessOptionFor(value: unknown, options: unknown, recorded?: unknown): string | null {
   const side = systemNewnessOfAnswer(value);
   if (!side) return null;
   const offered = cleanedOptions(options);
@@ -351,7 +356,10 @@ export function systemNewnessOptionFor(value: unknown, options: unknown): string
   const exact = offered.filter((o) => vocabNorm(o) === want);
   if (exact.length === 1) return exact[0];
   const speaking = offered.filter((o) => systemNewnessOfOption(o) === side);
-  return speaking.length === 1 ? speaking[0] : null;
+  if (speaking.length === 1) return speaking[0];
+  const rec = vocabNorm(String(recorded ?? ""));
+  const recordedPick = rec ? speaking.filter((o) => vocabNorm(o) === rec) : [];
+  return recordedPick.length === 1 ? recordedPick[0] : null;
 }
 
 /** DO TWO ANSWERS TO A PER-JOB KEY SAY THE SAME THING? For the new-vs-existing key, the same side;

@@ -130,6 +130,47 @@ check("P8 the recorded 'Change to an existing system' and the job's 'Existing sy
 check("P8 ...and a NEW job's answer is a different one", !samePerJobAnswer(SYSTEM_NEWNESS_KEY, "Change to an existing system", "New system"));
 check("P8 an unknown job answer is never the same", !samePerJobAnswer(SYSTEM_NEWNESS_KEY, "Change to an existing system", ""));
 
+// ── #379 review: an existing SITE / CUSTOMER / LOCATION is the place's, not the system's ──
+// Invented wordings in the shape real utility forms use.
+const SITE_NEW = "This is a new generating system at an existing site.";
+const SITE_NEWBUILD = "This is a new generating system at a new construction site.";
+const SITE_ADD = "This is an addition to an existing generating system.";
+const SITE_OPTIONS = ["-- Select --", SITE_NEW, SITE_NEWBUILD, SITE_ADD];
+check("R1 must-classify NEW: a new system at an existing site / location / for an existing customer",
+  systemNewnessOfOption(SITE_NEW) === "new"
+  && systemNewnessOfOption("New solar system at an existing location") === "new"
+  && systemNewnessOfOption("New net metering system for an existing customer") === "new"
+  && systemNewnessOfOption("New generation system at an existing home") === "new");
+check("R1 must-classify NEW: a new system at a new construction site", systemNewnessOfOption(SITE_NEWBUILD) === "new");
+check("R1 must-classify EXISTING still: an addition to an existing system; a change to an existing system at an existing site",
+  systemNewnessOfOption(SITE_ADD) === "existing"
+  && systemNewnessOfOption("Change to an existing system at an existing site") === "existing"
+  && systemNewnessOfOption("Existing net metering customer") === "existing");
+check("R1 must-exclude: 'Existing Customer without Generation' (and its negated kin) speaks neither side",
+  systemNewnessOfOption("Existing Customer without Generation") === null
+  && systemNewnessOfOption("Existing customer with no generation") === null
+  && systemNewnessOfOption("Existing Customer with Generation") === null
+  && systemNewnessOfOption("New Construction - Solar PV") === null);
+check("R1 an optionless old literal that speaks neither side is NOT the key (keeps replaying as recorded)",
+  keyOf("Application Type", { control: "select", answer: "Existing Customer without Generation" }) === null);
+check("R1 an optionless old literal that speaks BOTH sides is not the key (no guess between sides)",
+  keyOf("Application Type", { control: "select", answer: "New system replacing part of an existing system" }) === null);
+check("R1 an optionless old literal that names a new system at an existing site IS the key",
+  keyOf("Description of Service", { control: "select", answer: SITE_NEW }) === SYSTEM_NEWNESS_KEY);
+check("R1 the three-option site list is the question (both sides offered)",
+  keyOf("Description of Service", { control: "select", options: SITE_OPTIONS }) === SYSTEM_NEWNESS_KEY);
+check("R1 EXISTING maps to the one addition option; NEW is ambiguous between the two sites with nothing recorded",
+  systemNewnessOptionFor("Existing system", SITE_OPTIONS) === SITE_ADD && systemNewnessOptionFor("New system", SITE_OPTIONS) === null);
+check("R1 the recorded option breaks a same-side tie (as that recipe replayed before)",
+  systemNewnessOptionFor("New system", SITE_OPTIONS, SITE_NEW) === SITE_NEW
+  && systemNewnessOptionFor("New system", SITE_OPTIONS, SITE_NEWBUILD) === SITE_NEWBUILD);
+check("R1 ...but never for the other side, and never answers on its own",
+  systemNewnessOptionFor("New system", SITE_OPTIONS, SITE_ADD) === null
+  && systemNewnessOptionFor("", SITE_OPTIONS, SITE_NEW) === null
+  && systemNewnessOptionFor("Existing system", SITE_OPTIONS, SITE_NEW) === SITE_ADD);
+check("R1 P8: a recorded new-at-an-existing-site answer and the job's 'New system' are the same answer",
+  samePerJobAnswer(SYSTEM_NEWNESS_KEY, SITE_NEW, "New system") && !samePerJobAnswer(SYSTEM_NEWNESS_KEY, SITE_NEW, "Existing system"));
+
 // ── a person is asked it ────────────────────────────────────────────────────
 check("the key is asked of a person (no standing answer)", asksAPersonForThisJob(SYSTEM_NEWNESS_KEY));
 const q = perJobPortalQuestionOfField({ label: "Application Type", fieldType: "select", options: P1 });

@@ -9,6 +9,8 @@ import type { RecipeStep } from "../../../shared/src/types";
 export const P1_OPTIONS = ["New system", "Change to an existing system"];
 export const P2_OPTIONS = ["New installation", "Addition to existing system"];
 export const P6_OPTIONS = ["New system", "Addition to existing system", "Addition of storage only to an existing system"];
+/** #379 review: two options speak NEW (the place differs, not the system) and one speaks EXISTING. */
+export const SITE_OPTIONS = ["This is a new generating system at an existing site.", "This is a new generating system at a new construction site.", "This is an addition to an existing generating system."];
 export const RADIO_QUESTION = "Is this a new installation or an addition to an existing system?";
 
 const SELECT_PAGE = (options: string[]) => `<!doctype html><html><body>
@@ -32,6 +34,7 @@ const RADIO_PAGE = (order: Array<["newInst" | "addExist", string]>) => `<!doctyp
 const PAGES: Record<string, string> = {
   "/p1": SELECT_PAGE(P1_OPTIONS),
   "/p6": SELECT_PAGE(P6_OPTIONS),
+  "/p9": SELECT_PAGE(SITE_OPTIONS),
   // The same control worded so the job's own words are no substring of the right option: only the
   // mapping (an option that SPEAKS the side) can find it — a contains-match cannot.
   "/p1b": SELECT_PAGE(["Modify an existing solar system", "Install a new solar system"]),

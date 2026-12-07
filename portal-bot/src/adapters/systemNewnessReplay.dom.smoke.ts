@@ -12,6 +12,8 @@
 //   P4 an old radio literal ("Addition to existing system"): ticked on an EXISTING job; on a NEW job the
 //      run stops AT that step, named, nothing is ticked and the Next after it is never clicked.
 //   P6 ambiguous options on an EXISTING job: the run stops, named; nothing selected; Next not clicked.
+//   P9 (review) an old literal "a new system at an existing site" on a page with two NEW options (existing
+//      site / new construction site): a NEW job selects the recorded one, as that recipe replayed before.
 //   DEFENCE an unbound literal that skipped the binder is refused, named.
 //   E1 the terms checkbox is ticked as recorded.
 // Synthetic pages; loopback; nothing is filed. Run:
@@ -29,7 +31,7 @@ process.env.AUTOPILOT_DB_PATH = path.join(scratch, "test.sqlite");
 const { RecipeAdapter } = await import("./recipeAdapter");
 const { bindRecipeForReplay } = await import("../../../backend/src/recipeReplayBinding");
 const { SYSTEM_NEWNESS_KEY } = await import("../../../shared/src/perJobQuestions");
-const { LEARNED_RADIO, LEARNED_SELECT, LEARNED_TERMS, RADIO_QUESTION, startNewnessFixture } = await import("./systemNewnessFixture");
+const { LEARNED_RADIO, LEARNED_SELECT, LEARNED_TERMS, RADIO_QUESTION, SITE_OPTIONS, startNewnessFixture } = await import("./systemNewnessFixture");
 const KEY = SYSTEM_NEWNESS_KEY;
 
 let failures = 0;
@@ -106,6 +108,12 @@ console.log("\n[P6] ambiguous options at replay, EXISTING job");
 const r6 = await replay([{ ...OLD_SELECT, field: KEY, value: undefined } as RecipeStep, NEXT], "/p6", "Existing system");
 check("P6 replay: stops, named, nothing selected, Next never clicked",
   r6.res.ok === false && /Application Type/.test(r6.res.message ?? "") && r6.onPage === "" && r6.review.length === 0, JSON.stringify(r6));
+
+console.log("\n[P9] two options speak NEW; the old literal's recorded one breaks the tie");
+const OLD_SITE: RecipeStep = { ...OLD_SELECT, value: SITE_OPTIONS[0] } as RecipeStep;
+const r9 = await replay([OLD_SITE, NEXT], "/p9", "New system", { bind: true });
+check("P9 replay: a NEW job selects the recorded 'new system at an existing site', not the new-construction one",
+  r9.review.some((h) => decodeURIComponent(h.replace(/\+/g, " ")).includes(`apptype=${SITE_OPTIONS[0]}`)), JSON.stringify(r9));
 
 console.log("\n[DEFENCE] an unbound literal that skipped the binder");
 const rd = await replay([OLD_SELECT, NEXT], "/p1", "New system");

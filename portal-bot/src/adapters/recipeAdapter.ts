@@ -8847,13 +8847,13 @@ export class RecipeAdapter extends BasePortalAdapter {
           const live = await readNativeSelect(scoped).catch(() => null);
           const offered = live?.options?.length ? live.options.map((o) => o.label) : (Array.isArray(step.options) ? step.options : []);
           const answer = String(this.fieldValues[SYSTEM_NEWNESS_KEY] ?? "").trim();
-          const pick = systemNewnessOptionFor(answer, offered);
+          const pick = systemNewnessOptionFor(answer, offered, step.recordedAnswer);
           if (!pick) {
             this.stopOnPerJobAnswer(step, !answer
               ? "this job has no answer to whether it is a new system or a change to an existing one"
               : `this job's answer "${answer.slice(0, 40)}" matches ${offered.length ? "no single option" : "nothing"} the control offers${offered.length ? ` (${offered.slice(0, 5).map((o) => `"${o.slice(0, 40)}"`).join(", ")})` : " (its options could not be read)"}`);
           }
-          step = { ...step, field: undefined, value: pick };
+          step = { ...step, field: undefined, value: pick, recordedAnswer: undefined };
         }
         const v = this.resolveValue(step);
         const filerIdentity = isFilerIdentityField(step.field);
