@@ -126,7 +126,27 @@ export function isPlaceholderOption(o: string): boolean {
  *  set is read over the whole list, never option by option. */
 export function matchedTypeOptions(options: readonly string[], track: TypeChoiceTrack, opts: { ownNames?: readonly string[] } = {}): string[] {
   const offered = options.map(clean).filter((o) => o && !isPlaceholderOption(o));
-  return [...new Set(permitTypeCandidates(offered, track, { ownNames: opts.ownNames }))];
+  const direct = [...new Set(permitTypeCandidates(offered, track, { ownNames: opts.ownNames }))];
+  if (direct.length) return direct;
+  // A UTILITY'S NAMES FOR THE SAME JOB ("Net Energy Metering", "NEM", "Distributed Generation") read
+  // as the job word, through the same matcher and its exclusions ("NEM Rebate" stays refused). Only
+  // when nothing matched directly, so the chooser's own tiers decide wherever they can.
+  const asJob = new Map<string, string>();
+  for (const o of offered) {
+    const swapped = UTILITY_JOB_WORDS.reduce((t, re) => t.replace(re, "solar"), o);
+    if (swapped !== o) asJob.set(swapped, o);
+  }
+  if (!asJob.size) return [];
+  return [...new Set(permitTypeCandidates([...asJob.keys()], track, { ownNames: opts.ownNames }).map((s) => asJob.get(s) ?? s))];
+}
+const UTILITY_JOB_WORDS: readonly RegExp[] = [/\bnet\s+energy\s+meter(?:ing)?\b/gi, /\bnem\b/gi, /\bdistributed\s+generation\b/gi];
+
+/** A list of bare answers (Yes / No / N/A) is a question's answer, never a list of application types,
+ *  whatever heading it sits under. */
+const POLARITY_OPTION = /^(?:yes|no|y|n|n\/?a|not\s+applicable|unknown|true|false|none|other)$/i;
+export function isPolarityList(options: readonly string[]): boolean {
+  const o = options.map(clean).filter(Boolean);
+  return o.length > 0 && o.every((x) => POLARITY_OPTION.test(x));
 }
 
 /** One option on its own: does the matcher name it for this track? (The fallback for a control met
@@ -200,7 +220,7 @@ export function typeChoiceGroupsOf(fields: readonly TypeChoiceControl[], track: 
     if (label && !g.options.includes(label)) g.options.push(label);
   });
   for (const g of groups) if (g.kind === "checkable") g.matched = matchedTypeOptions(g.options, track, opts);
-  return groups;
+  return groups.filter((g) => !isPolarityList(g.options));
 }
 
 /** Sentences on the page that send this kind of application somewhere else: a plan-submittal or

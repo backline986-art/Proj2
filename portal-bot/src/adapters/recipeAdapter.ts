@@ -24,7 +24,7 @@ export const LEARN_ANSWER_NOTE_PREFIX = "replayed the learn's answer:";
 export const LEFT_FOR_PERSON_NOTE_PREFIX = "not answered by the replay:";
 import { collectPortalErrorBanner } from "../safeAction";
 import { GROUP_TOGGLE_CSS, groupHeadingOfControl, recordTypeGroupOf, tagToggleByText, toggledListOpen } from "./recordTypeGroup";
-import { ALL_TYPE_CHOICE_TRACKS, isBareNavigation, optionNamedBy, typeChoiceTrackOf, typeOptionMatchesSome, typeQuestionOf, type TypeChoiceTrack } from "./typeChoice";
+import { ALL_TYPE_CHOICE_TRACKS, isBareNavigation, isPolarityList, optionNamedBy, typeChoiceTrackOf, typeOptionMatchesSome, typeQuestionOf, type TypeChoiceTrack } from "./typeChoice";
 import { SERVICE_FEEDER_200A_FIELD, SERVICE_FEEDER_400A_FIELD, isServiceFeeder200Label, isServiceFeeder400Label } from "../../../shared/src/serviceLineLabels";
 import { contactFieldKind, contactKeyFor, contactRoleOfStep, isContactOpener, type ContactFieldKind, type ContactRole, type ContactTrack } from "../../../shared/src/contactRoles";
 import { structureTypeMeaning } from "../../../backend/src/permitProcess";
@@ -8285,10 +8285,13 @@ export class RecipeAdapter extends BasePortalAdapter {
    *  discipline the learn stored on the recipe (typeChoice.typeChoiceTrackOf); with neither known,
    *  every track (a re-roof is still no track's application). */
   private typeChoiceTracks(): { tracks: readonly TypeChoiceTrack[]; name: string } {
-    const d = String(this.fieldValues?.permitType ?? "").trim() || String(this.recipe?.discipline ?? "").trim();
-    if (!d) return { tracks: ALL_TYPE_CHOICE_TRACKS, name: "solar, electrical or building" };
-    const t = typeChoiceTrackOf(d);
-    return { tracks: [t], name: t };
+    // Either source's track is accepted (the project's permit type AND the discipline the recipe was
+    // learned under, as filingIsElectrical reads them): a recipe that works today is not refused
+    // because one of the two says something else.
+    const sources = [String(this.fieldValues?.permitType ?? "").trim(), String(this.recipe?.discipline ?? "").trim()].filter(Boolean);
+    if (!sources.length) return { tracks: ALL_TYPE_CHOICE_TRACKS, name: "solar, electrical or building" };
+    const tracks = [...new Set(sources.map((d) => typeChoiceTrackOf(d)))];
+    return { tracks, name: tracks.join(" or ") };
   }
 
   /**
@@ -8314,6 +8317,7 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (!q) return "";
     const value = step.action === "select" ? this.resolveValue(step) : "";
     const option = step.action === "select" ? (optionNamedBy(f.options ?? [], value) || value) : String(f.label ?? "");
+    if (isPolarityList([option])) return "";
     const { tracks, name } = this.typeChoiceTracks();
     if (typeOptionMatchesSome(option, tracks)) return "";
     return `the recorded step picks "${option.slice(0, 60)}" for "${q.slice(0, 100)}", which is not this job's application (${name} track) — a person decides the application type here; nothing was picked`;

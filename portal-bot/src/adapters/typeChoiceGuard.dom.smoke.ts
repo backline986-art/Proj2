@@ -28,6 +28,8 @@
 //     [10] the same list as LINKS under "Which type of permit do you need?": the planner's navigate
 //         to "Re-Roof Permit" is refused, never followed, never recorded.
 //   MUST EXCLUDE
+//     [11] a bare Yes/No radio group with no question of its own under a type-question heading -> not
+//         a type list: the pick is recorded and the walk advances.
 //     [7] two plausible solar types (roof-mount vs ground-mount tiles) -> the existing "ambiguous"
 //         memo, unchanged: no type_not_offered stop, no type_choice event.
 //     [8] an ordinary form page with "Owner or contractor?" under a heading that asks the type
@@ -107,6 +109,10 @@ const PAGES: Record<string, string> = {
     <p>Owner or contractor?</p><label><input type="radio" name="oc" data-v="Owner" id="o1"> Owner</label> <label><input type="radio" name="oc" data-v="Contractor" id="o2"> Contractor</label>
     <div><label for="addr">Site Address</label><input id="addr" name="addr"></div>
     <div id="err" style="color:#b00"></div><button type="button" id="next">Next</button>${nextScript("/f-next", "input[type=radio]")}`),
+  // [11] a Yes/No radio group with no readable question of its own, under a heading that asks the type question.
+  "/h": shell(`<h3>What type of application do you need today?</h3><p>Residential rooftop solar.</p>
+    <ul><li><label><input type="radio" name="yn" data-v="Yes"> Yes</label></li><li><label><input type="radio" name="yn" data-v="No"> No</label></li></ul>
+    <div id="err" style="color:#b00"></div><button type="button" id="next">Next</button>${nextScript("/h-next", "input[type=radio]")}`),
   // [10] the type list as LINKS under a heading that asks the question.
   "/g": shell(`<h2>Which type of permit do you need?</h2><ul>
     <li><a href="/g-next?picked=Fence">Fence Permit</a></li><li><a href="/g-next?picked=Re-Roof">Re-Roof Permit</a></li><li><a href="/g-next?picked=Sewer">Sewer Repair Permit</a></li></ul>`),
@@ -328,12 +334,26 @@ console.log("\n[10] a type list as links: the planner navigates to \"Re-Roof Per
     r.events.some((e) => e.type === "type_choice_nav_refused" && e.label === "Re-Roof Permit") && !r.hits.some((h) => h.startsWith("/g-next")) && !r.steps.some((s) => /Re-Roof/.test(labelOf(s))), brief(r));
 }
 
+// ── [11] a Yes/No group with no question of its own under the type heading is not a type list ───────
+console.log("\n[11] a bare Yes/No radio group under a type-question heading");
+{
+  const r = await learn("/h", "electrical", stubPlanner(["Yes"]));
+  console.log(`   ${brief(r)}`);
+  check("[11] no stop, no refusal: the Yes pick is recorded and Next was pressed",
+    r.result.stopReason !== "type_not_offered" && !r.events.some((e) => e.type === "type_choice_pick_refused")
+      && r.steps.some((s) => s.action === "check" && labelOf(s) === "Yes") && r.hits.some((h) => h === "/h-next?picked=Yes"), brief(r));
+}
+
 // ── [9] the predicate's edges ───────────────────────────────────────────────────────────────────────
 console.log("\n[9] the shared question vocabulary");
 check("[9] 'Type of Work' and 'Work Type' are details, never a type question", !tc.isTypeQuestion("Type of Work:") && !tc.isTypeQuestion("Work Type"));
 check("[9] 'What type of application do you need today?', 'Select a permit type', 'Record Type' are type questions",
   tc.isTypeQuestion("What type of application do you need today?") && tc.isTypeQuestion("Select a permit type") && tc.isTypeQuestion("Record Type"));
 check("[9] 'Owner or contractor?' is not", !tc.isTypeQuestion("Owner or contractor?"));
+check("[9] a utility's names for the job match ('Net Energy Metering', 'NEM', 'Distributed Generation'); 'NEM Rebate' and 'Level 1' do not",
+  tc.typeOptionMatches("Net Energy Metering", "solar") && tc.typeOptionMatches("NEM", "solar") && tc.typeOptionMatches("Distributed Generation", "solar")
+    && !tc.typeOptionMatches("NEM Rebate", "solar") && !tc.typeOptionMatches("Level 1", "solar"));
+check("[9] a bare Yes/No list is never a type list", tc.isPolarityList(["Yes", "No"]) && !tc.isPolarityList(["Yes", "Re-Roof"]));
 check("[9] the gap-fill never answers a type choice (radio group or select), and still answers an ordinary one",
   !gapFillMayAnswer({ label: "Re-Roof", groupPrompt: "What type of application do you need today?" })
     && !gapFillMayAnswer({ label: "Application Type", options: ["Fence", "Re-Roof"], questions: ["Application Type"] })

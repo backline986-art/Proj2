@@ -25,7 +25,7 @@ import type { LoginStatus, LoginDetail } from "./loginFlow";
 import { enterApplicationFlow, isExcludedEntryLabel, normalizeEntryLabel, chooseApplicationType, scanChoiceTiles } from "./applicationEntry";
 import { explainProgramChoice, explainRecordTypeChoice, jobClassOf, namesJobClassAndDiscipline, offeredLabels, programClassFit, programSelector, scanProgramGroups, type ProgramGroup, type ProgramJob, type RecordTypeChoice } from "./applicationProgram";
 import { planHiddenReveal, planLabelProxy } from "./revealHidden";
-import { optionNamedBy, otherProcessSentence, typeChoiceGroupsOf, typeChoiceTrackOf, typeNotOfferedMessage, typeNotOfferedReason, typeOptionMatches, typeQuestionOf, typeQuestionOfLink, type TypeChoiceGroup } from "./typeChoice";
+import { optionNamedBy, otherProcessSentence, typeChoiceGroupsOf, typeChoiceTrackOf, typeNotOfferedMessage, typeNotOfferedReason, typeOptionMatches, typeQuestionOf, typeQuestionOfLink, isPolarityList, type TypeChoiceGroup } from "./typeChoice";
 import { describeTaggedToggle, GROUP_TOGGLE_CSS, recordTypeGroupNote, recordTypeOfCatalogButton, tagToggleByText, toggleSelectorCandidates, type GroupToggleInfo } from "./recordTypeGroup";
 import { looksLikeConsentWall, planConsentDismissal } from "./consentBanner";
 import { chooseRow, scanRowChoices, markAddressRow, type AddressRowPick } from "./rowChooser";
@@ -7673,14 +7673,15 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       || (f.fieldType === field.fieldType && String(f.label ?? "") === String(field.label ?? "") && String(f.group ?? "") === String(field.group ?? ""));
     const g = this.typeChoicesOnPage.find((x) => x.controls.some(own));
     const opt = String(option ?? "").replace(/\s+/g, " ").trim();
-    if (g) {
+    // A select read with no options (a lazy list) is judged on the value alone, below.
+    if (g && !(g.kind === "select" && !g.options.length)) {
       // A select's value is what the planner wrote: the option it names (exact, else the one that
       // contains it). A value naming none of the options, or several, is not a match.
       const named = field.fieldType === "select" ? optionNamedBy(g.options, opt) : opt;
       return named && g.matched.includes(named) ? "" : `"${opt.slice(0, 60)}" is not this job's application (${track} track) (the choice "${g.question.slice(0, 80)}" offers ${g.matched.length ? g.matched.map((m) => `"${m.slice(0, 60)}"`).join(" | ") : "none"} for this job)`;
     }
     const q = typeQuestionOf(field);
-    if (!q) return "";
+    if (!q || isPolarityList([opt])) return "";
     return typeOptionMatches(opt, track, { ownNames: this.contactIdentity.ownNames }) ? "" : `"${opt.slice(0, 60)}" is not this job's application (${track} track) (asked "${q.slice(0, 80)}")`;
   }
 
