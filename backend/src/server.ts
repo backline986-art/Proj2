@@ -75,7 +75,7 @@ import type { RequestScope } from "./scope";
 import { DEFAULT_ORG_ID } from "./db";
 import { ensureStatusShareToken, statusShareUrl } from "./clientNotifier";
 import { sendInstallerHandoff } from "./installerHandoff";
-import { listCodeProfiles, listRowlessDesignLookups, getCodeProfile, saveResearchedCodeProfile, essRulesOutcome, saveVerifiedCodeProfile, codeProfileKey, applyEditionProposal, dismissEditionProposal } from "./codeProfiles";
+import { listCodeProfiles, listRowlessDesignLookups, getCodeProfile, saveResearchedCodeProfile, essRulesOutcome, editionPagesFor, saveVerifiedCodeProfile, codeProfileKey, applyEditionProposal, dismissEditionProposal } from "./codeProfiles";
 import { applyCorrectionApproval } from "./correctionAgent";
 import { runStandaloneReview, getReviewSubmission, listReviewSubmissions, reviewSubjectToProject } from "./reviewSubject";
 import { renderReviewerReportHtml } from "./reviewerEngine";
@@ -212,7 +212,8 @@ import { withHonouredFactTiers } from "./lookupFactTiers";
 import { ahjProcessKnowledgeStatus, AHJ_PROCESS_REFERENCE_ENV } from "./processProfiles";
 import { enqueueStageSteps } from "./autoStageSteps";
 import type { ClientResolution, EditionProposalDecisionResult, ParserExtractionResponse, SubmittalTrackType } from "../../shared/src/types";
-import { FINAL_SUBMIT_GATE_SENTENCE } from "../../shared/src/portalSafety";
+import { FINAL_SUBMIT_GATE_SENTENCE, redactSecretValues } from "../../shared/src/portalSafety";
+import { dropSecretFields, redactFieldValues } from "./projectSecrets";
 import { resolveListenHost } from "./listenHost";
 import { disableConsoleQuickEdit } from "./consoleQuickEdit";
 import { projectClassHoldReason } from "./projectClassHold";
@@ -1000,7 +1001,10 @@ app.post("/api/projects/:id/filled-forms/:formId/verify-vision", asyncHandler(as
   }
   if (!intended.length) throw new HttpError(422, "Nothing to verify: no filled values could be read from this form.");
   const { createLLMProvider } = await import("./llm");
-  try { res.json(await verifyFilledForm(createLLMProvider(), filled, intended)); }
+  // #622: the project's own values (saved and printed in its stored texts) are painted over on every
+  // page image; unreadable → nothing is sent.
+  const { projectSecretValuesById } = await import("./projectSecrets");
+  try { res.json(await verifyFilledForm(createLLMProvider(), filled, intended, { secrets: projectSecretValuesById(db, projectId) })); }
   catch (err) { throw normalizeLlmError(err); }
 }));
 
@@ -1373,7 +1377,10 @@ app.post("/api/code-profiles/research", asyncHandler(async (req, res) => {
   const { createLLMProvider } = await import("./llm");
   const llm = createLLMProvider();
   const research = await llm.researchJurisdictionCodes({ ahj: b.ahj, state: b.state });
-  const saved = saveResearchedCodeProfile(db, research.profile);
+  // #510 S6: an edition read on the jurisdiction's own official page lands official (the same landing
+  // as the code_research job); everything else seeded.
+  const editionPages = research.webGrounded ? await editionPagesFor(db, research.profile, undefined) : { pages: [], log: [] };
+  const saved = saveResearchedCodeProfile(db, research.profile, { editionPages: editionPages.pages });
   addAuditLog(db, null, "llm", "code-profile research", "code_profile.researched", {
     key: codeProfileKey(b), state: b.state, ahj: b.ahj, webGrounded: research.webGrounded,
   });
@@ -2930,13 +2937,24 @@ app.post("/api/portal-recipes/:id/suggest-bindings", asyncHandler(async (req, re
   // The project id arrives in the BODY, where no mounted scope guard reaches it. This route is one
   // of the four a recorder token reaches (#433), so check it here: another org's project is a 404.
   assertRefInScope(requestScope(db, req), "projects", projectId, "Project");
+  // RULE 2 (#622). This sent the WHOLE replay map, the saved account and meter numbers included, as
+  // `current value: "..."`, from a route with no project context (so the model door knew no value
+  // and its pattern does not read that shape). Now: the planner's own filter drops every secret key
+  // and every value equal to a secret, scrubs a secret inside any kept value, and the same scrub runs
+  // over the literals the person typed (a reformatted meter number is still the meter number). The
+  // call runs in the project's model context, so the door also knows the project's values.
+  // CONSEQUENCE: a step can no longer be suggested onto accountNumber / meterNumber (those keys are
+  // not offered); the recorder's exact-value match still binds them by name.
   let fieldValues: Record<string, string> = {};
+  let secrets: string[] = [];
   if (projectId) {
     try {
       const detail = getProjectDetail(db, projectId);
       const portalType = String(req.body?.portalType || "");
       const track = typeof req.body?.track === "string" && req.body.track.trim() ? String(req.body.track).trim() : null;
-      fieldValues = resolveRecipeFieldValues(db, detail.project, portalType, track);
+      const kept = dropSecretFields(detail.project, resolveRecipeFieldValues(db, detail.project, portalType, track));
+      secrets = kept.secrets;
+      fieldValues = redactFieldValues(kept.fields, secrets);
     } catch { /* proceed with empty map; all suggestions will be null */ }
   }
   const unbound = steps
@@ -2946,7 +2964,7 @@ app.post("/api/portal-recipes/:id/suggest-bindings", asyncHandler(async (req, re
       index: i,
       action: String(s.action),
       label: s.note ? String(s.note) : (s.selector as Record<string, string>)?.name,
-      value: String(s.value),
+      value: redactSecretValues(String(s.value), secrets),
     }));
 
   if (unbound.length === 0) return res.json({ steps });
@@ -2955,7 +2973,11 @@ app.post("/api/portal-recipes/:id/suggest-bindings", asyncHandler(async (req, re
   const llm = createLLMProvider();
   let suggestions: Array<{ index: number; field: string | null }> = [];
   try {
-    suggestions = await llm.suggestRecipeFieldBindings({ unbound, fieldValues });
+    const ask = () => llm.suggestRecipeFieldBindings({ unbound, fieldValues });
+    const owner = projectId ? db.get<{ org_id?: string }>("SELECT org_id FROM projects WHERE id = ?", [projectId]) : undefined;
+    suggestions = owner
+      ? await runWithLlmContext({ projectId, orgId: owner.org_id ?? null, jobId: null }, ask)
+      : await ask();
   } catch (err) {
     console.error("[suggest-bindings] LLM error:", err instanceof Error ? err.message : String(err));
     return res.json({ steps, warning: "LLM field-binding suggestion failed; steps saved without additional bindings." });

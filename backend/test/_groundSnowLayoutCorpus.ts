@@ -27,8 +27,15 @@
 // Denominators are printed per family: layouts generated, read exactly, not read, ambiguous, warnings,
 // conflicts, blockers. Fixtures are synthetic. No LLM, no network.
 //
-// Run: npx tsx backend/test/groundSnowLayoutCorpus.test.ts
-import "./_isolate";
+//
+// SHARED BODY, not a suite (the leading underscore keeps it out of discovery). The corpus runs as three
+// suites so no one process sits at the runner's 600 s per-suite budget (#656: as one file it took about
+// 599 s and timed out CI at random). Every layout of every family still runs, exactly once:
+//   groundSnowLayoutCorpusGrid36.test.ts  — grid, TRUE Pg 36
+//   groundSnowLayoutCorpusGrid16.test.ts  — grid, TRUE Pg 16
+//   groundSnowLayoutCorpusOther.test.ts   — table, formula, asd, metric, both Pg families
+// CORPUS_PARTS below is the whole corpus; a suite may only run parts named there, and
+// groundSnowLayoutCorpusOther checks that the three suites together cover it with no gap or overlap.
 import type { JurisdictionCodeProfile, ProjectRecord, ReviewerFinding } from "../../shared/src/types";
 import { buildCodeContext } from "../src/codeProfiles";
 import { evaluateDesignCodeFindings } from "../src/codeReviewRules";
@@ -207,23 +214,37 @@ function* layouts(kind: string, family: 36 | 16): Generator<[string, string]> {
   }
 }
 
+export type CorpusPart = readonly [kind: string, family: 36 | 16];
 const FAMILIES = ["grid", "table", "formula", "asd", "metric"];
-for (const kind of FAMILIES) {
-  for (const family of [36, 16] as const) {
+/** The WHOLE corpus: every shape family at both TRUE Pg values. */
+export const CORPUS_PARTS: CorpusPart[] = FAMILIES.flatMap((kind) => ([36, 16] as const).map((family) => [kind, family] as const));
+/** Which suite runs which parts. Together they must equal CORPUS_PARTS exactly (checked in ...Other). */
+export const SUITE_PARTS: Record<"grid36" | "grid16" | "other", CorpusPart[]> = {
+  grid36: [["grid", 36]],
+  grid16: [["grid", 16]],
+  other: CORPUS_PARTS.filter(([kind]) => kind !== "grid"),
+};
+
+/** Run the named parts of the corpus and exit: 0 when every layout passed, 1 with FAIL lines otherwise. */
+export function runCorpus(parts: CorpusPart[]): never {
+  if (!parts.length) { console.error("  FAIL - no corpus parts selected"); process.exit(1); }
+  for (const [kind, family] of parts) {
+    if (!CORPUS_PARTS.some(([k, f]) => k === kind && f === family)) { console.error(`  FAIL - unknown corpus part ${kind}/${family}`); process.exit(1); }
     const n = newCounts();
     const ambiguousShapes = new Map<string, number>();
     const failedShapes = new Map<string, number>();
     for (const [text, shape] of layouts(kind, family)) judge(family, text, shape, n, ambiguousShapes, failedShapes, kind === "metric");
+    if (!n.layouts) fail(`corpus part ${kind}/${family} generated no layouts`, "");
     console.log(`${kind.padEnd(7)} TRUE Pg ${family}: layouts ${n.layouts} | read exactly ${n.readExactly} | not read ${n.notRead} | ambiguous ${n.ambiguous} | minimum warnings ${n.minWarnings} | conflicts ${n.conflicts} | minimum BLOCKERS ${n.blockers}${family === 36 ? ` (false: ${n.falseBlockers})` : ""}`);
     if (failedShapes.size) console.log(`  FAILED by layout: ${[...failedShapes].map(([k, v]) => `${k}: ${v}`).join("; ")}`);
     if (ambiguousShapes.size) console.log(`  ambiguous by layout: ${[...ambiguousShapes].map(([k, v]) => `${k}: ${v}`).join("; ")}`);
   }
-}
 
-if (failures.length) {
-  console.error(`\n${failures.length} layout(s) FAILED:\n  FAIL - ${failures.slice(0, 40).join("\n  FAIL - ")}`);
-  console.error(`\nground-snow layout corpus FAILED`);
-  process.exit(1);
+  if (failures.length) {
+    console.error(`\n${failures.length} layout(s) FAILED:\n  FAIL - ${failures.slice(0, 40).join("\n  FAIL - ")}`);
+    console.error(`\nground-snow layout corpus FAILED`);
+    process.exit(1);
+  }
+  console.log("\nall ground-snow layout corpus checks passed");
+  process.exit(0);
 }
-console.log("\nall ground-snow layout corpus checks passed");
-process.exit(0);
