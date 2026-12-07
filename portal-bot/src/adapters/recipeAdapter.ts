@@ -10702,7 +10702,7 @@ export class RecipeAdapter extends BasePortalAdapter {
 
   /** #385 — remember (or replace) the hidden select a type-ahead step touched, for the forward question. */
   private notePairedSelect(touch: PairedSelectTouch, label: string, fieldName: string): void {
-    this.pairedSelectGuards.set(`${touch.how} ${touch.key}`, { ...touch, label, fieldName });
+    this.pairedSelectGuards.set(`${touch.how}\u0000${touch.key}`, { ...touch, label, fieldName });
   }
 
   /** #385 — THE FORWARD QUESTION FOR PAIRED SELECTS. While a type-ahead step's hidden select is
