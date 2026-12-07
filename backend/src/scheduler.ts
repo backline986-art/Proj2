@@ -13,14 +13,15 @@ import { mboxTrackerSourceIds, runDuePermitChecks, runEmailTracker } from "./rep
  * NOT speed up portal status reads: those stay at most once a day per filing (permitMonitor's
  * OPEN_FILING_CHECK_DAYS), on purpose since the Oregon ePermitting rate-limit ban (#301).
  * Never slower than the monitor sweep it used to ride on; an unreadable value means the default;
- * 0 or less leaves the inboxes on the monitor sweep, as before.
+ * 0 or less leaves the inboxes on the monitor sweep, as before; above 0 the floor is 1 minute.
  */
 export const DEFAULT_EMAIL_POLL_MINUTES = 5;
 export function inboxPollMinutes(raw: string | undefined, monitorMinutes: number): number {
   const parsed = raw == null || String(raw).trim() === "" ? DEFAULT_EMAIL_POLL_MINUTES : Number(raw);
   const value = Number.isFinite(parsed) ? parsed : DEFAULT_EMAIL_POLL_MINUTES;
   if (value <= 0) return monitorMinutes;
-  return Math.min(value, monitorMinutes);
+  // A fraction of a minute is a mail-server login every few seconds: one minute is the floor.
+  return Math.min(Math.max(1, value), monitorMinutes);
 }
 
 /** One read of every live inbox (IMAP + Gmail), through the same email-tracker pipeline as mbox. */

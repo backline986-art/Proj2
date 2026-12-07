@@ -23,6 +23,8 @@ run("never slower than the monitor sweep", inboxPollMinutes("60", 15) === 15);
 run("the default never exceeds a faster sweep", inboxPollMinutes(undefined, 3) === 3);
 run("0 leaves the inboxes on the sweep", inboxPollMinutes("0", 15) === 15);
 run("a negative value leaves the inboxes on the sweep", inboxPollMinutes("-5", 15) === 15);
+run("a fraction of a minute floors to 1", inboxPollMinutes("0.01", 15) === 1);
+run("half a minute floors to 1", inboxPollMinutes("0.5", 15) === 1);
 
 console.log("\n[3] portal reads are not sped up");
 run("an open filing is still read at most once a day", OPEN_FILING_CHECK_DAYS === 1);
