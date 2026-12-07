@@ -74,7 +74,7 @@ import type {
 } from "../../shared/src/types";
 import { stageForStatus } from "./projectStage";
 import { isTrackDone, pickTrackHold, requiredTracks, trackPermitTypes, type TrackHold } from "./submittalTracks";
-import { utilityFilingKey, verifiedWithPermitKeys } from "./utilityFilingLookup";
+import { filedWithPermitFromKeys, verifiedFilingKeys } from "./utilityFilingLookup";
 import { trackKind } from "./permitMonitor";
 import { parseJson } from "./json";
 import { billingTrack } from "./submissionFees";
@@ -463,7 +463,7 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
   const feePaid = feePaidMarks(db, ids);
 
   // #664: the utilities a person verified as filing inside the permit application — one query.
-  const withPermitKeys = verifiedWithPermitKeys(db);
+  const verifiedUtilityRows = verifiedFilingKeys(db);
 
   // #28: applications made on a two-stage agency whose plans are not marked as uploaded — one query.
   // (An older schema has no such table: nothing waits.)
@@ -544,7 +544,7 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
     // evidence of its own (no run, no filing, no finished target).
     const nemFacts = tracks.find((t) => t.track === "nem");
     if (nemFacts && !nemFacts.filed && !nemFacts.done && !nemFacts.latestRun
-      && withPermitKeys.has(utilityFilingKey(s(project.state), s(project.utility)))) {
+      && filedWithPermitFromKeys(verifiedUtilityRows, s(project.state), s(project.utility))) {
       const permits = tracks.filter((t) => t.track !== "nem");
       nemFacts.followsPermit = true;
       nemFacts.filed = permits.length > 0 && permits.every((t) => t.filed);

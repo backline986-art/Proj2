@@ -20,7 +20,7 @@
 import type { AppDb } from "./db";
 import type { NemTrackDrop, NemTrackExemptionState, ParserPayload } from "../../shared/src/types";
 import { nemStorageExemption } from "./utilityStorageModes";
-import { utilityFilingKey } from "./utilityFilingLookup";
+import { utilityFilingKey, utilityFilingKeys } from "./utilityFilingLookup";
 import { nowIso } from "./time";
 
 /** The job's stamp as stored (empty when nothing is dropped or kept). A read. */
@@ -130,14 +130,15 @@ export function setNemTrackKept(db: AppDb, projectId: string, keep: boolean, by:
 /** Every job whose stamp drops a track on this utility's record: withdrawing the record reruns QC on
  *  each, so the track comes back everywhere at once, not only on the job the person was looking at. */
 export function projectsDroppedFor(db: AppDb, state: string, utility: string): string[] {
-  const key = utilityFilingKey(state, utility);
+  // #647: every spelling of this utility in this state reads the same record.
+  const keys = new Set(utilityFilingKeys(state, utility));
   try {
     return db.query<{ id: string; state: string; utility: string; nem_track_exemption_json: string }>(
       "SELECT id, state, utility, nem_track_exemption_json FROM projects WHERE nem_track_exemption_json <> ''",
     ).filter((r) => {
       try {
         const st = JSON.parse(String(r.nem_track_exemption_json)) as NemTrackExemptionState;
-        return Boolean(st?.drop) && utilityFilingKey(String(r.state ?? ""), String(st.drop?.utility ?? r.utility ?? "")) === key;
+        return Boolean(st?.drop) && keys.has(utilityFilingKey(String(r.state ?? ""), String(st.drop?.utility ?? r.utility ?? "")));
       } catch { return false; }
     }).map((r) => String(r.id));
   } catch {
