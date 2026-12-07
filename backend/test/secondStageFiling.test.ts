@@ -341,6 +341,31 @@ await check("INVITE: the tracker places the invite on the job and the track show
   assert.equal(track(j2, "electrical").secondStage?.invite, undefined, "an email naming the building application's number is not the electrical application's invite");
   assert.equal(Number(db.get<Row>("SELECT COUNT(*) AS n FROM human_review_items WHERE project_id = ? AND field_name = 'permit_status'", [j2])!.n), 0, "an invite is not a status reading: no review item is raised in front of the upload");
 });
+await check("INVITE + UPLOAD WINDOW: the agency's saved rule gives the due time from the invite; red once it has passed; none without a rule", async () => {
+  const { savePermitProcessLookup } = await import("../src/permitProcess");
+  assert.equal(track(j2, "building").secondStage?.uploadDue, undefined, "no saved rule, no window");
+  const NONE = { value: null, sourceUrl: "", quote: "", origin: "lookup" as const, notFound: "none" };
+  const RULE = "You will receive an email with a link to upload the documents to be reviewed. Upload the requested files within 48 hours.";
+  savePermitProcessLookup(db, { state: ST, ahj: TWO, lookedUpAt: new Date().toISOString(), issuingAgency: NONE, permitStructure: NONE, permits: [],
+    filingRules: [{ kind: "upload_deadline", value: RULE, quote: RULE, sourceUrl: PAGE, origin: "lookup" }] } as never);
+  const received = String(db.get<Row>("SELECT invite_received_at FROM track_second_stages WHERE project_id = ? AND track = 'building'", [j2])!.invite_received_at);
+  let t = track(j2, "building");
+  const due = t.secondStage?.uploadDue;
+  assert.ok(due, JSON.stringify(t.secondStage));
+  assert.equal(Date.parse(due!.by) - Date.parse(received), 48 * 3600_000);
+  assert.equal(due!.overdue, false);
+  assert.equal(due!.sourceUrl, PAGE);
+  assert.match(t.secondStage!.sentence, /upload within 48 hours: due by/);
+  db.run("UPDATE track_second_stages SET invite_received_at = ? WHERE project_id = ? AND track = 'building'", [new Date(Date.now() - 3 * 24 * 3600_000).toISOString(), j2]);
+  t = track(j2, "building");
+  assert.equal(t.secondStage?.uploadDue?.overdue, true);
+  assert.equal(t.statusLabel, "Upload window passed — upload the plans now");
+  assert.equal(sub(j2, "building").status, "awaiting_second_stage", "the window changes nothing about the filing");
+  db.run("UPDATE track_second_stages SET invite_received_at = ? WHERE project_id = ? AND track = 'building'", [received, j2]);
+  db.run("DELETE FROM permit_process_lookups WHERE ahj = ?", [TWO]);
+  (await import("../src/permitProcess")).loadPermitProcessRegistry(db);
+  assert.equal(track(j2, "building").secondStage?.uploadDue, undefined, "the rule gone, the window gone");
+});
 await check("INVITE: next step and the client's page move to the upload; still not filed, still no tracking target", () => {
   const step = computeNextStep(db, j2);
   assert.equal(step.key, "second_stage_upload", `${step.key}: ${step.headline}`);

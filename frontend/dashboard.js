@@ -6259,6 +6259,12 @@ function trackSecondStageHtml(t) {
             ? ` <span class="muted" data-second-stage-invite-hidden="${type}">Its link (on ${esc(inv.linkHidden.host)}) is not shown: ${esc(inv.linkHidden.why || "the host is not on file for this agency's permit filing")}. Open it from the email itself.</span>`
             : ""}</p>`
     : `<p class="muted" style="margin:2px 0" data-second-stage-no-invite="${type}">No invite matched in the filings inbox yet.</p>`;
+  // THE AGENCY'S OWN UPLOAD WINDOW (its saved filing rules), counted from the invite: shown in the
+  // reader's own time, red once it has passed. Display only.
+  const due = ss.uploadDue && Number.isFinite(Date.parse(ss.uploadDue.by)) ? ss.uploadDue : null;
+  const dueLine = due
+    ? `<p style="margin:2px 0;${due.overdue ? "color:var(--danger)" : ""}" data-second-stage-due="${type}" data-overdue="${due.overdue ? "1" : "0"}"><strong>${due.overdue ? "Upload window passed" : "Upload due by"}</strong> ${esc(new Date(due.by).toLocaleString())} <span class="muted">(the agency's page: “${esc(due.phrase)}”${http(due.sourceUrl) ? ` — <a href="${esc(due.sourceUrl)}" target="_blank" rel="noopener">its page</a>` : ""})</span>${due.overdue ? ". Upload now and check the application is still open." : ""}</p>`
+    : "";
   const docs = Array.isArray(ss.documents) ? ss.documents : [];
   const docList = docs.length
     ? `<p style="margin:4px 0 0"><strong>Upload these by hand</strong> (the job's required-documents list for this permit):</p>
@@ -6269,6 +6275,7 @@ function trackSecondStageHtml(t) {
   return `<div class="submit-gate-check warning" style="margin:4px 0 6px;font-size:12px" data-second-stage="${type}" data-second-stage-state="${esc(ss.state)}">
     <p style="margin:0 0 2px"><strong>Second stage${ss.system ? `: ${esc(ss.system)}` : ""}</strong>${who}. Application ${esc((ss.application && ss.application.number) || "")} made ${esc(String((ss.application && ss.application.at) || "").slice(0, 10))}. <strong>Not filed yet.</strong></p>
     ${invite}
+    ${dueLine}
     ${docList}
     <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:flex-end;margin:6px 0 2px" data-second-stage-form="${type}">
       <label class="track-field"><span>Confirmation number</span><input data-second-stage-field="confirmationNumber" data-track="${type}" placeholder="as the second system shows it" /></label>
