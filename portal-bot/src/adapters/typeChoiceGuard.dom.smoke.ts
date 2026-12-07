@@ -25,6 +25,8 @@
 //     [6] REPLAY: a stored step ticking "Re-Roof RESIDENTIAL" under the type question stops for a
 //         person (nothing ticked, Next never requested); a stored "permit type: Re-Roof" click stops
 //         too; a stored solar pick on [4]'s page replays and advances.
+//     [10] the same list as LINKS under "Which type of permit do you need?": the planner's navigate
+//         to "Re-Roof Permit" is refused, never followed, never recorded.
 //   MUST EXCLUDE
 //     [7] two plausible solar types (roof-mount vs ground-mount tiles) -> the existing "ambiguous"
 //         memo, unchanged: no type_not_offered stop, no type_choice event.
@@ -42,6 +44,7 @@ import { chooseApplicationType } from "./applicationEntry";
 import { AutoLearnAdapter, type LearnPlanner, type LearnPlanRequest } from "./autoLearnAdapter";
 import { RecipeAdapter } from "./recipeAdapter";
 import * as tc from "./typeChoice";
+import { gapFillMayAnswer } from "../llmGapFill";
 
 delete process.env.PORTAL_ALLOW_FINAL_SUBMIT;
 process.env.ENTRY_SETTLE_MS = "0";
@@ -104,6 +107,9 @@ const PAGES: Record<string, string> = {
     <p>Owner or contractor?</p><label><input type="radio" name="oc" data-v="Owner" id="o1"> Owner</label> <label><input type="radio" name="oc" data-v="Contractor" id="o2"> Contractor</label>
     <div><label for="addr">Site Address</label><input id="addr" name="addr"></div>
     <div id="err" style="color:#b00"></div><button type="button" id="next">Next</button>${nextScript("/f-next", "input[type=radio]")}`),
+  // [10] the type list as LINKS under a heading that asks the question.
+  "/g": shell(`<h2>Which type of permit do you need?</h2><ul>
+    <li><a href="/g-next?picked=Fence">Fence Permit</a></li><li><a href="/g-next?picked=Re-Roof">Re-Roof Permit</a></li><li><a href="/g-next?picked=Sewer">Sewer Repair Permit</a></li></ul>`),
 };
 const NEXT_PAGE = (title: string): string => shell(`<h1>${title}</h1><p>Step 2 of 4</p><label for="desc">Description of work</label><input id="desc" name="desc"><button type="button">Next</button>`);
 
@@ -306,12 +312,33 @@ console.log("\n[8] an ordinary form page under a type-question heading");
     r.steps.some((s) => s.action === "check" && labelOf(s) === "Owner") && r.hits.some((h) => h === "/f-next?picked=Owner"), brief(r));
 }
 
+// ── [10] a type list of links: the planner's navigate to a non-matching type is refused ───────────────
+console.log("\n[10] a type list as links: the planner navigates to \"Re-Roof Permit\"");
+{
+  let asked = 0;
+  const planner: LearnPlanner = async (req) => {
+    asked++;
+    if (asked > 1) return { fills: [], atReview: true };
+    const i = req.fields.findIndex((f) => String(f.label ?? "").trim() === "Re-Roof Permit");
+    return { fills: [], ...(i >= 0 ? { navigateSelectorIndex: i } : {}), atReview: false };
+  };
+  const r = await learn("/g", "electrical", planner);
+  console.log(`   ${brief(r)}`);
+  check("[10] the navigate to \"Re-Roof Permit\" is REFUSED (type_choice_nav_refused), never followed, never recorded",
+    r.events.some((e) => e.type === "type_choice_nav_refused" && e.label === "Re-Roof Permit") && !r.hits.some((h) => h.startsWith("/g-next")) && !r.steps.some((s) => /Re-Roof/.test(labelOf(s))), brief(r));
+}
+
 // ── [9] the predicate's edges ───────────────────────────────────────────────────────────────────────
 console.log("\n[9] the shared question vocabulary");
 check("[9] 'Type of Work' and 'Work Type' are details, never a type question", !tc.isTypeQuestion("Type of Work:") && !tc.isTypeQuestion("Work Type"));
 check("[9] 'What type of application do you need today?', 'Select a permit type', 'Record Type' are type questions",
   tc.isTypeQuestion("What type of application do you need today?") && tc.isTypeQuestion("Select a permit type") && tc.isTypeQuestion("Record Type"));
 check("[9] 'Owner or contractor?' is not", !tc.isTypeQuestion("Owner or contractor?"));
+check("[9] the gap-fill never answers a type choice (radio group or select), and still answers an ordinary one",
+  !gapFillMayAnswer({ label: "Re-Roof", groupPrompt: "What type of application do you need today?" })
+    && !gapFillMayAnswer({ label: "Application Type", options: ["Fence", "Re-Roof"], questions: ["Application Type"] })
+    && gapFillMayAnswer({ label: "Owner", groupPrompt: "Owner or contractor?" })
+    && gapFillMayAnswer({ label: "Permit Type", questions: ["Permit Type"] }));
 check("[9] the other-process sentence: found when present, '' when the page names none",
   tc.otherProcessSentence(`Intro text here. ${ELSEWHERE} Thanks.`) === ELSEWHERE
     && tc.otherProcessSentence(`What type of application do you need today?
