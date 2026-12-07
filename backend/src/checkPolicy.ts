@@ -5,7 +5,6 @@ import type { CodeEdition, CodeFamily, JurisdictionCodeProfile, NecEditionYear, 
 import { NEC_EDITION_REQUIREMENTS } from "./necEditions";
 import { codeFamilyOf, editionsInEffect as familyEditionsInEffect } from "./codeFamilies";
 import { adoptedEditionTier, policyModelYear, stateCodeSectionsSameAsModel } from "./designCriteria";
-import { officialCitationFor } from "../../shared/src/officialSource";
 import { isPolicyLoweredHold } from "./policyLowered";
 
 // A FINDING HOLDS ONLY WITH A CITE (#510, owner 2026-12-03: "review the plans like the cities do
@@ -463,9 +462,11 @@ export function policyEditionsFor(profile: JurisdictionCodeProfile | null | unde
       const own = entries.find((e) => e.code === a.code && String(e.edition).trim() === String(a.edition).trim());
       // A previous edition recorded only as the current entry's previousEdition: the current entry's
       // layer, and its base unknown unless it is a model code.
-      const entry: CodeEdition = own ?? { ...(current ?? entries[0]), code: a.code, edition: a.edition, basedOn: undefined, title: undefined, effectiveDate: undefined, mandatoryDate: undefined };
-      const tier = adoptedEditionTier(profile, own ?? current ?? entries[0], family);
-      const officialDate = tier !== "official" || Boolean(officialCitationFor(profile.citations, `adoptedCodes.${family}.effectiveDate`));
+      // An official read of the current entry never vouches for an edition it does not name.
+      const entry: CodeEdition = own ?? { ...(current ?? entries[0]), code: a.code, edition: a.edition, basedOn: undefined, title: undefined, effectiveDate: undefined, mandatoryDate: undefined, officialSource: undefined };
+      const tier = adoptedEditionTier(profile, entry, family);
+      // S6: an official edition's date counts only when an official citation on its own row names that day.
+      const officialDate = tier !== "official" || Boolean(entry.officialSource?.effectiveDate);
       const effective = a.role === "current" && officialDate ? String(entry.effectiveDate ?? "").slice(0, 10) : "";
       const mapped = stateCodeSectionsSameAsModel(entry, family);
       out.push({
@@ -504,17 +505,17 @@ export function policyEditionsFor(profile: JurisdictionCodeProfile | null | unde
             .sort((a, b) => ownEditionYear(b.edition) - ownEditionYear(a.edition))[0];
         if (!older && !named) {
           if (newer === current && mandatory && window.status === "phase_in" && !window.allowed.some((a) => a.role === "previous")) {
-            out.push({ family, year: "", tier: adoptedEditionTier(profile, current, family), code: current.code, edition: "previous edition (not on file)", effectiveDate: null, dated: true, onlyEditionOnFile: false });
+            out.push({ family, year: "", tier: adoptedEditionTier(profile, { ...current, officialSource: undefined }, family), code: current.code, edition: "previous edition (not on file)", effectiveDate: null, dated: true, onlyEditionOnFile: false });
           }
           break;
         }
-        const prevEntry: CodeEdition = older ?? { ...newer, edition: named, previousEdition: undefined, basedOn: undefined, title: undefined, effectiveDate: undefined, mandatoryDate: undefined };
+        const prevEntry: CodeEdition = older ?? { ...newer, edition: named, previousEdition: undefined, basedOn: undefined, title: undefined, effectiveDate: undefined, mandatoryDate: undefined, officialSource: undefined };
         const key = `${prevEntry.code}|${String(prevEntry.edition).trim()}`;
         if (!included.has(key)) {
           included.add(key);
           const mapped = stateCodeSectionsSameAsModel(prevEntry, family);
           out.push({
-            family, year: policyModelYear(prevEntry), tier: adoptedEditionTier(profile, older ?? newer, family), code: prevEntry.code, edition: String(prevEntry.edition),
+            family, year: policyModelYear(prevEntry), tier: adoptedEditionTier(profile, prevEntry, family), code: prevEntry.code, edition: String(prevEntry.edition),
             effectiveDate: null, dated: true, onlyEditionOnFile: false, ...(mapped !== undefined ? { mappedSections: mapped } : {}),
           });
         }

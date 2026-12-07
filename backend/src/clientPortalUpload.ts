@@ -144,7 +144,7 @@ export function portalUploadInfo(db: AppDb, token: string): PortalUploadInfo {
   return {
     enabled: portalUploadsEnabled(), company: client.company_name || "", maxFiles: PORTAL_UPLOAD_MAX_FILES,
     maxMb: Math.round(portalUploadMaxBytes() / 1024 / 1024),
-    accept: { plan_set: PDF_ACCEPT, structural_letter: PDF_ACCEPT, utility_bill: PHOTO_OR_PDF_ACCEPT, meter_photo: PHOTO_OR_PDF_ACCEPT },
+    accept: { plan_set: PDF_ACCEPT, structural_letter: PDF_ACCEPT, utility_bill: PHOTO_OR_PDF_ACCEPT, meter_photo: PHOTO_OR_PDF_ACCEPT, other: PHOTO_OR_PDF_ACCEPT },
   };
 }
 

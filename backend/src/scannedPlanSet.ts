@@ -37,6 +37,8 @@ import type {
   ParserLlmExtraction, PlanPageClass, PlanPageIndex, PlanSheetKind,
 } from "../../shared/src/types";
 import { VisionPageWithheldError } from "./visionPageMask";
+import { pagePrintsSecretLabel } from "./projectSecrets";
+import type { VisionSheetGate } from "./visionSheetGate";
 import { OUTLINED_TEXT_WHY, outlinedPagesReport, outlinedTextPagesOfPdf } from "./outlinedTextPages";
 
 /** At most this many DISTINCT pages are read by vision per read (one image per page). */
@@ -358,15 +360,20 @@ async function readPageIndex(
  *  images of EQUIPMENT DATASHEETS go to the page-index read, so a page that reads as a bill or a
  *  meter (an account/meter number label, the bill's money words) is withheld BEFORE anything is
  *  rendered — whatever spec-sheet title it also carries. Broad on purpose: a datasheet withheld by
- *  mistake only stays undecided (a person decides, as before #79); a bill sent by mistake is a breach. */
-const BILL_OR_METER_PAGE = new RegExp([
-  String.raw`\b(?:ACCOUNT|ACCT|METER|SERVICE\s+AGREEMENT|SA|ESI)\s*(?:NUMBER|NO\b|NO\.|#|ID\b)`,
-  String.raw`\bESI\s*-?\s*ID\b`, String.raw`\bMETER\s+(?:READ(?:ING)?S?|PHOTO)\b`, String.raw`\bUTILITY\s+BILL\b`,
+ *  mistake only stays undecided (a person decides, as before #79); a bill sent by mistake is a breach.
+ *  #622: the LABEL half is the one shared predicate (projectSecrets.pagePrintsSecretLabel: the predicate, plus the bare
+ *  qualifier forms this page rule always took, so it is never narrower), which
+ *  also takes the prints the old label regex here passed (METER - <id>, UTILITY METER <id>, MTR #,
+ *  METER S/N, ACCT: A1234-…, CUSTOMER NO., PREMISE ID); the bill's and the meter record's own words
+ *  stay here. */
+const BILL_OR_METER_WORDS = new RegExp([
+  String.raw`\bMETER\s+(?:READ(?:ING)?S?|PHOTO)\b`, String.raw`\bUTILITY\s+BILL\b`,
   String.raw`\bAMOUNT\s+DUE\b`, String.raw`\bBILLING\s+PERIOD\b`, String.raw`\bPREVIOUS\s+BALANCE\b`,
   String.raw`\bCURRENT\s+CHARGES\b`, String.raw`\bSTATEMENT\s+DATE\b`, String.raw`\bkWh\s+USED\b`,
 ].join("|"), "i");
 export function looksLikeBillOrMeterPage(text: string): boolean {
-  return BILL_OR_METER_PAGE.test(String(text ?? ""));
+  const t = String(text ?? "");
+  return pagePrintsSecretLabel(t) || BILL_OR_METER_WORDS.test(t);
 }
 
 /** Datasheet kinds that DECIDE an undecided spec page: module / inverter / battery go into those parts
@@ -399,17 +406,21 @@ export async function readUndecidedSpecPages(
     /** The project's own secrets (projectSecretValuesById): painted over on every thumbnail, or the
      *  page is not indexed (rule 2, #612). null = they could not be read: nothing is rendered or sent. */
     secrets?: readonly string[] | null;
+    /** #622: the one per-sheet answer (visionSheetGate.visionSheetGateForProject). Without one, the
+     *  no-usable-text-layer arm still applies (a page whose text cannot say what it prints never goes). */
+    sheetGate?: VisionSheetGate;
   } = {},
 ): Promise<UndecidedSpecRead> {
   const out: UndecidedSpecRead = { decided: {}, integratedInverter: [], withheld: [] };
   if (!pages.length) return out;
   if (opts.secrets === null) return { ...out, failure: "the project's account and meter numbers could not be read, so no page image was sent" };
+  const gate = opts.sheetGate ?? await (await import("./visionSheetGate")).visionSheetGate(null, pageTexts, []);
   const send = pages.filter((p) => {
-    if (!looksLikeBillOrMeterPage(pageTexts[p - 1] ?? "")) return true;
+    if (!looksLikeBillOrMeterPage(pageTexts[p - 1] ?? "") && !gate.why(p)) return true;
     out.withheld.push(p);
     return false;
   });
-  if (!send.length) return { ...out, failure: "every undecided page reads as a bill or meter record" };
+  if (!send.length) return { ...out, failure: "every undecided page reads as a bill or meter record, has no usable text layer, or is a picture that may carry an account or meter number not saved on the project" };
   if (typeof llm.classifyPlanPages !== "function") return { ...out, failure: "no page index was available" };
   const byteBudget = Math.max(1, Math.min(MAX_VISION_BYTES, Math.floor(opts.maxBytes ?? MAX_VISION_BYTES)));
   const { openPdfForVisionRender } = await import("./pageImages");

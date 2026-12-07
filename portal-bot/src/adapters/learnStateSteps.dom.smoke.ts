@@ -478,7 +478,8 @@ try {
     { action: "select", phase: "fill", note: "Energy Source", value: "Solar PV", selector: { label: "Energy Source", fallbacks: [{ css: "#esrc" }] } } as RecipeStep,
     { action: "select", phase: "fill", note: "Inverter Manufacturer", value: "Example Power", conditional: true, selector: { label: "Inverter Manufacturer", fallbacks: [{ css: "#make" }] } } as RecipeStep,
     { action: "stopForReview", note: "review" } as RecipeStep,
-  ]), { projectName: "Example Rooftop" });
+  // The job's own inverter make (#391): a recorded make is selected only when it IS this job's.
+  ]), { projectName: "Example Rooftop", inverterMake: "Example Power" });
   console.log(`   J ${tail(j)} values=${JSON.stringify(j.values)}`);
   check("J MUST-EXCLUDE a conditional control the answer reveals after a 4 s round-trip is WRITTEN, not skipped",
     j.values.make === "EP" && !j.aging.some((n) => /#237/.test(n)), tail(j) + JSON.stringify(j.values));
