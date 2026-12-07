@@ -58,6 +58,14 @@ export function textCharsOf(strs: Iterable<string>): number {
   return n;
 }
 
+/** True when one page's text is a usable text layer: OUTLINED_MAX_TEXT_CHARS letters/digits or more.
+ *  Under that (nothing, a sheet number, a short title, the "[no text layer]" marker) the text cannot
+ *  say what the page prints. Rule 2 at the vision doors reads it (#622): with no meter value held,
+ *  a sheet whose text cannot say what it prints is not sent. */
+export function hasUsableTextLayer(pageText: unknown): boolean {
+  return textCharsOf([String(pageText ?? "")]) >= OUTLINED_MAX_TEXT_CHARS;
+}
+
 /** THE predicate: no or near-no text, under the raster threshold, and a vector-heavy drawing. */
 export function isOutlinedTextPage(stats: PageDrawingStats): boolean {
   return stats.textChars < OUTLINED_MAX_TEXT_CHARS

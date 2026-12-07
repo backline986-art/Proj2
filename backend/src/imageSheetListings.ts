@@ -37,6 +37,7 @@
 // that itself names the listing (listingAffirmed — the rule's own reader, negations refused) is kept.
 import type { LLMProvider } from "../../shared/src/types";
 import { VisionPageWithheldError } from "./visionPageMask";
+import type { VisionSheetGate } from "./visionSheetGate";
 import { listingAffirmed, LISTING_PATTERNS_BY_PRODUCT, type ImageSheetListingReading, type ListingProduct } from "./codeReviewRules";
 import {
   bodyCharsPerPage, bodyTokensPerPage, looksLikeBillOrMeterPage, rasterPixelsPerPage,
@@ -192,6 +193,9 @@ export async function readImageSheetListings(
     /** The project's own secrets (projectSecretValues): painted over on every page image, or the
      *  page is withheld (rule 2, #612). */
     secrets?: readonly string[];
+    /** #622: the one per-sheet answer (visionSheetGate): a page with no usable text layer, or a
+     *  mostly-picture page while the plan prints a label of a kind no saved value covers, is withheld. */
+    sheetGate?: VisionSheetGate;
   },
 ): Promise<ImageSheetListingRead> {
   const cap = Math.max(1, Math.floor(opts.cap ?? MAX_LISTING_VISION_PAGES));
@@ -201,7 +205,11 @@ export async function readImageSheetListings(
   const candidates: number[] = [];
   for (const page of result.titleBlockOnlyPages) {
     if (looksLikeBillOrMeterPage(pageTexts[page - 1] ?? "")) result.skipped.push({ page, reason: "withheld: its text reads as a bill or meter record" });
-    else candidates.push(page);
+    else {
+      const refusedWhy = opts.sheetGate?.why(page);
+      if (refusedWhy) result.skipped.push({ page, reason: `withheld: ${refusedWhy}` });
+      else candidates.push(page);
+    }
   }
   const finish = () => {
     result.coverage = describeListingCoverage(result, cap, pageTexts.length);

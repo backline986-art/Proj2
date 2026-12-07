@@ -67,7 +67,8 @@ export interface ContinueDraft {
   awaitingSignature?: boolean;
 }
 import { PORTAL_SAFETY_GLOBAL, PORTAL_SAFETY_IN_PAGE_SOURCE, isAutocompleteWidgetClass, isESignatureStep, isFinalSubmitControl, isFormDataStep, isLookupButtonLabel, isSubmitIntent as sharedIsSubmitIntent, isInterstitialForwardLabel as sharedIsInterstitialForwardLabel, isSignatureNameLabel, isSignatureRequestControl, isTypeSignatureToggleLabel, looksLikeReviewUrl, redactSecretValues, reviewSignals as sharedReviewSignals, splitSignerName } from "../../../shared/src/portalSafety";
-import { BATTERY_DECLARATION_QUESTION, batteryAttestationAnswer, batteryControlKind, batteryDeclarationAnswer } from "../../../shared/src/batteryControls";
+import { BATTERY_DECLARATION_QUESTION, batteryAttestationAnswer, batteryControlKind, batteryDeclarationAnswer, isPlaceholderBatteryModel } from "../../../shared/src/batteryControls";
+import { decomposeMakeModel, equipmentKeyFor, equipmentMakeModelFields, equipmentPartOf, readCombinedEquipmentKey } from "../../../shared/src/equipmentParts";
 import { SYSTEM_NEWNESS_KEY, answerableOptions, perJobAnswerKeyFor, perJobControlOfField, perJobPortalQuestionOfField, systemNewnessOptionFor } from "../../../shared/src/perJobQuestions";
 import { installFilingBackstop, withAutomationInput, withBackstopWindow, withOwnWriteWindow, describeBackstopAbort, backstopSentLine, backstopFor, isStoppingAbort, drainOwnWrites, unsavedAtReviewWarning, portalOwnCallsBlockedAtReview, reviewBlockedCallsLine } from "../filingBackstop";
 // Types only (erased): the information-page door is reached duck-typed on the installed backstop.
@@ -3685,7 +3686,12 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     this.runId = String(options.runId ?? "");
     this.allowFinalSubmit = options.allowFinalSubmit === true;
     this.hasBattery = options.hasBattery;
-    this.equipment = options.equipment ?? {};
+    // #391 — the combined make + model keys, joined from the parts when the caller did not hand them
+    // over (the backend's own values win: they are the resolver's).
+    {
+      const eq = options.equipment ?? {};
+      this.equipment = { ...equipmentMakeModelFields(eq, isPlaceholderBatteryModel), ...eq };
+    }
     this.certifiedAliases = options.certifiedAliases ?? {};
     this.contactIdentity = options.contactIdentity ?? {};
     this.siteContactIdentity = options.siteContactIdentity ?? {};
@@ -3862,6 +3868,80 @@ export class AutoLearnAdapter extends BasePortalAdapter {
    *  the CEC name the portal builds its list from), or "". */
   private certifiedModel(side: "inverter" | "module"): string {
     return String(this.equipment[`${side}ModelCertified`] ?? "").trim();
+  }
+
+  /** #391 — A combined make + model box of the NEW equipment (module / inverter / battery): its key in
+   *  the label's order, the job's composed value ("" unless the job has BOTH parts) and the parts.
+   *  null for anything else (a separate part, the existing system, an optimizer, no side). */
+  private combinedEquipmentFor(reading: ReturnType<typeof equipmentPartOf>): { key: string; value: string; make: string; model: string; side: "module" | "inverter" | "battery" } | null {
+    if (!reading || reading.part !== "makeModel" || reading.existing) return null;
+    if (reading.side !== "module" && reading.side !== "inverter" && reading.side !== "battery") return null;
+    const key = equipmentKeyFor(reading);
+    if (!key) return null;
+    const side = reading.side;
+    const v = (k: string): string => String(this.equipment[k] ?? "").trim();
+    return { key, value: v(key), make: v(`${side}Make`), model: v(`${side}Model`), side };
+  }
+
+  /** #391 — The combined key in the order the box's current text was written, else the label's. */
+  private combinedKeyAsWritten(combined: { key: string; make: string; model: string }, raw: string): string {
+    const parsed = readCombinedEquipmentKey(combined.key);
+    if (!parsed) return combined.key;
+    for (const part of AutoLearnAdapter.controlValueParts(raw)) {
+      const order = decomposeMakeModel(part, combined.make, combined.model);
+      if (order) return `${parsed.side}${order === "modelFirst" ? "ModelMake" : "MakeModel"}`;
+    }
+    return combined.key;
+  }
+
+  /**
+   * #391 — A FILL OR SELECT ON AN EQUIPMENT MAKE / MODEL CONTROL WHOSE SIDE IS KNOWN NEVER RECORDS A
+   * LITERAL. Recipes are shared across companies and orgs, so the learn job's "<make> <model>" saved
+   * as fixed text files that customer's equipment on every later job. The one reading
+   * (shared/equipmentParts) of the control's label and section:
+   *  - with a key (the separate part's, the combined key — in the order the typed text was written,
+   *    else the label's — or the existing system's own), the step is bound to it; a combined SELECT
+   *    binds <side>Model, the certified-string path the equipment pass uses;
+   *  - with none (an optimizer, an existing module / inverter combined box), the step is recorded with
+   *    no value and an operatorItem: a person fills it.
+   * A side the page does not name is left to the save binder (convertLiteralsToBoundFields), which
+   * binds it or drops it. Returns whether it decided the step. Mutates `step`.
+   */
+  private bindEquipmentLiteral(step: RecipeStep, field: ExtractedField, action: string, value: string): boolean {
+    if (action !== "fill" && action !== "select") return false;
+    const reading = equipmentPartOf(field.label, field.section);
+    if (!reading || reading.side === "unknown") return false;
+    let key: string | null;
+    if (reading.side === "optimizer") key = null;
+    else if (action === "select" && reading.part === "makeModel" && !reading.existing) key = `${reading.side}Model`;
+    else if (reading.part === "makeModel" && !reading.existing) {
+      const order = decomposeMakeModel(value, this.equipment[`${reading.side}Make`], this.equipment[`${reading.side}Model`]);
+      key = equipmentKeyFor(reading, order ?? reading.order);
+    } else key = equipmentKeyFor(reading);
+    if (key && (!this.bindableFields.size || this.bindableFields.has(key))) {
+      step.field = key;
+      this.debug?.event({ type: "equipment_literal_bound", label: String(field.label ?? "").slice(0, 60), field: key });
+      return true;
+    }
+    step.operatorItem = `"${String(field.label ?? "").slice(0, 50)}" asks for equipment no project key holds — the answer typed at learn was this job's, so the recipe leaves this box for a person`;
+    this.debug?.event({ type: "equipment_literal_withheld", label: String(field.label ?? "").slice(0, 60) });
+    return true;
+  }
+
+  /** The parts of a currentControlValue reading (a select's text and value, BEL-joined). */
+  private static controlValueParts(raw: string): string[] {
+    return String(raw ?? "").split(String.fromCharCode(7));
+  }
+
+  /** #391 — Does the control hold BOTH the make and the model (case and spacing ignored)? A model
+   *  alone, a make alone or a certified model string alone is not the pair. */
+  private static holdsMakeAndModel(raw: string, make: string, model: string): boolean {
+    const n = (s: string): string => String(s ?? "").toLowerCase().split(/\s+/).filter(Boolean).join(" ");
+    const mk = n(make);
+    const md = n(model);
+    if (!mk || !md) return false;
+    // The make must be there OUTSIDE the model: a make inside its model's text is not seen twice.
+    return AutoLearnAdapter.controlValueParts(raw).some((part) => n(part).includes(md) && n(part).replace(md, " ").includes(mk));
   }
 
   /** The control's CURRENT value(s): for selects, the selected option's TEXT and
@@ -4050,7 +4130,16 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       // On a page of array rows, a control inside a row is never skipped for its label; the value
       // check below leaves one already holding this project's value alone.
       const rowControl = arrayRowPage && namesPvArray(field);
-      if (field.label && !dupLabel && !rowControl && alreadyFilledLabels.includes(field.label)) continue;
+      // #391 — ONE BOX ASKING FOR A SIDE'S MAKE AND MODEL ("PV Module Manufacturer and Model"). The
+      // one reading (shared/equipmentParts) of its label and section. This pass owns a combined TEXT
+      // or type-ahead box: it types the job's composed make + model and records the step BOUND to the
+      // combined key, superseding whatever the planner typed there — so, like a row control, it is
+      // never skipped for its label. A combined SELECT keeps the <side>Model path below (the
+      // certified string first). The EXISTING system's equipment is never this job's new equipment.
+      const partReading = field.label ? equipmentPartOf(field.label, field.section) : null;
+      if (partReading?.existing) continue;
+      const combined = field.fieldType !== "select" ? this.combinedEquipmentFor(partReading) : null;
+      if (field.label && !dupLabel && !rowControl && !combined && alreadyFilledLabels.includes(field.label)) continue;
       // Proximity only carries WITHIN one section and only a few fields deep.
       if ((field.section || "") !== lastSection) {
         lastSide = undefined;
@@ -4072,7 +4161,11 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       if (bareSelect && !fallbackSide && specSection) {
         fallbackSide = specBareSelectSeen === 0 ? "inverter" : "module";
       }
-      const resolved = this.equipmentValueFor(context, fallbackSide, bareSelect, arrayRowPage);
+      // A combined box whose key is "" (the job lacks one of the parts) types NOTHING — never the
+      // model alone into a box that asks for both; the replay names the blank.
+      const resolved = combined
+        ? (combined.value ? { key: combined.key, candidates: [combined.value], side: combined.side === "battery" ? null : combined.side, held: [combined.value] } : null)
+        : this.equipmentValueFor(context, fallbackSide, bareSelect, arrayRowPage);
       if (bareSelect && specSection) specBareSelectSeen++;
       if (!resolved) continue;
       // A combined bare select never seeds proximity inheritance — its side may
@@ -4136,12 +4229,20 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       // #535: with a certified model only it (or what this pass already landed here) counts as held.
       const landed = this.equipmentLanded.get(failKey);
       const heldBy = [...(resolved.held ?? resolved.candidates), ...(landed ? [landed] : [])];
-      if (currentRaw && heldBy.some((c) => AutoLearnAdapter.equipmentValueMatches(currentRaw, c))) {
+      // #391: a combined box is held only when it holds BOTH parts — never a model substring, never a
+      // certified model alone (the two-way substring match would take "TA-410" as the whole pair).
+      const holds = (raw: string): boolean => (combined
+        ? AutoLearnAdapter.holdsMakeAndModel(raw, combined.make, combined.model)
+        : heldBy.some((c) => AutoLearnAdapter.equipmentValueMatches(raw, c)));
+      if (currentRaw && holds(currentRaw)) {
         if (field.label) alreadyFilledLabels.push(field.label);
         // A row control the planner filled with this project's value but bound to another key
         // (the total, a bare "tilt") is rebound, so the rows the learn adds — and every replay —
         // read this array's own key.
         if (rowControl) this.rebindRowStep(steps, field, resolved.key);
+        // #391: the planner's step on a combined box that already holds the pair is rebound to the
+        // combined key — in the order the box shows, which is what the portal accepted.
+        if (combined) this.rebindRowStep(steps, field, this.combinedKeyAsWritten(combined, currentRaw));
         this.equipmentUnheld.delete(context); // it holds the project's value now (#534)
         continue;
       }
@@ -4177,7 +4278,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         if (target.fieldType === "select" || target.fieldType === "text") {
           const raw = await this.currentControlValue(target);
           // null = unreadable (trust applyFill); a READ value must actually match.
-          if (raw !== null && !AutoLearnAdapter.equipmentReadBackHolds(raw, candidate)) {
+          if (raw !== null && !(combined ? AutoLearnAdapter.holdsMakeAndModel(raw, combined.make, combined.model) : AutoLearnAdapter.equipmentReadBackHolds(raw, candidate))) {
             sawNotHeld = true;
             this.debug?.event({ type: "equipment_fill_not_held", label: context.slice(0, 80), key: resolved.key, candidate: candidate.slice(0, 60) });
             continue;
@@ -4185,7 +4286,9 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         }
         // #535: a row control's earlier write this page (the planner's system total, a 405 W pick)
         // is superseded: its step goes, so the recipe types this control once, from this key.
-        if (rowControl) this.dropSupersededRowSteps(steps, field);
+        // #391: so is any earlier step on a combined box (the planner's literal "<make> <model>", or a
+        // model alone) — the recipe types it once, bound to the combined key.
+        if (rowControl || combined) this.dropSupersededRowSteps(steps, field);
         if (revealedOnly?.(field)) step.conditional = true;
         steps.push(step);
         if (field.label) alreadyFilledLabels.push(field.label);
@@ -13797,6 +13900,8 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       && !(answerComesFromFixedOptions && IDENTIFIER_FIELDS.has(String(fillReq.field)))) {
       // Data-bound to a project/client field — resolved at replay time.
       step.field = fillReq.field;
+    } else if (this.bindEquipmentLiteral(step, field, action, value)) {
+      // #391 — an equipment make / model control never records a literal (bindEquipmentLiteral).
     } else if (fillReq.field) {
       // The planner picked a field name a REPLAY cannot resolve. Binding it would make this
       // step fill "" on every future project, silently, forever. Keep the literal actually

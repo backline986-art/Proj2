@@ -78,7 +78,9 @@ function fakeLlm(labels: Record<number, string>) {
   };
 }
 
-const COMPANY = "SYNTH SOLAR CO  123 FIXTURE RD";
+// A title block of 40+ letters and digits, as real ones are (#622: a page whose text layer holds fewer is
+// never sent to a model as a picture, visionSheetGate).
+const COMPANY = "SYNTH SOLAR CO  123 FIXTURE RD  LOS LUNAS NEW MEXICO";
 // The cover's sheet index, one row per sheet. The pages it names carry only their sheet number.
 const COVER_ROWS: Sheet = { lines: ["COVER SHEET", "SHEET INDEX", "CS-1 COVER SHEET", "E-1 ELECTRICAL LINE DIAGRAM", "S-1 SPEC SHEET", "S-2 SPEC SHEET", "S-3 SPEC SHEET", "SHEET NUMBER: CS-1"] };
 // The same index in columns, as a two-column table's text layer joins it.
