@@ -41,7 +41,7 @@ import { setupStageFixture, check, finish } from "./_stageFixture";
 const fx = await setupStageFixture("stage-profile-per-portal");
 const { db, repo, recipes } = fx;
 const clients = await import("../src/clients");
-const { portalProfileDir } = await import("../src/portalProfileDir");
+const { portalProfileDir, legacyPortalProfileDir, hostOfProfileDirName } = await import("../src/portalProfileDir");
 const bot = await import("../../portal-bot/src/index");
 const { AccountLeaseBusy } = await import("../../portal-bot/src/accountLease");
 const { hasLiveReviewSession, markReviewOpen } = await import("../../portal-bot/src/reviewSession");
@@ -130,7 +130,7 @@ await check("PIN the profile's host is the host the run is audited under (auditP
   const row = db.get<{ details: string }>("SELECT details FROM audit_logs WHERE action = 'portal.staged_to_review' ORDER BY created_at DESC, rowid DESC LIMIT 1");
   assert.ok(row, "setup: no staged audit");
   const audited = String(JSON.parse(row!.details).portalType);
-  assert.equal(path.basename(dirB), audited, `profile ${dirB} vs audited ${audited}`);
+  assert.equal(hostOfProfileDirName(path.basename(dirB)), audited, `profile ${dirB} vs audited ${audited}`);
 });
 
 await check("P2 the same door: two filings of one client on one portal + scope share a directory; another filing's open window is waited for and refused, a re-stage of the same filing closes its own", async () => {
@@ -164,9 +164,8 @@ await check("P7 migration: new directory created empty, legacy left byte-for-byt
   fs.writeFileSync(path.join(legacy, "Local State"), "{\"legacy\":true}");
   markReviewOpen(legacy);
   const before = snapshot(legacy);
-  // A fresh project that clears every gate, moved to the new client.
-  const pm = fx.newProject();
-  db.run("UPDATE projects SET client_id = ? WHERE id = ?", [c.id, pm]);
+  // A fresh project of the new client that clears every gate.
+  const pm = fx.newProject({ clientId: c.id } as never);
   await repo.prepareSubmission(db, pm);
   const dir = lastDir();
   assert.equal(dir, path.join(PROFILES, c.id, "AHJ", "permits.portland.example"));
@@ -180,8 +179,7 @@ await check("P7 migration: new directory created empty, legacy left byte-for-byt
   assert.equal(det.host, "permits.portland.example");
   assert.ok(!JSON.stringify(det).includes("@"), "a user name in the audit row");
   assert.match(stagedLine(pm), /signs in again once/, stagedLine(pm));
-  const pm2 = fx.newProject();
-  db.run("UPDATE projects SET client_id = ? WHERE id = ?", [c.id, pm2]);
+  const pm2 = fx.newProject({ clientId: c.id } as never);
   await repo.prepareSubmission(db, pm2);
   assert.equal(lastDir(), dir);
   assert.equal(rekeyRows(pm2).length, 0, "a second stage on the same portal wrote a second row");
@@ -195,8 +193,7 @@ await check("P7 a directory a correction reopen already made for the same client
   fs.mkdirSync(path.join(reopenDir, "Default"), { recursive: true });
   fs.writeFileSync(path.join(reopenDir, "Default", "Cookies"), "this-portal-own-session");
   const before = snapshot(reopenDir);
-  const pm = fx.newProject();
-  db.run("UPDATE projects SET client_id = ? WHERE id = ?", [c.id, pm]);
+  const pm = fx.newProject({ clientId: c.id } as never);
   await repo.prepareSubmission(db, pm);
   assert.equal(lastDir(), reopenDir);
   assert.deepEqual(snapshot(reopenDir), before, "the portal's own session was changed");
@@ -205,8 +202,7 @@ await check("P7 a directory a correction reopen already made for the same client
 
 await check("E1 two clients on the same portal never share a directory; each is under <profiles>/<clientId>/", async () => {
   const c = clients.createClient(db, { companyName: "Other Tenant Solar LLC", legalBusinessName: "Other Tenant Solar LLC", ccbLicenseNumber: "240139", electricalLicenseNumber: "C1238", businessEmail: "ops@othertenant.test", businessPhone: "(503) 555-0146" });
-  const pm = fx.newProject();
-  db.run("UPDATE projects SET client_id = ? WHERE id = ?", [c.id, pm]);
+  const pm = fx.newProject({ clientId: c.id } as never);
   await repo.prepareSubmission(db, pm);
   const theirs = lastDir();
   assert.notEqual(theirs, dirA);
@@ -218,8 +214,7 @@ await check("E6 a run the MOCK adapter drives creates no per-portal directory an
   const c = clients.createClient(db, { companyName: "Mock Only Solar LLC", legalBusinessName: "Mock Only Solar LLC", ccbLicenseNumber: "240141", electricalLicenseNumber: "C1240", businessEmail: "ops@mockonly.test", businessPhone: "(503) 555-0148" });
   fs.mkdirSync(path.join(PROFILES, c.id, "mock"), { recursive: true });
   // No recipe for this AHJ: the fixture (MOCK_PORTAL=1, PORTAL_AUTOSEED=0) stages through the mock adapter.
-  const pm = fx.newProject({ ahj: "Mockville", city: "Mockville", permitType: "structural" } as never);
-  db.run("UPDATE projects SET client_id = ? WHERE id = ?", [c.id, pm]);
+  const pm = fx.newProject({ ahj: "Mockville", city: "Mockville", permitType: "structural", clientId: c.id } as never);
   const calls = seen.length;
   await repo.prepareSubmission(db, pm);
   const staged = db.get<{ details: string }>("SELECT details FROM audit_logs WHERE project_id = ? AND action = 'portal.staged_to_review' ORDER BY created_at DESC LIMIT 1", [pm]);
@@ -228,6 +223,61 @@ await check("E6 a run the MOCK adapter drives creates no per-portal directory an
   assert.equal(seen.length, calls, "the replay runner ran for a mock stage");
   assert.deepEqual(fs.readdirSync(path.join(PROFILES, c.id)), ["mock"], "a per-portal directory was created for a mock run");
   assert.equal(rekeyRows(pm).length, 0);
+});
+
+// THE CORRECTION REOPEN TAKES THE SAME DOOR, through the real reopenCorrectionOnPortal (runner stubbed).
+// On a shared instance (an ACA host, invented tenant) its path moves from today's host-only directory:
+// the run gets the backend's per-portal directory, the move is audited once and said in the message,
+// and nothing is copied.
+const ACA_REOPEN = "https://aca-test.accela.com/ALDERTWP/Login.aspx";
+await check("REOPEN the correction reopen runs in the per-portal directory; a moved path is audited once, said in its message, nothing copied", async () => {
+  const r = recipes.startPortalRecording(db, { scopeType: "ahj", state: "OR", ahj: "Aldertwp", portalUrl: ACA_REOPEN, portalPlatform: "accela", createdBy: "test", discipline: "structural" });
+  recipes.savePortalRecipeSteps(db, r.id, [...fx.fills(2), fx.REVIEW] as never, { status: "complete" });
+  const pid = fx.newProject({ ahj: "Aldertwp", utility: "Nowhere Power Co" });
+  repo.createPermitCheckTarget(db, pid, { targetType: "permit", jurisdiction: "Aldertwp", portalName: "", portalUrl: "", permitType: "building", applicationNumber: "BLD-26-0001" } as never);
+  const targetId = db.get<{ id: string }>("SELECT id FROM permit_check_targets WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", [pid])!.id;
+  const oldDir = legacyPortalProfileDir(PROFILES, fx.client.id, "AHJ", ACA_REOPEN);
+  fs.mkdirSync(path.join(oldDir, "Default"), { recursive: true });
+  fs.writeFileSync(path.join(oldDir, "Default", "Cookies"), "host-only-session");
+  const seenReopen: string[] = [];
+  type ReopenRunner = NonNullable<Parameters<typeof repo.reopenCorrectionOnPortal>[2]>["runner"];
+  const runner = (async (_recipe: unknown, _app: unknown, _docs: unknown, opts: { userDataDir?: string }) => {
+    seenReopen.push(String(opts?.userDataDir ?? ""));
+    return { ok: false, needsHuman: true, message: "stub reopen", offeredForms: [] };
+  }) as unknown as ReopenRunner;
+  const corr = () => repo.addManualCorrection(db, pid, "Correction: the application was returned for revision — please resubmit the corrected plan set.", "portal").corrections[0].id;
+  const first = await repo.reopenCorrectionOnPortal(db, corr(), { targetId, runner }) as { message?: string };
+  assert.equal(seenReopen.length, 1, `the reopen did not run: ${JSON.stringify(first).slice(0, 300)}`);
+  const want = portalProfileDir(PROFILES, fx.client.id, "AHJ", ACA_REOPEN);
+  assert.equal(seenReopen[0], want);
+  assert.notEqual(want, oldDir, "setup: the shared-instance path was expected to move");
+  assert.deepEqual(fs.readdirSync(want), [], "something was copied into the reopen's new directory");
+  assert.equal(fs.readFileSync(path.join(oldDir, "Default", "Cookies"), "utf8"), "host-only-session");
+  const rows = rekeyRows(pid);
+  assert.equal(rows.length, 1, `rekey rows: ${rows.length}`);
+  assert.equal(JSON.parse(rows[0].details).host, "aca-test.accela.com");
+  assert.equal(JSON.parse(rows[0].details).door, "correction_reopen");
+  assert.match(String(first.message ?? ""), /signs in again once/, String(first.message));
+  await repo.reopenCorrectionOnPortal(db, corr(), { targetId, runner });
+  assert.equal(seenReopen[1], want);
+  assert.equal(rekeyRows(pid).length, 1, "a second reopen wrote a second row");
+});
+
+// A STAGE ON A SHARED INSTANCE through the real prepareSubmission: the tenant is part of the directory.
+await check("SHARED a stage on a path-tenanted shared instance gets <client>/AHJ/<host>~<tenant>, from the one function, its host the audited host", async () => {
+  const url = "https://aca-test.accela.com/BIRCHVLG/Default.aspx";
+  const r = recipes.startPortalRecording(db, { scopeType: "ahj", state: "OR", ahj: "Birchvlg", utility: "PGE", portalUrl: url, portalPlatform: "accela", createdBy: "test" });
+  recipes.savePortalRecipeSteps(db, r.id, [...fx.fills(4), fx.REVIEW, fx.FINAL] as never, { status: "complete", notes: "test" });
+  fx.verifyDoor({ ahj: "Birchvlg", portalUrl: url });
+  const pid = fx.newProject({ ahj: "Birchvlg", city: "Birchvlg" });
+  const before = seen.length;
+  try { await repo.prepareSubmission(db, pid); } catch (err) { throw new Error(`the stage was refused: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`); }
+  assert.equal(seen.length, before + 1, "the shared-instance stage never reached the runner");
+  const dir = lastDir();
+  assert.equal(dir, portalProfileDir(PROFILES, fx.client.id, "AHJ", url));
+  assert.ok(path.basename(dir).startsWith("aca-test.accela.com~"), dir);
+  const row = db.get<{ details: string }>("SELECT details FROM audit_logs WHERE project_id = ? AND action = 'portal.staged_to_review' ORDER BY created_at DESC LIMIT 1", [pid]);
+  assert.equal(hostOfProfileDirName(path.basename(dir)), String(JSON.parse(row!.details).portalType));
 });
 
 // LAST: the portal_profiles rows it writes stay (portal_runs reference them).
