@@ -710,7 +710,10 @@ export function trackFeeDue(db: AppDb, projectId: string, track: SubmittalTrackT
  * A FILING ON RECORD FOR THIS TRACK — the duplicate guard's three readings (A3), moved here from
  * prepareSubmission so the route, the job and the card ask one question: a person captured it
  * (submissions 'submitted'), automation clicked the final submit whatever the run row ended up
- * saying (a 'submitted_unconfirmed' submission, a run whose result reports the click), or a
+ * saying (a 'submitted_unconfirmed' submission, a run whose result reports the click), a person's
+ * submit the run SAW from its driven review window (#378's "filed" verdict: the review step reports
+ * humanSubmittedInReviewWindow / humanClick.verdict "filed" while the run itself ends
+ * awaiting_human_submit, its number saved only when read confidently — #682 review), or a
  * portal.auto_submitted audit row for the track. By track family (trackPermitTypes). A read.
  */
 export function trackFilingOnRecord(db: AppDb, projectId: string, track: SubmittalTrackType | string): Record<string, unknown> | null {
@@ -735,6 +738,18 @@ export function trackFilingOnRecord(db: AppDb, projectId: string, track: Submitt
       ORDER BY started_at DESC LIMIT 1`,
     [projectId, ...family],
   ) ?? db.get<Row>(
+    // A PERSON'S SUBMIT THE RUN SAW (#378 "filed"): read off the run's own report, in any step's data or
+    // at the top. Unparseable JSON reads as no report here (json_valid), never as a read error.
+    `SELECT '' AS permit_number, '' AS application_number, started_at AS submitted_at, '${HUMAN_REVIEW_WINDOW_VIA}' AS via FROM portal_runs
+      WHERE project_id = ? AND permit_type IN (${ph}) AND json_valid(result_json)
+        AND (json_extract(result_json, '$.humanSubmittedInReviewWindow') = 1
+          OR json_extract(result_json, '$.humanClick.verdict') = 'filed'
+          OR EXISTS (SELECT 1 FROM json_each(result_json, '$.steps') st
+                      WHERE json_extract(st.value, '$.data.humanSubmittedInReviewWindow') = 1
+                         OR json_extract(st.value, '$.data.humanClick.verdict') = 'filed'))
+      ORDER BY started_at DESC LIMIT 1`,
+    [projectId, ...family],
+  ) ?? db.get<Row>(
     `SELECT '' AS permit_number, '' AS application_number, created_at AS submitted_at, 'automation_click' AS via FROM audit_logs
       WHERE project_id = ? AND action = 'portal.auto_submitted'
         AND COALESCE(json_extract(details, '$.track'), 'permit') IN (${ph})
@@ -743,12 +758,15 @@ export function trackFilingOnRecord(db: AppDb, projectId: string, track: Submitt
   );
 }
 
+/** The via of a person's submit the run saw from its driven review window (#378 "filed", #682 review). */
+export const HUMAN_REVIEW_WINDOW_VIA = "person_in_review_window";
+
 /** #436 ruling 5 — the filing on record that refuses a Stage of the track, by name. */
 export interface TrackSubmittedEvidence {
   track: SubmittalTrackType;
   /** How the filing is on record (trackFilingOnRecord): a person captured it ('submitted'), or
    *  automation clicked the final submit ('submitted_unconfirmed' / 'automation_click'). */
-  via: "submitted" | "submitted_unconfirmed" | "automation_click" | "awaiting_second_stage";
+  via: "submitted" | "submitted_unconfirmed" | "automation_click" | "awaiting_second_stage" | typeof HUMAN_REVIEW_WINDOW_VIA;
   /** The filing's number ("" when automation clicked and nothing was captured). */
   number: string;
   at: string | null;
@@ -782,7 +800,7 @@ export function trackSubmittedAndTracked(db: AppDb, projectId: string, track: Su
   const { own, pool, poolDemand } = trackTargets(db, projectId, track, Array.from(new Set([...required, track])));
   return {
     track,
-    via: via === "submitted" || via === "submitted_unconfirmed" || via === AWAITING_SECOND_STAGE ? via : "automation_click",
+    via: via === "submitted" || via === "submitted_unconfirmed" || via === AWAITING_SECOND_STAGE || via === HUMAN_REVIEW_WINDOW_VIA ? via : "automation_click",
     number: s(filed.permit_number) || s(filed.application_number),
     at: s(filed.submitted_at) || null,
     tracked: Boolean(own) || (poolDemand <= 1 && pool.length > 0),
@@ -799,7 +817,9 @@ export function trackSubmittedSentence(e: TrackSubmittedEvidence): string {
   }
   const when = e.at ? ` on ${e.at.slice(0, 10)}` : "";
   const num = e.number
-    || (e.via !== "submitted"
+    || (e.via === HUMAN_REVIEW_WINDOW_VIA
+      ? "(no number captured — a person submitted from the review window while the run was finishing; verify on the portal and enter its number with the capture form)"
+      : e.via !== "submitted"
       ? "(no number captured — automation clicked the final submit and the portal did not confirm it; verify on the portal)"
       : "(no number captured)");
   return `The ${e.track} track is already filed as ${num}${when}. `
@@ -846,6 +866,19 @@ export function sideFiledOnPortal(db: AppDb, projectId: string, side: "ahj" | "u
     "SELECT permit_type FROM submissions WHERE project_id = ? AND status = 'awaiting_payment' UNION ALL SELECT permit_type FROM portal_runs WHERE project_id = ? AND status = 'awaiting_payment'",
     [projectId, projectId])) {
     if (onSide(r.permit_type)) { out.add(`The ${s(r.permit_type) || "permit"} track's application is waiting on payment on the portal; it is never staged again.`); break; }
+  }
+  // HELD: AN APPROVED RUN THAT WAS INTERRUPTED (#682 review). The submit gate cleared this run to click
+  // the final submit (portal.auto_submit_allowed names its runId) and its process died before an
+  // outcome was written ('interrupted'): it may have filed, and nothing above can tell. Unknown is never
+  // free. ('running' is not read here: a live run is the admission's in-flight refusal, and the
+  // staging self-seed learn runs under its own approved row.)
+  for (const r of db.query<Row>(
+    `SELECT r.permit_type FROM portal_runs r
+      WHERE r.project_id = ? AND r.status = 'interrupted'
+        AND EXISTS (SELECT 1 FROM audit_logs a WHERE a.project_id = r.project_id AND a.action = 'portal.auto_submit_allowed'
+                     AND json_valid(a.details) AND json_extract(a.details, '$.runId') = r.id)`,
+    [projectId])) {
+    if (onSide(r.permit_type)) { out.add(`A run of the ${s(r.permit_type) || "permit"} track cleared to click the final submit was interrupted before its outcome was recorded; it may have filed. Check the portal before another run passes this portal's pages.`); break; }
   }
   // AN UNTAGGED ROW (permit_type NULL or blank — a legacy row) is on the permit side; trackFilingOnRecord's
   // IN (...) never matches NULL, so its filing readings are asked here, the same ones.

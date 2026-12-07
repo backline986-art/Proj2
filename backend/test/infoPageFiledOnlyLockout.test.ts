@@ -13,7 +13,9 @@
 //               awaiting a person, a run paused for a person) is NOT locked out: no reason on either
 //               reading, on the learn and on the replay.
 //   MUST-EXCLUDE a FILED track (a person's recorded submit, a confirmation number, automation's
-//               final-submit click) or a HELD one (an application waiting on payment) is refused on
+//               final-submit click, a person's submit the replay saw from its review window) or a
+//               HELD one (an application waiting on payment; a run cleared to click the final submit
+//               that was interrupted before its outcome was written) is refused on
 //               its own side, at the hand-out, the automatic pass and the card; the Stage door
 //               still refuses re-staging it; an unreadable reading refuses.
 //
@@ -121,6 +123,58 @@ await check("MUST-EXCLUDE (held): an application waiting on payment — a fee pa
   assert.ok(ST.sideFiledOnPortal(db, p, "ahj").some((x) => /waiting on payment/.test(x)), JSON.stringify(ST.sideFiledOnPortal(db, p, "ahj")));
   assert.equal(IP.infoPagePriorProgress(db, p, PORTAL, "ahj"), true);
   await assert.rejects(() => repo.prepareSubmission(db, p, permitTrack(p)), (e: { status?: number }) => e.status === 409);
+});
+
+/** A replay that ended at review with the person's click seen from the driven review window (#378). */
+const reviewWindowReplay = (verdict: "filed" | "draft") => () => ({
+  portalName: "stub", ok: true, finalSubmitClicked: false, pauseReason: null,
+  steps: [{ ok: true, message: "stub: the recipe staged the review screen and handed it to you; AUTOMATION HAS STOPPED.",
+    data: { finalSubmitClicked: false, humanSubmittedInReviewWindow: verdict === "filed", humanClick: { label: "Submit Application", verdict }, humanSubmitPersonInput: true } }],
+});
+
+await check("MUST-EXCLUDE (#682 review): a person's submit the replay SAW from its review window (#378 'filed', no number read) is a filing on record — the information pages refuse on that side and the Stage door refuses a re-stage; MUST-PASS: the person's click that only made a draft leaves the project free", async () => {
+  const p = fx.newProject();
+  await stageAuto(p, reviewWindowReplay("filed"));
+  assert.ok(db.get("SELECT id FROM portal_runs WHERE project_id = ? AND status = 'awaiting_human_submit'", [p]), "the run itself reads awaiting a person (derivePortalRunOutcome)");
+  const filed = ST.trackFilingOnRecord(db, p, permitTrack(p));
+  assert.equal(filed?.via, ST.HUMAN_REVIEW_WINDOW_VIA, JSON.stringify(filed));
+  assert.equal(IP.infoPagePriorProgress(db, p, PORTAL, "ahj"), true);
+  const auto = IP.infoPageAutoPassPriorProgress(db, p, PORTAL, "ahj");
+  assert.ok(auto.some((x) => /a person submitted from the review window/.test(x)), JSON.stringify(auto));
+  assert.deepEqual(readings(p, "utility"), free, "the NEM side is not filed");
+  await assert.rejects(() => repo.prepareSubmission(db, p, permitTrack(p)), (e: { status?: number }) => e.status === 409);
+  const q = fx.newProject();
+  await stageAuto(q, reviewWindowReplay("draft"));
+  assert.equal(ST.trackFilingOnRecord(db, q, permitTrack(q)), null, "a draft-created click is no filing");
+  assert.deepEqual(readings(q, "ahj"), free);
+});
+
+/** A staging run row left 'running' by a process that died 7h ago (the row the real prepareSubmission inserts). */
+const deadRun = (projectId: string, runId: string, track: string): void => {
+  db.run(`INSERT INTO portal_runs (id, project_id, portal_profile_id, run_type, status, started_at, finished_at, error_message, human_action_required, screenshots_path, logs_path, result_json, pause_reason, permit_type, recipe_id, recipe_version, runner)
+          VALUES (?, ?, NULL, 'prepare_submit', 'running', ?, NULL, '', 0, '', '', '{}', NULL, ?, NULL, NULL, 'gonehost|1|x')`,
+    [runId, projectId, new Date(Date.now() - 7 * 3600_000).toISOString(), track]);
+};
+
+await check("MUST-EXCLUDE (#682 review): a run the submit gate CLEARED to click the final submit, whose process died before its outcome was written (recovered 'interrupted'), locks its side out — it may have filed; MUST-PASS: an interrupted run with no clearance, or a clearance for another run, leaves the project free", async () => {
+  const { addAuditLog } = await import("../src/audit");
+  const p = fx.newProject();
+  const track = permitTrack(p);
+  deadRun(p, `dead-approved-${p}`, track);
+  addAuditLog(db, p, "system", "submit gate", "portal.auto_submit_allowed", { track, runId: `dead-approved-${p}`, approvedBy: "Pat Approver" });
+  repo.recoverInterruptedPortalRuns(db, { projectId: p, isAlive: () => false });
+  assert.ok(db.get("SELECT id FROM portal_runs WHERE id = ? AND status = 'interrupted'", [`dead-approved-${p}`]), "recovered as interrupted");
+  assert.equal(IP.infoPagePriorProgress(db, p, PORTAL, "ahj"), true);
+  const auto = IP.infoPageAutoPassPriorProgress(db, p, PORTAL, "ahj");
+  assert.ok(auto.some((x) => /cleared to click the final submit was interrupted/.test(x)), JSON.stringify(auto));
+  assert.deepEqual(readings(p, "utility"), free, "the NEM side is not touched");
+  const q = fx.newProject();
+  deadRun(q, `dead-plain-${q}`, permitTrack(q));
+  deadRun(q, `dead-other-${q}`, permitTrack(q));
+  addAuditLog(db, q, "system", "submit gate", "portal.auto_submit_allowed", { track: permitTrack(q), runId: `some-later-run-${q}`, approvedBy: "Pat Approver" });
+  repo.recoverInterruptedPortalRuns(db, { projectId: q, isAlive: () => false });
+  assert.equal((db.get<{ n: number }>("SELECT COUNT(*) AS n FROM portal_runs WHERE project_id = ? AND status = 'interrupted'", [q]))?.n, 2);
+  assert.deepEqual(readings(q, "ahj"), free, "an interrupted run nobody cleared to submit is not a filing");
 });
 
 await check("MUST-EXCLUDE: an unreadable reading refuses (the hand-out throws for the caller's stand-in, the automatic pass names it)", () => {
