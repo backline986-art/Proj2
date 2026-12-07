@@ -110,7 +110,7 @@ const PAGES: Record<string, string> = {
     <div><label for="addr">Site Address</label><input id="addr" name="addr"></div>
     <div id="err" style="color:#b00"></div><button type="button" id="next">Next</button>${nextScript("/f-next", "input[type=radio]")}`),
   // [11] a Yes/No radio group with no readable question of its own, under a heading that asks the type question.
-  "/h": shell(`<h3>What type of application do you need today?</h3><p>Residential rooftop solar.</p>
+  "/h": shell(`<h3>What type of application do you need today?</h3>
     <ul><li><label><input type="radio" name="yn" data-v="Yes"> Yes</label></li><li><label><input type="radio" name="yn" data-v="No"> No</label></li></ul>
     <div id="err" style="color:#b00"></div><button type="button" id="next">Next</button>${nextScript("/h-next", "input[type=radio]")}`),
   // [10] the type list as LINKS under a heading that asks the question.
