@@ -2259,7 +2259,10 @@ export class RecipeAdapter extends BasePortalAdapter {
       this.ledgerBefore = (await this.page.evaluate(readApplicationLedgerInPage).catch(() => null)) as LedgerEntry[] | null;
     }
     const street = String(this.options.siteDraft?.street ?? "").trim();
-    if (street && this.ledgerBefore) {
+    // The project's own set-aside drafts are read even when the project has no street to match by
+    // (#682 review): findSiteDraft reads their rows before anything else.
+    const setAside = Array.isArray(this.options.siteDraft?.excludeNumbers) && this.options.siteDraft!.excludeNumbers!.length > 0;
+    if ((street || setAside) && this.ledgerBefore) {
       const entries = this.ledgerBefore;
       const find = findSiteDraft(entries, { ...this.options.siteDraft, street });
       // #682 (owner ruling 2026-12-07): an old draft never stops a run. ONE draft found for this

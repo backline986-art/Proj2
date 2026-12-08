@@ -5513,7 +5513,8 @@ export class AutoLearnAdapter extends BasePortalAdapter {
   private async openExistingDraft(cd: ContinueDraft): Promise<
     | { kind: "opened"; applicationNumber: string; form: string; why: string }
     | { kind: "held"; applicationNumber: string; why: string }
-    | { kind: "none" | "refused" | "filed"; why: string }
+    | { kind: "none" | "refused"; why: string }
+    | { kind: "filed"; why: string; applicationNumber?: string }
   > {
     const page = this.page;
     if (!page || typeof page.evaluate !== "function") return { kind: "none", why: "no page to read" };
@@ -5538,7 +5539,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     }
     // A recorded draft whose own row now reads FILED is never "nothing to continue, start again"
     // (#682): a second application for a filed house is a duplicate filing. The run stops, named.
-    if (!find.found) return { kind: find.filed ? "filed" : find.ambiguous ? "refused" : "none", why: find.why };
+    if (!find.found) return find.filed ? { kind: "filed", why: find.why, applicationNumber: find.filedNumber } : { kind: find.ambiguous ? "refused" : "none", why: find.why };
     const appNo = find.entry.id;
     // The record's own link: exact text first, so NEM-4413 can never open NEM-44131.
     const linkish = this.page!.locator("a, [role='link']").filter({ hasText: appNo });
@@ -5561,7 +5562,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     // A record that no longer reads as an unsubmitted draft was completed (by hand, or by another
     // run): there is nothing to continue, and the forms it offers now belong to a filed application.
     // (#682: "filed", a stop — never a fallback to a new application for a house already filed.)
-    if (!readsAsUnsubmittedDraft(recordText)) return { kind: "filed", why: `the record ${appNo} does not read as an unsubmitted draft any more — nothing to continue` };
+    if (!readsAsUnsubmittedDraft(recordText)) return { kind: "filed", applicationNumber: appNo, why: `the record ${appNo} does not read as an unsubmitted draft any more — nothing to continue` };
     // THE HOMEOWNER'S SIGNATURE, READ ON THE RECORD PAGE BEFORE ANY FORM IS OPENED (#310). Every
     // signature status the page shows, never the application's own; signed only on a positive read
     // of every one (signatureCompletion). Never requested: the walk goes on and stages the signature
@@ -8926,7 +8927,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           // THE DRAFT NOW READS FILED (#682): a new application would file this house twice. The one
           // reading that still stops; a person records the filing (or corrects the recorded draft).
           return {
-            ...fail(steps, this.portalName, `Stopped before starting an application: ${opened.why}. This project's draft${this.continueDraft.applicationNumber ? ` ${this.continueDraft.applicationNumber}` : ""} reads as filed on the portal, and starting again would file the house twice. Record the filing on the track, or correct the recorded draft, then stage again.`, null, pageCount, portalNotices),
+            ...fail(steps, this.portalName, `Stopped before starting an application: ${opened.why}. This project's draft${(opened.applicationNumber || this.continueDraft.applicationNumber) ? ` ${opened.applicationNumber || this.continueDraft.applicationNumber}` : ""} reads as filed on the portal, and starting again would file the house twice. Record the filing on the track, or correct the recorded draft, then stage again.`, null, pageCount, portalNotices),
             stopReason: "existing_draft_filed",
           };
         }

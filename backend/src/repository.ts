@@ -131,7 +131,7 @@ import { feeStopOf, paymentNeededForRun, AWAITING_PAYMENT } from "./feePause";
 import { annotateDraft, buildDraftTouch, recordDraftTouch } from "./draftLedger";
 import { logger } from "./logger";
 import { listNoticeSystemItems, listNoticeSystems } from "./noticeSystems";
-import { disarmDraftCreatingSubmit, draftSubmitStampForReplay, nemStageDraftDecision, openPortalDraftFor, recordPortalDraft, supersedePortalDraft, supersededDraftNumbers, DRAFT_SUBMIT_UNEXPECTED_ACTION, type ObservedDraft } from "./portalDraft";
+import { disarmDraftCreatingSubmit, draftSubmitStampForReplay, nemDraftActorDecision, nemStageDraftDecision, openPortalDraftFor, recordPortalDraft, supersedePortalDraft, supersededDraftNumbers, DRAFT_SUBMIT_UNEXPECTED_ACTION, type ObservedDraft } from "./portalDraft";
 import { claimSignatureRequestApproval, runningJobSignatureRequestApprovalId } from "./signatureRequestApproval";
 import { deleteProjectInfoPages, infoPageAutoPassPriorProgress, infoPageAutoPassHeldKeys, infoPageProofValuesFor, recordInfoPagePassIncidents, reserveInfoPageAutoPass, switchInfoPageAutoPassOffInProcess } from "./infoPages";
 import { infoPageAutoPassIdentityOf, isInfoPageAutoPassId } from "../../shared/src/infoPageAutoPass";
@@ -11942,14 +11942,20 @@ export async function prepareSubmission(
   });
   // THE DRAFT ON RECORD (nemDraft, above) is continued by the learner, only where the replay would
   // otherwise run; every other decision stands as it was.
-  // THE DRAFT CAN ONLY BE CONTINUED BY THE LEARNER (#302). With PORTAL_AUTOSEED off, or a hand-coded
-  // adapter picked for this portal, this run cannot continue it — and no longer stops for it (#682):
-  // it is the no-draft run and starts a new application, and the record goes to that one after.
-  if (nemDraft) {
-    const draftActor = autoSeedEnabled && channelDecision.adapterLabel === "RecipeAdapter" ? "AutoLearnAdapter" : channelDecision.adapterLabel;
-    if (draftActor === "RecipeAdapter" || draftActor === "PowerClerkAdapter" || draftActor === "OregonEPermittingAdapter") {
-      const why = autoSeedEnabled ? `${draftActor} is the actor for this portal, and only the learner continues a draft` : "PORTAL_AUTOSEED is off on this server, and only the learner continues a draft";
-      draftFallback = { applicationNumber: nemDraft.applicationNumber, why };
+  // THE DRAFT CAN ONLY BE CONTINUED BY THE LEARNER (#302). With PORTAL_AUTOSEED off the recipe replay
+  // cannot continue it — and no longer stops for it (#682): it is the no-draft run and starts a new
+  // application (its pre-check reads the recorded draft's row first: one a person submitted by hand
+  // stops it), and the record goes to that one after. A hand-coded adapter reads no application list,
+  // so it can never tell whether the recorded draft was filed by hand: that stage stops before a
+  // browser opens (#682 review), whether or not the draft could have been continued.
+  let draftStop: { actor: string; why: string } | null = null;
+  if (recordedNemDraft) {
+    const d = nemDraftActorDecision(channelDecision.adapterLabel, autoSeedEnabled);
+    if (d.kind === "stop") {
+      draftStop = { actor: d.actor, why: d.why };
+      draftFallback = null;
+    } else if (d.kind === "fallback" && nemDraft) {
+      draftFallback = { applicationNumber: nemDraft.applicationNumber, why: d.why };
       if (nemDraft.applicationNumber) draftExclusions.push(nemDraft.applicationNumber);
       nemDraft = null;
     }
@@ -12160,6 +12166,13 @@ export async function prepareSubmission(
       // Kill-switch tripped: surface a manual handoff and drive NO automation.
       const msg = `${portalLabel} is paused (legal kill-switch). ${channelDecision.reason} Submit this application by hand and resume the portal once it's cleared.`;
       result = { ok: false, finalSubmitClicked: false, pauseReason: "portal_paused", message: msg, steps: [{ ok: false, message: msg }] };
+    } else if (draftStop && recordedNemDraft) {
+      // A RECORDED DRAFT THIS ACTOR CAN NEITHER CONTINUE NOR READ (#682 review). Starting a new
+      // application could file the house twice if a person submitted the draft by hand since.
+      const no = recordedNemDraft.applicationNumber;
+      const msg = `Staging stopped before opening the portal: this project already has a draft on the utility portal${no ? ` (${no})` : ""}, and ${draftStop.why}. Starting a new application without reading it could file the house twice. Turn the learner on (PORTAL_AUTOSEED) and stage again, or check the draft on the portal: record the filing if it was submitted, or complete it by hand.`;
+      addAuditLog(db, projectId, "system", "submit gate", "portal.draft_status_unreadable", { track: "nem", runId, actor: draftStop.actor, autoSeedEnabled, applicationNumber: no });
+      result = { ok: false, finalSubmitClicked: false, pauseReason: null, message: msg, steps: [{ ok: false, message: msg }] };
     } else if (recipe && runActorLabel === "RecipeAdapter" && recipeTrackConflict) {
       // TRACK/HOST GATE for the REPLAY path, BOTH WAYS: a pre-fix learn mis-keyed by the KB
       // poisoning bug can leave an AHJ-scoped COMPLETE recipe whose steps drive the utility NEM

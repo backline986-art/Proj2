@@ -27,12 +27,17 @@
 //       permissively than for the draft run it replaced: a recorded draft the stage does not continue
 //       (the data-gaps fallback) still has the gate asked with NO recipe (nemStageDraftDecision; that
 //       branch is held earlier by the stage's data gates, so it is pinned on the decision itself).
+//   (i) MUST EXCLUDE (#682 review) — a hand-coded actor (PowerClerkAdapter, OregonEPermittingAdapter) reads
+//       no application list, so it can never read the recorded draft's status: it never starts a new
+//       application for a project with a draft on record (nemDraftActorDecision "stop"); the replay
+//       falls back (it reads the row first); the learner continues.
 //
 // (The draft's own data gaps — account, meter, name on the bill, address — no longer stop a stage
 // either, but every one of them is held earlier by the stage's own data gates, so no fixture project
 // reaches that branch through prepareSubmission.)
 // KILL TESTS: drop `&& existingDraft.filed !== true` in repository.ts → (g) fails; make gateAsksRecipe
-// `!continue` in nemStageDraftDecision → (h) fails;
+// `!continue` in nemStageDraftDecision → (h) fails; make the hand-coded actors "fallback" in
+// nemDraftActorDecision → (i) fails;
 // restore the `nemDraft && (runActorLabel === …)` stop in repository.ts → (a) fails;
 // drop the supersedePortalDraft call after the run → (b) fails; drop the supersession check in
 // openPortalDraftFor → (b) fails.
@@ -185,6 +190,19 @@ await check("(h) MUST EXCLUDE — a recorded draft the stage does not continue k
   // Control: with no draft recorded, the gate judges the recipe that runs.
   const none = draftMod.nemStageDraftDecision(null, { ...full, meterNumber: "" });
   assert.deepEqual(none, { continue: null, fallback: null, gateAsksRecipe: true });
+});
+
+await check("(i) MUST EXCLUDE — an actor that reads no application list never starts a new application over a recorded draft", () => {
+  for (const actor of ["PowerClerkAdapter", "OregonEPermittingAdapter"]) {
+    for (const seed of [false, true]) {
+      const d = draftMod.nemDraftActorDecision(actor, seed);
+      assert.equal(d.kind, "stop", `${actor} (seed ${seed}) would start a new application without reading the recorded draft: ${JSON.stringify(d)}`);
+    }
+  }
+  const replay = draftMod.nemDraftActorDecision("RecipeAdapter", false);
+  assert.equal(replay.kind, "fallback");
+  assert.match(String((replay as { why?: string }).why), /PORTAL_AUTOSEED is off/);
+  assert.equal(draftMod.nemDraftActorDecision("RecipeAdapter", true).kind, "continue", "with the learner on, the learner continues the draft");
 });
 
 fx.stubRunner(null as never);

@@ -416,6 +416,30 @@ export function nemStageDraftDecision<D extends { applicationNumber: string }>(
 }
 
 /**
+ * WHO DRIVES A NEM STAGE WITH A DRAFT ON RECORD, ONCE THE ACTOR IS KNOWN (#302, #682 + its review).
+ * Only the learner continues a draft. The recipe replay cannot, so the stage falls back to a new
+ * application — and the replay's pre-check READS the recorded draft's row on the account's list
+ * first (a draft a person submitted by hand stops it, existing_draft_filed). The hand-coded adapters
+ * (PowerClerkAdapter, OregonEPermittingAdapter) read no list at all: they could neither continue the
+ * draft nor learn whether it was filed by hand since, so they never start a new application for it —
+ * the stage stops before a browser opens, named. Any other actor (the learner) continues it.
+ * `actor` is the channel's own label (before the learner stands in for a replay).
+ */
+export function nemDraftActorDecision(actor: string, autoSeedEnabled: boolean):
+  | { kind: "continue" }
+  | { kind: "fallback"; why: string }
+  | { kind: "stop"; actor: string; why: string } {
+  const draftActor = autoSeedEnabled && actor === "RecipeAdapter" ? "AutoLearnAdapter" : actor;
+  if (draftActor === "RecipeAdapter") {
+    return { kind: "fallback", why: autoSeedEnabled ? `${draftActor} is the actor for this portal, and only the learner continues a draft` : "PORTAL_AUTOSEED is off on this server, and only the learner continues a draft" };
+  }
+  if (draftActor === "PowerClerkAdapter" || draftActor === "OregonEPermittingAdapter") {
+    return { kind: "stop", actor: draftActor, why: `${draftActor} is the actor for this portal: it cannot continue the draft, and it reads no application list, so it cannot tell whether the draft was submitted by hand since` };
+  }
+  return { kind: "continue" };
+}
+
+/**
  * What the draft's continuation needs and the project lacks (#302). PSE's Part 2 step 1
  * "Customer Information" validates the utility account number, the existing meter's serial,
  * the customer's name as on the bill and the service address against its own records. Names

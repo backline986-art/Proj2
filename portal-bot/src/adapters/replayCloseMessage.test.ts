@@ -136,6 +136,10 @@ await check("(a3) #682 review: the recorded draft a fallback replay sets aside r
   if (!/would file the house twice/.test(msgOf(opened))) return msgOf(opened).slice(0, 300);
   const m = msgOf(await a.stopAtReview());
   if (STAGED.test(m)) return `closed with the staged sentence: ${m.slice(0, 300)}`;
+  // A project with no street to match by (the service address is one of the data gaps a fallback is
+  // for) still has its set-aside draft read.
+  const noStreet = await adapterWith(fakePage(filed), { street: "", excludeNumbers: ["NEM-90017"] }).openSubmission({} as ProjectRecord);
+  if (noStreet.ok) return `with no street on the project, a hand-filed recorded draft did not stop the fallback replay: ${msgOf(noStreet)}`;
   const still = await adapterWith(fakePage([{ ...filed[0], row: "NEM-90017 Application Draft 1234 N Example St Lynden" }]), { street: "1234 North Example Street", city: "Lynden", excludeNumbers: ["NEM-90017"] }).openSubmission({} as ProjectRecord);
   if (!still.ok) return `an unsubmitted set-aside draft stopped the replay: ${msgOf(still)}`;
   const gone = await adapterWith(fakePage([]), { street: "1234 North Example Street", city: "Lynden", excludeNumbers: ["NEM-90017"] }).openSubmission({} as ProjectRecord);
