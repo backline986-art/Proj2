@@ -2271,12 +2271,17 @@ export class RecipeAdapter extends BasePortalAdapter {
       // reads FILED (a person finished it and submitted it by hand on the portal) is a filing for this
       // house, and starting the application again would file it twice. The replay stops before its
       // first step, exactly as the learner does (existing_draft_filed); nothing is recorded as a draft,
-      // and nothing is superseded. Unknown wording, or a list that could not be read: it runs.
+      // and nothing is superseded. A status Keelix does not know stops the same way (#684 review, named for a person); a blank status, or a list that could not be read: it runs.
       if (!find.found && find.filed) {
         const appNo = find.filedNumber ?? "";
-        this.replayEnd = { started: false, ok: false, pauseReason: null, stepIndex: -1, message: `this project's draft${appNo ? ` ${appNo}` : ""} reads as filed on the portal.` };
+        const draft = `This project's draft${appNo ? ` ${appNo}` : ""}`;
+        // #684 review: a status Keelix does not know stops the same way, worded for a person to check.
+        const said = find.statusUnknown
+          ? `${draft} shows a status Keelix does not know, and if it was submitted, starting again would file the house twice — the recipe was not replayed. Check the draft on the portal: if it was submitted, record the filing on the track; if it is still a draft or was withdrawn, correct the recorded draft, then stage again.`
+          : `${draft} reads as filed on the portal, and starting again would file the house twice — the recipe was not replayed. Record the filing on the track, or correct the recorded draft, then stage again.`;
+        this.replayEnd = { started: false, ok: false, pauseReason: null, stepIndex: -1, message: `this project's draft${appNo ? ` ${appNo}` : ""} ${find.statusUnknown ? "shows a status Keelix does not know" : "reads as filed on the portal"}.` };
         return fail(
-          `${this.portalName}: Stopped before starting an application: ${find.why}. This project's draft${appNo ? ` ${appNo}` : ""} reads as filed on the portal, and starting again would file the house twice — the recipe was not replayed. Record the filing on the track, or correct the recorded draft, then stage again.`,
+          `${this.portalName}: Stopped before starting an application: ${find.why}. ${said}`,
           { existingDraft: { applicationNumber: appNo, why: find.why, ambiguous: false, filed: true }, stopReason: "existing_draft_filed", needsHuman: true },
         );
       }

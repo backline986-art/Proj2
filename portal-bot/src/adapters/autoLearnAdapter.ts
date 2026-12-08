@@ -5513,7 +5513,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     | { kind: "opened"; applicationNumber: string; form: string; why: string }
     | { kind: "held"; applicationNumber: string; why: string }
     | { kind: "none" | "refused"; why: string }
-    | { kind: "filed"; why: string; applicationNumber?: string }
+    | { kind: "filed"; why: string; applicationNumber?: string; statusUnknown?: boolean }
   > {
     const page = this.page;
     if (!page || typeof page.evaluate !== "function") return { kind: "none", why: "no page to read" };
@@ -5538,7 +5538,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     }
     // A recorded draft whose own row now reads FILED is never "nothing to continue, start again"
     // (#682): a second application for a filed house is a duplicate filing. The run stops, named.
-    if (!find.found) return find.filed ? { kind: "filed", why: find.why, applicationNumber: find.filedNumber } : { kind: find.ambiguous ? "refused" : "none", why: find.why };
+    if (!find.found) return find.filed ? { kind: "filed", why: find.why, applicationNumber: find.filedNumber, ...(find.statusUnknown ? { statusUnknown: true } : {}) } : { kind: find.ambiguous ? "refused" : "none", why: find.why };
     // #683: a draft that is not required (not signature-held) is never opened — left on the portal.
     if (!cd.required) return { kind: "none", why: `an unsubmitted draft (${find.entry.id}) is listed for this street; every run starts a new application, so it is left on the portal untouched` };
     const appNo = find.entry.id;
@@ -8928,8 +8928,14 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         if (opened.kind === "filed") {
           // THE DRAFT NOW READS FILED (#682): a new application would file this house twice. The one
           // reading that still stops; a person records the filing (or corrects the recorded draft).
+          const filedNo = opened.applicationNumber || this.continueDraft.applicationNumber;
+          const draft = `This project's draft${filedNo ? ` ${filedNo}` : ""}`;
+          // #684 review: a status Keelix does not know stops the same way, worded for a person to check.
+          const said = opened.statusUnknown
+            ? `${draft} shows a status Keelix does not know, and if it was submitted, starting again would file the house twice. Check the draft on the portal: if it was submitted, record the filing on the track; if it is still a draft or was withdrawn, correct the recorded draft, then stage again.`
+            : `${draft} reads as filed on the portal, and starting again would file the house twice. Record the filing on the track, or correct the recorded draft, then stage again.`;
           return {
-            ...fail(steps, this.portalName, `Stopped before starting an application: ${opened.why}. This project's draft${(opened.applicationNumber || this.continueDraft.applicationNumber) ? ` ${opened.applicationNumber || this.continueDraft.applicationNumber}` : ""} reads as filed on the portal, and starting again would file the house twice. Record the filing on the track, or correct the recorded draft, then stage again.`, null, pageCount, portalNotices),
+            ...fail(steps, this.portalName, `Stopped before starting an application: ${opened.why}. ${said}`, null, pageCount, portalNotices),
             stopReason: "existing_draft_filed",
           };
         }

@@ -172,7 +172,10 @@ export function chooseDraftForm(rows: ProjectFormRow[], nextForm: string): Draft
 
 export type SiteDraftFind =
   | { found: true; entry: LedgerEntry; why: string }
-  | { found: false; ambiguous: boolean; why: string; filed?: boolean; filedNumber?: string };
+  | { found: false; ambiguous: boolean; why: string; filed?: boolean; filedNumber?: string;
+      /** With filed: the row's status is one Keelix does not know (#684 review) — the same stop as a
+       *  filed row (nothing started, nothing recorded), worded for a person to check the portal. */
+      statusUnknown?: boolean };
 
 // THE STREET VOCABULARY AND THE SITE KEY live in shared/src/addressMatch.ts (pdx-address: the proof of
 // progress reads an address with the same rule); re-exported here so every importer is unchanged.
@@ -202,16 +205,49 @@ const FILED_STATUS = /(?<!\bnot\s)(?<!\bnot\s\s)\b(?:submitted|under\s+review|in
  *  post-submission wording utilities show ("Under Utility Review", "Permission to Operate",
  *  "Pending Interconnection Approval", "Approved"). A closed word (withdrawn / cancelled / rejected /
  *  denied / closed) is not one of them: alone, the record was closed, not filed. */
-const FILED_ONLY = /(?<!\bnot\s)(?<!\bnot\s\s)\b(?:submitted|under\s+review|in\s+review|utility\s+review|permission\s+to\s+operate|pending\s+interconnection\s+approval|approved|accepted|received|completed?|issued|active)\b/i;
+// "not submitted", "not yet submitted" are a draft's; "cancelled after submitted" is a closed record's
+// (#684 review: both used to read filed).
+const FILED_ONLY = /(?<!\bnot\s)(?<!\bnot\s\s)(?<!\bnot\syet\s)(?<!\bafter\s)(?<!\bafter\sbeing\s)\b(?:submitted|under\s+review|in\s+review|utility\s+review|permission\s+to\s+operate|pending\s+interconnection\s+approval|approved|accepted|received|completed?|issued|active)\b/i;
 
 /** A record's own text (a list row, a record page) POSITIVELY reads as FILED (#682, #683): it is not
- *  an unsubmitted draft and it carries a filed word. Unknown wording, closed-only wording, or nothing
- *  read is never filed: the run then starts a new application. */
+ *  an unsubmitted draft and it carries a filed word. Closed-only wording, or nothing read, is never
+ *  filed. (Whether unknown wording may start a new application is readOwnDraftRow's answer.) */
 export function readsAsFiled(text: string | null | undefined): boolean {
   const row = squash(String(text ?? ""));
   return !readsAsUnsubmittedDraft(row) && FILED_ONLY.test(row);
 }
-const rowReadsFiled = readsAsFiled;
+
+/** Unsubmitted wording beyond PowerClerk's own DRAFT_STATUS: "Not (yet) Submitted", "Unsubmitted". */
+const NOT_SUBMITTED = /\bnot\s+(?:yet\s+)?submitted\b|\bunsubmitted\b/i;
+/** A bare "Draft" status cell — counted only when no other status word sits beside it ("Draft
+ *  Agreement Sent" is not an unsubmitted draft). */
+const BARE_DRAFT = /\bdraft\b/gi;
+/** A record that was closed without (or after) filing. */
+const CLOSED_WORD = /\b(?:withdrawn|cancell?ed|closed|rejected|denied)\b/i;
+/** Words a portal's STATUS uses (#684 review): any of them on a row that reads neither unsubmitted,
+ *  closed nor filed is a status Keelix does not know. A row with none of them (an id, a name, an
+ *  address, a date) carries no status at all. */
+const STATUS_WORD = /\b(?:review(?:ed|ing)?|pending|progress|processing|processed|queued?|screen(?:ing|ed)|paid|payment|fees?|invoiced?|sign(?:ed|ature|ing)?|agreement|sent|scheduled|inspect(?:ion|ed)|granted|pto|hold|awaiting|waiting|open|opened|started|incomplete|assigned|approval|stud(?:y|ies)|engineering|technical|interconnect(?:ed|ion)?|energi[sz]ed|operational|installed|construction|verif(?:y|ied|ication)|required|requested|returned|resubmit(?:ted)?|corrections?|deficien(?:t|cy)|revisions?|utility|submittal|filed|lodged|registered|complete)\b/i;
+
+/** WHAT THE PROJECT'S OWN EARLIER DRAFT'S LIST ROW SAYS (#682, #684 review) — the one predicate both
+ *  doors use (the learner's look and the replay's pre-check, via findSiteDraft). A run starts a new
+ *  application over it only on "unsubmitted" (a draft word), "closed" (withdrawn / cancelled /
+ *  rejected / denied / closed, no filed word) or "blank" (no status words at all). "filed" stops as
+ *  before; "unknown" (status wording Keelix does not know: "Pending Review", "Paid", "In Queue")
+ *  stops too, named, for a person — an unknown status is never read as "not filed". */
+export type OwnDraftRowReading = "unsubmitted" | "closed" | "filed" | "blank" | "unknown";
+export function readOwnDraftRow(text: string | null | undefined): OwnDraftRowReading {
+  const row = squash(String(text ?? ""));
+  if (!row) return "blank";
+  if (readsAsUnsubmittedDraft(row)) return "unsubmitted";
+  if (readsAsFiled(row)) return "filed";
+  if (NOT_SUBMITTED.test(row)) return "unsubmitted";
+  if (CLOSED_WORD.test(row)) return "closed";
+  const hasDraft = /\bdraft\b/i.test(row);
+  const statusWords = STATUS_WORD.test(row.replace(BARE_DRAFT, " "));
+  if (hasDraft && !statusWords) return "unsubmitted";
+  return statusWords ? "unknown" : "blank";
+}
 
 export function findSiteDraft(entries: LedgerEntry[], site: SiteToMatch): SiteDraftFind {
   const idOf = (e: LedgerEntry | null | undefined) => String(e?.id || "").trim().toUpperCase();
@@ -225,8 +261,13 @@ export function findSiteDraft(entries: LedgerEntry[], site: SiteToMatch): SiteDr
     const id = idOf(e);
     if (!id || !excluded.has(id)) continue;
     const row = String(e.row || "");
-    if (rowReadsFiled(row)) {
+    const reading = readOwnDraftRow(row);
+    if (reading === "filed") {
       return { found: false, ambiguous: false, filed: true, filedNumber: String(e.id || "").trim(), why: `this project's own draft ${id} reads as filed on the portal (its row says "${squash(row).slice(0, 120)}")` };
+    }
+    // #684 review: a status Keelix does not know is never "not filed" — the same stop, named for a person.
+    if (reading === "unknown") {
+      return { found: false, ambiguous: false, filed: true, statusUnknown: true, filedNumber: String(e.id || "").trim(), why: `this project's own draft ${id} is listed with a status Keelix does not know (its row says "${squash(row).slice(0, 120)}")` };
     }
   }
   const list = all.filter((e) => !excluded.has(idOf(e)));
@@ -239,7 +280,7 @@ export function findSiteDraft(entries: LedgerEntry[], site: SiteToMatch): SiteDr
       if (!readsAsUnsubmittedDraft(row) && FILED_STATUS.test(row)) {
         // #682: a row that reads withdrawn / cancelled / rejected / denied (and not filed) is a closed
         // draft, not a filing — the run starts a new application. Anything else that reads filed stops.
-        const filed = rowReadsFiled(row);
+        const filed = readsAsFiled(row);
         return { found: false, ambiguous: false, ...(filed ? { filed: true, filedNumber: String(hits[0].id || "").trim() } : {}), why: `the recorded draft ${number} no longer reads as an unsubmitted draft (its row says "${squash(row).slice(0, 120)}")` };
       }
       return { found: true, entry: hits[0], why: `the recorded draft ${number} is listed` };

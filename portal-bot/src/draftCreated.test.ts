@@ -8,7 +8,7 @@
 // Run: tsx portal-bot/src/draftCreated.test.ts
 import assert from "node:assert/strict";
 import {
-  chooseDraftForm, findSiteDraft, isDraftFormRefusal, modificationOnOriginalNotice, readDraftCreated, readsAsFiled, readsAsUnsubmittedDraft,
+  chooseDraftForm, findSiteDraft, isDraftFormRefusal, modificationOnOriginalNotice, readDraftCreated, readOwnDraftRow, readsAsFiled, readsAsUnsubmittedDraft,
 } from "./draftCreated";
 import type { ProjectFormRow } from "./adapters/correctionForm";
 
@@ -206,9 +206,9 @@ check("#682 review: an excluded row on the street line keeps a city-less draft a
 
 // #683 (owner, 2026-12-08) — ONLY A POSITIVE FILED READ STOPS A RUN. A set-aside draft whose row carries a
 // known filed word, or clearly post-submission utility wording, reads filed (the run stops: a new application
-// would file the house twice). Unknown wording, a closed-only word, or nothing read is never filed: the run
-// starts a new application.
-check("#683 a set-aside row reads filed only on a positive filed word; unknown wording starts new", () => {
+// would file the house twice). A draft word, a closed-only word, no status words, or nothing read is never filed: the run
+// starts a new application. (Unknown status wording stops: #684 review, below.)
+check("#683 a set-aside row reads filed only on a positive filed word; a draft, closed or status-less row starts new", () => {
   const filedWords = [
     "Under Utility Review", "Utility Review", "Permission to Operate", "Pending Interconnection Approval",
     "Approved", "Submitted", "In Review", "Received",
@@ -218,8 +218,12 @@ check("#683 a set-aside row reads filed only on a positive filed word; unknown w
     const r = findSiteDraft([{ id: "NEM-70010", href: "", row: `NEM-70010 ${w} 9 Pine Ln` }], { street: "9 Pine Ln", excludeNumbers: ["NEM-70010"] });
     assert.ok(!r.found && r.filed === true, `${w}: ${JSON.stringify(r)}`);
   }
-  const notFiled = ["", "Pending", "On Hold", "Closed", "Withdrawn", "Cancelled", "Application Draft", "Status: Draft", "Not Submitted", "Unknown status"];
-  for (const w of notFiled) {
+  // MUST PASS (start new): a draft word, closed only, or no status words at all.
+  const startsNew = [
+    "", "Closed", "Withdrawn", "Cancelled", "Rejected", "Denied", "Application Draft", "Status: Draft", "Draft",
+    "Not Submitted", "Not yet submitted", "Cancelled after submitted", "Withdrawn by customer", "Casey Example 10/15/2026",
+  ];
+  for (const w of startsNew) {
     assert.equal(readsAsFiled(`NEM-70011 ${w} 9 Pine Ln`), false, `"${w}" read filed`);
     const r = findSiteDraft([{ id: "NEM-70011", href: "", row: `NEM-70011 ${w} 9 Pine Ln` }], { street: "9 Pine Ln", excludeNumbers: ["NEM-70011"] });
     assert.ok(!r.found && !r.filed, `${w || "(blank)"}: ${JSON.stringify(r)}`);
@@ -228,6 +232,31 @@ check("#683 a set-aside row reads filed only on a positive filed word; unknown w
   assert.equal(readsAsFiled(""), false);
   const none = findSiteDraft([], { excludeNumbers: ["NEM-70011"] });
   assert.ok(!none.found && !none.filed, JSON.stringify(none));
+});
+
+// #684 REVIEW — AN UNKNOWN STATUS ON THE PROJECT'S OWN SET-ASIDE DRAFT IS NEVER "NOT FILED". A row that reads
+// neither unsubmitted, closed nor filed, but carries status wording, stops the run (the same stop as filed,
+// flagged statusUnknown, named for a person). MUST EXCLUDE: Helm's probe rows. MUST PASS: rows above.
+check("#684 review: a set-aside row with a status Keelix does not know stops, named", () => {
+  const unknown = [
+    "Engineering Review", "Technical Review", "Pending Review", "Paid", "Awaiting Payment", "PTO Granted", "Signed",
+    "Awaiting Signature", "Interconnection Agreement Sent", "Inspection Scheduled", "Sent to Utility", "Processing",
+    "In Queue", "Screening", "Status: In Progress - Utility", "Pending", "On Hold", "Draft Agreement Sent",
+  ];
+  for (const w of unknown) {
+    assert.equal(readOwnDraftRow(`NEM-70012 ${w} 9 Pine Ln`), "unknown", `"${w}" did not read unknown`);
+    const r = findSiteDraft([{ id: "NEM-70012", href: "", row: `NEM-70012 ${w} 9 Pine Ln` }], { street: "9 Pine Ln", excludeNumbers: ["NEM-70012"] });
+    assert.ok(!r.found && r.filed === true && r.statusUnknown === true && r.filedNumber === "NEM-70012" && /status Keelix does not know/.test(r.why), `${w}: ${JSON.stringify(r)}`);
+  }
+  // Filed words still read filed (not "unknown"); a row that is NOT the project's own is untouched.
+  assert.equal(readOwnDraftRow("NEM-70013 Submitted 9 Pine Ln"), "filed");
+  const filed = findSiteDraft([{ id: "NEM-70013", href: "", row: "NEM-70013 Approved 9 Pine Ln" }], { street: "9 Pine Ln", excludeNumbers: ["NEM-70013"] });
+  assert.ok(!filed.found && filed.filed === true && !filed.statusUnknown, JSON.stringify(filed));
+  const other = findSiteDraft([{ id: "NEM-70014", href: "", row: "NEM-70014 Pending Review 77 Other Rd" }], { street: "9 Pine Ln", excludeNumbers: ["NEM-70012"] });
+  assert.ok(!other.found && !other.filed, JSON.stringify(other));
+  for (const [w, want] of [["Application Draft", "unsubmitted"], ["Not yet submitted", "unsubmitted"], ["Withdrawn", "closed"], ["Cancelled after submitted", "closed"], ["Casey Example", "blank"]] as const) {
+    assert.equal(readOwnDraftRow(`NEM-70015 ${w} 9 Pine Ln`), want, w);
+  }
 });
 
 // THE STREET MATCH NEVER CLAIMS ANOTHER HOUSE (Helm review of PR #325, blocker). A false claim is
