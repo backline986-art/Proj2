@@ -318,7 +318,7 @@ interface StageOptions {
   // login screen for three minutes; the dashboard needs this to say why. Recipe replays only.
   onProgress?: (p: import("./adapters/recipeAdapter").RecipeProgress) => void;
   /** The project's site, for the replay's existing-draft check (#302, RecipeAdapter siteDraft). */
-  siteDraft?: { street?: string; city?: string; zip?: string; siblingAtSameStreet?: boolean };
+  siteDraft?: { street?: string; city?: string; zip?: string; siblingAtSameStreet?: boolean; excludeNumbers?: string[] };
   /** The replay may click a recipe step healed as a KNOWN draft-creating submit itself (#330,
    *  RecipeAdapter draftSubmitStamp; draftSubmitGate decides). The backend's server-owned stamp,
    *  passed for the NEM track's own recipe only and only when the replayed steps are exactly the

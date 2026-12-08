@@ -172,7 +172,7 @@ export function chooseDraftForm(rows: ProjectFormRow[], nextForm: string): Draft
 
 export type SiteDraftFind =
   | { found: true; entry: LedgerEntry; why: string }
-  | { found: false; ambiguous: boolean; why: string };
+  | { found: false; ambiguous: boolean; why: string; filed?: boolean };
 
 // THE STREET VOCABULARY AND THE SITE KEY live in shared/src/addressMatch.ts (pdx-address: the proof of
 // progress reads an address with the same rule); re-exported here so every importer is unchanged.
@@ -187,6 +187,9 @@ export interface SiteToMatch {
   /** Another project of this client has the same house number and street words (the backend
    *  knows): a row that names no city or ZIP can then be either house, and is never claimed. */
   siblingAtSameStreet?: boolean;
+  /** THIS PROJECT'S OWN OLD DRAFTS THAT A NEW APPLICATION REPLACED (#682, owner ruling 2026-12-07):
+   *  still listed on the portal, but no longer the track's draft. Never found, never counted. */
+  excludeNumbers?: string[];
 }
 
 /** A listed record's own status words, when it carries any that are not a draft's ("Not Submitted"
@@ -194,7 +197,8 @@ export interface SiteToMatch {
 const FILED_STATUS = /(?<!\bnot\s)(?<!\bnot\s\s)\b(?:submitted|under\s+review|in\s+review|approved|accepted|received|completed?|withdrawn|cancell?ed|closed|rejected|denied|issued|active)\b/i;
 
 export function findSiteDraft(entries: LedgerEntry[], site: SiteToMatch): SiteDraftFind {
-  const list = Array.isArray(entries) ? entries : [];
+  const excluded = new Set((Array.isArray(site.excludeNumbers) ? site.excludeNumbers : []).map((n) => String(n ?? "").trim().toUpperCase()).filter(Boolean));
+  const list = (Array.isArray(entries) ? entries : []).filter((e) => !excluded.has(String(e?.id || "").trim().toUpperCase()));
   const number = String(site.applicationNumber ?? "").trim().toUpperCase();
   if (number) {
     const hits = list.filter((e) => String(e.id || "").trim().toUpperCase() === number);
@@ -202,7 +206,7 @@ export function findSiteDraft(entries: LedgerEntry[], site: SiteToMatch): SiteDr
       const row = String(hits[0].row || "");
       // A recorded draft whose row now carries a filed status was completed by hand: nothing to continue.
       if (!readsAsUnsubmittedDraft(row) && FILED_STATUS.test(row)) {
-        return { found: false, ambiguous: false, why: `the recorded draft ${number} no longer reads as an unsubmitted draft (its row says "${squash(row).slice(0, 120)}")` };
+        return { found: false, ambiguous: false, filed: true, why: `the recorded draft ${number} no longer reads as an unsubmitted draft (its row says "${squash(row).slice(0, 120)}")` };
       }
       return { found: true, entry: hits[0], why: `the recorded draft ${number} is listed` };
     }

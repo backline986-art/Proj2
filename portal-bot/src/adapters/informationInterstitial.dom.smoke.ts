@@ -728,6 +728,29 @@ console.log("\n[7] an NEM-stage run (continueDraft option set, no draft on the p
 }
 
 // ===========================================================================================
+// [7b] #682 — A DRAFT WAS ON RECORD BUT IS NOT ON THE PORTAL: the walk no longer stops; it starts a
+//      new application, so it resumes nothing — the interstitial is passed exactly as in [7].
+// ===========================================================================================
+console.log("\n[7b] an NEM-stage run whose recorded draft is not on the portal (#682: a new application)");
+{
+  const w = await runLearn("/nem", (req) => {
+    const at = pathOf(req.url);
+    if (at === "/nem/project") return { fills: [{ selectorIndex: idx(req, "Site Address"), value: ADDRESS }], atReview: false, advanceSelectorIndex: idx(req, "Next") };
+    if (at === "/nem/review") return { fills: [], atReview: true, finalSubmitSelectorIndex: idx(req, "Submit Application") };
+    return null;
+  }, { continueDraft: { applicationNumber: "NEM-99999", street: ADDRESS, city: "Springfield", zip: "62701", required: true } });
+  check("[7b] premise: the recorded draft was looked for and not found",
+    w.events.some((e) => e.type === "existing_draft" && e.kind === "none"), JSON.stringify(w.events.filter((e) => e.type === "existing_draft")));
+  check("[7b] the run was not stopped by it: Next is the way forward and the walk reached the form page",
+    interstitialEvents(w).some((e) => e.forward === "Next") && w.plannerPages.includes("/nem/project"),
+    JSON.stringify({ inter: interstitialEvents(w), planner: w.plannerPages, message: w.message.slice(0, 300) }));
+  check("[7b] ...and stopped at the real review page, lockReview armed there only",
+    w.reachedReview === true && pathOf(w.url) === "/nem/review" && w.locks.length === 1 && w.locks[0].startsWith("/nem/review ::"),
+    JSON.stringify({ reachedReview: w.reachedReview, url: w.url, locks: w.locks, message: w.message }));
+  check("[7b] no records / fees / corrections / profile page was ever requested", offPath(w).length === 0, JSON.stringify(offPath(w)));
+}
+
+// ===========================================================================================
 // [8] REVIEW 1, BLOCKER 1 (rule 1): a REAL review page reached with NO recorded fill — the form
 //     arrived prefilled and the planner filled nothing — whose filing control is a plain forward
 //     word. Never an interstitial: it stops at review, and the filing request never reaches the

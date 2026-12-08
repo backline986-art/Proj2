@@ -54,7 +54,13 @@ export const SIGNATURE_REQUEST_CONFIRMED_ACTION = "portal.signature_request_conf
 
 export type SignatureEvent =
   | { kind: "run"; reviewState: string; at: string; why?: string }
-  | { kind: "confirmed"; by: string; at: string };
+  | { kind: "confirmed"; by: string; at: string }
+  /** A NEW APPLICATION REPLACED THE TRACK'S DRAFT (#682): the old draft's signature wait goes with
+   *  it. `at` is the replacing run's start, so that run's own state (and anything later) stands. */
+  | { kind: "superseded"; at: string };
+
+/** portalDraft.DRAFT_SUPERSEDED_ACTION — spelled here so this module imports nothing from portalDraft. */
+const DRAFT_SUPERSEDED = "portal.draft_superseded";
 
 export interface NemSignatureView {
   state: NemSignatureState;
@@ -74,9 +80,12 @@ export interface NemSignatureView {
  */
 export function reduceNemSignatureState(events: ReadonlyArray<SignatureEvent>, filed: { at: string } | null): NemSignatureView | null {
   let view: NemSignatureView | null = null;
-  const ordered = [...events].sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  // A replacement sorts before an event at the same instant (the replacing run's own state).
+  const ordered = [...events].sort((a, b) => String(a.at).localeCompare(String(b.at)) || Number(b.kind === "superseded") - Number(a.kind === "superseded"));
   for (const e of ordered) {
-    if (e.kind === "run") {
+    if (e.kind === "superseded") {
+      view = null;
+    } else if (e.kind === "run") {
       if (!RUN_STATES.has(e.reviewState)) continue;
       view = { state: e.reviewState as NemSignatureState, at: e.at, ...(e.why ? { why: e.why } : {}) };
     } else if (view && (view.state === "awaiting_signature_request" || view.state === "signature_request_unconfirmed")) {
@@ -110,6 +119,14 @@ export function nemSignatureState(db: AppDb, projectId: string): NemSignatureVie
   )) {
     const d = parseJson<{ confirmedBy?: unknown }>(s(a.details) || "{}", {});
     events.push({ kind: "confirmed", by: s(d.confirmedBy), at: s(a.created_at) });
+  }
+  for (const a of db.query<Record<string, unknown>>(
+    "SELECT details, created_at FROM audit_logs WHERE project_id = ? AND action = ? ORDER BY created_at DESC LIMIT 20",
+    [projectId, DRAFT_SUPERSEDED],
+  )) {
+    const d = parseJson<{ track?: unknown; runStartedAt?: unknown }>(s(a.details) || "{}", {});
+    if (!family.includes(s(d.track))) continue;
+    events.push({ kind: "superseded", at: s(d.runStartedAt) || s(a.created_at) });
   }
   const filedRow = db.get<Record<string, unknown>>(
     `SELECT COALESCE(submitted_at, created_at) AS at FROM submissions

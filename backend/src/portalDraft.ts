@@ -38,6 +38,10 @@ import { nowIso } from "./time";
 import { draftLabelKey, type DraftCreatingStamp } from "../../portal-bot/src/draftSubmitGate";
 
 export const DRAFT_CREATED_ACTION = "portal.draft_created";
+/** A NEW APPLICATION REPLACED THE TRACK'S DRAFT (#682, owner ruling 2026-12-07: "if a new one is
+ *  started, the draft stuff goes to that one"). Append-only: it names the draft record it replaced
+ *  (number + when that record was written); the record itself is kept as history. */
+export const DRAFT_SUPERSEDED_ACTION = "portal.draft_superseded";
 /** The incident (#330): a replay clicked a stamped draft-creating submit and the page after it did not read as a draft. */
 export const DRAFT_SUBMIT_UNEXPECTED_ACTION = "portal.draft_submit_unexpected";
 /** The note the heal writes on the step it healed. Information for a person only: nothing reads it
@@ -318,9 +322,71 @@ export function openPortalDraftFor(db: AppDb, projectId: string, track = "nem"):
       [projectId, track, recordedAt],
     );
     if (filedSince) return null;
-    return { applicationNumber: s(d.applicationNumber), nextForm: s(d.nextForm), track, recordedAt };
+    const record = { applicationNumber: s(d.applicationNumber), nextForm: s(d.nextForm), track, recordedAt };
+    // A NEW APPLICATION REPLACED THIS RECORD (#682): the track has no draft to open until the new
+    // application's own draft is written down (a later portal.draft_created, which wins above).
+    if (supersessionsFor(db, projectId, track).some((x) => x.applicationNumber === record.applicationNumber && x.draftRecordedAt === recordedAt)) return null;
+    return record;
   }
   return null;
+}
+
+/** Every recorded replacement of one track's draft (#682), newest first. Reads only. */
+function supersessionsFor(db: AppDb, projectId: string, track: string): Array<{ applicationNumber: string; draftRecordedAt: string }> {
+  try {
+    return db.query<Row>(
+      "SELECT details FROM audit_logs WHERE project_id = ? AND action = ? ORDER BY created_at DESC, rowid DESC LIMIT 40",
+      [projectId, DRAFT_SUPERSEDED_ACTION],
+    )
+      .map((r) => parseJson<Record<string, unknown>>(s(r.details) || "{}", {}))
+      .filter((d) => s(d.track) === track)
+      .map((d) => ({ applicationNumber: s(d.applicationNumber), draftRecordedAt: s(d.draftRecordedAt) }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * THE PROJECT'S OWN REPLACED DRAFTS (#682): numbers a new application took the place of. They may
+ * still be listed on the portal, unsubmitted; a run never finds them again (findSiteDraft's
+ * excludeNumbers) — neither the learner's look for a draft nor the replay's pre-check. The draft
+ * open on record now is never among them.
+ */
+export function supersededDraftNumbers(db: AppDb, projectId: string, track = "nem"): string[] {
+  const open = openPortalDraftFor(db, projectId, track);
+  const out = new Set<string>();
+  for (const x of supersessionsFor(db, projectId, track)) {
+    const n = x.applicationNumber.trim();
+    if (n && n !== s(open?.applicationNumber).trim()) out.add(n);
+  }
+  return [...out];
+}
+
+/**
+ * A NEW APPLICATION WAS STARTED, SO THE TRACK'S DRAFT GOES TO IT (#682, owner ruling 2026-12-07).
+ * Called only on evidence that a run reached the portal and took the new-application path, never at
+ * a decision made before a browser opened. Supersedes ONLY the record named (`applicationNumber`, ""
+ * when the record carried none): when another draft was written down since (the new application's
+ * own Part 1, say), the record has already moved and nothing is written. Appends one audit row;
+ * deletes nothing. Never throws. Returns the replaced record, or null.
+ */
+export function supersedePortalDraft(
+  db: AppDb,
+  input: { projectId: string; track: string; applicationNumber: string; why: string; runId?: string | null; source: "learn" | "stage" },
+): PortalDraftRecord | null {
+  try {
+    const open = openPortalDraftFor(db, input.projectId, input.track);
+    if (!open || open.applicationNumber !== s(input.applicationNumber)) return null;
+    const run = input.runId ? db.get<Row>("SELECT started_at FROM portal_runs WHERE id = ?", [input.runId]) : null;
+    addAuditLog(db, input.projectId, "system", "portal staging", DRAFT_SUPERSEDED_ACTION, {
+      track: input.track, applicationNumber: open.applicationNumber.slice(0, 40), draftRecordedAt: open.recordedAt,
+      why: s(input.why).replace(/\d{4,}/g, (m) => (open.applicationNumber.includes(m) ? m : "####")).slice(0, 240),
+      runId: input.runId ?? null, runStartedAt: run ? s(run.started_at) : null, source: input.source,
+    });
+    return open;
+  } catch {
+    return null;
+  }
 }
 
 /**

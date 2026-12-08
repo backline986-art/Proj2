@@ -18,7 +18,8 @@
 //       continue that draft, so the NEM recipe on file (recorded through Part 1, whose Submit is its one
 //       valid terminal isFinalSubmit click) never counts — with an approval of this run and
 //       PORTAL_ALLOW_FINAL_SUBMIT=1, the gate refuses (the same project without a draft is allowed:
-//       the setup is otherwise clean).
+//       the setup is otherwise clean). With the learner off the draft cannot be continued, so (#682)
+//       the stage runs a NEW application by replay — still refused at the gate, never armed to submit.
 //   (e) Without the approval, or without PORTAL_ALLOW_FINAL_SUBMIT=1, the resume is refused at the gate.
 //   (f) A burned approval (spent by a run a gate refused) refuses the next run.
 //   (g) The next-step answer names the signature wait and never asks for a submit.
@@ -110,6 +111,14 @@ await check("(a) the transitions, in order, and a confirmation only in front of 
   assert.equal(st.nemStageIsResume({ state: "ready_to_submit", at: "t" }), true);
   assert.equal(st.nemStageIsResume({ state: "awaiting_signature_request", at: "t" }), false, "a stage in front of Request Signatures is not a resume");
   assert.equal(st.nemStageIsResume(null), false);
+  // #682 — A NEW APPLICATION REPLACED THE DRAFT: the old draft's wait goes with it (the track is not
+  // left parked on a signature for an application no run follows), and the replacing run's own state
+  // at the same instant stands.
+  const S = (at: string) => ({ kind: "superseded" as const, at });
+  assert.equal(reduce([...flow, S("t4")], null), null, "the old draft's signature wait outlived its replacement");
+  assert.equal(reduce([...flow, S("t4"), R("awaiting_signature_request", "t4")], null)?.state, "awaiting_signature_request", "the replacing run's own state was wiped");
+  assert.equal(reduce([...flow, S("t4"), R("awaiting_signature_request", "t5")], null)?.state, "awaiting_signature_request");
+  assert.equal(reduce([...flow, S("t4")], { at: "t6" })?.state, "submitted", "filed still wins");
 });
 
 await check("(b) a person's confirmation: named, recorded, only in front of Request Signatures; the card never reads submitted", async () => {
@@ -179,7 +188,13 @@ await check("(d) a draft on record: the Part 1 recipe's terminal Submit never co
     assert.ok(d[0].reasons.some((r: string) => /no recorded recipe drives this run/.test(r)), JSON.stringify(d[0].reasons));
     assert.equal(d[0].continuesDraft, "NEM-90017");
     assert.equal(d[0].approvedBy, "Pat Approver");
-    assert.equal(runnerCalls, 0, "the replay ran on a project with a draft");
+    // #682: the learner is off, so the draft cannot be continued — the stage no longer stops for it:
+    // the replay runs a NEW application. The gate was asked as for the draft and refused, so that
+    // run is never armed to click a submit (stops at review for a person).
+    assert.equal(runnerCalls, 1, "the replay did not run: an old draft stopped the stage");
+    const opts = (lastOptions ?? {}) as { autoSubmit?: unknown; allowFinalSubmit?: unknown };
+    assert.equal(opts.autoSubmit, false, `the new application's replay was armed to submit: ${JSON.stringify(opts).slice(0, 200)}`);
+    assert.notEqual(opts.allowFinalSubmit, true);
   } finally {
     delete process.env.PORTAL_ALLOW_FINAL_SUBMIT;
   }

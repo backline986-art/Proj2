@@ -133,6 +133,28 @@ check("a filed record on the same street is not a draft, and two drafts on one s
   assert.equal(findSiteDraft(entries, { applicationNumber: "NEM-99999" }).found, false);
 });
 
+// #682 — A REPLACED DRAFT IS NEVER FOUND AGAIN, AND A FILED ONE SAYS SO. The project's own old drafts
+// a new application replaced (excludeNumbers) are not this project's draft any more: not found by
+// street, not counted as a second draft. A recorded draft whose row now reads filed is reported
+// `filed`, so the learner stops instead of starting the house's application a second time.
+check("#682 an excluded (replaced) draft is never found, and never makes the street ambiguous", () => {
+  const old = { id: "NEM-90017", href: "", row: "NEM-90017 Application Draft 1234 N Example St Lynden" };
+  const fresh = { id: "NEM-90555", href: "", row: "NEM-90555 Application Draft 1234 N Example St Lynden" };
+  const both = findSiteDraft([old, fresh], { street: "1234 North Example Street", city: "Lynden" });
+  assert.ok(!both.found && both.ambiguous, `premise: two drafts on the street are ambiguous ${JSON.stringify(both)}`);
+  const excl = findSiteDraft([old, fresh], { street: "1234 North Example Street", city: "Lynden", excludeNumbers: ["nem-90017"] });
+  assert.ok(excl.found && excl.entry.id === "NEM-90555", JSON.stringify(excl));
+  const onlyOld = findSiteDraft([old], { street: "1234 North Example Street", city: "Lynden", excludeNumbers: ["NEM-90017"] });
+  assert.ok(!onlyOld.found && !onlyOld.ambiguous, JSON.stringify(onlyOld));
+});
+
+check("#682 a recorded draft whose row reads filed is reported filed; a missing one is not", () => {
+  const filedRow = findSiteDraft([{ id: "NEM-70001", href: "", row: "NEM-70001 Submitted - Under Utility Review 9 Pine Ln" }], { applicationNumber: "NEM-70001" });
+  assert.ok(!filedRow.found && filedRow.filed === true, JSON.stringify(filedRow));
+  const missing = findSiteDraft(entries, { applicationNumber: "NEM-99999" });
+  assert.ok(!missing.found && !missing.filed, JSON.stringify(missing));
+});
+
 // THE STREET MATCH NEVER CLAIMS ANOTHER HOUSE (Helm review of PR #325, blocker). A false claim is
 // recorded for this project and the next stage fills that stranger's Part 2 with this project's data.
 const draftRow = (id: string, address: string, extra = "") => ({ id, href: `https://utility.example.test/p/${id}`, row: `${id} Application Draft Jordan Testcase ${address}${extra ? ` ${extra}` : ""}` });

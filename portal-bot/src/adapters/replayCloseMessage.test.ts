@@ -78,7 +78,7 @@ type Internals = {
   finalSubmitNothingSent?: boolean;
   draftSubmitAttempted?: boolean;
 };
-function adapterWith(page: unknown, siteDraft?: { street: string }) {
+function adapterWith(page: unknown, siteDraft?: { street: string; city?: string; siblingAtSameStreet?: boolean; excludeNumbers?: string[] }) {
   const a = new RecipeAdapter(recipe, {}, {}, siteDraft ? { siteDraft } : {});
   (a as unknown as Internals).page = page;
   return a;
@@ -99,6 +99,25 @@ await check("(a) an existing draft stops the run before it starts: the close say
   const m = msgOf(await a.stopAtReview());
   if (STAGED.test(m)) return `closed with the staged sentence: ${m.slice(0, 300)}`;
   if (!/: the recipe was NOT replayed — this address already has an unsubmitted draft on the portal \(NEM-90017\)\. Nothing was staged at the review screen and nothing was submitted\. AUTOMATION HAS STOPPED\.$/.test(m)) return m.slice(0, 300);
+  return null;
+});
+
+// #682 (owner ruling 2026-12-07): an old draft never stops a run. Drafts that cannot be told apart
+// (or that may be another job's) are never opened and no longer hold the replay; the project's own
+// replaced drafts (excludeNumbers) are not found at all.
+await check("(a2) #682 drafts that cannot be told apart, or a replaced draft, do not stop the replay", async () => {
+  const two = [
+    { id: "NEM-90017", href: "", row: "NEM-90017 Application Draft 1234 N Example St Lynden" },
+    { id: "NEM-90018", href: "", row: "NEM-90018 Application Draft 1234 N Example St Lynden" },
+  ];
+  const amb = await adapterWith(fakePage(two), { street: "1234 North Example Street", city: "Lynden" }).openSubmission({} as ProjectRecord);
+  if (!amb.ok) return `two drafts on the street stopped the replay: ${msgOf(amb)}`;
+  const sibling = [{ id: "NEM-50001", href: "", row: "NEM-50001 Application Draft 8 Birch Way" }];
+  const sib = await adapterWith(fakePage(sibling), { street: "8 Birch Way", city: "Lynden", siblingAtSameStreet: true }).openSubmission({} as ProjectRecord);
+  if (!sib.ok) return `a draft that may be another job's stopped the replay: ${msgOf(sib)}`;
+  if ((sib.data as { existingDraft?: unknown } | undefined)?.existingDraft) return "a draft that may be another job's was reported as this project's";
+  const replaced = await adapterWith(fakePage([two[0]]), { street: "1234 North Example Street", city: "Lynden", excludeNumbers: ["NEM-90017"] }).openSubmission({} as ProjectRecord);
+  if (!replaced.ok) return `a replaced draft stopped the replay: ${msgOf(replaced)}`;
   return null;
 });
 

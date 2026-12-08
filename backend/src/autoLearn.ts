@@ -63,7 +63,7 @@ import { hostFitsTrackAndEntity, trackSafeUrl, type PortalUrlSource } from "./po
 import { getCodeProfile } from "./codeProfiles";
 import { certifiedNamesForMake } from "./cecEquipment";
 import { annotateDraft, buildDraftTouch, recordDraftTouch, type DraftTouch } from "./draftLedger";
-import { healDraftCreatingFinalSubmit, recordPortalDraft, type ObservedDraft } from "./portalDraft";
+import { healDraftCreatingFinalSubmit, recordPortalDraft, supersedePortalDraft, type ObservedDraft } from "./portalDraft";
 import { draftReferenceFromUrl } from "../../portal-bot/src/adapters/submissionLedger";
 import { issuingAgencyFor, lookedUpRecordTypeFor, projectForTrack } from "./permitProcess";
 import { DECLARED_VALUATION_FIELD, rebindsToValuation } from "./valuation";
@@ -2114,6 +2114,16 @@ async function autoLearnPortalInner(
   // A WALK THAT CONTINUED THIS PROJECT'S EXISTING DRAFT (#302) IS NOT A RECIPE. Its first clicks
   // opened one house's record ("NEM-…", then its Part 2) — replayed for any other project they
   // would open that house's application. Nothing is saved or reset; the staged form is the result.
+  // THE DRAFT ON RECORD COULD NOT BE OPENED, SO THIS WALK STARTED A NEW APPLICATION (#682, owner
+  // ruling 2026-12-07). The learner reports it only once it stood back where it began, on the portal:
+  // the track's draft now goes to the new application (the old record is kept as history). The walk
+  // is a fresh application's, so it is learned like any other below.
+  if (learn.draftNotReopened) {
+    supersedePortalDraft(db, {
+      projectId, track: learnTrack ?? "nem", applicationNumber: learn.draftNotReopened.applicationNumber,
+      why: learn.draftNotReopened.why, runId: input.runId ?? null, source: "learn",
+    });
+  }
   if (learn.continuedDraft) {
     const cd = learn.continuedDraft;
     addAuditLog(db, projectId, "system", "auto-learn", "portal.draft_continued", {

@@ -2113,7 +2113,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       /** THIS PROJECT'S SITE, for the existing-draft check (#302): before the recipe starts a new
        *  application, an unsubmitted draft already listed for this street stops the replay, named
        *  — a two-part portal made that draft at its Part 1 Submit, and a second one is a failure. */
-      siteDraft?: { street?: string; city?: string; zip?: string; siblingAtSameStreet?: boolean };
+      siteDraft?: { street?: string; city?: string; zip?: string; siblingAtSameStreet?: boolean; excludeNumbers?: string[] };
       /** THE REPLAY MAY CLICK A KNOWN DRAFT-CREATING SUBMIT ITSELF (#330). The backend's server-owned
        *  stamp (portalDraft.draftSubmitStampForReplay), passed only for the NEM track's own recipe and
        *  only when these exact steps are the ones the draft was seen with; stepIndex is in these
@@ -2262,15 +2262,18 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (street && this.ledgerBefore) {
       const entries = this.ledgerBefore;
       const find = findSiteDraft(entries, { ...this.options.siteDraft, street });
-      if (find.found || find.ambiguous) {
-        const appNo = find.found ? find.entry.id : "";
+      // #682 (owner ruling 2026-12-07): an old draft never stops a run. ONE draft found for this
+      // site is written down and the next stage opens it (a draft is re-opened when it can be);
+      // drafts that cannot be told apart, or that may be another job's, are never opened and no
+      // longer hold the replay — it starts the application as recorded. The project's own replaced
+      // drafts (excludeNumbers) are not found at all.
+      if (find.found) {
+        const appNo = find.entry.id;
         // #232: the closing step says the recipe never ran, never "staged to the review screen".
-        this.replayEnd = { started: false, ok: false, pauseReason: null, stepIndex: -1, message: find.found ? `this address already has an unsubmitted draft on the portal (${appNo}).` : `${find.why}.` };
+        this.replayEnd = { started: false, ok: false, pauseReason: null, stepIndex: -1, message: `this address already has an unsubmitted draft on the portal (${appNo}).` };
         return fail(
-          find.found
-            ? `${this.portalName}: this address already has an unsubmitted draft on the portal (${appNo}) — the recipe was not replayed, so no second application was started. Stage again: the next run opens that draft and continues it.`
-            : `${this.portalName}: ${find.why} — the recipe was not replayed, so no second application was started. A person opens the right draft.`,
-          { existingDraft: { applicationNumber: appNo, why: find.why, ambiguous: !find.found }, needsHuman: !find.found },
+          `${this.portalName}: this address already has an unsubmitted draft on the portal (${appNo}) — the recipe was not replayed, so no second application was started. Stage again: the next run opens that draft and continues it.`,
+          { existingDraft: { applicationNumber: appNo, why: find.why, ambiguous: false }, needsHuman: false },
         );
       }
     }
