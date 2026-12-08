@@ -250,9 +250,10 @@ export function humanPaymentHeldNote(abort: BackstopAbort, errorPage: boolean): 
   return `A PAYMENT REQUEST FROM THE REVIEW PAGE WAS HELD BACK — ${describeBackstopAbort(abort)}. Automation never pays, and nothing was paid: check the portal, and pay there yourself once you have seen whether the application was submitted.${errorPage ? ERROR_PAGE_GO_BACK : ""}`;
 }
 /** The person's submit was answered with a draft (PSE Part 1): nothing is filed, the track is staged
- *  again (the next run continues the draft), and the draft's number is never entered as a filing. */
+ *  by hand from the draft (#683: a run never reopens a draft), and the draft's number is never entered
+ *  as a filing. */
 export function humanDraftCreatedNote(applicationNumber: string, nextForm: string): string {
-  return `YOUR SUBMIT FROM THE REVIEW WINDOW CREATED DRAFT ${applicationNumber || "(no number shown)"}, not a filing (automation clicked nothing). NOTHING WAS FILED.${nextForm ? ` The filing is in "${nextForm}".` : ""} Stage this track again: the next run opens this draft and continues it. Do not enter the draft's number in the capture form.`;
+  return `YOUR SUBMIT FROM THE REVIEW WINDOW CREATED DRAFT ${applicationNumber || "(no number shown)"}, not a filing (automation clicked nothing). NOTHING WAS FILED.${nextForm ? ` The filing is in "${nextForm}".` : ""} Every run starts a new application and does not reopen this draft: complete it on the portal by hand. Do not enter the draft's number in the capture form.`;
 }
 
 // #333 round 4 (Helm Blocking 1) — THE PERSON'S SUBMIT CLICK IS A SIGHTING, COMMITTED ON EVIDENCE.
@@ -2735,7 +2736,7 @@ export class RecipeAdapter extends BasePortalAdapter {
         return {
           notes: [humanDraftCreatedNote(v.draft?.applicationNumber ?? "", v.draft?.nextForm ?? "")],
           data: { ...data, humanDraftCreated: { applicationNumber: v.draft?.applicationNumber ?? "", nextForm: v.draft?.nextForm ?? "" } },
-          sentence: `your submit from the review window created draft ${n} — the submit this portal answers with a draft, never the filing. NOTHING WAS FILED: stage this track again, and the next run opens this draft.`,
+          sentence: `your submit from the review window created draft ${n} — the submit this portal answers with a draft, never the filing. NOTHING WAS FILED: complete this draft on the portal by hand (every run starts a new application, #683).`,
         };
       }
       case "stands":
@@ -2890,7 +2891,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       );
     }
     // THE REPLAY CLICKED A KNOWN DRAFT-CREATING SUBMIT AND THE PORTAL MADE THE DRAFT (#330). No review
-    // screen was staged: the next stage of this track opens that draft and continues it.
+    // screen was staged. (#683: no later run reopens that draft; a person completes it on the portal.)
     if (this.draftSubmitOutcome) {
       const d = this.draftSubmitOutcome;
       // THE DRAFT CARRIES WHAT THE REPLAY TYPED, SO THE PERSON IS TOLD WHAT IT TYPED BLIND (#236 review).
@@ -2899,7 +2900,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       // place the hand-off can name it. Message and data only: nothing here clicks or decides a click.
       const notes = this.reviewHandoffNotes;
       return ok(
-        `${this.portalName}: automation clicked "${d.clickedLabel.slice(0, 60)}" — the submit this portal answers with a draft, never the filing — and the portal created draft ${d.applicationNumber || "(no number shown)"}. NOTHING WAS FILED.${d.nextForm ? ` The filing is in "${d.nextForm}".` : ""} Stage this track again: the next run opens this draft and continues it (never a new application), and its own submit still stops for review.${notes.length ? ` ${notes.join(" ")}` : ""} AUTOMATION HAS STOPPED.`,
+        `${this.portalName}: automation clicked "${d.clickedLabel.slice(0, 60)}" — the submit this portal answers with a draft, never the filing — and the portal created draft ${d.applicationNumber || "(no number shown)"}. NOTHING WAS FILED.${d.nextForm ? ` The filing is in "${d.nextForm}".` : ""} Every run starts a new application and does not reopen this draft (#683): complete it on the portal by hand; its own submit is a person's.${notes.length ? ` ${notes.join(" ")}` : ""} AUTOMATION HAS STOPPED.`,
         {
           finalSubmitClicked: false, draftSubmitClickedByAutomation: true,
           ...(notes.length ? { reviewHandoffNotes: [...notes], reviewPageBlockedCalls: [...this.reviewPageBlockedCalls] } : {}),

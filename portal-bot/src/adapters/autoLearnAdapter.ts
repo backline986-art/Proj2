@@ -5518,7 +5518,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     let find = findSiteDraft(await readList(), cd);
     // A recorded draft that is not on the landing page: the portal's own application list, once,
     // by read-only navigation (the link that names the list — statusFinder's LIST_LINK).
-    if (!find.found && !find.ambiguous && !find.filed && (cd.applicationNumber || (cd.excludeNumbers?.length ?? 0) > 0)) {
+    if (!find.found && !find.ambiguous && !find.filed && cd.applicationNumber) {
       const links = page.locator("a, [role='link']");
       const n: number = await links.count().catch(() => 0);
       for (let i = 0; i < Math.min(n, 80); i++) {
@@ -8940,9 +8940,9 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           };
         }
         // NOT A SIGNATURE-HELD DRAFT: EVERY RUN STARTS A NEW APPLICATION (#682, #683 owner ruling
-        // 2026-12-08 "Always new"). The look opened nothing; when it followed the list link to read
-        // the project's set-aside drafts, the walk goes back to the page it stood on before the look
-        // and starts a NEW application through the normal entry path.
+        // 2026-12-08 "Always new"). The look opened nothing and only read the page it stood on, so the
+        // block below (a return to that page) does not fire for it; the walk starts a NEW application
+        // through the normal entry path.
         const nowUrl = String(this.page.url?.() ?? "");
         const nowFp = await this.pageFingerprint();
         if (nowUrl !== draftLookUrl || nowFp !== draftLookFp) {

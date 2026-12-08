@@ -12786,8 +12786,7 @@ export async function prepareSubmission(
   // A RECORDED DRAFT THIS RUN DID NOT CONTINUE (#682): once the run reached the portal and took the
   // new-application path, the track's draft goes to the new application — the old record is kept as
   // history, never deleted. A run that stopped before the portal, or whose replay stopped on another
-  // draft it found filed, leaves the record where it was. (A learner that could not open the draft it
-  // was given records its own fallback, autoLearn.ts.) THE RUN'S NOTES SAY THE EARLIER DRAFT WAS LEFT
+  // draft it found filed, leaves the record where it was. THE RUN'S NOTES SAY THE EARLIER DRAFT WAS LEFT
   // (#683), so a person can tidy the portal: nothing deleted, withdrew or edited it.
   if (draftFallback) {
     const r = result as { ok?: unknown; browserLeftOpen?: unknown; existingDraft?: unknown; steps?: unknown; message?: unknown };
