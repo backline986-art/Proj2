@@ -513,7 +513,7 @@ let candidate1a: InfoPageCandidateCapture | undefined;
     && evidence.forms.every((f) => f.fields.every((x) => x.length === 3)), JSON.stringify(evidence ? { ...evidence, text: evidence.text.slice(0, 120) } : null));
   check("[1a] a masked screenshot was taken before the click", !!c?.screenshotBase64 && c.screenshotBase64.length > 1000, String(c?.screenshotBase64?.length ?? 0));
   check("[1a] a clean run's card carries no history stamp, and the message no history line",
-    !!c && c.capturedWithHistory !== true && !/THIS project already made progress/.test(w.message), `stamp=${c?.capturedWithHistory} message=${w.message}`);
+    !!c && c.capturedWithHistory !== true && !/THIS project's track on this portal is already filed/.test(w.message), `stamp=${c?.capturedWithHistory} message=${w.message}`);
 }
 
 // ===========================================================================================
@@ -533,7 +533,7 @@ console.log("\n[1h] #366: the same page on a project with history: held, the car
     !!c && !!c.observed && !!c.screenshotBase64 && c.screenshotBase64.length > 1000, JSON.stringify(c ? { observed: !!c.observed, shot: c.screenshotBase64?.length ?? 0 } : null));
   check("[1h] the card carries the history stamp (the person verifying it is warned)", !!c && c.capturedWithHistory === true, String(c?.capturedWithHistory));
   check("[1h] the message says this project still stops at the verified page (never 'after that, runs pass it')",
-    w.stopReason === "backstop_abort" && /THIS project already made progress on this portal/.test(w.message) && !/after that, runs pass it/.test(w.message), w.message);
+    w.stopReason === "backstop_abort" && /THIS project's track on this portal is already filed/.test(w.message) && !/after that, runs pass it/.test(w.message), w.message);
 }
 console.log("\n[1u] #366: no reading at all (the fail-closed stand-in): held, and no card");
 {
@@ -541,7 +541,7 @@ console.log("\n[1u] #366: no reading at all (the fail-closed stand-in): held, an
   const posted = w.hits.some((h) => h.method === "POST" && h.url.startsWith("/post/sg"));
   check("[1u] the Next's POST was HELD (never reached the server)", !posted, JSON.stringify(w.hits.map((h) => `${h.method} ${h.url}`)));
   check("[1u] no card: an unknown reading records no evidence and claims no history",
-    !w.candidate && !/THIS project already made progress/.test(w.message), JSON.stringify({ candidate: !!w.candidate, message: w.message }));
+    !w.candidate && !/THIS project's track on this portal is already filed/.test(w.message), JSON.stringify({ candidate: !!w.candidate, message: w.message }));
 }
 
 // ===========================================================================================
@@ -725,6 +725,30 @@ console.log("\n[7] an NEM-stage run (continueDraft option set, no draft on the p
     w.reachedReview === true && pathOf(w.url) === "/nem/review" && w.locks.length === 1 && w.locks[0].startsWith("/nem/review ::"),
     JSON.stringify({ reachedReview: w.reachedReview, url: w.url, locks: w.locks, message: w.message }));
   check("no records / fees / corrections / profile page was ever requested", offPath(w).length === 0, JSON.stringify(offPath(w)));
+}
+
+// ===========================================================================================
+// [7b] #682, #683 — A DRAFT WAS ON RECORD (set aside: it waits on no signature) AND IS NOT ON THE
+//      PORTAL: the walk starts a new application, so it resumes nothing — the interstitial is passed
+//      exactly as in [7].
+// ===========================================================================================
+console.log("\n[7b] an NEM-stage run whose set-aside draft is not on the portal (#682, #683: a new application)");
+{
+  const w = await runLearn("/nem", (req) => {
+    const at = pathOf(req.url);
+    if (at === "/nem/project") return { fills: [{ selectorIndex: idx(req, "Site Address"), value: ADDRESS }], atReview: false, advanceSelectorIndex: idx(req, "Next") };
+    if (at === "/nem/review") return { fills: [], atReview: true, finalSubmitSelectorIndex: idx(req, "Submit Application") };
+    return null;
+  }, { continueDraft: { street: ADDRESS, city: "Springfield", zip: "62701", excludeNumbers: ["NEM-99999"] } });
+  check("[7b] premise: the recorded draft was looked for and not found",
+    w.events.some((e) => e.type === "existing_draft" && e.kind === "none"), JSON.stringify(w.events.filter((e) => e.type === "existing_draft")));
+  check("[7b] the run was not stopped by it: Next is the way forward and the walk reached the form page",
+    interstitialEvents(w).some((e) => e.forward === "Next") && w.plannerPages.includes("/nem/project"),
+    JSON.stringify({ inter: interstitialEvents(w), planner: w.plannerPages, message: w.message.slice(0, 300) }));
+  check("[7b] ...and stopped at the real review page, lockReview armed there only",
+    w.reachedReview === true && pathOf(w.url) === "/nem/review" && w.locks.length === 1 && w.locks[0].startsWith("/nem/review ::"),
+    JSON.stringify({ reachedReview: w.reachedReview, url: w.url, locks: w.locks, message: w.message }));
+  check("[7b] no records / fees / corrections / profile page was ever requested", offPath(w).length === 0, JSON.stringify(offPath(w)));
 }
 
 // ===========================================================================================

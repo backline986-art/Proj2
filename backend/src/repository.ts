@@ -132,7 +132,7 @@ import { feeStopOf, paymentNeededForRun, AWAITING_PAYMENT } from "./feePause";
 import { annotateDraft, buildDraftTouch, recordDraftTouch } from "./draftLedger";
 import { logger } from "./logger";
 import { listNoticeSystemItems, listNoticeSystems } from "./noticeSystems";
-import { disarmDraftCreatingSubmit, draftContinuationGaps, draftSubmitStampForReplay, openPortalDraftFor, recordPortalDraft, DRAFT_SUBMIT_UNEXPECTED_ACTION, type ObservedDraft } from "./portalDraft";
+import { disarmDraftCreatingSubmit, draftContinuationGaps, draftSubmitStampForReplay, nemDraftActorDecision, nemStageDraftDecision, openPortalDraftFor, recordPortalDraft, supersedePortalDraft, supersededDraftNumbers, DRAFT_SUBMIT_UNEXPECTED_ACTION, type ObservedDraft } from "./portalDraft";
 import { claimSignatureRequestApproval, runningJobSignatureRequestApprovalId } from "./signatureRequestApproval";
 import { deleteProjectInfoPages, infoPageAutoPassPriorProgress, infoPageAutoPassHeldKeys, infoPageProofValuesFor, recordInfoPagePassIncidents, reserveInfoPageAutoPass, switchInfoPageAutoPassOffInProcess } from "./infoPages";
 import { infoPageAutoPassIdentityOf, isInfoPageAutoPassId } from "../../shared/src/infoPageAutoPass";
@@ -11617,18 +11617,43 @@ export async function prepareSubmission(
   // The hand-coded adapters' delegated submit (allowFinalSubmit) answers to the same function, so
   // with no recipe it is refused: the ruling requires a valid recipe shape for any click.
   const runApproval = claimedApproval ? { approver: claimedApproval.approver, runId } : null;
-  // THIS PROJECT HAS A DRAFT ON THE PORTAL ALREADY (#302): a two-part portal's Part 1 Submit made
-  // it, and replaying the recipe would start the application again — a second number for the same
-  // house. The learner opens that draft's next form instead (AutoLearnAdapter continueDraft), or the
-  // run stops before a browser opens (below). Either way THE RECIPE ON FILE DOES NOT DRIVE THIS RUN.
-  const nemDraft = track === "nem" ? openPortalDraftFor(db, projectId, "nem") : null;
+  // THIS PROJECT HAS A DRAFT ON THE PORTAL ALREADY (#302): a two-part portal's Part 1 Submit made it.
+  // EVERY RUN STARTS A NEW APPLICATION (#682 "drafts don't matter"; #683, owner ruling 2026-12-08,
+  // "Always new"): the run does not look for, reopen or continue an earlier draft; the old one is left
+  // untouched on the portal (never deleted, withdrawn or edited), the run's notes say so, and once the
+  // run has reached the portal the record goes to the new application (supersedePortalDraft, after
+  // the run). ONE EXCEPTION (owner, 2026-12-08 01:50Z, "Keep that draft"): a draft whose customer
+  // signature was REQUESTED, or that is SIGNED and waiting on its next part, is RESUMED as before (the
+  // learner opens it, AutoLearnAdapter continueDraft) — a new application there would send the
+  // customer a second signature request. "Requested" includes an approved click the status did not
+  // confirm (signature_request_unconfirmed): the request may have gone out. A SECOND EXCEPTION (owner
+  // ruling 2026-12-08, "Yeah, stuff like PSE we can keep it working"): a draft a TWO-PART portal's
+  // stamped Part 1 submit made — the record written when it was made says the recipe's server-owned
+  // draft-creating stamp made it (portalDraft stampedSubmitMadeDraft), never a portal's name — is
+  // RESUMED into its next part the same way. Then THE RECIPE ON FILE DOES NOT DRIVE THIS RUN, and the
+  // final-submit gate is still asked with no recipe (gateAsksRecipe).
+  const recordedNemDraft = track === "nem" ? openPortalDraftFor(db, projectId, "nem") : null;
+  const recordedSignature = recordedNemDraft ? nemSignatureState(db, projectId) : null;
+  const signatureKept = nemStageIsResume(recordedSignature) || recordedSignature?.state === "signature_request_unconfirmed";
+  const draftDecision = nemStageDraftDecision(recordedNemDraft, signatureKept, recordedNemDraft?.madeByStampedSubmit === true);
+  const draftFallback: { applicationNumber: string; why: string } | null = draftDecision.fallback;
+  const nemDraft = draftDecision.continue;
+  // The project's own replaced drafts, and the one this run sets aside: never found again by the
+  // replay's pre-check or the learner's look, but each one's row is READ first (findSiteDraft
+  // excludeNumbers): one that POSITIVELY reads filed stops the run — a person submitted it by hand.
+  const draftExclusions: string[] = track === "nem" ? supersededDraftNumbers(db, projectId, "nem") : [];
+  if (draftFallback?.applicationNumber) draftExclusions.push(draftFallback.applicationNumber);
   // THE GATE JUDGES THE RECIPE THAT RUNS (#310). A run that continues a draft replays no recipe:
   // the click it could reach is Part 2's own Submit, which no recipe recorded. The NEM recipe on
   // file was recorded through Part 1, and its flagged terminal click is Part 1's Submit (the one
   // that only made the draft, #302) — counting that as "the recipe's single terminal isFinalSubmit"
   // would let an approval reach a Submit the recipe never named. So the gate is asked with no
   // recipe, unchanged, and refuses: the resumed run stops in front of step 5's Submit for a person.
-  const gateRecipeId = nemDraft ? null : (recipe?.id ?? null);
+  // (#682, #683: a recorded draft this run does NOT continue — the new application every run now
+  // starts — is judged exactly as the draft run it replaced: the gate is asked on the RECORDED draft,
+  // never on the fallback, so that run is refused an automatic submit, never granted one; a person
+  // submits. Never recomputed upward.)
+  const gateRecipeId = draftDecision.gateAsksRecipe ? (recipe?.id ?? null) : null;
   // WHERE THIS TRACK FILES, AS A NAMED PERSON VERIFIED IT (the card's "verified by a person"), read
   // for the track's own view — the issuer for a permit track; a trackless stage files as a permit.
   const filingDoor = wantsFinalSubmit ? personVerifiedFilingDoor(db, track ?? "permit", portalProject) : null;
@@ -11650,6 +11675,7 @@ export async function prepareSubmission(
     addAuditLog(db, projectId, "system", "submit gate", "portal.auto_submit_declined", {
       track: track ?? "permit", runId, approvedBy: runApproval?.approver ?? null, reasons: submitRefusals,
       ...(nemDraft ? { continuesDraft: nemDraft.applicationNumber || "(number not recorded)", recipeOnFile: recipe?.id ?? null } : {}),
+      ...(!nemDraft && recordedNemDraft ? { draftNotContinued: recordedNemDraft.applicationNumber || "(number not recorded)", recipeOnFile: recipe?.id ?? null } : {}),
     });
   } else if (resolvedAutoSubmit) {
     addAuditLog(db, projectId, "system", "submit gate", "portal.auto_submit_allowed", {
@@ -11737,7 +11763,7 @@ export async function prepareSubmission(
     "SELECT project_address FROM projects WHERE client_id = ? AND id != ?", [portalProject.clientId ?? "", projectId],
   ).some((r) => streetLineKey(text(r.project_address)) === ownStreetLine);
   const siteDraftParts = track === "nem"
-    ? { street: portalProject.projectAddress, city: portalProject.city, zip: portalProject.zip, siblingAtSameStreet }
+    ? { street: portalProject.projectAddress, city: portalProject.city, zip: portalProject.zip, siblingAtSameStreet, excludeNumbers: draftExclusions }
     : undefined;
 
   // #333 — A PERSON CAN FILE FROM THE REVIEW WINDOW BEFORE THIS RUN IS RECORDED. The replay hands
@@ -11949,6 +11975,22 @@ export async function prepareSubmission(
   });
   // THE DRAFT ON RECORD (nemDraft, above) is continued by the learner, only where the replay would
   // otherwise run; every other decision stands as it was.
+  // A KEPT DRAFT CAN ONLY BE RESUMED BY THE LEARNER (#302, #310). With PORTAL_AUTOSEED off, or a
+  // hand-coded adapter picked for this portal, this run cannot resume it — and a new application
+  // would send the customer a second signature request (#683, "Keep that draft"), or, for a two-part
+  // portal's Part 1 draft, click Part 1 again and make a second draft that never reaches Part 2 — so
+  // it stops before a browser opens, as before #682. Every other recorded draft is set aside above,
+  // for every actor: the run starts a new application (#683, "Always new").
+  let draftStop: { actor: string; why: string } | null = null;
+  if (nemDraft) {
+    const d = nemDraftActorDecision(channelDecision.adapterLabel, autoSeedEnabled);
+    if (d.kind === "stop") draftStop = { actor: d.actor, why: d.why };
+  }
+  if (draftFallback) {
+    addAuditLog(db, projectId, "system", "submit gate", "portal.draft_not_continued", {
+      track: "nem", runId, applicationNumber: draftFallback.applicationNumber, why: draftFallback.why, newApplication: true,
+    });
+  }
   const runActorLabel = nemDraft && autoSeedEnabled && channelDecision.adapterLabel === "RecipeAdapter"
     ? "AutoLearnAdapter"
     : channelDecision.adapterLabel;
@@ -12150,13 +12192,13 @@ export async function prepareSubmission(
       // Kill-switch tripped: surface a manual handoff and drive NO automation.
       const msg = `${portalLabel} is paused (legal kill-switch). ${channelDecision.reason} Submit this application by hand and resume the portal once it's cleared.`;
       result = { ok: false, finalSubmitClicked: false, pauseReason: "portal_paused", message: msg, steps: [{ ok: false, message: msg }] };
-    } else if (nemDraft && (runActorLabel === "RecipeAdapter" || runActorLabel === "PowerClerkAdapter" || runActorLabel === "OregonEPermittingAdapter")) {
-      // THE DRAFT CAN ONLY BE CONTINUED BY THE LEARNER (#302). With PORTAL_AUTOSEED off, or a hand-coded
-      // adapter picked for this portal, this run would start the application again — a second number
-      // for the same house — so it stops before a browser opens, and says what unblocks it.
-      const why = autoSeedEnabled ? `${runActorLabel} is the actor for this portal` : "PORTAL_AUTOSEED is off on this server";
-      const msg = `Staging stopped before opening the portal: this project already has a draft on the utility portal${nemDraft.applicationNumber ? ` (${nemDraft.applicationNumber})` : ""}, and continuing it needs the learner, which this run cannot use (${why}). Starting the application again would create a second one. Turn the learner on and stage again, or complete the draft in the portal by hand and record the filing.`;
-      addAuditLog(db, projectId, "system", "submit gate", "portal.draft_continuation_unavailable", { track: "nem", actor: runActorLabel, autoSeedEnabled, applicationNumber: nemDraft.applicationNumber });
+    } else if (draftStop && nemDraft) {
+      // A KEPT DRAFT THIS ACTOR CANNOT RESUME (#302, #310, #683 "Keep that draft"; two-part, 2026-12-08).
+      const no = nemDraft.applicationNumber;
+      const msg = draftDecision.keptFor === "two_part"
+        ? `Staging stopped before opening the portal: this project's draft on the utility portal${no ? ` (${no})` : ""} was made by the portal's first part, and the application is completed in its next part${nemDraft.nextForm ? ` ("${nemDraft.nextForm}")` : ""}. Resuming it needs the learner, which this run cannot use (${draftStop.why}). Starting a new application would only make a second draft. Turn the learner on and stage again, or complete the draft in the portal by hand and record the filing.`
+        : `Staging stopped before opening the portal: this project's draft on the utility portal${no ? ` (${no})` : ""} waits on the customer's signature, and resuming it needs the learner, which this run cannot use (${draftStop.why}). Starting a new application would send the customer a second signature request. Turn the learner on and stage again, or complete the draft in the portal by hand and record the filing.`;
+      addAuditLog(db, projectId, "system", "submit gate", "portal.draft_continuation_unavailable", { track: "nem", runId, actor: draftStop.actor, autoSeedEnabled, applicationNumber: no, keptFor: draftDecision.keptFor });
       result = { ok: false, finalSubmitClicked: false, pauseReason: null, message: msg, steps: [{ ok: false, message: msg }] };
     } else if (recipe && runActorLabel === "RecipeAdapter" && recipeTrackConflict) {
       // TRACK/HOST GATE for the REPLAY path, BOTH WAYS: a pre-fix learn mis-keyed by the KB
@@ -12304,19 +12346,9 @@ export async function prepareSubmission(
           if (!entryUrl) return null;
           const side = recipe.scopeType === "utility" || track === "nem" ? "utility" : "ahj";
           const verifiedAuthorityHosts = side === "ahj" && stagedProject.state && stagedProject.ahj ? personVerifiedAuthorityHosts(db, stagedProject.state, stagedProject.ahj) : [];
-          // A RE-STAGE (replay only — it only restricts): the project-wide reading skips this project's
-          // FAILED portal runs, but an earlier staging / replay run of this project on this side that
-          // recorded no filing may have left the portal session past the entry (an automatic pass it
-          // made included). Every one refuses, whatever its age; this run's own row does not count.
-          const ownEarlierRuns = ((): string[] => {
-            try {
-              const nem = side === "utility";
-              const n = db.query<{ permit_type: string | null; status: string | null; confirmation_number: string | null }>(
-                "SELECT permit_type, status, confirmation_number FROM portal_runs WHERE project_id = ? AND id != ?", [projectId, runId])
-                .filter((r) => (String(r.permit_type ?? "") === "nem") === nem && !String(r.confirmation_number ?? "").trim() && String(r.status ?? "") !== "submitted").length;
-              return n ? [`an earlier staging or replay run of this project on this side recorded no filing (${n}) — the portal session it left may already be past the entry`] : [];
-            } catch { return ["this project's earlier staging runs could not be read"]; }
-          })();
+          // #682 (owner ruling 2026-12-07): an earlier staging or replay run of this project that filed
+          // nothing no longer refuses — only a filing locks the job out (infoPageAutoPassPriorProgress,
+          // the one reading). A run in flight beside this one is refused at the Stage door already.
           return {
             verifiedAuthorityHosts,
             entryUrls: [entryUrl],
@@ -12325,7 +12357,7 @@ export async function prepareSubmission(
             // gets no automatic pass at all (below).
             priorInARow: 0,
             priorPassed: [],
-            priorProgress: [...infoPageAutoPassPriorProgress(db, projectId, entryUrl, side), ...ownEarlierRuns],
+            priorProgress: infoPageAutoPassPriorProgress(db, projectId, entryUrl, side),
             proofValues: infoPageProofValuesFor(db, projectId, stagedProject, (p) => resolveRecipeFieldValues(db, p, identityPortal, track ?? null)),
             reserve: (rec) => {
               let why: string[];
@@ -12495,8 +12527,16 @@ export async function prepareSubmission(
       // THE ADDRESS ALREADY HAD A DRAFT ON THE PORTAL (#302): the replay stopped before its first
       // step, so nothing was started and nothing in the recipe failed. One found draft is written
       // down — the next stage opens it (openPortalDraftFor) instead of replaying the start again.
-      const existingDraft = (result as { existingDraft?: { applicationNumber?: string; why?: string; ambiguous?: boolean } }).existingDraft ?? null;
-      if (existingDraft && track === "nem" && existingDraft.applicationNumber && !existingDraft.ambiguous) {
+      const existingDraft = (result as { existingDraft?: { applicationNumber?: string; why?: string; ambiguous?: boolean; filed?: boolean } }).existingDraft ?? null;
+      // THIS PROJECT'S OWN DRAFT READS FILED ON THE PORTAL (#682 review): a person submitted it by hand
+      // outside Keelix. The replay stopped before its first step; nothing is recorded as a draft and
+      // nothing is superseded (the supersession below skips any run that reported an existingDraft).
+      if (existingDraft?.filed === true) {
+        addAuditLog(db, projectId, "portal_bot", "portal staging", "portal.existing_draft_filed", {
+          track: track ?? "nem", runId, applicationNumber: String(existingDraft.applicationNumber ?? "").slice(0, 40), why: String(existingDraft.why ?? "").slice(0, 300),
+        });
+      }
+      if (existingDraft && track === "nem" && existingDraft.applicationNumber && !existingDraft.ambiguous && existingDraft.filed !== true) {
         recordPortalDraft(db, {
           projectId, track: "nem", runId, recipeId: null, source: "replay",
           draft: { applicationNumber: existingDraft.applicationNumber, nextForm: "", evidence: String(existingDraft.why ?? ""), strength: "status" },
@@ -12510,7 +12550,9 @@ export async function prepareSubmission(
       // submission; no record number is taken from it).
       const draftByReplay = (result as { draftCreatedByReplay?: ObservedDraft }).draftCreatedByReplay ?? null;
       if (draftByReplay) {
-        recordPortalDraft(db, { projectId, track: track ?? "permit", draft: draftByReplay, runId, recipeId: null, source: "replay" });
+        // The run was handed this recipe's stamp and clicked under it: the record says the draft came
+        // from the stamped submit (stampRecipeId reads only; the heal stays off this path).
+        recordPortalDraft(db, { projectId, track: track ?? "permit", draft: draftByReplay, runId, recipeId: null, stampRecipeId: draftSubmitStamp ? recipe.id : null, source: "replay" });
         addAuditLog(db, projectId, "portal_bot", "portal staging", "portal.draft_submit_clicked", {
           track: track ?? "permit", runId, recipeId: recipe.id, label: String(draftByReplay.clickedLabel ?? "").slice(0, 80),
           applicationNumber: String(draftByReplay.applicationNumber ?? "").slice(0, 40), tenant: String(draftByReplay.tenantKey ?? "").slice(0, 200),
@@ -12655,9 +12697,10 @@ export async function prepareSubmission(
         addAuditLog(db, projectId, "system", "submit gate", trackHostConflict ? "portal.track_host_conflict" : "portal.entity_host_conflict", { track: track ?? "permit", url: credentialUrl, code: learnFit.code });
         result = { ok: false, finalSubmitClicked: false, pauseReason: null, message: msg, steps: [{ ok: false, message: msg }] };
       } else if (nemDraft && draftContinuationGaps(stagedProject).length) {
-        // PART 2 STEP 1 ASKS FOR THE ACCOUNT, THE METER, THE NAME ON THE BILL AND THE SERVICE
-        // ADDRESS (#302) — the "Validated Information" PSE checks against its records. Stopped here,
-        // named, before a browser opens: a draft continued without them cannot be submitted.
+        // A SIGNATURE-HELD DRAFT IS RESUMED AS BEFORE (#683 "Keep that draft"), and its next part asks
+        // for the account, the meter, the name on the bill and the service address (#302) — the
+        // "Validated Information" PSE checks against its records. Stopped here, named, before a
+        // browser opens: a draft continued without them cannot be submitted.
         const gaps = draftContinuationGaps(stagedProject);
         const msg = `Staging stopped before opening the portal: this project's draft${nemDraft.applicationNumber ? ` ${nemDraft.applicationNumber}` : ""} continues with the customer information the utility validates, and the project is missing ${gaps.join(", ")}. Add ${gaps.length > 1 ? "them" : "it"} to the project (from the customer's bill), then stage again. Nothing was opened.`;
         addAuditLog(db, projectId, "system", "submit gate", "portal.draft_continuation_missing", { track: "nem", missing: gaps });
@@ -12697,6 +12740,7 @@ export async function prepareSubmission(
             continueDraft: siteDraftParts
               ? {
                 ...siteDraftParts, applicationNumber: nemDraft?.applicationNumber || undefined, nextForm: nemDraft?.nextForm || undefined, required: Boolean(nemDraft),
+                ...(nemDraft && draftDecision.keptFor ? { keptFor: draftDecision.keptFor } : {}),
                 ...(nemDraft && nemStageIsResume(nemSignatureState(db, projectId)) ? { awaitingSignature: true } : {}),
               }
               : undefined,
@@ -12774,6 +12818,20 @@ export async function prepareSubmission(
     // #340 — the adapter has returned: this run can no longer be cancelled (a no-op for a run that
     // never opened a replay).
     closeStageCancel(runId);
+  }
+  // A RECORDED DRAFT THIS RUN DID NOT CONTINUE (#682): once the run reached the portal and took the
+  // new-application path, the track's draft goes to the new application — the old record is kept as
+  // history, never deleted. A run that stopped before the portal, or whose replay stopped on another
+  // draft it found filed, leaves the record where it was. THE RUN'S NOTES SAY THE EARLIER DRAFT WAS LEFT
+  // (#683), so a person can tidy the portal: nothing deleted, withdrew or edited it.
+  if (draftFallback) {
+    const r = result as { ok?: unknown; browserLeftOpen?: unknown; existingDraft?: unknown; steps?: unknown; message?: unknown };
+    const reached = r.ok === true || r.browserLeftOpen === true || (Array.isArray(r.steps) && r.steps.some((st) => (st as { ok?: unknown } | null)?.ok === true));
+    if (reached && !r.existingDraft) {
+      supersedePortalDraft(db, { projectId, track: "nem", applicationNumber: draftFallback.applicationNumber, why: draftFallback.why, runId, source: "stage" });
+      const left = `A NEW APPLICATION WAS STARTED: this project's earlier draft${draftFallback.applicationNumber ? ` ${draftFallback.applicationNumber}` : ""} was left on the portal untouched (every run starts a new application); a person may tidy it on the portal.`;
+      (result as { message?: unknown }).message = typeof r.message === "string" && r.message ? `${r.message} ${left}` : left;
+    }
   }
 
   // THE RUN'S OUTCOME COMES FROM ONE FUNCTION (derivePortalRunOutcome), and it answers from what

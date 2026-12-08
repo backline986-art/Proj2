@@ -252,9 +252,10 @@ export function humanPaymentHeldNote(abort: BackstopAbort, errorPage: boolean): 
   return `A PAYMENT REQUEST FROM THE REVIEW PAGE WAS HELD BACK — ${describeBackstopAbort(abort)}. Automation never pays, and nothing was paid: check the portal, and pay there yourself once you have seen whether the application was submitted.${errorPage ? ERROR_PAGE_GO_BACK : ""}`;
 }
 /** The person's submit was answered with a draft (PSE Part 1): nothing is filed, the track is staged
- *  again (the next run continues the draft), and the draft's number is never entered as a filing. */
+ *  by hand from the draft (#683: a run never reopens a draft), and the draft's number is never entered
+ *  as a filing. */
 export function humanDraftCreatedNote(applicationNumber: string, nextForm: string): string {
-  return `YOUR SUBMIT FROM THE REVIEW WINDOW CREATED DRAFT ${applicationNumber || "(no number shown)"}, not a filing (automation clicked nothing). NOTHING WAS FILED.${nextForm ? ` The filing is in "${nextForm}".` : ""} Stage this track again: the next run opens this draft and continues it. Do not enter the draft's number in the capture form.`;
+  return `YOUR SUBMIT FROM THE REVIEW WINDOW CREATED DRAFT ${applicationNumber || "(no number shown)"}, not a filing (automation clicked nothing). NOTHING WAS FILED.${nextForm ? ` The filing is in "${nextForm}".` : ""} Every run starts a new application and does not reopen this draft: complete it on the portal by hand. Do not enter the draft's number in the capture form.`;
 }
 
 // #333 round 4 (Helm Blocking 1) — THE PERSON'S SUBMIT CLICK IS A SIGHTING, COMMITTED ON EVIDENCE.
@@ -2139,7 +2140,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       /** THIS PROJECT'S SITE, for the existing-draft check (#302): before the recipe starts a new
        *  application, an unsubmitted draft already listed for this street stops the replay, named
        *  — a two-part portal made that draft at its Part 1 Submit, and a second one is a failure. */
-      siteDraft?: { street?: string; city?: string; zip?: string; siblingAtSameStreet?: boolean };
+      siteDraft?: { street?: string; city?: string; zip?: string; siblingAtSameStreet?: boolean; excludeNumbers?: string[] };
       /** THE REPLAY MAY CLICK A KNOWN DRAFT-CREATING SUBMIT ITSELF (#330). The backend's server-owned
        *  stamp (portalDraft.draftSubmitStampForReplay), passed only for the NEM track's own recipe and
        *  only when these exact steps are the ones the draft was seen with; stepIndex is in these
@@ -2275,28 +2276,39 @@ export class RecipeAdapter extends BasePortalAdapter {
   // (navigation, fills, AND uploads interleaved exactly as recorded) inside
   // fillApplication, so multi-page portals stay in the right order.
   async openSubmission(_project: ProjectRecord): Promise<PortalStepResult> {
-    // THE ADDRESS ALREADY HAS A DRAFT ON THIS ACCOUNT (#302). Read-only: the list the sign-in
-    // landed on is read, nothing is clicked. A draft found here is reported (existingDraft) for the
-    // backend to record, so the next stage opens THAT draft's next form instead of replaying an
-    // application start that would mint a second number for the same house.
+    // THE PROJECT'S OWN SET-ASIDE DRAFTS (#682, #683). Read-only: the list the sign-in landed on is
+    // read, nothing is clicked. Only a set-aside draft that reads FILED stops the replay (below).
     // The same read is the BEFORE of a person's filing in this window (#400): the row that is new
     // on the page they are left on is the application they filed.
     if (this.page && typeof this.page.evaluate === "function") {
       this.ledgerBefore = (await this.page.evaluate(readApplicationLedgerInPage).catch(() => null)) as LedgerEntry[] | null;
     }
     const street = String(this.options.siteDraft?.street ?? "").trim();
-    if (street && this.ledgerBefore) {
+    // The project's own set-aside drafts are read even when the project has no street to match by
+    // (#682 review): findSiteDraft reads their rows before anything else.
+    const setAside = Array.isArray(this.options.siteDraft?.excludeNumbers) && this.options.siteDraft!.excludeNumbers!.length > 0;
+    if (setAside && this.ledgerBefore) {
       const entries = this.ledgerBefore;
       const find = findSiteDraft(entries, { ...this.options.siteDraft, street });
-      if (find.found || find.ambiguous) {
-        const appNo = find.found ? find.entry.id : "";
-        // #232: the closing step says the recipe never ran, never "staged to the review screen".
-        this.replayEnd = { started: false, ok: false, pauseReason: null, stepIndex: -1, message: find.found ? `this address already has an unsubmitted draft on the portal (${appNo}).` : `${find.why}.` };
+      // EVERY RUN STARTS A NEW APPLICATION (#682, #683 owner ruling 2026-12-08 "Always new"): the
+      // replay never looks for, reopens or waits on an earlier draft — one listed for this street is
+      // left on the portal untouched and the recipe starts the application as recorded. The project's
+      // own set-aside drafts (excludeNumbers) are READ first (#682 review): one whose row POSITIVELY
+      // reads FILED (a person finished it and submitted it by hand on the portal) is a filing for this
+      // house, and starting the application again would file it twice. The replay stops before its
+      // first step, exactly as the learner does (existing_draft_filed); nothing is recorded as a draft,
+      // and nothing is superseded. A status Keelix does not know stops the same way (#684 review, named for a person); a blank status, or a list that could not be read: it runs.
+      if (!find.found && find.filed) {
+        const appNo = find.filedNumber ?? "";
+        const draft = `This project's draft${appNo ? ` ${appNo}` : ""}`;
+        // #684 review: a status Keelix does not know stops the same way, worded for a person to check.
+        const said = find.statusUnknown
+          ? `${draft} shows a status Keelix does not know, and if it was submitted, starting again would file the house twice — the recipe was not replayed. Check the draft on the portal: if it was submitted, record the filing on the track; if it is still a draft or was withdrawn, correct the recorded draft, then stage again.`
+          : `${draft} reads as filed on the portal, and starting again would file the house twice — the recipe was not replayed. Record the filing on the track, or correct the recorded draft, then stage again.`;
+        this.replayEnd = { started: false, ok: false, pauseReason: null, stepIndex: -1, message: `this project's draft${appNo ? ` ${appNo}` : ""} ${find.statusUnknown ? "shows a status Keelix does not know" : "reads as filed on the portal"}.` };
         return fail(
-          find.found
-            ? `${this.portalName}: this address already has an unsubmitted draft on the portal (${appNo}) — the recipe was not replayed, so no second application was started. Stage again: the next run opens that draft and continues it.`
-            : `${this.portalName}: ${find.why} — the recipe was not replayed, so no second application was started. A person opens the right draft.`,
-          { existingDraft: { applicationNumber: appNo, why: find.why, ambiguous: !find.found }, needsHuman: !find.found },
+          `${this.portalName}: Stopped before starting an application: ${find.why}. ${said}`,
+          { existingDraft: { applicationNumber: appNo, why: find.why, ambiguous: false, filed: true }, stopReason: "existing_draft_filed", needsHuman: true },
         );
       }
     }
@@ -2755,7 +2767,7 @@ export class RecipeAdapter extends BasePortalAdapter {
         return {
           notes: [humanDraftCreatedNote(v.draft?.applicationNumber ?? "", v.draft?.nextForm ?? "")],
           data: { ...data, humanDraftCreated: { applicationNumber: v.draft?.applicationNumber ?? "", nextForm: v.draft?.nextForm ?? "" } },
-          sentence: `your submit from the review window created draft ${n} — the submit this portal answers with a draft, never the filing. NOTHING WAS FILED: stage this track again, and the next run opens this draft.`,
+          sentence: `your submit from the review window created draft ${n} — the submit this portal answers with a draft, never the filing. NOTHING WAS FILED: complete this draft on the portal by hand (every run starts a new application, #683).`,
         };
       }
       case "stands":
@@ -2910,7 +2922,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       );
     }
     // THE REPLAY CLICKED A KNOWN DRAFT-CREATING SUBMIT AND THE PORTAL MADE THE DRAFT (#330). No review
-    // screen was staged: the next stage of this track opens that draft and continues it.
+    // screen was staged. (#683: no later run reopens that draft; a person completes it on the portal.)
     if (this.draftSubmitOutcome) {
       const d = this.draftSubmitOutcome;
       // THE DRAFT CARRIES WHAT THE REPLAY TYPED, SO THE PERSON IS TOLD WHAT IT TYPED BLIND (#236 review).
@@ -2919,7 +2931,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       // place the hand-off can name it. Message and data only: nothing here clicks or decides a click.
       const notes = this.reviewHandoffNotes;
       return ok(
-        `${this.portalName}: automation clicked "${d.clickedLabel.slice(0, 60)}" — the submit this portal answers with a draft, never the filing — and the portal created draft ${d.applicationNumber || "(no number shown)"}. NOTHING WAS FILED.${d.nextForm ? ` The filing is in "${d.nextForm}".` : ""} Stage this track again: the next run opens this draft and continues it (never a new application), and its own submit still stops for review.${notes.length ? ` ${notes.join(" ")}` : ""} AUTOMATION HAS STOPPED.`,
+        `${this.portalName}: automation clicked "${d.clickedLabel.slice(0, 60)}" — the submit this portal answers with a draft, never the filing — and the portal created draft ${d.applicationNumber || "(no number shown)"}. NOTHING WAS FILED.${d.nextForm ? ` The filing is in "${d.nextForm}".` : ""} Every run starts a new application and does not reopen this draft (#683): complete it on the portal by hand; its own submit is a person's.${notes.length ? ` ${notes.join(" ")}` : ""} AUTOMATION HAS STOPPED.`,
         {
           finalSubmitClicked: false, draftSubmitClickedByAutomation: true,
           ...(notes.length ? { reviewHandoffNotes: [...notes], reviewPageBlockedCalls: [...this.reviewPageBlockedCalls] } : {}),

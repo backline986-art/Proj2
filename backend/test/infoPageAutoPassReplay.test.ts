@@ -143,19 +143,32 @@ await check("…and an incident BOTH reported through the hook and named in the 
   assert.equal(incidentRows(key).length, 1, "one incident row, not two");
 });
 
-await check("A RE-STAGE of the same project after an earlier staging replay that FAILED (no filing recorded) is refused the automatic pass: the portal session may already be past the entry", async () => {
+await check("#682 MUST-PASS: a RE-STAGE of the same project after an earlier staging replay that FAILED having passed an information page (no filing recorded) is handed NO prior-progress reason — the next run passes the page", async () => {
   const key = hex("f");
   const p = fx.newProject();
   fx.stubRunner(async (_r, _p, _v, _d, _f, options) => {
-    const auto = (options as { infoPageAuto?: Auto | null }).infoPageAuto;
+    const auto = (options as { infoPageAutoPass?: Auto | null; infoPageAuto?: Auto | null }).infoPageAuto;
     assert.deepEqual([...(await auto!.reserve(rec(key)))], []);
     auto!.judged(`auto:${key}`);
     return fx.failingStep("the form page's selector drifted");
   });
   await repo.prepareSubmission(db, p).catch(() => null);
   const again = await stage(p, () => undefined);
-  assert.ok(again, "the re-stage still gets an input");
-  assert.ok(again!.priorProgress.some((x) => /earlier staging or replay run of this project/.test(x)), `the re-stage is refused: ${JSON.stringify(again!.priorProgress)}`);
+  assert.ok(again, "the re-stage gets an input");
+  assert.deepEqual(again!.priorProgress, [], `the re-stage passes: ${JSON.stringify(again!.priorProgress)}`);
+});
+
+await check("#682 MUST-EXCLUDE: once a person records the track submitted, the Stage door refuses a re-stage (409, nothing opened) and the automatic pass's reading names the filing", async () => {
+  const p = fx.newProject();
+  const project = repo.getProjectDetail(db, p).project;
+  const ST = await import("../src/submittalTracks");
+  for (const t of ST.requiredTracks(project).filter((x) => x !== "nem")) ST.markTrackSubmitted(db, project, t, { submittedBy: "Pat Filer", permitNumber: "26-000123-RS" });
+  let opened = false;
+  fx.stubRunner(async () => { opened = true; return { portalName: "stub", ok: true, finalSubmitClicked: false, pauseReason: null, steps: [] }; });
+  await assert.rejects(() => repo.prepareSubmission(db, p), (e: { status?: number }) => e.status === 409);
+  assert.equal(opened, false, "nothing opened");
+  const why = IP.infoPageAutoPassPriorProgress(db, p, fx.FIXTURE_DOOR, "ahj");
+  assert.ok(why.some((x) => /already filed/.test(x)), JSON.stringify(why));
 });
 
 finish("infoPageAutoPassReplay.test");

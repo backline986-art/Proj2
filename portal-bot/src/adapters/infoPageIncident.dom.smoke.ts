@@ -692,9 +692,9 @@ for (const [mode, sent] of Object.entries(HELM_V6)) {
   const w = results.progress;
   check("[progress] (round 2): with the project's prior progress, the verified page's Next is HELD exactly as on main — nothing posted, no pass used, nothing reported",
     posts(w).length === 0 && !(w.passed ?? []).length && !w.reported.length && w.stopReason === "backstop_abort", JSON.stringify({ posts: posts(w), passed: w.passed, stop: w.stopReason }));
-  check("[progress] (round 2): the run names the verified page it was held at (infoPageHeldVerified) and says a person may allow it once more; no candidate, no incident",
-    (w.heldVerified ?? []).length === 1 && w.heldVerified![0].passId === "pass-incident" && w.heldVerified![0].why.some((x) => /already made progress on this portal/.test(x))
-    && /^HELD AT A VERIFIED INFORMATION PAGE/.test(w.message) && /allow the pass once more/.test(w.message) && !w.candidate && !(w.incidents ?? []).length,
+  check("[progress] (round 2, #682): the run names the verified page it was held at (infoPageHeldVerified) and says the track is already filed; no candidate, no incident",
+    (w.heldVerified ?? []).length === 1 && w.heldVerified![0].passId === "pass-incident" && w.heldVerified![0].why.some((x) => /already filed/.test(x))
+    && /^HELD AT A VERIFIED INFORMATION PAGE/.test(w.message) && /track on this portal is already filed/.test(w.message) && !w.candidate && !(w.incidents ?? []).length,
     JSON.stringify({ held: w.heldVerified, message: w.message.slice(0, 300), cand: !!w.candidate, incidents: w.incidents }));
   lines.push(`  note - [progress] ${w.secs}s`);
 }
