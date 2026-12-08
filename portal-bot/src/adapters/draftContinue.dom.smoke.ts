@@ -1,4 +1,5 @@
-// A TWO-PART PORTAL'S DRAFT IS CONTINUED, NEVER STARTED AGAIN, AND PART 2'S SUBMIT STILL STOPS FOR REVIEW (#302).
+// A TWO-PART PORTAL'S DRAFT IS CONTINUED WHEN IT CAN BE (#302), A NEW APPLICATION IS STARTED WHEN IT
+// CANNOT (#682), A FILED ONE STOPS THE RUN, AND PART 2'S SUBMIT STILL STOPS FOR REVIEW.
 //
 // PSE's PowerClerk tenant: Part 1's Submit makes a draft ("Your draft application NEM-… has been
 // created. Please continue to Interconnection Application - Part 2 …"); the filing is at the end

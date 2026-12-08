@@ -58,6 +58,8 @@ export interface ContinueDraft {
   zip?: string;
   /** Another project of this client shares the house number and street words (backend-known). */
   siblingAtSameStreet?: boolean;
+  /** This project's own drafts a new application replaced (#682): never found again. */
+  excludeNumbers?: string[];
   /** A draft is ON RECORD for this project. Opened when it can be; when it cannot, the walk starts a
    *  new application (#682) — unless it reads filed, which stops the run. */
   required?: boolean;

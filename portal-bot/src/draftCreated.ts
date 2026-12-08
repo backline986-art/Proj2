@@ -196,6 +196,11 @@ export interface SiteToMatch {
  *  is a draft's). */
 const FILED_STATUS = /(?<!\bnot\s)(?<!\bnot\s\s)\b(?:submitted|under\s+review|in\s+review|approved|accepted|received|completed?|withdrawn|cancell?ed|closed|rejected|denied|issued|active)\b/i;
 
+/** Words of a record that was closed without being filed (#682). */
+const CLOSED_NOT_FILED = /\b(?:withdrawn|cancell?ed|rejected|denied)\b/i;
+/** Words of a record that WAS filed; with any of these a closed word never lifts the stop. */
+const FILED_ONLY = /(?<!\bnot\s)\b(?:submitted|under\s+review|in\s+review|approved|accepted|received|completed?|issued|active)\b/i;
+
 export function findSiteDraft(entries: LedgerEntry[], site: SiteToMatch): SiteDraftFind {
   const excluded = new Set((Array.isArray(site.excludeNumbers) ? site.excludeNumbers : []).map((n) => String(n ?? "").trim().toUpperCase()).filter(Boolean));
   const list = (Array.isArray(entries) ? entries : []).filter((e) => !excluded.has(String(e?.id || "").trim().toUpperCase()));
@@ -206,7 +211,10 @@ export function findSiteDraft(entries: LedgerEntry[], site: SiteToMatch): SiteDr
       const row = String(hits[0].row || "");
       // A recorded draft whose row now carries a filed status was completed by hand: nothing to continue.
       if (!readsAsUnsubmittedDraft(row) && FILED_STATUS.test(row)) {
-        return { found: false, ambiguous: false, filed: true, why: `the recorded draft ${number} no longer reads as an unsubmitted draft (its row says "${squash(row).slice(0, 120)}")` };
+        // #682: a row that reads withdrawn / cancelled / rejected / denied (and not filed) is a closed
+        // draft, not a filing — the run starts a new application. Anything else that reads filed stops.
+        const closedOnly = CLOSED_NOT_FILED.test(row) && !FILED_ONLY.test(row);
+        return { found: false, ambiguous: false, ...(closedOnly ? {} : { filed: true }), why: `the recorded draft ${number} no longer reads as an unsubmitted draft (its row says "${squash(row).slice(0, 120)}")` };
       }
       return { found: true, entry: hits[0], why: `the recorded draft ${number} is listed` };
     }

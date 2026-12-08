@@ -10,7 +10,10 @@
 //      draft's number is not a filing's (captureConfirmation is never called for it).
 //   2. THE DRAFT IS WRITTEN DOWN (an audit row, and the run's result_json when the run is known),
 //      so the next stage opens THAT draft's next form instead of starting a second application
-//      for the same house (owner ruling 2026-10-10: a second NEM number is a failure).
+//      for the same house (owner ruling 2026-10-10: a second NEM number is a failure). Superseded by
+//      the owner's ruling of 2026-12-07 (#682) where the draft CANNOT be reopened: the run then
+//      starts a new application instead of stopping, and the record moves to it
+//      (supersedePortalDraft, DRAFT_SUPERSEDED_ACTION).
 //   3. THE RECIPE STEP THAT WAS RECORDED AS THE FINAL SUBMIT STOPS BEING ONE — but only the step
 //      whose label is what the person clicked, and only on the page's "created" wording, never on
 //      a bare status. The heal can only REMOVE an isFinalSubmit flag: it never adds one, moves one,

@@ -153,6 +153,12 @@ check("#682 a recorded draft whose row reads filed is reported filed; a missing 
   assert.ok(!filedRow.found && filedRow.filed === true, JSON.stringify(filedRow));
   const missing = findSiteDraft(entries, { applicationNumber: "NEM-99999" });
   assert.ok(!missing.found && !missing.filed, JSON.stringify(missing));
+  // A draft someone withdrew or cancelled was closed, not filed: the run starts a new application.
+  const withdrawn = findSiteDraft([{ id: "NEM-70002", href: "", row: "NEM-70002 Withdrawn 9 Pine Ln" }], { applicationNumber: "NEM-70002" });
+  assert.ok(!withdrawn.found && !withdrawn.filed, JSON.stringify(withdrawn));
+  // ...but a closed word beside a filed one never lifts the stop.
+  const both = findSiteDraft([{ id: "NEM-70003", href: "", row: "NEM-70003 Submitted - Cancelled by utility 9 Pine Ln" }], { applicationNumber: "NEM-70003" });
+  assert.ok(!both.found && both.filed === true, JSON.stringify(both));
 });
 
 // THE STREET MATCH NEVER CLAIMS ANOTHER HOUSE (Helm review of PR #325, blocker). A false claim is

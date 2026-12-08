@@ -16,7 +16,9 @@
 //       (openPortalDraftFor answers it; the old number stays excluded);
 //   (d) a run that never reached the portal (every step failed at sign-in) leaves the record where
 //       it was: the draft is still on record for the next stage to try again;
-//   (e) no draft on record: the replay runs as before, nothing audited, nothing excluded.
+//   (e) no draft on record: the replay runs as before, nothing audited, nothing excluded;
+//   (f) MUST EXCLUDE — a FILED track still refuses (the duplicate-filing guard), a draft on record or
+//       not: no new application, nothing superseded.
 //
 // (The draft's own data gaps — account, meter, name on the bill, address — no longer stop a stage
 // either, but every one of them is held earlier by the stage's own data gates, so no fixture project
@@ -116,6 +118,23 @@ await check("(e) no draft on record: the NEM replay runs as before", async () =>
   assert.equal(ofProject(draftMod.DRAFT_SUPERSEDED_ACTION, projectId).length, 0);
   assert.equal(runnerCalls, 1, `the replay did not run (run: ${JSON.stringify(fx.latestRun(projectId))?.slice(0, 600)})`);
   assert.deepEqual(lastSiteDraft?.excludeNumbers, []);
+});
+
+await check("(f) MUST EXCLUDE — a FILED track still refuses: no new application, nothing superseded", async () => {
+  const projectId = fx.newProject();
+  recordDraft(projectId, "NEM-93000");
+  db.run(
+    `INSERT INTO submissions (id, project_id, submission_type, permit_type, status, submitted_at, created_at)
+     VALUES (?, ?, 'portal', 'nem', 'submitted', ?, ?)`,
+    [`sub-${projectId}`, projectId, "2999-01-01T00:00:00.000Z", "2999-01-01T00:00:00.000Z"],
+  );
+  runnerCalls = 0;
+  let refused = "";
+  try { await repo.prepareSubmission(db, projectId, "nem"); } catch (e) { refused = String((e as Error)?.message ?? e); }
+  assert.equal(runnerCalls, 0, `a filed track was staged again (run: ${JSON.stringify(fx.latestRun(projectId))?.slice(0, 400)})`);
+  assert.equal(ofProject(draftMod.DRAFT_SUPERSEDED_ACTION, projectId).length, 0);
+  assert.equal(ofProject("portal.draft_not_continued", projectId).length, 0);
+  assert.match(refused, /already filed/, `the filed track was not refused by the duplicate-filing guard: ${refused.slice(0, 200)}`);
 });
 
 fx.stubRunner(null as never);

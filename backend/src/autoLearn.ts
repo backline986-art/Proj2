@@ -2680,13 +2680,17 @@ async function autoLearnPortalInner(
 
   // An UNVERIFIED pass never replaces a verified-complete recipe — the fill was staged to the
   // portal (nothing is lost for THIS project) but the reusable recipe keeps its trusted steps.
-  if (!trusted && protectComplete) {
+  // NOR DOES A DRAFT FALLBACK (#682): this walk ran only because a draft was on record and could not
+  // be opened — the shared recipe on file was not what was being re-learned, so it is kept as it is.
+  if ((!trusted || learn.draftNotReopened) && protectComplete) {
     return preserved("draft", null, {
       accurate: verification.accurate,
       confidence: verification.overallConfidence,
       matches: verification.matches,
       issues: verification.issues,
-    }, `Portal was filled and staged, but this pass did not verify cleanly (${verification.issues.slice(0, 2).join("; ") || "low confidence"}).`);
+    }, trusted
+      ? "Portal was filled and staged as a new application, because this project's recorded draft could not be opened."
+      : `Portal was filled and staged, but this pass did not verify cleanly (${verification.issues.slice(0, 2).join("; ") || "low confidence"}).`);
   }
   stub = stub ?? mkStub();
   // What this learn checked, with its denominator, and the one sentence for the submit gate (B10).
