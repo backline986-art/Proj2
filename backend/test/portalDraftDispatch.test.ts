@@ -19,11 +19,21 @@
 //   (e) no draft on record: the replay runs as before, nothing audited, nothing excluded;
 //   (f) MUST EXCLUDE — a FILED track still refuses (the duplicate-filing guard), a draft on record or
 //       not: no new application, nothing superseded.
+//   (g) MUST EXCLUDE (#682 review) — the recorded draft a fallback run sets aside was submitted by hand
+//       outside Keelix (no filing recorded here): the replay is handed that number to READ (excludeNumbers;
+//       its pre-check stops, existing_draft_filed — replayCloseMessage (a3)), and its filed report records
+//       nothing as a draft, supersedes nothing and is audited portal.existing_draft_filed;
+//   (h) MUST EXCLUDE (#682 review) — the final-submit gate for a fallback run is never computed more
+//       permissively than for the draft run it replaced: a recorded draft the stage does not continue
+//       (the data-gaps fallback) still has the gate asked with NO recipe (nemStageDraftDecision; that
+//       branch is held earlier by the stage's data gates, so it is pinned on the decision itself).
 //
 // (The draft's own data gaps — account, meter, name on the bill, address — no longer stop a stage
 // either, but every one of them is held earlier by the stage's own data gates, so no fixture project
 // reaches that branch through prepareSubmission.)
-// KILL TESTS: restore the `nemDraft && (runActorLabel === …)` stop in repository.ts → (a) fails;
+// KILL TESTS: drop `&& existingDraft.filed !== true` in repository.ts → (g) fails; make gateAsksRecipe
+// `!continue` in nemStageDraftDecision → (h) fails;
+// restore the `nemDraft && (runActorLabel === …)` stop in repository.ts → (a) fails;
 // drop the supersedePortalDraft call after the run → (b) fails; drop the supersession check in
 // openPortalDraftFor → (b) fails.
 // Run: npx tsx backend/test/portalDraftDispatch.test.ts
@@ -135,6 +145,46 @@ await check("(f) MUST EXCLUDE — a FILED track still refuses: no new applicatio
   assert.equal(ofProject(draftMod.DRAFT_SUPERSEDED_ACTION, projectId).length, 0);
   assert.equal(ofProject("portal.draft_not_continued", projectId).length, 0);
   assert.match(refused, /already filed/, `the filed track was not refused by the duplicate-filing guard: ${refused.slice(0, 200)}`);
+});
+
+await check("(g) MUST EXCLUDE — a recorded draft a person submitted by hand stops the fallback: nothing recorded, nothing superseded", async () => {
+  const projectId = fx.newProject();
+  recordDraft(projectId, "NEM-94000");
+  runnerCalls = 0;
+  // What the replay's pre-check reports when the set-aside draft's row reads filed (RecipeAdapter.openSubmission).
+  const why = "this project's own draft NEM-94000 reads as filed on the portal (its row says \"NEM-94000 Submitted - Under Utility Review\")";
+  reply = {
+    portalName: "stub", ok: false, finalSubmitClicked: false, pauseReason: null, stopReason: "existing_draft_filed",
+    existingDraft: { applicationNumber: "NEM-94000", why, ambiguous: false, filed: true },
+    steps: [{ ok: true, message: "Opened" }, { ok: false, message: `stub: Stopped before starting an application: ${why}.`, data: { existingDraft: { applicationNumber: "NEM-94000", why, ambiguous: false, filed: true }, stopReason: "existing_draft_filed" } }],
+  };
+  await repo.prepareSubmission(db, projectId, "nem");
+  reply = REACHED;
+  assert.equal(runnerCalls, 1);
+  assert.ok(lastSiteDraft?.excludeNumbers?.includes("NEM-94000"), `the replay was not handed the set-aside number to read: ${JSON.stringify(lastSiteDraft)}`);
+  assert.equal(ofProject(draftMod.DRAFT_SUPERSEDED_ACTION, projectId).length, 0, "a hand-filed draft was recorded as superseded");
+  assert.equal(ofProject(draftMod.DRAFT_CREATED_ACTION, projectId).length, 1, "the filed draft was recorded again as this project's open draft");
+  assert.equal(draftMod.openPortalDraftFor(db, projectId, "nem")?.applicationNumber, "NEM-94000");
+  const filed = ofProject("portal.existing_draft_filed", projectId);
+  assert.equal(filed.length, 1, "the filed stop was not audited");
+  assert.equal(JSON.parse(filed[0].details).applicationNumber, "NEM-94000");
+});
+
+await check("(h) MUST EXCLUDE — a recorded draft the stage does not continue keeps the draft run's gate: no recipe judged", () => {
+  const rec = { applicationNumber: "NEM-95000" };
+  const full = { accountNumber: "1234567890", meterNumber: "987654321", homeownerName: "Jo Sample", projectAddress: "1 Main St" };
+  const gaps = draftMod.nemStageDraftDecision(rec, { ...full, meterNumber: "" });
+  assert.equal(gaps.continue, null, "a draft whose continuation the project cannot validate was continued");
+  assert.equal(gaps.fallback?.applicationNumber, "NEM-95000");
+  assert.match(String(gaps.fallback?.why), /meter number/);
+  assert.equal(gaps.gateAsksRecipe, false, "the data-gaps fallback had the gate judge the recipe — more permissive than the draft run it replaced");
+  const cont = draftMod.nemStageDraftDecision(rec, full);
+  assert.equal(cont.continue, rec);
+  assert.equal(cont.fallback, null);
+  assert.equal(cont.gateAsksRecipe, false);
+  // Control: with no draft recorded, the gate judges the recipe that runs.
+  const none = draftMod.nemStageDraftDecision(null, { ...full, meterNumber: "" });
+  assert.deepEqual(none, { continue: null, fallback: null, gateAsksRecipe: true });
 });
 
 fx.stubRunner(null as never);

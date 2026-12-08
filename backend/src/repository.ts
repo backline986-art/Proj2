@@ -131,7 +131,7 @@ import { feeStopOf, paymentNeededForRun, AWAITING_PAYMENT } from "./feePause";
 import { annotateDraft, buildDraftTouch, recordDraftTouch } from "./draftLedger";
 import { logger } from "./logger";
 import { listNoticeSystemItems, listNoticeSystems } from "./noticeSystems";
-import { disarmDraftCreatingSubmit, draftContinuationGaps, draftSubmitStampForReplay, openPortalDraftFor, recordPortalDraft, supersedePortalDraft, supersededDraftNumbers, DRAFT_SUBMIT_UNEXPECTED_ACTION, type ObservedDraft } from "./portalDraft";
+import { disarmDraftCreatingSubmit, draftSubmitStampForReplay, nemStageDraftDecision, openPortalDraftFor, recordPortalDraft, supersedePortalDraft, supersededDraftNumbers, DRAFT_SUBMIT_UNEXPECTED_ACTION, type ObservedDraft } from "./portalDraft";
 import { claimSignatureRequestApproval, runningJobSignatureRequestApprovalId } from "./signatureRequestApproval";
 import { deleteProjectInfoPages, infoPageAutoPassPriorProgress, infoPageAutoPassHeldKeys, infoPageProofValuesFor, recordInfoPagePassIncidents, reserveInfoPageAutoPass, switchInfoPageAutoPassOffInProcess } from "./infoPages";
 import { infoPageAutoPassIdentityOf, isInfoPageAutoPassId } from "../../shared/src/infoPageAutoPass";
@@ -11626,11 +11626,9 @@ export async function prepareSubmission(
   // NOT continued: the run is the no-draft run, which starts a new application, and once it has
   // reached the portal the record goes to the new application (supersedePortalDraft, after the run).
   const recordedNemDraft = track === "nem" ? openPortalDraftFor(db, projectId, "nem") : null;
-  const draftGapsNow = recordedNemDraft ? draftContinuationGaps(portalProject) : [];
-  let draftFallback: { applicationNumber: string; why: string } | null = recordedNemDraft && draftGapsNow.length
-    ? { applicationNumber: recordedNemDraft.applicationNumber, why: `the project is missing ${draftGapsNow.join(", ")}, which continuing the draft needs` }
-    : null;
-  let nemDraft = draftFallback ? null : recordedNemDraft;
+  const draftDecision = nemStageDraftDecision(recordedNemDraft, portalProject);
+  let draftFallback: { applicationNumber: string; why: string } | null = draftDecision.fallback;
+  let nemDraft = draftDecision.continue;
   // The project's own replaced drafts, and the one this run will not continue: never found again by
   // the learner's look for a draft or the replay's pre-check (findSiteDraft excludeNumbers). Read by
   // reference (siteDraftParts below), so the actor's fallback further down adds to the same list.
@@ -11642,9 +11640,11 @@ export async function prepareSubmission(
   // that only made the draft, #302) — counting that as "the recipe's single terminal isFinalSubmit"
   // would let an approval reach a Submit the recipe never named. So the gate is asked with no
   // recipe, unchanged, and refuses: the resumed run stops in front of step 5's Submit for a person.
-  // (#682: a draft the actor cannot continue is decided further down; the gate stays as asked here —
-  // never recomputed upward — so that run is refused an automatic submit, never granted one.)
-  const gateRecipeId = nemDraft ? null : (recipe?.id ?? null);
+  // (#682: a recorded draft this run does NOT continue — the project lacks what its continuation
+  // validates (above), or the actor cannot drive it (further down) — is judged exactly as the draft
+  // run it replaced: the gate is asked on the RECORDED draft, never on the fallback, so that run is
+  // refused an automatic submit, never granted one. Never recomputed upward.)
+  const gateRecipeId = draftDecision.gateAsksRecipe ? (recipe?.id ?? null) : null;
   // WHERE THIS TRACK FILES, AS A NAMED PERSON VERIFIED IT (the card's "verified by a person"), read
   // for the track's own view — the issuer for a permit track; a trackless stage files as a permit.
   const filingDoor = wantsFinalSubmit ? personVerifiedFilingDoor(db, track ?? "permit", portalProject) : null;
@@ -11666,6 +11666,7 @@ export async function prepareSubmission(
     addAuditLog(db, projectId, "system", "submit gate", "portal.auto_submit_declined", {
       track: track ?? "permit", runId, approvedBy: runApproval?.approver ?? null, reasons: submitRefusals,
       ...(nemDraft ? { continuesDraft: nemDraft.applicationNumber || "(number not recorded)", recipeOnFile: recipe?.id ?? null } : {}),
+      ...(!nemDraft && recordedNemDraft ? { draftNotContinued: recordedNemDraft.applicationNumber || "(number not recorded)", recipeOnFile: recipe?.id ?? null } : {}),
     });
   } else if (resolvedAutoSubmit) {
     addAuditLog(db, projectId, "system", "submit gate", "portal.auto_submit_allowed", {
@@ -12486,8 +12487,16 @@ export async function prepareSubmission(
       // THE ADDRESS ALREADY HAD A DRAFT ON THE PORTAL (#302): the replay stopped before its first
       // step, so nothing was started and nothing in the recipe failed. One found draft is written
       // down — the next stage opens it (openPortalDraftFor) instead of replaying the start again.
-      const existingDraft = (result as { existingDraft?: { applicationNumber?: string; why?: string; ambiguous?: boolean } }).existingDraft ?? null;
-      if (existingDraft && track === "nem" && existingDraft.applicationNumber && !existingDraft.ambiguous) {
+      const existingDraft = (result as { existingDraft?: { applicationNumber?: string; why?: string; ambiguous?: boolean; filed?: boolean } }).existingDraft ?? null;
+      // THIS PROJECT'S OWN DRAFT READS FILED ON THE PORTAL (#682 review): a person submitted it by hand
+      // outside Keelix. The replay stopped before its first step; nothing is recorded as a draft and
+      // nothing is superseded (the supersession below skips any run that reported an existingDraft).
+      if (existingDraft?.filed === true) {
+        addAuditLog(db, projectId, "portal_bot", "portal staging", "portal.existing_draft_filed", {
+          track: track ?? "nem", runId, applicationNumber: String(existingDraft.applicationNumber ?? "").slice(0, 40), why: String(existingDraft.why ?? "").slice(0, 300),
+        });
+      }
+      if (existingDraft && track === "nem" && existingDraft.applicationNumber && !existingDraft.ambiguous && existingDraft.filed !== true) {
         recordPortalDraft(db, {
           projectId, track: "nem", runId, recipeId: null, source: "replay",
           draft: { applicationNumber: existingDraft.applicationNumber, nextForm: "", evidence: String(existingDraft.why ?? ""), strength: "status" },

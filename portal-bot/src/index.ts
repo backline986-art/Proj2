@@ -877,6 +877,9 @@ async function runAdapter(
       capturedRecordLink: captured?.recordLink || "",
       ...(draftReference && draftReference.link ? { draftReference } : {}),
       ...(existingDraft ? { existingDraft } : {}),
+      // #682 review: the replay stopped because this project's own draft reads FILED on the portal —
+      // the same named stop as the learner's (existing_draft_filed).
+      ...(existingDraft && (existingDraft as { filed?: unknown }).filed === true ? { stopReason: "existing_draft_filed" } : {}),
       ...(draftCreatedByReplay ? { draftCreatedByReplay } : {}),
       ...(draftSubmitUnexpected ? { draftSubmitUnexpected } : {}),
       ...(stagedReview && typeof stagedReview === "object" ? { stagedReview } : {}),

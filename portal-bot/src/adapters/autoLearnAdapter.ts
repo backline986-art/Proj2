@@ -5521,7 +5521,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     let find = findSiteDraft(await readList(), cd);
     // A recorded draft that is not on the landing page: the portal's own application list, once,
     // by read-only navigation (the link that names the list — statusFinder's LIST_LINK).
-    if (!find.found && !find.ambiguous && cd.applicationNumber) {
+    if (!find.found && !find.ambiguous && !find.filed && cd.applicationNumber) {
       const links = page.locator("a, [role='link']");
       const n: number = await links.count().catch(() => 0);
       for (let i = 0; i < Math.min(n, 80); i++) {
@@ -5759,7 +5759,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       if (this.continuedDraft) result = { ...result, continuedDraft: this.continuedDraft };
       if (this.draftNotReopened) {
         const dn = this.draftNotReopened;
-        result = { ...result, draftNotReopened: dn, message: `${result.message} A NEW APPLICATION WAS STARTED: this project's draft${dn.applicationNumber ? ` ${dn.applicationNumber}` : ""} could not be opened (${dn.why}); it may still be listed on the portal, unsubmitted.` };
+        result = { ...result, draftNotReopened: dn, message: `${result.message} A NEW APPLICATION WAS STARTED: this project's draft${dn.applicationNumber ? ` ${dn.applicationNumber}` : ""} could not be opened (${dn.why}). If it is still listed on the portal unsubmitted, a person may close it; if it was not on the list this run read, check on the portal that it was not submitted by hand before this application is.` };
       }
       if (this.signatureStep) {
         const sig = this.signatureStep;

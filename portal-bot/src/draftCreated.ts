@@ -172,7 +172,7 @@ export function chooseDraftForm(rows: ProjectFormRow[], nextForm: string): Draft
 
 export type SiteDraftFind =
   | { found: true; entry: LedgerEntry; why: string }
-  | { found: false; ambiguous: boolean; why: string; filed?: boolean };
+  | { found: false; ambiguous: boolean; why: string; filed?: boolean; filedNumber?: string };
 
 // THE STREET VOCABULARY AND THE SITE KEY live in shared/src/addressMatch.ts (pdx-address: the proof of
 // progress reads an address with the same rule); re-exported here so every importer is unchanged.
@@ -187,8 +187,10 @@ export interface SiteToMatch {
   /** Another project of this client has the same house number and street words (the backend
    *  knows): a row that names no city or ZIP can then be either house, and is never claimed. */
   siblingAtSameStreet?: boolean;
-  /** THIS PROJECT'S OWN OLD DRAFTS THAT A NEW APPLICATION REPLACED (#682, owner ruling 2026-12-07):
-   *  still listed on the portal, but no longer the track's draft. Never found, never counted. */
+  /** THIS PROJECT'S OWN DRAFTS THIS RUN WILL NOT CONTINUE (#682, owner ruling 2026-12-07): the old
+   *  ones a new application replaced, and the recorded one this run falls back from. Never FOUND as
+   *  the draft to open — but each one's row is READ first: one that reads filed stops the run
+   *  (filed), and each still counts as a record on its street line (a second application there). */
   excludeNumbers?: string[];
 }
 
@@ -201,9 +203,30 @@ const CLOSED_NOT_FILED = /\b(?:withdrawn|cancell?ed|rejected|denied)\b/i;
 /** Words of a record that WAS filed; with any of these a closed word never lifts the stop. */
 const FILED_ONLY = /(?<!\bnot\s)\b(?:submitted|under\s+review|in\s+review|approved|accepted|received|completed?|issued|active)\b/i;
 
+/** A listed record's row reads as FILED (#682): not an unsubmitted draft, carries a filed status,
+ *  and is not merely closed (withdrawn / cancelled / rejected / denied with no filed word beside it). */
+function rowReadsFiled(row: string): boolean {
+  if (readsAsUnsubmittedDraft(row) || !FILED_STATUS.test(row)) return false;
+  return !(CLOSED_NOT_FILED.test(row) && !FILED_ONLY.test(row));
+}
+
 export function findSiteDraft(entries: LedgerEntry[], site: SiteToMatch): SiteDraftFind {
+  const idOf = (e: LedgerEntry | null | undefined) => String(e?.id || "").trim().toUpperCase();
   const excluded = new Set((Array.isArray(site.excludeNumbers) ? site.excludeNumbers : []).map((n) => String(n ?? "").trim().toUpperCase()).filter(Boolean));
-  const list = (Array.isArray(entries) ? entries : []).filter((e) => !excluded.has(String(e?.id || "").trim().toUpperCase()));
+  const all = Array.isArray(entries) ? entries : [];
+  // THE PROJECT'S OWN DRAFTS THIS RUN WILL NOT CONTINUE ARE READ BEFORE THEY ARE SET ASIDE (#682
+  // review). A recorded draft a person finished and submitted by hand on the portal is a filing for
+  // this house: a new application would file it twice, so the run stops, named — whichever door
+  // (the learner's look, or the replay's pre-check) is reading the list.
+  for (const e of all) {
+    const id = idOf(e);
+    if (!id || !excluded.has(id)) continue;
+    const row = String(e.row || "");
+    if (rowReadsFiled(row)) {
+      return { found: false, ambiguous: false, filed: true, filedNumber: String(e.id || "").trim(), why: `this project's own draft ${id} reads as filed on the portal (its row says "${squash(row).slice(0, 120)}")` };
+    }
+  }
+  const list = all.filter((e) => !excluded.has(idOf(e)));
   const number = String(site.applicationNumber ?? "").trim().toUpperCase();
   if (number) {
     const hits = list.filter((e) => String(e.id || "").trim().toUpperCase() === number);
@@ -213,8 +236,8 @@ export function findSiteDraft(entries: LedgerEntry[], site: SiteToMatch): SiteDr
       if (!readsAsUnsubmittedDraft(row) && FILED_STATUS.test(row)) {
         // #682: a row that reads withdrawn / cancelled / rejected / denied (and not filed) is a closed
         // draft, not a filing — the run starts a new application. Anything else that reads filed stops.
-        const closedOnly = CLOSED_NOT_FILED.test(row) && !FILED_ONLY.test(row);
-        return { found: false, ambiguous: false, ...(closedOnly ? {} : { filed: true }), why: `the recorded draft ${number} no longer reads as an unsubmitted draft (its row says "${squash(row).slice(0, 120)}")` };
+        const filed = rowReadsFiled(row);
+        return { found: false, ambiguous: false, ...(filed ? { filed: true, filedNumber: String(hits[0].id || "").trim() } : {}), why: `the recorded draft ${number} no longer reads as an unsubmitted draft (its row says "${squash(row).slice(0, 120)}")` };
       }
       return { found: true, entry: hits[0], why: `the recorded draft ${number} is listed` };
     }
@@ -226,9 +249,11 @@ export function findSiteDraft(entries: LedgerEntry[], site: SiteToMatch): SiteDr
   // Every row on this street line (house number and street words), whatever its status or city: a
   // second record there, filed or not, is the portal's own proof that the line holds more than one
   // application, and a draft whose row names no city or ZIP could then be either one.
-  const fitted = list.map((e) => ({ e, ...rowFit(e.row || "", key) }));
+  // The project's own set-aside drafts are counted here too (#682 review): never a draft to open,
+  // but still the portal's proof that this line holds another application.
+  const fitted = all.map((e) => ({ e, ...rowFit(e.row || "", key) }));
   const onLine = fitted.filter((x) => x.why !== "another street");
-  const drafts = onLine.filter((x) => x.fit !== "other" && readsAsUnsubmittedDraft(x.e.row));
+  const drafts = onLine.filter((x) => !excluded.has(idOf(x.e)) && x.fit !== "other" && readsAsUnsubmittedDraft(x.e.row));
   if (!drafts.length) return { found: false, ambiguous: false, why: "no unsubmitted draft is listed for this street address" };
   if (drafts.length > 1) return { found: false, ambiguous: true, why: `${drafts.length} unsubmitted drafts are listed for this street address (${drafts.map((x) => where(x.e)).join(", ")}) — a person opens the right one` };
   const one = drafts[0];

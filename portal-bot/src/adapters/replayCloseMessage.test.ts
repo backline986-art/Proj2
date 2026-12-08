@@ -121,6 +121,28 @@ await check("(a2) #682 drafts that cannot be told apart, or a replaced draft, do
   return null;
 });
 
+// #682 REVIEW — THE REPLAY FALLBACK READS THE RECORDED DRAFT BEFORE STARTING A NEW APPLICATION. The draft this
+// run falls back from is in excludeNumbers; a person may have submitted it by hand outside Keelix. MUST
+// EXCLUDE: its row reads filed → the replay stops before its first step, existing_draft_filed, reported filed
+// (so the backend records nothing as a draft and supersedes nothing). MUST PASS: unsubmitted / absent → runs.
+await check("(a3) #682 review: the recorded draft a fallback replay sets aside reads filed — the replay stops, named", async () => {
+  const filed = [{ id: "NEM-90017", href: "", row: "NEM-90017 Submitted - Under Utility Review 1234 N Example St Lynden" }];
+  const a = adapterWith(fakePage(filed), { street: "1234 North Example Street", city: "Lynden", excludeNumbers: ["NEM-90017"] });
+  const opened = await a.openSubmission({} as ProjectRecord);
+  if (opened.ok) return `a hand-filed recorded draft did not stop the fallback replay: ${msgOf(opened)}`;
+  const d = opened.data as { existingDraft?: { applicationNumber?: string; filed?: boolean }; stopReason?: string } | undefined;
+  if (d?.stopReason !== "existing_draft_filed") return `stopReason=${d?.stopReason}`;
+  if (d?.existingDraft?.filed !== true || d.existingDraft.applicationNumber !== "NEM-90017") return `existingDraft=${JSON.stringify(d?.existingDraft)}`;
+  if (!/would file the house twice/.test(msgOf(opened))) return msgOf(opened).slice(0, 300);
+  const m = msgOf(await a.stopAtReview());
+  if (STAGED.test(m)) return `closed with the staged sentence: ${m.slice(0, 300)}`;
+  const still = await adapterWith(fakePage([{ ...filed[0], row: "NEM-90017 Application Draft 1234 N Example St Lynden" }]), { street: "1234 North Example Street", city: "Lynden", excludeNumbers: ["NEM-90017"] }).openSubmission({} as ProjectRecord);
+  if (!still.ok) return `an unsubmitted set-aside draft stopped the replay: ${msgOf(still)}`;
+  const gone = await adapterWith(fakePage([]), { street: "1234 North Example Street", city: "Lynden", excludeNumbers: ["NEM-90017"] }).openSubmission({} as ProjectRecord);
+  if (!gone.ok) return `a set-aside draft that is not listed stopped the replay: ${msgOf(gone)}`;
+  return null;
+});
+
 await check("(b) a run that PAUSED for a person says so, at its step, with its reason, before review", async () => {
   const a = adapterWith(fakePage());
   ended(a, { ok: false, pauseReason: "signature_no_signer", message: "Recipe step failed (fill — Signature): no authorized signer is on file for this client", data: { failedStepIndex: 2 } });

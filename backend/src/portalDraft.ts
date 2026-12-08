@@ -393,6 +393,29 @@ export function supersedePortalDraft(
 }
 
 /**
+ * THE NEM STAGE'S DRAFT DECISION, BEFORE THE ACTOR IS KNOWN (#302, #310, #682). One answer for three
+ * questions about a recorded draft:
+ *  - continue: the draft this stage continues (null when none is recorded, or the project lacks what
+ *    the continuation validates — draftContinuationGaps);
+ *  - fallback: the recorded draft this stage does NOT continue, and why (it starts a new application,
+ *    and the record goes to that one once the run has reached the portal);
+ *  - gateAsksRecipe: whether the final-submit gate may judge the NEM recipe on file. Never, while a
+ *    draft is recorded — continued OR set aside (#682 review): the fallback is judged exactly as the
+ *    draft run it replaced, so it is refused an automatic submit and never granted one. The recipe on
+ *    file was recorded through Part 1, whose flagged Submit only made the draft (#310).
+ */
+export function nemStageDraftDecision<D extends { applicationNumber: string }>(
+  recorded: D | null,
+  project: Pick<ProjectRecord, "accountNumber" | "meterNumber" | "homeownerName" | "projectAddress">,
+): { continue: D | null; fallback: { applicationNumber: string; why: string } | null; gateAsksRecipe: boolean } {
+  const gaps = recorded ? draftContinuationGaps(project) : [];
+  const fallback = recorded && gaps.length
+    ? { applicationNumber: recorded.applicationNumber, why: `the project is missing ${gaps.join(", ")}, which continuing the draft needs` }
+    : null;
+  return { continue: fallback ? null : recorded, fallback, gateAsksRecipe: !recorded };
+}
+
+/**
  * What the draft's continuation needs and the project lacks (#302). PSE's Part 2 step 1
  * "Customer Information" validates the utility account number, the existing meter's serial,
  * the customer's name as on the bill and the service address against its own records. Names

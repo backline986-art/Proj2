@@ -2266,7 +2266,19 @@ export class RecipeAdapter extends BasePortalAdapter {
       // site is written down and the next stage opens it (a draft is re-opened when it can be);
       // drafts that cannot be told apart, or that may be another job's, are never opened and no
       // longer hold the replay — it starts the application as recorded. The project's own replaced
-      // drafts (excludeNumbers) are not found at all.
+      // drafts (excludeNumbers) are not found at all — but each is READ first (#682 review): one of
+      // them that now reads FILED (a person finished it and submitted it by hand on the portal) is a
+      // filing for this house, and starting the application again would file it twice. The replay
+      // stops before its first step, exactly as the learner does (existing_draft_filed); nothing is
+      // recorded as a draft, and nothing is superseded.
+      if (!find.found && find.filed) {
+        const appNo = find.filedNumber ?? "";
+        this.replayEnd = { started: false, ok: false, pauseReason: null, stepIndex: -1, message: `this project's draft${appNo ? ` ${appNo}` : ""} reads as filed on the portal.` };
+        return fail(
+          `${this.portalName}: Stopped before starting an application: ${find.why}. This project's draft${appNo ? ` ${appNo}` : ""} reads as filed on the portal, and starting again would file the house twice — the recipe was not replayed. Record the filing on the track, or correct the recorded draft, then stage again.`,
+          { existingDraft: { applicationNumber: appNo, why: find.why, ambiguous: false, filed: true }, stopReason: "existing_draft_filed", needsHuman: true },
+        );
+      }
       if (find.found) {
         const appNo = find.entry.id;
         // #232: the closing step says the recipe never ran, never "staged to the review screen".

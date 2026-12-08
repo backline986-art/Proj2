@@ -161,6 +161,49 @@ check("#682 a recorded draft whose row reads filed is reported filed; a missing 
   assert.ok(!both.found && both.filed === true, JSON.stringify(both));
 });
 
+// #682 REVIEW — THE PROJECT'S OWN SET-ASIDE DRAFTS ARE READ BEFORE THEY ARE SET ASIDE. The recorded draft a
+// run falls back from (and every replaced one) is excludeNumbers: never found as the draft to open. But a
+// person may have finished it and submitted it by hand outside Keelix: its row then reads filed, and a new
+// application would file the house twice — reported `filed` (the learner and the replay both stop).
+// MUST EXCLUDE: an excluded row that reads filed. MUST PASS: excluded and unsubmitted / withdrawn / absent.
+check("#682 review: an excluded (set-aside) draft whose row reads filed stops the look as filed", () => {
+  const fresh = { id: "NEM-90555", href: "", row: "NEM-90555 Application Draft 1234 N Example St Lynden" };
+  const filedOld = { id: "NEM-90017", href: "", row: "NEM-90017 Submitted - Under Utility Review 1234 N Example St Lynden" };
+  const byStreet = findSiteDraft([filedOld, fresh], { street: "1234 North Example Street", city: "Lynden", excludeNumbers: ["NEM-90017"] });
+  assert.ok(!byStreet.found && byStreet.filed === true && byStreet.filedNumber === "NEM-90017", JSON.stringify(byStreet));
+  // The street path with nothing else listed (the replay's fallback pre-check, which has no number).
+  const alone = findSiteDraft([filedOld], { street: "1234 North Example Street", city: "Lynden", excludeNumbers: ["nem-90017"] });
+  assert.ok(!alone.found && alone.filed === true, JSON.stringify(alone));
+  // The learner continuing the NEW draft, while a replaced one was filed by hand: stops too.
+  const byNumber = findSiteDraft([filedOld, fresh], { applicationNumber: "NEM-90555", excludeNumbers: ["NEM-90017"] });
+  assert.ok(!byNumber.found && byNumber.filed === true, JSON.stringify(byNumber));
+  // MUST PASS: still a draft, closed without filing, or not listed — set aside, never a stop.
+  const unsubmitted = findSiteDraft([{ ...filedOld, row: "NEM-90017 Application Draft 1234 N Example St Lynden" }], { street: "1234 North Example Street", city: "Lynden", excludeNumbers: ["NEM-90017"] });
+  assert.ok(!unsubmitted.found && !unsubmitted.filed && !unsubmitted.ambiguous, JSON.stringify(unsubmitted));
+  const withdrawn = findSiteDraft([{ ...filedOld, row: "NEM-90017 Withdrawn 1234 N Example St Lynden" }], { street: "1234 North Example Street", city: "Lynden", excludeNumbers: ["NEM-90017"] });
+  assert.ok(!withdrawn.found && !withdrawn.filed, JSON.stringify(withdrawn));
+  const absent = findSiteDraft([], { street: "1234 North Example Street", city: "Lynden", excludeNumbers: ["NEM-90017"] });
+  assert.ok(!absent.found && !absent.filed, JSON.stringify(absent));
+});
+
+// #682 REVIEW — A SET-ASIDE DRAFT STILL COUNTS ON ITS STREET LINE. Excluding the project's own old row must
+// not remove the portal's evidence that the line holds more than one application: a city-less draft there
+// could be another job's (same number and street, another city, same account), and is never claimed.
+check("#682 review: an excluded row on the street line keeps a city-less draft ambiguous", () => {
+  const rows = [
+    { id: "NEM-1001", href: "", row: "NEM-1001 Application Draft 123 Main St" },
+    { id: "NEM-2002", href: "", row: "NEM-2002 Application Draft 123 Main St" },
+  ];
+  const s = { street: "123 Main St", city: "Kent", zip: "98030" };
+  const excl = findSiteDraft(rows, { ...s, excludeNumbers: ["NEM-1001"] });
+  assert.ok(!excl.found && excl.ambiguous, JSON.stringify(excl));
+  const subm = findSiteDraft([{ ...rows[0], row: "NEM-1001 Withdrawn 123 Main St" }, rows[1]], { ...s, excludeNumbers: ["NEM-1001"] });
+  assert.ok(!subm.found && subm.ambiguous, JSON.stringify(subm));
+  // A confirmed row (its city named) is still found past the excluded one.
+  const confirmed = findSiteDraft([rows[0], { ...rows[1], row: "NEM-2002 Application Draft 123 Main St Kent 98030" }], { ...s, excludeNumbers: ["NEM-1001"] });
+  assert.ok(confirmed.found && confirmed.entry.id === "NEM-2002", JSON.stringify(confirmed));
+});
+
 // THE STREET MATCH NEVER CLAIMS ANOTHER HOUSE (Helm review of PR #325, blocker). A false claim is
 // recorded for this project and the next stage fills that stranger's Part 2 with this project's data.
 const draftRow = (id: string, address: string, extra = "") => ({ id, href: `https://utility.example.test/p/${id}`, row: `${id} Application Draft Jordan Testcase ${address}${extra ? ` ${extra}` : ""}` });
