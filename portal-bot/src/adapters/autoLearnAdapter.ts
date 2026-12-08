@@ -22,7 +22,7 @@ import { applyFormatHint } from "../formatHint";
 import { scrapeReviewScreen as scrapeReviewScreenShared } from "../reviewScreenScraper";
 import { performLogin, lastRevealTrail, loginFormPresent, holdForPerson } from "./loginFlow";
 import type { LoginStatus, LoginDetail } from "./loginFlow";
-import { enterApplicationFlow, isExcludedEntryLabel, normalizeEntryLabel, chooseApplicationType, scanChoiceTiles } from "./applicationEntry";
+import { enterApplicationFlow, isExcludedEntryLabel, normalizeEntryLabel, chooseApplicationType, markSiteChrome, scanChoiceTiles } from "./applicationEntry";
 import { explainProgramChoice, explainRecordTypeChoice, jobClassOf, namesJobClassAndDiscipline, offeredLabels, programClassFit, programSelector, scanProgramGroups, type ProgramGroup, type ProgramJob, type RecordTypeChoice } from "./applicationProgram";
 import { planHiddenReveal, planLabelProxy } from "./revealHidden";
 import { describeTaggedToggle, GROUP_TOGGLE_CSS, recordTypeGroupNote, recordTypeOfCatalogButton, tagToggleByText, toggleSelectorCandidates, type GroupToggleInfo } from "./recordTypeGroup";
@@ -1269,6 +1269,20 @@ function isPanelAdvanceLabel(label: string | undefined): boolean {
  *  portalSafety factory (the information-page pass reads it too) and is re-exported here, where
  *  the smokes have always read it. */
 export const isInterstitialForwardLabel = sharedIsInterstitialForwardLabel;
+
+/** THE WAY INTO THE APPLICATION FROM A PRE-APPLICATION CHECKLIST (#681). The WHOLE label names
+ *  starting or going on to the application itself: "Continue to the Application", "Proceed to
+ *  Application", "Start Application", "Begin your application", "Start a new application ›".
+ *  Deliberately NOT a bare "Next" / "Continue": a real review page whose filing control is a plain
+ *  forward word (#346) must never read as this. Never Accela's every-step "Continue Application"
+ *  (no "to"), never anything submit-, final-submit- or pay-worded. Read only by c2k. */
+const APPLICATION_START = /^\s*(?:(?:continue|proceed|go)\s+(?:on\s+)?to\s+(?:the\s+|your\s+|an?\s+)?(?:new\s+)?|(?:start|begin)\s+(?:the\s+|your\s+|an?\s+)?(?:new\s+)?)(?:permit\s+)?application\s*[»›>→]*\s*$/i;
+export function isApplicationStartLabel(label: string | null | undefined): boolean {
+  const t = String(label ?? "").replace(/\s+/g, " ").trim();
+  if (!t || t.length > 50) return false;
+  if (SUBMIT_INTENT.test(t) || isFinalSubmitControl(t) || isPayFee(t)) return false;
+  return APPLICATION_START.test(t);
+}
 
 /** RE-ADMISSION: is this label shaped like a page's WAY FORWARD at all? Union of the
  *  advance wording and the submit wording, minus a paginator. Submits count HERE because a
@@ -9585,9 +9599,102 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         [f.label, f.selector?.name, f.selector?.text, f.selector?.shownText];
       const payOrSignatureCtl = fields.some((f) => f.fieldType === "button" && onPageControl(f)
         && faceWords(f).some((t) => isPayFee(t) || isSignatureRequestControl(t)));
-      const readOnlyMidWizard = !hasFillable && !isDashboard && (this.formPageSeen || anyFormMutationRecorded)
+      // c2k) A PRE-APPLICATION CHECKLIST IS NOT THE REVIEW SCREEN (#681). Live 2026-12-07/08: after
+      //      the property was picked, the next step was a checklist: a banner "Review the following
+      //      to find out what information will be required to complete the application", collapsible
+      //      questions, and ONE way on, "Continue to the Application". Nothing on it echoed the job.
+      //      It stopped as review on three counts, none of them the page's own: two "Submit a … Permit
+      //      Application" HELP LINKS inside the collapsed questions (off-site, new tab), the SITE
+      //      MENU's "View or Pay Fees" (on every page of the portal), and the planner saying review
+      //      (with one of the help links as its final submit). Not text narrowing: reviewSignals,
+      //      REVIEW_PAGE and every door's own reading stay as they were. A planner stop is walked past
+      //      here only when ALL hold (Helm's conditions on #681):
+      //        - the walk is past a form page, has no input on this one, and entered everything on it
+      //          itself (no opened draft, no record's signature: data this run did not make);
+      //        - no review wording outside the step bar (reviewSignals), no review URL, no terms box;
+      //        - no submit-, final-submit-, pay- or signature-request control OF THE PAGE. A LINK is
+      //          not the page's when it is a help link (another site or a new tab), unless it is pay-
+      //          or signature-worded; or the site's frame (markSiteChrome: nav / header / footer /
+      //          menus), unless it is submit-worded. A button always counts, and an element that
+      //          cannot be read counts (fail closed);
+      //        - ONE way on, worded as starting or going on to the application (isApplicationStartLabel,
+      //          never a bare Next / Continue: #346's review files with one), at most a top and a
+      //          bottom copy, enabled, not a tile, not in the frame;
+      //        - nothing this run entered is shown on the page (a summary of the job is a review);
+      //        - its way on was not clicked on this same page already (once per page, as c2i').
+      //      Then the page is the #271 pass-through: no lockdown, no final submit, the way on is the
+      //      advance. Nothing here touches the network backstop: if that click POSTs it is judged
+      //      exactly as any advance's (and an information-page hold still holds it).
+      let checklistAdvanceKey = "";
+      let checklistForward = -1;
+      if (!hasFillable && !interstitial && !entryDisclaimer && (this.formPageSeen || anyFormMutationRecorded)
+        && !this.continuedDraft && !this.signatureCheck
+        && !reviewSignals && !looksLikeReviewUrl(url) && !hasAcceptTermsCheckbox && this.page) {
+        const norm = (s: unknown): string => String(s ?? "").replace(/\s+/g, " ").trim();
+        const fxIds = fields.filter((f) => f.fieldType === "button" && f.fx && /^f\d+$/.test(f.fx.id)).map((f) => (f.fx as { id: string }).id);
+        let where: Record<string, { link: boolean; frame: boolean; away: boolean }> | null = null;
+        try {
+          await markSiteChrome(this.page);
+          where = await this.page.evaluate((ids: string[]) => {
+            const out: Record<string, { link: boolean; frame: boolean; away: boolean }> = {};
+            for (const id of ids) {
+              const el = document.querySelector(`[data-al-fx="${id}"]`);
+              if (!el) continue;
+              const a = el.closest("a[href]") as HTMLAnchorElement | null;
+              let away = false;
+              if (a) {
+                const tgt = String(a.getAttribute("target") || "").toLowerCase();
+                try { away = new URL(a.href, location.href).host !== location.host; } catch { away = false; }
+                if (tgt === "_blank") away = true;
+              }
+              out[id] = { link: !!a && !el.matches("button, input"), frame: !!el.closest("[data-al-chrome]"), away };
+            }
+            return out;
+          }, fxIds);
+        } catch { where = null; }
+        const at = (f: ExtractedField) => (where && f.fx ? where[f.fx.id] : undefined);
+        const payOrSign = (f: ExtractedField): boolean => faceWords(f).some((t) => isPayFee(t) || isSignatureRequestControl(t));
+        const submitWorded = (f: ExtractedField): boolean => SUBMIT_INTENT.test(norm(f.label)) || isFinalSubmitControl(norm(f.label));
+        const pagesOwn = (f: ExtractedField): boolean => {
+          const w = at(f);
+          if (!w || !w.link) return true;
+          if (w.away && !payOrSign(f)) return false;
+          if (w.frame && !submitWorded(f)) return false;
+          return true;
+        };
+        const own = fields.map((f, i) => ({ f, i })).filter(({ f }) => f.fieldType === "button" && onPageControl(f) && pagesOwn(f));
+        const filingShaped = own.some(({ f }) => submitWorded(f) || payOrSign(f));
+        const fwdCands = own.filter(({ f }) => isApplicationStartLabel(f.label));
+        const oneWay = fwdCands.length > 0 && fwdCands.length <= 2 && new Set(fwdCands.map(({ f }) => norm(f.label).toLowerCase())).size === 1;
+        const fwd = oneWay ? fwdCands[0] : null;
+        const fwdOk = !!fwd && !fwd.f.disabled && !fwd.f.tile && !!at(fwd.f) && !at(fwd.f)?.frame && !this.isOffLimitsButton(fwd.f);
+        // What this run typed (never a secret: infoProofValues holds none), on the steps still recorded,
+        // against the page's own visible text in full (memory only: the status reading is capped and
+        // digit-masked, so it would miss an echoed address). Unreadable = the text this loop already has.
+        let raw = "";
+        try { raw = await visibleBodyText(this.page); } catch { raw = ""; }
+        const pageWords = norm(raw || bodyText).toLowerCase();
+        const echoed = steps.some((s) => {
+          const v = norm(this.infoProofValues.get(s)).toLowerCase();
+          return v.length >= 4 && !/^(true|false|yes|no|on|off)$/.test(v) && pageWords.includes(v);
+        });
+        const key = fwd ? this.navClickKey(url, `${norm(fwd.f.label)} @ ${loopFp}`) : "";
+        const repeat = !!key && this.navClicksByPath.has(key);
+        if (fwd && !filingShaped && fwdOk && !echoed && !repeat && where) {
+          checklistForward = fwd.i;
+          checklistAdvanceKey = key;
+        }
+        if (fwd || plannerSaidReview) {
+          this.debug?.event({ type: "checklist_not_review", page: pageCount, passed: checklistForward >= 0, forward: fwd ? norm(fwd.f.label).slice(0, 40) : null,
+            filingShaped, fwdOk, echoed, repeat, readable: !!where, plannerSaidReview });
+        }
+      }
+      const readOnlyMidWizard = (!hasFillable && !isDashboard && (this.formPageSeen || anyFormMutationRecorded)
         && !reviewSignals && !looksLikeReviewUrl(url) && !strongSubmitIntentBtn && !payOrSignatureCtl
-        && !hasAcceptTermsCheckbox && !plannerSaidReview;
+        && !hasAcceptTermsCheckbox && !plannerSaidReview) || checklistForward >= 0;
+      if (checklistForward >= 0) {
+        plan = { ...plan, atReview: false, finalSubmitSelectorIndex: undefined, advanceSelectorIndex: checklistForward, navigateSelectorIndex: undefined };
+      }
       if (readOnlyMidWizard) this.debug?.event({ type: "readonly_mid_wizard_pass_through", page: pageCount });
       if (hasFillable) this.formPageSeen = true;
       const isReviewPage =
@@ -11443,6 +11550,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         // An interstitial's forward control is clicked once per page (c2i'): remembered now, as
         // the click is made, so a return to the same page stops instead of clicking it again.
         if (interstitialAdvanceKey) this.navClicksByPath.add(interstitialAdvanceKey);
+        if (checklistAdvanceKey) this.navClicksByPath.add(checklistAdvanceKey); // c2k: once per page, as c2i'
         // Record the advance click, then perform it. Its selector is checked against the element first
         // (#228) — except an interstitial's forward click, whose information-page pass (#344) judges the
         // control its recorded selector resolves and is left exactly as it was.
