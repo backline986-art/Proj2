@@ -728,17 +728,18 @@ console.log("\n[7] an NEM-stage run (continueDraft option set, no draft on the p
 }
 
 // ===========================================================================================
-// [7b] #682 — A DRAFT WAS ON RECORD BUT IS NOT ON THE PORTAL: the walk no longer stops; it starts a
-//      new application, so it resumes nothing — the interstitial is passed exactly as in [7].
+// [7b] #682, #683 — A DRAFT WAS ON RECORD (set aside: it waits on no signature) AND IS NOT ON THE
+//      PORTAL: the walk starts a new application, so it resumes nothing — the interstitial is passed
+//      exactly as in [7].
 // ===========================================================================================
-console.log("\n[7b] an NEM-stage run whose recorded draft is not on the portal (#682: a new application)");
+console.log("\n[7b] an NEM-stage run whose set-aside draft is not on the portal (#682, #683: a new application)");
 {
   const w = await runLearn("/nem", (req) => {
     const at = pathOf(req.url);
     if (at === "/nem/project") return { fills: [{ selectorIndex: idx(req, "Site Address"), value: ADDRESS }], atReview: false, advanceSelectorIndex: idx(req, "Next") };
     if (at === "/nem/review") return { fills: [], atReview: true, finalSubmitSelectorIndex: idx(req, "Submit Application") };
     return null;
-  }, { continueDraft: { applicationNumber: "NEM-99999", street: ADDRESS, city: "Springfield", zip: "62701", required: true } });
+  }, { continueDraft: { street: ADDRESS, city: "Springfield", zip: "62701", excludeNumbers: ["NEM-99999"] } });
   check("[7b] premise: the recorded draft was looked for and not found",
     w.events.some((e) => e.type === "existing_draft" && e.kind === "none"), JSON.stringify(w.events.filter((e) => e.type === "existing_draft")));
   check("[7b] the run was not stopped by it: Next is the way forward and the walk reached the form page",
