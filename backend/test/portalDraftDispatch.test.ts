@@ -208,7 +208,7 @@ await check("(h) MUST EXCLUDE — a recorded draft the stage does not continue k
   assert.equal(kept.fallback, null);
   assert.equal(kept.gateAsksRecipe, false);
   // Control: with no draft recorded, the gate judges the recipe that runs.
-  for (const sig of [false, true]) assert.deepEqual(draftMod.nemStageDraftDecision(null, sig), { continue: null, fallback: null, gateAsksRecipe: true });
+  for (const sig of [false, true]) assert.deepEqual(draftMod.nemStageDraftDecision(null, sig), { continue: null, fallback: null, gateAsksRecipe: true, keptFor: null });
 });
 
 await check("(i) a signature-held draft: only the learner resumes it; every other actor stops (never a new application)", () => {

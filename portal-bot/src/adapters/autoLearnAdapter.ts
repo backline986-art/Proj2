@@ -61,9 +61,12 @@ export interface ContinueDraft {
   /** This project's own drafts a new application replaced or this run sets aside (#682, #683): never
    *  opened, but each row is read — one that positively reads filed stops the run. */
   excludeNumbers?: string[];
-  /** A SIGNATURE-HELD draft is on record (#683 "Keep that draft"): it is opened and resumed, never
-   *  replaced; one that cannot be opened stops the run. Without it no draft is ever opened. */
+  /** A KEPT draft is on record — signature-held (#683 "Keep that draft") or a two-part portal's
+   *  stamped Part 1 draft (owner ruling 2026-12-08): it is opened and resumed, never replaced; one
+   *  that cannot be opened stops the run. Without it no draft is ever opened. */
   required?: boolean;
+  /** Why the backend keeps it (nemStageDraftDecision keptFor): only the stop's wording reads it. */
+  keptFor?: "signature" | "two_part";
   /** THE TRACK WAITS ON THE HOMEOWNER'S SIGNATURE (#310): Request Signatures was sent (an approved
    *  click, or a person confirmed they clicked it). The record page's signature status is read
    *  before anything is opened: signed, the walk continues to step 5 and stops in front of its
@@ -8932,10 +8935,16 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         }
         // A SIGNATURE-HELD DRAFT THAT COULD NOT BE OPENED (#683, owner 2026-12-08 "Keep that draft"):
         // it is resumed as before #682, never replaced — a new application would send the customer a
-        // second signature request. The run stops by name before anything is started.
+        // second signature request. The run stops by name before anything is started. The same for a
+        // two-part portal's stamped Part 1 draft (owner ruling 2026-12-08): starting again would only
+        // make a second draft.
         if (this.continueDraft.required) {
+          const no = this.continueDraft.applicationNumber ? ` (${this.continueDraft.applicationNumber})` : "";
+          const kept = this.continueDraft.keptFor === "two_part"
+            ? `This project's draft on the portal${no} was made by the portal's first part and is completed in its next part, and starting again would only make a second draft.`
+            : `This project's draft on the portal${no} waits on the customer's signature, and starting again would send the customer a second signature request.`;
           return {
-            ...fail(steps, this.portalName, `Stopped before starting an application: ${opened.why}. This project's draft on the portal${this.continueDraft.applicationNumber ? ` (${this.continueDraft.applicationNumber})` : ""} waits on the customer's signature, and starting again would send the customer a second signature request. Open the draft by hand, or correct the recorded draft, then stage again.`, null, pageCount, portalNotices),
+            ...fail(steps, this.portalName, `Stopped before starting an application: ${opened.why}. ${kept} Open the draft by hand, or correct the recorded draft, then stage again.`, null, pageCount, portalNotices),
             stopReason: "existing_draft_not_opened",
           };
         }

@@ -11624,12 +11624,16 @@ export async function prepareSubmission(
   // signature was REQUESTED, or that is SIGNED and waiting on its next part, is RESUMED as before (the
   // learner opens it, AutoLearnAdapter continueDraft) — a new application there would send the
   // customer a second signature request. "Requested" includes an approved click the status did not
-  // confirm (signature_request_unconfirmed): the request may have gone out. Then THE RECIPE ON FILE
-  // DOES NOT DRIVE THIS RUN.
+  // confirm (signature_request_unconfirmed): the request may have gone out. A SECOND EXCEPTION (owner
+  // ruling 2026-12-08, "Yeah, stuff like PSE we can keep it working"): a draft a TWO-PART portal's
+  // stamped Part 1 submit made — the record written when it was made says the recipe's server-owned
+  // draft-creating stamp made it (portalDraft stampedSubmitMadeDraft), never a portal's name — is
+  // RESUMED into its next part the same way. Then THE RECIPE ON FILE DOES NOT DRIVE THIS RUN, and the
+  // final-submit gate is still asked with no recipe (gateAsksRecipe).
   const recordedNemDraft = track === "nem" ? openPortalDraftFor(db, projectId, "nem") : null;
   const recordedSignature = recordedNemDraft ? nemSignatureState(db, projectId) : null;
   const signatureKept = nemStageIsResume(recordedSignature) || recordedSignature?.state === "signature_request_unconfirmed";
-  const draftDecision = nemStageDraftDecision(recordedNemDraft, signatureKept);
+  const draftDecision = nemStageDraftDecision(recordedNemDraft, signatureKept, recordedNemDraft?.madeByStampedSubmit === true);
   const draftFallback: { applicationNumber: string; why: string } | null = draftDecision.fallback;
   const nemDraft = draftDecision.continue;
   // The project's own replaced drafts, and the one this run sets aside: never found again by the
@@ -11945,11 +11949,12 @@ export async function prepareSubmission(
   });
   // THE DRAFT ON RECORD (nemDraft, above) is continued by the learner, only where the replay would
   // otherwise run; every other decision stands as it was.
-  // A SIGNATURE-HELD DRAFT CAN ONLY BE RESUMED BY THE LEARNER (#302, #310). With PORTAL_AUTOSEED off,
-  // or a hand-coded adapter picked for this portal, this run cannot resume it — and a new application
-  // would send the customer a second signature request (#683, "Keep that draft") — so it stops before
-  // a browser opens, as before #682. Every other recorded draft is set aside above, for every actor:
-  // the run starts a new application (#683, "Always new").
+  // A KEPT DRAFT CAN ONLY BE RESUMED BY THE LEARNER (#302, #310). With PORTAL_AUTOSEED off, or a
+  // hand-coded adapter picked for this portal, this run cannot resume it — and a new application
+  // would send the customer a second signature request (#683, "Keep that draft"), or, for a two-part
+  // portal's Part 1 draft, click Part 1 again and make a second draft that never reaches Part 2 — so
+  // it stops before a browser opens, as before #682. Every other recorded draft is set aside above,
+  // for every actor: the run starts a new application (#683, "Always new").
   let draftStop: { actor: string; why: string } | null = null;
   if (nemDraft) {
     const d = nemDraftActorDecision(channelDecision.adapterLabel, autoSeedEnabled);
@@ -12162,10 +12167,12 @@ export async function prepareSubmission(
       const msg = `${portalLabel} is paused (legal kill-switch). ${channelDecision.reason} Submit this application by hand and resume the portal once it's cleared.`;
       result = { ok: false, finalSubmitClicked: false, pauseReason: "portal_paused", message: msg, steps: [{ ok: false, message: msg }] };
     } else if (draftStop && nemDraft) {
-      // A SIGNATURE-HELD DRAFT THIS ACTOR CANNOT RESUME (#302, #310, #683 "Keep that draft").
+      // A KEPT DRAFT THIS ACTOR CANNOT RESUME (#302, #310, #683 "Keep that draft"; two-part, 2026-12-08).
       const no = nemDraft.applicationNumber;
-      const msg = `Staging stopped before opening the portal: this project's draft on the utility portal${no ? ` (${no})` : ""} waits on the customer's signature, and resuming it needs the learner, which this run cannot use (${draftStop.why}). Starting a new application would send the customer a second signature request. Turn the learner on and stage again, or complete the draft in the portal by hand and record the filing.`;
-      addAuditLog(db, projectId, "system", "submit gate", "portal.draft_continuation_unavailable", { track: "nem", runId, actor: draftStop.actor, autoSeedEnabled, applicationNumber: no });
+      const msg = draftDecision.keptFor === "two_part"
+        ? `Staging stopped before opening the portal: this project's draft on the utility portal${no ? ` (${no})` : ""} was made by the portal's first part, and the application is completed in its next part${nemDraft.nextForm ? ` ("${nemDraft.nextForm}")` : ""}. Resuming it needs the learner, which this run cannot use (${draftStop.why}). Starting a new application would only make a second draft. Turn the learner on and stage again, or complete the draft in the portal by hand and record the filing.`
+        : `Staging stopped before opening the portal: this project's draft on the utility portal${no ? ` (${no})` : ""} waits on the customer's signature, and resuming it needs the learner, which this run cannot use (${draftStop.why}). Starting a new application would send the customer a second signature request. Turn the learner on and stage again, or complete the draft in the portal by hand and record the filing.`;
+      addAuditLog(db, projectId, "system", "submit gate", "portal.draft_continuation_unavailable", { track: "nem", runId, actor: draftStop.actor, autoSeedEnabled, applicationNumber: no, keptFor: draftDecision.keptFor });
       result = { ok: false, finalSubmitClicked: false, pauseReason: null, message: msg, steps: [{ ok: false, message: msg }] };
     } else if (recipe && runActorLabel === "RecipeAdapter" && recipeTrackConflict) {
       // TRACK/HOST GATE for the REPLAY path, BOTH WAYS: a pre-fix learn mis-keyed by the KB
@@ -12517,7 +12524,9 @@ export async function prepareSubmission(
       // submission; no record number is taken from it).
       const draftByReplay = (result as { draftCreatedByReplay?: ObservedDraft }).draftCreatedByReplay ?? null;
       if (draftByReplay) {
-        recordPortalDraft(db, { projectId, track: track ?? "permit", draft: draftByReplay, runId, recipeId: null, source: "replay" });
+        // The run was handed this recipe's stamp and clicked under it: the record says the draft came
+        // from the stamped submit (stampRecipeId reads only; the heal stays off this path).
+        recordPortalDraft(db, { projectId, track: track ?? "permit", draft: draftByReplay, runId, recipeId: null, stampRecipeId: draftSubmitStamp ? recipe.id : null, source: "replay" });
         addAuditLog(db, projectId, "portal_bot", "portal staging", "portal.draft_submit_clicked", {
           track: track ?? "permit", runId, recipeId: recipe.id, label: String(draftByReplay.clickedLabel ?? "").slice(0, 80),
           applicationNumber: String(draftByReplay.applicationNumber ?? "").slice(0, 40), tenant: String(draftByReplay.tenantKey ?? "").slice(0, 200),
@@ -12705,6 +12714,7 @@ export async function prepareSubmission(
             continueDraft: siteDraftParts
               ? {
                 ...siteDraftParts, applicationNumber: nemDraft?.applicationNumber || undefined, nextForm: nemDraft?.nextForm || undefined, required: Boolean(nemDraft),
+                ...(nemDraft && draftDecision.keptFor ? { keptFor: draftDecision.keptFor } : {}),
                 ...(nemDraft && nemStageIsResume(nemSignatureState(db, projectId)) ? { awaitingSignature: true } : {}),
               }
               : undefined,
