@@ -34,7 +34,7 @@ import { LearnRunDebug } from "../learnDebug";
 import { PageCaptureLog } from "../pageCapture";
 import { armHumanCaptureOnPage } from "../humanCapture";
 import { isStartNewApplicationControl, readExistingApplicationNotice } from "../existingApplicationNotice";
-import { chooseDraftForm, findSiteDraft, isDraftFormRefusal, modificationOnOriginalNotice, readsAsUnsubmittedDraft } from "../draftCreated";
+import { chooseDraftForm, findSiteDraft, isDraftFormRefusal, modificationOnOriginalNotice, readsAsFiled, readsAsUnsubmittedDraft } from "../draftCreated";
 import { scanProjectForms, type ProjectFormRow } from "./correctionForm";
 import { readApplicationLedgerInPage, type LedgerEntry } from "./submissionLedger";
 import { LIST_LINK } from "../statusFinder";
@@ -58,10 +58,11 @@ export interface ContinueDraft {
   zip?: string;
   /** Another project of this client shares the house number and street words (backend-known). */
   siblingAtSameStreet?: boolean;
-  /** This project's own drafts a new application replaced (#682): never found again. */
+  /** This project's own drafts a new application replaced or this run sets aside (#682, #683): never
+   *  opened, but each row is read — one that positively reads filed stops the run. */
   excludeNumbers?: string[];
-  /** A draft is ON RECORD for this project. Opened when it can be; when it cannot, the walk starts a
-   *  new application (#682) — unless it reads filed, which stops the run. */
+  /** A SIGNATURE-HELD draft is on record (#683 "Keep that draft"): it is opened and resumed, never
+   *  replaced; one that cannot be opened stops the run. Without it no draft is ever opened. */
   required?: boolean;
   /** THE TRACK WAITS ON THE HOMEOWNER'S SIGNATURE (#310): Request Signatures was sent (an approved
    *  click, or a person confirmed they clicked it). The record page's signature status is read
@@ -377,11 +378,6 @@ export interface LearnResult {
   /** This walk opened the project's EXISTING draft and continued it (#302) instead of starting
    *  an application. Its steps start inside that one record, so they are not a recipe. */
   continuedDraft?: { applicationNumber: string; form: string; why: string };
-  /** A DRAFT WAS ON RECORD BUT COULD NOT BE OPENED, SO THIS WALK STARTED A NEW APPLICATION (#682,
-   *  owner ruling 2026-12-07: "it shouldn't stop a new application; if a new one is started, the draft
-   *  stuff goes to that one"). Set only once the walk stood back where it began, before its first
-   *  step of the new application. The old draft may still be listed on the portal. */
-  draftNotReopened?: { applicationNumber: string; why: string };
   /** The walk ended at a SIGNATURE-REQUEST step (#308: PSE Part 2 step 4): what it staged there
    *  (consents, eSign, Preview Document), and whether Request Signatures was left for a person
    *  (state "awaiting_signature_request", the default) or clicked in an approved run. */
@@ -3132,8 +3128,6 @@ export class AutoLearnAdapter extends BasePortalAdapter {
   private continueDraft: ContinueDraft | undefined;
   /** The existing draft this walk opened instead of starting an application (#302). */
   private continuedDraft: LearnResult["continuedDraft"];
-  /** The recorded draft this walk could NOT open, so it started a new application instead (#682). */
-  private draftNotReopened: LearnResult["draftNotReopened"];
   /** #308 — see the signatureRequestApproval option. */
   private signatureRequestApproval: SignatureRequestApproval | null;
   private runId: string;
@@ -3520,12 +3514,12 @@ export class AutoLearnAdapter extends BasePortalAdapter {
        *  stalled attempt itself). Default PLANNER_STALL_DEFAULT_MS (env AUTOLEARN_PLANNER_STALL_MS);
        *  never below stallWatchdogMs. */
       plannerStallWatchdogMs?: number;
-      /** THIS PROJECT'S EXISTING DRAFT (#302): before starting a new application, look for the
-       *  project's unsubmitted draft — by the number a run recorded, else by an unsubmitted row on
-       *  the project's street — and open the form that continues it ("Interconnection Application
-       *  - Part 2" [Begin]). `required`: a draft is on record. One that cannot be opened no longer
-       *  stops the run (#682, owner ruling 2026-12-07): the walk returns to where it began and starts
-       *  a new application (draftNotReopened). Only a draft that now reads FILED stops it. */
+      /** THIS PROJECT'S DRAFTS (#302, #682, #683). `required` (a signature-held draft on record, the
+       *  only kind the backend still resumes): before starting a new application, find it by its
+       *  number and open the form that continues it ("Interconnection Application - Part 2"
+       *  [Begin]); one that cannot be opened stops the run. Otherwise nothing is opened: the look
+       *  only reads the project's set-aside drafts (excludeNumbers) — one that POSITIVELY reads
+       *  FILED stops the run — and the walk starts a new application. */
       continueDraft?: ContinueDraft;
       /** A NAMED PERSON'S APPROVAL OF THIS RUN'S SIGNATURE REQUEST (#308), and the run's id. With
        *  neither, the walk stops in front of Request Signatures; with both, signatureRequestGate
@@ -5503,12 +5497,14 @@ export class AutoLearnAdapter extends BasePortalAdapter {
    * OPEN THIS PROJECT'S EXISTING DRAFT AND THE FORM THAT CONTINUES IT (#302). Clicks only two
    * things, both chosen by what they say: the draft's own record link (the number on the account's
    * list, exact text) and its next form's own row control (chooseDraftForm — by name, never a
-   * cancellation, never a "View" receipt). Every uncertain outcome is "none" (nothing listed for
-   * this project) or "refused" (something is there and cannot be chosen safely) — either way the
-   * walk returns to where it stood and starts a NEW application (#682, owner ruling 2026-12-07: an
-   * old draft never stops a run) — or "filed" (the draft now reads as filed: the walk stops, named,
-   * because a new application would file the house twice). Nothing is recorded as a recipe step —
-   * these clicks belong to one house's record.
+   * cancellation, never a "View" receipt). ONLY A REQUIRED DRAFT IS OPENED (#683, owner ruling
+   * 2026-12-08 "Always new"; "Keep that draft"): the backend requires one only when it waits on the
+   * customer's signature. Without one the look only READS the list — the project's own set-aside
+   * drafts — and never clicks a record: "filed" when one of them POSITIVELY reads filed (the walk
+   * stops, named: a new application would file the house twice), else "none" (the walk starts a new
+   * application). For a required draft, every uncertain outcome is "none" (nothing listed for this
+   * project) or "refused" (something is there and cannot be chosen safely). Nothing is recorded as a
+   * recipe step — these clicks belong to one house's record.
    */
   private async openExistingDraft(cd: ContinueDraft): Promise<
     | { kind: "opened"; applicationNumber: string; form: string; why: string }
@@ -5522,7 +5518,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     let find = findSiteDraft(await readList(), cd);
     // A recorded draft that is not on the landing page: the portal's own application list, once,
     // by read-only navigation (the link that names the list — statusFinder's LIST_LINK).
-    if (!find.found && !find.ambiguous && !find.filed && cd.applicationNumber) {
+    if (!find.found && !find.ambiguous && !find.filed && (cd.applicationNumber || (cd.excludeNumbers?.length ?? 0) > 0)) {
       const links = page.locator("a, [role='link']");
       const n: number = await links.count().catch(() => 0);
       for (let i = 0; i < Math.min(n, 80); i++) {
@@ -5540,6 +5536,8 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     // A recorded draft whose own row now reads FILED is never "nothing to continue, start again"
     // (#682): a second application for a filed house is a duplicate filing. The run stops, named.
     if (!find.found) return find.filed ? { kind: "filed", why: find.why, applicationNumber: find.filedNumber } : { kind: find.ambiguous ? "refused" : "none", why: find.why };
+    // #683: a draft that is not required (not signature-held) is never opened — left on the portal.
+    if (!cd.required) return { kind: "none", why: `an unsubmitted draft (${find.entry.id}) is listed for this street; every run starts a new application, so it is left on the portal untouched` };
     const appNo = find.entry.id;
     // The record's own link: exact text first, so NEM-4413 can never open NEM-44131.
     const linkish = this.page!.locator("a, [role='link']").filter({ hasText: appNo });
@@ -5561,8 +5559,13 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     if (!recordText.includes(appNo)) return { kind: "refused", why: `the page the draft's link opened does not mention ${appNo}` };
     // A record that no longer reads as an unsubmitted draft was completed (by hand, or by another
     // run): there is nothing to continue, and the forms it offers now belong to a filed application.
-    // (#682: "filed", a stop — never a fallback to a new application for a house already filed.)
-    if (!readsAsUnsubmittedDraft(recordText)) return { kind: "filed", applicationNumber: appNo, why: `the record ${appNo} does not read as an unsubmitted draft any more — nothing to continue` };
+    // (#682: "filed", a stop — never a new application for a house already filed — only on a POSITIVE
+    // filed read; other wording is "refused".)
+    if (!readsAsUnsubmittedDraft(recordText)) {
+      return readsAsFiled(recordText)
+        ? { kind: "filed", applicationNumber: appNo, why: `the record ${appNo} does not read as an unsubmitted draft any more — it reads as filed` }
+        : { kind: "refused", why: `the record ${appNo} does not read as an unsubmitted draft any more, and its status is not one Keelix knows` };
+    }
     // THE HOMEOWNER'S SIGNATURE, READ ON THE RECORD PAGE BEFORE ANY FORM IS OPENED (#310). Every
     // signature status the page shows, never the application's own; signed only on a positive read
     // of every one (signatureCompletion). Never requested: the walk goes on and stages the signature
@@ -5758,10 +5761,6 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       // held back (a section may render incomplete). The learner cannot tell how the page was
       // reached, so the advice is the portal's own navigation, never a reload.
       if (this.continuedDraft) result = { ...result, continuedDraft: this.continuedDraft };
-      if (this.draftNotReopened) {
-        const dn = this.draftNotReopened;
-        result = { ...result, draftNotReopened: dn, message: `${result.message} A NEW APPLICATION WAS STARTED: this project's draft${dn.applicationNumber ? ` ${dn.applicationNumber}` : ""} could not be opened (${dn.why}). If it is still listed on the portal unsubmitted, a person may close it; if it was not on the list this run read, check on the portal that it was not submitted by hand before this application is.` };
-      }
       if (this.signatureStep) {
         const sig = this.signatureStep;
         result = { ...result, signatureStep: sig, message: `${result.message} SIGNATURE STEP: ${sig.why}.` };
@@ -8931,13 +8930,19 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             stopReason: "existing_draft_filed",
           };
         }
-        // NOT OPENED ("none" or "refused"): AN OLD DRAFT NEVER STOPS A RUN (#682, owner ruling
-        // 2026-12-07). The walk goes back to the page it stood on before the look (the reads above
-        // may have followed the list link, the record link or a form row) and starts a NEW
-        // application through the normal entry path. A draft that names another job was never
-        // opened (findSiteDraft refuses it), and is not opened now either.
-        const cdNow = this.continueDraft;
-        const hadRecord = Boolean(cdNow.applicationNumber || cdNow.required || cdNow.awaitingSignature);
+        // A SIGNATURE-HELD DRAFT THAT COULD NOT BE OPENED (#683, owner 2026-12-08 "Keep that draft"):
+        // it is resumed as before #682, never replaced — a new application would send the customer a
+        // second signature request. The run stops by name before anything is started.
+        if (this.continueDraft.required) {
+          return {
+            ...fail(steps, this.portalName, `Stopped before starting an application: ${opened.why}. This project's draft on the portal${this.continueDraft.applicationNumber ? ` (${this.continueDraft.applicationNumber})` : ""} waits on the customer's signature, and starting again would send the customer a second signature request. Open the draft by hand, or correct the recorded draft, then stage again.`, null, pageCount, portalNotices),
+            stopReason: "existing_draft_not_opened",
+          };
+        }
+        // NOT A SIGNATURE-HELD DRAFT: EVERY RUN STARTS A NEW APPLICATION (#682, #683 owner ruling
+        // 2026-12-08 "Always new"). The look opened nothing; when it followed the list link to read
+        // the project's set-aside drafts, the walk goes back to the page it stood on before the look
+        // and starts a NEW application through the normal entry path.
         const nowUrl = String(this.page.url?.() ?? "");
         const nowFp = await this.pageFingerprint();
         if (nowUrl !== draftLookUrl || nowFp !== draftLookFp) {
@@ -8950,13 +8955,12 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           if (!back || placeOf(landed) !== placeOf(draftLookUrl)) {
             this.debug?.event({ type: "existing_draft_return_failed", page: pageCount, at: landed.slice(0, 200) });
             return {
-              ...fail(steps, this.portalName, `Stopped before starting an application: this project's draft${cdNow.applicationNumber ? ` ${cdNow.applicationNumber}` : ""} could not be opened (${opened.why}), and the walk could not get back to where it began to start a new one. Stage again.`, null, pageCount, portalNotices),
+              ...fail(steps, this.portalName, `Stopped before starting an application: after reading the portal's application list (${opened.why}), the walk could not get back to where it began to start a new one. Stage again.`, null, pageCount, portalNotices),
               stopReason: "existing_draft_return_failed",
             };
           }
         }
-        if (hadRecord) this.draftNotReopened = { applicationNumber: cdNow.applicationNumber ?? "", why: opened.why };
-        this.debug?.event({ type: "existing_draft_new_application", page: pageCount, kind: opened.kind, hadRecord });
+        this.debug?.event({ type: "existing_draft_new_application", page: pageCount, kind: opened.kind });
         if (nowUrl !== draftLookUrl || nowFp !== draftLookFp) continue;
       }
 

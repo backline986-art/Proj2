@@ -1,5 +1,5 @@
-// A TWO-PART PORTAL'S DRAFT IS CONTINUED WHEN IT CAN BE (#302), A NEW APPLICATION IS STARTED WHEN IT
-// CANNOT (#682), A FILED ONE STOPS THE RUN, AND PART 2'S SUBMIT STILL STOPS FOR REVIEW.
+// EVERY RUN STARTS A NEW APPLICATION (#682, #683) EXCEPT A SIGNATURE-HELD DRAFT, WHICH IS RESUMED
+// (#302, #683 "Keep that draft"); A FILED ONE STOPS THE RUN, AND PART 2'S SUBMIT STILL STOPS FOR REVIEW.
 //
 // PSE's PowerClerk tenant: Part 1's Submit makes a draft ("Your draft application NEM-… has been
 // created. Please continue to Interconnection Application - Part 2 …"); the filing is at the end
@@ -8,8 +8,8 @@
 //   (1) THE DRAFT PAGE IS NOT A FILING. RecipeAdapter.captureSubmissionConfirmation on the real
 //       DOM of the draft-created page reports draftCreated (number + next form) and NO record
 //       number — the draft's NEM number is not a filing's.
-//   (2) THE LEARNER OPENS THE EXISTING DRAFT. Given continueDraft (the project's street, no
-//       recorded number — the live project's case), it finds the unsubmitted row on that street in
+//   (2) THE LEARNER OPENS A REQUIRED (SIGNATURE-HELD) DRAFT. Given continueDraft required (the
+//       project's street, no recorded number), it finds the unsubmitted row on that street in
 //       the application list (never the other address's approved record), opens it, picks
 //       "Interconnection Application - Part 2" [Begin] (never the Cancellation Form beside it,
 //       never Part 1's [View] receipt), and never touches "Start a New Application".
@@ -17,13 +17,10 @@
 //       review with Part 2's Submit recorded as the one final step but NOT clicked: 0 POSTs.
 //   (4) PSE's red "file as a modification on the original record" notice is a review note in the
 //       hand-off, not a stop.
-//   (5) AN OLD DRAFT NEVER STOPS A RUN (#682, owner ruling 2026-12-07): a REQUIRED draft that is not
-//       on the list no longer stops the run — it starts a NEW application ("Start a New
-//       Application", Part 1 to its review, 0 POSTs) and says so (draftNotReopened). No other
-//       address's record is opened on the way.
-//   (5b) A recorded draft that IS listed but cannot be continued (its record offers no Part 2): the
-//       walk had followed the record link, so it goes back to where it began and starts a new
-//       application there — never the Cancellation Form.
+//   (5) MUST EXCLUDE (#683 "Keep that draft") — a REQUIRED (signature-held) draft that is not on the
+//       list is never replaced: the run stops by name (existing_draft_not_opened), no new application.
+//   (5b) MUST EXCLUDE — a required draft that IS listed but cannot be continued (its record offers no
+//       Part 2): stops by name; never the Cancellation Form, never a new application.
 //   (6) MUST EXCLUDE — A RECORDED DRAFT THAT WAS FILED SINCE is not continued and NOT replaced: the
 //       list row (stale, no status) is found by number, but the record page reads Submitted, so its
 //       "Modification Request [Begin]" is never opened, no new application is started, and the run
@@ -31,6 +28,12 @@
 //   (7) MUST EXCLUDE — A DRAFT THAT MAY BE ANOTHER JOB'S is never opened: this client has a sibling
 //       project on the street line and the draft's row names no city, so it is not claimed; the run
 //       starts a new application instead (#682), and that draft's record is never requested.
+//   (8) MUST PASS (#683 "Always new") — a NOT-required look with this project's unsubmitted draft
+//       listed on its street (the case the learner used to open): its record is never requested, never
+//       continued; the run starts a new application and stages it to review, 0 POSTs.
+//   (9) MUST EXCLUDE — a set-aside draft whose list row POSITIVELY reads filed ("Approved"): the run
+//       stops by name (existing_draft_filed), no new application. (9b) MUST PASS — a set-aside draft
+//       whose row carries no status Keelix knows (blank): unknown is never filed; a new application.
 //
 // Run: npx tsx portal-bot/src/adapters/draftContinue.dom.smoke.ts
 import "../smokeArtifactDirs";
@@ -202,7 +205,7 @@ try {
     await ctx.close().catch(() => null);
   }
 
-  // (5) a required draft that is not on the list: NOT a stop (#682) — a new application is started.
+  // (5) a required (signature-held) draft that is not on the list: a stop by name, nothing started.
   {
     const { ctx, page } = await newPage();
     await page.goto(`${base}/home`);
@@ -216,17 +219,15 @@ try {
     let r: Awaited<ReturnType<AutoLearnAdapter["learn"]>> | null = null;
     try { r = await adapter.learn({ portalUrl: `${base}/home` } as never, { ...PROJECT, projectAddress: "55 Nowhere Ave, Lynden, WA" } as never); }
     catch { /* reported below */ }
-    const detail = `ok=${r?.ok} stop=${r?.stopReason} reached=${r?.reachedReview} notReopened=${JSON.stringify(r?.draftNotReopened)} hits=[${hits.join(",")}] ${String(r?.message ?? "").slice(0, 300)}`;
-    check("(5) a required draft that is not listed does NOT stop the run: a new application is started and staged to its review",
-      r?.stopReason !== "existing_draft_not_opened" && hits.includes("/new") && hits.includes("/p1/2") && r?.reachedReview === true && !r?.continuedDraft, detail);
-    check("(5) ...and says so: draftNotReopened names why, the message says a new application was started",
-      Boolean(r?.draftNotReopened?.why) && /A NEW APPLICATION WAS STARTED/.test(String(r?.message ?? "")), detail);
-    check("(5) ...no other address's record opened, the submit never clicked (0 POSTs)",
-      !hits.some((h) => h.startsWith("/rec/")) && !hits.includes("/cancel") && posts.length === 0, detail);
+    const detail = `ok=${r?.ok} stop=${r?.stopReason} reached=${r?.reachedReview} hits=[${hits.join(",")}] ${String(r?.message ?? "").slice(0, 300)}`;
+    check("(5) a required (signature-held) draft that is not listed stops the run by name and starts no application",
+      r?.ok === false && r?.stopReason === "existing_draft_not_opened" && /second signature request/.test(String(r?.message ?? "")) && !hits.includes("/new") && posts.length === 0, detail);
+    check("(5) ...no other address's record opened",
+      !hits.some((h) => h.startsWith("/rec/")) && !hits.includes("/cancel"), detail);
     await ctx.close().catch(() => null);
   }
 
-  // (5b) a recorded draft that is listed but offers no continuing form: back to the start, a new application.
+  // (5b) a required draft that is listed but offers no continuing form: a stop by name, nothing started.
   {
     const { ctx, page } = await newPage();
     await page.goto(`${base}/home`);
@@ -240,17 +241,10 @@ try {
     let r: Awaited<ReturnType<AutoLearnAdapter["learn"]>> | null = null;
     try { r = await adapter.learn({ portalUrl: `${base}/home` } as never, { ...PROJECT, projectAddress: "5 Elm Ct, Lynden, WA" } as never); }
     catch { /* reported below */ }
-    const detail = `ok=${r?.ok} stop=${r?.stopReason} reached=${r?.reachedReview} notReopened=${JSON.stringify(r?.draftNotReopened)} hits=[${hits.join(",")}] ${String(r?.message ?? "").slice(0, 300)}`;
-    const recAt = hits.indexOf("/rec/60001");
-    const homeAgain = hits.indexOf("/home", recAt + 1);
-    check("(5b) premise: the recorded draft's record was opened (and offers no Part 2)", recAt >= 0, detail);
-    check("(5b) the walk went back to where it began and started a new application from there",
-      homeAgain > recAt && hits.indexOf("/new", homeAgain) > homeAgain && r?.reachedReview === true, detail);
-    check("(5b) draftNotReopened names the recorded draft; never the Cancellation Form; 0 POSTs",
-      r?.draftNotReopened?.applicationNumber === "NEM-60001" && !hits.includes("/cancel") && posts.length === 0, detail);
-    const firstStep = (r?.steps ?? [])[0];
-    check("(5b) the record's clicks are not recipe steps: nothing recorded names NEM-60001",
-      !(r?.steps ?? []).some((s) => /60001/.test(JSON.stringify(s))) && Boolean(firstStep), `${detail} steps=${JSON.stringify(r?.steps ?? []).slice(0, 400)}`);
+    const detail = `ok=${r?.ok} stop=${r?.stopReason} reached=${r?.reachedReview} hits=[${hits.join(",")}] ${String(r?.message ?? "").slice(0, 300)}`;
+    check("(5b) premise: the recorded draft's record was opened (and offers no Part 2)", hits.includes("/rec/60001"), detail);
+    check("(5b) a required draft that cannot be continued stops by name: never the Cancellation Form, never a new application, 0 POSTs",
+      r?.ok === false && r?.stopReason === "existing_draft_not_opened" && !hits.includes("/cancel") && !hits.includes("/new") && posts.length === 0, detail);
     await ctx.close().catch(() => null);
   }
 
@@ -269,7 +263,7 @@ try {
     try { r = await adapter.learn({ portalUrl: `${base}/home` } as never, { ...PROJECT, projectAddress: "9 Pine Ln, Lynden, WA" } as never); }
     catch { /* reported below */ }
     check("(6) a recorded draft whose record now reads filed STOPS by name: no Modification Request, no new application",
-      r?.ok === false && r?.stopReason === "existing_draft_filed" && /does not read as an unsubmitted draft/.test(String(r?.message ?? "")) && !r?.draftNotReopened
+      r?.ok === false && r?.stopReason === "existing_draft_filed" && /does not read as an unsubmitted draft/.test(String(r?.message ?? ""))
         && !hits.includes("/mod") && !hits.includes("/new") && posts.length === 0,
       `ok=${r?.ok} stop=${r?.stopReason} hits=[${hits.join(",")}] ${String(r?.message ?? "").slice(0, 300)}`);
     await ctx.close().catch(() => null);
@@ -296,6 +290,39 @@ try {
     check("(7) ...and the run is not stopped by it: a new application is started and staged to review, 0 POSTs",
       hits.includes("/new") && r?.reachedReview === true && posts.length === 0, detail);
     await ctx.close().catch(() => null);
+  }
+
+  // (8), (9), (9b) NOT-required looks (#683 "Always new"): nothing is opened; only a positively filed
+  // set-aside row stops the run.
+  const notRequired = async (cd: Record<string, unknown>, projectAddress: string) => {
+    const { ctx, page } = await newPage();
+    await page.goto(`${base}/home`);
+    hits.length = 0; posts.length = 0;
+    const adapter = new AutoLearnAdapter("Smoke PowerClerk", planner, { maxPages: 8, continueDraft: cd as never });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (adapter as any).page = page;
+    let r: Awaited<ReturnType<AutoLearnAdapter["learn"]>> | null = null;
+    try { r = await adapter.learn({ portalUrl: `${base}/home` } as never, { ...PROJECT, projectAddress } as never); }
+    catch { /* reported below */ }
+    await ctx.close().catch(() => null);
+    return { r, detail: `ok=${r?.ok} stop=${r?.stopReason} reached=${r?.reachedReview} continued=${JSON.stringify(r?.continuedDraft)} hits=[${hits.join(",")}] posts=${posts.length} ${String(r?.message ?? "").slice(0, 300)}` };
+  };
+  {
+    const { r, detail } = await notRequired({ street: PROJECT.projectAddress, city: "Lynden", zip: "98264" }, PROJECT.projectAddress);
+    check("(8) this project's unsubmitted draft listed on its street is never opened or continued",
+      !hits.includes("/rec/90017") && !hits.some((h) => h.startsWith("/p2/")) && !r?.continuedDraft, detail);
+    check("(8) ...the run starts a new application and stages it to review, 0 POSTs",
+      r?.stopReason !== "existing_draft_not_opened" && hits.includes("/new") && r?.reachedReview === true && posts.length === 0, detail);
+  }
+  {
+    const { r, detail } = await notRequired({ street: "77 Other Rd, Lynden, WA", city: "Lynden", excludeNumbers: ["NEM-80001"] }, "77 Other Rd, Lynden, WA");
+    check("(9) a set-aside draft whose row reads Approved stops the run by name: no new application, 0 POSTs",
+      r?.ok === false && r?.stopReason === "existing_draft_filed" && !hits.includes("/new") && !hits.includes("/rec/80001") && posts.length === 0, detail);
+  }
+  {
+    const { r, detail } = await notRequired({ street: "9 Pine Ln, Lynden, WA", city: "Lynden", excludeNumbers: ["NEM-70001"] }, "9 Pine Ln, Lynden, WA");
+    check("(9b) a set-aside draft whose row carries no known status is not filed: a new application, its record never opened",
+      r?.stopReason !== "existing_draft_filed" && hits.includes("/new") && r?.reachedReview === true && !hits.includes("/rec/70001") && posts.length === 0, detail);
   }
 } finally {
   await browser.close().catch(() => null);

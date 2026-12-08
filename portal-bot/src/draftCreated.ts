@@ -196,19 +196,22 @@ export interface SiteToMatch {
 
 /** A listed record's own status words, when it carries any that are not a draft's ("Not Submitted"
  *  is a draft's). */
-const FILED_STATUS = /(?<!\bnot\s)(?<!\bnot\s\s)\b(?:submitted|under\s+review|in\s+review|approved|accepted|received|completed?|withdrawn|cancell?ed|closed|rejected|denied|issued|active)\b/i;
+const FILED_STATUS = /(?<!\bnot\s)(?<!\bnot\s\s)\b(?:submitted|under\s+review|in\s+review|utility\s+review|permission\s+to\s+operate|pending\s+interconnection\s+approval|approved|accepted|received|completed?|withdrawn|cancell?ed|closed|rejected|denied|issued|active)\b/i;
 
-/** Words of a record that was closed without being filed (#682). */
-const CLOSED_NOT_FILED = /\b(?:withdrawn|cancell?ed|rejected|denied)\b/i;
-/** Words of a record that WAS filed; with any of these a closed word never lifts the stop. */
-const FILED_ONLY = /(?<!\bnot\s)\b(?:submitted|under\s+review|in\s+review|approved|accepted|received|completed?|issued|active)\b/i;
+/** Words of a record that WAS filed (#682, #683): the known filed words, and the clearly
+ *  post-submission wording utilities show ("Under Utility Review", "Permission to Operate",
+ *  "Pending Interconnection Approval", "Approved"). A closed word (withdrawn / cancelled / rejected /
+ *  denied / closed) is not one of them: alone, the record was closed, not filed. */
+const FILED_ONLY = /(?<!\bnot\s)(?<!\bnot\s\s)\b(?:submitted|under\s+review|in\s+review|utility\s+review|permission\s+to\s+operate|pending\s+interconnection\s+approval|approved|accepted|received|completed?|issued|active)\b/i;
 
-/** A listed record's row reads as FILED (#682): not an unsubmitted draft, carries a filed status,
- *  and is not merely closed (withdrawn / cancelled / rejected / denied with no filed word beside it). */
-function rowReadsFiled(row: string): boolean {
-  if (readsAsUnsubmittedDraft(row) || !FILED_STATUS.test(row)) return false;
-  return !(CLOSED_NOT_FILED.test(row) && !FILED_ONLY.test(row));
+/** A record's own text (a list row, a record page) POSITIVELY reads as FILED (#682, #683): it is not
+ *  an unsubmitted draft and it carries a filed word. Unknown wording, closed-only wording, or nothing
+ *  read is never filed: the run then starts a new application. */
+export function readsAsFiled(text: string | null | undefined): boolean {
+  const row = squash(String(text ?? ""));
+  return !readsAsUnsubmittedDraft(row) && FILED_ONLY.test(row);
 }
+const rowReadsFiled = readsAsFiled;
 
 export function findSiteDraft(entries: LedgerEntry[], site: SiteToMatch): SiteDraftFind {
   const idOf = (e: LedgerEntry | null | undefined) => String(e?.id || "").trim().toUpperCase();

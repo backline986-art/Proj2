@@ -393,48 +393,45 @@ export function supersedePortalDraft(
 }
 
 /**
- * THE NEM STAGE'S DRAFT DECISION, BEFORE THE ACTOR IS KNOWN (#302, #310, #682). One answer for three
- * questions about a recorded draft:
- *  - continue: the draft this stage continues (null when none is recorded, or the project lacks what
- *    the continuation validates — draftContinuationGaps);
- *  - fallback: the recorded draft this stage does NOT continue, and why (it starts a new application,
- *    and the record goes to that one once the run has reached the portal);
+ * THE NEM STAGE'S DRAFT DECISION, BEFORE THE ACTOR IS KNOWN (#302, #310, #682, #683). One answer for
+ * three questions about a recorded draft:
+ *  - continue: the draft this stage RESUMES — only one that waits on the customer's signature
+ *    (`signatureKept`: a signature was requested on it, or it is signed and waiting on its next part;
+ *    owner, 2026-12-08 01:50Z, "Keep that draft"). Null otherwise;
+ *  - fallback: the recorded draft this stage does NOT continue, and why. Every other recorded draft
+ *    (owner ruling 2026-12-08 on #683, "Always new"): the run starts a NEW application, the old draft
+ *    is left untouched on the portal, and the record goes to the new application once the run has
+ *    reached the portal;
  *  - gateAsksRecipe: whether the final-submit gate may judge the NEM recipe on file. Never, while a
- *    draft is recorded — continued OR set aside (#682 review): the fallback is judged exactly as the
+ *    draft is recorded — resumed OR set aside (#682 review): the fallback is judged exactly as the
  *    draft run it replaced, so it is refused an automatic submit and never granted one. The recipe on
  *    file was recorded through Part 1, whose flagged Submit only made the draft (#310).
  */
 export function nemStageDraftDecision<D extends { applicationNumber: string }>(
   recorded: D | null,
-  project: Pick<ProjectRecord, "accountNumber" | "meterNumber" | "homeownerName" | "projectAddress">,
+  signatureKept: boolean,
 ): { continue: D | null; fallback: { applicationNumber: string; why: string } | null; gateAsksRecipe: boolean } {
-  const gaps = recorded ? draftContinuationGaps(project) : [];
-  const fallback = recorded && gaps.length
-    ? { applicationNumber: recorded.applicationNumber, why: `the project is missing ${gaps.join(", ")}, which continuing the draft needs` }
+  const fallback = recorded && !signatureKept
+    ? { applicationNumber: recorded.applicationNumber, why: "every run starts a new application (owner ruling 2026-12-08, #683); the earlier draft is left on the portal untouched" }
     : null;
   return { continue: fallback ? null : recorded, fallback, gateAsksRecipe: !recorded };
 }
 
 /**
- * WHO DRIVES A NEM STAGE WITH A DRAFT ON RECORD, ONCE THE ACTOR IS KNOWN (#302, #682 + its review).
- * Only the learner continues a draft. The recipe replay cannot, so the stage falls back to a new
- * application — and the replay's pre-check READS the recorded draft's row on the account's list
- * first (a draft a person submitted by hand stops it, existing_draft_filed). The hand-coded adapters
- * (PowerClerkAdapter, OregonEPermittingAdapter) read no list at all: they could neither continue the
- * draft nor learn whether it was filed by hand since, so they never start a new application for it —
- * the stage stops before a browser opens, named. Any other actor (the learner) continues it.
+ * WHO RESUMES A SIGNATURE-HELD DRAFT, ONCE THE ACTOR IS KNOWN (#302, #310, #683). Asked only for a
+ * draft the stage keeps (nemStageDraftDecision `continue`). Only the learner resumes a draft. Any
+ * other actor (the recipe replay with PORTAL_AUTOSEED off, a hand-coded adapter) cannot — and a new
+ * application there would send the customer a second signature request and abandon a signed record,
+ * so the stage stops before a browser opens, named, exactly as it did before #682. A draft that is
+ * NOT signature-held never reaches this question: every actor starts a new application for it.
  * `actor` is the channel's own label (before the learner stands in for a replay).
  */
 export function nemDraftActorDecision(actor: string, autoSeedEnabled: boolean):
   | { kind: "continue" }
-  | { kind: "fallback"; why: string }
   | { kind: "stop"; actor: string; why: string } {
   const draftActor = autoSeedEnabled && actor === "RecipeAdapter" ? "AutoLearnAdapter" : actor;
-  if (draftActor === "RecipeAdapter") {
-    return { kind: "fallback", why: autoSeedEnabled ? `${draftActor} is the actor for this portal, and only the learner continues a draft` : "PORTAL_AUTOSEED is off on this server, and only the learner continues a draft" };
-  }
-  if (draftActor === "PowerClerkAdapter" || draftActor === "OregonEPermittingAdapter") {
-    return { kind: "stop", actor: draftActor, why: `${draftActor} is the actor for this portal: it cannot continue the draft, and it reads no application list, so it cannot tell whether the draft was submitted by hand since` };
+  if (draftActor === "RecipeAdapter" || draftActor === "PowerClerkAdapter" || draftActor === "OregonEPermittingAdapter") {
+    return { kind: "stop", actor: draftActor, why: autoSeedEnabled ? `${draftActor} is the actor for this portal` : "PORTAL_AUTOSEED is off on this server" };
   }
   return { kind: "continue" };
 }

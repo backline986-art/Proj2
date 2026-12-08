@@ -2249,10 +2249,8 @@ export class RecipeAdapter extends BasePortalAdapter {
   // (navigation, fills, AND uploads interleaved exactly as recorded) inside
   // fillApplication, so multi-page portals stay in the right order.
   async openSubmission(_project: ProjectRecord): Promise<PortalStepResult> {
-    // THE ADDRESS ALREADY HAS A DRAFT ON THIS ACCOUNT (#302). Read-only: the list the sign-in
-    // landed on is read, nothing is clicked. A draft found here is reported (existingDraft) for the
-    // backend to record, so the next stage opens THAT draft's next form instead of replaying an
-    // application start that would mint a second number for the same house.
+    // THE PROJECT'S OWN SET-ASIDE DRAFTS (#682, #683). Read-only: the list the sign-in landed on is
+    // read, nothing is clicked. Only a set-aside draft that reads FILED stops the replay (below).
     // The same read is the BEFORE of a person's filing in this window (#400): the row that is new
     // on the page they are left on is the application they filed.
     if (this.page && typeof this.page.evaluate === "function") {
@@ -2262,33 +2260,23 @@ export class RecipeAdapter extends BasePortalAdapter {
     // The project's own set-aside drafts are read even when the project has no street to match by
     // (#682 review): findSiteDraft reads their rows before anything else.
     const setAside = Array.isArray(this.options.siteDraft?.excludeNumbers) && this.options.siteDraft!.excludeNumbers!.length > 0;
-    if ((street || setAside) && this.ledgerBefore) {
+    if (setAside && this.ledgerBefore) {
       const entries = this.ledgerBefore;
       const find = findSiteDraft(entries, { ...this.options.siteDraft, street });
-      // #682 (owner ruling 2026-12-07): an old draft never stops a run. ONE draft found for this
-      // site is written down and the next stage opens it (a draft is re-opened when it can be);
-      // drafts that cannot be told apart, or that may be another job's, are never opened and no
-      // longer hold the replay — it starts the application as recorded. The project's own replaced
-      // drafts (excludeNumbers) are not found at all — but each is READ first (#682 review): one of
-      // them that now reads FILED (a person finished it and submitted it by hand on the portal) is a
-      // filing for this house, and starting the application again would file it twice. The replay
-      // stops before its first step, exactly as the learner does (existing_draft_filed); nothing is
-      // recorded as a draft, and nothing is superseded.
+      // EVERY RUN STARTS A NEW APPLICATION (#682, #683 owner ruling 2026-12-08 "Always new"): the
+      // replay never looks for, reopens or waits on an earlier draft — one listed for this street is
+      // left on the portal untouched and the recipe starts the application as recorded. The project's
+      // own set-aside drafts (excludeNumbers) are READ first (#682 review): one whose row POSITIVELY
+      // reads FILED (a person finished it and submitted it by hand on the portal) is a filing for this
+      // house, and starting the application again would file it twice. The replay stops before its
+      // first step, exactly as the learner does (existing_draft_filed); nothing is recorded as a draft,
+      // and nothing is superseded. Unknown wording, or a list that could not be read: it runs.
       if (!find.found && find.filed) {
         const appNo = find.filedNumber ?? "";
         this.replayEnd = { started: false, ok: false, pauseReason: null, stepIndex: -1, message: `this project's draft${appNo ? ` ${appNo}` : ""} reads as filed on the portal.` };
         return fail(
           `${this.portalName}: Stopped before starting an application: ${find.why}. This project's draft${appNo ? ` ${appNo}` : ""} reads as filed on the portal, and starting again would file the house twice — the recipe was not replayed. Record the filing on the track, or correct the recorded draft, then stage again.`,
           { existingDraft: { applicationNumber: appNo, why: find.why, ambiguous: false, filed: true }, stopReason: "existing_draft_filed", needsHuman: true },
-        );
-      }
-      if (find.found) {
-        const appNo = find.entry.id;
-        // #232: the closing step says the recipe never ran, never "staged to the review screen".
-        this.replayEnd = { started: false, ok: false, pauseReason: null, stepIndex: -1, message: `this address already has an unsubmitted draft on the portal (${appNo}).` };
-        return fail(
-          `${this.portalName}: this address already has an unsubmitted draft on the portal (${appNo}) — the recipe was not replayed, so no second application was started. Stage again: the next run opens that draft and continues it.`,
-          { existingDraft: { applicationNumber: appNo, why: find.why, ambiguous: false }, needsHuman: false },
         );
       }
     }

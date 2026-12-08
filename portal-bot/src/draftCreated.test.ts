@@ -8,7 +8,7 @@
 // Run: tsx portal-bot/src/draftCreated.test.ts
 import assert from "node:assert/strict";
 import {
-  chooseDraftForm, findSiteDraft, isDraftFormRefusal, modificationOnOriginalNotice, readDraftCreated, readsAsUnsubmittedDraft,
+  chooseDraftForm, findSiteDraft, isDraftFormRefusal, modificationOnOriginalNotice, readDraftCreated, readsAsFiled, readsAsUnsubmittedDraft,
 } from "./draftCreated";
 import type { ProjectFormRow } from "./adapters/correctionForm";
 
@@ -202,6 +202,32 @@ check("#682 review: an excluded row on the street line keeps a city-less draft a
   // A confirmed row (its city named) is still found past the excluded one.
   const confirmed = findSiteDraft([rows[0], { ...rows[1], row: "NEM-2002 Application Draft 123 Main St Kent 98030" }], { ...s, excludeNumbers: ["NEM-1001"] });
   assert.ok(confirmed.found && confirmed.entry.id === "NEM-2002", JSON.stringify(confirmed));
+});
+
+// #683 (owner, 2026-12-08) — ONLY A POSITIVE FILED READ STOPS A RUN. A set-aside draft whose row carries a
+// known filed word, or clearly post-submission utility wording, reads filed (the run stops: a new application
+// would file the house twice). Unknown wording, a closed-only word, or nothing read is never filed: the run
+// starts a new application.
+check("#683 a set-aside row reads filed only on a positive filed word; unknown wording starts new", () => {
+  const filedWords = [
+    "Under Utility Review", "Utility Review", "Permission to Operate", "Pending Interconnection Approval",
+    "Approved", "Submitted", "In Review", "Received",
+  ];
+  for (const w of filedWords) {
+    assert.equal(readsAsFiled(`NEM-70010 ${w} 9 Pine Ln`), true, `"${w}" did not read filed`);
+    const r = findSiteDraft([{ id: "NEM-70010", href: "", row: `NEM-70010 ${w} 9 Pine Ln` }], { street: "9 Pine Ln", excludeNumbers: ["NEM-70010"] });
+    assert.ok(!r.found && r.filed === true, `${w}: ${JSON.stringify(r)}`);
+  }
+  const notFiled = ["", "Pending", "On Hold", "Closed", "Withdrawn", "Cancelled", "Application Draft", "Status: Draft", "Not Submitted", "Unknown status"];
+  for (const w of notFiled) {
+    assert.equal(readsAsFiled(`NEM-70011 ${w} 9 Pine Ln`), false, `"${w}" read filed`);
+    const r = findSiteDraft([{ id: "NEM-70011", href: "", row: `NEM-70011 ${w} 9 Pine Ln` }], { street: "9 Pine Ln", excludeNumbers: ["NEM-70011"] });
+    assert.ok(!r.found && !r.filed, `${w || "(blank)"}: ${JSON.stringify(r)}`);
+  }
+  // A list that could not be read (nothing on it) is never filed.
+  assert.equal(readsAsFiled(""), false);
+  const none = findSiteDraft([], { excludeNumbers: ["NEM-70011"] });
+  assert.ok(!none.found && !none.filed, JSON.stringify(none));
 });
 
 // THE STREET MATCH NEVER CLAIMS ANOTHER HOUSE (Helm review of PR #325, blocker). A false claim is

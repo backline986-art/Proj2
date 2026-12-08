@@ -4,8 +4,9 @@
 // Browser-free (a fake page, as replayStopControl.test.ts does). The DOM smoke
 // replayCloseAndBound.dom.smoke.ts drives the plain STOPPED ending through the real runner; these are
 // the endings a fixture cannot reach without a live filing, a signer gap or an existing draft:
-//   (a) an existing draft stops the run before it starts (openSubmission's site-draft read, #302):
-//       "the recipe was NOT replayed — …", nothing staged, nothing submitted;
+//   (a) #683 ("Always new"): an unsubmitted draft listed for this street no longer stops the replay;
+//       a set-aside draft that reads FILED does (a3): "the recipe was NOT replayed — …", nothing
+//       staged, nothing submitted;
 //   (b) a run that PAUSED for a person: "PAUSED for a person at step N of M", the step's reason;
 //   (c) a run that got to its review marker and then failed: no "before reaching the review screen";
 //   (d) a filing or draft-creating submit was attempted: never "Nothing was submitted" — the person
@@ -91,14 +92,14 @@ function ended(a: InstanceType<typeof RecipeAdapter>, r: { ok: boolean; message:
 const STAGED = /staged .* to the review screen\. Verify|Human review required|click submit manually/i;
 const msgOf = (r: { message?: unknown }): string => String(r.message ?? "");
 
-await check("(a) an existing draft stops the run before it starts: the close says NOT replayed, nothing staged or submitted", async () => {
+// #683 (owner ruling 2026-12-08, "Always new"): every run starts a new application. An unsubmitted
+// draft listed for this street is left on the portal: the replay runs, and nothing is reported as a
+// draft for the next stage to open.
+await check("(a) #683 an unsubmitted draft listed for this street does not stop the replay, and is not reported", async () => {
   const ledger = [{ id: "NEM-90017", href: "https://portal.example.test/p/1", row: "NEM-90017 Application Draft Jordan Testcase 1234 N Example St Lynden" }];
-  const a = adapterWith(fakePage(ledger), { street: "1234 North Example Street" });
-  const opened = await a.openSubmission({} as ProjectRecord);
-  if (opened.ok) return `openSubmission did not stop on the draft: ${msgOf(opened)}`;
-  const m = msgOf(await a.stopAtReview());
-  if (STAGED.test(m)) return `closed with the staged sentence: ${m.slice(0, 300)}`;
-  if (!/: the recipe was NOT replayed — this address already has an unsubmitted draft on the portal \(NEM-90017\)\. Nothing was staged at the review screen and nothing was submitted\. AUTOMATION HAS STOPPED\.$/.test(m)) return m.slice(0, 300);
+  const opened = await adapterWith(fakePage(ledger), { street: "1234 North Example Street" }).openSubmission({} as ProjectRecord);
+  if (!opened.ok) return `an unsubmitted draft on the street stopped the replay: ${msgOf(opened)}`;
+  if ((opened.data as { existingDraft?: unknown } | undefined)?.existingDraft) return "the draft was reported for the next stage to open";
   return null;
 });
 
@@ -136,6 +137,7 @@ await check("(a3) #682 review: the recorded draft a fallback replay sets aside r
   if (!/would file the house twice/.test(msgOf(opened))) return msgOf(opened).slice(0, 300);
   const m = msgOf(await a.stopAtReview());
   if (STAGED.test(m)) return `closed with the staged sentence: ${m.slice(0, 300)}`;
+  if (!/the recipe was NOT replayed/.test(m) || !/nothing was submitted/i.test(m)) return `the close does not say NOT replayed / nothing submitted: ${m.slice(0, 300)}`;
   // A project with no street to match by (the service address is one of the data gaps a fallback is
   // for) still has its set-aside draft read.
   const noStreet = await adapterWith(fakePage(filed), { street: "", excludeNumbers: ["NEM-90017"] }).openSubmission({} as ProjectRecord);

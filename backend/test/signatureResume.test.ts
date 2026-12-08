@@ -14,12 +14,14 @@
 //       the Submit → awaiting_human_submit; signed short of it → ready_to_submit; not signed or
 //       unreadable → awaiting_customer_signature; never requested → the re-staged signature step's
 //       own state. finalSubmitClicked is false on every one.
-//   (d) THE GATE, UNCHANGED, JUDGES THE RECIPE THAT RUNS: a project with a draft on record has its stage
-//       continue that draft, so the NEM recipe on file (recorded through Part 1, whose Submit is its one
-//       valid terminal isFinalSubmit click) never counts — with an approval of this run and
-//       PORTAL_ALLOW_FINAL_SUBMIT=1, the gate refuses (the same project without a draft is allowed:
-//       the setup is otherwise clean). With the learner off the draft cannot be continued, so (#682)
-//       the stage runs a NEW application by replay — still refused at the gate, never armed to submit.
+//   (d) THE GATE, UNCHANGED, JUDGES THE RECIPE THAT RUNS: a project with a draft on record never has the
+//       NEM recipe on file (recorded through Part 1, whose Submit is its one valid terminal isFinalSubmit
+//       click) counted — with an approval of this run and PORTAL_ALLOW_FINAL_SUBMIT=1, the gate refuses
+//       (the same project without a draft is allowed: the setup is otherwise clean). A plain draft is
+//       not continued (#683 "Always new"): the stage runs a NEW application by replay — still refused at
+//       the gate, never armed to submit; a person submits. (d2) A SIGNATURE-HELD draft (#683 "Keep that
+//       draft") is continued: with the learner off it cannot be, so the stage stops before a browser
+//       opens (no new application, no second signature request), and the gate refused it as well.
 //   (e) Without the approval, or without PORTAL_ALLOW_FINAL_SUBMIT=1, the resume is refused at the gate.
 //   (f) A burned approval (spent by a run a gate refused) refuses the next run.
 //   (g) The next-step answer names the signature wait and never asks for a submit.
@@ -186,15 +188,41 @@ await check("(d) a draft on record: the Part 1 recipe's terminal Submit never co
     const d = declined(projectId);
     assert.equal(d.length, 1);
     assert.ok(d[0].reasons.some((r: string) => /no recorded recipe drives this run/.test(r)), JSON.stringify(d[0].reasons));
-    assert.equal(d[0].continuesDraft, "NEM-90017");
+    assert.equal(d[0].draftNotContinued, "NEM-90017");
+    assert.equal(d[0].continuesDraft, undefined, "a plain draft was continued (#683: every run starts a new application)");
     assert.equal(d[0].approvedBy, "Pat Approver");
-    // #682: the learner is off, so the draft cannot be continued — the stage no longer stops for it:
-    // the replay runs a NEW application. The gate was asked as for the draft and refused, so that
-    // run is never armed to click a submit (stops at review for a person).
+    // #683: a plain draft is never continued — the replay runs a NEW application. The gate was asked
+    // as for the draft and refused, so that run is never armed to click a submit (a person submits).
     assert.equal(runnerCalls, 1, "the replay did not run: an old draft stopped the stage");
     const opts = (lastOptions ?? {}) as { autoSubmit?: unknown; allowFinalSubmit?: unknown };
     assert.equal(opts.autoSubmit, false, `the new application's replay was armed to submit: ${JSON.stringify(opts).slice(0, 200)}`);
     assert.notEqual(opts.allowFinalSubmit, true);
+  } finally {
+    delete process.env.PORTAL_ALLOW_FINAL_SUBMIT;
+  }
+});
+
+await check("(d2) a SIGNATURE-HELD draft is kept: with the learner off the stage stops before a browser opens, and the gate refused it", async () => {
+  process.env.PORTAL_AUTOSEED = "0";
+  process.env.PORTAL_ALLOW_FINAL_SUBMIT = "1";
+  try {
+    for (const state of ["awaiting_customer_signature", "ready_to_submit", "signature_request_unconfirmed"]) {
+      const projectId = newJob();
+      await runWithReviewState(projectId, state);
+      recordDraft(projectId);
+      const a = repo.createRunApproval(db, { projectId, track: "nem", approver: "Pat Approver" });
+      runnerCalls = 0;
+      await repo.prepareSubmission(db, projectId, "nem", true, false, a.id);
+      assert.equal(runnerCalls, 0, `${state}: a new application was started over a signature-held draft`);
+      assert.equal(fx.audits("portal.draft_continuation_unavailable").filter((x) => x.project_id === projectId).length, 1, `${state}: the stop was not audited`);
+      assert.equal(fx.audits("portal.draft_not_continued").filter((x) => x.project_id === projectId).length, 0, `${state}: the signature-held draft was set aside`);
+      assert.equal(draftMod.openPortalDraftFor(db, projectId, "nem")?.applicationNumber, "NEM-90017", `${state}: the signature-held draft's record moved`);
+      assert.match(String(fx.latestRun(projectId)?.result_json ?? ""), /second signature request/);
+      const d = declined(projectId);
+      assert.equal(d.length, 1);
+      assert.equal(d[0].continuesDraft, "NEM-90017");
+      assert.equal(allowed(projectId).length, 0);
+    }
   } finally {
     delete process.env.PORTAL_ALLOW_FINAL_SUBMIT;
   }
