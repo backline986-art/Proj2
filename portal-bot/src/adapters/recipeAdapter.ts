@@ -1,3 +1,5 @@
+import { claimUploadName, type UploadNameRules } from "../../../shared/src/uploadNaming";
+import type { UploadNaming } from "./uploadPayload";
 import fs from "fs";
 import path from "path";
 import type { PortalRecipe, ProjectRecord, RecipeSelector, RecipeStep, StagedReviewCapture } from "../../../shared/src/types";
@@ -1939,6 +1941,25 @@ export class RecipeAdapter extends BasePortalAdapter {
   private uploadsSettledUpTo = 0;
   /** D7: the name the portal's reviewer sees for an owed document's upload (by docType). */
   private uploadNames = new Map<string, string>();
+  /** #680: this run's upload names by file (distinct per run) and the files whose rename was reported. */
+  private uploadNameClaims = new Map<string, string>();
+  private uploadRenamesReported = new Set<string>();
+  private sentUploadNames = new Map<string, string>();
+  /** The agency's file-name rules for one upload: the run's claim keeps names distinct; a rename is
+   *  reported once per file, with the agency sentence(s) it came from. No rules: names unchanged. */
+  private uploadNamingFor(docType: string | undefined, filePath: string): UploadNaming {
+    const rules = this.options.uploadNameRules ?? null;
+    if (!rules) return {};
+    return {
+      rules, docType,
+      claim: (n) => claimUploadName(this.uploadNameClaims, filePath, n, rules),
+      onRenamed: (from, to) => {
+        if (this.uploadRenamesReported.has(filePath)) return;
+        this.uploadRenamesReported.add(filePath);
+        try { this.options.onUploadRenamed?.({ docType: docType ?? "", from, to, sources: rules.sources }); } catch { /* a report never stops the run */ }
+      },
+    };
+  }
   /** D7: owed documents already tried this run (one row per document, never twice). */
   private owedAttempted = new Set<string>();
   /** Doc types this run actually handed to a file control (recorded uploads and owed ones). */
@@ -2098,6 +2119,11 @@ export class RecipeAdapter extends BasePortalAdapter {
     private options: {
       autoSubmit?: boolean;
       beforeUpload?: (docType: string, file: string) => void;
+      /** The issuing agency's own file-name rules, read from its saved filing rules
+       *  (shared/src/uploadNaming.ts). Absent: names are unchanged. */
+      uploadNameRules?: UploadNameRules | null;
+      /** Told once per file the agency's rules renamed: old name, new name, the agency sentences. */
+      onUploadRenamed?: (r: { docType: string; from: string; to: string; sources: Array<{ sourceUrl: string; quote: string }> }) => void;
       /** A named person's approval of ONE run. Absent/null → the final submit is never clicked.
        *  There is no standing per-recipe arm. */
       runApproval?: RunApproval | null;
@@ -7464,7 +7490,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       if (!loc) continue;
       // The SAME payload the recorded upload step presents — never the raw stored path, whose
       // basename carries the on-disk UUID prefix into what the portal reviewer sees.
-      const payload = this.stageUpload(uploadPayloadFor(file, pdf));
+      const payload = this.stageUpload(uploadPayloadFor(file, pdf, undefined, this.uploadNamingFor(hit.docType, file)));
       this.options.beforeUpload?.(hit.docType, file);
       await this.noteUnrecordedWriteAt("data", `upload: ${label}`, loc);
       // A REFUSED ATTACH IS REPORTED, NEVER SWALLOWED. This was `.catch(() => false)` and a
@@ -9353,7 +9379,10 @@ export class RecipeAdapter extends BasePortalAdapter {
           ? await imageToPdfBytes(filePath).catch(() => null)
           : null;
         // The SAME payload builder the unrecorded-upload sweep uses (uploadPayload.ts).
-        const file = this.stageUpload(uploadPayloadFor(filePath, pdfBuf, step.docType ? this.uploadNames.get(step.docType) : undefined));
+        const file = this.stageUpload(uploadPayloadFor(filePath, pdfBuf, step.docType ? this.uploadNames.get(step.docType) : undefined, this.uploadNamingFor(step.docType, filePath)));
+        // #680: the name this file was REALLY sent under (its wrapped-PDF form included), for the owed
+        // path's "is it on the portal's list" checks.
+        this.sentUploadNames.set(filePath, typeof file === "string" ? path.basename(file) : file.name);
         // Custom Browse/Upload widgets tag their controls with data-al-upl at record time;
         // that attribute is gone on a fresh page, so re-tag before resolving the selector.
         //
@@ -9792,8 +9821,14 @@ export class RecipeAdapter extends BasePortalAdapter {
         }
       }
       this.uploadNames.set(o.docType, label);
-      const fileName = (() => { const p = uploadPayloadFor(filePath, null, label); removeUploadStaging(p.tempDir); return typeof p.file === "string" ? path.basename(p.file) : p.file.name; })();
-      if (await this.pageListsFile(fileName)) {
+      const nameOf = (pdfForm: boolean) => { const p = uploadPayloadFor(filePath, pdfForm ? Buffer.alloc(0) : null, label, this.uploadNamingFor(o.docType, filePath)); removeUploadStaging(p.tempDir); return typeof p.file === "string" ? path.basename(p.file) : p.file.name; };
+      // #680: the file may go up as itself or wrapped as a PDF (the slot decides at the attach): either
+      // form already on the list is this document.
+      let fileName = nameOf(false);
+      const pdfFormName = nameOf(true);
+      const listedAs = (await this.pageListsFile(fileName)) ? fileName : pdfFormName !== fileName && (await this.pageListsFile(pdfFormName)) ? pdfFormName : "";
+      if (listedAs) fileName = listedAs;
+      if (listedAs) {
         this.attachmentLedger.push({ docType: o.docType, label, status: "already listed", detail: `"${fileName}" is already on the portal's list` });
         this.agingNotes.push(`owed document already listed on the portal: ${label} ("${fileName}") — not attached twice`);
         continue;
@@ -9802,6 +9837,8 @@ export class RecipeAdapter extends BasePortalAdapter {
       await this.noteUnrecordedWrite("data", `owed document: ${label}`);
       const uploaded = await this.executeStep({ ...row.upload, docType: o.docType, note: `upload ${o.docType}: ${slotLabel}` }, false).catch(() => false);
       if (!uploaded) { fail("the page's file control did not take it"); continue; }
+      // The name the attach really sent (its PDF form when the slot wrapped it) is the one the list must show.
+      fileName = this.sentUploadNames.get(filePath) ?? fileName;
       // THE ROW IS NOW ON THE PAGE, UNSAVED. Anything that stops here leaves it pending, and the NEXT
       // document's Save would commit it under that document's Description and Type — so a failure from
       // here on stops the whole pass, and every owed document still to go is named.

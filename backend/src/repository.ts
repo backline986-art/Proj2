@@ -1,3 +1,4 @@
+import { uploadNameRulesFrom } from "../../shared/src/uploadNaming";
 import type {
   ApplicationDocumentPackage,
   ApprovalAcknowledgements,
@@ -104,7 +105,7 @@ import { planDocumentUploaded, shippedPlanSet, planSetTextForProject, planSetUnr
 import { activeStructuralLetterConfirmation, structuralLetterState } from "./structuralLetter";
 import { statePermitRulesFor } from "./stateRules";
 import type { DesignTextSource } from "./designCriteria";
-import { citedNonPortalChannelFor, describeCited, filingChannelStopSentence, lookedUpRecordType, issuingAgencyFor, permitAnswerForTrack, stateRulesFor, isStatewidePortalUrl, permitProcessKey, projectForTrack, refuseTrackIssuerValue, trackIssuer } from "./permitProcess";
+import { citedNonPortalChannelFor, isVerifiedPermitProcess, permitProcessFor, describeCited, filingChannelStopSentence, lookedUpRecordType, issuingAgencyFor, permitAnswerForTrack, stateRulesFor, isStatewidePortalUrl, permitProcessKey, projectForTrack, refuseTrackIssuerValue, trackIssuer } from "./permitProcess";
 import { statewideDecisionFor, statewideUrlRefusal } from "./statewideEvidence";
 import { RESEARCH_UNCONFIRMED_REASON, researchNamedPlatform, researchSaysPortalUnconfirmed, researchWithFittedUrl } from "./researchedPortalUrl";
 import { bindRecipeForReplay, describeReplayBinding } from "./recipeReplayBinding";
@@ -135,7 +136,8 @@ import { disarmDraftCreatingSubmit, draftContinuationGaps, draftSubmitStampForRe
 import { claimSignatureRequestApproval, runningJobSignatureRequestApprovalId } from "./signatureRequestApproval";
 import { deleteProjectInfoPages, infoPageAutoPassPriorProgress, infoPageAutoPassHeldKeys, infoPageProofValuesFor, recordInfoPagePassIncidents, reserveInfoPageAutoPass, switchInfoPageAutoPassOffInProcess } from "./infoPages";
 import { infoPageAutoPassIdentityOf, isInfoPageAutoPassId } from "../../shared/src/infoPageAutoPass";
-import { personVerifiedAuthorityHosts } from "./officialAuthorityHosts";
+import { officialAuthorityHosts, personVerifiedAuthorityHosts } from "./officialAuthorityHosts";
+import { withHonouredFactTiers } from "./lookupFactTiers";
 import type { ReplayInfoPageAuto } from "../../portal-bot/src/adapters/recipeAdapter";
 import { nemSignatureState, nemStageIsResume } from "./signatureTrack";
 import { siteKey } from "../../portal-bot/src/draftCreated";
@@ -11828,6 +11830,30 @@ export async function prepareSubmission(
     // THE DOCUMENTS THIS FILING OWES beyond the plan set (docs plan D7) - permit tracks only.
     // A trackless (legacy) stage still gets the list (skeptic eb36a8f MF2) - only the NEM track owes none.
     owedAttachments: track === "nem" ? [] : owedAttachmentsFor(db, detail.project, docsByType),
+    // THE ISSUING AGENCY'S OWN FILE-NAME RULES (city how-to pages, follow-up to #677): read from the
+    // file-naming sentences its saved lookup row quotes (this track's issuer: a county issuing the
+    // electrical permit has its own). Permit tracks only; none saved = names unchanged.
+    // SAFETY-CRITICAL (#679): only a sentence that landed OFFICIAL (re-checked against today's hosts,
+    // withHonouredFactTiers) or one on a PERSON-VERIFIED row renames anything; a seeded one changes nothing.
+    uploadNameRules: track === "nem" ? null : (() => {
+      try {
+        const issuer = projectForTrack(detail.project, track ?? undefined);
+        const row = permitProcessFor(issuer);
+        if (!row) return null;
+        const honoured = withHonouredFactTiers(row, officialAuthorityHosts(db, String(issuer.state ?? ""), String(issuer.ahj ?? "")));
+        return uploadNameRulesFrom(honoured?.filingRules, { rowVerified: isVerifiedPermitProcess(row) });
+      } catch { return null; }
+    })(),
+    // Every file the agency's rules renamed is on the job's record: old name, new name, and the agency
+    // sentence and page it came from — so the person at review sees why the portal shows that name.
+    onUploadRenamed: (r: { docType: string; from: string; to: string; sources: Array<{ sourceUrl: string; quote: string }> }) => {
+      try {
+        addAuditLog(db, projectId, "portal_bot", "upload naming", "portal.upload_renamed", {
+          track: track ?? "permit", runId, docType: r.docType, from: r.from.slice(0, 200), to: r.to.slice(0, 200),
+          rules: r.sources.slice(0, 4).map((x) => ({ sourceUrl: x.sourceUrl, quote: x.quote.slice(0, 300) })),
+        });
+      } catch { /* the record never stops the run */ }
+    },
     // Operator-delegated submit for the HAND-CODED adapters: the same decision. With no recipe
     // (the hand-coded and self-seed paths) the decision refuses, so this is false there.
     allowFinalSubmit: allowFinalSubmit === true && resolvedAutoSubmit,
