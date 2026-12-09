@@ -36,9 +36,12 @@
 // ---------------------------------------------------------------------------
 import type {
   CodeEdition,
+  CodeFamily,
   CodeReference,
   FireAccessFacts,
+  JurisdictionCodeProfile,
   JurisdictionCriterionKey,
+  PolicyFindingFacts,
   JurisdictionDesignCriteria,
   ProjectRecord,
   ReviewerFinding,
@@ -61,7 +64,7 @@ import { COVERAGE_LIMIT_PCT, COVERAGE_LIMIT_SPRINKLERED_PCT, describePolicy, pol
 import { makeRuleBasis, weakestRuleBasis } from "../../shared/src/ruleBasis";
 import type { ReviewerRuleBasis } from "../../shared/src/types";
 import { notCheckedRecord, passRecord } from "./checkRecords";
-import { codeFamilyOf, editionsInEffect, type EditionsInEffect } from "./codeFamilies";
+import { codeFamilyOf, editionsInEffect, modelBaseOf, type EditionsInEffect } from "./codeFamilies";
 
 export interface DesignTextSource {
   label: string;
@@ -1825,13 +1828,117 @@ export function extractAttachmentSpacings(text: string): StatedAttachmentSpacing
     if (!labels.length) continue;
     const last = labels[labels.length - 1];
     if (FRAMING_WORD.test(window.slice((last.index ?? 0) + last[0].length))) continue;
-    if (s.inches < 6 || s.inches > 96) continue;
     // From the attachment word to the end of the value, nothing either side: on a roof plan the
     // next characters are the title block (the homeowner's name and address).
     const from = Math.max(0, s.at - 60) + (last.index ?? 0);
+    // A PAIRED ROOF-PLANE SCHEDULE (#493), shaped like "RAFTER SPACING (ATTACHMENT SPACING) | #2 ...
+    // 2"X6" 16" OC (64")". The o.c. value under that header is the FRAMING spacing; the attachment
+    // spacing is the bracketed value right after it. Read as it stood, the schedule said the
+    // attachments sat at the framing's number, which hid the wider field spacing from every
+    // comparison. Take the bracketed value, or nothing when the row gives none.
+    if (PAIRED_FRAMING_HEADER.test(src.slice(Math.max(0, from - 40), from))) {
+      const paired = PAIRED_ATTACHMENT_VALUE.exec(src.slice(s.end, s.end + 24));
+      const ft = paired?.[1] ? toNumber(paired[1]) : null;
+      const inch = paired?.[2] ? toNumber(paired[2]) : null;
+      const inches = ft != null ? ft * 12 + (inch ?? 0) : inch;
+      if (paired && inches != null && inches >= 6 && inches <= 96) {
+        out.push({ at: s.at, inches: Math.round(inches * 100) / 100, excerpt: flat(src.slice(from, s.end + paired[0].length)).slice(0, 120) });
+      }
+      continue;
+    }
+    if (s.inches < 6 || s.inches > 96) continue;
     out.push({ at: s.at, inches: Math.round(s.inches * 100) / 100, excerpt: flat(src.slice(from, s.end)).slice(0, 120) });
   }
   return out;
+}
+
+/** "RAFTERS SPACING (" / "TRUSS SIZE & SPACING (" right before an "ATTACHMENT SPACING)" label: a
+ *  schedule column pairing the framing spacing with the attachment spacing in brackets. */
+const PAIRED_FRAMING_HEADER = /\b(?:rafters?|truss(?:es)?|joists?|framing)\s+(?:size\s*(?:&|and|\/)\s*)?spacing\s*\(\s*$/i;
+/** The bracketed attachment value right after the framing value: ` (48")`, ` (4'-0")`, ` (48 IN)`. */
+const PAIRED_ATTACHMENT_VALUE = /^\s*\(\s*(?:(\d+(?:\.\d+)?)\s*(?:'|’|ft\.?)\s*-?\s*)?(?:(\d+(?:\.\d+)?)\s*(?:"|”|in\.?|inch(?:es)?))?\s*(?:o\.?\s*c\.?)?\s*\)/i;
+
+/** One attachment spacing read off the package, with what KIND of statement it is (#493). */
+export interface ClassifiedAttachmentSpacing extends StatedAttachmentSpacing {
+  /** "limit": a maximum the text sets ("NO GREATER THAN 24 IN.", "MAXIMUM ATTACHMENT SPACING 39
+   *  IN"); "stated": the spacing the design uses ("ATTACHMENTS AT 4'-0\" O.C."). */
+  role: "limit" | "stated";
+  /** The statement is tied to a roof zone or edge distance ("WITHIN 3 FT OF A ROOF EDGE", "ZONE 3",
+   *  "CORNER"), so it is not the field spacing and is compared with nothing here. */
+  zoned: boolean;
+}
+
+/** A word that makes a spacing a MAXIMUM rather than the spacing used. */
+const LIMIT_WORDS = /\b(?:max(?:imum)?\.?|allowable|no\s+greater\s+than|not\s+(?:to\s+)?exceed(?:ing)?|shall\s+not\s+exceed|not\s+more\s+than|no\s+more\s+than|up\s+to|limit(?:ed)?\s+to)\b/i;
+/** A roof-zone or edge-distance qualifier anywhere in the statement's clause. */
+const ZONE_WORDS = /\b(?:within\s+\d|edges?|corners?|eaves?|ridges?|hips?|rakes?|valleys?|perimeter|zones?\s*(?:2|3)|zone\s*(?:2|3)[a-z]?|end\s+zones?|overhangs?|cantilever)\b/i;
+/** "MAXIMUM ATTACHMENT SPACING: 39 IN", "ALLOWABLE MOUNT SPACING 17\" TO 39\"", "MAX. ANCHOR SPACING =
+ *  3'-3\"": a limit with no "o.c." after it (an engineering letter's wording). A range keeps its upper
+ *  end, which is the limit. */
+const LIMIT_NO_OC = /\b(?:max(?:imum)?\.?|allowable)\s+(?:roof\s+)?(?:attachment|mount(?:ing)?|anchor|stand-?off|support|l-?foot)\s+spacing\s*(?:is|of|=|:|-)?\s*(?:\d+(?:\.\d+)?\s*(?:"|”|in\b\.?|inch(?:es)?)?\s*(?:-|–|to)\s*)?(?:(\d+(?:\.\d+)?)\s*(?:'|’|ft\b\.?)\s*-?\s*)?(?:(\d+(?:\.\d+)?)\s*(?:"|”|in\b\.?|inch(?:es)?))?/gi;
+
+// A sentence stop: ";", a "NOTE:" heading, or a "." before a space, but never an abbreviation's dot
+// ("24 IN. OC", "3FT. OF", "O.C. IN", "NO. 10", "MAX. 48"): the edge-zone note "NO GREATER THAN 24 IN.
+// OC ... WITHIN 3FT. OF A ROOF EDGE" is ONE clause, and cutting it at "IN." would turn the zone limit
+// into a field one.
+const CLAUSE_STOP = /;|\bNOTES?\s*:-?|(?<!(?:IN|FT|O\.C|OC|NO|MAX|MIN|TYP|APPROX|EA|SQ))\.(?=\s|$)/gi;
+/** Where an o.c. value's own words end: the "o.c." and a bracketed paired value after it. */
+const VALUE_TAIL = /^.{0,30}?(?:o\.?\s*c\b\.?|on\s+cent(?:er|re))(?:\s*\([^)]{0,14}\))?/i;
+
+/**
+ * EVERY ATTACHMENT SPACING A TEXT STATES, AS A LIMIT OR AS THE SPACING USED (#493). The same reader
+ * as extractAttachmentSpacings for "o.c." values, plus an engineering letter's "MAXIMUM ATTACHMENT
+ * SPACING 39 IN".
+ *
+ * Each value is judged by its OWN words only: from the previous value (or the clause start, at most
+ * 60 characters back) to the value, and from the value to the next value or the clause end. A roof
+ * plan's text runs one statement into the next with no punctuation ("ATTACHMENTS AT 4'-0\" O.C. ...
+ * NOTE:- ATTACHMENTS SHALL BE SPACED NO GREATER THAN 24 IN. OC ... WITHIN 3FT. OF A ROOF EDGE"), and a
+ * whole-clause reading made the 48" design spacing a "limit" and the edge-zone 24" a field one.
+ * - role "limit" when a maximum word sits on the label side ("NO GREATER THAN 24", "MAX ... 39");
+ * - zoned when either side names a roof zone or an edge distance: the 24" edge-zone note beside a
+ *   48" field spacing is the ordinary design, not a contradiction.
+ */
+export function classifyAttachmentSpacings(text: string): ClassifiedAttachmentSpacing[] {
+  const src = String(text || "");
+  const raw: Array<StatedAttachmentSpacing & { end: number; fixedLimit: boolean }> = [];
+  for (const s of extractAttachmentSpacings(src)) {
+    const tail = VALUE_TAIL.exec(src.slice(s.at));
+    raw.push({ ...s, end: s.at + (tail ? tail[0].length : 8), fixedLimit: false });
+  }
+  let m: RegExpExecArray | null;
+  LIMIT_NO_OC.lastIndex = 0;
+  while ((m = LIMIT_NO_OC.exec(src))) {
+    const ft = m[1] ? toNumber(m[1]) : null;
+    const inch = m[2] ? toNumber(m[2]) : null;
+    const inches = ft != null ? ft * 12 + (inch ?? 0) : inch;
+    if (inches == null || inches < 6 || inches > 96) continue;
+    const at = m.index;
+    const len = m[0].length;
+    // Already read as an o.c. value (the same words carried "o.c." after them).
+    if (raw.some((o) => o.at >= at && o.at <= at + len + 4)) continue;
+    raw.push({ at, end: at + len, inches: Math.round(inches * 100) / 100, excerpt: flat(m[0]).slice(0, 120), fixedLimit: true });
+  }
+  raw.sort((a, b) => a.at - b.at);
+  return raw.map((r, i) => {
+    const prevEnd = i > 0 ? raw[i - 1].end : 0;
+    let before = src.slice(Math.max(prevEnd, r.at - 60, 0), r.at);
+    const stopsBefore = [...before.matchAll(CLAUSE_STOP)];
+    if (stopsBefore.length) {
+      const last = stopsBefore[stopsBefore.length - 1];
+      before = before.slice((last.index ?? 0) + last[0].length);
+    }
+    const nextAt = i + 1 < raw.length ? raw[i + 1].at : Infinity;
+    let after = src.slice(r.end, Math.min(nextAt, r.end + 80));
+    const stop = after.search(new RegExp(CLAUSE_STOP.source, "i"));
+    if (stop >= 0) after = after.slice(0, stop);
+    const { end: _end, fixedLimit, ...reading } = r;
+    return {
+      ...reading,
+      role: fixedLimit || LIMIT_WORDS.test(before) ? "limit" as const : "stated" as const,
+      zoned: ZONE_WORDS.test(`${before} ${after}`),
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1879,6 +1986,19 @@ const ROOF_DIM_FOREIGN_GAP = /\b(?:spac(?:ed|ing)|o\.\s?c\b|scale|attachments?|r
 const CROSS_SECTION_BEFORE = /[x×]\s*$/i;
 const CROSS_SECTION_AFTER = /^\s*[x×]\s*\d/i;
 const ROOF_DIM_WINDOW = 60;
+/** A label that names a roof line NEXT, after the fire label it follows: "36\" FIRE SETBACK FROM
+ *  RIDGE", "36\" FIRE SETBACK ALONG RAKES", "18\" FIRE SETBACK EACH SIDE OF HIP" (#514: the line a
+ *  label sits on decides what it is; a rake or hip label is never the ridge's or the pathway's). */
+const FIRE_LABEL_NAMES_LINE = /^\s*(?:(?:from|of|to|at|along|on|@)\s+(?:the\s+|each\s+|both\s+|all\s+)?|(?:on\s+)?(?:each|both)\s+sides?\s+of\s+(?:the\s+)?)(?:ridges?|eaves?|rakes?|hips?|valleys?|gutters?|edges?|(?:property|lot)\s+lines?)\b/i;
+/** A value whose own noun is a bare SETBACK / CLEARANCE ("12\" SETBACKS INCLUDING FIRE PATHWAYS",
+ *  "24\" SETBACKS / ACCESS PATHWAYS"): a setback that names no roof line, not a pathway's width (#514). */
+const SETBACK_NOUN_AFTER = /^\s*(?:set\s*-?\s*backs?|clearances?)\b/i;
+/** A walkway or path on the SITE plan (to a garage, a shed, a driveway): ground, not a roof pathway
+ *  (#514: a site-plan walkway dimension was read as a short fire pathway on an approved plan). */
+// Never "street" or "driveway": the code places a pathway on the street or driveway side of the roof.
+const GROUND_FEATURE = /\b(?:garages?|sheds?|(?<!roof\s)decks?|fences?|side\s?walks?|patios?|porch(?:es)?|yards?|lawns?|gates?|concrete|landscap\w*|pools?|front\s+doors?)\b/i;
+/** Only a bare "WALKWAY" / "PATH" is ever a site feature; a "PATHWAY" is the roof's. */
+const BARE_PATH_LABEL = /^(?:paths?|walkways?)$/i;
 
 /** One fire access dimension a text states: where, which, how many inches. */
 export interface ReadRoofPlanDimension {
@@ -1924,7 +2044,9 @@ export function readRoofPlanDimensions(text: string): ReadRoofPlanDimension[] {
       if (values.some((o) => o !== v && o.at >= Math.min(end, v.end) && o.end <= Math.max(start, v.at))) continue;
       const kind = l.groups?.fire ? "fire" : l.groups?.path ? "path" : l.groups?.ridge ? "ridge" : "other";
       // "18\" FIRE SETBACK FROM RIDGE": the label names its roof line next; that line's label decides.
-      if (kind === "fire" && /^\s*(?:from|of|to|at)\s+(?:the\s+)?(?:ridges?|eaves?|rakes?|hips?|valleys?|gutters?|edges?|(?:property|lot)\s+lines?)\b/i.test(src.slice(end, end + 40))) continue;
+      if (kind === "fire" && FIRE_LABEL_NAMES_LINE.test(src.slice(end, end + 40))) continue;
+      // A bare "WALKWAY" / "PATH" beside a garage, shed, fence or driveway is the site plan's.
+      if (kind === "path" && BARE_PATH_LABEL.test(l[0].trim()) && GROUND_FEATURE.test(src.slice(Math.max(from, start - 25), Math.min(to, end + 25)))) continue;
       if (kind === "ridge" && (RIDGE_NOT_SETBACK.test(gap) || RIDGE_MEMBER_AFTER.test(src.slice(end, end + 20)))) continue;
       if (ROOF_DIM_FOREIGN_GAP.test(gap)) continue;
       // A legend entry ("12\" ROOF OVERHANG = FIRE PATHWAY"): what stands before "=" is the symbol's
@@ -1936,6 +2058,9 @@ export function readRoofPlanDimensions(text: string): ReadRoofPlanDimension[] {
       if (!best || dist < best.dist) best = { kind, dist, start, end };
     }
     if (!best || best.kind === "other") continue;
+    // "12\" SETBACKS INCLUDING FIRE PATHWAYS": the value's own noun is the setback; the pathway word after
+    // it does not make it a pathway width. It reads as a setback that names no roof line.
+    if (best.kind === "path" && best.start >= v.end && SETBACK_NOUN_AFTER.test(src.slice(v.end, best.start))) best = { ...best, kind: "fire" };
     out.push({
       at: v.at,
       kind: best.kind === "fire" ? "fireSetback" : best.kind === "path" ? "pathwayWidth" : "ridgeSetback",
@@ -1970,8 +2095,31 @@ function fireCodeEditionYear(ctx: EffectiveCodeContext): number | null {
   for (const family of ["IRC", "IFC"]) {
     for (const a of ctx.adoptedCodes ?? []) {
       const e = profileCodeEntry(a);
-      const year = Number(e.code === family ? e.edition : e.base?.code === family ? e.base.edition : "");
+      // #340: a state code's own `basedOn` ("2021 IRC") states its base year too (policyModelYear).
+      const basedOnYear = !MODEL_CODES.has(e.code) && !e.base && modelBaseOf(a) === family ? policyModelYear(a) : "";
+      const year = Number(e.code === family ? e.edition : e.base?.code === family ? e.base.edition : basedOnYear);
       if (year >= 2000 && year < 2100) return year;
+    }
+  }
+  return null;
+}
+
+/**
+ * #340: THE STATE CODE THAT STANDS IN FOR THE MODEL PATHWAY SECTION. Where the jurisdiction adopts a
+ * state residential or fire code built on the IRC / IFC (an adopted entry that is not a model code
+ * and states, or is known to have, that base), the model's R324.6 numbers are only a default: the
+ * state code's own pathway section governs, and it may renumber or change them. The label of the
+ * first such entry ("XRSC 2023"), or null where the model code itself is adopted.
+ */
+function stateCodeOverModelPathways(ctx: EffectiveCodeContext): string | null {
+  // The residential code first (R324.6 is its section), then a state fire code.
+  for (const model of ["IRC", "IFC"]) {
+    for (const a of ctx.adoptedCodes ?? []) {
+      const e = profileCodeEntry(a);
+      if (MODEL_CODES.has(e.code)) continue;
+      // The entry's stated basis first (codeFamilies.modelBaseOf, the one predicate for it), then the
+      // title's base and the state-code map.
+      if ((modelBaseOf(a) ?? e.base?.code) === model) return `${e.code} ${e.edition}`;
     }
   }
   return null;
@@ -2005,6 +2153,12 @@ export function requiredRoofPlanDimensions(ctx: EffectiveCodeContext, facts: Fir
   const policyNote = policyOnFile && !policy
     ? `; ${policyOnFile.provenance} covers arrays up to ${policyOnFile.policy.arrayAreaMaxSqFt} sq ft, and ${facts?.arrayAreaSqFt != null ? `this array is ${facts.arrayAreaSqFt} sq ft` : "the array's area is not stated"}`
     : "";
+  // #340: under a state code built on the model, the model section is a default, not the governing
+  // section: said so, and the state code's own section is named as the one to confirm against.
+  const stateCode = stateCodeOverModelPathways(ctx);
+  const modelDefault = (section: string): string => stateCode
+    ? `model-code default (${edition} ${section}); ${stateCode}'s own pathway section is not on file. Confirm against it`
+    : `${edition} ${section} model-code default`;
   const out: RoofPlanRequiredDimension[] = [];
   for (const kind of ["pathwayWidth", "ridgeSetback"] as const) {
     if (policy) {
@@ -2026,12 +2180,14 @@ export function requiredRoofPlanDimensions(ctx: EffectiveCodeContext, facts: Fir
     if (best) {
       out.push({ kind, inches: best.inches, basis: "ahj", verified: prov.verified, source: `${who}'s rule "${flat(best.description).slice(0, 160)}" (${prov.text})` });
     } else if (kind === "pathwayWidth") {
-      out.push({ kind, inches: 36, basis: "model_code", verified: false, source: `${edition} R324.6.1 model-code default; no ${who} pathway width on file${policyNote}` });
+      out.push({ kind, inches: 36, basis: "model_code", verified: false, source: `${modelDefault("R324.6.1")}; no ${who} pathway width on file${policyNote}` });
     } else if (year != null && year < 2015) {
-      out.push({ kind, inches: 36, basis: "model_code", verified: false, source: `${edition} model-code default (3 ft from the ridge, IFC 2012); no ${who} ridge setback on file${policyNote}` });
+      out.push({ kind, inches: 36, basis: "model_code", verified: false, source: stateCode
+        ? `${modelDefault("R324.6, 3 ft from the ridge as in IFC 2012")}; no ${who} ridge setback on file${policyNote}`
+        : `${edition} model-code default (3 ft from the ridge, IFC 2012); no ${who} ridge setback on file${policyNote}` });
     } else {
       const limit = facts?.sprinklered ? COVERAGE_LIMIT_SPRINKLERED_PCT : COVERAGE_LIMIT_PCT;
-      const rule = `${edition} R324.6.2 / IFC 605.11.3.2.3 model-code default (18 in each side of a horizontal ridge where the array covers no more than 33% of the roof, 66% on a sprinklered dwelling; 36 in where it covers more)`;
+      const rule = `${modelDefault("R324.6.2 / IFC 605.11.3.2.3")} (18 in each side of a horizontal ridge where the array covers no more than 33% of the roof, 66% on a sprinklered dwelling; 36 in where it covers more)`;
       const sprinkler = facts?.sprinklered ? `; the dwelling is stated to be sprinklered ("${facts.sprinklered.excerpt}", ${facts.sprinklered.source})` : "";
       if (!coverage) {
         out.push({ kind, inches: 36, basis: "model_code", verified: false, source: `${rule}: roof coverage not stated on the plan, so the stricter 36 in applies${sprinkler}; no ${who} ridge setback on file${policyNote}` });
@@ -2049,7 +2205,11 @@ export function requiredRoofPlanDimensions(ctx: EffectiveCodeContext, facts: Fir
 function roofPlanRuleBasis(ctx: EffectiveCodeContext, req: RoofPlanRequiredDimension): ReviewerRuleBasis {
   if (req.basis === "model_code") {
     const year = fireCodeEditionYear(ctx);
-    return makeRuleBasis("model_code", `IRC${year != null ? ` ${year}` : ""} R324.6 default`, roofPlanRef(ctx).sourceUrl);
+    const stateCode = stateCodeOverModelPathways(ctx);
+    // #340: never IRC R324.6 as the governing section where a state code replaces it.
+    return makeRuleBasis("model_code", stateCode
+      ? `model-code default (IRC${year != null ? ` ${year}` : ""} R324.6); ${stateCode}'s own pathway section is not on file`
+      : `IRC${year != null ? ` ${year}` : ""} R324.6 default`, roofPlanRef(ctx).sourceUrl);
   }
   // The AHJ's applied alternative pathway policy (draft 08) answers with its own tier.
   return fieldRuleBasis(ctx, req.fromPolicy ? "firePathwayPolicy" : "fireSetbacks");
@@ -2091,6 +2251,8 @@ function roofPlanBelowFinding(lines: RoofPlanBelowLine[], codeReferences: CodeRe
     ...(ruleBasis ? { ruleBasis } : {}),
     id: FIRE_PATHWAY_BELOW_ID,
     severity: blocks ? "blocker" : "warning",
+    // #510 S2: the required width's own tier — a model-code default never holds (R6).
+    policyFacts: ruleBarFacts(blocks, blocks ? "verified" : lines.every((l) => l.req.basis === "model_code") ? "model" : "seeded"),
     category: "plan_set",
     title: "Fire access pathway / ridge setback below the required dimension",
     message: `${text.join(". ")}.`,
@@ -2115,20 +2277,32 @@ function roofPlanBelowFinding(lines: RoofPlanBelowLine[], codeReferences: CodeRe
 }
 
 function roofPlanRef(ctx: EffectiveCodeContext): CodeReference {
-  return ref(ctx, "R324.6", "Roof access and pathways", "Fire access pathway widths and ridge setbacks for rooftop PV; the jurisdiction may amend them.");
+  const cited = ref(ctx, "R324.6", "Roof access and pathways", "Fire access pathway widths and ridge setbacks for rooftop PV; the jurisdiction may amend them.");
+  // #340: a state code built on the model, that the residential map does not cite under its own
+  // name: the IRC number is cited as the model's, never as the governing section.
+  const stateCode = stateCodeOverModelPathways(ctx);
+  if (!stateCode || cited.code.includes(stateCode.split(" ")[0])) return cited;
+  return {
+    ...cited,
+    adoptionScope: `${ctx.ahj || ctx.state || "This jurisdiction"} adopts ${stateCode}, built on the model code; this is the model code's section number.`,
+    note: `${stateCode}'s own pathway section is not on file. Confirm against it. ${cited.note}`.trim(),
+  };
 }
+
+/** #340/#514: how a requirement answered only by setbacks that name no roof line is titled and said. */
+export const UNLABELLED_SETBACK_NOTE = "read from an unlabelled setback (no roof line named)";
 
 /**
  * WHICH OF THE PLAN'S READINGS ANSWER ONE REQUIREMENT.
- *   · Readings of the requirement's own kind (a pathway, a ridge setback): as always — any below it
- *     is short, else they meet it.
- *   · None of its kind: the plan's unqualified "FIRE SETBACK" readings (fireSetback) answer it, read
- *     the way a reviewer reads a legend that names no roof line. A pathway is the LARGEST of them
- *     (a legend of 36" and 12" draws its pathways at 36"). A ridge setback is met only when every one
- *     of them meets it, short only when even the largest is short; otherwise which one is the ridge's
- *     is not said, and the requirement stays unmeasured with that reason.
- * An unqualified reading is never a document's statement OF THAT DIMENSION, so it never blocks
- * (roofPlanBelowFinding treats it like a derived reading).
+ *   · Readings of the requirement's own kind (a pathway, a ridge setback): any below it is short,
+ *     else they meet it.
+ *   · None of its kind: NOTHING answers it (#514). The plan's unqualified "FIRE SETBACK" readings
+ *     (fireSetback) say how far the array stays back but not from WHICH roof line, and a setback
+ *     strip is not a pathway: two agencies rejected plans whose "36\" FIRE SETBACK" legend had passed
+ *     here as the pathway, and on approved plans an 18 in setback legend warned as an 18 in pathway.
+ *     The requirement stays not measured, saying it was read from an unlabelled setback (#340). When
+ *     nothing else was measured the sheet goes to the one vision measurement, which can see the line
+ *     each label sits on; when the other dimension was measured, a not-checked record says why.
  */
 export function resolveRoofPlanReadings(req: RoofPlanRequiredDimension, stated: StatedRoofPlanDimension[]): { below: StatedRoofPlanDimension[]; met: StatedRoofPlanDimension[]; unresolved: string } {
   const own = stated.filter((s) => s.kind === req.kind);
@@ -2138,13 +2312,13 @@ export function resolveRoofPlanReadings(req: RoofPlanRequiredDimension, stated: 
   }
   const fire = stated.filter((s) => s.kind === "fireSetback");
   if (!fire.length) return { below: [], met: [], unresolved: "" };
-  const largest = Math.max(...fire.map((s) => s.inches));
-  const atLargest = fire.filter((s) => s.inches === largest);
-  if (req.kind === "pathwayWidth") return largest >= req.inches ? { below: [], met: atLargest, unresolved: "" } : { below: atLargest, met: [], unresolved: "" };
-  if (fire.every((s) => s.inches >= req.inches)) return { below: [], met: fire, unresolved: "" };
-  if (largest < req.inches) return { below: atLargest, met: [], unresolved: "" };
   const sizes = [...new Set(fire.map((s) => s.inches))].sort((a, b) => b - a).map((n) => `${n} in`).join(" and ");
-  return { below: [], met: [], unresolved: `the plan labels ${sizes} "FIRE SETBACK" without naming the roof line, so which is the ridge setback is not said` };
+  return {
+    below: [], met: [],
+    unresolved: req.kind === "pathwayWidth"
+      ? `${UNLABELLED_SETBACK_NOTE}: the plan labels ${sizes} "FIRE SETBACK" but no fire access pathway, so whether a pathway runs from the eave to the ridge on each array plane is not read from the text`
+      : `${UNLABELLED_SETBACK_NOTE}: the plan labels ${sizes} "FIRE SETBACK" without naming the roof line, so which one is the ridge setback is not said`,
+  };
 }
 
 /**
@@ -2165,13 +2339,17 @@ export function evaluateFirePathwayFindings(
   const stated = opts.roofPlanReadings ?? extractRoofPlanDimensions(project, opts.extraTexts ?? []);
   const required = requiredRoofPlanDimensions(ctx, opts.facts ?? null);
   const codeReferences = [roofPlanRef(ctx)];
-  if (!stated.length) {
+  // `untied`: dimensions WERE read, but only setbacks that name no roof line (#514), so nothing was
+  // measured. Then the callout says so (never "not dimensioned"), quotes the label, and `measured` is
+  // true: the plan does show fire setbacks, so the presence fallback (city.fire.pathways-missing) has
+  // nothing to say — its word list misses the split forms text extraction makes ("FIRE SETBAC").
+  const unmeasuredCallout = (untied: StatedRoofPlanDimension[], notes: string[]): { findings: ReviewerFinding[]; measured: boolean } => {
     const who = ctx.ahj || ctx.state || "the jurisdiction";
     const wants = required.map((r) => `${ROOF_DIM_NAME[r.kind].toLowerCase()} at least ${r.inches} in (${r.source})`);
     // What the plan DOES say about pathways, quoted from the label to the end of its clause —
     // never the characters around it (title blocks carry the homeowner's name).
-    let quote: { source: string; excerpt: string } | null = null;
-    for (const s of readSources(project, opts.extraTexts ?? [])) {
+    let quote: { source: string; excerpt: string } | null = untied.length ? { source: untied[0].source, excerpt: untied[0].excerpt } : null;
+    for (const s of quote ? [] : readSources(project, opts.extraTexts ?? [])) {
       const m = /\b(?:fire\s+access|(?:access\s+)?pathways?|ridge\s+setback|setback\s+(?:from|at)\s+(?:the\s+)?ridge)\b/i.exec(s.text);
       if (!m) continue;
       const rest = s.text.slice(m.index, m.index + 120);
@@ -2180,14 +2358,18 @@ export function evaluateFirePathwayFindings(
       break;
     }
     return {
-      measured: false,
+      measured: untied.length > 0,
       findings: [{
         ...(() => { const b = weakestRuleBasis(required.map((r) => roofPlanRuleBasis(ctx, r))); return b ? { ruleBasis: b } : {}; })(),
         id: FIRE_PATHWAY_UNMEASURED_ID,
         severity: "callout",
         category: "plan_set",
-        title: "Fire pathway width and ridge setback not dimensioned in the plan text — not measured",
-        message: `No fire access pathway width or ridge setback could be read from the package text, so neither has been measured against ${wants.join("; ")}.`
+        title: untied.length
+          ? `Fire pathway width and ridge setback ${UNLABELLED_SETBACK_NOTE} — not measured`
+          : "Fire pathway width and ridge setback not dimensioned in the plan text — not measured",
+        message: (untied.length
+          ? `The package text labels fire setbacks but ties none of them to a roof line or a pathway, so neither has been measured against ${wants.join("; ")}. ${notes.join(". ")}.`
+          : `No fire access pathway width or ridge setback could be read from the package text, so neither has been measured against ${wants.join("; ")}.`)
           + (quote ? ` The plan says: "${quote.excerpt}" (${quote.source}).` : " The package text does not mention fire access pathways at all."),
         cityFeedback: `Dimension the fire access pathways and the ridge setback on the roof plan; ${who} reviews them against ${required.map((r) => `${r.inches} in`).join(" / ")}.`,
         designTeamAction: `Confirm the roof plan dimensions ${required.map((r) => r.kind === "pathwayWidth" ? `each fire access pathway (at least ${r.inches} in)` : `the ridge setback (at least ${r.inches} in)`).join(" and ")}.`,
@@ -2195,15 +2377,18 @@ export function evaluateFirePathwayFindings(
         codeReferences,
         installerCallout: false,
         evidenceStatus: "missing",
-        evidenceFound: [quote
-          ? { kind: "source_excerpt", label: "Pathway mention without a dimension", source: quote.source, excerpt: quote.excerpt, confidence: "low", pageHint: "", screenshotPath: "", verifier: "rule_engine", note: "The plan mentions fire access, but no width or setback dimension could be read next to it." }
-          : { kind: "absence_check", label: "No pathway width or ridge setback stated", source: "Package text", excerpt: "No dimensioned fire access pathway or ridge setback in the package text.", confidence: "low", pageHint: "", screenshotPath: "", verifier: "rule_engine", note: "Absence check over the package text." }],
+        evidenceFound: [untied.length
+          ? { kind: "source_excerpt", label: "Fire setback that names no roof line", source: quote!.source, excerpt: quote!.excerpt, confidence: "low", pageHint: "", screenshotPath: "", verifier: "rule_engine", note: "A fire setback dimension is labelled, but the label names no roof line and no pathway." }
+          : quote
+            ? { kind: "source_excerpt", label: "Pathway mention without a dimension", source: quote.source, excerpt: quote.excerpt, confidence: "low", pageHint: "", screenshotPath: "", verifier: "rule_engine", note: "The plan mentions fire access, but no width or setback dimension could be read next to it." }
+            : { kind: "absence_check", label: "No pathway width or ridge setback stated", source: "Package text", excerpt: "No dimensioned fire access pathway or ridge setback in the package text.", confidence: "low", pageHint: "", screenshotPath: "", verifier: "rule_engine", note: "Absence check over the package text." }],
         roofPlanRequired: required,
       }],
     };
-  }
-  // Each requirement is answered by the plan's readings OF ITS KIND; only where the plan states none
-  // does an unqualified "FIRE SETBACK" answer it (resolveRoofPlanReadings), and it never blocks.
+  };
+  if (!stated.length) return unmeasuredCallout([], []);
+  // Each requirement is answered only by the plan's readings OF ITS KIND (resolveRoofPlanReadings);
+  // an unqualified "FIRE SETBACK" answers none, and says so.
   const lines: RoofPlanBelowLine[] = [];
   const meets: Array<{ req: RoofPlanRequiredDimension; values: StatedRoofPlanDimension[] }> = [];
   const absent: Array<{ req: RoofPlanRequiredDimension; why: string }> = [];
@@ -2214,11 +2399,11 @@ export function evaluateFirePathwayFindings(
     else absent.push({ req, why: r.unresolved });
   }
   if (!lines.length && !meets.length) {
-    // Something was read, but it answers no requirement (only an ambiguous "FIRE SETBACK"): the
-    // honest state is still "not measured", so the vision pass can make its measurement.
-    const unmeasured = evaluateFirePathwayFindings(project, ctx, { ...opts, roofPlanReadings: [] });
-    const note = absent.map((a) => a.why).filter(Boolean)[0];
-    return { measured: false, findings: unmeasured.findings.map((f) => note && f.id === FIRE_PATHWAY_UNMEASURED_ID ? { ...f, message: `${f.message} ${note}` } : f) };
+    // Something was read, but it answers no requirement (only "FIRE SETBACK"s that name no roof
+    // line): the honest state is "not measured", so the vision pass can make its measurement.
+    const untied = stated.filter((s) => s.kind === "fireSetback");
+    const notes = absent.map((a) => a.why).filter(Boolean);
+    return untied.length && notes.length ? unmeasuredCallout(untied, notes) : unmeasuredCallout([], []);
   }
   // CHECK RECORDS (review-audit draft 07): each required dimension the plan states and meets, and
   // each it does not state at all (the other one was read, so the unmeasured callout is not raised).
@@ -2233,7 +2418,10 @@ export function evaluateFirePathwayFindings(
   if (absent.length) {
     records.push(notCheckedRecord({
       ...check, title: "Fire access pathway / ridge setback dimensions", ruleBasis: weakestRuleBasis(absent.map((a) => roofPlanRuleBasis(ctx, a.req))),
-      inputs: absent.map((a) => `the ${ROOF_DIM_NAME[a.req.kind].toLowerCase()} (at least ${a.req.inches} in)${a.why ? ` — ${a.why}` : ""}`),
+      // A requirement only unlabelled setbacks speak to was read but not tied to a line: never
+      // worded "not on the plans" (#514).
+      inputs: absent.filter((a) => !a.why).map((a) => `the ${ROOF_DIM_NAME[a.req.kind].toLowerCase()} (at least ${a.req.inches} in)`),
+      unread: absent.filter((a) => a.why).map((a) => `the ${ROOF_DIM_NAME[a.req.kind].toLowerCase()} (at least ${a.req.inches} in), ${a.why}`),
     }));
   }
   const belowBasis = weakestRuleBasis(lines.map((l) => roofPlanRuleBasis(ctx, l.req)));
@@ -2650,10 +2838,43 @@ function graceWindowFor(ctx: EffectiveCodeContext, asOf: string | undefined): (s
     for (const family of families) {
       if (!family) continue;
       const window = editionsInEffect(sameCode, family, date);
-      if (window.status !== "phase_in") continue;
+      // A phase-in (#216), or the recorded edition not in effect yet on the date (#512: a job filed
+      // before the new code took effect): the previous edition, on file, is what applies.
+      if (window.status !== "phase_in" && window.status !== "previous_in_effect") continue;
       if (window.allowed.some((a) => a.role === "previous" && normCodeToken(a.code) === code && String(a.edition).trim() === stated.edition)) return window;
     }
     return null;
+  };
+}
+
+/** WHETHER A RECORDED MANDATORY DATE HAS ENDED every other edition of the compared code on `asOf`
+ *  (#512). `editionsInEffect` is the one reader of those dates. "passed" only when a mandatory date
+ *  is on file and the day is on or after it; a row with none is "not_recorded" — how long the
+ *  previous edition was still accepted is unknown, never read as "ended". Asked like
+ *  `graceWindowFor`: the entries of the compared CODE, per family; any family past its date wins. */
+function sunsetFor(ctx: EffectiveCodeContext, asOf: string | undefined): (stated: { code: string; edition: string }, rows?: CodeEdition[]) => { state: EditionsInEffect["sunset"]; window: EditionsInEffect | null } {
+  const date = String(asOf || new Date().toISOString()).slice(0, 10);
+  const entries = ctx.adoptedCodes ?? [];
+  const rank: Record<EditionsInEffect["sunset"], number> = { none: 0, not_recorded: 1, pending: 2, passed: 3 };
+  return (stated, rows = []) => {
+    const code = normCodeToken(stated.code);
+    const sameCode = entries.filter((e) => normCodeToken(e.code) === code);
+    let best: { state: EditionsInEffect["sunset"]; window: EditionsInEffect | null } = { state: "none", window: null };
+    for (const family of new Set(sameCode.map((e) => codeFamilyOf(e)))) {
+      if (!family) continue;
+      const window = editionsInEffect(sameCode, family, date);
+      if (rank[window.sunset] > rank[best.state]) best = { state: window.sunset, window };
+    }
+    if (best.state !== "none") return best;
+    // Nothing read by the compared code (a plan's MODEL code against the state code built on it, or a
+    // local code whose family cannot be decided): the profile rows the line was compared with are
+    // read one by one, each as its own family, so a date they record is never hidden.
+    for (const row of rows) {
+      const family = codeFamilyOf(row) ?? "building";
+      const window = editionsInEffect([{ ...row, family }], family, date);
+      if (rank[window.sunset] > rank[best.state]) best = { state: window.sunset, window };
+    }
+    return best;
   };
 }
 
@@ -2810,6 +3031,68 @@ const RESIDENTIAL_SECTIONS_SAME_AS_IRC: Readonly<Record<string, "all" | Readonly
   CRC: new Set(["R301.1.3", "R324.4.1", "R324.6"]),
   "FBC-R": new Set(["R301.1.3", "R324.3.1"]),
 };
+
+/**
+ * #510 S2, THE CHECK POLICY'S EDITION READS (checkPolicy.policyAgencyFor). Three answers about one
+ * adopted-code entry, kept here beside the residential section map so there is one source for them:
+ *  - policyModelYear: the MODEL-code year whose section numbers the entry prints. A model code: its own
+ *    edition. A state code: the year of its recorded base ("basedOn", else the title's "based on the
+ *    2021 IRC"); none recorded = "" (the policy then reads every cite as "not mapped"). Never the state
+ *    code's own year: the 2023 ORSC prints the 2021 IRC's numbers.
+ *  - stateCodeSectionsSameAsModel: a state code's sections known to carry the model's own number.
+ *    Residential: RESIDENTIAL_SECTIONS_SAME_AS_IRC (absent = none). Electrical: all (a state electrical
+ *    code, e.g. the OESC, is the NEC with amendments and keeps its numbering: necEditions.adoptedNecEdition
+ *    already reads one by its NEC year). Any other family: none. undefined = a model code.
+ *  - adoptedEditionTier: the tier of THIS entry's family, from the layer that supplied it (the state's
+ *    row for an inherited entry, the AHJ's own otherwise), never the merged row confidence: a verified
+ *    state edition under a seeded city row is verified. "official" where the row is not person-verified
+ *    and its own row's official citation still names the entry (S6 lands those: entry.officialSource).
+ */
+/**
+ * #510 S2: THE FACTS A RULE WITH ITS OWN CERTAINTY BAR STATES (design criteria, ground snow, fire
+ * pathway width, ESS limits, amendments, the code basis). These rules already block only when a
+ * document states the value unambiguously, every reading agrees, and the value they compared against
+ * is from a verified or official source (#683): that is their row's `certaintyRequired`, met today.
+ * `meetsBar` = the rule computed a blocker on that bar; the policy then adds what the rule does not
+ * check (the edition of each cited family: verified or official, dated, its section mapped). A rule
+ * that only warned states the tier it compared against, so the policy says why it stays a warning.
+ * "verified" stands for the rule's own verified-or-official bar.
+ */
+export function ruleBarFacts(meetsBar: boolean, valueTier: PolicyFindingFacts["valueTier"] = meetsBar ? "verified" : "seeded"): PolicyFindingFacts {
+  return meetsBar
+    ? { outcome: "violated", readings: [{ reader: "text", agrees: true }], ruleCertain: true, valueTier }
+    : { outcome: "unclear", readings: [], valueTier };
+}
+
+export function policyModelYear(entry: Pick<CodeEdition, "code" | "edition"> & Partial<Pick<CodeEdition, "basedOn" | "title">>): string {
+  const own = normCodeToken(entry.code);
+  const year = (s: unknown): string => String(s ?? "").match(/\b(?:19|20)\d{2}\b/)?.[0] ?? "";
+  if (MODEL_CODES.has(own)) return year(entry.edition);
+  const based = year(entry.basedOn) || year(String(entry.title ?? "").match(/\bbased on (?:the )?((?:19|20)\d{2})\b/i)?.[1]);
+  return based;
+}
+
+export function stateCodeSectionsSameAsModel(entry: Pick<CodeEdition, "code"> & Partial<Pick<CodeEdition, "family" | "basedOn" | "title">>, family: CodeFamily | undefined): "all" | string[] | undefined {
+  const own = normCodeToken(entry.code);
+  if (MODEL_CODES.has(own)) return undefined;
+  if (family === "electrical") return "all";
+  if (family === "residential") {
+    const same = RESIDENTIAL_SECTIONS_SAME_AS_IRC[own];
+    return same === "all" ? "all" : same ? [...same] : [];
+  }
+  return [];
+}
+
+export function adoptedEditionTier(profile: JurisdictionCodeProfile, entry: CodeEdition, family: CodeFamily | undefined): "verified" | "official" | "seeded" {
+  const layer = profile.fieldSources?.[entry.inheritedFrom === "state" ? "adoptedCodes.state" : "adoptedCodes.ahj"]?.confidence ?? profile.confidence;
+  if (layer === "verified") return "verified";
+  if (layer === "official") return "official";
+  // OFFICIAL PER ENTRY, FROM ITS OWN ROW (#510 S6): codeProfiles.mapRow stamps an entry only when ITS
+  // row holds an official edition-research citation that still names its code and year. Never the
+  // merged citations of a layered read: a state row's official cite must not lift the AHJ's seeded
+  // entry of the same family, nor the reverse.
+  return family && entry.officialSource ? "official" : "seeded";
+}
 
 const IRC_FALLBACK_URL = "https://codes.iccsafe.org/content/IRC2021P1/chapter-3-building-planning";
 
@@ -3103,6 +3386,7 @@ function groundSnowMinimumFinding(
     // A BLOCKER only on an UNAMBIGUOUS reading (readGroundSnow): the minimum never fires from a
     // number the extractor itself was unsure of, nor from one the package contradicts elsewhere.
     severity: path && prov.verified && documentStates && !ambiguous ? "blocker" : "warning",
+    policyFacts: ruleBarFacts(Boolean(path && prov.verified && documentStates && !ambiguous)),
     category: "structural",
     title: "Ground snow load below the state's minimum",
     message: `${line}.${notes ? ` ${notes}` : ""} Minimum from the ${prov.text}. The site-specific Pg may be higher than the minimum; it is never lower.`,
@@ -3178,8 +3462,12 @@ export function evaluateDesignCriteriaFindings(
     /** The project's permit path as its wording scopes it (permitPath.pathWordingScope): "" = not
      *  decided. Picks which state minimum ground snow load applies. */
     permitPath?: "prescriptive" | "engineered" | "";
-    /** The day "within 90 days of an upcoming edition" is measured from (ISO); defaults to today. */
+    /** The day the code basis is judged on (ISO): which edition is in effect, whether a phase-in has
+     *  ended, and "within 90 days of an upcoming edition". Defaults to `filedAt`, then today. */
     asOf?: string;
+    /** When the job's permit was FILED (the earliest sent permit submission, #512): a filed job is
+     *  judged on the day it was filed, not on the day it is re-read. Absent = not filed: today. */
+    filedAt?: string;
   },
 ): ReviewerFinding[] {
   const sources = readSources(project, opts.extraTexts ?? []);
@@ -3447,6 +3735,7 @@ export function evaluateDesignCriteriaFindings(
       ruleBasis: weakestRuleBasis(belowFields.map((f) => fieldRuleBasis(ctx, f))) ?? undefined,
       id: "city.struct.design-criteria-below-ahj",
       severity: belowBlocks || moreBlocks ? "blocker" : "warning",
+      policyFacts: ruleBarFacts(Boolean(belowBlocks || moreBlocks)),
       category: "structural",
       title: "Design criteria below the jurisdiction's requirement",
       message: `${belowLines.join(". ")}. AHJ value from the ${belowProvenance}.${approvedDesignsNote(ctx, [
@@ -3619,17 +3908,22 @@ export function evaluateDesignCriteriaFindings(
   //     more: the defaults are placeholders, not the jurisdiction's adoption.
   //   · a mismatch against a SEEDED profile -> a warning (hard rule 3: research lands seeded,
   //     and a seeded row never blocks; either side may be the stale one).
-  //   · a mismatch against a human-VERIFIED profile -> a blocker, unless the plan prints the
-  //     state's UPCOMING edition, its status reads adopted/filed/effective, and its date is
-  //     between 90 days ahead and 30 days past (a warning naming the date; #124).
+  //   · a mismatch against a human-VERIFIED profile -> a blocker ONLY once the compared edition's
+  //     RECORDED mandatory date has passed on the judging day (#512; owner 2026-12-02). With no
+  //     mandatory date on file the line says the end date is unknown: a warning, never a blocker.
+  //     The judging day is the permit's filing date for a filed job, else today.
+  //   · unless the plan prints the state's UPCOMING edition, its status reads adopted/filed/
+  //     effective, and its date is between 90 days ahead and 30 days past (a warning; #124).
   //   · a plan on the PREVIOUS edition inside a recorded phase-in (effective <= asOf < mandatory,
   //     previous edition on file) -> not a mismatch: a callout naming the mandatory date, on a
-  //     verified or a seeded profile (#216). From the mandatory date on it blocks as above.
+  //     verified or a seeded profile (#216); likewise a plan on the edition still in effect before
+  //     the recorded one took effect (#512). From the mandatory date on it blocks as above.
   //   · a plan NEWER than every edition a VERIFIED profile records for that code (years compared;
   //     anything not a plain year fails closed) -> a warning that asks a person to check the profile,
   //     never a blocker (#597; owner 2026-11-07). The profile lagging an adoption is the usual cause
   //     (#596: Oregon's 2026 OESC against a verified 2023 row), and a plan built to the newer code
-  //     meets the older one. It never writes the profile (hard rule 3). OLDER keeps blocking.
+  //     meets the older one. It never writes the profile (hard rule 3). OLDER blocks past a recorded
+  //     mandatory date (#512).
   //
   // LIKE WITH LIKE. A plan entry is compared with the profile entry of the SAME named code
   // (state code to state code: ORSC with ORSC). Base model codes are compared only when a base
@@ -3650,8 +3944,28 @@ export function evaluateDesignCriteriaFindings(
     // not mismatches yet, and say the mandatory date.
     const inGrace = new Set<string>();
     const seen = new Set<string>();
-    const upcomingFor = upcomingWithin(ctx, opts.asOf, UPCOMING_SOFTEN_DAYS_BEFORE, UPCOMING_SOFTEN_DAYS_AFTER);
-    const graceFor = graceWindowFor(ctx, opts.asOf);
+    // THE JUDGING DAY (#512): the filing date for a filed job, else today. Every date test below
+    // (upcoming window, phase-in, recorded mandatory date) reads this one day.
+    const filedDay = /^\d{4}-\d{2}-\d{2}/.test(String(opts.filedAt ?? "")) ? String(opts.filedAt).slice(0, 10) : "";
+    const judgedOn = opts.asOf ? String(opts.asOf).slice(0, 10) : filedDay || new Date().toISOString().slice(0, 10);
+    const judgedNote = !opts.asOf && filedDay ? ` Judged on the filing date, ${filedDay}.` : "";
+    // A line names a FIXED day only (the filing date, or a caller's asOf): today's date in the text
+    // would change the message every day, and a blocker override is keyed on the message
+    // (reviewerOverrides.findingFingerprint) — it would lapse at midnight.
+    const onDay = opts.asOf || filedDay ? `on ${judgedOn}` : "today";
+    const upcomingFor = upcomingWithin(ctx, judgedOn, UPCOMING_SOFTEN_DAYS_BEFORE, UPCOMING_SOFTEN_DAYS_AFTER);
+    const graceFor = graceWindowFor(ctx, judgedOn);
+    const sunsetOf = sunsetFor(ctx, judgedOn);
+    // ONLY A RECORDED MANDATORY DATE ENDS THE PLAN'S EDITION (#512; owner ruling 2026-12-02, "just
+    // above" agency strictness). A line no other answer explains blocks only when the compared
+    // code's mandatory date is on file and has passed on the judging day. With no mandatory date on
+    // file, whether the plan's edition is still accepted is UNKNOWN: a warning that says so — never
+    // a blocker, and never the phase-in's reassurance.
+    const sunsetPassed = new Set<string>();
+    const endUnknown = new Set<string>();
+    // Lines whose plan edition is the one still in effect because the recorded edition had not
+    // taken effect on the judging day (a job filed before the new code's effective date).
+    const beforeEffective = new Set<string>();
     // `graceVia`: the state-code pair a BASE line belongs to. The profile records only the new
     // edition's base, so a plan's base on the previous state edition is in grace exactly when its
     // state-code pair is.
@@ -3659,30 +3973,87 @@ export function evaluateDesignCriteriaFindings(
     // another reading of the same code in the package matches the profile — not every reading
     // disagrees. These never block; they land as a callout naming the weak reading.
     const weakLines = new Set<string>();
+    // #510 S2, PER-FAMILY PROVENANCE: lines whose compared editions are each verified or official in the
+    // LAYER that supplied them (adoptedEditionTier), never the merged ctx.verified: a verified state
+    // edition under a seeded city row (Oregon: a city row seeded for its design criteria) is verified.
+    const trustedLines = new Set<string>();
+    const familyTrusted = (rows: CodeEdition[]): boolean => !!ctx.profile && rows.length > 0
+      && rows.every((r) => { const t = adoptedEditionTier(ctx.profile!, r, codeFamilyOf(r)); return t === "verified" || t === "official"; });
     // Lines whose plan edition is NEWER than every edition the verified profile records for the
     // compared code (#597): these never block; they ask a person to check the profile.
     const newer = new Set<string>();
     // `against`: the profile editions the line was compared with (the newer-than test reads them).
-    const report = (key: string, line: string, rows: CodeEdition[], compared: { code: string; edition: string }, against: string[], graceVia?: { code: string; edition: string }, weakWhy?: string): void => {
+    // A STANDALONE MODEL-CODE LINE ("2023 NEC") is the base of the state code built on it (review of PR
+    // #573, the C15206 shape): a separate model-code row with its own passed mandatory date (NEC 2026,
+    // mandatory 2026-10-01) must not hold a plan whose state code built on that model is still accepted
+    // (OESC 2023 until 2027-04-01). Only while that state code's phase-in allows it on the judging day:
+    //   · PROVEN pairing — the plan prints "OESC 2023 BASED ON 2023 NEC", or a profile row records the
+    //     state edition's base as the plan's model edition: the model line is in grace with it.
+    //   · INFERRED pairing — the plan prints a state code of that model ("2023 OESC") in its phase-in, and
+    //     no row records which model edition that state edition is based on (a state code is never built
+    //     on a model newer than itself): whether the model line is accepted is UNKNOWN — a warning, never
+    //     a hold, and never the phase-in's reassurance. A recorded base that differs decides (it holds).
+    const sameYearOrOlder = (model: string, state: string): boolean => /^\d{4}$/.test(model) && /^\d{4}$/.test(state) && Number(model) <= Number(state);
+    const modelLinePairing = (compared: { code: string; edition: string }): { proven?: { code: string; edition: string }; inferred?: { code: string; edition: string } } => {
+      const model = normCodeToken(compared.code);
+      if (!MODEL_CODES.has(model)) return {};
+      const planPair = stated.codeBasis.find((o) => o.baseCode && normCodeToken(o.baseCode) === model && o.baseEdition === compared.edition && graceFor(o));
+      if (planPair) return { proven: { code: planPair.code, edition: planPair.edition } };
+      // A row's recorded base: its title/notes (profileCodeEntry), else its basedOn ("2023 NEC").
+      const rowBase = (a: (typeof profileEntries)[number]): { code: string; edition: string } | null => {
+        if (a.base) return a.base;
+        const own = baseModelCode(a.code);
+        const year = own ? policyModelYear(a.row) : "";
+        return own && year ? { code: own, edition: year } : null;
+      };
+      const rowPair = profileEntries.find((a) => rowBase(a)?.code === model && rowBase(a)!.edition === compared.edition && graceFor({ code: a.code, edition: a.edition }));
+      if (rowPair) return { proven: { code: rowPair.code, edition: rowPair.edition } };
+      const inferred = stated.codeBasis.find((o) => !o.baseCode && baseModelCode(normCodeToken(o.code)) === model && sameYearOrOlder(compared.edition, o.edition)
+        && graceFor(o) && !profileEntries.some((a) => a.code === normCodeToken(o.code) && a.edition === o.edition && rowBase(a)));
+      return inferred ? { inferred: { code: inferred.code, edition: inferred.edition } } : {};
+    };
+    const report = (key: string, line: string, rows: CodeEdition[], compared: { code: string; edition: string }, against: string[], pairedVia?: { code: string; edition: string }, weakWhy?: string): void => {
       if (seen.has(key)) return;
       seen.add(key);
+      const pairing = pairedVia ? {} : modelLinePairing(compared);
+      const graceVia = pairedVia ?? pairing.proven;
       for (const r of rows) comparedRows.add(r);
       const due = upcomingFor(compared);
       const grace = due ? null : graceFor(compared) ?? (graceVia ? graceFor(graceVia) : null);
       // The upcoming-edition (#124) and phase-in (#216) answers keep their own wording; only a line
       // neither of them explains is read for "newer than the profile". A seeded profile already
       // only warns, so the note is for a verified one.
-      const isNewer = !due && !grace && ctx.verified && newerThanEvery(compared.edition, against);
+      const planNewer = newerThanEvery(compared.edition, against);
+      const isNewer = !due && !grace && ctx.verified && planNewer;
+      // Neither upcoming, nor allowed by a window, nor newer: did a recorded mandatory date end it?
+      const sunset = due || grace || planNewer ? null : (() => {
+        const own = sunsetOf(compared);
+        if (own.state !== "none") return own;
+        const via = graceVia ? sunsetOf(graceVia) : own;
+        return via.state !== "none" ? via : sunsetOf(compared, rows);
+      })();
+      // An inferred pairing (above) turns a passed date into "unknown": the plan's state code is still accepted.
+      const inferredVia = sunset?.state === "passed" ? pairing.inferred : undefined;
+      const passed = sunset?.state === "passed" && !inferredVia;
+      const before = grace?.status === "previous_in_effect";
       const base = weakWhy ? `${line} — ${weakWhy}` : line;
       const text = due
         ? `${base} — the plan's edition is the upcoming ${due.code} ${due.edition}, anticipated effective ${due.anticipatedDate}`
+        : before ? `${base} — the plan's edition is the one in effect ${onDay}: ${grace!.note.replace(/\.$/, "")}`
         : grace ? `${base} — still allowed during the phase-in: ${grace.note.replace(/\.$/, "")}`
           : isNewer ? `${base} — newer than the profile on file: if ${who} has adopted ${compared.code} ${compared.edition}, the profile is out of date (check the profile)`
-            : base;
+            : inferredVia ? `${base} — the plan's ${inferredVia.code} ${inferredVia.edition} is still allowed during its phase-in, and which ${compared.code} edition ${inferredVia.code} ${inferredVia.edition} is based on is not on file, so whether ${who} still accepts ${compared.code} ${compared.edition} ${onDay} is unknown`
+            : passed ?`${base} — the recorded edition has been mandatory since ${sunset!.window!.mandatoryDate} (judged ${onDay})`
+              : `${base} — ${sunset?.state === "not_recorded"
+                ? "no mandatory date is on file for the recorded edition"
+                : sunset?.window ? sunset.window.note.replace(/\.$/, "") : "the profile records no effective or mandatory date for this code"}, so whether ${who} still accepts ${compared.code} ${compared.edition} ${onDay} is unknown`;
       if (due) softened.add(text);
-      if (grace) inGrace.add(text);
+      if (grace && !before) inGrace.add(text);
+      if (before) beforeEffective.add(text);
+      if (sunset) (passed ? sunsetPassed : endUnknown).add(text);
       if (isNewer) newer.add(text);
       if (weakWhy) weakLines.add(text);
+      if (familyTrusted(rows)) trustedLines.add(text);
       lines.push(text);
     };
     /** Why a line cannot block: the reading is weak, or another sheet's reading of the code agrees with the profile. */
@@ -3735,30 +4106,49 @@ export function evaluateDesignCriteriaFindings(
       // softened, or in grace) the finding is a callout naming the weak reading.
       // Softening only ever lowers severity (rule 3): one line outside all four still blocks — a mixed
       // package (one line newer, one older) blocks on the older line, and says the newer one is not it.
-      const blocks = ctx.verified && lines.some((l) => !softened.has(l) && !inGrace.has(l) && !weakLines.has(l) && !newer.has(l));
-      const graceOnly = inGrace.size === lines.length;
-      const weakOnly = !graceOnly && weakLines.size > 0 && lines.every((l) => weakLines.has(l) || inGrace.has(l) || softened.has(l));
+      // #512: a line blocks only past a RECORDED mandatory date (sunsetPassed); a line whose end
+      // date is not on file warns (endUnknown).
+      // #510 S2: the compared family must be verified or official PER FAMILY (trustedLines), not the
+      // merged row (critique 10); past its recorded mandatory date (R8, #512) and not a weak reading.
+      const blocks = lines.some((l) => trustedLines.has(l) && sunsetPassed.has(l) && !weakLines.has(l));
+      const allowedNow = (l: string): boolean => inGrace.has(l) || beforeEffective.has(l);
+      const beforeOnly = beforeEffective.size === lines.length;
+      const graceOnly = !beforeOnly && lines.every(allowedNow);
+      const weakOnly = !graceOnly && !beforeOnly && weakLines.size > 0 && lines.every((l) => weakLines.has(l) || allowedNow(l) || softened.has(l));
       // Nothing blocks and at least one line is newer than the verified profile: the ask is to check
       // the profile, not to change the plan (#597).
-      const newerOnly = !blocks && !graceOnly && !weakOnly && newer.size > 0;
+      const newerOnly = !blocks && !graceOnly && !beforeOnly && !weakOnly && newer.size > 0 && ![...endUnknown].some((l) => !weakLines.has(l));
+      // Nothing blocks, and what is left is a line whose end date is not on file (#512): the ask is
+      // to confirm the edition with the jurisdiction, not to change the plan.
+      // A seeded row already only warns and asks to confirm: its closing sentence stays its own.
+      const unknownLed = ctx.verified && !blocks && !graceOnly && !beforeOnly && !weakOnly && !newerOnly && [...endUnknown].some((l) => !weakLines.has(l));
       out.push({
         ruleBasis: fieldRuleBasis(ctx, "adoptedCodes"),
         id: "city.code.basis-mismatch",
-        severity: blocks ? "blocker" : graceOnly || weakOnly ? "callout" : "warning",
+        severity: blocks ? "blocker" : graceOnly || beforeOnly || weakOnly ? "callout" : "warning",
+        policyFacts: ruleBarFacts(blocks),
         category: "plan_set",
-        title: graceOnly
+        title: beforeOnly
+          ? "Plan's code basis is the edition still in effect — the recorded edition takes effect later"
+          : graceOnly
           ? "Plan's code basis is the previous edition — still allowed during the phase-in"
           : newerOnly
             ? "Plan cites a newer code edition than the profile on file — check the profile"
-            : "Plan's code basis differs from the jurisdiction's adopted codes",
-        message: `${lines.join("; ")}. Profile: ${codeEditionsProvenance(ctx, [...comparedRows])}. ${blocks
-          ? `The adopted editions are verified — the plan's governing-codes block must state them.${newer.size ? " A line marked newer than the profile is not what blocks — check the profile for it." : ""}`
+            : unknownLed
+              ? "Plan's code basis differs from the adopted codes — whether its edition is still accepted is unknown"
+              : "Plan's code basis differs from the jurisdiction's adopted codes",
+        message: `${lines.join("; ")}. Profile: ${codeEditionsProvenance(ctx, [...comparedRows])}.${judgedNote} ${blocks
+          ? `The adopted editions are verified and their mandatory date has passed — the plan's governing-codes block must state them.${lines.length > sunsetPassed.size ? " Only a line past its recorded mandatory date blocks." : ""}${newer.size ? " A line marked newer than the profile is not what blocks — check the profile for it." : ""}`
+          : beforeOnly
+            ? "The recorded edition had not taken effect on the judging date — the plan's edition is the one that applied. A submittal on or after the effective date must state the new edition."
           : graceOnly
             ? "The jurisdiction still accepts the previous edition until the mandatory date — a submittal on or after that date must state the new edition."
             : weakOnly
               ? "A reading the extractor could not anchor surely, or one that another sheet of the package contradicts, never blocks — verify the named document before asking for a change."
             : newerOnly
               ? "The plan cites a newer edition than the verified profile records — usually the profile lagging an adoption. Check the profile; if the jurisdiction has adopted it, a person updates the profile through the research/verify flow. The plan needs no change for this."
+            : unknownLed
+              ? `No mandatory date is on file for the recorded edition, so whether ${who} still accepts the plan's edition is unknown — this does not hold the job. Confirm the edition with ${who}, and record the mandatory date on the profile if it has one.`
             : softened.size === lines.length
               ? "The plan anticipates the upcoming edition — confirm which edition the jurisdiction will review under on the submittal date."
               : softened.size + inGrace.size === lines.length
@@ -3768,11 +4158,16 @@ export function evaluateDesignCriteriaFindings(
         // 2026-09-26): a seeded state edition (NEC 2026) against a plan that correctly said 2020 —
         // and the installer was told to "update" it. Only a human-verified profile may ask for the
         // change; otherwise the ask is to confirm with the AHJ, and it is not an installer callout.
-        cityFeedback: graceOnly
+        cityFeedback: beforeOnly
+          ? `The plan's governing-codes block states the edition ${who} applied on the judging date; a submittal on or after the new edition's effective date must state the new edition.`
+          : graceOnly
           ? `The plan's governing-codes block states the previous edition, which ${who} still accepts during its phase-in — submit before the mandatory date or update the block to the new edition.`
           : newerOnly
           ? `The plan's governing-codes block cites a newer edition than the code profile on file for ${who} — no change to the plan is asked while the profile is checked.`
-          : ctx.verified
+          : unknownLed
+          ? `Confirm with ${who} whether the plan's code editions are still accepted before changing the plan's governing-codes block — no mandatory date for the new edition is on file.`
+          // #510 S2: a hold on the compared family's own verified edition asks for the change too.
+          : blocks || ctx.verified
           ? `Update the plan's governing-codes block to the code editions currently adopted by ${who}.`
           : `Confirm with ${who} which code editions are currently adopted before changing the plan's governing-codes block — the editions on file are unverified.`,
         designTeamAction: newerOnly
@@ -3783,7 +4178,7 @@ export function evaluateDesignCriteriaFindings(
           .filter((code) => profileEntries.some((a) => a.code === normCodeToken(code)))
           .slice(0, 4)
           .map((code) => ctx.citationFor(code, "Adopted edition", `${code} as adopted by ${who}`)),
-        installerCallout: ctx.verified && !graceOnly && !weakOnly && !newerOnly,
+        installerCallout: (blocks || ctx.verified) && !graceOnly && !beforeOnly && !weakOnly && !newerOnly && !unknownLed,
         evidenceStatus: "verified",
         evidenceFound: stated.codeBasis.slice(0, 12).map((b) => ({
           kind: "source_excerpt" as const,

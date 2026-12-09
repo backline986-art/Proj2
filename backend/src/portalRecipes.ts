@@ -16,7 +16,9 @@ import {
   type HostFit, type PortalEntity, type PortalUrlSource,
 } from "./portalChannel";
 import { isHarnessAbort, looksBotBlocked } from "./runAbort";
+import { loginWasRefused } from "../../portal-bot/src/adapters/loginFlow";
 import { NOT_SERVED_FLAG_PREFIX } from "../../shared/src/portalNotServed";
+import { LEGACY_OUTPUT_AMPS_KEY, outputAmpsValue } from "../../shared/src/outputAmps";
 import { recipeSequenceProblems, recipeSequenceSentence, type RecipeSequenceProblem } from "../../shared/src/recipeSequence";
 import { certifiedModelFor } from "./cecEquipment";
 import { nowIso } from "./time";
@@ -36,6 +38,8 @@ import { clientCompanyFactFields } from "./clients";
 import { COMPANY_IDENTIFIER_KEY, companyFactStamp, isCompanyAttestationStep, isCompanyIdentityLabel, looksLikePlaceholderIdentifier } from "../../shared/src/companyFacts";
 import { filingContactEmailSetting } from "./filingContact";
 import { FILING_CONTACT_EMAIL_KEY } from "../../shared/src/filingContactEmail";
+import { COMBINED_EQUIPMENT_KEY_SET, decomposeMakeModel, equipmentKeyFor, equipmentMakeModelFields, equipmentPartOf, mayBlankUnmatchedEquipmentLiteral, namesOtherEquipmentOrExisting, sameEquipmentText, sideOfMakeModelLiteral, type EquipmentParts } from "../../shared/src/equipmentParts";
+import { isPlaceholderBatteryModel } from "../../shared/src/batteryControls";
 import { usStateCode } from "./permitPath";
 import { provablyDifferentUtility, sameUtilityEntity } from "./utilityIdentity";
 import { sameAgencyName } from "./permitProcessLookup";
@@ -1305,7 +1309,10 @@ const TRANSIENT_FAILURE: Array<[RegExp, string]> = [
   // Reuses the shared vocabulary rather than growing a fourth copy of it (see runAbort.ts).
   [/\bnet::ERR_[A-Z_]+|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|socket hang up|dns|tunnel connection failed/i, "the portal host could not be reached"],
   [/\b(5\d\d)\b.{0,40}(error|server|gateway|unavailable)|internal server error|bad gateway|service unavailable|gateway time-?out|under maintenance|temporarily unavailable|scheduled maintenance/i, "the portal returned a server error or maintenance page"],
-  [/still on the login form|username\/password was likely rejected|login failed|sign ?in failed|invalid (username|password|credential)|credential(s)? (rejected|expired|invalid)|password (has )?expired|account (is )?locked|no stored credential/i, "the stored login was refused — a credential problem, not a recipe problem"],
+  // performLogin's own refusal wording is asked through loginWasRefused (below), never re-copied
+  // here (#298: a copy that missed "rejected the stored login" demoted shared recipes); these are
+  // the OTHER shapes a refused credential is reported in.
+  [/login failed|sign ?in failed|invalid (username|password|credential)|credential(s)? (rejected|expired|invalid)|password (has )?expired|account (is )?locked|no stored credential/i, "the stored login was refused — a credential problem, not a recipe problem"],
   [/mfa|multi.?factor|one.?time (code|password)|\botp\b|captcha|recaptcha|hcaptcha|verification code|two.?factor/i, "a human challenge (MFA/CAPTCHA) blocked the run"],
   [/already (running|logged in|signed in)|another (session|user) is|session (is )?(already )?(in use|active)|concurrent (session|login)|logged in from another|single session|session limit/i, "the account was already in session elsewhere — one-session-per-account collision"],
   // A NAVIGATION timeout is the portal not answering. A SELECTOR/wait timeout is the page
@@ -1384,6 +1391,10 @@ export function replayFailureBlamesRecipe(failureText: unknown): { blamesRecipe:
   if (!text) return { blamesRecipe: false, attribution: "unknown", reason: "the run reported no failure message to attribute" };
   if (isHarnessAbort(text)) return { blamesRecipe: false, attribution: "not_recipe", reason: "our own browser or process went away mid-run (or our own profile lease refused to start it)" };
   if (looksBotBlocked(text)) return { blamesRecipe: false, attribution: "not_recipe", reason: "the portal refused the automated browser (WAF/bot wall)" };
+  // THE ONE ANSWER TO "DID THE PORTAL REFUSE THE STORED LOGIN?" (loginFlow.ts) — the same
+  // predicate the learn side reads (autoLearn.ts), so a refusal performLogin reports, in any
+  // wording it has ever used, never demotes a shared recipe or turns its auto-submit off (#298).
+  if (loginWasRefused(text)) return { blamesRecipe: false, attribution: "not_recipe", reason: "the stored login was refused — a credential problem, not a recipe problem" };
   for (const [re, reason] of [...TRANSIENT_FAILURE, ...PROJECT_OR_OUTCOME_FAILURE]) {
     if (re.test(text)) return { blamesRecipe: false, attribution: "not_recipe", reason };
   }
@@ -1823,10 +1834,14 @@ export const RECIPE_FIELD_DESCRIPTIONS: Record<string, string> = {
   // Building geometry + the permit narrative. AHJ applications ask for these directly, and
   // before they were bindable the recipes froze the learn project's house onto every filing.
   existingBuildingArea: "Existing house conditioned floor area in square feet",
-  // THE NAME SAYS W, THE VALUE IS AMPS: these two keys have always held the rated output CURRENT
-  // (many rules read them as amps, so they are not renamed). Rated POWER has its own keys.
-  invOutputW: "String inverter rated output CURRENT in AMPS per unit (despite the key's name) — never a watts or kW box",
-  pvMicroOutputW: "Microinverter rated output CURRENT in AMPS per unit (despite the key's name) — never a watts or kW box",
+  // THE OUTPUT CURRENT IS AMPS AND ITS KEY SAYS SO (#424, shared/outputAmps). The two W-named keys are its
+  // names before the rename: a recipe recorded against one still replays it (resolveRecipeFieldValues
+  // carries it as an alias of the same amps), and a box asking for power is never filled from either
+  // (ampsKeyInPowerBox). Rated POWER has its own keys.
+  invOutputA: "String inverter rated output CURRENT in AMPS per unit — never a watts or kW box",
+  pvMicroOutputA: "Microinverter rated output CURRENT in AMPS per unit — never a watts or kW box",
+  invOutputW: "OLD NAME of invOutputA: string inverter rated output CURRENT in AMPS per unit (despite the key's name) — bind invOutputA instead; never a watts or kW box",
+  pvMicroOutputW: "OLD NAME of pvMicroOutputA: microinverter rated output CURRENT in AMPS per unit (despite the key's name) — bind pvMicroOutputA instead; never a watts or kW box",
   invRatedPowerW: "String inverter rated (nameplate) AC output POWER in WATTS per unit, as the plan set states it",
   pvMicroRatedPowerW: "Microinverter rated continuous AC output POWER in WATTS (VA) per unit, as the plan set states it",
   buildingHeightFeet: "Existing building height, whole feet (grade to ridge)",
@@ -1862,6 +1877,15 @@ export const RECIPE_FIELD_DESCRIPTIONS: Record<string, string> = {
   existingModuleMake: "EXISTING system's PV module manufacturer/make",
   existingModuleModel: "EXISTING system's PV module model number",
   existingBatteryMakeModel: "EXISTING system's battery/storage make and model",
+  // #391 — ONE BOX ASKING FOR BOTH PARTS. Joined with one space from the plan-set make and model
+  // (never the certified option string), "" unless BOTH are present. Bound by a control's label or by
+  // decomposing a recorded literal, never by value, and never offered to the planner.
+  moduleMakeModel: "PV module make and model in ONE box, make first (\"<make> <model>\")",
+  moduleModelMake: "PV module model and make in ONE box, model first (\"<model> <make>\")",
+  inverterMakeModel: "Inverter make and model in ONE box, make first",
+  inverterModelMake: "Inverter model and make in ONE box, model first",
+  batteryMakeModel: "Battery/storage make and model in ONE box, make first",
+  batteryModelMake: "Battery/storage model and make in ONE box, model first",
   nemTariff: "NEM tariff/program the existing system is on (e.g. NEM1, NEM2, NEM3/NBT)",
   existingPtoDate: "Permission-to-operate date of the EXISTING system",
   existingPtoDateUs: "Permission-to-operate date of the EXISTING system, MM/DD/YYYY",
@@ -2111,6 +2135,15 @@ export function resolveRecipeFieldValues(
     if (k === "planSetExtractedText" || s.length > 400) continue;
     snapshotFlat[k] = s;
   }
+  // THE OUTPUT CURRENT UNDER BOTH ITS NAMES (#424): the amps key, and its old W name for a recipe recorded
+  // against it — the same amps either way, from the one reader (a job saved before the rename has only
+  // the old key). The planner is offered only the amps key (autoLearn.plannerFieldView).
+  for (const key of ["invOutputA", "pvMicroOutputA"] as const) {
+    const amps = outputAmpsValue(snapshot as Record<string, unknown>, key);
+    if (amps == null || typeof amps === "object") continue;
+    snapshotFlat[key] = String(amps);
+    snapshotFlat[LEGACY_OUTPUT_AMPS_KEY[key]] = String(amps);
+  }
 
   // Derive split first/last from full homeowner name so portals with separate
   // first/last inputs get proper field bindings instead of LLM-guessed literals.
@@ -2120,7 +2153,7 @@ export function resolveRecipeFieldValues(
   const homeownerLastName = hoNameParts.slice(1).join(" ") || "";
 
   // Street-only address (no city/state/zip) for portals that split the address.
-  // Comma-delimited addresses split cleanly; a comma-LESS parsed address ("7307 SW Arranmore
+  // Comma-delimited addresses split cleanly; a comma-LESS parsed address ("100 SW Example
   // Way Portland OR 97223" — common from OCR) would leak city/state/zip into the street
   // field, so also strip a trailing "<city> [ST [zip]]" tail when it matches the project.
   // The whole street line, city/state/zip removed — shared with the learn adapter, which
@@ -2645,7 +2678,31 @@ export function resolveRecipeFieldValues(
     merged.disconnectModel = model;
     merged.disconnectMakeModel = [make, model].filter(Boolean).join(" ").trim();
   }
+  // #391 — THE COMBINED EQUIPMENT KEYS, ALWAYS PRESENT. A portal that asks for a side's make and model
+  // in ONE box binds one of these; each is joined from the same values the separate keys resolve to
+  // (the plan set's, never the certified option string) and is "" unless BOTH parts are present — half
+  // an identity is not the equipment, and a blank is a visible stop. Unlike disconnectMakeModel, which
+  // joins whatever part is present, on purpose. A battery whose "model" says there is none is none.
+  Object.assign(merged, equipmentMakeModelFields(equipmentPartsOf(merged), isPlaceholderBatteryModel));
   return merged;
+}
+
+/** A job's make and model per side, read from the resolved dictionary the way its separate keys are. */
+export function equipmentPartsOf(values: Record<string, string | undefined>): EquipmentParts {
+  const v = (...ks: string[]) => ks.map((k) => String(values[k] ?? "").trim()).find(Boolean) ?? "";
+  return {
+    moduleMake: v("moduleMake", "moduleManufacturer"), moduleModel: v("moduleModel"),
+    inverterMake: v("inverterMake", "inverterManufacturer"), inverterModel: v("inverterModel"),
+    batteryMake: v("batteryManufacturer", "batteryMake"), batteryModel: v("batteryModel"),
+  };
+}
+/** The EXISTING system's make and model per side (no battery parts: only its joined key exists). */
+export function existingEquipmentPartsOf(values: Record<string, string | undefined>): EquipmentParts {
+  const v = (k: string) => String(values[k] ?? "").trim();
+  return {
+    moduleMake: v("existingModuleMake"), moduleModel: v("existingModuleModel"),
+    inverterMake: v("existingInverterMake"), inverterModel: v("existingInverterModel"),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -2676,6 +2733,13 @@ export interface LiteralBindingResult {
    * and the collision is reported for awareness rather than blocking the recipe.
    */
   portalConstants: Array<{ value: string; note?: string }>;
+  /**
+   * #391 — Recorded literals on a control that asks for equipment make / model which no key of this
+   * job can hold (an optimizer, an existing module or inverter combined box, a part matching no side).
+   * The literal was ONE job's equipment: it is dropped from the step (left for a person, named by its
+   * operatorItem) and the learn is refused promotion until a person looks.
+   */
+  withheldEquipment: Array<{ value: string; note?: string; reason: string }>;
 }
 
 // Disambiguate a literal that matches SEVERAL project fields, using the control's own
@@ -2861,6 +2925,10 @@ export function convertLiteralsToBoundFields(
     // at "123 SW … St" would otherwise bind a "Roof Facing" = "Southwest" literal to streetDirectionWord,
     // and every later replay would put the street's direction (or nothing) in the roof's box.
     if (ADDRESS_COMPONENT_FIELD_KEYS.has(key)) continue;
+    // THE COMBINED EQUIPMENT KEYS ARE PLACED BY A CONTROL'S LABEL OR BY DECOMPOSITION, NEVER BY VALUE
+    // (#391) — the equipment branch below reads them; a value match would skip its existing-system and
+    // other-equipment refusals.
+    if (COMBINED_EQUIPMENT_KEY_SET.has(key)) continue;
     const nv = norm(raw);
     if (nv.length < 2) continue;
     const arr = valueToFields.get(nv) ?? [];
@@ -2871,11 +2939,20 @@ export function convertLiteralsToBoundFields(
   const bound: LiteralBindingResult["bound"] = [];
   const ambiguous: LiteralBindingResult["ambiguous"] = [];
   const portalConstants: Array<{ value: string; note?: string }> = [];
+  const withheldEquipment: LiteralBindingResult["withheldEquipment"] = [];
+  const parts = equipmentPartsOf(projectFields);
+  const existingParts = existingEquipmentPartsOf(projectFields);
   // The address-component key each step's LABEL names (#236) — over the whole recipe, because a bare
   // "Direction" is a street direction only on the page that searches an address.
   const componentKeys = addressComponentKeysForSteps(steps);
   const out = steps.map((step, index) => {
     const bindable = (step.action === "fill" || step.action === "select") && !!step.value && !step.field && !step.sensitive;
+    // #391 — an equipment box the LEARNER already withheld (no key holds it: an optimizer, an existing
+    // module / inverter combined box) is reported with the ones withheld here, so it blocks promotion.
+    if (!bindable && (step.action === "fill" || step.action === "select") && !step.value && !step.field && step.operatorItem
+        && equipmentPartOf(step.selector?.label || step.note, step.fingerprint?.section)) {
+      withheldEquipment.push({ value: "", note: step.note, reason: step.operatorItem });
+    }
     if (!bindable) return step;
     // A STANDING POLICY ANSWER IS A LITERAL ON PURPOSE ("policy default: Are the AC disconnect(s)…
     // -> Yes"): the operator's answer for every job, never a value to rebind to project data.
@@ -2888,6 +2965,22 @@ export function convertLiteralsToBoundFields(
     if (componentKey) {
       bound.push({ value: step.value as string, field: componentKey, note: step.note });
       const next: RecipeStep = { ...step, field: componentKey };
+      delete next.value;
+      return next;
+    }
+    // AN EQUIPMENT MAKE / MODEL IS THE JOB'S EQUIPMENT, BEFORE ANY VALUE MATCH (#391). A combined
+    // "Manufacturer and Model" literal ("<make> <model>") equals no single project value, so it used
+    // to be kept as a "portal-specific literal" and replayed one customer's equipment on every job.
+    const equipment = equipmentBindingFor(step, parts, existingParts);
+    if (equipment) {
+      if ("field" in equipment) {
+        bound.push({ value: step.value as string, field: equipment.field, note: step.note });
+        const next: RecipeStep = { ...step, field: equipment.field };
+        delete next.value;
+        return next;
+      }
+      withheldEquipment.push({ value: step.value as string, note: step.note, reason: equipment.withhold });
+      const next: RecipeStep = { ...step, operatorItem: equipment.withhold };
       delete next.value;
       return next;
     }
@@ -3017,7 +3110,79 @@ export function convertLiteralsToBoundFields(
     return step; // leave literal; caller forces a draft
   });
 
-  return { steps: out, bound, ambiguous, portalConstants };
+  return { steps: out, bound, ambiguous, portalConstants, withheldEquipment };
+}
+
+/**
+ * #391 — WHAT A RECORDED EQUIPMENT LITERAL BINDS TO AT SAVE: `{ field }`, `{ withhold }` (dropped and
+ * named for a person) or null (not equipment — the ordinary rules decide). One reading
+ * (shared/equipmentParts) of the step's label and recorded section:
+ *  - a separate part, side known: the key the equipment pass binds (moduleMake, inverterModel…);
+ *  - a combined box: the combined key in the LABEL's order — unless the literal decomposes into the
+ *    learn job's make and model in the other order, which shows what the portal accepted;
+ *  - the existing system: its own keys (existingModuleMake…, existingBatteryMakeModel), never the new
+ *    equipment's;
+ *  - side unknown: the side whose make (or model, or make + model) the literal equals, when exactly one;
+ *  - any label: a literal that decomposes exactly into ONE side's make AND model is that side's
+ *    combined key — unless the label or section names other equipment or the existing system;
+ *  - otherwise (an optimizer, an existing module / inverter combined box, no match): withheld.
+ */
+export function equipmentBindingFor(step: RecipeStep, parts: EquipmentParts, existingParts: EquipmentParts = {}): { field: string } | { withhold: string } | null {
+  const literal = String(step.value ?? "").trim();
+  if (!literal) return null;
+  const label = String(step.selector?.label || step.note || "");
+  const section = String(step.fingerprint?.section ?? "");
+  const reading = equipmentPartOf(label, section);
+  const shown = label.replace(/\s+/g, " ").trim().slice(0, 50);
+  const withhold = (why: string) => ({ withhold: `"${shown}" ${why} — the recorded answer was one job's equipment, so the recipe leaves this box for a person` });
+  if (!reading) {
+    const hit = sideOfMakeModelLiteral(literal, parts);
+    if (!hit) return null;
+    if (namesOtherEquipmentOrExisting(label, section)) return withhold("names other equipment or the existing system");
+    return { field: `${hit.side}${hit.order === "modelFirst" ? "ModelMake" : "MakeModel"}` };
+  }
+  if (reading.side === "optimizer") return withhold("asks for an optimizer, which no project key holds");
+  if (reading.side === "unknown") {
+    // An unnamed side of the EXISTING system is read against the existing system's parts only.
+    const against = reading.existing ? existingParts : parts;
+    const sides = (["module", "inverter", "battery"] as const).filter((side) => {
+      const make = against[`${side}Make`];
+      const model = against[`${side}Model`];
+      if (reading.part === "make") return sameEquipmentText(literal, make);
+      if (reading.part === "model") return sameEquipmentText(literal, model);
+      return decomposeMakeModel(literal, make, model) !== null;
+    });
+    // A select whose side nothing names, holding none of this job's equipment, is the portal's own
+    // vocabulary ("Model Code" lists, a brand list of something else): the ordinary rules decide.
+    if (!sides.length && !mayBlankUnmatchedEquipmentLiteral(reading, step.action)) return null;
+    if (sides.length !== 1) return withhold("asks for equipment whose side the page does not name");
+    const order = reading.part === "makeModel" ? decomposeMakeModel(literal, against[`${sides[0]}Make`], against[`${sides[0]}Model`]) ?? reading.order : reading.order;
+    const key = equipmentKeyFor({ ...reading, side: sides[0] }, order);
+    return key ? { field: key } : withhold("asks for equipment no project key holds");
+  }
+  // A side the SECTION lent (the label names none) is a guess: when the recorded answer is another
+  // side's make / model and not this side's, the guess is wrong — never bind the box to the section's
+  // side (it would file this job's inverter in the module's box), withhold it for a person.
+  if (reading.sideFrom === "section" && !reading.existing) {
+    const matches = (side: "module" | "inverter" | "battery"): boolean => {
+      const make = parts[`${side}Make`];
+      const model = parts[`${side}Model`];
+      if (reading.part === "make") return sameEquipmentText(literal, make);
+      if (reading.part === "model") return sameEquipmentText(literal, model);
+      return decomposeMakeModel(literal, make, model) !== null;
+    };
+    const own = reading.side as "module" | "inverter" | "battery";
+    const other = (["module", "inverter", "battery"] as const).find((side) => side !== own && matches(side));
+    if (other && !matches(own)) return withhold(`sits under a heading that names the ${own}, but the answer recorded there was the ${other}'s`);
+  }
+  let order = reading.order;
+  if (reading.part === "makeModel" && !reading.existing) {
+    const side = reading.side as "module" | "inverter" | "battery";
+    const written = decomposeMakeModel(literal, parts[`${side}Make`], parts[`${side}Model`]);
+    if (written) order = written;
+  }
+  const key = equipmentKeyFor(reading, order);
+  return key ? { field: key } : withhold(reading.existing ? "asks for the existing system's equipment in a box no project key holds" : "asks for equipment no project key holds");
 }
 
 // ---------------------------------------------------------------------------

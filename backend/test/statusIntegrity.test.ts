@@ -432,7 +432,10 @@ try {
   });
   // A FAILING edit is news QC would normally write (qc_failed) — still not over an operator hold.
   attachBill(p9);
-  R.updateProject(db, p9, { account: "" });
+  // #510 S1: a missing account is a data gap now (a QC warning and a to-do), so the QC FAIL comes from
+  // an over-cap DC size (project class, an outside row S1 leaves alone); the cleared account still
+  // files the review item humanVerify acts on below.
+  R.updateProject(db, p9, { account: "", dcKw: "750" });
   const item9 = db.get<Row>(
     "SELECT id FROM human_review_items WHERE project_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1", [p9]);
   await check("5c. a QC-FAILING edit on a blocked project still leaves it blocked", () => {
@@ -492,7 +495,9 @@ try {
     assert.equal(String(row(p10).current_stage), String(ready.current_stage));
   });
   attachBill(p10);
-  R.updateProject(db, p10, { account: "" });
+  // #510 S1: the failing re-QC comes from an over-cap DC size (project class, outside the table); a
+  // missing account is a data gap that never fails QC any more.
+  R.updateProject(db, p10, { dcKw: "750" });
   await check("8b. MUST PASS: a FAILING re-QC on ready_to_stage still drops it to qc_failed", () => {
     assert.equal(statusOf(p10), "qc_failed");
     assert.equal(String(row(p10).stage_detail), "qc_failed");
@@ -502,7 +507,7 @@ try {
     assert.equal(unchanged.statusWritten, false);
     assert.equal(statusOf(p10), "qc_failed");
   });
-  R.updateProject(db, p10, { account: "1234567890" });
+  R.updateProject(db, p10, { dcKw: "8.6" });
   await check("8c. MUST PASS: fixing it moves qc_failed back to qc_passed", () => {
     assert.equal(statusOf(p10), "qc_passed");
     assert.equal(String(row(p10).stage_detail), "qc_passed");

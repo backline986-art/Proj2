@@ -126,6 +126,7 @@
           <button id="openUsersBtn" class="secondary"><i data-lucide="users"></i><span>Team</span></button>
           <button id="openKpiBtn" class="secondary"><i data-lucide="bar-chart-2"></i><span>KPIs</span></button>
           <button id="openDestQueueBtn" class="secondary"><i data-lucide="map-pin-check"></i><span>Destinations to confirm</span></button>
+          <button id="openFollowupsBtn" class="secondary"><i data-lucide="mail-question"></i><span>Agency follow-ups</span></button>
           <button id="openGoLiveBtn" class="secondary"><i data-lucide="rocket"></i><span>Go-live check</span></button>
           <button id="openKnowledgeBtn" class="secondary"><i data-lucide="brain"></i><span>Knowledge</span></button>
           <!-- A standalone tool: still shipping, just no longer competing with
@@ -267,6 +268,13 @@
       <!-- Ships HIDDEN: showPage un-hides it on #/projects. Visible by default, it
            painted under the board for ~2s on every dashboard load. -->
       <div id="projectTableWrap" class="table-wrap" hidden>
+        <!-- #432: bulk assign. Shown once a row's box is ticked; one act, one audit row per job. -->
+        <div id="bulkAssignBar" class="bulk-assign-bar" hidden>
+          <span id="bulkAssignCount" class="muted"></span>
+          <select id="bulkAssignSelect" title="Assign the ticked jobs to"></select>
+          <button type="button" id="bulkAssignBtn">Assign</button>
+          <button type="button" class="secondary" id="bulkAssignClear">Clear</button>
+        </div>
         <table>
           <thead>
             <tr>
@@ -339,6 +347,7 @@
                   <i data-lucide="user"></i>
                   <label for="projectAssignSelect">Assigned to:</label>
                   <select id="projectAssignSelect"><option value="">— unassigned —</option></select>
+                  <button type="button" class="secondary" id="takeJobBtn" style="font-size:12px" hidden><span>Take this job</span></button>
                 </div>
                 <div class="client-assign intake-link-row">
                   <i data-lucide="link"></i>
@@ -445,7 +454,9 @@
                208-480 V service, or over the residential size cap) is HELD for a person: automation
                does not stage, replay, file or learn from it. A named person confirms the class here;
                the confirmation covers exactly the evidence shown, so a changed size or service asks
-               again. Rendered by dashboard.js renderProjectClass from detail.classStatus. -->
+               again. Rendered by dashboard.js renderProjectClass from detail.classStatus; hidden for an
+               ordinary residential job (owner 2026-12-04: all jobs residential for now), shown only
+               while the class holds the job. -->
           <section id="projectClassPanel" class="project-class-panel" hidden>
             <div id="projectClassSummary" class="muted" style="font-size:12px;margin:4px 0"></div>
             <ul id="projectClassSignals" style="font-size:12px;margin:4px 0 6px 18px;padding:0"></ul>
@@ -916,7 +927,7 @@
           <div class="stage-body">
             <section class="panel">
               <div class="section-head">
-                <h3>PermitFlow + NEMflow</h3>
+                <h3>Permit + NEM</h3>
                 <div class="actions">
                   <span id="processMapStatus" class="badge">syncing</span>
                   <button id="copyProcessMapBtn" class="secondary"><i data-lucide="clipboard-copy"></i><span>Copy</span></button>
@@ -1065,6 +1076,12 @@
         </div>
         <div id="emailWatchSharedNote" class="shared-server-note">Watch and Scan Email read an MBOX file on the server, not on your computer. To import mail from your computer, drop the .mbox file above.</div>
         <div id="emailTrackerStatus" class="email-tracker-status muted">No email watch source configured.</div>
+        <!-- #474: mail the tracker read and attached to no job — attach it to its job, or mark it not a job. -->
+        <div id="unmatchedMailPanel" hidden>
+          <div class="section-head subhead" style="margin-top:8px"><h2>Unmatched mail</h2></div>
+          <div id="unmatchedMailSummary" class="muted" style="font-size:12px"></div>
+          <div id="unmatchedMailList" class="stack"></div>
+        </div>
         <!-- #489: jobs emailed to intake+<client tag>@… — the ones waiting on a person, and the latest placed. -->
         <div id="emailIntakePanel" hidden>
           <div class="section-head subhead" style="margin-top:8px"><h2>Emailed jobs</h2></div>
@@ -1078,6 +1095,11 @@
           <div class="muted" style="font-size:12px">Put each job's files (plan set, utility bill, meter photo) in its own folder, zip the folders together, and drop the zip here. Each folder becomes one project for the client you choose, read and checked like an emailed job. You see the folder count before anything is read.</div>
           <div class="batch-import-form">
             <select id="jobDropClient" style="min-width:180px"></select>
+            <!-- #432: the person who drops the jobs holds them, unless they pick nobody or a colleague. -->
+            <select id="jobDropAssign" title="Who the new jobs are assigned to">
+              <option value="me">Assign to me</option>
+              <option value="nobody">Assign to nobody</option>
+            </select>
             <label class="drop-browse" for="jobDropInput" style="align-self:center">Choose a .zip…</label>
             <input id="jobDropInput" type="file" accept=".zip" hidden />
             <!-- #439: a folder path reads the SERVER's disk — hidden when the server is shared. -->
@@ -1394,6 +1416,13 @@
               <option value="off">Off: staff send it by hand</option>
             </select>
           </label>
+          <!-- Agency follow-ups (owner 2026-12-04): status-check emails to an agency whose review ran late. -->
+          <label>Agency follow-up emails
+            <select id="c_agencyFollowups">
+              <option value="">On: email the agency when this client's review runs past its expected time</option>
+              <option value="off">Off: never email an agency about this client's jobs</option>
+            </select>
+          </label>
           <div class="form-row">
             <label>Email-in intake tag<input id="c_intakeTag" placeholder="e.g. acme, for intake+acme@…" autocomplete="off" /></label>
             <label>Other senders allowed to email jobs<input id="c_intakeSenders" placeholder="pm@acme.com, @acme.com" autocomplete="off" /></label>
@@ -1462,7 +1491,7 @@
         <div id="clientCredentials" class="clients-creds" hidden>
           <section class="clients-creds-block">
             <h3>Client links</h3>
-            <p class="muted clients-creds-hint">Share project progress or let this client supply portal logins securely.</p>
+            <p class="muted clients-creds-hint">Share project progress and a place to send new jobs, or let this client supply portal logins securely.</p>
             <div class="actions">
               <button type="button" id="clientTrackingLinkBtn" class="secondary"><i data-lucide="link"></i><span>Create tracking link</span></button>
               <button type="button" id="clientCredentialLinkBtn" class="secondary"><i data-lucide="shield-check"></i><span>Create secure login request</span></button>
@@ -1707,6 +1736,23 @@
     </div>
   </div>
 
+  <!-- AGENCY FOLLOW-UPS (owner 2026-12-04): every filing in review, how long it has waited against the
+       agency's expected time, and its status-check emails (GET /api/review-followups; review-followups.js). -->
+  <div id="followupsModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="followupsTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h2 id="followupsTitle">Agency follow-ups</h2>
+        <div class="actions">
+          <button id="refreshFollowupsBtn" class="secondary"><i data-lucide="refresh-cw"></i><span>Refresh</span></button>
+          <button id="closeFollowupsBtn" class="secondary"><i data-lucide="x"></i><span>Close</span></button>
+        </div>
+      </div>
+      <div id="followupsBody" class="dest-queue-body">
+        <p class="muted">Loading…</p>
+      </div>
+    </div>
+  </div>
+
   <!-- DESTINATIONS TO CONFIRM: every authority the open jobs file with whose destination no person has
        verified, grouped by client (GET /api/filing-destinations; filing-destination.js renderQueue).
        Its Confirm / Edit / Reject are the track card's, on the job each proposal names. -->
@@ -1772,6 +1818,7 @@
   <!-- Proposed filing destinations from the authority's official page, confirmed by a named person (window.FilingDestination). -->
   <script src="/filing-destination.js"></script>
   <script src="/go-live.js"></script>
+  <script src="/review-followups.js"></script>
   <script src="/parser-review.js?v=13"></script>
   <script type="module" src="/dashboard.js"></script>
 </body>

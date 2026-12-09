@@ -2,8 +2,8 @@
 // a check that FAILS without its fix, beside a MUST-EXCLUDE that the accurate blocker still holds.
 //
 //   C3  the busbar rule read NEW equipment as a second EXISTING rating ("N NEW 240V/125A BUS BAR
-//       RATING" beside "EXISTING 240V/200A BUS BAR RATING, MAIN SERVICE PANEL" — Brittany Reavis
-//       6a1c2127, Randal Rowland b0ab5169), and any regex conflict was a hard blocker. Now: the
+//       RATING" beside "EXISTING 240V/200A BUS BAR RATING, MAIN SERVICE PANEL" — Riley Sample,
+//       Morgan Fixture), and any regex conflict was a hard blocker. Now: the
 //       statement's own nearest status word decides new/existing; a conflict blocks only when
 //       every value is stated as the existing gear; the reference cites the JOB's state.
 //
@@ -33,6 +33,12 @@ const { openDatabase } = await import("../src/db");
 const { createClient } = await import("../src/clients");
 const { saveProjectDocument } = await import("../src/projectDocuments");
 const repo = await import("../src/repository");
+// #510 S2: the vehicles here (a service-rating conflict, a structural design-criteria conflict, a DC-size
+// mismatch) are reading-quality rows the live check policy reads as warnings (a conflict does not say
+// which side is wrong). This suite pins WHICH filing a reviewer blocker holds (gateScope), so the policy
+// is set aside (the strict direction: S2 only lowers).
+process.env.AUTOPILOT_TEST_SEAMS = "1";
+repo.setCheckPolicyLiveForTests(false);
 const gate = await import("../src/pvWorksheetGate");
 const { reviewerBlockerList } = await import("../src/nextStep");
 
@@ -88,20 +94,20 @@ const findingOf = (pid: string, id: string) => repo.buildReviewerReportFor(db, r
 
 // ── C3 ─────────────────────────────────────────────────────────────────────────────────
 // The live one-line's own words (6a1c2127's SLD text layer, 2026-09-28), a new BACKUP panel beside the existing MSP.
-const REAVIS_SLD = [
+const SAMPLE_SLD = [
   "EXISTING BI-DIRECTIONAL UTILITY METER, 1-PHASE, 3W, 120V/240V N NEW 240V/125A BUS BAR RATING, SINGLE PHASE,",
   "WITH A NEW 100A MAIN BREAKER (BACKUP LOAD PANEL) 100A (E) LOADS N N L1 L2 G",
   "TYPE NON FUSIBLE BATTERY DISCONNECT NEMA 3R 60A-2P 120/240VAC EXISTING 240V/200A BUS BAR RATING, MAIN SERVICE PANEL,",
   "SINGLE PHASE, WITH A 200A MAIN BREAKER UTILITY COMPANY - PGE",
 ];
 await check("C3", "unit: a NEW bus with a voltage between the word and the amps is not the existing gear", () => {
-  const st = gate.serviceRatingStatements(REAVIS_SLD.join(" "));
+  const st = gate.serviceRatingStatements(SAMPLE_SLD.join(" "));
   assert.deepEqual(st.bus.map((b) => b.amps), [200], `bus statements: ${JSON.stringify(st.bus)}`);
   assert.deepEqual(gate.serviceRatingStatements("CT (N) 60A/2P N NEW 240V/125A BUS BAR RATING ... EXISTING 240V/200A BUS BAR RATING, MAIN SERVICE").bus.map((b) => b.amps), [200]);
 });
-await check("C3", "KILL (real path): the Reavis one-line holds nothing — no service-rating blocker in the reviewer list", async () => {
+await check("C3", "KILL (real path): the Riley Sample one-line holds nothing — no service-rating blocker in the reviewer list", async () => {
   const pid = mkProject();
-  await uploadTextPdf(pid, "sld", REAVIS_SLD);
+  await uploadTextPdf(pid, "sld", SAMPLE_SLD);
   const blockers = reviewerBlockerList(db, repo.getProjectDetail(db, pid).project).map((b) => b.code);
   assert.ok(!blockers.includes("city.elec.service-rating-mismatch"), `blockers: ${blockers.join(", ")}`);
 });
@@ -254,14 +260,20 @@ await check("C2", "KILL (real path): a missing account number holds only the uti
   saveProjectDocument(db, pid, { docType: "utility_bill", filename: "bill.pdf", contentType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n% bill\n", "utf8"), source: "upload" });
   const gateReport = repo.getSubmitGateReport(db, pid);
   const spr = gateReport.checks.find((c) => c.id === "single-project-record")!;
-  assert.equal(spr.status, "blocker", spr.nextAction);
-  assert.deepEqual(spr.holds?.map((h) => h.tracks), [["nem"]]);
+  // #510 S1 (supersedes "a blocker holding nem", deliberately): the account is one of Keelix's own data
+  // gaps — a warning and a staff to-do, never a gate hold. The utility filing's own Stage refuses it.
+  assert.equal(spr.status, "warning", spr.nextAction);
+  assert.equal(spr.holds, undefined);
   const facts = loadFullNextStepFacts(db, pid);
   const project = repo.getProjectDetail(db, pid).project;
   const heldIds = (t: "nem" | "building" | "combo") => gateBlockersForTracks(db, project, facts.gate, [t]).map((b) => b.id);
   assert.ok(!heldIds(permitTrackOf(pid)).includes("single-project-record"), `the permit filing is held by: ${heldIds(permitTrackOf(pid)).join(", ")}`);
-  // MUST-EXCLUDE: the utility filing IS held by it.
-  assert.ok(heldIds("nem").includes("single-project-record"), `NEM held by: ${heldIds("nem").join(", ")}`);
+  // MUST-EXCLUDE: the utility filing IS still refused — at its Stage, naming the account (with a plan set
+  // on file, so the plan-set-absent precondition is not what refuses it).
+  saveProjectDocument(db, pid, { docType: "plan_set", filename: "plan-set.pdf", contentType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n% plan set\n", "utf8"), source: "upload" });
+  let err: unknown = null;
+  try { await repo.prepareSubmission(db, pid, "nem", false); } catch (e) { err = e; }
+  assert.ok(err instanceof HttpError && err.status === 409 && /account/i.test(err.message), `NEM not refused: ${err instanceof Error ? err.message : err}`);
 });
 
 // ── C1 ─────────────────────────────────────────────────────────────────────────────────
@@ -364,12 +376,11 @@ await check("C1", "MUST-EXCLUDE: a curated URL that failed in the last 6 hours i
   served.delete(E01_URL);
   plan.noteFormFetchFailure(E01_URL); // what fetchPdf records on a 404
   try {
-    const held = (docCheck(pid).holds ?? []).find((h) => /E-01/.test(h.label));
-    assert.ok(held, `E-01 not held: ${JSON.stringify(docCheck(pid).holds)}`);
-    assert.match(String(held!.action), /find the official form .* or upload the blank/);
+    // #510 S1 (supersedes "it holds", deliberately): a form Keelix fills is a staff to-do naming what
+    // Stage lacks, never a gate hold; Stage's post-fill count is the hard line (next check).
+    assert.equal((docCheck(pid).holds ?? []).some((h) => /E-01/.test(h.label)), false, JSON.stringify(docCheck(pid).holds));
+    assert.ok(docCheck(pid).evidence.some((l) => /^To-do: Keelix fills .*E-01.*missing:/.test(l)), docCheck(pid).evidence.join(" | "));
     assert.doesNotMatch(docCheck(pid).nextAction, /Attach or split out the missing/);
-    const s = getAutopilotState(db, pid);
-    assert.match(String(s.stageDisabledReason), /E-01[^·]*find the official form/);
   } finally { plan.clearFormFetchFailure(E01_URL); served.set(E01_URL, fixturePdf("marion-e-01.pdf")); }
 });
 await check("C1", "MUST-EXCLUDE (the hard line): when Stage's download fails, prepareSubmission's post-fill count still refuses, naming the form", async () => {
@@ -410,9 +421,9 @@ const heldApplications = (pid: string) => (docCheck(pid).holds ?? []).filter((h)
 await check("C1", "MUST-EXCLUDE: no key, no seed, no citation — the AHJ's applications still hold, worded 'find the official form or upload the blank'", () => {
   delete process.env.ANTHROPIC_API_KEY;
   const pid = researchOnlyJob();
-  const held = heldApplications(pid);
-  assert.ok(held.length >= 1, `nothing held: ${JSON.stringify(docCheck(pid))}`);
-  assert.ok(held.every((h) => /find the official form/.test(String(h.action))), JSON.stringify(held));
+  // #510 S1: a to-do naming the missing blank, never a gate hold (Stage's post-fill count refuses).
+  assert.deepEqual(heldApplications(pid), [], JSON.stringify(docCheck(pid).holds));
+  assert.ok(docCheck(pid).evidence.some((l) => /^To-do: Keelix fills .*permit application.*missing: a fillable blank/i.test(l)), docCheck(pid).evidence.join(" | "));
 });
 await check("C1", "KILL: research available and the 24h cooldown open — Stage researches them, so staging is not held before it (the post-fill 409 decides)", () => {
   process.env.ANTHROPIC_API_KEY = "sk-test-never-sent";
@@ -428,7 +439,9 @@ await check("C1", "MUST-EXCLUDE: research available but the cooldown CLOSED (res
     const pid = researchOnlyJob();
     db.exec("CREATE TABLE IF NOT EXISTS ahj_form_acquisition_attempts (scope_key TEXT PRIMARY KEY, attempted_at INTEGER NOT NULL)");
     db.run("INSERT OR REPLACE INTO ahj_form_acquisition_attempts(scope_key, attempted_at) VALUES (?, ?)", [plan.acquisitionScopeKey(repo.getProjectDetail(db, pid).project, "prescriptive"), Date.now()]);
-    assert.ok(heldApplications(pid).length >= 1, JSON.stringify(docCheck(pid).holds));
+    // #510 S1: they are owed again — as a to-do naming the missing blank, never a gate hold.
+    assert.deepEqual(heldApplications(pid), [], JSON.stringify(docCheck(pid).holds));
+    assert.ok(docCheck(pid).evidence.some((l) => /^To-do: Keelix fills .*permit application/i.test(l)), docCheck(pid).evidence.join(" | "));
   } finally { delete process.env.ANTHROPIC_API_KEY; }
 });
 await check("C1", "MUST-EXCLUDE: a document a person supplies (the PE letter on the engineered path) is still owed, worded 'attach it or split it out'", () => {

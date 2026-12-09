@@ -9,7 +9,9 @@
 //                      AHJ/utility (permit_fee_history), fuzzy name matching.
 //   3. published     — the jurisdiction's own published fee schedule, bracketed
 //                      to THIS project's size (backend/src/feeSchedules.ts).
-//   4. estimate      — valuation-based heuristic, clearly labelled as rough.
+//   4. printed form  — the fee table printed on the AHJ's own blank (printedFormFees.ts, #454),
+//                      dated and graded "estimated"; only where no saved schedule row exists (#586).
+//   5. estimate      — valuation-based heuristic, clearly labelled as rough.
 //
 // Why "published" sits below "learned" and above "estimate": a fee we actually
 // watched a portal charge beats a printed one, because schedules go stale and
@@ -58,6 +60,7 @@ import { officialFeeWords, officialSourceOfFeeResolution } from "./feeOfficial";
 import type { ProjectFeeResolution } from "./feeSchedules";
 import { resolveProjectCap, resolveServicePrice, underCap, type PriceBasis } from "./servicePrices";
 import { onboardingCredit } from "./onboardingCredit";
+import { isQuoteSampleSource, mailFeeObservationFor } from "./mailFeeObservations";
 import { addAuditLog } from "./audit";
 
 /** The portal's own total for the filing — typed by a person ("actual") or read off the record
@@ -177,7 +180,7 @@ function learnedFee(
   if (!wanted) return null;
   const rows = db.query<Row>(
     `SELECT state, ahj, utility, fee_usd, source FROM permit_fee_history
-      WHERE track = ? AND source NOT LIKE 'receipt_component:%'
+      WHERE track = ?
         AND NOT (COALESCE(project_id, '') = ? AND source IN ('operator', 'portal_review', 'portal_record'))`,
     [track, project.id],
   );
@@ -186,6 +189,9 @@ function learnedFee(
   let machineSamples = 0;
   let matchedName = "";
   for (const row of rows) {
+    // A receipt component (a line of a receipt) and a mail observation (an amount of unknown kind,
+    // #505) are not fees for a filing: the one predicate says which sources may be quote samples.
+    if (!isQuoteSampleSource(row.source)) continue;
     const rowState = text(row.state).trim().toUpperCase();
     if (state && rowState && rowState !== state) continue;
     const name = track === "nem" ? text(row.utility) : text(row.ahj);
@@ -359,6 +365,9 @@ interface ScheduleFee {
   pricedSubtotalUsd: number | null;
   /** What the floor leaves out, by name. */
   unpricedItems: string[];
+  /** Every item the floor leaves out is a PRESUMED line nothing read prints (#499): the floor is
+   *  then the amount shown even below the valuation guess, which knows nothing about such a line. */
+  floorOpenItemsPresumed: boolean;
   /** THE STATE SURCHARGE THE SCHEDULE DOES NOT HOLD (#421), one itemised charge per priced permit
    *  line that owes it (feeSchedules.stateSurchargeFor "modeled" → line.modeledStateSurcharge).
    *  NOT inside feeUsd / pricedSubtotalUsd, which are the schedule's own; the quote adds
@@ -503,6 +512,7 @@ function normalizeScheduleResult(raw: unknown): ScheduleFee | null {
     unpricedItems: !usable && Array.isArray(r.unpricedItems)
       ? (r.unpricedItems as unknown[]).map((s) => text(s).trim().slice(0, 160)).filter(Boolean).slice(0, 8)
       : [],
+    floorOpenItemsPresumed: !usable && r.floorOpenItemsPresumed === true,
     ...modeledSurchargesOf(r),
   };
 }
@@ -901,6 +911,12 @@ function computePaymentQuote(
     const estimate = (): { fee: number | null; basis: string } => (estimateMemo ??= estimatedFee(db, project, track));
     const floorWins = (): boolean => {
       if (floorUsd == null) return false;
+      // ONLY PRESUMED LINES OPEN (#499): the schedule priced every line it prints and every permit,
+      // and what holds the total is a line the strict default expects that nothing read names. The
+      // 1.5%-of-valuation guess knows nothing about that line either, so it never stands in for the
+      // priced lines: AT LEAST the floor, the open line named. A printed charge left open (a
+      // conditional review, an unresolved permit) keeps the larger-of rule below.
+      if (schedule?.floorOpenItemsPresumed) return true;
       const guess = estimate().fee;
       return guess == null || floorUsd >= guess;
     };
@@ -1038,11 +1054,14 @@ function computePaymentQuote(
         + (track === "permit" ? stateSurchargeNotice(db, project.state, schedule.surchargeGaps) : "");
     } else {
       const est = estimate();
-      // THE PRINTED FORM IS THE LAST RUNG (#454), below the valuation estimate: it answers only
-      // where NO saved schedule row exists at all (a held-but-unresolved one keeps its reason), no
-      // history, and not even a valuation to estimate from. It never stands in front of anything
-      // the ladder already ranks, and #421's Portland work owns any re-ranking above it.
-      const printed = est.fee == null && track === "permit" && !schedule ? printedFormQuote(feeProject) : null;
+      // THE PRINTED FORM SITS JUST ABOVE THE VALUATION GUESS (#586; it was the last rung under #454).
+      // The agency's own printed table knows this jurisdiction's lines; 1.5%-of-valuation knows
+      // nothing about it (measured on the demo job: about $154.80 quoted where the forms print
+      // $75.32 building + $105.28 electrical). It still answers only where NO saved schedule row
+      // exists at all (a held-but-unresolved one keeps its reason, and a floor keeps its own path
+      // above), and no recorded history: everything ranked above it keeps the amount (hard rule 3).
+      // Graded "estimated" below, never verified or official, and invoices.ts keeps it off an invoice.
+      const printed = track === "permit" && !schedule ? printedFormQuote(feeProject, est.fee) : null;
       permitFeeUsd = printed ? printed.feeUsd : est.fee;
       permitFeeSource = printed ? "printed_form" : est.fee == null ? "unknown" : "valuation_estimate";
       permitFeeConfidence = printed || est.fee != null ? "estimated" : "unknown";
@@ -1433,7 +1452,7 @@ export function buildProjectFeeSheet(db: AppDb, project: ProjectRecord): Project
     serviceFeeUsd: quote.serviceFeeUsd,
     totalUsd: quote.totalUsd,
     // AN ESTIMATE IS NOT KNOWLEDGE. `known: feeUsd != null` marked the
-    // 1.5%-of-valuation heuristic as a known fee — measured on the live Trask /
+    // 1.5%-of-valuation heuristic as a known fee — measured on the live Jane Example /
     // City of Portland quote: $450.00, source valuation_estimate, known:true,
     // unknowns:[]. The basis SENTENCE was honest ("Rough estimate … true it
     // up") while the machine-readable flags claimed nothing was unknown, which
@@ -1443,6 +1462,14 @@ export function buildProjectFeeSheet(db: AppDb, project: ProjectRecord): Project
     known: quote.permitFeeUsd != null && quote.permitFeeConfidence !== "estimated",
     charges: quote.permitFeeCharges,
   }));
+  // WHAT AGENCY MAIL SHOWS WAS PAID (#505), beside the permit line and never in its amount: the
+  // quote ladder above never reads these rows (isQuoteSampleSource). Same AHJ and state learnedFee
+  // matches on.
+  {
+    const permitLine = lines.find((l) => l.track === "permit");
+    const observed = permitLine ? mailFeeObservationFor(db, project.state || "", project.ahj || "") : null;
+    if (permitLine && observed) permitLine.mailObservation = observed;
+  }
 
   // THE AHJ'S OWN CHARGE WHERE A STATE AGENCY ISSUES THE PERMITS (issue #56): its zoning /
   // site-development review, a line of its own, summed into the total like any other line.
@@ -1497,9 +1524,9 @@ export function buildProjectFeeSheet(db: AppDb, project: ProjectRecord): Project
             + `heuristic. Price ${unpricedCharges.length === 1 ? "that charge" : "those charges"} (or enter the portal's own fee) `
             + `and this becomes the schedule's figure. ${line.basis}`
           : line.source === "printed_form"
-          ? `${label} for ${who} is an ESTIMATE, not a known fee — the only figure on file is the fee table printed on `
-            + `${who}'s own form, which can be years out of date. No published schedule, portal figure, observed history or `
-            + `valuation is on file. Enter the portal's own fee to true it up. ${line.basis}`
+          ? `${label} for ${who} is an ESTIMATE, not a known fee — the figure is the fee table printed on `
+            + `${who}'s own form, which can be years out of date. No published schedule, portal figure or observed history `
+            + `is on file. Enter the portal's own fee to true it up. ${line.basis}`
           : line.source === "published_schedule"
           ? `${label} for ${who} is an ESTIMATE because this project carries NO JOB VALUATION. `
             + `${who}'s published schedule prices this filing off the job's valuation, so the $${line.feeUsd.toFixed(2)} `

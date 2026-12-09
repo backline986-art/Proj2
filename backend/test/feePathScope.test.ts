@@ -240,7 +240,7 @@ async function main(): Promise<void> {
     resolvePermitPath(IVY).path === "prescriptive", resolvePermitPath(IVY).path);
   check("premise: the no-inputs project resolves UNKNOWN",
     resolvePermitPath(UNKNOWN).path === "unknown", resolvePermitPath(UNKNOWN).path);
-  // THE HEDGE, pinned from the real Reavis/Salem case: "may require" plus no measured facts
+  // THE HEDGE, pinned from the real Riley Sample/Salem case: "may require" plus no measured facts
   // leaves the path honestly UNDECIDED; the same hedge with a passing screen (2x4 @ 24" OC,
   // snow 36, exposure C) resolves PRESCRIPTIVE — the screen answers, never the wording.
   const HEDGED_BARE = mkProject("proj-hedge-bare", "City of Coos Bay", 5.9, 7.3, {

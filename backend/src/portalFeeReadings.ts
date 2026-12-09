@@ -25,17 +25,20 @@
 //     stored as WHY nothing was read, with no amount (shared/src/portalFeeItems.ts).
 //   - Never someone else's record: the page must name the target's own record number.
 //   - It never writes fee_schedules. A schedule a person confirmed stays exactly as confirmed.
-//   - Read-only: a GET of the record's own public page, then (Accela's script-loaded Fees) a
-//     headless browser that navigates and reads and never clicks. PORTAL_FEE_READ=off stops
-//     both; PORTAL_FEE_BROWSER_READ=off stops the browser half.
+//   - Read-only: a GET of the record's own public page; when that page has no Fees section, a
+//     GET of the page's OWN Payments-view link (#590 — never a constructed URL, never a payment
+//     URL); then (Accela's script-loaded Fees, or a Payments tab that is script only) a headless
+//     browser that navigates, opens only the tab named exactly "Payments"/"Fees", and reads.
+//     It never pays (hard rule 1). PORTAL_FEE_READ=off stops all of it;
+//     PORTAL_FEE_BROWSER_READ=off stops the browser half.
 // ---------------------------------------------------------------------------
 
 import type { AppDb } from "./db";
 import type { PortalFeeRecordReading, PortalFeeRecordSummary, ProjectRecord } from "../../shared/src/types";
-import { readAccelaFeeSection, type PortalFeeReadResult } from "../../shared/src/portalFeeItems";
+import { pageOffersPaymentsView, paymentsViewLinks, readAccelaFeeSection, type PortalFeeReadResult } from "../../shared/src/portalFeeItems";
 import { trackKind, type TrackKind } from "./permitMonitor";
 import { trackSafeUrl } from "./portalChannel";
-import { fetchRecordPageText } from "./publicPermitStatus";
+import { fetchRecordPage, recordPageFromHtml, type RecordPage } from "./publicPermitStatus";
 
 /** An Accela Citizen Access record detail page, on any host. */
 const ACA_RECORD_PAGE = /\/cap\/capdetail\.aspx/i;
@@ -54,17 +57,23 @@ const historyId = (projectId: string, track: TrackKind): string => `portal-recor
 
 // ── the two doors to the outside, behind a test seam ────────────────────────────────────────
 export type RecordTextFetch = (url: string) => Promise<string | null>;
-type Seams = { plain?: RecordTextFetch | null; browser?: RecordTextFetch | null };
+/** plain: a page's TEXT (no links); plainHtml: its raw HTML, read through the real converter so
+ *  a test exercises the same link reading production does. plainHtml wins when both are set. */
+type Seams = { plain?: RecordTextFetch | null; plainHtml?: RecordTextFetch | null; browser?: RecordTextFetch | null };
 let seams: Seams = {};
 export function setPortalFeeFetchForTests(next: Seams | null): void {
   if (process.env.AUTOPILOT_TEST_SEAMS !== "1") throw new Error("setPortalFeeFetchForTests needs AUTOPILOT_TEST_SEAMS=1 — it is a test seam only.");
   seams = next ?? {};
 }
-const plainFetch: RecordTextFetch = (url) => (seams.plain ?? fetchRecordPageText)(url);
+const plainFetch = async (url: string): Promise<RecordPage | null> => {
+  if (seams.plainHtml) { const html = await seams.plainHtml(url); return html == null ? null : recordPageFromHtml(html); }
+  if (seams.plain) { const t = await seams.plain(url); return t == null ? null : { text: t, links: [] }; }
+  return fetchRecordPage(url);
+};
 const browserFetch: RecordTextFetch = async (url) => {
   if (seams.browser) return seams.browser(url);
   const { readRecordPageInBrowser } = await import("../../portal-bot/src/recordPageReader");
-  return readRecordPageInBrowser(url);
+  return readRecordPageInBrowser(url, { openPaymentsView: true });
 };
 
 const off = (v: string | undefined): boolean => /^(off|0|false|no)$/i.test(String(v ?? "").trim());
@@ -324,9 +333,26 @@ export async function readAndRecordPortalFees(
     projectId: project.id, targetId, track, recordNumber: record.recordNumber, jurisdiction: record.jurisdiction,
     platform: "accela", sourceUrl: record.url, recordOutcome: record.outcome,
   };
-  let pageText = await plainFetch(record.url).catch(() => null);
+  const recordPage = await plainFetch(record.url).catch(() => null);
+  let pageText = recordPage?.text ?? null;
   let result: PortalFeeReadResult = pageText ? readAccelaFeeSection(pageText) : { ok: false, reason: "no_fee_section", detail: "The record page could not be fetched." };
-  if (!result.ok && result.reason === "not_loaded" && !off(process.env.PORTAL_FEE_BROWSER_READ) && takeBrowserRead()) {
+  // THE PAYMENTS VIEW (#590). No Fees section on the default view is not "no fees" while the
+  // page links its own Payments view: follow THAT link (a plain GET, never a built URL). The page
+  // read there must still name this record (below) — a view that does not is refused.
+  if (!result.ok && result.reason === "no_fee_section" && recordPage) {
+    for (const viewUrl of paymentsViewLinks(recordPage.links, record.url)) {
+      const view = await plainFetch(viewUrl).catch(() => null);
+      if (!view?.text) continue;
+      const viewResult = readAccelaFeeSection(view.text);
+      if (viewResult.ok || viewResult.reason !== "no_fee_section") { pageText = view.text; result = viewResult; break; }
+    }
+  }
+  // The browser reader: for a script-loaded Fees section ("Loading..."), and for a page that
+  // offers a Payments tab its links could not open (a script-only tab). A page with neither stays
+  // no_fee_section with no browser launch.
+  const tryBrowser = !result.ok && (result.reason === "not_loaded"
+    || (result.reason === "no_fee_section" && !!recordPage && pageOffersPaymentsView(recordPage.text)));
+  if (tryBrowser && !off(process.env.PORTAL_FEE_BROWSER_READ) && takeBrowserRead()) {
     const rendered = await browserFetch(record.url).catch(() => null);
     if (rendered) {
       pageText = rendered;

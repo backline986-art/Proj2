@@ -22,7 +22,7 @@ import { applyFormatHint } from "../formatHint";
 import { scrapeReviewScreen as scrapeReviewScreenShared } from "../reviewScreenScraper";
 import { performLogin, lastRevealTrail, loginFormPresent, holdForPerson } from "./loginFlow";
 import type { LoginStatus, LoginDetail } from "./loginFlow";
-import { enterApplicationFlow, isExcludedEntryLabel, normalizeEntryLabel, chooseApplicationType, scanChoiceTiles } from "./applicationEntry";
+import { enterApplicationFlow, isExcludedEntryLabel, normalizeEntryLabel, chooseApplicationType, markSiteChrome, scanChoiceTiles } from "./applicationEntry";
 import { explainProgramChoice, explainRecordTypeChoice, jobClassOf, namesJobClassAndDiscipline, offeredLabels, programClassFit, programSelector, scanProgramGroups, type ProgramGroup, type ProgramJob, type RecordTypeChoice } from "./applicationProgram";
 import { planHiddenReveal, planLabelProxy } from "./revealHidden";
 import { describeTaggedToggle, GROUP_TOGGLE_CSS, recordTypeGroupNote, recordTypeOfCatalogButton, tagToggleByText, toggleSelectorCandidates, type GroupToggleInfo } from "./recordTypeGroup";
@@ -34,7 +34,7 @@ import { LearnRunDebug } from "../learnDebug";
 import { PageCaptureLog } from "../pageCapture";
 import { armHumanCaptureOnPage } from "../humanCapture";
 import { isStartNewApplicationControl, readExistingApplicationNotice } from "../existingApplicationNotice";
-import { chooseDraftForm, findSiteDraft, isDraftFormRefusal, modificationOnOriginalNotice, readsAsUnsubmittedDraft } from "../draftCreated";
+import { chooseDraftForm, findSiteDraft, isDraftFormRefusal, modificationOnOriginalNotice, readsAsFiled, readsAsUnsubmittedDraft } from "../draftCreated";
 import { scanProjectForms, type ProjectFormRow } from "./correctionForm";
 import { readApplicationLedgerInPage, type LedgerEntry } from "./submissionLedger";
 import { LIST_LINK } from "../statusFinder";
@@ -58,8 +58,15 @@ export interface ContinueDraft {
   zip?: string;
   /** Another project of this client shares the house number and street words (backend-known). */
   siblingAtSameStreet?: boolean;
-  /** A draft is ON RECORD for this project: never start a new application. */
+  /** This project's own drafts a new application replaced or this run sets aside (#682, #683): never
+   *  opened, but each row is read — one that positively reads filed stops the run. */
+  excludeNumbers?: string[];
+  /** A KEPT draft is on record — signature-held (#683 "Keep that draft") or a two-part portal's
+   *  stamped Part 1 draft (owner ruling 2026-12-08): it is opened and resumed, never replaced; one
+   *  that cannot be opened stops the run. Without it no draft is ever opened. */
   required?: boolean;
+  /** Why the backend keeps it (nemStageDraftDecision keptFor): only the stop's wording reads it. */
+  keptFor?: "signature" | "two_part";
   /** THE TRACK WAITS ON THE HOMEOWNER'S SIGNATURE (#310): Request Signatures was sent (an approved
    *  click, or a person confirmed they clicked it). The record page's signature status is read
    *  before anything is opened: signed, the walk continues to step 5 and stops in front of its
@@ -67,10 +74,11 @@ export interface ContinueDraft {
   awaitingSignature?: boolean;
 }
 import { PORTAL_SAFETY_GLOBAL, PORTAL_SAFETY_IN_PAGE_SOURCE, isAutocompleteWidgetClass, isESignatureStep, isFinalSubmitControl, isFormDataStep, isLookupButtonLabel, isSubmitIntent as sharedIsSubmitIntent, isInterstitialForwardLabel as sharedIsInterstitialForwardLabel, isSignatureNameLabel, isSignatureRequestControl, isTypeSignatureToggleLabel, looksLikeReviewUrl, redactSecretValues, reviewSignals as sharedReviewSignals, splitSignerName } from "../../../shared/src/portalSafety";
-import { BATTERY_DECLARATION_QUESTION, bareAnswerPolarity, batteryAttestationAnswer, batteryControlKind, batteryDeclarationAnswer, readsAsNoAnswer, readsAsYesAnswer } from "../../../shared/src/batteryControls";
+import { BATTERY_DECLARATION_QUESTION, bareAnswerPolarity, batteryAttestationAnswer, batteryControlKind, batteryDeclarationAnswer, isPlaceholderBatteryModel, readsAsNoAnswer, readsAsYesAnswer } from "../../../shared/src/batteryControls";
 import { readsAsGeneratorPresenceQuestion } from "../../../shared/src/generatorStatus";
 import { SLD_SLOT_LABEL } from "../../../shared/src/sldSlotLabel";
 import { requiredMarkNearInPage, sweepEmptyRequiredControls } from "../requiredControlSweep";
+import { decomposeMakeModel, equipmentKeyFor, equipmentMakeModelFields, equipmentPartOf, readCombinedEquipmentKey } from "../../../shared/src/equipmentParts";
 import { installFilingBackstop, withAutomationInput, withBackstopWindow, withOwnWriteWindow, describeBackstopAbort, backstopSentLine, backstopFor, isStoppingAbort, drainOwnWrites, unsavedAtReviewWarning, portalOwnCallsBlockedAtReview, reviewBlockedCallsLine } from "../filingBackstop";
 // Types only (erased): the information-page door is reached duck-typed on the installed backstop.
 import type { FilingBackstop, InfoPageAfterClickOutcome, InfoPageAutoOptions, InfoPageCandidateTake, InfoPagePassOpen } from "../filingBackstop";
@@ -592,6 +600,25 @@ const ACA_DOM_MARKER = /ctl00[_$]PlaceHolderMain|termAccept|actionBarBottom|ACAD
 
 function hostOf(url: string): string {
   try { return new URL(url).host.toLowerCase(); } catch { return ""; }
+}
+
+/**
+ * RECORD THE FLAGGED FINAL SUBMIT BEHIND A stopForReview MARKER (#242, owner ruling 2026-11-30).
+ * The one recipe shape a final submit may live in (shared recipeShapeProblems) is ONE terminal
+ * isFinalSubmit click immediately after a stopForReview marker; the recorder writes exactly that
+ * (recordRecipe.finalizeRecordedSteps), and the learner pushed the click with no marker, so every
+ * auto-learned recipe failed the shape and "Approve & auto-submit" was refused on all of them.
+ * This only RECORDS: the marker is where replay stops at review, the click is still never made
+ * here, and whether a replay may make it is still mayClickFinalSubmit / automaticSubmitRefusals
+ * alone (a named person's approval of that run AND PORTAL_ALLOW_FINAL_SUBMIT=1), unchanged.
+ * A plain marker already in front (never a signature request's outward stop) is not doubled.
+ */
+export function pushFinalSubmitBehindReviewMarker(steps: RecipeStep[], submitStep: RecipeStep): void {
+  const prev = steps[steps.length - 1];
+  if (!(prev && prev.action === "stopForReview" && !prev.outwardAction && prev.isFinalSubmit !== true)) {
+    steps.push({ action: "stopForReview", phase: "review", note: "Stop at review — human submits manually." });
+  }
+  steps.push(submitStep);
 }
 
 /**
@@ -1250,6 +1277,20 @@ function isPanelAdvanceLabel(label: string | undefined): boolean {
  *  portalSafety factory (the information-page pass reads it too) and is re-exported here, where
  *  the smokes have always read it. */
 export const isInterstitialForwardLabel = sharedIsInterstitialForwardLabel;
+
+/** THE WAY INTO THE APPLICATION FROM A PRE-APPLICATION CHECKLIST (#681). The WHOLE label names
+ *  starting or going on to the application itself: "Continue to the Application", "Proceed to
+ *  Application", "Start Application", "Begin your application", "Start a new application ›".
+ *  Deliberately NOT a bare "Next" / "Continue": a real review page whose filing control is a plain
+ *  forward word (#346) must never read as this. Never Accela's every-step "Continue Application"
+ *  (no "to"), never anything submit-, final-submit- or pay-worded. Read only by c2k. */
+const APPLICATION_START = /^\s*(?:(?:continue|proceed|go)\s+(?:on\s+)?to\s+(?:the\s+|your\s+|an?\s+)?(?:new\s+)?|(?:start|begin)\s+(?:the\s+|your\s+|an?\s+)?(?:new\s+)?)(?:permit\s+)?application\s*[»›>→]*\s*$/i;
+export function isApplicationStartLabel(label: string | null | undefined): boolean {
+  const t = String(label ?? "").replace(/\s+/g, " ").trim();
+  if (!t || t.length > 50) return false;
+  if (SUBMIT_INTENT.test(t) || isFinalSubmitControl(t) || isPayFee(t)) return false;
+  return APPLICATION_START.test(t);
+}
 
 /** RE-ADMISSION: is this label shaped like a page's WAY FORWARD at all? Union of the
  *  advance wording and the submit wording, minus a paginator. Submits count HERE because a
@@ -3611,11 +3652,12 @@ export class AutoLearnAdapter extends BasePortalAdapter {
        *  stalled attempt itself). Default PLANNER_STALL_DEFAULT_MS (env AUTOLEARN_PLANNER_STALL_MS);
        *  never below stallWatchdogMs. */
       plannerStallWatchdogMs?: number;
-      /** THIS PROJECT'S EXISTING DRAFT (#302): before starting a new application, look for the
-       *  project's unsubmitted draft — by the number a run recorded, else by an unsubmitted row on
-       *  the project's street — and open the form that continues it ("Interconnection Application
-       *  - Part 2" [Begin]). `required`: a draft is on record, so a new application is never
-       *  started: a draft that cannot be opened stops the run, named. */
+      /** THIS PROJECT'S DRAFTS (#302, #682, #683). `required` (a signature-held draft on record, the
+       *  only kind the backend still resumes): before starting a new application, find it by its
+       *  number and open the form that continues it ("Interconnection Application - Part 2"
+       *  [Begin]); one that cannot be opened stops the run. Otherwise nothing is opened: the look
+       *  only reads the project's set-aside drafts (excludeNumbers) — one that POSITIVELY reads
+       *  FILED stops the run — and the walk starts a new application. */
       continueDraft?: ContinueDraft;
       /** A NAMED PERSON'S APPROVAL OF THIS RUN'S SIGNATURE REQUEST (#308), and the run's id. With
        *  neither, the walk stops in front of Request Signatures; with both, signatureRequestGate
@@ -3691,7 +3733,12 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     this.allowFinalSubmit = options.allowFinalSubmit === true;
     this.hasBattery = options.hasBattery;
     this.hasGenerator = options.hasGenerator;
-    this.equipment = options.equipment ?? {};
+    // #391 — the combined make + model keys, joined from the parts when the caller did not hand them
+    // over (the backend's own values win: they are the resolver's).
+    {
+      const eq = options.equipment ?? {};
+      this.equipment = { ...equipmentMakeModelFields(eq, isPlaceholderBatteryModel), ...eq };
+    }
     this.certifiedAliases = options.certifiedAliases ?? {};
     this.contactIdentity = options.contactIdentity ?? {};
     this.siteContactIdentity = options.siteContactIdentity ?? {};
@@ -3868,6 +3915,80 @@ export class AutoLearnAdapter extends BasePortalAdapter {
    *  the CEC name the portal builds its list from), or "". */
   private certifiedModel(side: "inverter" | "module"): string {
     return String(this.equipment[`${side}ModelCertified`] ?? "").trim();
+  }
+
+  /** #391 — A combined make + model box of the NEW equipment (module / inverter / battery): its key in
+   *  the label's order, the job's composed value ("" unless the job has BOTH parts) and the parts.
+   *  null for anything else (a separate part, the existing system, an optimizer, no side). */
+  private combinedEquipmentFor(reading: ReturnType<typeof equipmentPartOf>): { key: string; value: string; make: string; model: string; side: "module" | "inverter" | "battery" } | null {
+    if (!reading || reading.part !== "makeModel" || reading.existing) return null;
+    if (reading.side !== "module" && reading.side !== "inverter" && reading.side !== "battery") return null;
+    const key = equipmentKeyFor(reading);
+    if (!key) return null;
+    const side = reading.side;
+    const v = (k: string): string => String(this.equipment[k] ?? "").trim();
+    return { key, value: v(key), make: v(`${side}Make`), model: v(`${side}Model`), side };
+  }
+
+  /** #391 — The combined key in the order the box's current text was written, else the label's. */
+  private combinedKeyAsWritten(combined: { key: string; make: string; model: string }, raw: string): string {
+    const parsed = readCombinedEquipmentKey(combined.key);
+    if (!parsed) return combined.key;
+    for (const part of AutoLearnAdapter.controlValueParts(raw)) {
+      const order = decomposeMakeModel(part, combined.make, combined.model);
+      if (order) return `${parsed.side}${order === "modelFirst" ? "ModelMake" : "MakeModel"}`;
+    }
+    return combined.key;
+  }
+
+  /**
+   * #391 — A FILL OR SELECT ON AN EQUIPMENT MAKE / MODEL CONTROL WHOSE SIDE IS KNOWN NEVER RECORDS A
+   * LITERAL. Recipes are shared across companies and orgs, so the learn job's "<make> <model>" saved
+   * as fixed text files that customer's equipment on every later job. The one reading
+   * (shared/equipmentParts) of the control's label and section:
+   *  - with a key (the separate part's, the combined key — in the order the typed text was written,
+   *    else the label's — or the existing system's own), the step is bound to it; a combined SELECT
+   *    binds <side>Model, the certified-string path the equipment pass uses;
+   *  - with none (an optimizer, an existing module / inverter combined box), the step is recorded with
+   *    no value and an operatorItem: a person fills it.
+   * A side the page does not name is left to the save binder (convertLiteralsToBoundFields), which
+   * binds it or drops it. Returns whether it decided the step. Mutates `step`.
+   */
+  private bindEquipmentLiteral(step: RecipeStep, field: ExtractedField, action: string, value: string): boolean {
+    if (action !== "fill" && action !== "select") return false;
+    const reading = equipmentPartOf(field.label, field.section);
+    if (!reading || reading.side === "unknown") return false;
+    let key: string | null;
+    if (reading.side === "optimizer") key = null;
+    else if (action === "select" && reading.part === "makeModel" && !reading.existing) key = `${reading.side}Model`;
+    else if (reading.part === "makeModel" && !reading.existing) {
+      const order = decomposeMakeModel(value, this.equipment[`${reading.side}Make`], this.equipment[`${reading.side}Model`]);
+      key = equipmentKeyFor(reading, order ?? reading.order);
+    } else key = equipmentKeyFor(reading);
+    if (key && (!this.bindableFields.size || this.bindableFields.has(key))) {
+      step.field = key;
+      this.debug?.event({ type: "equipment_literal_bound", label: String(field.label ?? "").slice(0, 60), field: key });
+      return true;
+    }
+    step.operatorItem = `"${String(field.label ?? "").slice(0, 50)}" asks for equipment no project key holds — the answer typed at learn was this job's, so the recipe leaves this box for a person`;
+    this.debug?.event({ type: "equipment_literal_withheld", label: String(field.label ?? "").slice(0, 60) });
+    return true;
+  }
+
+  /** The parts of a currentControlValue reading (a select's text and value, BEL-joined). */
+  private static controlValueParts(raw: string): string[] {
+    return String(raw ?? "").split(String.fromCharCode(7));
+  }
+
+  /** #391 — Does the control hold BOTH the make and the model (case and spacing ignored)? A model
+   *  alone, a make alone or a certified model string alone is not the pair. */
+  private static holdsMakeAndModel(raw: string, make: string, model: string): boolean {
+    const n = (s: string): string => String(s ?? "").toLowerCase().split(/\s+/).filter(Boolean).join(" ");
+    const mk = n(make);
+    const md = n(model);
+    if (!mk || !md) return false;
+    // The make must be there OUTSIDE the model: a make inside its model's text is not seen twice.
+    return AutoLearnAdapter.controlValueParts(raw).some((part) => n(part).includes(md) && n(part).replace(md, " ").includes(mk));
   }
 
   /** The control's CURRENT value(s): for selects, the selected option's TEXT and
@@ -4056,7 +4177,16 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       // On a page of array rows, a control inside a row is never skipped for its label; the value
       // check below leaves one already holding this project's value alone.
       const rowControl = arrayRowPage && namesPvArray(field);
-      if (field.label && !dupLabel && !rowControl && alreadyFilledLabels.includes(field.label)) continue;
+      // #391 — ONE BOX ASKING FOR A SIDE'S MAKE AND MODEL ("PV Module Manufacturer and Model"). The
+      // one reading (shared/equipmentParts) of its label and section. This pass owns a combined TEXT
+      // or type-ahead box: it types the job's composed make + model and records the step BOUND to the
+      // combined key, superseding whatever the planner typed there — so, like a row control, it is
+      // never skipped for its label. A combined SELECT keeps the <side>Model path below (the
+      // certified string first). The EXISTING system's equipment is never this job's new equipment.
+      const partReading = field.label ? equipmentPartOf(field.label, field.section) : null;
+      if (partReading?.existing) continue;
+      const combined = field.fieldType !== "select" ? this.combinedEquipmentFor(partReading) : null;
+      if (field.label && !dupLabel && !rowControl && !combined && alreadyFilledLabels.includes(field.label)) continue;
       // Proximity only carries WITHIN one section and only a few fields deep.
       if ((field.section || "") !== lastSection) {
         lastSide = undefined;
@@ -4078,7 +4208,11 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       if (bareSelect && !fallbackSide && specSection) {
         fallbackSide = specBareSelectSeen === 0 ? "inverter" : "module";
       }
-      const resolved = this.equipmentValueFor(context, fallbackSide, bareSelect, arrayRowPage);
+      // A combined box whose key is "" (the job lacks one of the parts) types NOTHING — never the
+      // model alone into a box that asks for both; the replay names the blank.
+      const resolved = combined
+        ? (combined.value ? { key: combined.key, candidates: [combined.value], side: combined.side === "battery" ? null : combined.side, held: [combined.value] } : null)
+        : this.equipmentValueFor(context, fallbackSide, bareSelect, arrayRowPage);
       if (bareSelect && specSection) specBareSelectSeen++;
       if (!resolved) continue;
       // A combined bare select never seeds proximity inheritance — its side may
@@ -4142,12 +4276,20 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       // #535: with a certified model only it (or what this pass already landed here) counts as held.
       const landed = this.equipmentLanded.get(failKey);
       const heldBy = [...(resolved.held ?? resolved.candidates), ...(landed ? [landed] : [])];
-      if (currentRaw && heldBy.some((c) => AutoLearnAdapter.equipmentValueMatches(currentRaw, c))) {
+      // #391: a combined box is held only when it holds BOTH parts — never a model substring, never a
+      // certified model alone (the two-way substring match would take "TA-410" as the whole pair).
+      const holds = (raw: string): boolean => (combined
+        ? AutoLearnAdapter.holdsMakeAndModel(raw, combined.make, combined.model)
+        : heldBy.some((c) => AutoLearnAdapter.equipmentValueMatches(raw, c)));
+      if (currentRaw && holds(currentRaw)) {
         if (field.label) alreadyFilledLabels.push(field.label);
         // A row control the planner filled with this project's value but bound to another key
         // (the total, a bare "tilt") is rebound, so the rows the learn adds — and every replay —
         // read this array's own key.
         if (rowControl) this.rebindRowStep(steps, field, resolved.key);
+        // #391: the planner's step on a combined box that already holds the pair is rebound to the
+        // combined key — in the order the box shows, which is what the portal accepted.
+        if (combined) this.rebindRowStep(steps, field, this.combinedKeyAsWritten(combined, currentRaw));
         this.equipmentUnheld.delete(context); // it holds the project's value now (#534)
         continue;
       }
@@ -4183,7 +4325,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         if (target.fieldType === "select" || target.fieldType === "text") {
           const raw = await this.currentControlValue(target);
           // null = unreadable (trust applyFill); a READ value must actually match.
-          if (raw !== null && !AutoLearnAdapter.equipmentReadBackHolds(raw, candidate)) {
+          if (raw !== null && !(combined ? AutoLearnAdapter.holdsMakeAndModel(raw, combined.make, combined.model) : AutoLearnAdapter.equipmentReadBackHolds(raw, candidate))) {
             sawNotHeld = true;
             this.debug?.event({ type: "equipment_fill_not_held", label: context.slice(0, 80), key: resolved.key, candidate: candidate.slice(0, 60) });
             continue;
@@ -4191,7 +4333,9 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         }
         // #535: a row control's earlier write this page (the planner's system total, a 405 W pick)
         // is superseded: its step goes, so the recipe types this control once, from this key.
-        if (rowControl) this.dropSupersededRowSteps(steps, field);
+        // #391: so is any earlier step on a combined box (the planner's literal "<make> <model>", or a
+        // model alone) — the recipe types it once, bound to the combined key.
+        if (rowControl || combined) this.dropSupersededRowSteps(steps, field);
         if (revealedOnly?.(field)) step.conditional = true;
         steps.push(step);
         if (field.label) alreadyFilledLabels.push(field.label);
@@ -5503,15 +5647,20 @@ export class AutoLearnAdapter extends BasePortalAdapter {
    * OPEN THIS PROJECT'S EXISTING DRAFT AND THE FORM THAT CONTINUES IT (#302). Clicks only two
    * things, both chosen by what they say: the draft's own record link (the number on the account's
    * list, exact text) and its next form's own row control (chooseDraftForm — by name, never a
-   * cancellation, never a "View" receipt). Every uncertain outcome is "none" (nothing listed for
-   * this project: the walk starts an application as before, unless a draft is on record) or
-   * "refused" (something is there and cannot be chosen safely: the walk stops, named). Nothing is
-   * recorded as a recipe step — these clicks belong to one house's record.
+   * cancellation, never a "View" receipt). ONLY A REQUIRED DRAFT IS OPENED (#683, owner ruling
+   * 2026-12-08 "Always new"; "Keep that draft"): the backend requires one only when it waits on the
+   * customer's signature. Without one the look only READS the list — the project's own set-aside
+   * drafts — and never clicks a record: "filed" when one of them POSITIVELY reads filed (the walk
+   * stops, named: a new application would file the house twice), else "none" (the walk starts a new
+   * application). For a required draft, every uncertain outcome is "none" (nothing listed for this
+   * project) or "refused" (something is there and cannot be chosen safely). Nothing is recorded as a
+   * recipe step — these clicks belong to one house's record.
    */
   private async openExistingDraft(cd: ContinueDraft): Promise<
     | { kind: "opened"; applicationNumber: string; form: string; why: string }
     | { kind: "held"; applicationNumber: string; why: string }
     | { kind: "none" | "refused"; why: string }
+    | { kind: "filed"; why: string; applicationNumber?: string; statusUnknown?: boolean }
   > {
     const page = this.page;
     if (!page || typeof page.evaluate !== "function") return { kind: "none", why: "no page to read" };
@@ -5519,7 +5668,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     let find = findSiteDraft(await readList(), cd);
     // A recorded draft that is not on the landing page: the portal's own application list, once,
     // by read-only navigation (the link that names the list — statusFinder's LIST_LINK).
-    if (!find.found && !find.ambiguous && cd.applicationNumber) {
+    if (!find.found && !find.ambiguous && !find.filed && cd.applicationNumber) {
       const links = page.locator("a, [role='link']");
       const n: number = await links.count().catch(() => 0);
       for (let i = 0; i < Math.min(n, 80); i++) {
@@ -5534,7 +5683,11 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         break;
       }
     }
-    if (!find.found) return { kind: find.ambiguous ? "refused" : "none", why: find.why };
+    // A recorded draft whose own row now reads FILED is never "nothing to continue, start again"
+    // (#682): a second application for a filed house is a duplicate filing. The run stops, named.
+    if (!find.found) return find.filed ? { kind: "filed", why: find.why, applicationNumber: find.filedNumber, ...(find.statusUnknown ? { statusUnknown: true } : {}) } : { kind: find.ambiguous ? "refused" : "none", why: find.why };
+    // #683: a draft that is not required (not signature-held) is never opened — left on the portal.
+    if (!cd.required) return { kind: "none", why: `an unsubmitted draft (${find.entry.id}) is listed for this street; every run starts a new application, so it is left on the portal untouched` };
     const appNo = find.entry.id;
     // The record's own link: exact text first, so NEM-4413 can never open NEM-44131.
     const linkish = this.page!.locator("a, [role='link']").filter({ hasText: appNo });
@@ -5556,7 +5709,13 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     if (!recordText.includes(appNo)) return { kind: "refused", why: `the page the draft's link opened does not mention ${appNo}` };
     // A record that no longer reads as an unsubmitted draft was completed (by hand, or by another
     // run): there is nothing to continue, and the forms it offers now belong to a filed application.
-    if (!readsAsUnsubmittedDraft(recordText)) return { kind: "refused", why: `the record ${appNo} does not read as an unsubmitted draft any more — nothing to continue` };
+    // (#682: "filed", a stop — never a new application for a house already filed — only on a POSITIVE
+    // filed read; other wording is "refused".)
+    if (!readsAsUnsubmittedDraft(recordText)) {
+      return readsAsFiled(recordText)
+        ? { kind: "filed", applicationNumber: appNo, why: `the record ${appNo} does not read as an unsubmitted draft any more — it reads as filed` }
+        : { kind: "refused", why: `the record ${appNo} does not read as an unsubmitted draft any more, and its status is not one Keelix knows` };
+    }
     // THE HOMEOWNER'S SIGNATURE, READ ON THE RECORD PAGE BEFORE ANY FORM IS OPENED (#310). Every
     // signature status the page shows, never the application's own; signed only on a positive read
     // of every one (signatureCompletion). Never requested: the walk goes on and stages the signature
@@ -8337,17 +8496,16 @@ export class AutoLearnAdapter extends BasePortalAdapter {
                 : this.infoPageCandidateWithHistory
                   // #366: an unknown never reads as reassurance — this project's own next run is held
                   // at the verified page until a person allows it once more.
-                  ? `HELD AT AN INFORMATION PAGE NO PERSON HAS VERIFIED: ${held} A person can mark this exact page once (project → Portal runs → Information page to verify); other projects' runs then pass it. THIS project already made progress on this portal, so its next run still stops at the verified page: a person who checked its application may be able to allow it once more (project → Portal runs; the card says whether), or the page is done by hand.`
+                  ? `HELD AT AN INFORMATION PAGE NO PERSON HAS VERIFIED: ${held} A person can mark this exact page once (project → Portal runs → Information page to verify); other projects' runs then pass it. THIS project's track on this portal is already filed, so its next run still stops at the verified page: a filed track is never passed or staged again; the page is done by hand.`
                   : `HELD AT AN INFORMATION PAGE NO PERSON HAS VERIFIED: ${held} A person can mark this exact page once (project → Portal runs → Information page to verify); after that, runs pass it — only this page, and only before anything is entered on the run.`, null, pageCount, portalNotices),
               stopReason: "backstop_abort",
             };
           }
-          // A VERIFIED PAGE HELD BECAUSE THIS PROJECT ALREADY MADE PROGRESS ON THIS PORTAL (round 2: a
-          // pass admits at most once per project). The hold is main's; the message says what a person
-          // can do about it.
+          // A VERIFIED PAGE HELD BECAUSE THIS PROJECT'S TRACK ON THIS PORTAL IS ALREADY FILED (#682: only a
+          // filing locks a job out). The hold is main's; the message says what a person can do about it.
           if (this.infoPageHeldVerified.length) {
             return {
-              ...fail(steps, this.portalName, `HELD AT A VERIFIED INFORMATION PAGE: ${describeBackstopAbort(stopping[0])}. ${backstopSentLine(stopping[0])} The page is one a person verified, but this project already made progress on this portal (an earlier run passed this page, may have entered data, reached review, or a number, draft or filing is on record), so automation does not pass it again. Check this project's application on the portal; a person can then allow the pass once more for this project (project → Portal runs).`, null, pageCount, portalNotices),
+              ...fail(steps, this.portalName, `HELD AT A VERIFIED INFORMATION PAGE: ${describeBackstopAbort(stopping[0])}. ${backstopSentLine(stopping[0])} The page is one a person verified, but this project's track on this portal is already filed (a recorded submit, a confirmation or record number, or an application waiting on payment), so automation does not pass it again: a filed track is never staged again. Check this project's filing on the portal.`, null, pageCount, portalNotices),
               stopReason: "backstop_abort",
             };
           }
@@ -8898,6 +9056,8 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       if (this.continueDraft && !this.continueDraftTried && !reviewSignals && this.page
         && !steps.some((st) => st.action === "fill" || st.action === "select" || st.action === "check")) {
         this.continueDraftTried = true;
+        const draftLookUrl = String(this.page.url?.() ?? "");
+        const draftLookFp = await this.pageFingerprint();
         const opened = await this.openExistingDraft(this.continueDraft);
         this.debug?.event({ type: "existing_draft", page: pageCount, kind: opened.kind, why: opened.why.slice(0, 200) });
         if (opened.kind === "opened") {
@@ -8912,12 +9072,58 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           backstopFor(this.page)?.lockReview("learner on the draft's record page, awaiting the homeowner's signature");
           break;
         }
-        if (opened.kind === "refused" || this.continueDraft.required) {
+        if (opened.kind === "filed") {
+          // THE DRAFT NOW READS FILED (#682): a new application would file this house twice. The one
+          // reading that still stops; a person records the filing (or corrects the recorded draft).
+          const filedNo = opened.applicationNumber || this.continueDraft.applicationNumber;
+          const draft = `This project's draft${filedNo ? ` ${filedNo}` : ""}`;
+          // #684 review: a status Keelix does not know stops the same way, worded for a person to check.
+          const said = opened.statusUnknown
+            ? `${draft} shows a status Keelix does not know, and if it was submitted, starting again would file the house twice. Check the draft on the portal: if it was submitted, record the filing on the track; if it is still a draft or was withdrawn, correct the recorded draft, then stage again.`
+            : `${draft} reads as filed on the portal, and starting again would file the house twice. Record the filing on the track, or correct the recorded draft, then stage again.`;
           return {
-            ...fail(steps, this.portalName, `Stopped before starting an application: ${opened.why}. This project already has a draft on the portal${this.continueDraft.applicationNumber ? ` (${this.continueDraft.applicationNumber})` : ""}, and starting again would create a second one. Open the draft by hand, or correct the recorded draft, then stage again.`, null, pageCount, portalNotices),
+            ...fail(steps, this.portalName, `Stopped before starting an application: ${opened.why}. ${said}`, null, pageCount, portalNotices),
+            stopReason: "existing_draft_filed",
+          };
+        }
+        // A SIGNATURE-HELD DRAFT THAT COULD NOT BE OPENED (#683, owner 2026-12-08 "Keep that draft"):
+        // it is resumed as before #682, never replaced — a new application would send the customer a
+        // second signature request. The run stops by name before anything is started. The same for a
+        // two-part portal's stamped Part 1 draft (owner ruling 2026-12-08): starting again would only
+        // make a second draft.
+        if (this.continueDraft.required) {
+          const no = this.continueDraft.applicationNumber ? ` (${this.continueDraft.applicationNumber})` : "";
+          const kept = this.continueDraft.keptFor === "two_part"
+            ? `This project's draft on the portal${no} was made by the portal's first part and is completed in its next part, and starting again would only make a second draft.`
+            : `This project's draft on the portal${no} waits on the customer's signature, and starting again would send the customer a second signature request.`;
+          return {
+            ...fail(steps, this.portalName, `Stopped before starting an application: ${opened.why}. ${kept} Open the draft by hand, or correct the recorded draft, then stage again.`, null, pageCount, portalNotices),
             stopReason: "existing_draft_not_opened",
           };
         }
+        // NOT A SIGNATURE-HELD DRAFT: EVERY RUN STARTS A NEW APPLICATION (#682, #683 owner ruling
+        // 2026-12-08 "Always new"). The look opened nothing and only read the page it stood on, so the
+        // block below (a return to that page) does not fire for it; the walk starts a NEW application
+        // through the normal entry path.
+        const nowUrl = String(this.page.url?.() ?? "");
+        const nowFp = await this.pageFingerprint();
+        if (nowUrl !== draftLookUrl || nowFp !== draftLookFp) {
+          const back = draftLookUrl
+            ? await this.page.goto(draftLookUrl, { waitUntil: "domcontentloaded", timeout: 30000 }).then(() => true).catch(() => false)
+            : false;
+          if (back) await smartWait(this.page);
+          const landed = String(this.page.url?.() ?? "");
+          const placeOf = (u: string): string => { try { const x = new URL(u); return `${x.origin}${x.pathname}`; } catch { return u; } };
+          if (!back || placeOf(landed) !== placeOf(draftLookUrl)) {
+            this.debug?.event({ type: "existing_draft_return_failed", page: pageCount, at: landed.slice(0, 200) });
+            return {
+              ...fail(steps, this.portalName, `Stopped before starting an application: after reading the portal's application list (${opened.why}), the walk could not get back to where it began to start a new one. Stage again.`, null, pageCount, portalNotices),
+              stopReason: "existing_draft_return_failed",
+            };
+          }
+        }
+        this.debug?.event({ type: "existing_draft_new_application", page: pageCount, kind: opened.kind });
+        if (nowUrl !== draftLookUrl || nowFp !== draftLookFp) continue;
       }
 
       // b8y) THE SIGNATURE-REQUEST STEP (#308; PSE Part 2 step 4 "Project Agreements and
@@ -9526,9 +9732,102 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         [f.label, f.selector?.name, f.selector?.text, f.selector?.shownText];
       const payOrSignatureCtl = fields.some((f) => f.fieldType === "button" && onPageControl(f)
         && faceWords(f).some((t) => isPayFee(t) || isSignatureRequestControl(t)));
-      const readOnlyMidWizard = !hasFillable && !isDashboard && (this.formPageSeen || anyFormMutationRecorded)
+      // c2k) A PRE-APPLICATION CHECKLIST IS NOT THE REVIEW SCREEN (#681). Live 2026-12-07/08: after
+      //      the property was picked, the next step was a checklist: a banner "Review the following
+      //      to find out what information will be required to complete the application", collapsible
+      //      questions, and ONE way on, "Continue to the Application". Nothing on it echoed the job.
+      //      It stopped as review on three counts, none of them the page's own: two "Submit a … Permit
+      //      Application" HELP LINKS inside the collapsed questions (off-site, new tab), the SITE
+      //      MENU's "View or Pay Fees" (on every page of the portal), and the planner saying review
+      //      (with one of the help links as its final submit). Not text narrowing: reviewSignals,
+      //      REVIEW_PAGE and every door's own reading stay as they were. A planner stop is walked past
+      //      here only when ALL hold (Helm's conditions on #681):
+      //        - the walk is past a form page, has no input on this one, and entered everything on it
+      //          itself (no opened draft, no record's signature: data this run did not make);
+      //        - no review wording outside the step bar (reviewSignals), no review URL, no terms box;
+      //        - no submit-, final-submit-, pay- or signature-request control OF THE PAGE. A LINK is
+      //          not the page's when it is a help link (another site or a new tab), unless it is pay-
+      //          or signature-worded; or the site's frame (markSiteChrome: nav / header / footer /
+      //          menus), unless it is submit-worded. A button always counts, and an element that
+      //          cannot be read counts (fail closed);
+      //        - ONE way on, worded as starting or going on to the application (isApplicationStartLabel,
+      //          never a bare Next / Continue: #346's review files with one), at most a top and a
+      //          bottom copy, enabled, not a tile, not in the frame;
+      //        - nothing this run entered is shown on the page (a summary of the job is a review);
+      //        - its way on was not clicked on this same page already (once per page, as c2i').
+      //      Then the page is the #271 pass-through: no lockdown, no final submit, the way on is the
+      //      advance. Nothing here touches the network backstop: if that click POSTs it is judged
+      //      exactly as any advance's (and an information-page hold still holds it).
+      let checklistAdvanceKey = "";
+      let checklistForward = -1;
+      if (!hasFillable && !interstitial && !entryDisclaimer && (this.formPageSeen || anyFormMutationRecorded)
+        && !this.continuedDraft && !this.signatureCheck
+        && !reviewSignals && !looksLikeReviewUrl(url) && !hasAcceptTermsCheckbox && this.page) {
+        const norm = (s: unknown): string => String(s ?? "").replace(/\s+/g, " ").trim();
+        const fxIds = fields.filter((f) => f.fieldType === "button" && f.fx && /^f\d+$/.test(f.fx.id)).map((f) => (f.fx as { id: string }).id);
+        let where: Record<string, { link: boolean; frame: boolean; away: boolean }> | null = null;
+        try {
+          await markSiteChrome(this.page);
+          where = await this.page.evaluate((ids: string[]) => {
+            const out: Record<string, { link: boolean; frame: boolean; away: boolean }> = {};
+            for (const id of ids) {
+              const el = document.querySelector(`[data-al-fx="${id}"]`);
+              if (!el) continue;
+              const a = el.closest("a[href]") as HTMLAnchorElement | null;
+              let away = false;
+              if (a) {
+                const tgt = String(a.getAttribute("target") || "").toLowerCase();
+                try { away = new URL(a.href, location.href).host !== location.host; } catch { away = false; }
+                if (tgt === "_blank") away = true;
+              }
+              out[id] = { link: !!a && !el.matches("button, input"), frame: !!el.closest("[data-al-chrome]"), away };
+            }
+            return out;
+          }, fxIds);
+        } catch { where = null; }
+        const at = (f: ExtractedField) => (where && f.fx ? where[f.fx.id] : undefined);
+        const payOrSign = (f: ExtractedField): boolean => faceWords(f).some((t) => isPayFee(t) || isSignatureRequestControl(t));
+        const submitWorded = (f: ExtractedField): boolean => SUBMIT_INTENT.test(norm(f.label)) || isFinalSubmitControl(norm(f.label));
+        const pagesOwn = (f: ExtractedField): boolean => {
+          const w = at(f);
+          if (!w || !w.link) return true;
+          if (w.away && !payOrSign(f)) return false;
+          if (w.frame && !submitWorded(f)) return false;
+          return true;
+        };
+        const own = fields.map((f, i) => ({ f, i })).filter(({ f }) => f.fieldType === "button" && onPageControl(f) && pagesOwn(f));
+        const filingShaped = own.some(({ f }) => submitWorded(f) || payOrSign(f));
+        const fwdCands = own.filter(({ f }) => isApplicationStartLabel(f.label));
+        const oneWay = fwdCands.length > 0 && fwdCands.length <= 2 && new Set(fwdCands.map(({ f }) => norm(f.label).toLowerCase())).size === 1;
+        const fwd = oneWay ? fwdCands[0] : null;
+        const fwdOk = !!fwd && !fwd.f.disabled && !fwd.f.tile && !!at(fwd.f) && !at(fwd.f)?.frame && !this.isOffLimitsButton(fwd.f);
+        // What this run typed (never a secret: infoProofValues holds none), on the steps still recorded,
+        // against the page's own visible text in full (memory only: the status reading is capped and
+        // digit-masked, so it would miss an echoed address). Unreadable = the text this loop already has.
+        let raw = "";
+        try { raw = await visibleBodyText(this.page); } catch { raw = ""; }
+        const pageWords = norm(raw || bodyText).toLowerCase();
+        const echoed = steps.some((s) => {
+          const v = norm(this.infoProofValues.get(s)).toLowerCase();
+          return v.length >= 4 && !/^(true|false|yes|no|on|off)$/.test(v) && pageWords.includes(v);
+        });
+        const key = fwd ? this.navClickKey(url, `${norm(fwd.f.label)} @ ${loopFp}`) : "";
+        const repeat = !!key && this.navClicksByPath.has(key);
+        if (fwd && !filingShaped && fwdOk && !echoed && !repeat && where) {
+          checklistForward = fwd.i;
+          checklistAdvanceKey = key;
+        }
+        if (fwd || plannerSaidReview) {
+          this.debug?.event({ type: "checklist_not_review", page: pageCount, passed: checklistForward >= 0, forward: fwd ? norm(fwd.f.label).slice(0, 40) : null,
+            filingShaped, fwdOk, echoed, repeat, readable: !!where, plannerSaidReview });
+        }
+      }
+      const readOnlyMidWizard = (!hasFillable && !isDashboard && (this.formPageSeen || anyFormMutationRecorded)
         && !reviewSignals && !looksLikeReviewUrl(url) && !strongSubmitIntentBtn && !payOrSignatureCtl
-        && !hasAcceptTermsCheckbox && !plannerSaidReview;
+        && !hasAcceptTermsCheckbox && !plannerSaidReview) || checklistForward >= 0;
+      if (checklistForward >= 0) {
+        plan = { ...plan, atReview: false, finalSubmitSelectorIndex: undefined, advanceSelectorIndex: checklistForward, navigateSelectorIndex: undefined };
+      }
       if (readOnlyMidWizard) this.debug?.event({ type: "readonly_mid_wizard_pass_through", page: pageCount });
       if (hasFillable) this.formPageSeen = true;
       const isReviewPage =
@@ -11147,7 +11446,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             isFinalSubmit: true,
             note: `final submit: ${submitField.label || "submit"} (recorded, NOT clicked)`,
           };
-          steps.push(submitStep);
+          pushFinalSubmitBehindReviewMarker(steps, submitStep);
           finalSubmitRecorded = true;
 
           if (delegated) {
@@ -11391,6 +11690,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         // An interstitial's forward control is clicked once per page (c2i'): remembered now, as
         // the click is made, so a return to the same page stops instead of clicking it again.
         if (interstitialAdvanceKey) this.navClicksByPath.add(interstitialAdvanceKey);
+        if (checklistAdvanceKey) this.navClicksByPath.add(checklistAdvanceKey); // c2k: once per page, as c2i'
         // Record the advance click, then perform it. Its selector is checked against the element first
         // (#228) — except an interstitial's forward click, whose information-page pass (#344) judges the
         // control its recorded selector resolves and is left exactly as it was.
@@ -11770,7 +12070,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           // leave carries what we typed. A portal that autosaves and takes values back has
           // done exactly that between the mid-page verify and here (live Ameren).
           await this.verifyFillsLanded(appliedThisPage, { budgetMs: 25_000, requiredOnly: true }).catch(() => [] as string[]);
-          steps.push({
+          pushFinalSubmitBehindReviewMarker(steps, {
             action: "click",
             phase: "review",
             selector: terminal.field.selector,
@@ -12797,6 +13097,8 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       priorSteps,
       formPageSeen: this.formPageSeen,
       continuedDraft: !!this.continuedDraft,
+      // (#682: a run whose recorded draft could not be opened starts a new application, but this flag
+      // is left as the option says — the information-page door is not relaxed by this change.)
       draftResume: !!(cd && (cd.applicationNumber || cd.required || cd.awaitingSignature)),
       signatureCheck: !!this.signatureCheck,
       signatureStep: !!this.signatureStep,
@@ -13850,6 +14152,8 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       && !(answerComesFromFixedOptions && IDENTIFIER_FIELDS.has(String(fillReq.field)))) {
       // Data-bound to a project/client field — resolved at replay time.
       step.field = fillReq.field;
+    } else if (this.bindEquipmentLiteral(step, field, action, value)) {
+      // #391 — an equipment make / model control never records a literal (bindEquipmentLiteral).
     } else if (fillReq.field) {
       // The planner picked a field name a REPLAY cannot resolve. Binding it would make this
       // step fill "" on every future project, silently, forever. Keep the literal actually

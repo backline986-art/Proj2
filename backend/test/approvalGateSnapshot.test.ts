@@ -28,6 +28,10 @@ import { setupStageFixture, check, finish } from "./_stageFixture";
 
 const fx = await setupStageFixture("approval-gate-snapshot");
 const { db, repo } = fx;
+// #510 S2: the vehicle here is a text-rule blocker (rapid shutdown absent) that the live check policy
+// now reads as a warning (an absence holds only on text AND vision with every page read). This suite pins
+// the vision relax ON TOP of a blocker, so the policy is set aside (the strict direction: S2 only lowers).
+repo.setCheckPolicyLiveForTests(false);
 // The fixture AHJ's filing door, verified by a named person: the gate refuses a run on an unverified door
 // (automaticSubmitRefusals filingDoor; filingDoorGate.test pins that), and these runs are about other checks.
 fx.verifyDoor();

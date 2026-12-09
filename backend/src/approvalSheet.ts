@@ -41,11 +41,11 @@ import type {
 import type { AppDb } from "./db";
 import { acSizesDisagree, inverterAcFromPlan, sizesDisagree } from "./sizesAgree";
 import { batteryStatus } from "./batteryServiceFeeder";
-import { compactAlnum, fieldAliases } from "./normalize";
+import { fieldAliases } from "./normalize";
 import { projectSecretValues } from "./projectSecrets";
 import { stagingFieldValues } from "./recipeStageGapsView";
 import { redactSecretValues } from "../../shared/src/portalSafety";
-import { parseStreetName, parseStreetNumber } from "../../portal-bot/src/addressParse";
+import { billNumberAgreement, maskLast4, serviceAddressAgreement } from "./billCrossChecks";
 import { checkRecordsForTrack, openReviewItems, planSetBinding, unverifiedFormMappings } from "./approvalReviewItems";
 import { contractorLicenceForClient } from "./clients";
 import { composeFilingEmail, filingEmailChannelFor, filingPacket, filingRefTag } from "./filingEmail";
@@ -55,19 +55,13 @@ import { submissionDocumentsByType } from "./submissionDocuments";
 import { readPaymentQuote } from "./submissionFees";
 import { nemFiledWithPermit } from "./utilityFilingLookup";
 import { resolveValuation } from "./valuation";
-import { getSubmitGateReport, reviewerGateReportFor } from "./repository";
+import { getSubmitGateReport, loweredLearnedCauseItems, reviewerGateReportFor } from "./repository";
 import { personVerifiedFilingDoor } from "./submittalTracks";
 import { authorityForTrack } from "./filingEmail";
 import { separateCounterFor } from "./ahjRowCitations";
 
-/** An account / meter number as the sheet shows it: the last 4 only. A value of 4 characters or
- *  fewer is not shown at all — its "last 4" would be the whole number. */
-export function maskLast4(value: string | null | undefined): string {
-  const compact = String(value ?? "").replace(/[\s\-–—.#/]/g, "");
-  if (!compact) return "";
-  if (compact.length <= 4) return "on file (too short to mask)";
-  return `•••• ${compact.slice(-4)}`;
-}
+// maskLast4 and the bill comparisons live in billCrossChecks.ts: the gate reads the same ones (#rejections).
+export { maskLast4 };
 
 const str = (v: unknown): string => (v == null ? "" : String(v).trim());
 const num = (v: unknown): number | null => {
@@ -113,14 +107,6 @@ function lastWriterOf(db: AppDb, projectId: string, field: "accountNumber" | "me
 /** Name tokens (2+ letters), titles dropped — "PROF CHRIS A IVY" → chris, ivy. */
 function nameTokens(name: string): Set<string> {
   return new Set(str(name).toLowerCase().replace(/^(mr|mrs|ms|miss|dr|prof)\.?\s+/, "").split(/[^a-z]+/).filter((t) => t.length >= 2));
-}
-
-/** The street NUMBER and CORE NAME of a street line, normalised ("925 N Grant St." → 925 / grant). */
-function streetKey(address: string): { number: string; name: string } {
-  return {
-    number: str(parseStreetNumber(address)).toLowerCase(),
-    name: str(parseStreetName(address)).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(),
-  };
 }
 
 /** THE SERVICE ADDRESS, ONCE. The replay's projectAddress is already "street, city, ST, zip"
@@ -211,11 +197,10 @@ export function buildApprovalSheet(db: AppDb, project: ProjectRecord, track: Sub
   else {
     const billAddress = str(snap.ubServiceAddress);
     if (billAddress) {
-      const a = streetKey(str(values.projectAddress));
-      const b = streetKey(billAddress);
-      if (a.number && b.number && a.name && b.name && (a.number !== b.number || a.name !== b.name)) {
+      const agreement = serviceAddressAgreement(str(values.projectAddress), billAddress);
+      if (agreement === "mismatch") {
         mismatch(addr, `the utility bill's service address reads "${billAddress}".`);
-      } else if (a.number && a.name && a.number === b.number && a.name === b.name) {
+      } else if (agreement === "match") {
         addr.check = "match";
         addr.checkNote = "Matches the utility bill's service address.";
       }
@@ -255,10 +240,7 @@ export function buildApprovalSheet(db: AppDb, project: ProjectRecord, track: Sub
       });
       if (!value) { missing(r, "it is read from the customer's utility bill"); return r; }
       if (billReading) {
-        const same = field === "accountNumber"
-          ? value.replace(/\D/g, "") === billReading.replace(/\D/g, "")
-          : compactAlnum(value) === compactAlnum(billReading);
-        if (same) {
+        if (billNumberAgreement(field, value, billReading) === "match") {
           r.check = "match";
           r.checkNote = "Matches the number read from the utility bill.";
           if (r.source === "project") Object.assign(r, src("bill", "matches the bill's reading"));
@@ -301,7 +283,7 @@ export function buildApprovalSheet(db: AppDb, project: ProjectRecord, track: Sub
   const invQty = num(values.inverterQty || values.inverterQuantity);
   const invName = [str(values.inverterMake || values.inverterManufacturer), str(values.inverterModel)].filter(Boolean).join(" ");
   const battery = batteryStatus(values as Record<string, unknown>);
-  // AC = inverters × each one's rated AC output (review-audit draft 11). invOutputW / pvMicroOutputW
+  // AC = inverters × each one's rated AC output (review-audit draft 11). invOutputA / pvMicroOutputA (invOutputW / pvMicroOutputW before #424)
   // are the per-unit output CURRENT in amps, not kW or W: the sheet used to read 1.6 A as 1.6 kW and
   // 32 A as 0.03 kW. Read by the gate's own reader (sizesAgree.inverterAcFromPlan, the one the
   // city.elec.ac-size-mismatch rule uses) on the parser's own keys, so the sheet and the gate cannot
@@ -501,8 +483,12 @@ export function buildApprovalSheet(db: AppDb, project: ProjectRecord, track: Sub
   // still decides nothing (the approve route and the run check the acknowledgements).
   let gateChecks: SubmitGateCheck[] = [];
   try { gateChecks = getSubmitGateReport(db, project.id).checks; } catch { gateChecks = []; }
-  const gateFindings = reviewerGateReportFor(db, project).findings;
-  const openItems = openReviewItems(gateFindings, unverifiedFormMappings(db, project), gateChecks, track);
+  const gateReport = reviewerGateReportFor(db, project);
+  const gateFindings = gateReport.findings;
+  // #510 S1: the staff to-dos of this filing ride the same list (a form input to confirm is ticked; one
+  // still missing is shown first and can only be entered).
+  // #510 S2: the learned historical causes the check policy lowered are ticked here too.
+  const openItems = openReviewItems(gateFindings, unverifiedFormMappings(db, project), gateChecks, track, gateReport.todos ?? [], loweredLearnedCauseItems(db, project.id, track));
   for (const i of openItems) {
     i.title = scrub(i.title);
     i.text = scrub(i.text);

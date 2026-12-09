@@ -14,7 +14,7 @@
 //     AutoLearnAdapter 59 / RecipeAdapter 33 / NoAdapter 3 — so EVERY live approval takes the
 //     real-portal branch this round is about.
 //   * Their `current_stage` prose is frequently NOT the tidy "staged, awaiting human" sentence:
-//     Trask 88647deb reads "COMBO City of Portland (permit portal) run failed — not staged…"
+//     Jane Example reads "COMBO City of Portland (permit portal) run failed — not staged…"
 //     while the project sits at `awaiting_human_submit` with one awaiting run AND one later
 //     failed run. That is the fixture below.
 //   * Project status and run status disagree in live data (Fixture cf1c56aa: `qc_passed` with NINE
@@ -30,6 +30,9 @@ import path from "node:path";
 import url from "node:url";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "submit-seam-"));
+// #484: this suite's jobs stand for jobs whose plan set is on file (they upload no document), so the
+// review runs on them as it did before the no-plan-set guard. A test seam only (repository.ts).
+process.env.AUTOPILOT_TEST_SEAMS = "1"; process.env.REVIEW_PRESUMES_PLAN_SET = "1";
 process.env.AUTOPILOT_DB_PATH = path.join(dir, "t.sqlite");
 process.env.SEED_TEST_INSTALLER = "false";
 process.env.AUTOPILOT_AUTO_START = "0";
@@ -37,6 +40,10 @@ process.env.PORTAL_AUTOSEED = "0";
 
 const { openDatabase } = await import("../src/db");
 const { createProject, getApplicationDocumentPackage, getReviewerReport } = await import("../src/repository");
+// #510 S2: this suite pins that reviewer blockers on a bare packet retract a stale approval; those vehicles (absence checks) are rows the live check policy now
+// reads as warnings. The policy is set aside (the strict direction: S2 only lowers).
+process.env.AUTOPILOT_TEST_SEAMS = "1";
+(await import("../src/checkPolicy")).setCheckPolicyLiveForTests(false);
 const { saveProjectDocument } = await import("../src/projectDocuments");
 const { runAutopilotApproval, getAutopilotState } = await import("../src/autopilot");
 
@@ -115,64 +122,64 @@ const submissionCount = (pid: string): number =>
   Number(db.get<Row>("SELECT COUNT(*) AS n FROM submissions WHERE project_id = ?", [pid])?.n ?? 0);
 
 // ===========================================================================
-// 1. THE LIVE SHAPE — Trask-class: awaiting_human_submit, prose already stomped
+// 1. THE LIVE SHAPE — Jane Example-class: awaiting_human_submit, prose already stomped
 //    by an unrelated failure, a RecipeAdapter awaiting run, and a LATER failed run.
 // ===========================================================================
-const TRASK_PROSE = "COMBO City of Portland (permit portal) run failed — not staged. Could not reach review.";
-const trask = mkProject("Bren Trask (live shape)", "City of Portland", "Portland General Electric");
-parkAwaiting(trask, TRASK_PROSE);
-mkRun("run-trask-awaiting", trask, "awaiting_human_submit", "2026-09-03T15:17:02.780Z",
+const EXAMPLE_PROSE = "COMBO City of Portland (permit portal) run failed — not staged. Could not reach review.";
+const example = mkProject("Jane Example (live shape)", "City of Portland", "Portland General Electric");
+parkAwaiting(example, EXAMPLE_PROSE);
+mkRun("run-example-awaiting", example, "awaiting_human_submit", "2026-09-03T15:17:02.780Z",
   { actor: "RecipeAdapter", ok: true, finalSubmitClicked: false, portalName: "DevHub" });
-mkRun("run-trask-failed", trask, "failed", "2026-09-03T15:26:30.771Z",
+mkRun("run-example-failed", example, "failed", "2026-09-03T15:26:30.771Z",
   { actor: "RecipeAdapter", ok: false, finalSubmitClicked: false });
 
-const traskBefore = projectRow(trask);
+const exampleBefore = projectRow(example);
 check("1a. PRECONDITION: the live shape is built — staged status, prose stomped by a failure message",
-  traskBefore.status === "awaiting_human_submit" && traskBefore.current_stage === TRASK_PROSE,
-  JSON.stringify(traskBefore));
+  exampleBefore.status === "awaiting_human_submit" && exampleBefore.current_stage === EXAMPLE_PROSE,
+  JSON.stringify(exampleBefore));
 
-let traskApproveError = "";
+let exampleApproveError = "";
 try {
-  await runAutopilotApproval(db, trask, { approverName: "Operator Under Test", approverUserId: null });
+  await runAutopilotApproval(db, example, { approverName: "Operator Under Test", approverUserId: null });
 } catch (err) {
-  traskApproveError = err instanceof Error ? err.message : String(err);
+  exampleApproveError = err instanceof Error ? err.message : String(err);
 }
-check("1b. approval on a real-adapter run completes (no blocker 409)", traskApproveError === "", traskApproveError);
+check("1b. approval on a real-adapter run completes (no blocker 409)", exampleApproveError === "", exampleApproveError);
 
-const traskAfter = projectRow(trask);
+const exampleAfter = projectRow(example);
 check("1c. THE WRITE: stage_detail becomes 'approved_awaiting_filing'",
-  traskAfter.stage_detail === "approved_awaiting_filing", String(traskAfter.stage_detail));
+  exampleAfter.stage_detail === "approved_awaiting_filing", String(exampleAfter.stage_detail));
 check("1d. MUST EXCLUDE: the project status is UNCHANGED — nothing has been filed",
-  traskAfter.status === "awaiting_human_submit", String(traskAfter.status));
+  exampleAfter.status === "awaiting_human_submit", String(exampleAfter.status));
 check("1e. MUST EXCLUDE: the recorded current_stage prose is byte-identical (a stored label is a matching key)",
-  traskAfter.current_stage === TRASK_PROSE, String(traskAfter.current_stage));
+  exampleAfter.current_stage === EXAMPLE_PROSE, String(exampleAfter.current_stage));
 check("1f. MUST EXCLUDE: no submission row was created by the approval",
-  submissionCount(trask) === 0, String(submissionCount(trask)));
+  submissionCount(example) === 0, String(submissionCount(example)));
 check("1g. MUST EXCLUDE: no 'autopilot.submitted' audit row — automation clicked nothing",
-  !auditActions(trask).includes("autopilot.submitted"), auditActions(trask).join(","));
+  !auditActions(example).includes("autopilot.submitted"), auditActions(example).join(","));
 check("1h. the approval IS on the audit trail, with the approver",
-  auditActions(trask).includes("autopilot.approved") && auditActions(trask).includes("autopilot.approved_manual_submit"),
-  auditActions(trask).join(","));
+  auditActions(example).includes("autopilot.approved") && auditActions(example).includes("autopilot.approved_manual_submit"),
+  auditActions(example).join(","));
 check("1i. MUST EXCLUDE: the staged portal run still awaits a human submit",
-  String(db.get<Row>("SELECT status FROM portal_runs WHERE id = 'run-trask-awaiting'")?.status) === "awaiting_human_submit");
+  String(db.get<Row>("SELECT status FROM portal_runs WHERE id = 'run-example-awaiting'")?.status) === "awaiting_human_submit");
 
 // The panel must stop inviting an approval that has already been given.
-const traskState = getAutopilotState(db, trask);
+const exampleState = getAutopilotState(db, example);
 check("1j. the autopilot panel names the pending FILING instead of re-inviting the approval",
-  /open the portal/i.test(traskState.message) && !/Click Approve & Submit/i.test(traskState.message),
-  traskState.message);
-check("1k. and the approve button stays available (a later track still needs it)", traskState.canApprove === true);
+  /open the portal/i.test(exampleState.message) && !/Click Approve & Submit/i.test(exampleState.message),
+  exampleState.message);
+check("1k. and the approve button stays available (a later track still needs it)", exampleState.canApprove === true);
 
 // ===========================================================================
 // 2. CAPTURE CLEARS IT. The banner retires itself when the human records the filing.
 // ===========================================================================
 {
   const { captureConfirmation } = await import("../src/repository");
-  captureConfirmation(db, "run-trask-awaiting", {
+  captureConfirmation(db, "run-example-awaiting", {
     permitNumber: "", confirmationNumber: "CONF-LIVE-1",
     submittedBy: "Operator Under Test", notes: "Filed by hand in the portal.",
   } as never);
-  const after = projectRow(trask);
+  const after = projectRow(example);
   check("2a. capturing the confirmation moves stage_detail off 'approved_awaiting_filing'",
     after.stage_detail !== "approved_awaiting_filing", String(after.stage_detail));
   check("2b. and THAT is what moves the project to 'submitted'",
@@ -474,7 +481,7 @@ check("1k. and the approve button stays available (a later track still needs it)
     "NON_QC_REVIEW_FIELDS", "ADVISORY_REVIEW_ISSUE_TYPES", "reviewItemBuckets", "reopenResultMessage", "showSubmitBlockerNote",
     // The rail's Approve & auto-submit holds where the track card holds it (#423); applyAutopilotState calls these.
     "APPROVE_HELD_BY_STAGED_DRAFT", "RAIL_APPROVE_TITLE", "RAIL_APPROVE_NO_TRACK", "railApproveHold",
-    "applyAutopilotState", "startAutopilot", "fmtDate", "boardReviewCountChip", "boardCardHtml",
+    "applyAutopilotState", "startAutopilot", "fmtDate", "boardReviewCountChip", "stepAgeDays", "stepAgeHtml", "boardCardHtml",
     "resetAutopilotRail", "AUTOPILOT_LOAD_FAILED_TEXT", "refreshAutopilot", "selectProject",
     "permitTargetKindLabel", "portalSaysFor", "renderPermitMonitor", "TRACK_STATE_WORDS", "trackStateWords", "kbConfidenceBadge",
     "permitTargetOptionLabel", "renderPermitStatusTargetPicker", "permitStatusTargetId", "recordPermitStatus", "handleStaleRecheckClick",
@@ -728,7 +735,7 @@ check("1k. and the approve button stays available (a later track still needs it)
     const noop = async () => {};
     const loaders = Object.fromEntries(["loadKnowledgeBase", "loadOpsPlan", "loadSubmitGate", "loadRunbook", "loadHandoffPacket",
       "loadCommunicationDrafts", "loadLiveReadiness", "loadProjectTimeline", "loadProjectTimelineSynced", "loadProcessMap", "loadInstallerPacket", "loadProjectDocuments",
-      "loadSubmittalTracks", "loadPaymentQuotes", "loadFeeSheet", "loadPortalQuestions", "loadStageResults", "loadCorrectionNotice", "loadStaleReadings", "loadNextStep"].map((n) => [n, noop]));
+      "loadSubmittalTracks", "loadPaymentQuotes", "loadFeeSheet", "loadPortalQuestions", "loadBillFieldReadings", "loadStageResults", "loadCorrectionNotice", "loadStaleReadings", "loadNextStep"].map((n) => [n, noop]));
     const selLib = load(els, st, {
       safeRender: () => {}, api: async () => ({ project: { id: "p2" } }), clearMessage: () => {}, showPage: () => {},
       renderProjects: () => {}, renderOpsActions: () => {}, renderDetail: () => {}, window: { location: { hash: "" } }, ...loaders,

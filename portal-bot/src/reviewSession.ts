@@ -97,9 +97,10 @@ export function shouldSpareForReview(commandLine: string, now = Date.now()): boo
  * The first profile under `root` (the root itself, or a directory up to `maxDepth` levels below
  * it) that carries a live review marker, or "" when none does (#516).
  *
- * A client's profiles live under one root (`<profiles>/<clientId>`): staging takes
- * `<clientId>/<portalType>`, a correction reopen `<clientId>/<portalType>/<host>`, a learn
- * `<clientId>/<learnProfileName>` — so two levels reach every profile a person is handed. Not
+ * A client's profiles live under one root (`<profiles>/<clientId>`): staging and a correction reopen
+ * take `<clientId>/<AHJ|utility>/<portal key>` (#375; the mock adapter, and a run with no portal URL,
+ * still `<clientId>/<portalType>`), a learn `<clientId>/<learnProfileName>` — so two levels reach
+ * every profile a person is handed. Not
  * deeper: below that is Chromium's own profile tree, where no marker is ever written.
  * `skip` leaves out top-level entries (the clientless root skips every client's own directory).
  */

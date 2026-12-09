@@ -56,7 +56,11 @@ export type JobType =
   | "email_intake"
   // ONE JOB FOLDER OF A BULK DROP (#538): its files through email intake's per-job pipeline for the
   // client a person chose (bulkJobDrop.ts). One job per folder, so one bad folder never sinks the drop.
-  | "bulk_job_folder";
+  | "bulk_job_folder"
+  // A JOB A CLIENT SENT FROM THEIR PORTAL PAGE (clientPortalUpload.ts, owner 2026-12-02): the files are
+  // stored and the client answered at once; this reads and places them (placeIntakeJob) under the
+  // token's client in ITS org, stamped on the job. Never a portal effect.
+  | "client_portal_upload";
 
 export type JobStatus = "pending" | "running" | "done" | "failed";
 
@@ -234,12 +238,17 @@ async function* streamMboxMessages(
 }
 
 async function runMboxImportJob(db: AppDb, job: JobRecord): Promise<Record<string, unknown>> {
-  const { filePath, sourceLabel, defaultState, defaultAhj, defaultUtility } = job.payload as {
+  const { filePath, sourceLabel, defaultState, defaultAhj, defaultUtility, allSenders, senderDomains, since, until } = job.payload as {
     filePath: string;
     sourceLabel?: string;
     defaultState?: string;
     defaultAhj?: string;
     defaultUtility?: string;
+    /** A file import prefilters by sender (#428) unless this is set. */
+    allSenders?: boolean;
+    senderDomains?: string[];
+    since?: string;
+    until?: string;
   };
 
   // Count lines to estimate message count for progress
@@ -249,12 +258,17 @@ async function runMboxImportJob(db: AppDb, job: JobRecord): Promise<Record<strin
     permit_approval: 0, permit_correction: 0,
     nem_approval: 0, nem_correction: 0,
     status_update: 0, missing_info_request: 0,
-    fee_request: 0, inspection_final_notice: 0,
+    fee_request: 0, inspection_final_notice: 0, stop_notice: 0,
+    applicant_action: 0, agency_notice_unsorted: 0,
     spam_irrelevant: 0,
   };
   let learningEvents = 0;
   let duplicateMessages = 0;
   let skippedMessages = 0;
+  let prefilteredOut = 0;
+  const droppedDomains = new Map<string, number>();
+  let outsideDateWindow = 0;
+  let attachmentNoticesRead = 0;
 
   // First pass: count "From " lines for progress tracking
   await new Promise<void>((resolve) => {
@@ -274,9 +288,17 @@ async function runMboxImportJob(db: AppDb, job: JobRecord): Promise<Record<strin
       defaultState: defaultState || "",
       defaultAhj: defaultAhj || "",
       defaultUtility: defaultUtility || "",
+      senderPrefilter: allSenders !== true,
+      senderDomains: Array.isArray(senderDomains) ? senderDomains.map(String) : undefined,
+      since,
+      until,
     });
 
     processed += chunk.length;
+    prefilteredOut += result.prefilteredOut;
+    for (const d of result.prefilteredSenderDomains) droppedDomains.set(d.domain, (droppedDomains.get(d.domain) ?? 0) + d.count);
+    outsideDateWindow += result.outsideDateWindow;
+    attachmentNoticesRead += result.attachmentNoticesRead;
     learningEvents += result.learningEvents;
     duplicateMessages += result.duplicateMessages;
     skippedMessages += result.skippedMessages;
@@ -286,7 +308,9 @@ async function runMboxImportJob(db: AppDb, job: JobRecord): Promise<Record<strin
     updateJobProgress(db, job.id, processed, totalMessages);
   }
 
-  return { processed, totalMessages, learningEvents, duplicateMessages, skippedMessages, bucketCounts: totals };
+  return { processed, totalMessages, learningEvents, duplicateMessages, skippedMessages, prefilteredOut,
+    prefilteredSenderDomains: [...droppedDomains].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([domain, count]) => ({ domain, count })),
+    outsideDateWindow, attachmentNoticesRead, bucketCounts: totals };
 }
 
 async function runFolderScanJob(db: AppDb, job: JobRecord): Promise<Record<string, unknown>> {
@@ -399,6 +423,8 @@ export function recoverOrphanedJobs(
         [now, "orphaned job exceeded retry budget after interruption", job.id],
       );
       escalateJobFailure(db, job.jobType, job.projectId, "orphaned job exceeded retry budget after interruption");
+      // Its upload is still 'reading' with nobody reading it: put it in front of a person.
+      if (job.jobType === "client_portal_upload") settleAbandonedPortalUploadsSoon(db);
     }
   }
   console.log(`[job-worker] recovered ${stale.length} orphaned job(s)${opts.startup ? " on startup" : ""}`);
@@ -474,6 +500,9 @@ export function startJobWorker(db: AppDb): ReturnType<typeof setInterval> {
   const intervalMs = Number(process.env.JOB_WORKER_INTERVAL_MS ?? 30_000);
   // Clear out jobs left `running` by a previous process before we start polling.
   recoverOrphanedJobs(db, { startup: true });
+  // A client's portal upload the last process stored but never queued (it died between the two),
+  // or whose read the queue gave up on: settled for a person, never left 'reading'.
+  settleAbandonedPortalUploadsSoon(db);
   const timer = setInterval(() => {
     // Each tick, first reclaim any job that has blown past the runtime watchdog,
     // then DRAIN pending jobs (bounded) instead of processing exactly one — a
@@ -481,6 +510,7 @@ export function startJobWorker(db: AppDb): ReturnType<typeof setInterval> {
     try {
       recoverOrphanedJobs(db);
       recoverStalePortalRecordings(db);
+      settleAbandonedPortalUploadsSoon(db);
     } catch (err) {
       console.error("[job-worker] orphan recovery error:", err instanceof Error ? err.message : String(err));
     }
@@ -490,6 +520,16 @@ export function startJobWorker(db: AppDb): ReturnType<typeof setInterval> {
   }, intervalMs);
   console.log(`[job-worker] started — polling every ${intervalMs / 1000}s`);
   return timer;
+}
+
+// A CLIENT'S PORTAL UPLOAD WHOSE READ NOBODY IS DOING (clientPortalUpload.settleAbandonedPortalUploads):
+// its intake row is still 'reading' with no pending or running client_portal_upload job, so it is
+// settled as unsorted for a person (staff list + alert). Dynamic: clientPortalUpload imports this
+// module to enqueue the read. Best-effort: a failure here is logged, never thrown into the caller.
+function settleAbandonedPortalUploadsSoon(db: AppDb): void {
+  void import("./clientPortalUpload")
+    .then(({ settleAbandonedPortalUploads }) => { settleAbandonedPortalUploads(db); })
+    .catch((err) => logger.warn("job-worker", `abandoned portal upload sweep failed: ${err instanceof Error ? err.message : String(err)}`));
 }
 
 // A permanently-failed job must be VISIBLE, not just a logger.warn: broadcast
@@ -798,6 +838,10 @@ async function runClaimedJob(db: AppDb, job: JobRecord): Promise<boolean> {
         const { runImapIntakeJob } = await import("./emailPoller");
         result = await runImapIntakeJob(db, job.payload);
       }
+    } else if (job.jobType === "client_portal_upload") {
+      // Dynamic: clientPortalUpload imports this module to enqueue the read.
+      const { runPortalUploadJob } = await import("./clientPortalUpload");
+      result = await runPortalUploadJob(db, job);
     } else if (job.jobType === "bulk_job_folder") {
       // Dynamic: bulkJobDrop imports this module to enqueue its folder jobs.
       const { runBulkJobFolder } = await import("./bulkJobDrop");
@@ -1119,6 +1163,7 @@ async function runClaimedJob(db: AppDb, job: JobRecord): Promise<boolean> {
         [nowIso(), msg, job.id],
       );
       escalateJobFailure(db, job.jobType, job.projectId, msg);
+      if (job.jobType === "client_portal_upload") settleAbandonedPortalUploadsSoon(db);
       await rejudgeAfterJurisdictionLookup(db, job);
     }
   } finally {

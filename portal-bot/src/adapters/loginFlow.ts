@@ -27,7 +27,8 @@ export type LoginStatus =
   | "logged_in" // a form was filled and submitted, and the session is POSITIVELY proven (see the poll in performLogin)
   | "already_authenticated" // no login form present AND a positive authenticated signal (logout/session valid)
   | "no_credential" // a login form is present but no credential was supplied
-  | "still_on_login" // filled + submitted, and the portal is STILL showing a login page (bad creds, or an unfinished two-step)
+  | "still_on_login" // filled + submitted, and the portal is STILL showing a login page it did not answer (an unfinished two-step, a hand-off, a never-posted click)
+  | "login_rejected" // filled + submitted ONCE, and the portal answered with its sign-in form again and/or a rejection (#298) — the run stops, the password is never retried
   | "mfa_captcha" // a challenge appeared — a human must finish
   | "no_username_field" // a password field exists but no username field could be found
   | "no_submit_control" // fields filled but no login button/link could be found
@@ -59,9 +60,10 @@ export interface LoginDetail {
   posted?: boolean;
   /** The portal's refusal banner read beside the form, when one was shown. */
   banner?: string;
-  /** Named cause of a still_on_login: the click toggled a panel instead of posting, or the
-   *  portal answered with a refusal banner. */
-  cause?: "toggle_click" | "refused_banner";
+  /** Named cause of a still_on_login: the click toggled a panel instead of posting, or nothing
+   *  left the browser at all (never_posted, #298) — or of a login_rejected: the portal answered
+   *  with a refusal banner. */
+  cause?: "toggle_click" | "never_posted" | "refused_banner";
 }
 
 export interface LoginResult {
@@ -76,7 +78,35 @@ export interface LoginResult {
  *  signed-in record read), so a refusal marks a credential stale everywhere or nowhere. A hand-off to
  *  a second login, an unfinished two-step or an MFA screen is not a refusal of this password. */
 export function loginWasRefused(message: string): boolean {
-  return /still on the login form|username\/password was likely rejected|login failed/i.test(String(message ?? ""));
+  return /rejected the stored login|still on the login form|username\/password was likely rejected|login failed/i.test(String(message ?? ""));
+}
+
+/**
+ * THE PORTAL'S REJECTION, IN WORDS (#298): a rejection word TOGETHER WITH what it rejected —
+ * "The account or password you entered is incorrect", "Invalid credentials", "User name not
+ * recognized", "Sign-in failed: check your password". Either half alone is not a rejection:
+ * "invalid" is every form's validation word, and "password" is on every sign-in page. Universal
+ * vocabulary — never a portal's own sentence. Applied only to the bounded banner read
+ * (loginRefusalBanner: short, beside the form, never instructional prose), so a help paragraph
+ * ("if your password is incorrect, reset it below") can never satisfy it.
+ */
+export function rejectionWording(text: string): boolean {
+  const t = String(text ?? "");
+  return /\bincorrect\b|\binvalid\b|\bnot recogni[sz]ed\b|\bunrecogni[sz]ed\b|\bfailed\b/i.test(t)
+    && /\bpasswords?\b|\buser(\s?name|\s?id)?s?\b|\baccounts?\b|\bcredentials?\b/i.test(t);
+}
+
+/** The one sentence a rejected sign-in stops with — the host it was typed into, and the fix. */
+export function rejectedLogin(loginUrl: string, banner: string, detail: LoginDetail): LoginResult {
+  let host = loginUrl;
+  try { host = new URL(loginUrl).hostname || loginUrl; } catch { /* not an absolute URL */ }
+  const answered = banner ? ` (the portal answered "${banner}")` : "";
+  return {
+    ok: false,
+    status: "login_rejected",
+    message: `the portal rejected the stored login for ${host || "this portal"} — check the password${answered}. One sign-in attempt was made; the password is never retried (an account lockout risk).`,
+    detail: banner ? { ...detail, banner, cause: "refused_banner" } : detail,
+  };
 }
 
 /** THE SAME LOGIN PAGE UNDER ANOTHER QUERY STRING IS NOT A HAND-OFF (#512). A sign-in page reached
@@ -240,7 +270,8 @@ const LOGIN_WORD_SOURCE = "\\blog[\\s-]?(in|on)\\b|\\blogin\\b|\\blogon\\b|\\bsi
 // The words a portal refuses a password with. ONE source for the banner read (loginRefusalBanner)
 // and for the identity-echo check (submittedIdentityEchoed), which composes its wider "not a
 // session" vocabulary on top of it.
-const LOGIN_REFUSAL_SOURCE = "\\binvalid\\b|\\bincorrect\\b|\\blocked\\b|\\bdisabled\\b|\\bnot recogni[sz]ed\\b|\\btry again\\b";
+// "failed" joined for #298 ("Sign-in failed: check your user name and password").
+const LOGIN_REFUSAL_SOURCE = "\\binvalid\\b|\\bincorrect\\b|\\blocked\\b|\\bdisabled\\b|\\bnot recogni[sz]ed\\b|\\bfailed\\b|\\btry again\\b";
 // A LOGIN NEVER FOLLOWS A PAYMENT LINK (production 2026-09-27, City of Tigard OR). The reveal's
 // href catch-all (a[href*=login|account|signin]) clicked a link on the EnerGov self-service home
 // that led to Tyler PAYMENTS' sign-in (redirect_uri …/payments/checkout/signin-centralcallback):
@@ -1073,6 +1104,24 @@ async function loginRefusalBanner(page: Page): Promise<string> {
   }
 }
 
+/**
+ * DID THE PORTAL ANSWER THE SUBMIT WITH A REJECTION? (#298) The banner text when it did, else "".
+ * All three must hold: a fillable password box is shown (the sign-in form is back — on this page
+ * or a redirected sign-in page), the page is on the origin the password was typed into (another
+ * origin's sign-in is a hand-off, never this credential's answer), and a NEW banner beside the
+ * form (not the standing notice read before the submit) carries rejection wording. Never the
+ * username in the returned text.
+ */
+async function rejectionAnswer(page: Page, loginUrl: string, bannerBefore: string, username: string): Promise<string> {
+  const here: string = typeof page.url === "function" ? page.url() : "";
+  const sameOrigin = (() => { try { return new URL(here).origin === new URL(loginUrl).origin; } catch { return here === loginUrl; } })();
+  if (!sameOrigin) return "";
+  if (!(await loginFormPresent(page))) return "";
+  const banner = await loginRefusalBanner(page);
+  if (!banner || banner === bannerBefore || !rejectionWording(banner)) return "";
+  return withoutUsername(banner, username);
+}
+
 // If no login form is visible, click a "Log In" trigger to reveal one (Accela pattern).
 // Returns true if a form became present after revealing.
 /**
@@ -1514,7 +1563,12 @@ async function sessionProof(page: Page, loginUrl: string, username: string): Pro
   const currentUrl: string = typeof page.url === "function" ? page.url() : "";
   // Only a move to a non-login URL can prove anything; the shape check is the expensive half,
   // so it is asked only once the cheap half has already agreed.
-  if (currentUrl !== loginUrl && !looksLikeLoginUrl(currentUrl) && !(await loginPageShape(page))) {
+  // A PASSWORD BOX STILL SHOWN IS NOT AN APPLICATION PAGE (#298). loginPageShape needs an
+  // identifier field it recognises by name; a sign-in form whose username box is found only by
+  // position (findInputBeforePassword) is invisible to it, so a refused login redirected to a
+  // sign-in page at a non-login URL ("/portal/home?err=1") read as "moved off the login page"
+  // and the learn went on as logged_in.
+  if (currentUrl !== loginUrl && !looksLikeLoginUrl(currentUrl) && !(await loginPageShape(page)) && !(await loginFormPresent(page))) {
     return "the portal moved off the login page to an application page";
   }
   // THE POSTBACK CASE: no URL move and no sign-out control we can see, because the portal
@@ -2040,6 +2094,18 @@ export async function performLogin(
       const deadline = Date.now() + LOGIN_RESULT_TIMEOUT_MS;
       await smartWait(page, 2000); // let the first navigation/AJAX settle
       while (Date.now() < deadline) {
+        // THE PORTAL SAID NO (#298) — asked BEFORE any session proof, so a rejected sign-in can
+        // never be read as logged_in. A sign-in form shown again (a password box, on this page or
+        // a redirected one on the same origin) carrying a NEW rejection banner beside it is the
+        // portal's answer about this password: stop now, one attempt, never typed again. A
+        // second factor has no password box (detectSecondFactor), so it never lands here.
+        // ONLY ONCE SOMETHING WAS POSTED: a banner beside a form that sent nothing (a client-side
+        // validation line, a no-op button) is not the portal's answer about this password. Where
+        // the request listener cannot run (a test double), the old reading stands.
+        if (posted || !canListen) {
+          const rejected = await rejectionAnswer(page, loginUrl, bannerBefore, credential.username);
+          if (rejected) return rejectedLogin(loginUrl, rejected, { ...detail, posted });
+        }
         let proof = await sessionProof(page, loginUrl, credential.username);
         // A WEAK PROOF MUST HOLD ON A SECOND LOOK (live Idaho DOPL run 6): FAST blanks the view
         // between the password step and its "Two-Step Verification" step. In that instant the URL
@@ -2094,14 +2160,24 @@ export async function performLogin(
     const bannerNow = sameOrigin ? await loginRefusalBanner(page) : "";
     // Never the username (a banner may echo it: "x@y is not recognised") — the module's own norm.
     const banner = bannerNow && bannerNow !== bannerBefore ? withoutUsername(bannerNow, credential.username) : "";
-    if (banner) {
+    // A REJECTION NEEDS A SUBMIT THE PORTAL RECEIVED (#298 review). Nothing left the browser and
+    // the form is still here on the same page: whatever the page now says, the portal never saw
+    // the password, so "the portal rejected the stored login" would send a person to check a
+    // password that was never presented. Named as the engine's fault, and worded so it never
+    // reads as refused (loginWasRefused): the credential is not marked stale. Unknowable where
+    // the request listener cannot run (a test double) — there the old reading stands.
+    if (canListen && !posted && formStillThere && samePageIgnoringQuery(endUrl, loginUrl)) {
+      if (detail.submittedVia === "enter") {
+        return { ok: false, status: "no_submit_control", message: "Filled the login form but found no Log In button, and submitting with Enter did not advance the page — record this portal's login control manually.", detail: { ...detail, cause: "never_posted" } };
+      }
       return {
         ok: false,
         status: "still_on_login",
-        message: `Still on the login form after submitting — the portal answered "${banner}" — the stored username/password was likely rejected. Verify the credential for this portal, then retry.`,
-        detail: { ...detail, banner, cause: "refused_banner" },
+        message: "The sign-in submit did not post the form: no request left the browser and the sign-in form is still shown on the same page. The stored username/password was never presented to the portal, so nothing is known about it. An engine fault in the submit pick — record this portal's login control manually.",
+        detail: { ...detail, ...(banner ? { banner } : {}), cause: "never_posted" },
       };
     }
+    if (banner) return rejectedLogin(loginUrl, banner, detail);
     if (!samePageIgnoringQuery(endUrl, loginUrl) && endShape) {
       // A SECOND LOGIN IS NOT A LOGGED-IN PAGE. Baltimore County's run followed
       // www.baltimorecountymd.gov -> cityworkspro.baltimorecountymd.gov — the right hop, same
@@ -2128,6 +2204,15 @@ export async function performLogin(
         message: `Submitted the login but the portal is STILL showing a login page (${endShape}) and no signed-in signal appeared — an unfinished identifier-first/two-step login, not a session. Nothing was learned and no application page was reached; record this portal's login manually.`,
         detail,
       };
+    }
+    // THE SAME SIGN-IN FORM, SHOWN AGAIN ON THE SAME PAGE (#298): the form was submitted, no
+    // session appeared in the whole window, and the password box is still in front of us on the
+    // page it was typed into. That is the portal's answer even without a banner. Only after a
+    // real button submit — an Enter that did nothing is the engine's, said below. A REDIRECTED
+    // sign-in page with no rejection wording stays a hand-off (above): a second login is not a
+    // refusal of this password.
+    if (detail.submittedVia === "button" && formStillThere && samePageIgnoringQuery(endUrl, loginUrl)) {
+      return rejectedLogin(loginUrl, "", detail);
     }
     // Say WHICH submit path was taken: with no recognizable button, "credentials rejected"
     // would be a misleading diagnosis.

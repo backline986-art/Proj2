@@ -13,9 +13,9 @@
 // Otherwise it carries no tier (seeded). A tier arriving any other way is stripped.
 //
 // WHICH FACTS: only the ones that say WHAT the authority is or asks for: the issuing agency, the
-// documents a permit needs, steps at another office, the unincorporated-zoning answer, the review time
-// and the adopted codes. NEVER a filing door or anything that decides one (portal, record type,
-// filing channel, a second stage), never a fee (fees have their own official grade, feeOfficial.ts),
+// documents a permit needs, steps at another office, the unincorporated-zoning answer, the review time,
+// the adopted codes and the agency's filing rules (how it wants the files). NEVER a filing door or
+// anything that decides one (portal, record type, filing channel, a second stage), never a fee (fees have their own official grade, feeOfficial.ts),
 // and never a yes/no or a category (a quote cannot "contain" the value "required" or "combo"; a
 // person reads those). The ROW stays seeded: a person's "Verified by" is the only row-level verify.
 //
@@ -27,7 +27,7 @@ import { isOfficialSourceHost, landingTierFor, quoteText } from "../../shared/sr
 
 type Stamped = CitedFact<unknown> & { tier?: "official"; fetchedAt?: string };
 /** The parts of a lookup row this module reads (a stored row, or the fields about to be saved). */
-type FactRow = Partial<Pick<PermitProcessLookup, "issuingAgency" | "prerequisites" | "unincorporatedZoning" | "reviewTime" | "codes"
+type FactRow = Partial<Pick<PermitProcessLookup, "issuingAgency" | "prerequisites" | "unincorporatedZoning" | "reviewTime" | "codes" | "filingRules"
   | "permits" | "permitStructure" | "buildingProgram" | "groundMountZoning" | "batteryPermitting" | "confidence">>;
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v == null ? "" : String(v)).trim();
@@ -84,6 +84,7 @@ function eachFact<R extends FactRow>(row: R, fn: (f: Stamped) => Stamped): R {
   if (out.unincorporatedZoning) out.unincorporatedZoning = fn(out.unincorporatedZoning as Stamped) as typeof out.unincorporatedZoning;
   if (out.reviewTime) out.reviewTime = fn(out.reviewTime as Stamped) as typeof out.reviewTime;
   if (out.codes) out.codes = fn(out.codes as Stamped) as typeof out.codes;
+  if (Array.isArray(out.filingRules)) out.filingRules = out.filingRules.map((r) => fn(r as Stamped) as typeof r);
   if (Array.isArray(out.permits)) {
     out.permits = out.permits.map((p) => ({
       ...p,

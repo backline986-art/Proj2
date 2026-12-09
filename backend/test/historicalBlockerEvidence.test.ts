@@ -34,6 +34,12 @@ process.env.SKIP_CODE_RESEARCH = "1";
 process.env.DOCUMENT_FETCH = "off";
 process.env.AHJ_FORM_DOWNLOADS = "off";
 process.env.PORTAL_AUTOMATION = "off";
+// #510 S2: a learned cause is decided by its cause's row under the live check policy and keyword prose
+// never holds by itself (historicalFailures.learnedCauseSeverity). This suite pins the EVIDENCE check
+// behind a learned blocker (what clears it, what does not), so the policy is set aside (the strict
+// direction: S2 only lowers).
+process.env.AUTOPILOT_TEST_SEAMS = "1";
+(await import("../src/checkPolicy")).setCheckPolicyLiveForTests(false);
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = ""): void => {

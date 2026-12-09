@@ -20,7 +20,7 @@
 //   NEGATIVE (kill tests — these FLIP back to "logged in" if `formGone || urlMoved` returns):
 //     /gov/login       a real form that RE-RENDERS as an identifier-first step 1 after submit
 //     /idp-redirect    a login that hands off to a SECOND login at /auth/signin (not a refusal)
-//   NEGATIVE (#512 — a refusal must read as one, or the login is never marked stale):
+//   NEGATIVE (#512 — a refusal must read as one, or the login is never marked stale; #298 — it is login_rejected):
 //     /acct/login?ReturnUrl=…  a refused password re-rendered on the SAME page, its query gone
 //   NEGATIVE (guard):
 //     /login-identifier-loop  an identifier-first page whose Next re-renders step 1 forever
@@ -585,11 +585,12 @@ await check("KILL TEST — login hands off to a SECOND login at /auth/signin →
 });
 
 // --- NEGATIVE (#512): a refusal re-rendered on the SAME page, its query string gone -----------
-await check("a refused password re-rendered at the same login page without its ?ReturnUrl → still_on_login, read as REFUSED (not a hand-off)", async () => {
+await check("a refused password re-rendered at the same login page without its ?ReturnUrl → login_rejected, read as REFUSED (not a hand-off)", async () => {
   await page.goto(`http://127.0.0.1:${port}/acct/login?ReturnUrl=%2Frecord%3Fid%3D7`);
   const res = await performLogin(page, cred);
   assert.equal(res.ok, false);
-  assert.equal(res.status, "still_on_login", `got ${res.status}: ${res.message}`);
+  // #298: the same sign-in form still shown on the page it was typed into is the portal's answer.
+  assert.equal(res.status, "login_rejected", `got ${res.status}: ${res.message}`);
   assert.equal(loginWasRefused(res.message), true, `a refused password must read as refused, or the login is never marked stale and every check knocks again (got: ${res.message})`);
 });
 
@@ -725,13 +726,13 @@ await check("the SAME legend is the reveal when the panel arrives collapsed — 
   } finally { await p.close(); }
 });
 
-await check("a WRONG password re-rendered with 'Invalid email or password.' → still_on_login, REFUSED, the banner in the message", async () => {
+await check("a WRONG password re-rendered with 'Invalid email or password.' → login_rejected, REFUSED, the banner in the message", async () => {
   const p = await context.newPage();
   try {
     await p.goto(`http://127.0.0.1:${port}/cv/logon-refused`);
     const res = await performLogin(p, cred);
     assert.equal(res.ok, false);
-    assert.equal(res.status, "still_on_login", `got ${res.status}: ${res.message}`);
+    assert.equal(res.status, "login_rejected", `got ${res.status}: ${res.message}`);
     assert.match(res.message, /Invalid email or password/, `the portal's own answer must reach the message (got: ${res.message})`);
     assert.equal(loginWasRefused(res.message), true, `a banner refusal must read as refused, so the credential is marked stale (got: ${res.message})`);
     assert.equal(res.detail?.banner, "Invalid email or password.");

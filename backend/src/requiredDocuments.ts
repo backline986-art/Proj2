@@ -42,7 +42,7 @@ import { activeStructuralLetterConfirmation, confirmedByLine } from "./structura
 import { duplicateUploads, splitCutFiles, uploadedSubmissionDocuments } from "./submissionDocuments";
 import { acModuleSheetPagesOfPart } from "./docSplitter";
 import { filledFormsByDocType, applicationKindForPath, loadStoredTemplates, formAllowedForPath, formContradictsPath } from "./ahjForms";
-import { resolvePermitPath, resolveStampRequirement, hasStampedStructuralEvidence } from "./permitPath";
+import { resolvePermitPath, resolveStampRequirement, stampedEngineeringInPackage } from "./permitPath";
 import { codeLimitProvenance, resolveEffectiveCodeContext } from "./codeProfiles";
 import { findAhjProcessProfile, ahjProcessKnowledgeStatus, AHJ_PROCESS_REFERENCE_ENV } from "./processProfiles";
 import { findKnowledgeForLearn, isVerifiedKnowledge } from "./knowledgeBase";
@@ -57,10 +57,12 @@ import {
 import { filledApplicationForms, heldUnfillableAgencyBlanks } from "./ahjForms";
 import { parsePortalRequiredUpload, requirementSlots } from "./requirementSlots";
 import { deadLinkSentence, stageAcquiresForm, stageAcquisitionFor, type StageAcquiredForm, type StageAcquisition } from "./formAcquisitionPlan";
+import { disciplineFor } from "./docDiscipline";
 import {
   designText, INVERTER_LISTING_PATTERNS, inverterListingShown, LOAD_SIDE_CALC_PATTERNS, MODULE_LISTING_PATTERNS, packageListings, POWER_SOURCE_DIRECTORY_PATTERNS, RAPID_SHUTDOWN_PATTERNS, SUPPLY_SIDE_DETAIL_PATTERNS,
 } from "./codeReviewRules";
 import { FIRE_PATHWAY_PATTERNS } from "./projectEvidence";
+import { hasMpuScope } from "./serviceScope";
 import { groundMountFromField } from "./mountKind";
 import { adoptedNecEdition } from "./necEditions";
 import { essDocumentRows, projectHasBattery } from "./essRequirements";
@@ -115,6 +117,12 @@ export interface RequiredDocItem {
    * refuses the filing without it, so the row blocks staging and says "attach it".
    */
   portalRequired?: { line: string };
+  /**
+   * The AHJ takes this application ONLY as answers typed into its portal (no PDF exists): the staged
+   * portal run enters it. Never a file the client owes, so the plan review says it is entered at
+   * staging instead of "not attached" (#513).
+   */
+  enteredInPortal?: boolean;
 }
 
 /** An application/checklist row, which always names its discipline. */
@@ -456,8 +464,13 @@ function present(
   // inside the uploaded plan set. Count it present when a stamped-structural file exists
   // OR the parse of the real uploaded plan set shows a current stamp/seal/letter.
   if (docType === "structural_letter") {
-    if (docsByType.stamped_plans || docsByType.engineering_letter) return { present: true, via: "attached file" };
-    if (planSetPresent(docsByType) && hasStampedStructuralEvidence(project)) return { present: true, via: "stamp in plan set" };
+    // ONE ANSWER (#419): stampedEngineeringInPackage. A person's confirmation is read later
+    // (documentInventory), so it is not passed here. `structural_letter` itself was answered above from
+    // `uploads` (which a caller may narrow), so it is not re-read from docsByType: only the two other
+    // stamped types count here, exactly as before.
+    const stamped = stampedEngineeringInPackage(project, { uploadedDocTypes: Object.keys(docsByType).filter((t) => docsByType[t] && t !== "structural_letter") });
+    if (stamped.tier === "document") return { present: true, via: "attached file" };
+    if (planSetPresent(docsByType) && stamped.tier === "plan-set") return { present: true, via: "stamp in plan set" };
     return { present: false, via: "" };
   }
   if (PLAN_SHEET_HINTS[docType] && sheetInPlanSet(project, docType, docsByType)) {
@@ -776,6 +789,7 @@ export function requiredApplicationDocs(
       // refuses until the operator picks). Blocking here too would only replace
       // a precise message with a vaguer one.
       blocking: separate && path !== "unknown" && !buildingPortalOnly,
+      ...(buildingPortalOnly ? { enteredInPortal: true } : {}),
       discipline: combo ? "combo" : "structural",
       // No split, no kind: on a standard (or stamped) structural review there is ONE building
       // application, so the form finder is not steered at "the structural one, not the
@@ -801,6 +815,7 @@ export function requiredApplicationDocs(
         : `${where}'s process profile records that an electrical permit application is required. Confirm it before filing.`) + (electricalPortalOnly ? rowPortalNote("electrical") : ""),
       lane: "permit",
       blocking: separate && !electricalPortalOnly,
+      ...(electricalPortalOnly ? { enteredInPortal: true } : {}),
       discipline: "electrical",
     });
   }
@@ -1268,8 +1283,11 @@ export interface RequiredListCheck {
 // imports applicationDocs, so the vocabulary cannot live here without a cycle). Re-exported for callers.
 export { requirementSlots };
 
-function requirementSkipReason(text: string, path: "prescriptive" | "engineered" | "unknown", standardReview: boolean): string {
+function requirementSkipReason(text: string, path: "prescriptive" | "engineered" | "unknown", standardReview: boolean, mpuInScope: boolean): string {
   const t = String(text || "").toLowerCase();
+  // An item the list itself scopes to a main panel / service upgrade ("… covers the main panel/service
+  // upgrade (MPU) when in scope") does not apply to a job with no upgrade: hasMpuScope is the one answer.
+  if (!mpuInScope && /\bwhen\b[^.;]*\bin\s+scope\b/.test(t) && /\bmpu\b|main\s+panel|service\s+upgrade|panel\s+upgrade/.test(t)) return "applies only when a main panel/service upgrade is in scope; this job has none";
   if (/portal\s+entry|entered\s+in\s+the\s+portal|transfer\s+into|do\s+not\s+upload\s+this\s+worksheet/.test(t)) return "entered in the portal at staging — nothing to attach";
   if (!standardReview) {
     // An item scoped to ONE of the two paths ("… on the non-prescriptive path", "PRESCRIPTIVE PATH →
@@ -1416,7 +1434,7 @@ export function verifiedRequiredListItems(project: ProjectRecord): Array<{ text:
       const text = String(raw || "").trim();
       if (!text || out.some((i) => i.text.toLowerCase() === text.toLowerCase())) continue;
       const docTypes = requirementSlots(text);
-      if (!docTypes.length || requirementSkipReason(text, resolution.path, Boolean(resolution.standardReview))) continue;
+      if (!docTypes.length || requirementSkipReason(text, resolution.path, Boolean(resolution.standardReview), /* a verified line is never narrowed by scope here */ true)) continue;
       out.push({ text, docTypes, sourceUrl: String(docs.sourceUrl), quote: String(docs.quote || "") });
     }
   }
@@ -1467,6 +1485,7 @@ export function requiredListCheck(db: AppDb, project: ProjectRecord, inventory: 
   const pathResolution = resolvePermitPath(project);
   const path = pathResolution.path;
   const standardReview = Boolean(pathResolution.standardReview);
+  const mpuInScope = hasMpuScope(project);
   let source: RequiredListCheck["source"] = "unknown";
   let sourceLabel = "";
   let texts: string[] = [];
@@ -1562,7 +1581,7 @@ export function requiredListCheck(db: AppDb, project: ProjectRecord, inventory: 
       }
       return { text, docTypes: known.docTypes, present: false, via: `cited, not confirmed as ${agency}'s form — confirm it (or attach ${agency}'s own) before it is used` };
     }
-    const skipped = requirementSkipReason(text, path, standardReview);
+    const skipped = requirementSkipReason(text, path, standardReview, mpuInScope);
     const docTypes = known?.docTypes ?? requirementSlots(text);
     if (skipped) return { text, docTypes, present: false, via: "", skipped };
     // ONE FORM, ITS OWN ANSWER (agency-apps-close2 rule 2): a line naming a specific agency form is
@@ -1675,7 +1694,53 @@ export function owedMissingDocuments(db: AppDb, project: ProjectRecord, inventor
     if (got) acquiredVia.set(d, got);
   }
   const acquiredAtStaging = rest.filter((d) => acquiredVia.has(d));
-  return { owed: rest.filter((d) => !acquiredVia.has(d)), filledAtStaging, acquiredAtStaging, acquiredVia };
+  const notProduced = rest.filter((d) => !acquiredVia.has(d));
+  // WHY A FORM KEELIX FILLS CANNOT BE PRODUCED NOW (#513), said on the same object so the plan review
+  // and the gate read one answer.
+  const formHolds = new Map<DocPresence, FormHold>();
+  for (const d of notProduced) {
+    if (d.lane !== "permit" || !isApplicationFormRow(d)) continue;
+    acq ??= stageAcquisitionFor(db, project);
+    formHolds.set(d, formHoldFor(db, project, d, acq));
+  }
+  // #510 S1: A FORM KEELIX FILLS IS NOT OWED (policy row docs.keelix-filled-form, a data gap). It is a
+  // staff to-do naming what Stage lacks (formHolds), and it never holds plan review or the gate. Stage
+  // itself stays the hard line: prepareSubmission re-counts after its own acquisition and fill and
+  // refuses, in words, a form it could not produce.
+  const keelixForms = notProduced.filter((d) => formHolds.has(d));
+  const owed = notProduced.filter((d) => !formHolds.has(d));
+  return { owed, filledAtStaging, acquiredAtStaging, acquiredVia, formHolds, keelixForms };
+}
+
+/**
+ * WHY STAGE CANNOT PRODUCE A FORM IT FILLS ITSELF, NAMED BY THE INPUT IT LACKS (#513).
+ *  - path_unknown: nothing is acquired or filled until the permit path is set (prepareOfficialDocuments
+ *    returns before filling), so a person picks it.
+ *  - downloads_off: the form HAS a free, model-free source (a curated seed, the state checklist, the
+ *    issuing agency's seed) and only this process's download switch (DOCUMENT_FETCH /
+ *    AHJ_FORM_DOWNLOADS) stops Stage fetching it: the same acquisition plan, read with downloads on. A
+ *    property of the server, never of the plan set, so the plan review says "filled at staging" while
+ *    the gate and prepareSubmission still hold until the form is on file.
+ *  - no_blank: no fillable blank is held and none is known to fetch (or the known one failed recently,
+ *    or the AHJ's search already ran this cooldown), so a person finds or uploads the blank.
+ */
+export interface FormHold {
+  kind: "path_unknown" | "downloads_off" | "no_blank";
+  /** The input Stage lacks, in words. */
+  input: string;
+  /** downloads_off: where Stage fetches it from once downloads are on. */
+  sourceUrl?: string;
+}
+
+function formHoldFor(db: AppDb, project: ProjectRecord, d: DocPresence, acq: StageAcquisition): FormHold {
+  if (acq.path === "unknown") return { kind: "path_unknown", input: "the permit path (Manual entry → Permit path)" };
+  if (!acq.acquires) {
+    // Free sources only: a cited PDF needs the model to map it and research needs a key, so neither is
+    // counted here; this never credits a form only paid work could produce.
+    const free = stageAcquiresForm(db, project, d.docType, d.applicationKind, { ...acq, acquires: true, research: false, researchOpen: false });
+    if (free?.via === "curated") return { kind: "downloads_off", input: "form downloads on this server (switched off)", sourceUrl: free.sourceUrl };
+  }
+  return { kind: "no_blank", input: `a fillable blank of the ${d.label.replace(/, filled$/, "")} (none is held, and none is known to fetch)` };
 }
 
 export interface OwedDocuments {
@@ -1687,11 +1752,57 @@ export interface OwedDocuments {
    *  post-fill count still refuses if that comes back empty. */
   acquiredAtStaging: DocPresence[];
   acquiredVia: Map<DocPresence, StageAcquiredForm>;
+  /** For each form Keelix fills itself that Stage cannot produce now (a permit-lane application-family
+   *  row, in `keelixForms`): why, naming the input (#513). A row a person supplies has no entry. */
+  formHolds: Map<DocPresence, FormHold>;
+  /** #510 S1: forms Keelix fills that Stage cannot produce now — a staff to-do, never owed by the
+   *  operator and never a gate hold; prepareSubmission's post-fill count still refuses without them. */
+  keelixForms: DocPresence[];
 }
 
 /** An application-family row (a form the system acquires and fills), not a file a person supplies. */
 export function isApplicationFormRow(d: Pick<DocPresence, "docType" | "altDocTypes">): boolean {
   return [d.docType, ...(d.altDocTypes || [])].some((k) => APPLICATION_DOC_TYPES.has(k));
+}
+
+/**
+ * #580: A FORM KEELIX FILLS BUT CANNOT PRODUCE NOW, IN WORDS — one wording for QC's row and the approval
+ * sheet's to-do. `reason` says why Stage cannot produce it (the input it lacks, from formHoldFor);
+ * `action` says what a person does about it. Never "not attached": the form is Keelix's to make, and the
+ * plan set is not short of anything.
+ */
+export function keelixFormGapWords(d: DocPresence, hold: FormHold | undefined, deadLinks: string[] = []): { reason: string; action: string } {
+  if (hold?.kind === "downloads_off") {
+    return {
+      reason: `Keelix fills this form at staging, but form downloads are switched off on this server${hold.sourceUrl ? ` (Stage downloads it from ${hold.sourceUrl})` : ""}.`,
+      action: "Turn form downloads on for this server (Stage then downloads and fills it), or attach the filled form.",
+    };
+  }
+  if (hold?.kind === "path_unknown") {
+    return {
+      reason: `Keelix fills this form at staging, but cannot yet. Missing: ${hold.input}.`,
+      action: "Set the permit path (Manual entry → Permit path); Stage then picks and fills the form.",
+    };
+  }
+  const find = owedDocumentAction(d, deadLinks);
+  return {
+    reason: `Keelix fills this form at staging, but cannot yet. Missing: ${hold?.input ?? "a fillable blank of it"}.`,
+    action: `${find.charAt(0).toUpperCase()}${find.slice(1)}.`,
+  };
+}
+
+/**
+ * #580: THE FILINGS THAT CARRY THIS FORM, in the gate-scope vocabulary — the same lane / discipline
+ * answer Stage's own document gate gives (repository.stagingMissingDocuments): a form Keelix fills is a
+ * permit-lane row; its discipline names the permit that files it (structural → the building permit,
+ * electrical → the electrical permit and a panel upgrade); a combination row, or one naming no
+ * discipline, is every permit filing's. A combination permit or a trackless stage carries every one.
+ */
+export function keelixFormScope(d: Pick<DocPresence, "docType" | "discipline">): "permit" | "building" | "electrical" {
+  const discipline = d.discipline || disciplineFor(d.docType);
+  if (discipline === "structural") return "building";
+  if (discipline === "electrical") return "electrical";
+  return "permit";
 }
 
 /**

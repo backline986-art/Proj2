@@ -154,7 +154,7 @@ check("ampacity: the inverter output circuit electricalSizing already recomputes
   assert.equal(byId(evaluateWireTableFindings(mk(row, "Line-side tap", { acConductor: "#10 AWG THWN-2", pvBreaker: "40" })), "city.elec.wire-table-ocpd-over-ampacity"), undefined);
 });
 check("no sheet text: no findings", () => {
-  // Only the "not checked: a wire table is not on the plans" record (review-audit draft 07).
+  // Only the "not checked: ... could not be read" record (review-audit draft 07; #349 wording).
   const fs = evaluateWireTableFindings(mk(""));
   assert.deepEqual(fs.map((f) => [f.id, f.severity, f.checkOutcome]), [["city.elec.wire-table.not-checked", "callout", "not_checked"]]);
 });

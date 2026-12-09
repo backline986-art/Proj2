@@ -1,3 +1,4 @@
+import { uploadNameRulesFrom } from "../../shared/src/uploadNaming";
 import type {
   ApplicationDocumentPackage,
   ApprovalAcknowledgements,
@@ -6,6 +7,8 @@ import type {
   CorrectionReadingOrigin,
   CorrectionRecord,
   EmailProjectMatch,
+  EmailSeenRecordNumber,
+  EmailUnmatchedMessage,
   EmailTrackerRunResult,
   EmailTrackingSource,
   HistoricalFailureReport,
@@ -36,6 +39,8 @@ import type {
   PermitCheckTarget,
   PermitStatusCheck,
   PermitUtilityKnowledgeProfile,
+  AgencyNoticeSystem,
+  NoticeSystemItem,
   PortalRecipe,
   PortalRun,
   ProjectCommunicationDraft,
@@ -61,7 +66,9 @@ import type {
   ProjectWorkflow,
   QcResult,
   ReviewerFinding,
+  ReviewedPlanSet,
   ReviewerReport,
+  ReviewerReportHistoryEntry,
   StageDetail,
   SubmissionRecord,
   SubmitGateCheck,
@@ -75,8 +82,10 @@ import { isCheckRecord } from "./checkRecords";
 import { correctionFilingStamp, correctionOverdueSql, touchProjectMetrics, type CorrectionFilingInput } from "./kpi";
 import fs from "node:fs";
 import path from "node:path";
+import { legacyPortalProfileDir, openPortalProfileDir, portalProfileDir, portalProfileKey, stageProfileScope, PROFILE_REKEYED_NOTE, type PortalProfileScope } from "./portalProfileDir";
 import { portalProfilesDir } from "./statePaths";
-import { closeStageCancel, openStageCancel } from "./stageCancel";
+import { closeStageCancel, openStageCancel, stageCancelOpen } from "./stageCancel";
+import { pauseReasonLabel } from "../../shared/src/pauseReason";
 import os from "node:os";
 import { checkStatusWithAdapter, runCorrectionReopen, stageWithAccela, stageWithMockPortal, stageWithPowerClerk, stageWithRecipe } from "../../portal-bot/src/index";
 import { readRecordLinkSignedIn } from "../../portal-bot/src/recordLinkRead";
@@ -87,21 +96,21 @@ import { learnRecordNumberFormat, findCompleteRecipeForProject, findAnyRecipeFor
 import { notServedVerdictInResult } from "../../shared/src/portalNotServed";
 import { notifyClientOfStatusChange, shouldNotifyClient } from "./clientNotifier";
 import { notifyClientOfFiling } from "./clientFilingUpdate";
-import { alertStaffOnCorrection, alertStaffOnRunOutcome, alertStaffOnStageHeld, alertStaffOnStatusChange, alertStaffOnUnmatchedCorrectionEmail } from "./staffAlerts";
+import { alertStaffOnCorrection, alertStaffOnRunOutcome, alertStaffOnStageHeld, alertStaffOnStatusChange, alertStaffOnUnmatchedCorrectionEmail, senderDomain } from "./staffAlerts";
 import { installerHandoffNoteBody, sendInstallerHandoff } from "./installerHandoff";
 // detectPlatform moved with the target INSERT into submittalTracks.ts's ensureCheckTarget; the
 // card's Edit (updatePermitCheckTarget) re-detects with the same function when the URL changes.
 import { accelaModulesForNumber, detectPlatform, publicPermitStatusCheck, searchAccelaRecordByNumber } from "./publicPermitStatus";
-import { planSetTextForProject, projectDocsByType, shippedPlanSetOutlinedPages, DOCS_DIR, PLAN_TEXT_DOC_TYPES } from "./projectDocuments";
+import { planDocumentUploaded, shippedPlanSet, planSetTextForProject, planSetUnreadableReason, projectDocsByType, readingOrderTextOfRow, shippedPlanSetOutlinedPages, startMissingExtraction, DOCS_DIR, PLAN_TEXT_DOC_TYPES } from "./projectDocuments";
 import { activeStructuralLetterConfirmation, structuralLetterState } from "./structuralLetter";
 import { statePermitRulesFor } from "./stateRules";
 import type { DesignTextSource } from "./designCriteria";
-import { citedNonPortalChannelFor, describeCited, filingChannelStopSentence, lookedUpRecordType, issuingAgencyFor, permitAnswerForTrack, stateRulesFor, isStatewidePortalUrl, permitProcessKey, projectForTrack, refuseTrackIssuerValue, trackIssuer } from "./permitProcess";
+import { citedNonPortalChannelFor, isVerifiedPermitProcess, permitProcessFor, describeCited, filingChannelStopSentence, lookedUpRecordType, issuingAgencyFor, permitAnswerForTrack, stateRulesFor, isStatewidePortalUrl, permitProcessKey, projectForTrack, refuseTrackIssuerValue, trackIssuer } from "./permitProcess";
 import { statewideDecisionFor, statewideUrlRefusal } from "./statewideEvidence";
 import { RESEARCH_UNCONFIRMED_REASON, researchNamedPlatform, researchSaysPortalUnconfirmed, researchWithFittedUrl } from "./researchedPortalUrl";
 import { bindRecipeForReplay, describeReplayBinding } from "./recipeReplayBinding";
 import { recipeStageGaps, stageGapsRefusal, type RecipeStageGap } from "./recipeStageGaps";
-import { agencyListStatusResolver, documentInventory, missingFilledAtStaging, owedDocumentAction, owedMissingDocuments, requiredListCheck, type DocumentInventory, type DocPresence } from "./requiredDocuments";
+import { agencyListStatusResolver, documentInventory, keelixFormGapWords, keelixFormScope, missingFilledAtStaging, owedDocumentAction, owedMissingDocuments, requiredListCheck, type DocumentInventory, type DocPresence } from "./requiredDocuments";
 import { deadLinkSentence, formDeadLinks, startedAtLabel, type StageAcquiredForm } from "./formAcquisitionPlan";
 import { agencyListReplacesLine, issuingAgencyDocumentList } from "./applicationDocsAgency";
 import { STAGE_COUNT, stageForStatus, isBlockedProject } from "./projectStage";
@@ -122,11 +131,13 @@ import { clientHasLoginOnHost, getDecryptedCredential, getDecryptedCredentialByU
 import { feeStopOf, paymentNeededForRun, AWAITING_PAYMENT } from "./feePause";
 import { annotateDraft, buildDraftTouch, recordDraftTouch } from "./draftLedger";
 import { logger } from "./logger";
-import { disarmDraftCreatingSubmit, draftContinuationGaps, draftSubmitStampForReplay, openPortalDraftFor, recordPortalDraft, DRAFT_SUBMIT_UNEXPECTED_ACTION, type ObservedDraft } from "./portalDraft";
+import { listNoticeSystemItems, listNoticeSystems } from "./noticeSystems";
+import { disarmDraftCreatingSubmit, draftContinuationGaps, draftSubmitStampForReplay, nemDraftActorDecision, nemStageDraftDecision, openPortalDraftFor, recordPortalDraft, supersedePortalDraft, supersededDraftNumbers, DRAFT_SUBMIT_UNEXPECTED_ACTION, type ObservedDraft } from "./portalDraft";
 import { claimSignatureRequestApproval, runningJobSignatureRequestApprovalId } from "./signatureRequestApproval";
 import { deleteProjectInfoPages, infoPageAutoPassPriorProgress, infoPageAutoPassHeldKeys, infoPageProofValuesFor, recordInfoPagePassIncidents, reserveInfoPageAutoPass, switchInfoPageAutoPassOffInProcess } from "./infoPages";
 import { infoPageAutoPassIdentityOf, isInfoPageAutoPassId } from "../../shared/src/infoPageAutoPass";
-import { personVerifiedAuthorityHosts } from "./officialAuthorityHosts";
+import { officialAuthorityHosts, personVerifiedAuthorityHosts } from "./officialAuthorityHosts";
+import { withHonouredFactTiers } from "./lookupFactTiers";
 import type { ReplayInfoPageAuto } from "../../portal-bot/src/adapters/recipeAdapter";
 import { nemSignatureState, nemStageIsResume } from "./signatureTrack";
 import { siteKey } from "../../portal-bot/src/draftCreated";
@@ -143,13 +154,16 @@ import { recordStagedReview, supersedeStagedReviews, takeStagedReviewCapture } f
 import { saveSubmissionConfirmation } from "./submissionConfirmation";
 import { projectSecretValues, projectSecretValuesById } from "./projectSecrets";
 import { lastUnreadableByTarget, scrubUnreadableReason, UNREADABLE_AUDIT_ACTION } from "./lastUnreadable";
-import { recordTimelineSample, trackForTarget } from "./timelineSamples";
+import { earliestSubmittedAt, recordTimelineSample, trackForTarget } from "./timelineSamples";
+import { agencyStatedReviewTime, turnaroundForProfiles, turnaroundStaffLine } from "./agencyEstimate";
 import { buildApplicationDocumentPackage, findApplicationProfile } from "./applicationDocs";
 import { ensurePlanSetSplit } from "./docSplitter";
 import { classifyCorrection, humanizeBucket, humanizeEnum } from "./corrections";
+import { rejectionReasonById, sideForTrack, suggestRejectionReason } from "./rejectionReasons";
 import { extractCorrectionFromPage } from "./correctionExtract";
 import { parseCorrectionProposals, attachJurisdictionProposals } from "./correctionAgent";
 import type { AppDb } from "./db";
+import { carriesRecordNumber, isDistinctiveNumber, isOfficeStreetLine, labelledRecordNumbers, mayKeepNumbersFrom, readStreetLine, senderTrack, streetLinesIn } from "./emailMatch";
 import { DEFAULT_ORG_ID } from "./db";
 import { memoRead, withReadMemo } from "./readMemo";
 import { HttpError } from "./httpError";
@@ -172,15 +186,19 @@ import {
   listKnowledgeProfiles,
   importMboxKnowledge,
   importMboxKnowledgeFromFile,
+  type MboxImportOptions,
   classifyMboxMessages,
+  knowledgePortalHosts,
   emailAsksForInformation,
+  emailOwesOrWarns,
+  MBOX_RECEIPT_STATUS_LABEL,
   redactEmailText,
   isVerifiedKnowledge,
   type ClassifiedMboxMessage,
 } from "./knowledgeBase";
 import { canonicalAliasForVerifiedField, canonicalizeSnapshot, compactAlnum, divergedAliases, existingSystemFromSnapshot, fieldAliases, mergeEditOverSnapshot, MICRO_SUPERSEDED_KEY, normalizeProject, recordMicroSupersession, normalizeTokens, TRACK_ISSUER_SNAPSHOT_KEYS, withTrackIssuers } from "./normalize";
 import {
-  checkSpreadMs, classificationDrift, classifyPermitStatusText, effectiveCheckDays, extractStatusDate, isAuthWallText, isNemApprovalOutcome, nextCheckIso, outcomeTrack, portalStatedStatus,
+  checkSpreadMs, classificationDrift, classifyPermitStatusText, statusReadingContextFor, effectiveCheckDays, extractStatusDate, isAuthWallText, isNemApprovalOutcome, nextCheckIso, outcomeTrack, portalStatedStatus, powerClerkStageOf, stageRefusesApproval,
   readingMayFinishTrack, shouldRecordStatusCheck, shouldSkipEmptyRead, trackKind, UNCONFIRMED_READING_LABEL,
   type PermitStatusClassification, type ReadingProvenance, type TrackKind,
 } from "./permitMonitor";
@@ -188,23 +206,27 @@ import { linkLookupRanRecently, signedInOutcome, statusReadGap, type ReadGapFact
 import { evidenceForTopic, evidenceLines, type EvidenceTopic } from "./projectEvidence";
 import { resolveUtilityRequirements } from "./utilityRequirements";
 import { readParcelJurisdiction, type ParcelJurisdictionReading } from "./parcelJurisdiction";
-import { planSetImageDisconnectRead as planSetImageDisconnectReadOf } from "./planSetImageReads";
+import { planSetImageDisconnectRead as planSetImageDisconnectReadOf, sealPageReads as sealPageReadsOf } from "./planSetImageReads";
 import { jobInverterUl1741Sb } from "./cecEquipment";
-import { customerBillOnFile, runQcForProject, WAITING_ON_BILL_ISSUE_TYPE, type QcRunOptions } from "./qc";
+import { AHJ_NEAR_MISS_ISSUE_TYPE, checksForScope, customerBillOnFile, isDataGapReviewField, runQcForProject, WAITING_ON_BILL_ISSUE_TYPE, type QcRunOptions } from "./qc";
+import { billFieldStanding } from "./billFields";
+import { openBillFieldConflicts } from "./billFieldReadings";
 import { resolveJobScope } from "./jobScope";
 import { loadStoredTemplates, formAllowedForPath } from "./ahjForms";
-import { acknowledgementItems, acknowledgementProblems, planSetBinding, readAcknowledgements, unverifiedFormMappings } from "./approvalReviewItems";
+import { acknowledgementItems, acknowledgementProblems, learnedCauseItem, missingTodoProblem, planSetBinding, readAcknowledgements, todoItems, todoProblems, unverifiedFormMappings } from "./approvalReviewItems";
 import { submissionDocumentsByType, uploadDocumentGuard } from "./submissionDocuments";
 import { disciplineFor } from "./docDiscipline";
 import { resolvePermitPath, usStateCode } from "./permitPath";
 import { bcd5952FailedRows } from "./bcdChecklistFacts";
-import { buildReviewerReport, renderReviewerReportHtml } from "./reviewerEngine";
+import { buildReviewerReport, noPlanSetReviewerReport, renderReviewerReportHtml, reviewerBlockerFindings } from "./reviewerEngine";
 import type { PvWorksheetGateInput } from "./pvWorksheetGate";
-import { resolveEffectiveCodeContext, ensureCodeProfilesResearched, ownCodeProfileRow, resolvePermitPathForProject, recordApprovedDesignObservation, isStructuralPermitTrack } from "./codeProfiles";
+import { resolveEffectiveCodeContext, ensureCodeProfilesResearched, ownCodeProfileRow, resolvePermitPathForProject, recordApprovedDesignObservation, isStructuralPermitTrack, getCodeProfile, codeProfileKey } from "./codeProfiles";
 import { applyCachedVisionVerdicts, visionRelaxedBlockers } from "./reviewerVision";
-import { applyReviewerBlockerOverrides, auditOverrideRelaxedAtStage, hasStandingOverride, overriddenBlockers, parseReleasedOverrides, releasedOverrides, type ReleasedOverride } from "./reviewerOverrides";
+import { applyReviewerBlockerOverrides, auditOverrideRelaxedAtStage, findingFingerprint, hasStandingOverride, overriddenBlockers, parseReleasedOverrides, releasedOverrides, type ReleasedOverride } from "./reviewerOverrides";
 import { nowIso } from "./time";
-import { recordFieldChanges, recordIntakeRead } from "./fieldHistory";
+import { isNamedPersonWrite, newestFieldWrites, recordFieldChanges, recordIntakeRead } from "./fieldHistory";
+import { PARSE_WITHHELD_ISSUE_TYPE } from "./parseReview";
+import { heldValueFor, withheldAnswerKey } from "./withheldReadings";
 import { isHarnessAbort, looksBotBlocked } from "./runAbort";
 import { finalSubmitEnvAllows, recipeShapeProblems, runApprovalRefusals } from "../../shared/src/portalSafety";
 import { PAGE_READ_MIN_GAP_MS } from "./agencyPageReader";
@@ -213,6 +235,9 @@ import { parsePerJobPortalQuestion } from "../../shared/src/perJobQuestions";
 import { normalizeProjectClass, parseProjectClassConfirmation, servicePhaseOf, serviceVoltageOf } from "../../shared/src/projectClass";
 import { projectClassHoldReason, projectClassStatusFor } from "./projectClassHold";
 import { separateCounterFor } from "./ahjRowCitations";
+import { applyPolicyLive, checkPolicyLiveNow, setCheckPolicyLiveForTests, policyEditionsFor, policyJudgingDay, policyLoweredBlockers, policyShadowFor, type PolicyAgencyInput } from "./checkPolicy";
+import { buildPolicyTodos, isSecretField, lowerTodoFindings, missingFormInputs, type KeelixFormGap } from "./policyTodos";
+import { withOutputAmpsKeys } from "../../shared/src/outputAmps";
 
 // THE ONE SEAM A TEST MAY STUB: the recipe-replay launcher prepareSubmission calls. Everything
 // around it — the gates, the run row, the outcome, the demotion, the heal write, the approval —
@@ -254,12 +279,28 @@ function stageFailureText(result: unknown): string {
   ].filter(Boolean).join(" | ");
 }
 
+// #484 TEST SEAM. A suite whose stored fixture job STANDS FOR a job with its plan set on file — it
+// pins how a rule reads the job's fields, or a plan text the fixture writes on the snapshot, and
+// uploads no document — may presume the plan set, so the review runs on it as it did before the
+// guard below. Off is the production behaviour and the default; like every seam here it refuses
+// unless the process opted in explicitly (a suite that boots a REAL server process sets it through
+// the environment, under the same opt-in). noPlanSetReview.test pins the guard itself.
+let reviewPresumesPlanSet = process.env.AUTOPILOT_TEST_SEAMS === "1" && process.env.REVIEW_PRESUMES_PLAN_SET === "1";
+export function setReviewPresumesPlanSetForTests(on: boolean): void {
+  if (process.env.AUTOPILOT_TEST_SEAMS !== "1") throw new Error("setReviewPresumesPlanSetForTests needs AUTOPILOT_TEST_SEAMS=1 — it is a test seam only.");
+  reviewPresumesPlanSet = on;
+}
+
 // Reviewer report with the jurisdiction's adopted-codes context resolved from the DB.
 // Single chokepoint so every internal caller reviews against the same per-AHJ data
 // (Oregon resolves to the verified seed profile — identical behavior to the legacy
 // constants; other jurisdictions get their recorded limits/citations or model-code
 // defaults with "verify locally" phrasing).
 export function buildReviewerReportFor(db: AppDb, project: ProjectRecord): ReviewerReport {
+  // NO PLAN DOCUMENT ON FILE: NOTHING IS REVIEWED (#484). The `plan-set-absent` gate row's own answer
+  // (planDocumentUploaded), so the gate and the review cannot disagree about it. Asked first: a job
+  // with nothing to review queues no code research and reads nothing else.
+  if (!reviewPresumesPlanSet && !planDocumentUploaded(db, project.id)) return noPlanSetReviewerReport(project);
   let codeContext = resolveEffectiveCodeContext(db, project.state, project.ahj);
   // AUTONOMY: the internal gate self-onboards too — reviewing a project in an
   // un-profiled jurisdiction queues background code research for its layers. What it just queued
@@ -302,7 +343,79 @@ export function buildReviewerReportFor(db: AppDb, project: ProjectRecord): Revie
   // uses too). A failed read is no answer, which checks the package text exactly as before.
   let inverterUl1741Sb: ReturnType<typeof jobInverterUl1741Sb> = null;
   try { inverterUl1741Sb = jobInverterUl1741Sb(db, project.parserSnapshot as Record<string, unknown>); } catch { inverterUl1741Sb = null; }
-  return buildReviewerReport(project, { planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction });
+  // WHEN THE PERMIT WAS FILED (#512): a filed job's code basis is judged on the day it was filed —
+  // the earliest permit submission a person sent, never the NEM one. A failed read is "not filed",
+  // which judges on today as before.
+  let filedAt: string | null = null;
+  try { filedAt = earliestSubmittedAt(db, project.id, "permit"); } catch { filedAt = null; }
+  // Whether the customer's bill / meter photo is on file (#511): the account / meter number missing
+  // with none on file is a wait for the utility filing, not a blocker — the one reader QC and the gate use.
+  let billOnFile: boolean | undefined;
+  try { billOnFile = customerBillOnFile(db, project.id); } catch { billOnFile = undefined; }
+  // The account / meter readings the documents DISAGREE on, still unpicked (#423): presence and the
+  // documents' names only. A failed read is no answer, which words the finding as before.
+  let billFieldConflicts: ReturnType<typeof openBillFieldConflicts> | undefined;
+  try { billFieldConflicts = openBillFieldConflicts(db, project.id, project); } catch { billFieldConflicts = undefined; }
+  // What the image read of the job's stored plan set saw in each page's seal block (#488). A failed
+  // read is no read, which says nothing.
+  let sealPageReads: ReturnType<typeof sealPageReadsOf> = {};
+  try { sealPageReads = sealPageReadsOf(db, project.id); } catch { sealPageReads = {}; }
+  const report = buildReviewerReport(project, { sealPageReads, billOnFile, billFieldConflicts, planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), layoutDocumentTexts: readingOrderTextsForReview(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction, filedAt });
+  // THE PLAN SET THIS REVIEW WAS MADE FROM (#483): a revised set on the same job gets its own review,
+  // and the earlier one stays in the history under its own file.
+  report.planSet = reviewedPlanSet(db, project.id);
+  return report;
+}
+
+/** The plan set the job ships right now (the one "newest plan set" rule), as a review names it. */
+function reviewedPlanSet(db: AppDb, projectId: string): ReviewedPlanSet | null {
+  try {
+    const shipped = shippedPlanSet(db, projectId);
+    if (!shipped) return null;
+    const name = text(db.get<Row>("SELECT original_filename FROM project_documents WHERE id = ?", [shipped.id])?.original_filename);
+    return { documentId: shipped.id, filename: name, uploadedAt: shipped.uploadedAt };
+  } catch { return null; }
+}
+
+/**
+ * EVERY RECORDED RUN OF THE PLAN REVIEW ON THIS JOB, newest first, each with the plan set it was made
+ * from (#483). The audit trail keeps the document's id (never a file name); the name is read from the
+ * job's documents now, so a set since deleted reads as "no longer on the job". Reads only.
+ */
+export function reviewerReportHistory(db: AppDb, projectId: string, limit = 50): ReviewerReportHistoryEntry[] {
+  const names = new Map(db.query<Row>("SELECT id, original_filename FROM project_documents WHERE project_id = ?", [projectId])
+    .map((d) => [text(d.id), text(d.original_filename)] as const));
+  const out: ReviewerReportHistoryEntry[] = [];
+  const cap = Math.max(1, Math.min(200, Math.floor(limit) || 50));
+  // A review is recorded on every read of the gate (a page view records one), so runs in a row with
+  // the same plan set and the same counts are ONE entry: its newest time, and how many runs it folds.
+  for (const row of db.query<Row>(
+    "SELECT details, created_at FROM audit_logs WHERE project_id = ? AND action = 'reviewer_report.generated' ORDER BY created_at DESC, rowid DESC LIMIT 5000",
+    [projectId],
+  )) {
+    const d = parseJson<Record<string, unknown>>(text(row.details), {});
+    const planSetDocumentId = text(d.planSetDocumentId) || null;
+    const entry: ReviewerReportHistoryEntry = {
+      at: text(row.created_at),
+      blockerCount: Number(d.blockerCount) || 0,
+      warningCount: Number(d.warningCount) || 0,
+      planSetDocumentId,
+      planSetFile: planSetDocumentId ? names.get(planSetDocumentId) ?? null : null,
+      trigger: text(d.trigger),
+      runs: 1,
+      // A run that reviewed nothing (no plan set on file, #484) says so: its zero counts are no pass.
+      ...(text(d.notReviewed) ? { notReviewed: text(d.notReviewed) } : {}),
+    };
+    const last = out[out.length - 1];
+    if (last && last.planSetDocumentId === entry.planSetDocumentId && last.blockerCount === entry.blockerCount && last.warningCount === entry.warningCount
+      && last.notReviewed === entry.notReviewed) {
+      last.runs += 1;
+      continue;
+    }
+    if (out.length >= cap) break;
+    out.push(entry);
+  }
+  return out;
 }
 
 // WHAT HOLDS THIS FILING: ONE ANSWER (#214). The text report with the cached vision verdicts folded
@@ -340,16 +453,171 @@ export function reviewerGateReportFor(db: AppDb, project: ProjectRecord, opts: {
   // read (readMemo.ts, #263): same project in full, same database state, a copy per reader. Overrides
   // (#640) fold in inside the build, so a memoized answer already carries them (an override write
   // bumps writeSeq and voids the memo).
-  const build = (): ReviewerReport => applyReviewerBlockerOverrides(
-    db, applyCachedVisionVerdicts(db, buildReviewerReportFor(db, project), opts), { recordedBefore: opts.verdictsWrittenBefore },
-  );
+  const build = (): ReviewerReport => {
+    const agency = policyAgencyForProject(db, project);
+    return withPolicyShadow(applyReviewerBlockerOverrides(
+      db, applyCachedVisionVerdicts(db, withPolicyLive(withPolicyTodos(db, project, buildReviewerReportFor(db, project)), agency), opts), { recordedBefore: opts.verdictsWrittenBefore },
+    ), agency);
+  };
   if (opts.verdictsWrittenBefore !== undefined) return build();
   return memoRead(db, `gate:${project.id}`, () => JSON.stringify(project), build);
 }
 
+/**
+ * #510 S2: THE AGENCY AS THE CHECK POLICY READS IT — the project's code profile (the AHJ's row over
+ * its state's), its adopted editions family by family with each family's own tier and dates
+ * (checkPolicy.policyEditionsFor), and the judging day: the earliest permit filing date, else today
+ * (#535 / #512; the same day the code-basis rule judges on). Reads only. null when the profile cannot
+ * be read: the live policy is then not applied (the report stays as built).
+ */
+function policyAgencyForProject(db: AppDb, project: ProjectRecord): PolicyAgencyInput | null {
+  try {
+    let filedAt: string | null = null;
+    try { filedAt = earliestSubmittedAt(db, project.id, "permit"); } catch { filedAt = null; }
+    const judgingDay = policyJudgingDay(filedAt);
+    const profile = getCodeProfile(db, { state: project.state, ahj: project.ahj });
+    return { profileKey: codeProfileKey({ state: project.state, ahj: project.ahj }), editions: policyEditionsFor(profile, judgingDay), judgingDay };
+  } catch (err) {
+    logger.warn("reviewer-gate", `check policy not applied (the profile could not be read): ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+}
+
+// #510 S2 TEST SEAM: a suite that pins a mechanism built ON TOP of a rule blocker (the vision relax,
+// a named person's override, the staging refusals) may set the live policy aside so its vehicle stays a
+// blocker. Off is the STRICT direction (S2 only ever lowers), and it refuses unless the process opted
+// in explicitly, like every seam here.
+// (The flag lives in checkPolicy.ts so historicalFailures reads the same one.)
+export { setCheckPolicyLiveForTests };
+
+/**
+ * #510 S2, THE SEVERITY FUNCTION LIVE (checkPolicy.applyPolicyLive): every judged finding is decided
+ * by the policy table against the agency's editions, family by family, and the rule's own statement
+ * of its evidence. A finding holds only with a cite under an edition this agency adopted (verified or
+ * official, dated), plan-stated evidence and a certain reading; otherwise it warns, saying what would
+ * make it hold. S2 only LOWERS (never above the rule's own severity). Applied after the S1 to-do lane
+ * and BEFORE the vision relax and a named person's override, which sit on top as before. Outside rows
+ * (the hard rules, stamped engineering #640, plan-set-absent, project class) are untouched (R0).
+ *
+ * FAILS CLOSED: if the agency cannot be read or the function throws, nothing is lowered.
+ */
+function withPolicyLive(report: ReviewerReport, agency: PolicyAgencyInput | null): ReviewerReport {
+  if (!agency || !checkPolicyLiveNow()) return report;
+  const before = report.findings.map((f) => ({ severity: f.severity, policyFrom: f.policyFrom, policy: f.policy }));
+  try {
+    applyPolicyLive(report.findings, agency);
+  } catch (err) {
+    report.findings.forEach((f, i) => {
+      f.severity = before[i].severity;
+      if (before[i].policyFrom) f.policyFrom = before[i].policyFrom; else delete f.policyFrom;
+      if (before[i].policy) f.policy = before[i].policy; else delete f.policy;
+    });
+    logger.warn("reviewer-gate", `check policy not applied (the report stays as built): ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return report;
+}
+
+/** #510 S0 measurement, kept: the check-policy verdict beside the rule's own severity, as a top-level
+ *  list (never a per-finding field). Since S2 it reads the same agency the live policy did. Writes
+ *  nothing and changes no severity. A failure here leaves the report as it was. */
+function withPolicyShadow(report: ReviewerReport, agency: PolicyAgencyInput | null): ReviewerReport {
+  try {
+    report.policyShadow = policyShadowFor(report, agency ?? { profileKey: "", editions: [], judgingDay: new Date().toISOString().slice(0, 10) });
+  } catch { /* the shadow never breaks the gate */ }
+  return report;
+}
+
+/**
+ * #510 S1, R2 LIVE: KEELIX'S OWN DATA AND KNOWLEDGE GAPS ARE STAFF TO-DOS, NEVER A PLAN-REVIEW HOLD
+ * (policyTodos.ts). A finding whose policy row is `data-gap` or `knowledge-gap` reads as a callout
+ * (its own severity kept in `policyFrom`), and the report carries `todos`: those findings, the QC
+ * field rows and pending review items they stand for, the parse's unconfirmed reads, and a plan set
+ * that could not be read. Applied FIRST, on the built report, so the vision relax and a named
+ * person's override sit on top as before. Every other row keeps its live severity (S2).
+ *
+ * FAILS CLOSED: the to-dos ARE the stops (Stage's form-input refusal, the approval's ticks). If they
+ * cannot be computed, nothing is lowered — the report stays exactly as built.
+ */
+/**
+ * #580: THE FORMS KEELIX FILLS THAT STAGE CANNOT PRODUCE NOW, as the to-do lane's input — read off the
+ * one answer QC and the submit gate read (owedMissingDocuments' keelixForms, with formHolds' reason),
+ * each scoped to the filings that carry it (keelixFormScope: Stage's own lane / discipline answer).
+ * Reads only. FAILS CLOSED on its own: if the required-document list cannot be read, one to-do says so
+ * on every permit filing (Approve & auto-submit refuses; Stage's own document gate reads the same list),
+ * and every other to-do stands.
+ */
+function keelixFormGapsFor(db: AppDb, project: ProjectRecord): KeelixFormGap[] {
+  try {
+    const gateDocs = owedMissingDocuments(db, project, documentInventory(db, project));
+    if (!gateDocs.keelixForms.length) return [];
+    const deadLinks = formDeadLinks(db, project);
+    return gateDocs.keelixForms.map((d) => ({
+      docType: d.docType, label: d.label, scope: keelixFormScope(d), ...keelixFormGapWords(d, gateDocs.formHolds.get(d), deadLinks),
+    }));
+  } catch (err) {
+    logger.warn("reviewer-gate", `Keelix-side application forms could not be checked: ${err instanceof Error ? err.message : String(err)}`);
+    return [{
+      docType: "unreadable", label: "Keelix's application forms", scope: "permit",
+      title: "Keelix's application forms: could not be checked",
+      reason: "The required-document list could not be read, so whether Stage can produce this filing's application forms is not known.",
+      action: "Open the project's required documents and try again; Stage counts them after its own fill and stops if a form is missing.",
+    }];
+  }
+}
+
+function withPolicyTodos(db: AppDb, project: ProjectRecord, report: ReviewerReport): ReviewerReport {
+  const before = report.findings.map((f) => f.severity);
+  try {
+    const lowered = lowerTodoFindings(report.findings);
+    const qcRows = db.query<Row>("SELECT rule_id, rule_name, qc_status, message FROM qc_results WHERE project_id = ?", [project.id])
+      .map((r) => ({ ruleId: text(r.rule_id), ruleName: text(r.rule_name), qcStatus: text(r.qc_status), message: text(r.message) }));
+    const pendingItems = db.query<Row>("SELECT id, field_name, issue_type, notes FROM human_review_items WHERE project_id = ? AND status = 'pending' ORDER BY id", [project.id])
+      .map((r) => ({ id: text(r.id), fieldName: text(r.field_name), issueType: text(r.issue_type), notes: text(r.notes) }));
+    // #421: a field is person-checked only while a NAMED person's write is its newest (fieldHistory).
+    const fieldWrites = newestFieldWrites(db, project.id);
+    report.todos = buildPolicyTodos({
+      project: project as unknown as Parameters<typeof buildPolicyTodos>[0]["project"],
+      findings: report.findings, qcRows, pendingItems, fieldWrites, planSetUnreadable: planSetUnreadableReason(db, project.id),
+      // The same scope QC uses (#673), so a missing form input is asked of the snapshot itself.
+      scopeRuleIds: checksForScope(resolveJobScope(db, project.id, project.parserSnapshot).scope).map((c) => c.ruleId),
+      // #580: the forms Keelix fills that Stage cannot produce now.
+      keelixForms: keelixFormGapsFor(db, project),
+    }, lowered);
+  } catch (err) {
+    report.findings.forEach((f, i) => { f.severity = before[i]; delete f.policyFrom; });
+    delete report.todos;
+    logger.warn("reviewer-gate", `to-do lane not applied (the report stays as built): ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return report;
+}
+
 /** The application package for a project as stored, shared inside one synchronous read (readMemo.ts). */
 function applicationPackageFor(db: AppDb, project: ProjectRecord): ReturnType<typeof buildApplicationDocumentPackage> {
-  return memoRead(db, `appdocs:${project.id}`, () => JSON.stringify(project), () => buildApplicationDocumentPackage(project));
+  return memoRead(db, `appdocs:${project.id}`, () => JSON.stringify(project), () => buildApplicationDocumentPackage(project, null, packageDocumentInputs(db, project)));
+}
+
+/** What the engineered-documents line reads off the project's files (#419): the attached doc types
+ *  and a named person's standing confirmation of the engineer's letter. Read INSIDE A GUARD at both
+ *  package doors (applicationPackageFor, assembleApplicationDocumentPackage): building the package
+ *  read no document before #419, and an unguarded read here threw the whole packet instead of letting
+ *  it answer missingDocumentsStatus "unavailable" (Helm's review). A failed read comes back as
+ *  documentsUnread, never as an empty list: "no file could be read" is not "no file is attached". */
+function packageDocumentInputs(
+  db: AppDb,
+  project: ProjectRecord,
+): Pick<NonNullable<Parameters<typeof buildApplicationDocumentPackage>[2]>, "uploadedDocTypes" | "structuralConfirmation" | "documentsUnread"> {
+  try {
+    return {
+      uploadedDocTypes: Object.keys(projectDocsByType(db, project.id)),
+      structuralConfirmation: activeStructuralLetterConfirmation(db, project.id),
+    };
+  } catch (err) {
+    logger.warn("application-docs", "the project's documents could not be read: the engineered-documents line says UNREAD", {
+      projectId: project.id,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return { documentsUnread: true };
+  }
 }
 
 /** The audit row for a gate that let a filing through on a vision verdict (#226): staging
@@ -407,10 +675,37 @@ const DESIGN_DOC_LABELS: Record<string, string> = {
   module_spec: "Module spec sheet", inverter_spec: "Inverter spec sheet",
 };
 export function designDocumentTexts(db: AppDb, projectId: string): DesignTextSource[] {
-  const out: DesignTextSource[] = [];
+  return designDocumentRows(db, projectId, false).map(({ docType, row }) => ({ label: DESIGN_DOC_LABELS[docType] ?? docType, text: text(row.extracted_text) }));
+}
+
+/** designDocumentLayoutTexts as the reviewer's two deterministic readers take it (#351): label and
+ *  text only. A failed read is no layout text, which reads every document as before. */
+function readingOrderTextsForReview(db: AppDb, projectId: string): DesignTextSource[] {
+  try { return designDocumentLayoutTexts(db, projectId).map(({ label, text }) => ({ label, text })); } catch { return []; }
+}
+
+/** The same documents as designDocumentTexts, each one's READING-ORDER text (#350, layout_text: a
+ *  label and its value on one line where the drawing tool wrote the table column by column), or its
+ *  extracted_text until the background extraction has filled it. For deterministic readers only —
+ *  never a prompt input, the parser snapshot or the design digest. */
+export function designDocumentLayoutTexts(db: AppDb, projectId: string): Array<DesignTextSource & { docType: string; documentId: string }> {
+  return designDocumentRows(db, projectId, true).map(({ docType, row }) => {
+    // This rule can pick an OLDER row than the newest of its type (a newer split page or a text-less
+    // row never claims it), which planSetTextForProject's lazy trigger never visits: fill it from here,
+    // in the background — nothing is written while reading.
+    if (!text(row.layout_text)) startMissingExtraction(db, row);
+    return { label: DESIGN_DOC_LABELS[docType] ?? docType, docType, documentId: text(row.id), text: readingOrderTextOfRow(row) };
+  });
+}
+
+/** Newest per doc_type, the rule both accessors above share. `withLayout`: also the columns the
+ *  layout accessor reads and fills (left out of designDocumentTexts, a hot path). */
+function designDocumentRows(db: AppDb, projectId: string, withLayout: boolean): Array<{ docType: string; row: Row }> {
+  const out: Array<{ docType: string; row: Row }> = [];
   const seen = new Set<string>();
+  const cols = withLayout ? "id, doc_type, source, extracted_text, layout_text, stored_path, content_type, original_filename" : "doc_type, source, extracted_text";
   for (const row of db.query<Row>(
-    "SELECT doc_type, source, extracted_text FROM project_documents WHERE project_id = ? ORDER BY uploaded_at DESC",
+    `SELECT ${cols} FROM project_documents WHERE project_id = ? ORDER BY uploaded_at DESC`,
     [projectId],
   )) {
     const docType = text(row.doc_type);
@@ -420,7 +715,7 @@ export function designDocumentTexts(db: AppDb, projectId: string): DesignTextSou
     const body = text(row.extracted_text);
     if (text(row.source) === "split" || !body.trim() || body === "[no text layer]") continue;
     seen.add(docType);
-    out.push({ label: DESIGN_DOC_LABELS[docType] ?? docType, text: body });
+    out.push({ docType, row });
   }
   return out;
 }
@@ -461,7 +756,9 @@ function nemTrackExemptionFromRow(row: ProjectRow): { nemTrackExemption?: NemTra
 }
 
 export function mapProject(row: ProjectRow): ProjectRecord {
-  const parserSnapshot = parseJson<ParserPayload>(row.parser_json, {});
+  // A job saved before #424 reads its inverter output current under the amps key (shared/outputAmps):
+  // translated in memory, nothing is written on a read.
+  const parserSnapshot = withOutputAmpsKeys(parseJson<ParserPayload>(row.parser_json, {}));
   return {
     id: row.id,
     clientId: row.client_id,
@@ -591,6 +888,9 @@ export function mapCorrection(row: Row): CorrectionRecord {
     noticeId: text(row.notice_id) || text(row.id),
     noticedAt: row.noticed_at == null ? null : text(row.noticed_at),
     bucketLabel: humanizeBucket(text(row.correction_bucket)),
+    rejectionReason: text(row.rejection_reason),
+    rejectionReasonLabel: rejectionReasonById(text(row.rejection_reason))?.label ?? "",
+    rejectionReasonBy: text(row.rejection_reason_by),
     correctionBucket: text(row.correction_bucket) as CorrectionRecord["correctionBucket"],
     rootCause: text(row.root_cause),
     requiredAction: text(row.required_action),
@@ -679,6 +979,13 @@ function mapPermitStatusCheck(row: Row): PermitStatusCheck {
     rawStatusText: text(row.raw_status_text),
     // The portal record's own status words, verbatim (a reading of the portal, not of an email).
     portalStatedStatus: ["portal", "public_url", "manual"].includes(text(row.source)) ? portalStatedStatus(text(row.raw_status_text)) : "",
+    utilityStage: ["portal", "public_url", "manual"].includes(text(row.source)) && trackKind(text(row.target_type), text(row.permit_type)) === "nem"
+      ? powerClerkStageOf(text(row.raw_status_text))
+      : "",
+    // A stage that may never be recorded as approval (a correction or a stop): the card hides its button.
+    utilityStageRefusesApproval: ["portal", "public_url", "manual"].includes(text(row.source)) && trackKind(text(row.target_type), text(row.permit_type)) === "nem"
+      ? stageRefusesApproval(powerClerkStageOf(text(row.raw_status_text)))
+      : false,
     statusLabel: text(row.status_label),
     outcome: text(row.outcome) as PermitCheckOutcome,
     confidence: Number(row.confidence ?? 0),
@@ -776,6 +1083,13 @@ function mapPortalRun(row: Row): PortalRun {
     screenshotsPath: text(row.screenshots_path),
     logsPath: text(row.logs_path),
     pauseReason: row.pause_reason ? text(row.pause_reason) : undefined,
+    // The pause in words (shared/src/pauseReason.ts): the run card names THIS run's reason, never a
+    // blanket "MFA or CAPTCHA"; an unknown reason reads "Paused - needs a person".
+    ...(text(row.status) === "paused_for_human" || row.pause_reason ? { pauseLabel: pauseReasonLabel(row.pause_reason ? text(row.pause_reason) : null) } : {}),
+    // CAN A PERSON STOP IT FROM HERE? The cancel route's own predicate (stageCancel.ts): a running
+    // replay this process drives. A learn, or a run another process holds, is refused there, so the
+    // card offers no Stop button for it.
+    canStop: text(row.status) === "running" && stageCancelOpen(text(row.id)),
     confirmationNumber: row.confirmation_number ? text(row.confirmation_number) : undefined,
     trackingUrl: row.tracking_url ? text(row.tracking_url) : undefined,
     // The track this run staged. Carried so the project screen can name the portal the operator
@@ -842,13 +1156,33 @@ function mapAudit(row: Row): AuditLog {
 // and must log in again. That is deliberate — copying the old shared profile forward would
 // carry the very cookies this separates. A portal with MFA will pause for a human on that
 // first run, which is the designed behaviour, not a failure.
-function portalProfileDir(profileBase: string, clientId: string | null, portalType: string, portalUrl?: string): string {
-  let host = "";
-  try { host = portalUrl ? new URL(portalUrl).hostname.toLowerCase().replace(/[^a-z0-9.-]+/g, "_") : ""; }
-  catch { host = ""; }
-  const parts = clientId ? [profileBase, clientId, portalType] : [profileBase, portalType];
-  if (host) parts.push(host);
-  return path.join(...parts);
+// The directory itself now comes from ONE function, portalProfileDir.ts (#375): host, or host + tenant on a
+// shared vendor instance, under <client>/<AHJ|utility|status-read>/ — the stage uses it too.
+//
+// ENTERING A DOOR'S PROFILE (#375): created empty when new; when an older directory this door used
+// still exists, the portal signs in again once — recorded (host and door only, never a user name),
+// never copied. Returns true when that happened, so the caller can say it in the run's message.
+function enterPortalProfile(
+  db: AppDb,
+  projectId: string | null,
+  userDataDir: string,
+  predecessors: Array<string | null | undefined>,
+  ctx: { door: "stage" | "correction_reopen" | "status_read"; scope: PortalProfileScope; portalUrl: string; track?: string | null },
+): boolean {
+  let opened: { created: boolean; predecessor: string | null };
+  try { opened = openPortalProfileDir(userDataDir, predecessors); }
+  catch (err) {
+    logger.warn("portal", `browser profile directory not prepared: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+  if (!opened.created || !opened.predecessor) return false;
+  try {
+    addAuditLog(db, projectId, "system", ctx.door.replace("_", " "), "portal.profile_rekeyed", {
+      host: portalHostOf(ctx.portalUrl), scope: ctx.scope, door: ctx.door, ...(ctx.track !== undefined ? { track: ctx.track ?? "permit" } : {}),
+      note: "this portal now has its own browser profile; nothing was copied, so it signs in again once",
+    });
+  } catch { /* the audit row is best-effort; never fail a run over it */ }
+  return true;
 }
 
 export function createProject(
@@ -1015,8 +1349,10 @@ export function updateProject(
    *  is written. Omitted (the parser, API keys, internal callers), the save is unconditional, as before.
    *  editedBy: the signed-in person who saved it (PUT /api/projects/:id); omitted, the history says
    *  "front-end parser" as before. changeSource: what made the change when no person did ("client form",
-   *  "bill reader"…), recorded on each changed field's history row (fieldHistory.ts). */
-  options: { humanInverterEdit?: boolean; expectedVersion?: number; editedBy?: string; changeSource?: string } = {},
+   *  "bill reader"…), recorded on each changed field's history row (fieldHistory.ts).
+   *  changeDocumentFor: the project document a changed field's new value was read from (#483), when
+   *  a read of a file made the change; never set for a person's edit. */
+  options: { humanInverterEdit?: boolean; expectedVersion?: number; editedBy?: string; changeSource?: string; changeDocumentFor?: (field: string) => string | undefined } = {},
 ): ProjectDetail {
   const existing = getProjectDetail(db, projectId).project;
   // Drop the non-persistent plan-set text overlay (re-derived from project_documents
@@ -1119,7 +1455,7 @@ export function updateProject(
     // One history row per field this save CHANGED, naming who (fieldHistory.ts). Only a named
     // person's change counts as human-verified; a re-sent snapshot that changed nothing records nothing.
     const changed = recordFieldChanges(db, projectId, storedBefore, project.parserSnapshot as Record<string, unknown>, {
-      person: editedBy, source: options.changeSource || "front-end parser",
+      person: editedBy, source: options.changeSource || "front-end parser", documentFor: options.changeDocumentFor,
     });
     // Field NAMES only: values (account numbers among them) stay out of the audit trail.
     addAuditLog(db, projectId, editedBy ? "human" : "system", editedBy || options.changeSource || "front-end parser", "project.updated_from_parser_snapshot", {
@@ -1317,7 +1653,7 @@ const FEE_REQUESTED_LABEL = "Fee requested";
 
 function outcomeFromEmailBucket(bucket: EmailProjectMatch["emailBucket"]): PermitCheckOutcome {
   if (bucket === "permit_correction" || bucket === "nem_correction" || bucket === "missing_info_request") return "correction_flagged";
-  if (bucket === "fee_request") return "needs_human_review";
+  if (bucket === "fee_request" || bucket === "stop_notice" || bucket === "applicant_action" || bucket === "agency_notice_unsorted") return "needs_human_review";
   if (bucket === "permit_approval" || bucket === "nem_approval" || bucket === "inspection_final_notice") return "ready_for_issue";
   return "no_change";
 }
@@ -1567,6 +1903,7 @@ export function getProjectDetail(db: AppDb, projectId: string): ProjectDetail {
     emailProjectMatches: db
       .query<Row>("SELECT * FROM email_project_matches WHERE project_id = ? ORDER BY created_at DESC LIMIT 50", [projectId])
       .map(mapEmailProjectMatch),
+    emailSeenRecordNumbers: emailSeenRecordNumbersFor(db, projectId),
     portalRuns: withHandFixes(db, projectId, db.query<Row>("SELECT * FROM portal_runs WHERE project_id = ? ORDER BY started_at DESC", [projectId]).map(mapPortalRun)),
     submissions: db.query<Row>("SELECT * FROM submissions WHERE project_id = ? ORDER BY created_at DESC", [projectId]).map(mapSubmission),
     auditLogs: db.query<Row>("SELECT * FROM audit_logs WHERE project_id = ? ORDER BY created_at DESC LIMIT 100", [projectId]).map(mapAudit),
@@ -1615,6 +1952,10 @@ export function deleteProject(db: AppDb, projectId: string, deletedBy = "dashboa
 
   db.transaction(() => {
     db.run("DELETE FROM email_project_matches WHERE project_id = ?", [projectId]);
+    // Record numbers seen in this project's mail (migration v96, #477) carry the same FK.
+    db.run("DELETE FROM email_seen_record_numbers WHERE project_id = ?", [projectId]);
+    // Unmatched mail a person attached to this project (#474) keeps its row, pointing at nothing.
+    db.run("UPDATE email_unmatched_messages SET project_id = NULL WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM permit_status_checks WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM permit_check_targets WHERE project_id = ?", [projectId]);
     // A run's held hand fixes (migration v91) go with the run (they also cascade on its FK).
@@ -1632,6 +1973,8 @@ export function deleteProject(db: AppDb, projectId: string, deletedBy = "dashboa
     deleteProjectInfoPages(db, projectId);
     db.run("DELETE FROM submissions WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM human_review_items WHERE project_id = ?", [projectId]);
+    // The account / meter readings the documents disagreed on (migration v103, #423) carry the same FK.
+    db.run("DELETE FROM bill_field_readings WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM corrections WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM qc_results WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM extracted_fields WHERE project_id = ?", [projectId]);
@@ -1715,16 +2058,44 @@ export function deleteProject(db: AppDb, projectId: string, deletedBy = "dashboa
 // need one, and it must never hold that project's submission.
 // An unattended parse's "read but withheld / pages not read" item (parseReview.PARSE_REVIEW_ISSUE_TYPE)
 // is for a person to look at: it shows what the read did not settle and never holds a gate.
-const ADVISORY_REVIEW_ISSUE_TYPES = new Set(["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look"]);
+// One withheld reading on its own item (parseReview.PARSE_WITHHELD_ISSUE_TYPE, #413) is the same kind
+// of thing, per field: an offer to accept what the reader read. It never holds a gate; a field QC
+// fails on has QC's own item, which does.
+const ADVISORY_REVIEW_ISSUE_TYPES = new Set(["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look", "Read but not saved"]);
 export const NON_QC_REVIEW_FIELDS: ReadonlySet<string> = new Set(["correction", "permit_status", "prepare_submission", "autopilot"]);
 export function isCriticalReviewItem(item: { status: string; fieldName: string; issueType?: string }): boolean {
   // The bill wait (qc.ts) is advisory: read at call time, not in the Set, so no import-order cycle
   // can leave the constant uninitialised when this module loads.
-  return item.status === "pending" && !NON_QC_REVIEW_FIELDS.has(item.fieldName) && !ADVISORY_REVIEW_ISSUE_TYPES.has(item.issueType || "") && item.issueType !== WAITING_ON_BILL_ISSUE_TYPE;
+  return item.status === "pending" && !NON_QC_REVIEW_FIELDS.has(item.fieldName) && !ADVISORY_REVIEW_ISSUE_TYPES.has(item.issueType || "") && item.issueType !== WAITING_ON_BILL_ISSUE_TYPE
+    && !dataGapReviewItem(item);
 }
 
-export function getKnowledgeBase(db: AppDb): { profiles: PermitUtilityKnowledgeProfile[] } {
-  return { profiles: listKnowledgeProfiles(db) };
+/** #510 S1: an item a data-gap QC row filed (a field Keelix has not got, or read and withheld) is a
+ *  staff to-do, not a gate hold: the gate report's `todos` carry it, the Stage of the track whose form
+ *  needs it refuses while it is missing, and Approve & auto-submit refuses until a person enters or
+ *  confirms it. One exception stays critical: the AHJ near-miss question — the AHJ decides WHERE a
+ *  filing goes, and an unknown destination is never a to-do to tick past. */
+function dataGapReviewItem(item: { fieldName: string; issueType?: string }): boolean {
+  if (item.issueType === AHJ_NEAR_MISS_ISSUE_TYPE) return false;
+  try { return isDataGapReviewField(item.fieldName); } catch { return false; }
+}
+
+export function getKnowledgeBase(db: AppDb): { profiles: PermitUtilityKnowledgeProfile[]; noticeSystems: AgencyNoticeSystem[]; noticeSystemItems: NoticeSystemItem[] } {
+  const profiles = listKnowledgeProfiles(db);
+  // Staff see each row's turnaround with its basis (#507): own records, too few, or a labelled prior.
+  const turnaround = turnaroundForProfiles(db, profiles);
+  return {
+    profiles: profiles.map((p) => {
+      const t = turnaround.get(p.profileKey);
+      if (!t) return p;
+      // The agency's own stated time: a utility's row has no AHJ (state|—|utility).
+      const nem = !p.ahj.trim() && Boolean(p.utility.trim());
+      const stated = agencyStatedReviewTime(db, { nem, state: p.state, agency: p.ahj, utility: p.utility });
+      return { ...p, turnaround: t, turnaroundLine: turnaroundStaffLine(t, stated), agencyStatedReviewTime: stated };
+    }),
+    // Each agency's notice system (#502): read-only here, shown beside its card. Never a filing door.
+    noticeSystems: listNoticeSystems(db), noticeSystemItems: listNoticeSystemItems(db),
+  };
 }
 
 interface OperationStepDraft {
@@ -1780,7 +2151,7 @@ function operationDrafts(db: AppDb, detail: ProjectDetail): OperationStepDraft[]
   const pendingCorrections = detail.humanReviewItems.filter((item) => item.status === "pending" && item.fieldName === "correction").length;
   const qcFails = detail.qcResults.filter((item) => item.qcStatus === "fail").length;
   const qcWarnings = detail.qcResults.filter((item) => item.qcStatus === "warning").length;
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker").length;
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport).length;
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning").length;
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing").length;
   const learnedHistoricalBlockers = historicalReport.checklist.filter((item) => {
@@ -2278,7 +2649,7 @@ function operationsBriefOnce(db: AppDb, projectId: string): OperationsBrief {
   const qcWarnings = detail.qcResults.filter((item) => item.qcStatus === "warning");
   const pendingCritical = detail.humanReviewItems.filter(isCriticalReviewItem);
   const pendingCorrections = detail.humanReviewItems.filter((item) => item.status === "pending" && item.fieldName === "correction");
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker");
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport);
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning");
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing");
   const openCorrections = detail.corrections.filter((correction) => !correction.closedAt && !correction.resubmitted);
@@ -2456,7 +2827,7 @@ export function getProjectHandoffPacket(db: AppDb, projectId: string): ProjectHa
         `Utility/AHJ: ${[project.utility || "Utility missing", project.ahj || "AHJ missing"].join(" / ")}`,
         `System: ${project.systemSizeDcKw ?? "?"} kW DC / ${project.systemSizeAcKw ?? "?"} kW AC`,
         // Per-track state, not the lane rollup (trackStateSummary): "fee due", never "waiting".
-        (() => { const w = trackStateSummary(getSubmittalTracks(db, project)); return `PermitFlow: ${w.permit} | NEMflow: ${w.nem}`; })(),
+        (() => { const w = trackStateSummary(getSubmittalTracks(db, project)); return `Permit: ${w.permit} | NEM: ${w.nem}`; })(),
       ],
     }),
     handoffSection({
@@ -2919,7 +3290,7 @@ export function getLiveProjectReadinessReport(db: AppDb, projectId: string): Liv
     return item.status === "missing" && Boolean(cause && cause.count > 0 && cause.severity === "blocker");
   });
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing");
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker");
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport);
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning");
   const criticalFields: Array<[string, unknown]> = [
     ["Homeowner", project.homeownerName],
@@ -3134,7 +3505,7 @@ function processLane(input: Omit<ProjectProcessLane, "status" | "currentStep" | 
  * WHERE EACH FILING STANDS, in words — the per-track state (getSubmittalTracks: isTrackDone and
  * the latest reading per target), never the process lanes' rollup. The lane rollup reads
  * "waiting" whenever any step waits (a portal run awaiting its human submit, a checklist gap), so
- * the summary said "PermitFlow waiting" while the building permit was ready_for_issue (demo:
+ * the summary said "Permit waiting" while the building permit was ready_for_issue (demo:
  * Walt Brennan). ready_for_issue is "fee due" — a person still has to pay — never "waiting" and
  * never "issued". Several permit tracks are named one by one.
  */
@@ -3156,7 +3527,7 @@ export function trackStateSummary(tracks: readonly Pick<SubmittalTrack, "type" |
 
 function renderProcessMapText(report: Omit<ProjectProcessMap, "reportText">): string {
   return [
-    `PermitFlow + NEMflow Map - ${new Date(report.generatedAt).toLocaleString()}`,
+    `Permit + NEM Map - ${new Date(report.generatedAt).toLocaleString()}`,
     report.headline,
     "",
     `Next action: ${report.nextAction}`,
@@ -3215,7 +3586,7 @@ function projectProcessMapOnce(db: AppDb, projectId: string): ProjectProcessMap 
   const pendingCritical = detail.humanReviewItems.filter(isCriticalReviewItem).length;
   const qcFails = detail.qcResults.filter((item) => item.qcStatus === "fail").length;
   const qcWarnings = detail.qcResults.filter((item) => item.qcStatus === "warning").length;
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker");
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport);
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning");
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing");
   const learnedHistoricalBlockers = historicalMissing.filter((item) => {
@@ -3302,7 +3673,7 @@ function projectProcessMapOnce(db: AppDb, projectId: string): ProjectProcessMap 
 
   const permitLane = processLane({
     key: "permit",
-    title: "PermitFlow",
+    title: "Permit",
     summary: "AHJ permit path from requirements through issuance.",
     steps: [
       processStep({
@@ -3374,7 +3745,7 @@ function projectProcessMapOnce(db: AppDb, projectId: string): ProjectProcessMap 
 
   const nemLane = processLane({
     key: "nem",
-    title: "NEMflow",
+    title: "NEM",
     summary: "Utility interconnection path from account proof through PTO.",
     steps: [
       processStep({
@@ -3509,7 +3880,7 @@ function projectProcessMapOnce(db: AppDb, projectId: string): ProjectProcessMap 
     || closeoutLane;
   const generatedAt = nowIso();
   const trackWords = trackStateSummary(getSubmittalTracks(db, project));
-  const headline = `PermitFlow ${trackWords.permit}; NEMflow ${trackWords.nem}; overall ${status.replaceAll("_", " ")}.`;
+  const headline = `Permit ${trackWords.permit}; NEM ${trackWords.nem}; overall ${status.replaceAll("_", " ")}.`;
   const baseReport: Omit<ProjectProcessMap, "reportText"> = {
     projectId,
     generatedAt,
@@ -3611,7 +3982,11 @@ function installerActionPacketOnce(db: AppDb, projectId: string): InstallerActio
     relatedId: project.id,
   });
 
-  for (const finding of reviewerReport.findings.filter((item) => item.severity === "blocker" || item.installerCallout).slice(0, 20)) {
+  // A report that reviewed nothing (#484) has no findings: its one line is the action, never "no actions".
+  const reviewerActions = reviewerReport.notReviewed
+    ? reviewerBlockerFindings(reviewerReport)
+    : reviewerReport.findings.filter((item) => item.severity === "blocker" || item.installerCallout);
+  for (const finding of reviewerActions.slice(0, 20)) {
     add({
       id: `reviewer:${finding.id}`,
       category: categoryFromReviewer(finding.category),
@@ -3721,7 +4096,7 @@ function installerActionPacketOnce(db: AppDb, projectId: string): InstallerActio
         ask: step.nextAction,
         why: step.summary,
         ownerRole: step.ownerRole,
-        dueBefore: lane.key === "nem" ? "Before NEMflow can advance" : "Before PermitFlow can advance",
+        dueBefore: lane.key === "nem" ? "Before the NEM application can advance" : "Before the permit can advance",
         evidence: step.evidence,
         source: step.source,
         relatedId: step.id,
@@ -3783,7 +4158,7 @@ export function documentPresenceLine(label: string, via: string): string {
 // away left the document check a WARNING whose advisory document was named nowhere (e6b3afde —
 // the count line and 4 present lines filled the cap first). Those lines are never capped; the
 // rest share the cap. Order is kept, so the count line stays first.
-const GATE_EVIDENCE_NAMES_A_DOCUMENT = /^(Filled at staging:|Stage downloads and fills it:|MISSING \(required\):|Missing \(advisory\):|NOT KNOWN:)/;
+const GATE_EVIDENCE_NAMES_A_DOCUMENT = /^(Filled at staging:|Stage downloads and fills it:|To-do: Keelix fills|MISSING \(required\):|Missing \(advisory\):|NOT KNOWN:)/;
 
 /** How Stage gets a form it acquires itself, in words (the gate's evidence line). */
 function acquisitionSentence(a: StageAcquiredForm | undefined): string {
@@ -3832,7 +4207,7 @@ function submitGateCheck(input: SubmitGateCheck): SubmitGateCheck {
 
 function renderSubmitGateReportText(report: Omit<SubmitGateReport, "reportText">): string {
   return [
-    `PermitFlow + NEMflow Submit Gate - ${new Date(report.generatedAt).toLocaleString()}`,
+    `Permit + NEM Submit Gate - ${new Date(report.generatedAt).toLocaleString()}`,
     report.headline,
     "",
     `Decision: ${report.decision.replaceAll("_", " ")}`,
@@ -3888,7 +4263,10 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
   const pendingCritical = detail.humanReviewItems.filter(isCriticalReviewItem);
   const qcFails = detail.qcResults.filter((item) => item.qcStatus === "fail");
   const qcWarnings = detail.qcResults.filter((item) => item.qcStatus === "warning");
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker");
+  // #510 S1: the staff to-dos (Keelix's data and knowledge gaps), and whether any plan document is on file.
+  const gateTodos = reviewerReport.todos ?? [];
+  const planSetAbsent = !planDocumentUploaded(db, projectId);
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport);
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning");
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing");
   const learnedHistoricalBlockers = historicalMissing.filter((item) => {
@@ -3914,7 +4292,10 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
   // ACCOUNT / METER WITH NO BILL ON FILE IS A NAMED WAIT (qc.ts WAITING_ON_BILL_ISSUE_TYPE): the
   // customer's bill carries them and nothing else does. The wait is shown, laned NEM, and does not
   // block the permit side; with a bill on file a missing value blocks again.
-  const waitingOnBill: string[] = customerBillOnFile(db, projectId) ? [] : missingCriticalAll.filter((label) => label === "Account" || label === "Meter");
+  // The one standing predicate (billFields.billFieldStanding, #511) — QC, the reviewer and
+  // prepareSubmission ask it too (billWaitFields).
+  const gateBillWait = billWaitFields(db, project);
+  const waitingOnBill: string[] = missingCriticalAll.filter((label) => gateBillWait.some((w) => w.gateLabel === label));
   const missingCritical = missingCriticalAll.filter((label) => !waitingOnBill.includes(label));
   // Safe client lookup (no throw) for the submitting-client gate.
   const submittingClientRow = project.clientId ? clientLicenceRow(db, project.clientId) : null;
@@ -4015,24 +4396,25 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
       id: "single-project-record",
       title: "Single project record",
       lane: "intake",
-      status: missingCritical.length ? "blocker" : waitingOnBill.length ? "warning" : "pass",
+      // #510 S1: EVERY FIELD HERE IS ONE OF KEELIX'S OWN DATA GAPS (policy rows reviewer.core.*), a form
+      // input — never a gate hold. A missing one is a staff to-do (the gate report's `todos`): the Stage
+      // of the filing whose form needs it refuses until it is entered (prepareSubmission's form-input
+      // precondition; the bill wait refuses the NEM stage the same way, #511), and Approve &
+      // auto-submit needs it entered. Said here as a WARNING so it stays the first thing to do.
+      status: missingCritical.length || waitingOnBill.length ? "warning" : "pass",
       ownerRole: "Intake Coordinator",
-      requirement: "Homeowner, service address, AHJ, utility, account, meter, system size, and interconnection method must be captured before PermitFlow or NEMflow staging.",
+      requirement: "Homeowner, service address, AHJ, utility, account, meter, system size, and interconnection method must be captured before permit or NEM staging.",
       evidence: [
         // The wait first: the evidence is capped at six lines and nine "captured" lines follow.
         ...(waitingOnBill.length ? [`Waiting on the customer's utility bill: ${waitingOnBill.join(", ")} (read from the bill; needed for the NEM application only)`] : []),
         ...(missingCritical.length ? missingCritical.map((field) => `Missing: ${field}`) : criticalFields.filter(([label]) => !waitingOnBill.includes(label)).map(([label, value]) => `${label}: ${hasValue(value) ? "captured" : "missing"}`)),
       ],
       nextAction: missingCritical.length
-        ? `Resolve missing source-of-truth fields: ${missingCritical.join(", ")}.`
+        ? `Resolve missing source-of-truth fields: ${missingCritical.join(", ")}. The Stage of each filing whose application form needs one refuses until it is entered.`
         : waitingOnBill.length
-          ? `Waiting on the customer's utility bill for the ${waitingOnBill.join(" and ").toLowerCase()} number — upload it or send an intake request. The permit side can proceed.`
+          ? `Waiting on the customer's utility bill for the ${waitingOnBill.join(" and ").toLowerCase()} number — upload it or send an intake request. It holds the interconnection (NEM) application only.`
           : "Use this record as the source for every form, portal, and tracker.",
       source: "project.fields",
-      // Each missing field holds only the filings that ask for it — the scope prepareSubmission's
-      // own field gate uses (gateScope.criticalFieldHoldScope): an account number never holds the
-      // AHJ permit, the AHJ never holds the utility's application.
-      ...(missingCritical.length ? { holds: missingCritical.map((label) => ({ label: `Missing: ${label}`, tracks: tracksHeld(criticalFieldHoldScope(label)) })) } : {}),
     }),
     submitGateCheck({
       id: "submitting-client",
@@ -4149,24 +4531,52 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
       id: "qc-human-review",
       title: "Extraction QC and human review",
       lane: "qc",
-      status: qcFails.length ? "blocker" : pendingCritical.length ? "blocker" : qcWarnings.length ? "warning" : "pass",
+      // #510 S1: Keelix's own data gaps are staff to-dos (gate report `todos`), never a fail or a
+      // critical item here; a to-do alone is a WARNING. What still blocks holds the filings it is about:
+      // a QC fail every filing, a pending critical item the filing its field belongs to
+      // (criticalFieldHoldScope — the AHJ question the permit, the utility's fields the NEM filing).
+      status: qcFails.length ? "blocker" : pendingCritical.length ? "blocker" : qcWarnings.length || gateTodos.length ? "warning" : "pass",
       ownerRole: "Data QA",
-      requirement: "QC failures and unresolved critical human-review fields must be cleared before portal staging.",
+      requirement: "QC failures and unresolved critical human-review fields must be cleared before portal staging. Keelix's own data gaps are staff to-dos: a missing form input is refused by the Stage of the filing whose form needs it, and Approve & auto-submit needs each one entered or confirmed.",
       evidence: [
         ...qcFails.slice(0, 4).map((item) => `${item.ruleName}: ${item.message}`),
         ...pendingCritical.slice(0, 4).map((item) => `Pending human review: ${item.issueType || item.fieldName}`),
+        ...gateTodos.slice(0, 4).map((t) => `To-do: ${t.title}`),
         ...qcWarnings.slice(0, 3).map((item) => `Warning: ${item.ruleName}`),
       ],
       nextAction: qcFails.length
         ? `Resolve ${qcFails.length} QC failure(s), then rerun QC.`
         : pendingCritical.length
           ? `Approve or edit ${pendingCritical.length} pending item(s) in the Human Review queue (no QC failures remain).`
-          : qcWarnings.length ? "Review warning values against source evidence before staging." : "QC is clear.",
+          : gateTodos.length ? `${gateTodos.length} staff to-do(s): enter or confirm each form input before Approve & auto-submit (a missing one stops the Stage of the filing whose form needs it).`
+            : qcWarnings.length ? "Review warning values against source evidence before staging." : "QC is clear.",
       source: "qc.human_review",
+      ...(qcFails.length || pendingCritical.length ? {
+        holds: [
+          ...qcFails.map((item) => ({ label: `QC: ${item.ruleName}`, tracks: tracksHeld("all") })),
+          ...pendingCritical.map((item) => ({ label: `Pending human review: ${item.issueType || item.fieldName}`, tracks: tracksHeld(criticalFieldHoldScope(item.fieldName)) })),
+        ],
+      } : {}),
+    }),
+    // #510 S1, THE `plan-set-absent` OUTSIDE ROW: no plan document uploaded at all = nothing to review.
+    // A Stage precondition on every filing, in every state (prepareSubmission refuses too). It never
+    // reads the docs.plan_set slot (Keelix's own classification), and a plan set that was uploaded but
+    // could not be read is a staff to-do ("plan set uploaded, not readable"), never this hold.
+    submitGateCheck({
+      id: "plan-set-absent",
+      title: "Plan set uploaded",
+      lane: "permit",
+      status: planSetAbsent ? "blocker" : "pass",
+      ownerRole: "Permit Ops",
+      requirement: "A plan set must be uploaded before anything is reviewed or staged: no plan document means nothing to review.",
+      evidence: [planSetAbsent ? "No plan document (plan set, or its SLD / site / structural sheets) is uploaded to this project." : "A plan document is uploaded."],
+      nextAction: planSetAbsent ? "Upload the plan set (Documents), then let it parse." : "Plan set is on file.",
+      source: "documents.plan_set",
+      ...(planSetAbsent ? { holds: [{ label: "No plan set uploaded", action: "Upload the plan set", tracks: tracksHeld("all") }] } : {}),
     }),
     submitGateCheck({
       id: "permit-requirements",
-      title: "PermitFlow reviewer and history check",
+      title: "Permit reviewer and history check",
       lane: "permit",
       // Only REAL AHJ reviewer blockers and blocker-severity historical patterns gate
       // staging — matching the actual prepareSubmission() guard, which reads the same
@@ -4183,7 +4593,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
         ...blockedPermitSteps.slice(0, 3).map((step) => `${step.label}: ${step.nextAction}`),
         ...reviewerWarnings.slice(0, 2).map((finding) => `Warning: ${finding.title}`),
       ],
-      nextAction: reviewerBlockers.length || learnedHistoricalBlockers.length ? "Clear AHJ blocker callouts and learned historical gaps before staging." : reviewerWarnings.length || historicalMissing.length || blockedPermitSteps.length ? "Confirm warnings and checklist gaps with evidence." : "PermitFlow requirements are clear.",
+      nextAction: reviewerBlockers.length || learnedHistoricalBlockers.length ? "Clear AHJ blocker callouts and learned historical gaps before staging." : reviewerWarnings.length || historicalMissing.length || blockedPermitSteps.length ? "Confirm warnings and checklist gaps with evidence." : "Permit requirements are clear.",
       source: "requirements.reviewer.history",
       // Each finding holds only the filings it is about (gateScope.findingHoldScope: a structural
       // conflict holds the building permit, not the utility's application nor the separate
@@ -4241,7 +4651,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
       // An application set nobody knows is a WARNING (seen, never blocking) — never "pass".
       // A row present with something left for a person to check (the confirmed structural letter's
       // seal, #198) is a WARNING too — confirmed is not the same as sealed.
-      status: gateDocs.owed.length ? "blocker" : docInventory.missingAdvisory.length || gateDocs.acquiredAtStaging.length || docInventory.applicationSetUnknown || docInventory.presence.some((d) => d.present && d.warning) ? "warning" : "pass",
+      status: gateDocs.owed.length ? "blocker" : docInventory.missingAdvisory.length || gateDocs.acquiredAtStaging.length || gateDocs.keelixForms.length || docInventory.applicationSetUnknown || docInventory.presence.some((d) => d.present && d.warning) ? "warning" : "pass",
       ownerRole: "Permit Ops",
       requirement: "Every required submittal document must be attached as a file (or identified in the uploaded plan set) before staging — the AHJ rejects incomplete packages.",
       evidence: [
@@ -4255,6 +4665,8 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
         ...gateDocs.filledAtStaging.map((d) => `Filled at staging: ${d.label} — the form's template is on file; staging fills it and offers it to any upload slot that asks for it (check the portal's attachment list before submitting)`),
         ...gateDocs.acquiredAtStaging.map((d) => `Stage downloads and fills it: ${d.label} — ${acquisitionSentence(gateDocs.acquiredVia.get(d))}`),
         ...gateDocs.owed.map((d) => `MISSING (required): ${d.label} — ${d.why}`),
+        // #510 S1: a form Keelix fills is a staff to-do, never a hold; Stage refuses after its own fill.
+        ...gateDocs.keelixForms.map((d) => `To-do: Keelix fills ${d.label} at staging but cannot yet — missing: ${gateDocs.formHolds.get(d)?.input ?? "its blank"}. Stage stops and names it if it still cannot.`),
         ...docInventory.missingAdvisory.map((d) => `Missing (advisory): ${d.label}`),
       ],
       nextAction: !gateDocs.owed.length && !docInventory.missingAdvisory.length && docInventory.applicationSetUnknown
@@ -4283,7 +4695,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
     }),
     submitGateCheck({
       id: "nem-preflight",
-      title: "NEMflow preflight",
+      title: "NEM preflight",
       lane: "nem",
       // WARNING, not a staging blocker: prepareSubmission() does not enforce NEM evidence topics
       // (account/meter/SLD/inverter proof) — for a real NEM stage it enforces the account/meter
@@ -4292,7 +4704,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
       // as a warning so the operator verifies NEM evidence before the human final submit.
       status: nemEvidenceMissing.length || blockedNemSteps.length || openNemCorrections.length ? "warning" : !utilityEvidenceOk || accountEvidence.confidence === "medium" || meterEvidence.confidence === "medium" || waitingNemSteps.length ? "warning" : "pass",
       ownerRole: "NEM Ops",
-      requirement: "NEMflow must have utility, account holder/address proof, meter proof, one-line/SLD, inverter settings/specs, and no open utility correction before utility staging.",
+      requirement: "The NEM application must have utility, account holder/address proof, meter proof, one-line/SLD, inverter settings/specs, and no open utility correction before utility staging.",
       evidence: [
         `Utility: ${project.utility || "missing"}`,
         `Interconnection: ${project.interconnectionMethod || "missing"}`,
@@ -4303,7 +4715,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
         ...evidenceLines(inverterEvidence).slice(0, 2),
         ...blockedNemSteps.slice(0, 3).map((step) => `${step.label}: ${step.nextAction}`),
       ],
-      nextAction: nemEvidenceMissing.length || blockedNemSteps.length || openNemCorrections.length ? "Resolve NEM account/meter/equipment evidence and open utility corrections before staging." : !utilityEvidenceOk || waitingNemSteps.length ? "Human-verify medium-confidence NEM evidence and update utility tracking." : "NEMflow preflight is clear.",
+      nextAction: nemEvidenceMissing.length || blockedNemSteps.length || openNemCorrections.length ? "Resolve NEM account/meter/equipment evidence and open utility corrections before staging." : !utilityEvidenceOk || waitingNemSteps.length ? "Human-verify medium-confidence NEM evidence and update utility tracking." : "NEM preflight is clear.",
       source: "utility.nem.preflight",
     }),
     submitGateCheck({
@@ -4347,7 +4759,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
       lane: "portal",
       status: process.env.SESSION_ENCRYPTION_KEY || stagedRun || submittedOrBeyond ? "pass" : "warning",
       ownerRole: "Submission Specialist",
-      requirement: "Automation may stage PermitFlow/NEMflow only to the final review screen. A human must verify the portal preview, attachment list, fees, acknowledgements, and final packet before manually submitting.",
+      requirement: "Automation may stage the permit and NEM applications only to the final review screen. A human must verify the portal preview, attachment list, fees, acknowledgements, and final packet before manually submitting.",
       evidence: [
         stagedRun ? `Portal run ${stagedRun.id}: awaiting human submit` : "No staged portal run awaiting human submit",
         reviewerReport.finalSubmitGate.mustShowAhjPreviewWindow ? "Reviewer gate requires visible AHJ/utility preview or internal final review packet." : "Reviewer gate still requires human final review.",
@@ -4389,7 +4801,14 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
         : "ready_to_stage";
   const canPrepareSubmission = decision === "ready_to_stage";
   const canHumanSubmit = decision === "staged_awaiting_human";
-  const nextAction = checks.find((check) => check.status === "blocker")?.nextAction
+  // THE BILL WAIT LEADS ONLY WHEN NOTHING ELSE HOLDS THE JOB (#511). It holds the NEM filing alone, so
+  // when another blocker stands (a permit requirement, a missing plan-set field) that blocker is the
+  // next action; a single-project-record check carrying a real missing field (missingCritical) is
+  // not a wait and keeps its place.
+  const billWaitOnly = (check: SubmitGateCheck) => check.id === "single-project-record" && waitingOnBill.length > 0 && missingCritical.length === 0;
+  const leadBlocker = checks.find((check) => check.status === "blocker" && !billWaitOnly(check))
+    ?? checks.find((check) => check.status === "blocker");
+  const nextAction = leadBlocker?.nextAction
     || (stagedRun ? "Human review required. Verify all fields and click submit manually." : "")
     || checks.find((check) => check.status === "warning")?.nextAction
     || (submittedOrBeyond ? "Keep AHJ/NEM approval tracking live until install-ready release." : "Prepare Submittal, verify the final portal preview, and keep final submit manual.");
@@ -4399,7 +4818,7 @@ function submitGateReportOnce(db: AppDb, projectId: string): SubmitGateReport {
       ? `Staged at final review: ${warningCount} warning(s), human submit required.`
       : decision === "submitted_tracking"
         ? `Submitted/tracking: ${blockerCount} blocker(s), ${warningCount} warning(s), ${passCount} pass check(s).`
-        : `Ready to stage PermitFlow + NEMflow: ${warningCount} warning(s) to verify.`;
+        : `Ready to stage the permit and NEM applications: ${warningCount} warning(s) to verify.`;
   const manualSubmitChecklist = [
     "Open the AHJ/utility portal preview or internal final review packet before any legal submit.",
     "Verify homeowner, service address, AHJ, utility, account number, meter number, DC/AC size, interconnection method, and equipment.",
@@ -4453,8 +4872,8 @@ function timelineSeverityForPermit(outcome: PermitCheckOutcome): ProjectTimeline
 }
 
 function timelineSeverityForEmail(bucket: EmailProjectMatch["emailBucket"]): ProjectTimelineEvent["severity"] {
-  if (bucket === "permit_correction" || bucket === "nem_correction") return "blocker";
-  if (bucket === "missing_info_request" || bucket === "fee_request") return "warning";
+  if (bucket === "permit_correction" || bucket === "nem_correction" || bucket === "stop_notice") return "blocker";
+  if (bucket === "missing_info_request" || bucket === "fee_request" || bucket === "applicant_action" || bucket === "agency_notice_unsorted") return "warning";
   if (bucket === "permit_approval" || bucket === "nem_approval" || bucket === "inspection_final_notice") return "pass";
   return "info";
 }
@@ -4725,8 +5144,12 @@ export function getProjectTimelineReport(db: AppDb, projectId: string): ProjectT
   };
 }
 
-export function getEmailTrackerStatus(db: AppDb, orgId: string | null = DEFAULT_ORG_ID): { sources: EmailTrackingSource[]; recentMatches: EmailProjectMatch[] } {
+export function getEmailTrackerStatus(db: AppDb, orgId: string | null = DEFAULT_ORG_ID): { sources: EmailTrackingSource[]; recentMatches: EmailProjectMatch[]; unmatched: EmailUnmatchedMessage[]; unmatchedWaiting: number } {
+  const unmatched = listUnmatchedEmails(db, orgId, { limit: 100 });
   return {
+    // #474: mail that matched no job, waiting on a person — the org's own rows only.
+    unmatched: unmatched.messages,
+    unmatchedWaiting: unmatched.waiting,
     sources: (orgId
       ? db.query<Row>("SELECT * FROM email_tracking_sources WHERE org_id = ? ORDER BY active DESC, updated_at DESC", [orgId])
       : db.query<Row>("SELECT * FROM email_tracking_sources ORDER BY active DESC, updated_at DESC"))
@@ -4748,7 +5171,7 @@ export function getEmailTrackerStatus(db: AppDb, orgId: string | null = DEFAULT_
 export function configureEmailTrackingSource(
   db: AppDb,
   input: { filePath?: string; label?: string; defaultState?: string; defaultAhj?: string; defaultUtility?: string; active?: boolean; orgId?: string },
-): { sources: EmailTrackingSource[]; recentMatches: EmailProjectMatch[] } {
+): ReturnType<typeof getEmailTrackerStatus> {
   const filePath = path.resolve(String(input.filePath || "").trim());
   if (!String(input.filePath || "").trim()) throw new HttpError(400, "MBOX watch path is required.");
   const label = text(input.label) || path.basename(filePath) || "Watched MBOX";
@@ -4799,15 +5222,93 @@ function containsIdentifier(raw: string, value: string): boolean {
   return needle.length >= 5 && compactAlnum(raw).includes(needle);
 }
 
-function trackingNumbersForProject(db: AppDb, projectId: string): string[] {
+/** A RECORD NUMBER THE EMAIL MATCHER MAY PLACE MAIL BY, with the track it belongs to: the job's own
+ *  (a filing target's or a submission's — what a person typed or a portal run read) and, after them,
+ *  one seen in the job's earlier mail (#477, email_seen_record_numbers). The seen ones are read HERE
+ *  ONLY: no form, lookup, poll or filing reads that table. */
+interface EmailMatchNumber { number: string; key: string; track: TrackKind | null; seenInMail: boolean }
+
+/** EVERY RECORD NUMBER OF THE ORG'S JOBS, read once per email: `byProject` — each job's numbers in
+ *  the order above (own first, seen in mail after, de-duplicated); `holders` — which jobs hold each
+ *  number (compared without separators). A number two jobs hold places neither (#476) and is never
+ *  kept for a third (#477). */
+function orgRecordNumbers(db: AppDb, orgId: string): { byProject: Map<string, EmailMatchNumber[]>; holders: Map<string, Set<string>> } {
+  const byProject = new Map<string, EmailMatchNumber[]>();
+  const holders = new Map<string, Set<string>>();
+  const add = (projectId: string, number: string, track: TrackKind | null, seenInMail: boolean): void => {
+    const key = compactAlnum(number);
+    if (key.length < 4) return;
+    const set = holders.get(key) ?? new Set<string>();
+    set.add(projectId);
+    holders.set(key, set);
+    const list = byProject.get(projectId) ?? [];
+    if (!list.some((n) => n.key === key)) list.push({ number, key, track, seenInMail });
+    byProject.set(projectId, list);
+  };
+  for (const row of db.query<Row>("SELECT t.project_id, t.application_number, t.permit_number, t.target_type, t.permit_type FROM permit_check_targets t JOIN projects p ON p.id = t.project_id WHERE p.org_id = ?", [orgId])) {
+    const track = trackKind(text(row.target_type), text(row.permit_type));
+    add(text(row.project_id), text(row.application_number), track, false);
+    add(text(row.project_id), text(row.permit_number), track, false);
+  }
+  for (const row of db.query<Row>("SELECT u.project_id, u.application_number, u.permit_number, u.submission_type, u.permit_type FROM submissions u JOIN projects p ON p.id = u.project_id WHERE p.org_id = ?", [orgId])) {
+    const track: TrackKind = text(row.submission_type) === "interconnection" || text(row.permit_type) === "nem" ? "nem" : "permit";
+    add(text(row.project_id), text(row.application_number), track, false);
+    add(text(row.project_id), text(row.permit_number), track, false);
+  }
+  // Seen in mail LAST, so a job's own number (and its track) wins a tie of the same key.
+  for (const row of db.query<Row>("SELECT s.project_id, s.number, s.track FROM email_seen_record_numbers s JOIN projects p ON p.id = s.project_id WHERE p.org_id = ? ORDER BY s.created_at", [orgId])) {
+    const track = text(row.track);
+    add(text(row.project_id), text(row.number), track === "nem" || track === "permit" ? track : null, true);
+  }
+  return { byProject, holders };
+}
+
+/** The record numbers seen in this job's mail, for the project page (#477). */
+function emailSeenRecordNumbersFor(db: AppDb, projectId: string): EmailSeenRecordNumber[] {
   return db
-    .query<Row>(
-      `SELECT application_number, permit_number FROM permit_check_targets WHERE project_id = ?
-       UNION ALL
-       SELECT application_number, permit_number FROM submissions WHERE project_id = ?`,
-      [projectId, projectId],
-    )
-    .flatMap((row) => [text(row.application_number), text(row.permit_number)])
+    .query<Row>("SELECT number, track, sender, seen_at FROM email_seen_record_numbers WHERE project_id = ? ORDER BY created_at DESC LIMIT 20", [projectId])
+    .map((row) => ({ number: text(row.number), track: text(row.track), sender: text(row.sender), seenAt: text(row.seen_at) }));
+}
+
+/**
+ * KEEP THE RECORD NUMBERS A SOLIDLY MATCHED EMAIL NAMES (#477, owner ruling 2026-12-03 15:51Z: "Yes").
+ * Called only for a match the matcher calls solid — the job's street line plus a second detail, never
+ * a tie, never a number-only or a thread-only placing — so a wrong first match cannot seed later ones
+ * (#475). A number is kept only when it is labelled as a record ("Permit #…", "Record …"; never an
+ * invoice, inspection, receipt or request number), is not already the job's own, and no other job in
+ * the org holds it (own or seen): one number placing two jobs would place neither. Kept for MATCHING
+ * MAIL ONLY: it never replaces or fills the filing's own number (permit_check_targets / submissions
+ * stay as a person or a portal left them), never fills a form or a portal lookup. Returns what it kept.
+ */
+function keepEmailSeenRecordNumbers(
+  db: AppDb,
+  input: { projectId: string; orgId: string; raw: string; from: string; seenAt: string; signature: string; track: TrackKind | null },
+): string[] {
+  const { byProject, holders } = orgRecordNumbers(db, input.orgId);
+  const own = new Set((byProject.get(input.projectId) ?? []).map((n) => n.key));
+  const kept: string[] = [];
+  for (const number of labelledRecordNumbers(input.raw).slice(0, 4)) {
+    const key = compactAlnum(number);
+    if (own.has(key)) continue;
+    if ([...(holders.get(key) ?? [])].some((projectId) => projectId !== input.projectId)) continue;
+    const sender = (input.from.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0] || input.from).slice(0, 200);
+    db.run(
+      `INSERT OR IGNORE INTO email_seen_record_numbers (id, project_id, number, number_key, track, sender, seen_at, source_signature, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id(), input.projectId, number.slice(0, 80), key, input.track ?? "", sender, input.seenAt, input.signature, nowIso()],
+    );
+    own.add(key);
+    kept.push(number);
+  }
+  return kept;
+}
+
+/** The street lines of the filer's own offices in this org (the clients' business addresses): every
+ *  signature block carries one, so it is never read as a job's site (#475). */
+function officeStreetLines(db: AppDb, orgId: string): string[] {
+  return db
+    .query<Row>("SELECT business_address FROM clients WHERE org_id = ? AND business_address != ''", [orgId])
+    .map((row) => text(row.business_address))
     .filter(Boolean);
 }
 
@@ -4853,6 +5354,21 @@ function extractTrackingNumber(raw: string, labels: RegExp[]): string {
   return "";
 }
 
+/** A placed email: the job, how sure, why — and what the track and the #477 keep read from it. */
+interface EmailProjectPlacement {
+  project: ProjectRecord;
+  confidence: number;
+  reason: string;
+  /** The track of the record number that placed it (#478: the number's track speaks first), or null. */
+  numberTrack: TrackKind | null;
+  /** The job's street line plus a second detail, and no tie (#477: only then is a number kept). */
+  solid: boolean;
+}
+
+/** The bar a placement must reach. A street line alone (55) reaches it; so does a distinctive record
+ *  number (100). A short or digit-only number (45) needs a second agreeing fact. */
+const EMAIL_MATCH_BAR = 55;
+
 /**
  * Find the project an inbound tracked email belongs to.
  *
@@ -4866,74 +5382,187 @@ function extractTrackingNumber(raw: string, labels: RegExp[]): string {
  *
  * Scope comes from the SOURCE ROW, never from a caller-supplied argument, so a caller
  * cannot widen it. clientId only ever NARROWS within the org.
+ *
+ * WHAT COUNTS (#475, #476 — emailMatch.ts says why each rule is what it is):
+ *   - the job's STREET LINE, read as tokens (house number exactly, street words in order, St/Street
+ *     and N/North alike; a unit or ZIP that disagrees is another door) — 55, +5 with the job's ZIP on
+ *     the line. Never when the job's street line is the filer's own office (a signature block).
+ *   - the job's own RECORD NUMBER as a whole token — 100 when distinctive (6+ characters, a letter
+ *     and a digit), else 45 and placed only with a second agreeing fact (the street line, the city,
+ *     the owner, the account or meter, the agency or utility named in the text, a sender that
+ *     speaks for one of the job's filings). A number two jobs of the org hold counts for neither.
+ *   - homeowner 30, account 35, meter 35, utility 15, agency 15, city 8. A two-letter state never.
+ * TWO JOBS WITH THE SAME BEST SCORE are never guessed between (it used to be "the one touched last",
+ * which put four of eight neighbour cases on the neighbour), nor are two jobs the evidence splits
+ * between (one job's street line, another's record number): nothing is placed, and the candidates
+ * are handed back in `tie` for the review item that shows them.
  */
 function matchProjectForEmail(
   db: AppDb,
   message: ClassifiedMboxMessage,
   scope: { orgId: string; clientId?: string },
-): { project: ProjectRecord; confidence: number; reason: string } | null {
+  tie?: { candidates: ProjectRecord[] },
+): EmailProjectPlacement | null {
   const raw = message.rawSearchText;
   const haystack = normalizeTokens(raw);
   const projects = scope.clientId
     ? db.query<ProjectRow>("SELECT * FROM projects WHERE org_id = ? AND client_id = ? ORDER BY updated_at DESC", [scope.orgId, scope.clientId]).map(mapProject)
     : db.query<ProjectRow>("SELECT * FROM projects WHERE org_id = ? ORDER BY updated_at DESC", [scope.orgId]).map(mapProject);
-  let best: { project: ProjectRecord; score: number; reasons: string[] } | null = null;
+  const offices = officeStreetLines(db, scope.orgId);
+  const { byProject, holders } = orgRecordNumbers(db, scope.orgId);
+  const scored: Array<{ placement: EmailProjectPlacement; score: number; street: boolean; strongNumber: boolean }> = [];
 
   for (const project of projects) {
     let score = 0;
     const reasons: string[] = [];
 
-    if (containsLoose(haystack, project.projectAddress)) {
-      score += 50;
-      reasons.push("service address");
+    const office = offices.some((line) => isOfficeStreetLine(project.projectAddress, line, project.city));
+    const street = office ? { hit: false, zip: false } : readStreetLine(raw, project.projectAddress, project.city, project.zip);
+    if (street.hit) {
+      score += street.zip ? 60 : 55;
+      reasons.push(street.zip ? "service address (street line and ZIP)" : "service address (street line)");
     }
-    if (containsLoose(haystack, project.homeownerName)) {
+    const owner = containsLoose(haystack, project.homeownerName);
+    if (owner) {
       score += 30;
       reasons.push("homeowner");
     }
-    if (containsIdentifier(raw, project.accountNumber)) {
+    const account = containsIdentifier(raw, project.accountNumber);
+    if (account) {
       score += 35;
       reasons.push("utility account");
     }
-    if (containsIdentifier(raw, project.meterNumber)) {
+    const meter = containsIdentifier(raw, project.meterNumber);
+    if (meter) {
       score += 35;
       reasons.push("meter number");
     }
-    for (const number of trackingNumbersForProject(db, project.id)) {
-      if (containsIdentifier(raw, number)) {
-        score += 45;
-        reasons.push("application/permit number");
-        break;
-      }
+    // The job's record number: the best one the email carries (a distinctive number over a short one).
+    let number: EmailMatchNumber | null = null;
+    for (const candidate of byProject.get(project.id) ?? []) {
+      if ((holders.get(candidate.key)?.size ?? 0) > 1) continue; // two jobs hold it: proves neither
+      if (!carriesRecordNumber(raw, candidate.number)) continue;
+      if (!number || (isDistinctiveNumber(candidate.number) && !isDistinctiveNumber(number.number))) number = candidate;
     }
-    if (project.utility && (containsLoose(haystack, project.utility) || normalizeTokens(message.record.utility || "") === normalizeTokens(project.utility))) {
+    const distinctive = Boolean(number && isDistinctiveNumber(number.number));
+    if (number) {
+      score += distinctive ? 100 : 45;
+      reasons.push(number.seenInMail ? "application/permit number (seen in earlier mail)" : "application/permit number");
+    }
+    const utilityNamed = Boolean(project.utility) && containsLoose(haystack, project.utility);
+    if (project.utility && (utilityNamed || normalizeTokens(message.record.utility || "") === normalizeTokens(project.utility))) {
       score += 15;
       reasons.push("utility");
     }
     const jurisdiction = message.record.jurisdiction || "";
-    if (project.ahj && (containsLoose(haystack, project.ahj) || normalizeTokens(jurisdiction) === normalizeTokens(project.ahj))) {
+    const ahjNamed = Boolean(project.ahj) && containsLoose(haystack, project.ahj);
+    if (project.ahj && (ahjNamed || normalizeTokens(jurisdiction) === normalizeTokens(project.ahj))) {
       score += 15;
       reasons.push("AHJ");
     }
-    if (project.city && containsLoose(haystack, project.city)) {
+    const cityNamed = Boolean(project.city) && containsLoose(haystack, project.city);
+    if (cityNamed) {
       score += 8;
       reasons.push("city");
     }
-    if (project.state && containsLoose(haystack, project.state)) {
-      score += 5;
-      reasons.push("state");
+    // A SHORT OR DIGIT-ONLY NUMBER NEEDS ONE MORE AGREEING FACT (#476) — named in the email itself, or
+    // a sender that speaks for one of this job's filings. Never the source's configured default
+    // agency (it is on every email), never a two-letter state.
+    if (number && !distinctive && score < EMAIL_MATCH_BAR) {
+      const second = street.hit || owner || account || meter || cityNamed || ahjNamed || utilityNamed
+        || senderTrack(message.from, project, emailFilingHosts(db, project.id), { jobSpecificOnly: true }) !== null;
+      if (second) {
+        score = EMAIL_MATCH_BAR;
+        reasons.push("number and a second fact agree");
+      }
     }
-
-    if (!best || score > best.score) best = { project, score, reasons };
+    if (score < EMAIL_MATCH_BAR || !reasons.length) continue;
+    // SOLID (#477): the street line plus a second detail named in the email. Only then is a number
+    // the email names kept for later mail, so a wrong or thin first match seeds nothing.
+    const solid = street.hit && (street.zip || owner || account || meter || Boolean(number) || cityNamed || ahjNamed || utilityNamed);
+    scored.push({
+      score,
+      street: street.hit,
+      strongNumber: distinctive,
+      placement: { project, confidence: Math.min(0.99, score / 100), reason: reasons.join(", "), numberTrack: number?.track ?? null, solid },
+    });
   }
 
-  if (!best || best.score < 55 || !best.reasons.length) return null;
-  return {
-    project: best.project,
-    confidence: Math.min(0.99, best.score / 100),
-    reason: best.reasons.join(", "),
-  };
+  if (!scored.length) return null;
+  scored.sort((a, b) => b.score - a.score);
+  const winner = scored[0];
+  // A TIE, OR EVIDENCE THAT POINTS AT TWO JOBS: another job's street line where the leader has none,
+  // or another job's distinctive record number where the leader has none ("Permit B24-001234" of one
+  // job beside the street line of another). A higher score is not a reason to pick: a person does.
+  const contested = scored.filter((s, i) => i > 0 && (
+    s.score === winner.score || (s.street && !winner.street) || (s.strongNumber && !winner.strongNumber)
+  ));
+  if (contested.length) {
+    if (tie) tie.candidates = [winner, ...contested].map((s) => s.placement.project);
+    return null;
+  }
+  return winner.placement;
 }
+
+/** The job's active filings' portal hosts with their tracks — the sender reading's data (#478). */
+function emailFilingHosts(db: AppDb, projectId: string): Array<{ track: TrackKind; portalUrl: string }> {
+  return db
+    .query<Row>("SELECT target_type, permit_type, portal_url FROM permit_check_targets WHERE project_id = ? AND active = 1 AND portal_url != ''", [projectId])
+    .map((row) => ({ track: trackKind(text(row.target_type), text(row.permit_type)), portalUrl: text(row.portal_url) }));
+}
+
+/**
+ * WHICH TRACK A PLACED EMAIL SPEAKS FOR (#478) — who is speaking, before what the words say:
+ *   1. the track of the record number that placed it (a filing's own number names its filing);
+ *   2. else the sender (senderTrack: one of the job's filings' own portal host, a utility platform
+ *      or the utility's own domain for the utility track; a permit vendor or the agency's own
+ *      domain for the permit track; both at once settles nothing);
+ *   3. else the classifier's words (message.record.workflow) — "both" or "unknown" still files on no
+ *      track. An email reading never finishes a track whichever answers (readingMayFinishTrack).
+ * `basis` says which answered; the audit row keeps it.
+ */
+function emailTrackFor(db: AppDb, placement: EmailProjectPlacement, message: ClassifiedMboxMessage): { workflow: string; basis: "number" | "sender" | "words" } {
+  if (placement.numberTrack) return { workflow: placement.numberTrack, basis: "number" };
+  const fromSender = senderTrack(message.from, placement.project, emailFilingHosts(db, placement.project.id));
+  if (fromSender) return { workflow: fromSender, basis: "sender" };
+  return { workflow: text(message.record.workflow), basis: "words" };
+}
+
+/**
+ * AN EMAIL TWO JOBS MATCH EQUALLY WELL (#475 / #476) is attached to neither. Each candidate job gets
+ * one review item (non-gating, like every permit-status item) naming the email by its subject, sender
+ * domain and date and the other candidate job(s), so a person says which it is. Deduped by the
+ * message's signature: the inbox is re-read every poll.
+ */
+function noteAmbiguousEmail(db: AppDb, message: ClassifiedMboxMessage, candidates: ProjectRecord[]): void {
+  const ref = `email-tie:${message.sourceSignature}`;
+  const label = (p: ProjectRecord): string => [p.homeownerName, streetLineOfAddress(p.projectAddress)].filter(Boolean).join(" at ") || p.id;
+  const ts = nowIso();
+  for (const project of candidates.slice(0, 5)) {
+    if (db.get<Row>("SELECT id FROM human_review_items WHERE project_id = ? AND notes = ?", [project.id, ref])) continue;
+    const others = candidates.filter((c) => c.id !== project.id).map(label).join("; ");
+    db.run(
+      `INSERT INTO human_review_items
+        (id, project_id, issue_type, field_name, parser_value, llm_suggested_value, source_excerpt, status, notes, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id(),
+        project.id,
+        "Email matches more than one job",
+        "permit_status",
+        `${redactEmailSubject(message)} (from ${senderDomain(message.from)}, ${message.record.occurredAt || message.date})`.slice(0, 400),
+        `Also matches: ${others}`.slice(0, 400),
+        "",
+        "pending",
+        ref,
+        ts,
+        ts,
+      ],
+    );
+  }
+}
+
+const streetLineOfAddress = (address: string): string => String(address || "").split(",")[0].trim();
 
 /**
  * IS THIS EMAIL A CORRECTION NOTICE (#522)? A correction or deficiency bucket always is; an
@@ -4952,19 +5581,78 @@ function redactEmailSubject(message: ClassifiedMboxMessage): string {
   return redactEmailText(message.subject).slice(0, 240);
 }
 
-function emailStatusText(message: ClassifiedMboxMessage): string {
+/**
+ * THE TEXT AN EMAIL'S READING IS TAKEN FROM: the sender's words, plus guard sentences in words the
+ * reading classifier already knows — never our own labels as header lines (#497).
+ *
+ * It used to open with "Email bucket: …", "Workflow: permit" and "Status: <bucket label>". Whitespace
+ * is collapsed before reading, so "permit Status: <label>" was taken as the portal's OWN stated status
+ * line (permitMonitor STATUS_LINE) and the label decided the reading: "Status update" cut at "date"
+ * to "Status up" (no rule: needs human review), "Permit approved/issued" read "approved" (Reviewed by
+ * AHJ) whatever the email said. The bucket and workflow travel as fields instead — the caller picks
+ * the target and track from the workflow (emailTrackTargetId) and passes the fee bucket as
+ * feeRequested; the match row and the audit log keep both. What the bucket FOUND that a reading must
+ * keep is said as a guard sentence that can never form a status line: a stop's notice (or that there
+ * is none), a receipt, a correction or information request ("Agency request: …"), the required action.
+ * An emailed positive reading is still refused on provenance by recordPermitStatusCheck, whatever the text says.
+ */
+export function emailStatusText(message: ClassifiedMboxMessage): string {
+  // A STOP OR A RECEIPT IS READ AS WHAT THE BUCKET FOUND (#427), never re-read from the body or subject, whose
+  // words say other things: a withdrawal letter mentions "associated fees" (read as ready for issue),
+  // a receipt of our corrections upload says "Corrections" (read as a new correction), a receipt of a
+  // filing says it will ask for "intake fees" later. The stop's stored label is in words the reading
+  // classifier knows (permitMonitor.stopNoticeOf); a receipt says "received … in review".
+  const stop = message.record.type === "stop_notice";
+  const receipt = message.record.type === "status_update" && message.record.statusLabel === MBOX_RECEIPT_STATUS_LABEL;
+  // THE AGENCY WAITS ON THE APPLICANT, OR NO RULE SORTED THE NOTICE (#498): read as the bucket found,
+  // in words the reading classifier knows (actionNeededPattern's "pending applicant"; for an unsorted
+  // notice, words no rule reads, so it lands as needs_human_review). Never re-read from the body: an
+  // "Action Required" notice that quotes "approved" or "returned" must not read as either.
+  if (message.record.type === "applicant_action") {
+    return "Agency notice: pending applicant (the agency waits on the applicant, or set a deadline).";
+  }
+  if (message.record.type === "agency_notice_unsorted") {
+    return "Agency notice that no rule sorted: a person opens it.";
+  }
+  if (stop || receipt) {
+    return [
+      // A stop's label is a NOTICE line, not a "Status:" field: a labelled status is read for a stop
+      // only by its stated value (permitMonitor.stopNoticeOf), which a label sentence is not.
+      // Neither carries the subject: a receipt's subject holds the very word it must not read, and a
+      // stop's subject may quote a "status:" label, which would switch the stop's prose reading off.
+      // The match row keeps the subject for the person who checks it.
+      receipt ? "Agency receipt: what was sent is received and goes on in review." : `Notice: ${message.record.statusLabel}`,
+    ].join("\n").slice(0, 5000);
+  }
   const infoRequest = message.record.type === "missing_info_request";
-  const asksForInformation = infoRequest && emailIsCorrectionNotice(message);
-  const unaskedInformationRequest = infoRequest && !asksForInformation;
+  const correctionNotice = emailIsCorrectionNotice(message);
+  const unaskedInformationRequest = infoRequest && !correctionNotice;
+  // A STATUS EMAIL THAT ASKS OR WARNS IS NOT "IN REVIEW" (Helm's review of PR #523). Its body is read
+  // now, and whatever the correction and stop rules do not know fell through to "In review": "Action
+  // is required from you in the portal before review can continue", "if no response is received
+  // within 30 days the application will be considered withdrawn". When the newest message carries an
+  // obligation, a verdict or a consequence on a clock (knowledgeBase.emailOwesOrWarns, #468's word
+  // classes), the guard below reads as the agency waiting on the applicant — a person's check, ahead
+  // of "In review" — while a correction or stop the words state still answers first.
+  const statusOwes = message.record.type === "status_update" && emailOwesOrWarns(message.newestText || "");
   return [
-    `Email bucket: ${message.record.type}`,
-    message.record.workflow ? `Workflow: ${message.record.workflow}` : "",
-    message.record.statusLabel ? `Status: ${message.record.statusLabel}` : "",
-    // An information request that never says "correction" ("please upload the signed owner form")
-    // read as needs_human_review: no correction, no due date, no client update (#522). Said here in
-    // words classifyPermitStatusText's correctionPattern already reads, so the reading takes the
-    // ONE correction path every other correction takes.
-    asksForInformation ? "Agency request: additional information requested." : "",
+    // THE BUCKET IS THE ONE ANSWER ON A STOP (#427): it read the newest message for one
+    // (stopNoticeOf, proseAlways) and found none, or this would be the stop branch above. The body
+    // below still carries quoted history ("> Your application has been withdrawn"), which the
+    // reading's stop prose would otherwise take — a correction or a receipt reported to the client as
+    // a cancelled application. A labelled value that is not itself a stop switches that prose off
+    // (permitMonitor.stopNoticeOf); it is never a stated status (STATUS_LINE wants a record, permit
+    // or application status), so the sender's own "Record Status: …" still answers first. This is
+    // what the old "Status: <bucket label>" line did for every email, kept on purpose.
+    "Stop notice status: none (read by the email bucket).",
+    // A CORRECTION OR INFORMATION REQUEST READS AS ONE, whatever its wording. An information request
+    // that never says "correction" ("please upload the signed owner form") read as needs_human_review
+    // (#522); a correction worded "Revision Needed" was a correction only because the bucket's own
+    // label ("Permit correction") sat in the text (#497). Said here in words classifyPermitStatusText's
+    // correctionPattern already reads, so the reading takes the ONE correction path every other
+    // correction takes. A status the sender's own words STATE ("Record Status: …") still answers first.
+    correctionNotice ? (infoRequest ? "Agency request: additional information requested." : "Agency request: corrections requested.") : "",
+    statusOwes ? "Agency notice: pending applicant (the newest message asks something or warns of a deadline)." : "",
     message.record.requiredAction ? `Required action: ${message.record.requiredAction}` : "",
     // AND THE OTHER WAY ROUND: an information-request email that does NOT ask ("if additional
     // information is needed, we will contact you") used to open a correction anyway, because
@@ -4973,6 +5661,345 @@ function emailStatusText(message: ClassifiedMboxMessage): string {
     // client is never told of a correction nobody asked for. The match row keeps the subject.
     unaskedInformationRequest ? `Subject: ${redactEmailSubject(message)}` : message.redactedText,
   ].filter(Boolean).join("\n").slice(0, 5000);
+}
+
+/**
+ * FILE ONE PLACED EMAIL ON ITS JOB — the one path every placing takes (the tracker's own match, a
+ * threaded reply, a retry of waiting unmatched mail, a person's "attach to this job" (#474)): the
+ * second-stage invite check, the track from who is speaking (#478), the status reading, the match
+ * row, the #477 keep and the audit row. Moved out of runEmailTracker unchanged for #474 so attaching
+ * by hand runs exactly the normal status update.
+ */
+async function fileEmailOnProject(
+  db: AppDb,
+  message: ClassifiedMboxMessage,
+  match: EmailProjectPlacement,
+  ctx: {
+    sourceId: string | null;
+    sourceLabel: string;
+    orgId: string;
+    threaded: { track: string } | null;
+    awaitingInvite: Set<string>;
+    /** Who settled a waiting unmatched-mail row by this filing (a person's attach names them). */
+    resolvedBy?: string;
+  },
+): Promise<{ savedMatch: EmailProjectMatch; statusCheck: boolean; correction: boolean }> {
+  const { noteSecondStageInvite } = await import("./secondStage");
+  // #28: an email placed on a job whose permit waits on its SECOND STAGE may be the agency's
+  // plan-upload invite. It is shown on that track (subject, sender, date; its link only when the
+  // host passes rule 5's predicate) — display only. An invite is not a reading of a filed
+  // application (nothing is filed yet and no tracking target exists), so the ordinary reading
+  // below is skipped for it: recorded with no target it would only raise a "needs a person's
+  // check" item in front of the upload. A correction notice is never taken as the invite, and
+  // an email the classifier read as a fee request keeps its fee reading as well as being shown
+  // (an invite often says the fee was received; a fee that IS due must still surface).
+  let secondStageInvite = false;
+  if (ctx.awaitingInvite.has(match.project.id) && !emailIsCorrectionNotice(message)) {
+    secondStageInvite = noteSecondStageInvite(db, match.project, {
+      subject: message.subject, from: message.from, text: message.rawSearchText,
+      occurredAt: message.record.occurredAt || message.date, signature: message.sourceSignature,
+    }, ctx.threaded ? ctx.threaded.track : null).length > 0 && message.record.type !== "fee_request";
+  }
+
+  const before = getProjectDetail(db, match.project.id);
+  // THE EMAIL'S OWN TRACK picks the target (emailTrackTargetId) — never the project's newest.
+  // A threaded reply is about the track its filing email was for, whatever the classifier guessed.
+  // Otherwise WHO IS SPEAKING decides before the words (#478, emailTrackFor): the placing record
+  // number's track, else the sender's, else the classifier's workflow.
+  const spoken = ctx.threaded
+    ? { workflow: ctx.threaded.track === "nem" ? "nem" : "permit", basis: "thread" as const }
+    : emailTrackFor(db, match, message);
+  const filing = emailTrackTargetId(db, match.project.id, spoken.workflow);
+  const applicationNumber = extractTrackingNumber(message.rawSearchText, [/\b(?:application|app|record)\s*(?:number|#|no\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})/i]);
+  const permitNumber = extractTrackingNumber(message.rawSearchText, [/\bpermit\s*(?:number|#|no\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})/i]);
+  const updated = secondStageInvite ? before : await recordPermitStatusCheck(db, match.project.id, {
+    targetId: filing.targetId,
+    track: filing.track,
+    source: "email",
+    rawStatusText: emailStatusText(message),
+    applicationNumber,
+    permitNumber,
+    noticedAt: message.record.occurredAt || null,
+    // The agency's fee request reads as the track's fee due (#576), not a generic review.
+    feeRequested: message.record.type === "fee_request",
+  });
+  const statusCheck = secondStageInvite ? null : updated.permitStatusChecks[0] || null;
+  const beforeCorrectionIds = new Set(before.corrections.map((item) => item.id));
+  const newCorrection = updated.corrections.find((item) => !beforeCorrectionIds.has(item.id)) || null;
+  const matchId = id();
+  const ts = nowIso();
+  db.run(
+    `INSERT INTO email_project_matches
+      (id, project_id, source_id, source_signature, source_label, email_bucket, workflow, confidence,
+       match_reason, status_check_id, correction_id, subject, occurred_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      matchId,
+      match.project.id,
+      ctx.sourceId,
+      message.sourceSignature,
+      ctx.sourceLabel,
+      message.record.type,
+      message.record.workflow,
+      match.confidence,
+      match.reason,
+      statusCheck?.id || null,
+      newCorrection?.id || statusCheck?.correctionId || null,
+      message.subject.slice(0, 240),
+      message.record.occurredAt,
+      ts,
+    ],
+  );
+  // A NUMBER THIS SOLIDLY MATCHED EMAIL NAMES IS KEPT FOR LATER MAIL (#477) — matching only.
+  // Its track is kept only when the sender or the number settled it, never from words alone.
+  const keptNumbers = match.solid && mayKeepNumbersFrom(message.rawSearchText, match.project, officeStreetLines(db, ctx.orgId))
+    ? keepEmailSeenRecordNumbers(db, {
+      projectId: match.project.id,
+      orgId: ctx.orgId,
+      raw: message.rawSearchText,
+      from: message.from,
+      seenAt: message.record.occurredAt || message.date || ts,
+      signature: message.sourceSignature,
+      track: spoken.basis === "words" ? null : filing.track,
+    })
+    : [];
+  const savedMatch = mapEmailProjectMatch(db.get<Row>("SELECT * FROM email_project_matches WHERE id = ?", [matchId])!);
+  const createdCorrection = Boolean(newCorrection || statusCheck?.correctionId);
+  // An unmatched-mail row of this message (#474) is settled by this filing, however it got here.
+  db.run(
+    "UPDATE email_unmatched_messages SET status = 'attached', project_id = ?, resolved_by = CASE WHEN resolved_by = '' THEN ? ELSE resolved_by END, resolved_at = ?, updated_at = ? WHERE source_signature IN (?, ?) AND status = 'waiting'",
+    [match.project.id, ctx.resolvedBy ?? "email tracker", ts, ts, message.sourceSignature, message.legacySourceSignature],
+  );
+  addAuditLog(db, match.project.id, "system", "email tracker", "email.project_matched", {
+    sourceLabel: ctx.sourceLabel,
+    bucket: message.record.type,
+    workflow: message.record.workflow,
+    // Where the reading was filed: the email's own track's target, or none (no target of
+    // that kind on this project, or a workflow naming no single track).
+    targetId: filing.targetId,
+    track: filing.track,
+    // What settled the track (#478): thread, number, sender, or the classifier's words.
+    trackBasis: spoken.basis,
+    keptNumbers: keptNumbers.length,
+    confidence: match.confidence,
+    reason: match.reason,
+    statusCheckId: statusCheck?.id || null,
+    correctionId: newCorrection?.id || statusCheck?.correctionId || null,
+  });
+  return { savedMatch, statusCheck: Boolean(statusCheck), correction: createdCorrection };
+}
+
+// ── UNMATCHED MAIL (#474) ───────────────────────────────────────────────────────────────────────
+//
+// A replay of 263 job notices found 94 that matched nothing and left no item a person could see: 80
+// only a masked row in a learning table, 14 an alert row no screen lists, and 22 true correction
+// requests never reached their job. A live inbox batch is read once, so an unmatched notice was
+// never looked at again, even after its job got the record number it carried.
+//
+// Every message the tracker READ (not one it dropped as irrelevant) and attached to nothing is now a
+// row of email_unmatched_messages, in the org that owns the mailbox (rule 6: its own org_id, stamped
+// from the source row, read through reqOrgFilter, another org's id is a 404). A person attaches it to
+// a job (the normal status update runs: fileEmailOnProject) or marks it "not a job". A waiting row is
+// tried again on every tracker run once a job of its org gained a record number or an address since
+// its last try. Deduped by the message's signature, so a re-read inbox never lists a message twice.
+
+/** How long a waiting row keeps being retried, and how many are tried per run. */
+const UNMATCHED_RETRY_DAYS = 180;
+const UNMATCHED_RETRY_BATCH = 200;
+
+function mapEmailUnmatchedMessage(row: Row): EmailUnmatchedMessage {
+  const parse = <T>(raw: unknown, fallback: T): T => { try { return JSON.parse(text(raw) || "") as T; } catch { return fallback; } };
+  return {
+    id: text(row.id),
+    sourceLabel: text(row.source_label),
+    sender: text(row.sender),
+    subject: text(row.subject),
+    occurredAt: text(row.occurred_at),
+    emailBucket: text(row.email_bucket),
+    workflow: text(row.workflow),
+    reading: text(row.reading),
+    identifiers: parse<EmailUnmatchedMessage["identifiers"]>(row.identifiers_json, { recordNumbers: [], streetLines: [] }),
+    reason: text(row.reason),
+    candidates: parse<EmailUnmatchedMessage["candidates"]>(row.candidates_json, []),
+    status: (text(row.status) || "waiting") as EmailUnmatchedMessage["status"],
+    projectId: text(row.project_id) || null,
+    resolvedBy: text(row.resolved_by),
+    resolvedAt: text(row.resolved_at),
+    lastTriedAt: text(row.last_tried_at),
+    createdAt: text(row.created_at),
+  };
+}
+
+/** Why the matcher placed it nowhere, in a sentence a person can act on. */
+function unmatchedReason(found: EmailUnmatchedMessage["identifiers"], candidates: ProjectRecord[]): string {
+  if (candidates.length > 1) return `It matches ${candidates.length} jobs equally well, so it was attached to none.`;
+  const parts: string[] = [];
+  if (found.recordNumbers.length) parts.push(`no job holds record number ${found.recordNumbers.join(", ")}`);
+  if (found.streetLines.length) parts.push(`no job's street line is ${found.streetLines.slice(0, 3).join(", ")}`);
+  return parts.length
+    ? `${parts.join("; and ").replace(/^./, (c) => c.toUpperCase())}.`
+    : "It names no job's street line, record number, owner, account or meter.";
+}
+
+/**
+ * KEEP AN EMAIL THE TRACKER READ AND PLACED NOWHERE (#474), once per message: a re-read refreshes
+ * the reason and the candidates of a WAITING row and never adds a second one; a row a person
+ * already settled is left as they left it.
+ */
+function recordUnmatchedEmail(
+  db: AppDb,
+  message: ClassifiedMboxMessage,
+  ctx: { orgId: string; clientId?: string; sourceId: string | null; sourceLabel: string; candidates: ProjectRecord[] },
+): void {
+  const ts = nowIso();
+  const found = { recordNumbers: labelledRecordNumbers(message.rawSearchText).slice(0, 6), streetLines: streetLinesIn(message.rawSearchText) };
+  const candidates = ctx.candidates.slice(0, 5).map((p) => ({ projectId: p.id, label: [p.homeownerName, streetLineOfAddress(p.projectAddress)].filter(Boolean).join(" at ") || p.id }));
+  const reason = unmatchedReason(found, ctx.candidates);
+  const existing = db.get<Row>("SELECT id, status FROM email_unmatched_messages WHERE source_signature IN (?, ?)", [message.sourceSignature, message.legacySourceSignature]);
+  if (existing) {
+    if (text(existing.status) === "waiting") {
+      db.run("UPDATE email_unmatched_messages SET reason = ?, candidates_json = ?, last_tried_at = ?, updated_at = ? WHERE id = ?",
+        [reason, JSON.stringify(candidates), ts, ts, text(existing.id)]);
+    }
+    return;
+  }
+  const track = message.record.workflow === "nem" ? "nem" : "permit";
+  const reading = classifyPermitStatusText(emailStatusText(message), track).statusLabel;
+  // What a retry or a person's attach needs to run the normal status update again: the message as
+  // the classifier read it. Kept in this org's own row only (rule 6); never sent anywhere.
+  const stored: ClassifiedMboxMessage = { ...message };
+  db.run(
+    `INSERT INTO email_unmatched_messages
+      (id, org_id, client_id, source_id, source_label, source_signature, legacy_signature, sender, subject, occurred_at,
+       email_bucket, workflow, reading, identifiers_json, reason, candidates_json, message_json, status, project_id,
+       resolved_by, resolved_at, last_tried_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', NULL, '', '', ?, ?, ?)`,
+    [
+      id(), ctx.orgId, ctx.clientId ?? null, ctx.sourceId, ctx.sourceLabel, message.sourceSignature, message.legacySourceSignature,
+      message.from.slice(0, 240), message.subject.slice(0, 240), message.record.occurredAt || message.date || "",
+      message.record.type, message.record.workflow, reading.slice(0, 200), JSON.stringify(found), reason, JSON.stringify(candidates),
+      JSON.stringify(stored), ts, ts, ts,
+    ],
+  );
+}
+
+/** Has a person marked this message "not a job"? Then a re-read inbox leaves it alone. */
+function unmatchedMarkedNotAJob(db: AppDb, message: ClassifiedMboxMessage): boolean {
+  return Boolean(db.get<Row>("SELECT 1 AS hit FROM email_unmatched_messages WHERE source_signature IN (?, ?) AND status = 'not_a_job'", [message.sourceSignature, message.legacySourceSignature]));
+}
+
+/** The newest moment a job of the org gained or changed a record number or an address: a project
+ *  edit, a filing's edit, a submission, a number seen in mail. A waiting row tried after it has
+ *  nothing new to be matched against. */
+function orgIdentityChangedAt(db: AppDb, orgId: string): string {
+  const row = db.get<Row>(
+    `SELECT MAX(at) AS at FROM (
+       SELECT MAX(updated_at) AS at FROM projects WHERE org_id = ?
+       UNION ALL SELECT MAX(t.updated_at) FROM permit_check_targets t JOIN projects p ON p.id = t.project_id WHERE p.org_id = ?
+       UNION ALL SELECT MAX(u.created_at) FROM submissions u JOIN projects p ON p.id = u.project_id WHERE p.org_id = ?
+       UNION ALL SELECT MAX(s.created_at) FROM email_seen_record_numbers s JOIN projects p ON p.id = s.project_id WHERE p.org_id = ?
+     )`,
+    [orgId, orgId, orgId, orgId],
+  );
+  return text(row?.at);
+}
+
+/**
+ * TRY WAITING UNMATCHED MAIL AGAIN (#474): every waiting row of the org (newest first, within
+ * UNMATCHED_RETRY_DAYS, UNMATCHED_RETRY_BATCH per run) last tried before a job of the org gained a
+ * record number or an address. Matched through the same scoped matcher (the row's own client scope)
+ * and filed through the same path as any placed email. Returns the matches it made.
+ */
+export async function retryUnmatchedEmails(db: AppDb, orgId: string): Promise<EmailProjectMatch[]> {
+  const changedAt = orgIdentityChangedAt(db, orgId);
+  if (!changedAt) return [];
+  const since = new Date(Date.now() - UNMATCHED_RETRY_DAYS * 86_400_000).toISOString();
+  const rows = db.query<Row>(
+    `SELECT * FROM email_unmatched_messages WHERE org_id = ? AND status = 'waiting' AND last_tried_at < ? AND created_at >= ?
+     ORDER BY created_at DESC LIMIT ${UNMATCHED_RETRY_BATCH}`,
+    [orgId, changedAt, since],
+  );
+  if (!rows.length) return [];
+  const { projectsAwaitingInvite } = await import("./secondStage");
+  const awaitingInvite = projectsAwaitingInvite(db);
+  const made: EmailProjectMatch[] = [];
+  for (const row of rows) {
+    let message: ClassifiedMboxMessage;
+    try { message = JSON.parse(text(row.message_json)) as ClassifiedMboxMessage; } catch { continue; }
+    const tie: { candidates: ProjectRecord[] } = { candidates: [] };
+    const match = matchProjectForEmail(db, message, { orgId, clientId: text(row.client_id) || undefined }, tie);
+    if (!match) {
+      recordUnmatchedEmail(db, message, { orgId, sourceId: text(row.source_id) || null, sourceLabel: text(row.source_label), candidates: tie.candidates });
+      continue;
+    }
+    const filed = await fileEmailOnProject(db, message, match, {
+      sourceId: text(row.source_id) || null, sourceLabel: text(row.source_label), orgId, threaded: null, awaitingInvite, resolvedBy: "email tracker (retry)",
+    });
+    made.push(filed.savedMatch);
+  }
+  return made;
+}
+
+/** One unmatched-mail row, or a 404 when it is not in the caller's org (rule 6: never a 403). */
+function unmatchedRowInScope(db: AppDb, rowId: string, orgFilter: string | null): Row {
+  const row = db.get<Row>("SELECT * FROM email_unmatched_messages WHERE id = ?", [rowId]);
+  if (!row || (orgFilter !== null && text(row.org_id) !== orgFilter)) throw new HttpError(404, "Unmatched message not found.");
+  return row;
+}
+
+/** The org's unmatched mail, newest first: waiting rows by default, or every status. */
+export function listUnmatchedEmails(db: AppDb, orgFilter: string | null, opts: { status?: string; limit?: number } = {}): { messages: EmailUnmatchedMessage[]; waiting: number } {
+  const status = opts.status === "all" ? "" : opts.status === "attached" || opts.status === "not_a_job" ? opts.status : "waiting";
+  const limit = Math.max(1, Math.min(500, Math.floor(Number(opts.limit) || 100)));
+  const where: string[] = [];
+  const params: unknown[] = [];
+  if (orgFilter !== null) { where.push("org_id = ?"); params.push(orgFilter); }
+  if (status) { where.push("status = ?"); params.push(status); }
+  const messages = db
+    .query<Row>(`SELECT * FROM email_unmatched_messages ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT ${limit}`, params as never[])
+    .map(mapEmailUnmatchedMessage);
+  return { messages, waiting: unmatchedWaitingCount(db, orgFilter) };
+}
+
+/** How many unmatched messages wait on a person in the org (null: every org). */
+export function unmatchedWaitingCount(db: AppDb, orgFilter: string | null): number {
+  const row = orgFilter === null
+    ? db.get<Row>("SELECT COUNT(*) AS n FROM email_unmatched_messages WHERE status = 'waiting'")
+    : db.get<Row>("SELECT COUNT(*) AS n FROM email_unmatched_messages WHERE status = 'waiting' AND org_id = ?", [orgFilter]);
+  return Number(row?.n ?? 0);
+}
+
+/**
+ * A PERSON ATTACHES AN UNMATCHED MESSAGE TO A JOB (#474). The job must be in the row's own org (a
+ * job anywhere else is a 404, as is a row outside the caller's org). The normal status update runs
+ * (fileEmailOnProject: the reading, a correction it opens, the match row, the audit row). A person's
+ * attach is not a "solid" match for #477, so no number is kept from it.
+ */
+export async function attachUnmatchedEmail(db: AppDb, rowId: string, projectId: string, orgFilter: string | null, actor: string): Promise<{ match: EmailProjectMatch; message: EmailUnmatchedMessage }> {
+  const row = unmatchedRowInScope(db, rowId, orgFilter);
+  if (text(row.status) !== "waiting") throw new HttpError(409, "This message is already settled.");
+  const projectRow = db.get<ProjectRow>("SELECT * FROM projects WHERE id = ? AND org_id = ?", [String(projectId || ""), text(row.org_id)]);
+  if (!projectRow) throw new HttpError(404, "Project not found.");
+  let message: ClassifiedMboxMessage;
+  try { message = JSON.parse(text(row.message_json)) as ClassifiedMboxMessage; } catch { throw new HttpError(422, "The stored message could not be read."); }
+  const { projectsAwaitingInvite } = await import("./secondStage");
+  const who = String(actor || "operator").slice(0, 120);
+  const filed = await fileEmailOnProject(db, message, { project: mapProject(projectRow), confidence: 1, reason: `attached by ${who}`, numberTrack: null, solid: false }, {
+    sourceId: text(row.source_id) || null, sourceLabel: text(row.source_label), orgId: text(row.org_id), threaded: null,
+    awaitingInvite: projectsAwaitingInvite(db), resolvedBy: who,
+  });
+  return { match: filed.savedMatch, message: mapEmailUnmatchedMessage(db.get<Row>("SELECT * FROM email_unmatched_messages WHERE id = ?", [rowId])!) };
+}
+
+/** A person marks an unmatched message "not a job" (#474): it leaves the list and a re-read inbox
+ *  never brings it back. */
+export function dismissUnmatchedEmail(db: AppDb, rowId: string, orgFilter: string | null, actor: string): EmailUnmatchedMessage {
+  const row = unmatchedRowInScope(db, rowId, orgFilter);
+  if (text(row.status) !== "waiting") throw new HttpError(409, "This message is already settled.");
+  const ts = nowIso();
+  db.run("UPDATE email_unmatched_messages SET status = 'not_a_job', resolved_by = ?, resolved_at = ?, updated_at = ? WHERE id = ?",
+    [String(actor || "operator").slice(0, 120), ts, ts, rowId]);
+  return mapEmailUnmatchedMessage(db.get<Row>("SELECT * FROM email_unmatched_messages WHERE id = ?", [rowId])!);
 }
 
 /** THE ONE PREDICATE for "rows the mbox tracker reads" (#514). `email_tracking_sources` holds
@@ -5021,6 +6048,8 @@ export async function runEmailTracker(
     correctionsCreated: 0,
     skippedDuplicates: 0,
     unmatchedMessages: 0,
+    ambiguousMessages: 0,
+    retriedAttached: 0,
     sourceErrors: [],
     matches: [],
   };
@@ -5059,6 +6088,8 @@ export async function runEmailTracker(
         defaultState: text(source.default_state),
         defaultAhj: text(source.default_ahj),
         defaultUtility: text(source.default_utility),
+        // Mail from a host a knowledge row files at is a notice sender: unsorted, it goes to a person (#498).
+        knownSenderHosts: knowledgePortalHosts(db),
       });
       messageCount = classified.messages.length;
       result.messagesScanned += messageCount;
@@ -5087,7 +6118,8 @@ export async function runEmailTracker(
           }
           continue;
         }
-        if (db.get<Row>("SELECT id FROM email_project_matches WHERE source_signature IN (?, ?)", [message.sourceSignature, message.legacySourceSignature])) {
+        if (db.get<Row>("SELECT id FROM email_project_matches WHERE source_signature IN (?, ?)", [message.sourceSignature, message.legacySourceSignature])
+          || unmatchedMarkedNotAJob(db, message)) {
           result.skippedDuplicates += 1;
           continue;
         }
@@ -5097,11 +6129,21 @@ export async function runEmailTracker(
         const { filingEmailReplyProject } = await import("./filingEmail");
         const threaded = filingEmailReplyProject(db, message, { orgId: sourceOrgId, clientId: sourceClientId });
         const threadedRow = threaded ? db.get<ProjectRow>("SELECT * FROM projects WHERE id = ?", [threaded.projectId]) : undefined;
-        const match = threadedRow
-          ? { project: mapProject(threadedRow), confidence: 0.99, reason: `reply to our filing email (${threaded!.via === "message_id" ? "thread" : "Ref tag"})` }
-          : matchProjectForEmail(db, message, { orgId: sourceOrgId, clientId: sourceClientId });
+        const tie: { candidates: ProjectRecord[] } = { candidates: [] };
+        const match: EmailProjectPlacement | null = threadedRow
+          // A thread places by itself; it is never "solid" for #477 (no street line was read), so a
+          // threaded reply keeps no number.
+          ? { project: mapProject(threadedRow), confidence: 0.99, reason: `reply to our filing email (${threaded!.via === "message_id" ? "thread" : "Ref tag"})`, numberTrack: null, solid: false }
+          : matchProjectForEmail(db, message, { orgId: sourceOrgId, clientId: sourceClientId }, tie);
         if (!match) {
           result.unmatchedMessages += 1;
+          // #474: kept where a person can see it, attach it or mark it not a job — and tried again.
+          recordUnmatchedEmail(db, message, { orgId: sourceOrgId, clientId: sourceClientId, sourceId, sourceLabel, candidates: tie.candidates });
+          // TWO JOBS MATCHED EQUALLY (#475 / #476): attached to neither, shown on each for a person.
+          if (tie.candidates.length > 1) {
+            result.ambiguousMessages = (result.ambiguousMessages ?? 0) + 1;
+            noteAmbiguousEmail(db, message, tie.candidates);
+          }
           // A CORRECTION NOBODY CAN PLACE STILL REACHES THE TEAM (#522). It used to be a count and
           // nothing else. One alert per message (deduped by its signature — the inbox is re-read
           // every poll), to this source's org only, carrying no email text (rule 2).
@@ -5117,87 +6159,21 @@ export async function runEmailTracker(
           continue;
         }
 
-        // #28: an email placed on a job whose permit waits on its SECOND STAGE may be the agency's
-        // plan-upload invite. It is shown on that track (subject, sender, date; its link only when the
-        // host passes rule 5's predicate) — display only. An invite is not a reading of a filed
-        // application (nothing is filed yet and no tracking target exists), so the ordinary reading
-        // below is skipped for it: recorded with no target it would only raise a "needs a person's
-        // check" item in front of the upload. A correction notice is never taken as the invite, and
-        // an email the classifier read as a fee request keeps its fee reading as well as being shown
-        // (an invite often says the fee was received; a fee that IS due must still surface).
-        let secondStageInvite = false;
-        if (awaitingInvite.has(match.project.id) && !emailIsCorrectionNotice(message)) {
-          secondStageInvite = noteSecondStageInvite(db, match.project, {
-            subject: message.subject, from: message.from, text: message.rawSearchText,
-            occurredAt: message.record.occurredAt || message.date, signature: message.sourceSignature,
-          }, threadedRow ? threaded!.track : null).length > 0 && message.record.type !== "fee_request";
-        }
-
-        const before = getProjectDetail(db, match.project.id);
-        // THE EMAIL'S OWN TRACK picks the target (emailTrackTargetId) — never the project's newest.
-        // A threaded reply is about the track its filing email was for, whatever the classifier guessed.
-        const filing = emailTrackTargetId(db, match.project.id, threadedRow ? (threaded!.track === "nem" ? "nem" : "permit") : text(message.record.workflow));
-        const applicationNumber = extractTrackingNumber(message.rawSearchText, [/\b(?:application|app|record)\s*(?:number|#|no\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})/i]);
-        const permitNumber = extractTrackingNumber(message.rawSearchText, [/\bpermit\s*(?:number|#|no\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})/i]);
-        const updated = secondStageInvite ? before : await recordPermitStatusCheck(db, match.project.id, {
-          targetId: filing.targetId,
-          track: filing.track,
-          source: "email",
-          rawStatusText: emailStatusText(message),
-          applicationNumber,
-          permitNumber,
-          noticedAt: message.record.occurredAt || null,
-          // The agency's fee request reads as the track's fee due (#576), not a generic review.
-          feeRequested: message.record.type === "fee_request",
+        const filed = await fileEmailOnProject(db, message, match, {
+          sourceId, sourceLabel, orgId: sourceOrgId, threaded: threadedRow ? threaded : null, awaitingInvite,
         });
-        const statusCheck = secondStageInvite ? null : updated.permitStatusChecks[0] || null;
-        const beforeCorrectionIds = new Set(before.corrections.map((item) => item.id));
-        const newCorrection = updated.corrections.find((item) => !beforeCorrectionIds.has(item.id)) || null;
-        const matchId = id();
-        const ts = nowIso();
-        db.run(
-          `INSERT INTO email_project_matches
-            (id, project_id, source_id, source_signature, source_label, email_bucket, workflow, confidence,
-             match_reason, status_check_id, correction_id, subject, occurred_at, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            matchId,
-            match.project.id,
-            sourceId,
-            message.sourceSignature,
-            sourceLabel,
-            message.record.type,
-            message.record.workflow,
-            match.confidence,
-            match.reason,
-            statusCheck?.id || null,
-            newCorrection?.id || statusCheck?.correctionId || null,
-            message.subject.slice(0, 240),
-            message.record.occurredAt,
-            ts,
-          ],
-        );
-        const savedMatch = mapEmailProjectMatch(db.get<Row>("SELECT * FROM email_project_matches WHERE id = ?", [matchId])!);
-        result.matches.push(savedMatch);
+        result.matches.push(filed.savedMatch);
         result.projectMatches += 1;
-        result.statusChecksCreated += statusCheck ? 1 : 0;
-        const createdCorrection = Boolean(newCorrection || statusCheck?.correctionId);
-        result.correctionsCreated += createdCorrection ? 1 : 0;
+        result.statusChecksCreated += filed.statusCheck ? 1 : 0;
+        result.correctionsCreated += filed.correction ? 1 : 0;
         sourceMatched += 1;
-        addAuditLog(db, match.project.id, "system", "email tracker", "email.project_matched", {
-          sourceLabel,
-          bucket: message.record.type,
-          workflow: message.record.workflow,
-          // Where the reading was filed: the email's own track's target, or none (no target of
-          // that kind on this project, or a workflow naming no single track).
-          targetId: filing.targetId,
-          track: filing.track,
-          confidence: match.confidence,
-          reason: match.reason,
-          statusCheckId: statusCheck?.id || null,
-          correctionId: newCorrection?.id || statusCheck?.correctionId || null,
-        });
       }
+      // #474: mail that matched nothing earlier is tried again once a job of this org gained a record
+      // number or an address since — a live inbox batch is read once, so this is its only second look.
+      const retried = await retryUnmatchedEmails(db, sourceOrgId);
+      result.retriedAttached = (result.retriedAttached ?? 0) + retried.length;
+      result.matches.push(...retried);
+      result.projectMatches += retried.length;
       if (sourceId) {
         db.run(
           `UPDATE email_tracking_sources
@@ -5244,7 +6220,7 @@ export function runProjectWorkflow(db: AppDb, projectId: string): ProjectWorkflo
   const qcFails = detail.qcResults.filter((item) => item.qcStatus === "fail").length;
   const qcWarnings = detail.qcResults.filter((item) => item.qcStatus === "warning").length;
   const pendingReview = detail.humanReviewItems.filter(isCriticalReviewItem).length;
-  const reviewerBlockers = reviewerReport.findings.filter((item) => item.severity === "blocker").length;
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport).length;
   const reviewerWarnings = reviewerReport.findings.filter((item) => item.severity === "warning").length;
   const historicalMissing = historicalReport.checklist.filter((item) => item.status === "missing").length;
   const learnedHistoricalBlockers = historicalReport.checklist.filter((item) => {
@@ -5347,6 +6323,9 @@ export async function importKnowledgeFromMbox(
     skippedMessages: result.skippedMessages,
     duplicateMessages: result.duplicateMessages,
     llmReviewRecommended: result.llmReviewRecommended,
+    prefilteredOut: result.prefilteredOut,
+    outsideDateWindow: result.outsideDateWindow,
+    attachmentNoticesRead: result.attachmentNoticesRead,
     bucketCounts: result.bucketCounts,
   });
   return result;
@@ -5355,7 +6334,7 @@ export async function importKnowledgeFromMbox(
 // Stream a large local mbox file from disk (no full-file string load).
 export async function importKnowledgeFromMboxFile(
   db: AppDb,
-  input: { orgId: string; filePath: string; sourceLabel?: string; defaultState?: string; defaultAhj?: string; defaultUtility?: string },
+  input: { orgId: string; filePath: string; sourceLabel?: string; defaultState?: string; defaultAhj?: string; defaultUtility?: string } & MboxImportOptions,
 ): Promise<MboxKnowledgeImportResult> {
   const result = await importMboxKnowledgeFromFile(db, input);
   addAuditLog(db, null, "system", "mbox importer", "knowledge_base.mbox_imported", {
@@ -5366,6 +6345,9 @@ export async function importKnowledgeFromMboxFile(
     skippedMessages: result.skippedMessages,
     duplicateMessages: result.duplicateMessages,
     llmReviewRecommended: result.llmReviewRecommended,
+    prefilteredOut: result.prefilteredOut,
+    outsideDateWindow: result.outsideDateWindow,
+    attachmentNoticesRead: result.attachmentNoticesRead,
     bucketCounts: result.bucketCounts,
   });
   return result;
@@ -5426,7 +6408,7 @@ function assembleApplicationDocumentPackage(db: AppDb, projectId: string) {
   const detail = getProjectDetail(db, projectId);
   const client = detail.project.clientId ? (() => { try { return getClient(db, detail.project.clientId!); } catch { return null; } })() : null;
   // Each issuing-agency line's status from the inventory the fill and the gate read (agency-apps-close MF3).
-  const pkg = buildApplicationDocumentPackage(detail.project, client, { agencyStatus: agencyListStatusResolver(db, detail.project) });
+  const pkg = buildApplicationDocumentPackage(detail.project, client, { agencyStatus: agencyListStatusResolver(db, detail.project), ...packageDocumentInputs(db, detail.project) });
 
   // A MISSING DOCUMENT IS NOT A MISSING FIELD, AND THE PACKET SCREEN SAID IT WAS.
   //
@@ -5462,7 +6444,9 @@ function assembleApplicationDocumentPackage(db: AppDb, projectId: string) {
     const row = (d: DocPresence) => ({ docType: d.docType, label: d.label, lane: d.lane, why: d.why, ...(d.verifiedList ? { verifiedList: d.verifiedList } : {}) });
     // Nothing known about this AHJ's applications: the packet says so instead of an all-clear.
     if (inventory.applicationSetUnknown) pkg.applicationSetUnknown = inventory.applicationSetUnknown;
-    pkg.missingDocuments = gateDocs.owed.map(row);
+    // A form Keelix fills that Stage cannot produce yet is still missing here (#510 S1 moved it off
+    // the operator's owed list, not off the package).
+    pkg.missingDocuments = [...gateDocs.owed, ...gateDocs.keelixForms].map(row);
     pkg.filledAtStagingDocuments = gateDocs.filledAtStaging.map(row);
     pkg.acquiredAtStagingDocuments = gateDocs.acquiredAtStaging.map((d) => ({
       ...row(d),
@@ -5554,7 +6538,8 @@ const REVIEWER_GATE_RECORDABLE_STATUSES = new Set(["qc_passed", "ready_to_stage"
 function recordReviewerGateVerdict(db: AppDb, projectId: string, report: ReviewerReport): void {
   const row = db.get<Row>("SELECT status, stage_detail FROM projects WHERE id = ?", [projectId]);
   if (!row || !REVIEWER_GATE_RECORDABLE_STATUSES.has(text(row.status))) return;
-  const clean = !report.findings.some((finding) => finding.severity === "blocker");
+  // A report that reviewed nothing (no plan set on file, #484) has no blockers and is NOT clean.
+  const clean = reviewerBlockerFindings(report).length === 0;
   const stored = text(row.stage_detail);
   const next: StageDetail = clean ? "reviewer_gate_approved" : "";
   if (!clean && stored !== "reviewer_gate_approved") return; // nothing of ours to retract
@@ -5568,10 +6553,13 @@ export function getReviewerReport(db: AppDb, projectId: string): ReviewerReport 
   // shows, so a plain GET no longer overwrites a vision-cleared verdict with the text-only one.
   const report = reviewerGateReportFor(db, detail.project);
   addAuditLog(db, projectId, "system", "ahj reviewer gate", "reviewer_report.generated", {
+    planSetDocumentId: report.planSet?.documentId ?? null,
     blockerCount: report.findings.filter((item) => item.severity === "blocker").length,
     warningCount: report.findings.filter((item) => item.severity === "warning").length,
     installerCalloutCount: report.installerCallouts.length,
     matchedProfile: report.matchedProcessProfile ? `${report.matchedProcessProfile.state}:${report.matchedProcessProfile.ahj}` : null,
+    // #484: a row for a report that reviewed nothing says so; its zero counts are not a clean review.
+    ...(report.notReviewed ? { notReviewed: report.notReviewed.reason } : {}),
   });
   recordReviewerGateVerdict(db, projectId, report);
   return report;
@@ -5643,6 +6631,7 @@ export async function rejudgeReviewerGatesAfterLookup(
       const report = reviewerGateReportFor(db, detail.project);
       addAuditLog(db, projectId, "system", "ahj reviewer gate", "reviewer_report.generated", {
         trigger,
+        planSetDocumentId: report.planSet?.documentId ?? null,
         blockerCount: report.findings.filter((item) => item.severity === "blocker").length,
         warningCount: report.findings.filter((item) => item.severity === "warning").length,
         installerCalloutCount: report.installerCallouts.length,
@@ -5681,6 +6670,7 @@ export async function rejudgeReviewerGateForProject(db: AppDb, projectId: string
   const report = reviewerGateReportFor(db, detail.project);
   addAuditLog(db, projectId, "system", "ahj reviewer gate", "reviewer_report.generated", {
     trigger,
+    planSetDocumentId: report.planSet?.documentId ?? null,
     blockerCount: report.findings.filter((item) => item.severity === "blocker").length,
     warningCount: report.findings.filter((item) => item.severity === "warning").length,
     installerCalloutCount: report.installerCallouts.length,
@@ -5834,6 +6824,26 @@ function correctionFromReading(readText: string, isPortalPage: boolean): { corre
   return { correctionText: reading.method === "items" ? reading.text : readText, sourceText: readText };
 }
 
+/** The rejection reason a correction's own words suggest (rejectionReasons.ts), recorded as by
+ *  "keywords"; none named = "" (a person can set one). Columns rejection_reason, rejection_reason_by. */
+function suggestedReason(correctionText: string, track: string | null | undefined): [string, string] {
+  const reason = suggestRejectionReason(correctionText, sideForTrack(track));
+  return [reason, reason ? "keywords" : ""];
+}
+
+/** A person sets (or clears, with "") a correction's rejection reason. Refuses an id the catalogue does
+ *  not know. Audited with who set it. */
+export function setCorrectionRejectionReason(db: AppDb, correctionId: string, reason: string, actor: string): CorrectionRecord {
+  const id = String(reason ?? "").trim();
+  if (id && !rejectionReasonById(id)) throw new HttpError(400, "Unknown rejection reason.");
+  const row = db.get<Row>("SELECT * FROM corrections WHERE id = ?", [correctionId]);
+  if (!row) throw new HttpError(404, "Correction not found.");
+  const who = String(actor ?? "").trim() || "a person";
+  db.run("UPDATE corrections SET rejection_reason = ?, rejection_reason_by = ? WHERE id = ?", [id, id ? who : "", correctionId]);
+  addAuditLog(db, text(row.project_id), "human", who, "correction.rejection_reason_set", { correctionId, from: text(row.rejection_reason), to: id });
+  return mapCorrection(db.get<Row>("SELECT * FROM corrections WHERE id = ?", [correctionId])!);
+}
+
 export function addManualCorrection(
   db: AppDb,
   projectId: string,
@@ -5858,8 +6868,8 @@ export function addManualCorrection(
       `INSERT INTO corrections (
         id, project_id, source, correction_text, source_text, correction_bucket, root_cause, required_action,
         assigned_to, draft_response, human_approved, resubmitted, new_rule_recommended, created_at, closed_at,
-        track, submission_id, notice_id, noticed_at, sla_days, due_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        track, submission_id, notice_id, noticed_at, sla_days, due_at, rejection_reason, rejection_reason_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         correctionId,
         projectId,
@@ -5877,6 +6887,7 @@ export function addManualCorrection(
         ts,
         null,
         stamp.track, stamp.submissionId, stamp.noticeId, stamp.noticedAt, stamp.slaDays, stamp.dueAt,
+        ...suggestedReason(correctionText, stamp.track),
       ],
     );
 
@@ -6615,7 +7626,13 @@ export async function reopenCorrectionOnPortal(
   const clientId = detail.project.clientId ?? "";
   const profileBase = portalProfilesDir();
   const portalType = scopeType === "utility" ? "utility" : "AHJ";
+  // THE SAME DOOR AS THE STAGE (#375): one directory per portal (host, or host + tenant), under the
+  // track's scope — so a stage window and a reopen window on one portal are one profile, and the
+  // prior-window rule (portal-bot beginPortalSession) keeps either from taking the other over.
   const userDataDir = portalProfileDir(profileBase, clientId || null, portalType, portalUrl);
+  const reopenProfileRekeyed = enterPortalProfile(db, projectId, userDataDir,
+    [legacyPortalProfileDir(profileBase, clientId || null, portalType, portalUrl)],
+    { door: "correction_reopen", scope: portalType, portalUrl, track: reopenFiling ?? null });
   const credential = clientId
     ? (getDecryptedCredential(db, clientId, portalType)
         ?? getDecryptedCredentialByUrl(db, clientId, portalUrl)
@@ -6658,7 +7675,8 @@ export async function reopenCorrectionOnPortal(
   const pauseReason = typeof result.pauseReason === "string" && result.pauseReason ? result.pauseReason : null;
   const ok = result.ok === true;
   const needsHuman = result.needsHuman === true;
-  const message = String(result.message ?? "");
+  // A portal that got a fresh profile on this run (#375) says it signs in again once.
+  const message = String(result.message ?? "") + (reopenProfileRekeyed ? PROFILE_REKEYED_NOTE : "");
   const offeredForms = Array.isArray(result.offeredForms) ? (result.offeredForms as unknown[]).map((f) => String(f)) : [];
   const driftWarnings = Array.isArray(result.driftWarnings) ? (result.driftWarnings as unknown[]).map((w) => String(w)).slice(0, 20) : [];
   const runId = id();
@@ -6672,7 +7690,7 @@ export async function reopenCorrectionOnPortal(
        human_action_required, screenshots_path, logs_path, result_json, pause_reason, permit_type)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [runId, projectId, null, "correction_reopen", runStatus, ts, nowIso(), ok ? "" : message.slice(0, 500), 1, "", "",
-      asJson({ ...result, correctionId, targetId: text(target.id), actor: "RecipeAdapter (correction reopen)" }),
+      asJson({ ...result, ...(reopenProfileRekeyed ? { message, profileRekeyed: true } : {}), correctionId, targetId: text(target.id), actor: "RecipeAdapter (correction reopen)" }),
       pauseReason, text(target.permit_type) || (targetType === "nem" ? "nem" : "permit")],
   );
   addAuditLog(db, projectId, "portal_bot", "correction reopen", ok ? "correction.reopened_on_portal" : pauseReason ? "correction.reopen_paused" : "correction.reopen_stopped", {
@@ -7020,7 +8038,11 @@ export async function recordPermitStatusCheck(
   // guessed into the utility's queue.
   const track: TrackKind | null = target ? trackKind(text(target.target_type), text(target.permit_type)) : (input.track ?? null);
   // WHAT THE TEXT SAYS — the classifier's verdict on the words. Not yet what gets written.
-  const read = classifyPermitStatusText(rawStatusText, track ?? "permit");
+  // THE JOB'S UTILITY'S OWN WORD on what a portal stage means (utilityStageMeanings.ts): a person
+  // recorded that, at this utility, a stage the platform vocabulary reads as "waiting" is the
+  // approval. Only a utility reading asks; the drift check below re-reads with the same context.
+  const readingContext = track === "nem" ? statusReadingContextFor(db, projectId) : undefined;
+  const read = classifyPermitStatusText(rawStatusText, track ?? "permit", readingContext);
   // Previous outcome/label BEFORE this check updates the target — the client is notified only
   // when the outcome actually CHANGES (never re-sent on every poll of a settled status), and the
   // same pair decides whether this check is a row at all. Both must be read here, above the
@@ -7104,7 +8126,7 @@ export async function recordPermitStatusCheck(
     )
     : null;
   const baselineStale = newestRow
-    ? classificationDrift({ outcome: text(newestRow.outcome), statusLabel: text(newestRow.status_label), rawStatusText: text(newestRow.raw_status_text) }, track ?? "permit").stale
+    ? classificationDrift({ outcome: text(newestRow.outcome), statusLabel: text(newestRow.status_label), rawStatusText: text(newestRow.raw_status_text) }, track ?? "permit", readingContext).stale
     : false;
   const recordCheck = shouldRecordStatusCheck(
     target ? { outcome: previousOutcome, statusLabel: previousStatusLabel, stale: baselineStale } : null,
@@ -7300,7 +8322,7 @@ export async function recordPermitStatusCheck(
     );
     // Turnaround is a MILESTONE, not a look: at most one sample per (project, track, milestone),
     // measured from that track's own submitted_at. See timelineSamples.ts.
-    recordTimelineSample(db, detail.project, target, { outcome: classification.outcome, createdAt: ts });
+    recordTimelineSample(db, detail.project, target, { outcome: classification.outcome, createdAt: ts, source, noticedAt });
   });
 
   // CLIENT UPDATE — after the transaction committed. Fire-and-forget: sends (or drafts,
@@ -7387,12 +8409,17 @@ function sameNoticeAsPolledCorrection(db: AppDb, targetId: string, emailAt: stri
  *  reschedules — a skip that left next_check_at alone kept an unreadable target permanently due
  *  and re-attempted on every sweep — and audits why. Nothing else on the target moves. The reason
  *  is scrubbed HERE, where it is recorded (rule 2, #173: the card shows it to staff), and the
- *  scrubbed words are returned for the caller's own reply. */
+ *  scrubbed words are returned for the caller's own reply.
+ *
+ *  last_checked_at is NOT advanced (process review 2026-12-01). It is what both public pages print
+ *  as "last checked <date>", and a check that read nothing is not a check of the status: the client
+ *  saw "last checked today" beside a status we had just failed to read. It now moves only when a
+ *  status is actually read (recordPermitStatusCheck's own UPDATE); the attempt is the audit row
+ *  below, which clientPortal reads to say the status is being confirmed. */
 function rescheduleUnreadTarget(db: AppDb, projectId: string, target: Row, track: TrackKind | null, rawWhy: string, ts: string): string {
   const why = scrubUnreadableReason(rawWhy, projectSecretValuesById(db, projectId)) || "no reason was recorded";
   const days = effectiveCheckDays(target.check_frequency_days, text(target.latest_outcome));
-  db.run("UPDATE permit_check_targets SET last_checked_at = ?, next_check_at = ?, updated_at = ? WHERE id = ?", [
-    ts,
+  db.run("UPDATE permit_check_targets SET next_check_at = ?, updated_at = ? WHERE id = ?", [
     nextCheckIso(days, new Date(ts), text(target.id)),
     ts,
     text(target.id),
@@ -7476,8 +8503,8 @@ function insertMonitorCorrection(
     `INSERT INTO corrections (
       id, project_id, source, correction_text, source_text, correction_bucket, root_cause, required_action,
       assigned_to, draft_response, human_approved, resubmitted, new_rule_recommended, created_at, closed_at,
-      track, submission_id, notice_id, noticed_at, sla_days, due_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      track, submission_id, notice_id, noticed_at, sla_days, due_at, rejection_reason, rejection_reason_by
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       correctionId,
       project.id,
@@ -7495,6 +8522,7 @@ function insertMonitorCorrection(
       ts,
       null,
       stamp.track, stamp.submissionId, stamp.noticeId, stamp.noticedAt, stamp.slaDays, stamp.dueAt,
+        ...suggestedReason(correctionText, stamp.track),
     ],
   );
 
@@ -8301,6 +9329,8 @@ async function checkPermitTargets(
         // verify and submit in. A status read never shares a profile with a window a person uses.
         const recipePortalType = scopeType === "utility" ? "utility" : "AHJ";
         const userDataDir = portalProfileDir(profileBase, clientId ?? null, "status-read", recipe.portalUrl);
+        enterPortalProfile(db, projectId, userDataDir, [legacyPortalProfileDir(profileBase, clientId ?? null, "status-read", recipe.portalUrl)],
+          { door: "status_read", scope: "status-read", portalUrl: recipe.portalUrl });
         const credential = clientId
           ? (getDecryptedCredential(db, clientId, recipePortalType)
               ?? getDecryptedCredentialByUrl(db, clientId, recipe.portalUrl)
@@ -8358,6 +9388,10 @@ async function checkPermitTargets(
       // A profile of its own (#517): with no portal URL this was <client>/<type> — staging's own
       // profile (prepareSubmission), whose left-open review window checkStatusWithAdapter closes.
       const userDataDir = portalProfileDir(profileBase, clientId ?? null, "status-read", safeTargetPortalUrl);
+      if (safeTargetPortalUrl) {
+        enterPortalProfile(db, projectId, userDataDir, [legacyPortalProfileDir(profileBase, clientId ?? null, "status-read", safeTargetPortalUrl)],
+          { door: "status_read", scope: "status-read", portalUrl: safeTargetPortalUrl });
+      }
       const credential = clientId
         ? (getDecryptedCredential(db, clientId, portalType)
             ?? (safeTargetPortalUrl ? getDecryptedCredentialByUrl(db, clientId, safeTargetPortalUrl) : null)
@@ -8475,6 +9509,9 @@ async function checkPermitTargets(
         portalRead = true;
         signedInRan = true;
         const linkHost = portalHostOf(linkUrl);
+        const linkReadDir = portalProfileDir(profileBase, clientId, "status-read", linkUrl);
+        enterPortalProfile(db, projectId, linkReadDir, [legacyPortalProfileDir(profileBase, clientId, "status-read", linkUrl)],
+          { door: "status_read", scope: "status-read", portalUrl: linkUrl });
         let signInPage = "";
         let withheld = "";
         let held: "login_refused" | "login_sends_code" | null = null;
@@ -8500,7 +9537,7 @@ async function checkPermitTargets(
             return getDecryptedCredentialByUrl(db, clientId, signInPageUrl);
           },
           headless: true,
-          userDataDir: portalProfileDir(profileBase, clientId, "status-read", linkUrl),
+          userDataDir: linkReadDir,
         })).catch((err) => ({ text: null, reason: err instanceof HostPausedError ? err.message : `the signed-in record read failed: ${err instanceof Error ? err.message.slice(0, 160) : String(err)}`, signedIn: false, loginRefused: false }));
         // LOGIN HEALTH, the learn's own bookkeeping (recordLoginOutcome): a login the portal accepted
         // clears a stale mark, one it refused sets it — so neither the next check nor the next stage
@@ -8763,14 +9800,21 @@ export function createRunApproval(
   const released = hasStandingOverride(db, input.projectId)
     ? withoutCodeResearch(() => releasedOverrides(reviewerGateReportFor(db, getProjectDetail(db, input.projectId).project)))
     : [];
+  // WHAT THE CHECK POLICY WAS LOWERING AT THIS CLICK (#510 S2, design 2b): the rule blockers the policy
+  // read as warnings when the approver looked. A run whose gate lowers a blocker NOT on this list stops at
+  // review (prepareSubmission: policyLoweredSinceApproval). No model call, no code research.
+  let policyLowered: Array<{ findingId: string; fingerprint: string }> = [];
+  try {
+    policyLowered = withoutCodeResearch(() => policyLoweredKeys(reviewerGateReportFor(db, getProjectDetail(db, input.projectId).project)));
+  } catch { policyLowered = []; }
   const now = Date.now();
   const expiresAt = new Date(now + RUN_APPROVAL_TTL_MS).toISOString();
   const acknowledgements = input.acknowledgements ?? null;
   db.run(
-    `INSERT INTO portal_run_approvals (id, project_id, track, approver, approver_user_id, created_at, expires_at, acknowledgements_json, released_overrides_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO portal_run_approvals (id, project_id, track, approver, approver_user_id, created_at, expires_at, acknowledgements_json, released_overrides_json, policy_lowered_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [approvalId, input.projectId, input.track || "permit", approver, input.approverUserId ?? null, new Date(now).toISOString(), expiresAt,
-      acknowledgements ? JSON.stringify(acknowledgements) : "", JSON.stringify(released)],
+      acknowledgements ? JSON.stringify(acknowledgements) : "", JSON.stringify(released), JSON.stringify(policyLowered)],
   );
   addAuditLog(db, input.projectId, "human", approver, "portal.final_submit_approved", {
     approvalId, track: input.track || "permit", expiresAt,
@@ -8787,7 +9831,33 @@ export function createRunApproval(
  * a trackless stage: every item.
  */
 export function requiredAcknowledgementItems(db: AppDb, project: ProjectRecord, track: SubmittalTrackType | null): ApprovalSheetOpenItem[] {
-  return acknowledgementItems(reviewerGateReportFor(db, project).findings, unverifiedFormMappings(db, project), track);
+  const report = reviewerGateReportFor(db, project);
+  return [
+    ...acknowledgementItems(report.findings, unverifiedFormMappings(db, project), track),
+    // #510 S2: the learned historical causes the check policy lowered (each a blocker before S2).
+    ...loweredLearnedCauseItems(db, project.id, track),
+    // #510 S1: the form-input to-dos to confirm (one tick each, bound to the value shown).
+    ...todoItems(report.todos ?? [], track).filter((i) => i.needsAcknowledgement),
+  ];
+}
+
+/**
+ * #510 S2 (design 2b): THE LEARNED HISTORICAL CAUSES THE CHECK POLICY LOWERED on this filing — a missing
+ * checklist item of a cause the keywords made a blocker (learnedSeverity) and its cause's row now warns,
+ * whose hold scope holds this track. Before S2 each refused staging (the gate's learnedHistoricalMissing
+ * test); now each is an item a named person ticks before Approve & auto-submit (the approve route, the
+ * sheet and the run read this one list).
+ */
+export function loweredLearnedCauseItems(db: AppDb, projectId: string, track: SubmittalTrackType | null): ApprovalSheetOpenItem[] {
+  const report = buildHistoricalFailureReport(db, projectId, null);
+  const out: ApprovalSheetOpenItem[] = [];
+  for (const item of report.checklist) {
+    const cause = report.topRejectionCauses.find((c) => c.signature === item.sourceCauseSignature);
+    if (item.status !== "missing" || !cause || cause.count <= 0 || cause.learnedSeverity !== "blocker" || cause.severity === "blocker") continue;
+    if (!scopeHoldsTrack(historicalBlockerScope(report, item), track)) continue;
+    out.push(learnedCauseItem({ itemId: item.id, signature: cause.signature, title: item.title, why: item.why, action: item.action, rootCause: cause.rootCause }));
+  }
+  return out;
 }
 
 /**
@@ -8801,7 +9871,12 @@ export function approvalAcknowledgementRefusals(
 ): { problems: string[]; acknowledgements: ApprovalAcknowledgements | null } {
   const required = requiredAcknowledgementItems(db, project, track);
   const given = raw == null ? null : readAcknowledgements(raw);
-  const problems = acknowledgementProblems(required, given, planSetBinding(db, project.id));
+  const problems = [
+    // #510 S1: a form input still not on file is refused before any tick is read: no tick confirms it.
+    // #580: so is a form Keelix fills that Stage cannot produce now (its own wording, missingTodoProblem).
+    ...todoItems(reviewerGateReportFor(db, project).todos ?? [], track).filter((i) => i.missing).map(missingTodoProblem),
+    ...acknowledgementProblems(required, given, planSetBinding(db, project.id)),
+  ];
   // Record only what was asked and matched: the plan set the server holds and the items it needs.
   const wanted = new Set(required.map((i) => `${i.id}\u0000${i.contentHash}`));
   const acknowledgements = given
@@ -8823,11 +9898,11 @@ export function approvalAcknowledgementRefusals(
  * The id alone is not the check: the row must still be this project's, this track's, unconsumed
  * and unexpired.
  */
-function claimRunApproval(db: AppDb, projectId: string, track: string, approvalId: string | null | undefined): { id: string; approver: string; createdAt: string; acknowledgements: ApprovalAcknowledgements | null; releasedOverrides: ReleasedOverride[] } | null {
+function claimRunApproval(db: AppDb, projectId: string, track: string, approvalId: string | null | undefined): { id: string; approver: string; createdAt: string; acknowledgements: ApprovalAcknowledgements | null; releasedOverrides: ReleasedOverride[]; policyLowered: Array<{ findingId: string; fingerprint: string }> } | null {
   const wanted = String(approvalId ?? "").trim();
   if (!wanted) return null;
   const row = db.get<Row>(
-    `SELECT id, approver, created_at, acknowledgements_json, released_overrides_json FROM portal_run_approvals
+    `SELECT id, approver, created_at, acknowledgements_json, released_overrides_json, policy_lowered_json FROM portal_run_approvals
       WHERE id = ? AND project_id = ? AND track = ? AND consumed_at IS NULL AND expires_at > ?`,
     [wanted, projectId, track || "permit", nowIso()],
   );
@@ -8839,7 +9914,39 @@ function claimRunApproval(db: AppDb, projectId: string, track: string, approvalI
     id: text(row.id), approver: text(row.approver), createdAt: text(row.created_at),
     acknowledgements: acks ? readAcknowledgements(parseJson<unknown>(acks, null)) : null,
     releasedOverrides: parseReleasedOverrides(row.released_overrides_json),
+    policyLowered: parsePolicyLowered(row.policy_lowered_json),
   };
+}
+
+/** #510 S2: the blockers the check policy is lowering on this gate report, as {findingId, fingerprint}. */
+function policyLoweredKeys(report: ReviewerReport): Array<{ findingId: string; fingerprint: string }> {
+  return policyLoweredBlockers(report.findings).map((f) => ({ findingId: f.id, fingerprint: findingFingerprint(f) }));
+}
+
+/** The approval's recorded list, read defensively: anything unreadable is an empty list (nothing was
+ *  lowered then), so every blocker the policy lowers now stops the run — the safe direction. */
+function parsePolicyLowered(raw: unknown): Array<{ findingId: string; fingerprint: string }> {
+  const list = parseJson<unknown>(text(raw), []);
+  return Array.isArray(list)
+    ? list.filter((x): x is { findingId: string; fingerprint: string } => !!x && typeof x === "object" && typeof (x as { findingId?: unknown }).findingId === "string" && typeof (x as { fingerprint?: unknown }).fingerprint === "string")
+    : [];
+}
+
+/**
+ * #510 S2, DESIGN 2b — A HOLD THE POLICY LOWERED AFTER THE APPROVAL STOPS THE RUN (tightening only).
+ * The approver saw the gate as the policy decided it at the click. A per-agency row added since, a new
+ * table version on deploy, or an edition's tier or date changing can turn a rule's blocker into a
+ * warning AFTER the click: the approver saw that one as a hold. Each blocker the policy lowers now that
+ * the approval did not record as lowered (same finding, same content) is named, and the run stops at
+ * review. Only ever adds a refusal line; the pinned final-submit gate is unchanged (it reads the list
+ * through its existing unacknowledgedSinceApproval input).
+ */
+export function policyLoweredSinceApproval(report: ReviewerReport, recorded: Array<{ findingId: string; fingerprint: string }>, track: SubmittalTrackType | null): string[] {
+  const then = new Set(recorded.map((r) => `${r.findingId}\u0000${r.fingerprint}`));
+  return policyLoweredBlockers(report.findings)
+    .filter((f) => scopeHoldsTrack(findingHoldScope(f), track))
+    .filter((f) => !then.has(`${f.id}\u0000${findingFingerprint(f)}`))
+    .map((f) => `the check policy lowered ${f.id} after the approval (${f.policy?.reason ?? "policy changed"}) — the approver saw it as a blocker; approve again to file`);
 }
 
 /** The approval id the RUNNING prepare_submission job for this project carries in its payload —
@@ -9100,15 +10207,36 @@ export { selectAdapterActor, selectStagingActor, seedOutcomeToStageResult, resol
  * with no bill on file and nothing else missing, the NEM application is WAITING on it (qc.ts
  * WAITING_ON_BILL_ISSUE_TYPE) — said as the wait, not as a record someone forgot to complete.
  */
-export function portalFieldRefusal(missing: string[], billOnFile: boolean): { message: string; waitingOnBill: boolean } {
+export function portalFieldRefusal(missing: string[], billOnFile: boolean, opts: { trackless?: boolean } = {}): { message: string; waitingOnBill: boolean } {
   const billFields = missing.filter((f) => /account number|meter number/i.test(f));
   const waitingOnBill = billFields.length > 0 && billFields.length === missing.length && !billOnFile;
   return {
     waitingOnBill,
-    message: waitingOnBill
+    message: waitingOnBill && opts.trackless
+      // A stage with NO track is held by every open item (gateScope: a null track is held by
+      // everything), the utility's own fields among them — so this refusal never says the permit is
+      // not held; it names the per-track stage that is not.
+      ? `Staging with no track is held by everything still open, including the customer's utility bill — the ${billFields.map((f) => f.toLowerCase()).join(" and ")} are read from it for the interconnection (NEM) application. Upload the bill or send an intake request, or stage a permit track by name: no permit track is held by the bill.`
+      : waitingOnBill
       ? `Interconnection (NEM) staging is waiting on the customer's utility bill — the ${billFields.map((f) => f.toLowerCase()).join(" and ")} are read from it. Upload the bill or send an intake request; the permit side is not held by this.`
       : `Submission staging blocked: required portal field(s) missing — ${missing.join("; ")}. Complete the project record before staging.`,
   };
+}
+
+/**
+ * THE BILL FIELDS THAT ARE WAITING ON THE CUSTOMER'S BILL (#511) — the one answer the submit gate's
+ * single-project-record check (a blocker holding the NEM filing only) and prepareSubmission's NEM /
+ * trackless refusal both read, through billFields.billFieldStanding (the predicate QC and the reviewer
+ * use). Empty when a bill or meter photo is on file (a missing value is then an ordinary missing field).
+ */
+export function billWaitFields(db: AppDb, project: Pick<ProjectRecord, "id" | "accountNumber" | "meterNumber">): Array<{ field: "accountNumber" | "meterNumber"; gateLabel: string; portalLabel: string }> {
+  const fields = [
+    { field: "accountNumber" as const, gateLabel: "Account", portalLabel: "Utility account number" },
+    { field: "meterNumber" as const, gateLabel: "Meter", portalLabel: "Meter number" },
+  ];
+  if (fields.every((f) => hasValue(project[f.field]))) return [];
+  const billOnFile = customerBillOnFile(db, project.id);
+  return fields.filter((f) => billFieldStanding({ value: project[f.field], billOnFile }).state === "waiting_on_bill");
 }
 
 function validatePortalFields(
@@ -10030,15 +11158,25 @@ export async function prepareSubmission(
   // items still do.
   // The SAME predicate the submit gate reads (isCriticalReviewItem) — two answers to "does this
   // pending item hold staging?" let the gate go green while this 409 still refused.
-  const pendingCount = detail.humanReviewItems.filter(isCriticalReviewItem).length;
+  // #510 S1: a pending critical item holds the filing its field belongs to (criticalFieldHoldScope, the
+  // scope the gate's qc-human-review check names); a trackless stage is held by every one.
+  const pendingCount = detail.humanReviewItems.filter((item) => isCriticalReviewItem(item)
+    && scopeHoldsTrack(criticalFieldHoldScope(item.fieldName), track ?? null)).length;
+  // #510 S1, THE `plan-set-absent` OUTSIDE ROW: no plan document uploaded at all = nothing to review, on
+  // every track in every state. An uploaded set that could not be read is a staff to-do, never this.
+  if (!planDocumentUploaded(db, projectId)) {
+    throw new HttpError(409, "Submission staging blocked: no plan set is uploaded to this project — there is nothing to review or file. Upload the plan set (Documents), then stage.", {
+      planSetAbsent: true, track: track ?? "permit",
+    });
+  }
   // The same severities the gate shows (reviewerGateReportFor, #214): a finding a cached vision verdict
   // relaxed no longer refuses staging while the gate reads it green.
   const reviewerReport = reviewerGateReportFor(db, detail.project);
   // ONLY THE FINDINGS THAT HOLD THIS FILING (gateScope — the answer the gate, Stage and Approve
   // read): a structural conflict does not refuse the utility's application or the separate
   // electrical permit. A trackless stage (null) is held by every finding.
-  const reviewerBlockers = reviewerReport.findings.filter((finding) => finding.severity === "blocker"
-    && scopeHoldsTrack(findingHoldScope(finding), track ?? null));
+  const reviewerBlockers = reviewerBlockerFindings(reviewerReport)
+    .filter((finding) => scopeHoldsTrack(findingHoldScope(finding), track ?? null));
   // The blockers that hold this filing only because a cached vision verdict relaxed them.
   const visionRelaxed = visionRelaxedBlockers(reviewerReport).filter((finding) => scopeHoldsTrack(findingHoldScope(finding), track ?? null));
   // The blockers that hold this filing only because a named person overrode them (#640).
@@ -10058,6 +11196,40 @@ export async function prepareSubmission(
       historicalMissingCount: learnedHistoricalMissing.length,
       historicalMissing: learnedHistoricalMissing.slice(0, 8).map((item) => item.title),
     });
+  }
+  // THE UTILITY'S OWN FIELDS STILL HOLD THE UTILITY FILING WHILE THEY WAIT ON THE BILL (#511). With no
+  // bill or meter photo on file, a missing account / meter number is a note on the reviewer report
+  // (billFields.billFieldStanding), no longer a blocker — so it no longer refuses through the reviewer
+  // gate above. The filing that asks for it (the NEM track, or a trackless stage, which every finding
+  // used to hold) is refused here instead, BEFORE the email door below, in the portal field gate's
+  // own words. The permit tracks are not held, exactly as before (gateScope: account / meter -> nem).
+  // A trackless stage stays held (a null track is held by everything) and is told so in words that
+  // never claim the permit is not held: it names the per-track stage that is not.
+  // The same answer the gate's single-project-record check gives (billWaitFields).
+  if (track === "nem" || !track) {
+    const waiting = billWaitFields(db, detail.project).map((w) => w.portalLabel);
+    if (waiting.length) {
+      const refusal = portalFieldRefusal(waiting, false, { trackless: !track });
+      throw new HttpError(409, refusal.message, { missingPortalFields: waiting, ...(refusal.waitingOnBill ? { waitingOnBill: true } : {}) });
+    }
+  }
+  // #510 S1: THE FORM-INPUT PRECONDITION. Keelix's own data gaps no longer fail QC or hold the gate;
+  // the input is held where it is used: the Stage of a filing whose application form needs a value
+  // that is not on file refuses here, naming each one (the gate report's to-dos, policy `neededBy`,
+  // scoped by the one predicate). In the recipe-input refusal's shape (#445 missingRecipeInputs):
+  // labels and field names only, never a value (rule 2). The permit side is never held by the
+  // utility's own fields, and the utility filing never by an AHJ-only one.
+  {
+    const formInputs = missingFormInputs(reviewerReport.todos ?? [], (scope) => scopeHoldsTrack(scope, track ?? null));
+    if (formInputs.length) {
+      const labels = formInputs.map((t) => t.title.replace(/: not on file — enter it$/, ""));
+      throw new HttpError(409,
+        `Submission staging blocked: this filing's application form needs ${labels.length === 1 ? "a value" : "values"} that ${labels.length === 1 ? "is" : "are"} not on file — ${labels.join("; ")}. Enter ${labels.length === 1 ? "it" : "them"} on the project (Manual entry or the Human Review queue), then stage.`,
+        {
+          formInputsMissing: true, track: track ?? "permit",
+          missingRecipeInputs: formInputs.map((t, i) => ({ kind: "field", key: t.field ?? t.id, label: labels[i], fieldName: t.field ?? null, where: "project", secret: t.field ? isSecretField(t.field) : false })),
+        });
+    }
   }
   // THE APPROVER SAW THE GATE AS IT WAS AT THE CLICK (#226). A stage_step running beside this job can
   // cache a verdict after the Approve & auto-submit click. Read the gate again with only the verdicts
@@ -10112,10 +11284,26 @@ export async function prepareSubmission(
   // stop at review (automaticSubmitRefusals / the email door). Only a claimed approval pays for it.
   const unacknowledgedSinceApproval = claimedApproval
     ? acknowledgementProblems(
-      acknowledgementItems(reviewerReport.findings, unverifiedFormMappings(db, detail.project), track ?? null),
+      [
+        ...acknowledgementItems(reviewerReport.findings, unverifiedFormMappings(db, detail.project), track ?? null),
+        // #510 S2: the learned causes the check policy lowered (a staging refusal before S2).
+        ...loweredLearnedCauseItems(db, projectId, track ?? null),
+      ],
       claimedApproval.acknowledgements, planSetBinding(db, projectId),
     )
     : [];
+  // #510 S1: THE STAFF TO-DOS THIS FILING'S FORM NEEDS, against what the approval ticked: a form input
+  // still missing (never confirmable by a tick), or one to confirm that the approver did not tick with
+  // the value shown now (#421: Approve ticks nothing by itself). Either makes the run stop at review
+  // through automaticSubmitRefusals' EXISTING `unacknowledgedSinceApproval` input (the email door reads
+  // the same list), so the pinned final-submit gate (recipeShapeGatePin) is unchanged: this only adds
+  // entries to a list that already refuses.
+  const unconfirmedTodos = claimedApproval
+    ? todoProblems(reviewerReport.todos ?? [], claimedApproval.acknowledgements, planSetBinding(db, projectId), track ?? null)
+    : [];
+  // #510 S2 (design 2b): a blocker the check policy lowers NOW that it was not lowering at the click
+  // stops the run at review, through the same existing input (policyLoweredSinceApproval).
+  const policyLoweredLines = claimedApproval ? policyLoweredSinceApproval(reviewerReport, claimedApproval.policyLowered, track ?? null) : [];
 
   // DOCUMENT-PRESENCE GATE: never stage a submittal that is missing a required file.
   // This is the guardrail against the "AHJ emailed back: documents still missing"
@@ -10194,7 +11382,8 @@ export async function prepareSubmission(
       await filingEmail.fileTrackByEmail(db, {
         project: detail.project, track, runId,
         approval: claimedApproval ? { approver: claimedApproval.approver } : null,
-        wantsFinalSubmit, relaxedSinceApproval, overriddenSinceApproval, unacknowledgedSinceApproval,
+        wantsFinalSubmit, relaxedSinceApproval, overriddenSinceApproval,
+        unacknowledgedSinceApproval: [...unacknowledgedSinceApproval, ...unconfirmedTodos, ...policyLoweredLines],
         submitterName: submittingClient.companyName || submittingClient.legalBusinessName || "",
       });
       return getProjectDetail(db, projectId);
@@ -10408,7 +11597,10 @@ export async function prepareSubmission(
       ?? undefined
     : undefined;
 
-  // Per-client browser profile so sessions never bleed across clients.
+  // Per-client browser profile so sessions never bleed across clients. This is the directory a run
+  // keeps only when it has no portal to key on (the mock adapter; a run with no http(s) portal URL):
+  // once the actor and the portal are known (below, beside auditPortalType) a real run takes its
+  // portal's own directory (#375) — this one stays as the older directory a migration notices.
   const profileBase = portalProfilesDir();
   const userDataDir = clientId
     ? path.join(profileBase, clientId, portalType)
@@ -10425,23 +11617,48 @@ export async function prepareSubmission(
   // The hand-coded adapters' delegated submit (allowFinalSubmit) answers to the same function, so
   // with no recipe it is refused: the ruling requires a valid recipe shape for any click.
   const runApproval = claimedApproval ? { approver: claimedApproval.approver, runId } : null;
-  // THIS PROJECT HAS A DRAFT ON THE PORTAL ALREADY (#302): a two-part portal's Part 1 Submit made
-  // it, and replaying the recipe would start the application again — a second number for the same
-  // house. The learner opens that draft's next form instead (AutoLearnAdapter continueDraft), or the
-  // run stops before a browser opens (below). Either way THE RECIPE ON FILE DOES NOT DRIVE THIS RUN.
-  const nemDraft = track === "nem" ? openPortalDraftFor(db, projectId, "nem") : null;
+  // THIS PROJECT HAS A DRAFT ON THE PORTAL ALREADY (#302): a two-part portal's Part 1 Submit made it.
+  // EVERY RUN STARTS A NEW APPLICATION (#682 "drafts don't matter"; #683, owner ruling 2026-12-08,
+  // "Always new"): the run does not look for, reopen or continue an earlier draft; the old one is left
+  // untouched on the portal (never deleted, withdrawn or edited), the run's notes say so, and once the
+  // run has reached the portal the record goes to the new application (supersedePortalDraft, after
+  // the run). ONE EXCEPTION (owner, 2026-12-08 01:50Z, "Keep that draft"): a draft whose customer
+  // signature was REQUESTED, or that is SIGNED and waiting on its next part, is RESUMED as before (the
+  // learner opens it, AutoLearnAdapter continueDraft) — a new application there would send the
+  // customer a second signature request. "Requested" includes an approved click the status did not
+  // confirm (signature_request_unconfirmed): the request may have gone out. A SECOND EXCEPTION (owner
+  // ruling 2026-12-08, "Yeah, stuff like PSE we can keep it working"): a draft a TWO-PART portal's
+  // stamped Part 1 submit made — the record written when it was made says the recipe's server-owned
+  // draft-creating stamp made it (portalDraft stampedSubmitMadeDraft), never a portal's name — is
+  // RESUMED into its next part the same way. Then THE RECIPE ON FILE DOES NOT DRIVE THIS RUN, and the
+  // final-submit gate is still asked with no recipe (gateAsksRecipe).
+  const recordedNemDraft = track === "nem" ? openPortalDraftFor(db, projectId, "nem") : null;
+  const recordedSignature = recordedNemDraft ? nemSignatureState(db, projectId) : null;
+  const signatureKept = nemStageIsResume(recordedSignature) || recordedSignature?.state === "signature_request_unconfirmed";
+  const draftDecision = nemStageDraftDecision(recordedNemDraft, signatureKept, recordedNemDraft?.madeByStampedSubmit === true);
+  const draftFallback: { applicationNumber: string; why: string } | null = draftDecision.fallback;
+  const nemDraft = draftDecision.continue;
+  // The project's own replaced drafts, and the one this run sets aside: never found again by the
+  // replay's pre-check or the learner's look, but each one's row is READ first (findSiteDraft
+  // excludeNumbers): one that POSITIVELY reads filed stops the run — a person submitted it by hand.
+  const draftExclusions: string[] = track === "nem" ? supersededDraftNumbers(db, projectId, "nem") : [];
+  if (draftFallback?.applicationNumber) draftExclusions.push(draftFallback.applicationNumber);
   // THE GATE JUDGES THE RECIPE THAT RUNS (#310). A run that continues a draft replays no recipe:
   // the click it could reach is Part 2's own Submit, which no recipe recorded. The NEM recipe on
   // file was recorded through Part 1, and its flagged terminal click is Part 1's Submit (the one
   // that only made the draft, #302) — counting that as "the recipe's single terminal isFinalSubmit"
   // would let an approval reach a Submit the recipe never named. So the gate is asked with no
   // recipe, unchanged, and refuses: the resumed run stops in front of step 5's Submit for a person.
-  const gateRecipeId = nemDraft ? null : (recipe?.id ?? null);
+  // (#682, #683: a recorded draft this run does NOT continue — the new application every run now
+  // starts — is judged exactly as the draft run it replaced: the gate is asked on the RECORDED draft,
+  // never on the fallback, so that run is refused an automatic submit, never granted one; a person
+  // submits. Never recomputed upward.)
+  const gateRecipeId = draftDecision.gateAsksRecipe ? (recipe?.id ?? null) : null;
   // WHERE THIS TRACK FILES, AS A NAMED PERSON VERIFIED IT (the card's "verified by a person"), read
   // for the track's own view — the issuer for a permit track; a trackless stage files as a permit.
   const filingDoor = wantsFinalSubmit ? personVerifiedFilingDoor(db, track ?? "permit", portalProject) : null;
   const submitRefusals = wantsFinalSubmit
-    ? automaticSubmitRefusals(db, { recipeId: gateRecipeId, runApproval, runId, borrowedFrom: borrowed?.learnedFor ?? null, relaxedSinceApproval, overriddenSinceApproval, unacknowledgedSinceApproval, filingDoor })
+    ? automaticSubmitRefusals(db, { recipeId: gateRecipeId, runApproval, runId, borrowedFrom: borrowed?.learnedFor ?? null, relaxedSinceApproval, overriddenSinceApproval, unacknowledgedSinceApproval: [...unacknowledgedSinceApproval, ...unconfirmedTodos, ...policyLoweredLines], filingDoor })
     : [];
   // #28 — A TWO-STAGE AGENCY (adds a stop only): what this portal's submit sends is the application;
   // the filing is complete only when a person has uploaded the plans in the agency's second system.
@@ -10458,6 +11675,7 @@ export async function prepareSubmission(
     addAuditLog(db, projectId, "system", "submit gate", "portal.auto_submit_declined", {
       track: track ?? "permit", runId, approvedBy: runApproval?.approver ?? null, reasons: submitRefusals,
       ...(nemDraft ? { continuesDraft: nemDraft.applicationNumber || "(number not recorded)", recipeOnFile: recipe?.id ?? null } : {}),
+      ...(!nemDraft && recordedNemDraft ? { draftNotContinued: recordedNemDraft.applicationNumber || "(number not recorded)", recipeOnFile: recipe?.id ?? null } : {}),
     });
   } else if (resolvedAutoSubmit) {
     addAuditLog(db, projectId, "system", "submit gate", "portal.auto_submit_allowed", {
@@ -10545,7 +11763,7 @@ export async function prepareSubmission(
     "SELECT project_address FROM projects WHERE client_id = ? AND id != ?", [portalProject.clientId ?? "", projectId],
   ).some((r) => streetLineKey(text(r.project_address)) === ownStreetLine);
   const siteDraftParts = track === "nem"
-    ? { street: portalProject.projectAddress, city: portalProject.city, zip: portalProject.zip, siblingAtSameStreet }
+    ? { street: portalProject.projectAddress, city: portalProject.city, zip: portalProject.zip, siblingAtSameStreet, excludeNumbers: draftExclusions }
     : undefined;
 
   // #333 — A PERSON CAN FILE FROM THE REVIEW WINDOW BEFORE THIS RUN IS RECORDED. The replay hands
@@ -10557,14 +11775,19 @@ export async function prepareSubmission(
   // that arrives first waits here, and is recorded right after the outcome, through the same door.
   type SubmitCapture = { recordNumber: string; confidence: string; source?: string; reason: string; recordLink: string; candidates?: Array<{ recordNumber: string; recordLink: string; source: string }>; draftCreated?: ObservedDraft; completionConfirmed?: boolean; confirmationShotPath?: string };
   let runOutcomeRecorded = false;
+  // #282 — the run left its window open at a FAILED step (portal-bot browserLeftOpenForFix): a person's
+  // submit there is read and recorded too, but the page they submitted on is one the replay never
+  // reached, so a draft it made is never click authority for the recipe (no #330 heal off it).
+  let windowLeftForFix = false;
   const capturesBeforeOutcome: SubmitCapture[] = [];
   const recordSubmitCapture = (capture: SubmitCapture): void => {
     try {
       // THE CLICK ONLY MADE A DRAFT (#302: PSE's Part 1 Submit). Nothing was filed: no submission,
       // no record number. The draft is written down for the next stage to continue, and the
-      // replayed recipe's final-submit flag comes off the step that made it (portalDraft.ts).
+      // replayed recipe's final-submit flag comes off the step that made it (portalDraft.ts) — never
+      // from a fix window's click (#282).
       if (capture.draftCreated) {
-        const healed = recordPortalDraft(db, { projectId, track: track ?? "permit", draft: capture.draftCreated, runId, recipeId: recipe?.id ?? null, source: "replay" });
+        const healed = recordPortalDraft(db, { projectId, track: track ?? "permit", draft: capture.draftCreated, runId, recipeId: windowLeftForFix ? null : recipe?.id ?? null, source: "replay" });
         logger.info("submit-capture", "the submit created a draft, not a filing — recorded for the next stage", {
           project: projectId, track, healed: healed.healed, why: healed.why,
         });
@@ -10633,6 +11856,30 @@ export async function prepareSubmission(
     // THE DOCUMENTS THIS FILING OWES beyond the plan set (docs plan D7) - permit tracks only.
     // A trackless (legacy) stage still gets the list (skeptic eb36a8f MF2) - only the NEM track owes none.
     owedAttachments: track === "nem" ? [] : owedAttachmentsFor(db, detail.project, docsByType),
+    // THE ISSUING AGENCY'S OWN FILE-NAME RULES (city how-to pages, follow-up to #677): read from the
+    // file-naming sentences its saved lookup row quotes (this track's issuer: a county issuing the
+    // electrical permit has its own). Permit tracks only; none saved = names unchanged.
+    // SAFETY-CRITICAL (#679): only a sentence that landed OFFICIAL (re-checked against today's hosts,
+    // withHonouredFactTiers) or one on a PERSON-VERIFIED row renames anything; a seeded one changes nothing.
+    uploadNameRules: track === "nem" ? null : (() => {
+      try {
+        const issuer = projectForTrack(detail.project, track ?? undefined);
+        const row = permitProcessFor(issuer);
+        if (!row) return null;
+        const honoured = withHonouredFactTiers(row, officialAuthorityHosts(db, String(issuer.state ?? ""), String(issuer.ahj ?? "")));
+        return uploadNameRulesFrom(honoured?.filingRules, { rowVerified: isVerifiedPermitProcess(row) });
+      } catch { return null; }
+    })(),
+    // Every file the agency's rules renamed is on the job's record: old name, new name, and the agency
+    // sentence and page it came from — so the person at review sees why the portal shows that name.
+    onUploadRenamed: (r: { docType: string; from: string; to: string; sources: Array<{ sourceUrl: string; quote: string }> }) => {
+      try {
+        addAuditLog(db, projectId, "portal_bot", "upload naming", "portal.upload_renamed", {
+          track: track ?? "permit", runId, docType: r.docType, from: r.from.slice(0, 200), to: r.to.slice(0, 200),
+          rules: r.sources.slice(0, 4).map((x) => ({ sourceUrl: x.sourceUrl, quote: x.quote.slice(0, 300) })),
+        });
+      } catch { /* the record never stops the run */ }
+    },
     // Operator-delegated submit for the HAND-CODED adapters: the same decision. With no recipe
     // (the hand-coded and self-seed paths) the decision refuses, so this is false there.
     allowFinalSubmit: allowFinalSubmit === true && resolvedAutoSubmit,
@@ -10728,6 +11975,22 @@ export async function prepareSubmission(
   });
   // THE DRAFT ON RECORD (nemDraft, above) is continued by the learner, only where the replay would
   // otherwise run; every other decision stands as it was.
+  // A KEPT DRAFT CAN ONLY BE RESUMED BY THE LEARNER (#302, #310). With PORTAL_AUTOSEED off, or a
+  // hand-coded adapter picked for this portal, this run cannot resume it — and a new application
+  // would send the customer a second signature request (#683, "Keep that draft"), or, for a two-part
+  // portal's Part 1 draft, click Part 1 again and make a second draft that never reaches Part 2 — so
+  // it stops before a browser opens, as before #682. Every other recorded draft is set aside above,
+  // for every actor: the run starts a new application (#683, "Always new").
+  let draftStop: { actor: string; why: string } | null = null;
+  if (nemDraft) {
+    const d = nemDraftActorDecision(channelDecision.adapterLabel, autoSeedEnabled);
+    if (d.kind === "stop") draftStop = { actor: d.actor, why: d.why };
+  }
+  if (draftFallback) {
+    addAuditLog(db, projectId, "system", "submit gate", "portal.draft_not_continued", {
+      track: "nem", runId, applicationNumber: draftFallback.applicationNumber, why: draftFallback.why, newApplication: true,
+    });
+  }
   const runActorLabel = nemDraft && autoSeedEnabled && channelDecision.adapterLabel === "RecipeAdapter"
     ? "AutoLearnAdapter"
     : channelDecision.adapterLabel;
@@ -10741,16 +12004,34 @@ export async function prepareSubmission(
   // WHAT THE AUDIT TRAIL CALLS THIS RUN'S PORTAL (dry run 2026-09-28, B12: 45 of 45 real staging runs
   // were audited portalType "mock"). `portalType` above is the portal_profiles row's type, "mock" when
   // there is none — and nothing writes portal_profiles, so every real run fell back to it. That
-  // variable stays exactly as it is: it keys the credential lookup, the per-client browser profile
-  // directory, the staging overlay and the field resolver, and renaming it would log every client out
-  // of every portal. The AUDIT value is its own, from the dispatch decision: "mock" only when the mock
+  // variable stays exactly as it is: it keys the credential lookup, the staging overlay and the field
+  // resolver. The AUDIT value is its own, from the dispatch decision: "mock" only when the mock
   // adapter is the one that ran; a stored profile's type when there is one; else the host the run
   // was pointed at; else the track's kind of portal.
+  // THE PORTAL THIS RUN IS POINTED AT — one value, read by the audit AND the browser profile below,
+  // so the profile's host is the audited host by construction: the recipe's portal, else the entry
+  // URL, else the credential's.
+  const runPortalUrl = String(recipe?.portalUrl ?? "") || portalEntryUrl || credentialUrl;
   const auditPortalType = runActorLabel === "MockPortalAdapter"
     ? "mock"
     : isRealPortal
       ? portalType
-      : (portalHostOf(String(recipe?.portalUrl ?? "") || portalEntryUrl || credentialUrl) || (track === "nem" ? "utility_portal" : "permit_portal"));
+      : (portalHostOf(runPortalUrl) || (track === "nem" ? "utility_portal" : "permit_portal"));
+  // ONE BROWSER PROFILE PER PORTAL DOOR (#375). The profile was <client>/<portalType> — "mock" for
+  // every real run — so a window a person had open on one portal made a run on an unrelated portal,
+  // for the same client, wait 15 minutes and fail ("a window is still open on this portal"). A real
+  // run now takes <client>/<AHJ|utility>/<portal key> (portalProfileDir.ts: the host, or host + tenant
+  // on a shared vendor instance, from portalChannel's predicates only) — the same directory a
+  // correction reopen of that portal takes, so the two are one door and the prior-window rule keeps
+  // either from taking the other's window. Never from a portal_profiles row. The mock adapter, and a
+  // run with no http(s) portal URL, keep the old directory exactly. The lease's loginUrl is untouched.
+  const stageScope = stageProfileScope(track, recipe?.scopeType ?? null);
+  const perPortalDir = runActorLabel !== "MockPortalAdapter" && portalProfileKey(runPortalUrl)
+    ? portalProfileDir(profileBase, clientId || null, stageScope, runPortalUrl)
+    : "";
+  if (perPortalDir) stageOptions.userDataDir = perPortalDir;
+  // Said once, in this run's message, when the portal got a fresh profile (set at the first launch).
+  let profileRekeyedNote = "";
   // DISCIPLINE GATE input (see portalChannel.recipeDisciplineFromSteps): the ACA
   // learner bakes the learn project's permit discipline into the recorded jurisdiction
   // row + record-type steps. Recipes ARE keyed per discipline (migration v14,
@@ -10882,7 +12163,18 @@ export async function prepareSubmission(
   // handed for cleanup never showed. Written at each launch below — not at the run row, since several
   // branches after it open nothing (kill-switch, host/entity/discipline conflicts) — and a headed
   // retry is a second browser, so a second row. The learn path writes its own (autoLearnPortal).
+  let stageProfileEntered = false;
   const ledgerStagingLaunch = (purpose: string, url: string): void => {
+    // The browser opens on this run's per-portal profile: created empty when new, never copied into;
+    // an older directory that still exists means the portal signs in again once (#375). Once a run.
+    if (perPortalDir && !stageProfileEntered) {
+      stageProfileEntered = true;
+      if (enterPortalProfile(db, projectId, perPortalDir,
+        [userDataDir, legacyPortalProfileDir(profileBase, clientId || null, stageScope, runPortalUrl)],
+        { door: "stage", scope: stageScope, portalUrl: runPortalUrl, track: track ?? null })) {
+        profileRekeyedNote = PROFILE_REKEYED_NOTE;
+      }
+    }
     try {
       recordDraftTouch(buildDraftTouch({
         portalUrl: url, projectId, purpose,
@@ -10900,13 +12192,13 @@ export async function prepareSubmission(
       // Kill-switch tripped: surface a manual handoff and drive NO automation.
       const msg = `${portalLabel} is paused (legal kill-switch). ${channelDecision.reason} Submit this application by hand and resume the portal once it's cleared.`;
       result = { ok: false, finalSubmitClicked: false, pauseReason: "portal_paused", message: msg, steps: [{ ok: false, message: msg }] };
-    } else if (nemDraft && (runActorLabel === "RecipeAdapter" || runActorLabel === "PowerClerkAdapter" || runActorLabel === "OregonEPermittingAdapter")) {
-      // THE DRAFT CAN ONLY BE CONTINUED BY THE LEARNER (#302). With PORTAL_AUTOSEED off, or a hand-coded
-      // adapter picked for this portal, this run would start the application again — a second number
-      // for the same house — so it stops before a browser opens, and says what unblocks it.
-      const why = autoSeedEnabled ? `${runActorLabel} is the actor for this portal` : "PORTAL_AUTOSEED is off on this server";
-      const msg = `Staging stopped before opening the portal: this project already has a draft on the utility portal${nemDraft.applicationNumber ? ` (${nemDraft.applicationNumber})` : ""}, and continuing it needs the learner, which this run cannot use (${why}). Starting the application again would create a second one. Turn the learner on and stage again, or complete the draft in the portal by hand and record the filing.`;
-      addAuditLog(db, projectId, "system", "submit gate", "portal.draft_continuation_unavailable", { track: "nem", actor: runActorLabel, autoSeedEnabled, applicationNumber: nemDraft.applicationNumber });
+    } else if (draftStop && nemDraft) {
+      // A KEPT DRAFT THIS ACTOR CANNOT RESUME (#302, #310, #683 "Keep that draft"; two-part, 2026-12-08).
+      const no = nemDraft.applicationNumber;
+      const msg = draftDecision.keptFor === "two_part"
+        ? `Staging stopped before opening the portal: this project's draft on the utility portal${no ? ` (${no})` : ""} was made by the portal's first part, and the application is completed in its next part${nemDraft.nextForm ? ` ("${nemDraft.nextForm}")` : ""}. Resuming it needs the learner, which this run cannot use (${draftStop.why}). Starting a new application would only make a second draft. Turn the learner on and stage again, or complete the draft in the portal by hand and record the filing.`
+        : `Staging stopped before opening the portal: this project's draft on the utility portal${no ? ` (${no})` : ""} waits on the customer's signature, and resuming it needs the learner, which this run cannot use (${draftStop.why}). Starting a new application would send the customer a second signature request. Turn the learner on and stage again, or complete the draft in the portal by hand and record the filing.`;
+      addAuditLog(db, projectId, "system", "submit gate", "portal.draft_continuation_unavailable", { track: "nem", runId, actor: draftStop.actor, autoSeedEnabled, applicationNumber: no, keptFor: draftDecision.keptFor });
       result = { ok: false, finalSubmitClicked: false, pauseReason: null, message: msg, steps: [{ ok: false, message: msg }] };
     } else if (recipe && runActorLabel === "RecipeAdapter" && recipeTrackConflict) {
       // TRACK/HOST GATE for the REPLAY path, BOTH WAYS: a pre-fix learn mis-keyed by the KB
@@ -11002,7 +12294,7 @@ export async function prepareSubmission(
       // STAGED_REVIEW_WALK=0 turns the walk off (the Stage then runs exactly as before #436): it is a
       // second tab GETting each step page of a live draft, so an operator can stop it without a deploy.
       const stagedReview = track === "nem" && !resolvedAutoSubmit && process.env.STAGED_REVIEW_WALK !== "0"
-        ? { secrets: projectSecretValues(stagedProject) }
+        ? { secrets: projectSecretValues(stagedProject, { db }) }
         : null;
       if (stagedReview) stagedReviewFor = { recipeId: recipe.id, stepsSignature: replayStepsSig };
       // #340 — THIS REPLAY CAN BE STOPPED: a person's cancel (POST /api/portal-runs/:id/cancel) aborts
@@ -11017,8 +12309,8 @@ export async function prepareSubmission(
         ? openRunFixCapture(db, {
             runId, projectId, recipeId: recipe.id, recipeVersion: Number(recipe.version ?? 0), stepsSignature: replayStepsSig,
             originalIndex: replayBinding.originalIndex,
-            fields: secretFreeFields(boundValues, projectSecretValues(stagedProject)),
-            secretValues: projectSecretValues(stagedProject),
+            fields: secretFreeFields(boundValues, projectSecretValues(stagedProject, { db })),
+            secretValues: projectSecretValues(stagedProject, { db }),
             accountNumber: stagedProject.accountNumber, meterNumber: stagedProject.meterNumber,
             clientId: portalProject.clientId ?? null,
             permitPath: track === "nem" ? null : resolvePermitPath(portalProject).path,
@@ -11054,19 +12346,9 @@ export async function prepareSubmission(
           if (!entryUrl) return null;
           const side = recipe.scopeType === "utility" || track === "nem" ? "utility" : "ahj";
           const verifiedAuthorityHosts = side === "ahj" && stagedProject.state && stagedProject.ahj ? personVerifiedAuthorityHosts(db, stagedProject.state, stagedProject.ahj) : [];
-          // A RE-STAGE (replay only — it only restricts): the project-wide reading skips this project's
-          // FAILED portal runs, but an earlier staging / replay run of this project on this side that
-          // recorded no filing may have left the portal session past the entry (an automatic pass it
-          // made included). Every one refuses, whatever its age; this run's own row does not count.
-          const ownEarlierRuns = ((): string[] => {
-            try {
-              const nem = side === "utility";
-              const n = db.query<{ permit_type: string | null; status: string | null; confirmation_number: string | null }>(
-                "SELECT permit_type, status, confirmation_number FROM portal_runs WHERE project_id = ? AND id != ?", [projectId, runId])
-                .filter((r) => (String(r.permit_type ?? "") === "nem") === nem && !String(r.confirmation_number ?? "").trim() && String(r.status ?? "") !== "submitted").length;
-              return n ? [`an earlier staging or replay run of this project on this side recorded no filing (${n}) — the portal session it left may already be past the entry`] : [];
-            } catch { return ["this project's earlier staging runs could not be read"]; }
-          })();
+          // #682 (owner ruling 2026-12-07): an earlier staging or replay run of this project that filed
+          // nothing no longer refuses — only a filing locks the job out (infoPageAutoPassPriorProgress,
+          // the one reading). A run in flight beside this one is refused at the Stage door already.
           return {
             verifiedAuthorityHosts,
             entryUrls: [entryUrl],
@@ -11075,7 +12357,7 @@ export async function prepareSubmission(
             // gets no automatic pass at all (below).
             priorInARow: 0,
             priorPassed: [],
-            priorProgress: [...infoPageAutoPassPriorProgress(db, projectId, entryUrl, side), ...ownEarlierRuns],
+            priorProgress: infoPageAutoPassPriorProgress(db, projectId, entryUrl, side),
             proofValues: infoPageProofValuesFor(db, projectId, stagedProject, (p) => resolveRecipeFieldValues(db, p, identityPortal, track ?? null)),
             reserve: (rec) => {
               let why: string[];
@@ -11197,6 +12479,7 @@ export async function prepareSubmission(
       }
       // THE WINDOW STAYED OPEN AT THE STUCK STEP FOR THE PERSON (portal-bot browserLeftOpenForFix): the
       // capture is anchored there, and the run's message says what to do.
+      windowLeftForFix = (result as { browserLeftOpenForFix?: unknown }).browserLeftOpenForFix === true;
       if (fixCapture && (result as { browserLeftOpenForFix?: unknown }).browserLeftOpenForFix === true) {
         const at = (result as { fixAnchorStepIndex?: unknown }).fixAnchorStepIndex;
         fixCapture.anchor(typeof at === "number" ? at : null, (result as { fixAnchorAtEnd?: unknown }).fixAnchorAtEnd === true);
@@ -11244,8 +12527,16 @@ export async function prepareSubmission(
       // THE ADDRESS ALREADY HAD A DRAFT ON THE PORTAL (#302): the replay stopped before its first
       // step, so nothing was started and nothing in the recipe failed. One found draft is written
       // down — the next stage opens it (openPortalDraftFor) instead of replaying the start again.
-      const existingDraft = (result as { existingDraft?: { applicationNumber?: string; why?: string; ambiguous?: boolean } }).existingDraft ?? null;
-      if (existingDraft && track === "nem" && existingDraft.applicationNumber && !existingDraft.ambiguous) {
+      const existingDraft = (result as { existingDraft?: { applicationNumber?: string; why?: string; ambiguous?: boolean; filed?: boolean } }).existingDraft ?? null;
+      // THIS PROJECT'S OWN DRAFT READS FILED ON THE PORTAL (#682 review): a person submitted it by hand
+      // outside Keelix. The replay stopped before its first step; nothing is recorded as a draft and
+      // nothing is superseded (the supersession below skips any run that reported an existingDraft).
+      if (existingDraft?.filed === true) {
+        addAuditLog(db, projectId, "portal_bot", "portal staging", "portal.existing_draft_filed", {
+          track: track ?? "nem", runId, applicationNumber: String(existingDraft.applicationNumber ?? "").slice(0, 40), why: String(existingDraft.why ?? "").slice(0, 300),
+        });
+      }
+      if (existingDraft && track === "nem" && existingDraft.applicationNumber && !existingDraft.ambiguous && existingDraft.filed !== true) {
         recordPortalDraft(db, {
           projectId, track: "nem", runId, recipeId: null, source: "replay",
           draft: { applicationNumber: existingDraft.applicationNumber, nextForm: "", evidence: String(existingDraft.why ?? ""), strength: "status" },
@@ -11259,7 +12550,9 @@ export async function prepareSubmission(
       // submission; no record number is taken from it).
       const draftByReplay = (result as { draftCreatedByReplay?: ObservedDraft }).draftCreatedByReplay ?? null;
       if (draftByReplay) {
-        recordPortalDraft(db, { projectId, track: track ?? "permit", draft: draftByReplay, runId, recipeId: null, source: "replay" });
+        // The run was handed this recipe's stamp and clicked under it: the record says the draft came
+        // from the stamped submit (stampRecipeId reads only; the heal stays off this path).
+        recordPortalDraft(db, { projectId, track: track ?? "permit", draft: draftByReplay, runId, recipeId: null, stampRecipeId: draftSubmitStamp ? recipe.id : null, source: "replay" });
         addAuditLog(db, projectId, "portal_bot", "portal staging", "portal.draft_submit_clicked", {
           track: track ?? "permit", runId, recipeId: recipe.id, label: String(draftByReplay.clickedLabel ?? "").slice(0, 80),
           applicationNumber: String(draftByReplay.applicationNumber ?? "").slice(0, 40), tenant: String(draftByReplay.tenantKey ?? "").slice(0, 200),
@@ -11404,9 +12697,10 @@ export async function prepareSubmission(
         addAuditLog(db, projectId, "system", "submit gate", trackHostConflict ? "portal.track_host_conflict" : "portal.entity_host_conflict", { track: track ?? "permit", url: credentialUrl, code: learnFit.code });
         result = { ok: false, finalSubmitClicked: false, pauseReason: null, message: msg, steps: [{ ok: false, message: msg }] };
       } else if (nemDraft && draftContinuationGaps(stagedProject).length) {
-        // PART 2 STEP 1 ASKS FOR THE ACCOUNT, THE METER, THE NAME ON THE BILL AND THE SERVICE
-        // ADDRESS (#302) — the "Validated Information" PSE checks against its records. Stopped here,
-        // named, before a browser opens: a draft continued without them cannot be submitted.
+        // A SIGNATURE-HELD DRAFT IS RESUMED AS BEFORE (#683 "Keep that draft"), and its next part asks
+        // for the account, the meter, the name on the bill and the service address (#302) — the
+        // "Validated Information" PSE checks against its records. Stopped here, named, before a
+        // browser opens: a draft continued without them cannot be submitted.
         const gaps = draftContinuationGaps(stagedProject);
         const msg = `Staging stopped before opening the portal: this project's draft${nemDraft.applicationNumber ? ` ${nemDraft.applicationNumber}` : ""} continues with the customer information the utility validates, and the project is missing ${gaps.join(", ")}. Add ${gaps.length > 1 ? "them" : "it"} to the project (from the customer's bill), then stage again. Nothing was opened.`;
         addAuditLog(db, projectId, "system", "submit gate", "portal.draft_continuation_missing", { track: "nem", missing: gaps });
@@ -11446,6 +12740,7 @@ export async function prepareSubmission(
             continueDraft: siteDraftParts
               ? {
                 ...siteDraftParts, applicationNumber: nemDraft?.applicationNumber || undefined, nextForm: nemDraft?.nextForm || undefined, required: Boolean(nemDraft),
+                ...(nemDraft && draftDecision.keptFor ? { keptFor: draftDecision.keptFor } : {}),
                 ...(nemDraft && nemStageIsResume(nemSignatureState(db, projectId)) ? { awaitingSignature: true } : {}),
               }
               : undefined,
@@ -11523,6 +12818,20 @@ export async function prepareSubmission(
     // #340 — the adapter has returned: this run can no longer be cancelled (a no-op for a run that
     // never opened a replay).
     closeStageCancel(runId);
+  }
+  // A RECORDED DRAFT THIS RUN DID NOT CONTINUE (#682): once the run reached the portal and took the
+  // new-application path, the track's draft goes to the new application — the old record is kept as
+  // history, never deleted. A run that stopped before the portal, or whose replay stopped on another
+  // draft it found filed, leaves the record where it was. THE RUN'S NOTES SAY THE EARLIER DRAFT WAS LEFT
+  // (#683), so a person can tidy the portal: nothing deleted, withdrew or edited it.
+  if (draftFallback) {
+    const r = result as { ok?: unknown; browserLeftOpen?: unknown; existingDraft?: unknown; steps?: unknown; message?: unknown };
+    const reached = r.ok === true || r.browserLeftOpen === true || (Array.isArray(r.steps) && r.steps.some((st) => (st as { ok?: unknown } | null)?.ok === true));
+    if (reached && !r.existingDraft) {
+      supersedePortalDraft(db, { projectId, track: "nem", applicationNumber: draftFallback.applicationNumber, why: draftFallback.why, runId, source: "stage" });
+      const left = `A NEW APPLICATION WAS STARTED: this project's earlier draft${draftFallback.applicationNumber ? ` ${draftFallback.applicationNumber}` : ""} was left on the portal untouched (every run starts a new application); a person may tidy it on the portal.`;
+      (result as { message?: unknown }).message = typeof r.message === "string" && r.message ? `${r.message} ${left}` : left;
+    }
   }
 
   // THE RUN'S OUTCOME COMES FROM ONE FUNCTION (derivePortalRunOutcome), and it answers from what
@@ -11653,7 +12962,7 @@ export async function prepareSubmission(
       if (stagedCapture && stagedReviewFor && track === "nem" && runStatus === "awaiting_human_submit" && !clicked) {
         recordStagedReview(db, {
           runId, projectId, track: "nem", recipeId: stagedReviewFor.recipeId, stepsSignature: stagedReviewFor.stepsSignature,
-          capture: stagedCapture, secrets: projectSecretValues(stagedProject),
+          capture: stagedCapture, secrets: projectSecretValues(stagedProject, { db }),
         });
       }
 
@@ -11681,7 +12990,7 @@ export async function prepareSubmission(
               : `automation (final submit approved by ${runApproval?.approver || "no recorded approver"})`)
             : "",
           evidenceDir,
-          awaitingPayment
+          (awaitingPayment
             // A FEE STOP (#576): the payment sentence, and whether the approved click happened.
             ? `${trackLabelText}${portalLabel}: ${paymentSentence}`
               + (clicked
@@ -11706,7 +13015,9 @@ export async function prepareSubmission(
                 ? `${trackLabelText}${portalLabel} run CANCELLED — nothing was submitted. ${cancelMessage}`
               : adapterFailed
                 ? `${trackLabelText}${portalLabel} run FAILED before review — nothing was staged on the portal. ${failureMessage}`
-                : `${trackLabelText}${portalLabel} staged to final review only. Automation did not click final submit.${borrowedNote}`,
+                : `${trackLabelText}${portalLabel} staged to final review only. Automation did not click final submit.${borrowedNote}`)
+            // A FRESH PROFILE FOR THIS PORTAL (#375), whatever the outcome — a pause for a code is that case.
+            + profileRekeyedNote,
           ts,
         ],
       );
@@ -11717,7 +13028,7 @@ export async function prepareSubmission(
         // to 'submitted' on a filing the portal did not confirm (the submissions row and the
         // duplicate guard carry the click).
         acceptedFiling ? "submitted" : (pauseReason || adapterFailed || runCancelled || clicked) ? detail.project.status : "awaiting_human_submit",
-        awaitingPayment
+        (awaitingPayment
           ? `${trackLabelText}${portalLabel}: ${paymentSentence}`
           : clicked
           ? (acceptedFiling
@@ -11729,7 +13040,7 @@ export async function prepareSubmission(
               ? `${trackLabelText}${portalLabel} run cancelled — not staged. ${cancelMessage}`
             : adapterFailed
               ? `${trackLabelText}${portalLabel} run failed — not staged. ${failureMessage}`
-              : `${trackLabelText}${portalLabel} staged. Human must verify and submit manually.${borrowedNote}`,
+              : `${trackLabelText}${portalLabel} staged. Human must verify and submit manually.${borrowedNote}`) + profileRekeyedNote,
         // THE THREE OUTCOMES A PROSE LINE COULD NEVER BE FILTERED ON. A paused run and a failed
         // run BOTH leave the status untouched at its pre-run value, so status alone cannot tell
         // an operator that anything happened — before this column, the only difference between
@@ -11895,6 +13206,28 @@ export function humanVerify(
   const value =
     input.fieldValue?.trim() ||
     (input.action === "approve" ? text(item.llm_suggested_value) || text(item.parser_value) : text(item.parser_value));
+  // A WITHHELD READING'S OWN ITEM (#413) IS ANSWERED THROUGH THE ORDINARY EDIT DOOR. Its field can be
+  // any parser key (a city, a conductor size, the micro's model), and applyVerifiedField keeps only
+  // ten columns in step with the snapshot; updateProject re-derives every column, records the change
+  // with the person's name (fieldHistory) and re-runs QC, which closes the item. The value lands on
+  // the key the reader read it under. Nothing is written for a blank answer.
+  const withheldItem = text(item.issue_type) === PARSE_WITHHELD_ISSUE_TYPE && input.action !== "reject";
+  if (withheldItem && !value) throw new HttpError(400, "Enter the value first, or dismiss the item to leave the field blank.");
+  // A STALE CARD NEVER OVERWRITES. The offer is for an EMPTY field: when any door has given the field
+  // a value since the card was raised (a person's edit, a later read), accepting would replace that
+  // value with the parser's withheld reading. Refused, nothing written; the edit door is for changes.
+  const heldNow = withheldItem ? heldValueFor(oldPayload, fieldName) : "";
+  if (heldNow && heldNow !== value) throw new HttpError(409, "This field was given a value after this card was raised, so nothing was changed. Check the value on the project and edit it there if it needs changing.");
+  // The value is written FIRST, so a write that fails leaves the card open (never closed on a field
+  // that is still blank). Its QC run closes the card as answered; the person's verdict follows below.
+  if (withheldItem) {
+    const person = text(input.verifiedBy).trim();
+    updateProject(db, projectId, { [withheldAnswerKey(oldPayload, fieldName)]: value } as ParserPayload, {
+      // Only a NAMED person's answer is a person's (fieldHistory, #421); an unnamed click is recorded by its source.
+      ...(isNamedPersonWrite({ human_verified: 1, changed_by: person }) ? { editedBy: person } : {}),
+      changeSource: "review queue",
+    });
+  }
 
   db.transaction(() => {
     db.run("UPDATE human_review_items SET status = ?, notes = ?, updated_at = ? WHERE id = ?", [
@@ -11904,13 +13237,16 @@ export function humanVerify(
       input.reviewItemId,
     ]);
 
-    if (input.action !== "reject" && fieldName !== "correction") {
+    if (input.action !== "reject" && fieldName !== "correction" && !withheldItem) {
       applyVerifiedField(db, projectId, oldPayload, fieldName, value);
       db.run(
         `INSERT INTO extracted_fields
           (id, project_id, field_name, field_value, previous_value, source_file_id, source_method, confidence, human_verified, changed_by, notes, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id(), projectId, fieldName, value, text(oldPayload[fieldName]) || null, null, "human", 1, 1, text(input.verifiedBy).trim(), input.notes || "Human verified from review queue.", nowIso()],
+        // Only a NAMED person's answer is human_verified (fieldHistory, #421): an unnamed click (sign-in
+        // off, no name) is recorded by its source, like an unnamed dashboard save.
+        [id(), projectId, fieldName, value, text(oldPayload[fieldName]) || null, null, isNamedPersonWrite({ human_verified: 1, changed_by: input.verifiedBy }) ? "human" : "dashboard", 1,
+          isNamedPersonWrite({ human_verified: 1, changed_by: input.verifiedBy }) ? 1 : 0, text(input.verifiedBy).trim(), input.notes || "Human verified from review queue.", nowIso()],
       );
     }
 
@@ -11921,6 +13257,7 @@ export function humanVerify(
     });
   });
 
+  if (withheldItem) return getProjectDetail(db, projectId);
   if (fieldName !== "correction") {
     runQcForProject(db, projectId);
     learnFromProject(db, getProjectDetail(db, projectId).project, "human_review.updated");
@@ -11929,7 +13266,9 @@ export function humanVerify(
 }
 
 function applyVerifiedField(db: AppDb, projectId: string, stored: ParserPayload, fieldName: string, value: string): void {
-  const aliases = fieldAliases[fieldName] ?? [fieldName];
+  // The key the answer lands on: the field's first parser key, or the later key the reader's own
+  // withheld reading sits under when the first is empty and was never read (withheldAnswerKey, #413).
+  const aliases = [withheldAnswerKey(stored, fieldName)];
   // THE REVIEW QUEUE IS AN EDIT DOOR TOO (#238). Writing only `invModel` left a stored inverterModel
   // echoing the OLD value — and, now differing from its source, it read as operator-set, so every
   // later edit kept it (QC's critical.inverter_model blocker sends the operator exactly here). The
@@ -11937,7 +13276,8 @@ function applyVerifiedField(db: AppDb, projectId: string, stored: ParserPayload,
   // verified value. The verified value itself is the edit, so nothing derived overwrites it — and
   // when the field is (or primarily feeds) a canonical alias, that alias is part of the edit too, so
   // a diverged stored copy can't outvote the person (canonicalAliasForVerifiedField).
-  const canonicalKey = canonicalAliasForVerifiedField(fieldName, aliases[0]);
+  // (Not when the alias has a withheld reading of its OWN and the person verified only its source, #445.)
+  const canonicalKey = canonicalAliasForVerifiedField(fieldName, aliases[0], stored);
   const edit: ParserPayload = { [aliases[0]]: value, ...(canonicalKey ? { [canonicalKey]: value } : {}) };
   const payload = canonicalizeSnapshot(mergeEditOverSnapshot(stored, edit));
   // A person verified the inverter model: record it, so the reader can tell their word from the
@@ -12028,9 +13368,13 @@ function storableRecordLink(raw: unknown): string {
  * a low-confidence completion-page read or an ambiguous account-list diff is NOT a filing's number:
  * it is written to the run's own submit_capture_candidates (never result_json, never a submission
  * row) and the next-step panel offers each one to confirm in one click, through captureConfirmation.
- * Only while the run is still awaiting the person's submit — a run already confirmed is answered.
+ * Only while a person may still be filing from a window the run left open (CANDIDATE_RUN_STATUSES, #282) — a run already confirmed is answered.
  * Returns how many were held.
  */
+/** The run states a person's submit may still be waiting to be recorded on (#282): the run left a
+ *  window open for a person — staged at review, paused short of it, or failed at a step. */
+export const CANDIDATE_RUN_STATUSES: ReadonlySet<string> = new Set(["awaiting_human_submit", "paused_for_human", "failed"]);
+
 export function recordSubmitCaptureCandidates(
   db: AppDb,
   portalRunId: string,
@@ -12046,8 +13390,12 @@ export function recordSubmitCaptureCandidates(
     .filter((c) => c.recordNumber)
     .slice(0, 5);
   if (!held.length) return 0;
-  const run = db.get<Row>("SELECT status FROM portal_runs WHERE id = ?", [portalRunId]);
-  if (!run || text(run.status) !== "awaiting_human_submit") return 0;
+  const run = db.get<Row>("SELECT status, run_type FROM portal_runs WHERE id = ?", [portalRunId]);
+  // #282 — WHATEVER THE RUN'S STOP REASON: a window is left open for a person on a run that paused (it
+  // stopped before review) or failed at a step (the fix window), and their submit there is held for
+  // confirmation exactly as at review. Never on a run already answered (submitted) or a correction
+  // reopen (captureConfirmation refuses that run type).
+  if (!run || !CANDIDATE_RUN_STATUSES.has(text(run.status)) || text(run.run_type) === "correction_reopen") return 0;
   db.run(
     "UPDATE portal_runs SET submit_capture_candidates = ? WHERE id = ?",
     [JSON.stringify({ at: nowIso(), reason: String(reason || "").slice(0, 300), candidates: held }), portalRunId],

@@ -23,6 +23,7 @@
 // 120% busbar method). The worksheet and this gate ask that one function, so they cannot
 // disagree. A plan citation that is not a 2020 row is reported as exactly that — for a person to map.
 import type { CodeReference, ProjectRecord, ReviewerFinding } from "../../shared/src/types";
+import { outputAmpsValue } from "../../shared/src/outputAmps";
 import { interconnectionSide, loadSideCitation, iowaPvWorksheetAnchorMisses, iowaPvWorksheetValues, mountingPlaneCount, serviceVoltageOf } from "./iowaPvWorksheet";
 
 export interface FiledWorksheetReading {
@@ -114,7 +115,7 @@ export function pvWorksheetFindings(project: ProjectRecord, input: PvWorksheetGa
   const stated = num(v["p2.maxCircuitCurrent"]);
   const want = num(d["p2.maxCircuitCurrent"]);
   if (stated != null && want != null && Math.abs(stated - want) > Math.max(0.5, want * 0.03)) {
-    const unitA = num(String(s.pvMicroOutputW ?? s.invOutputW ?? ""));
+    const unitA = num(String(outputAmpsValue(s, "pvMicroOutputA") ?? outputAmpsValue(s, "invOutputA") ?? ""));
     const isc = num(String(s.moduleIsc ?? ""));
     const why = unitA != null && Math.abs(stated - unitA) < 0.05 ? " — that is ONE inverter's output current, not the circuit's"
       : isc != null && Math.abs(stated - isc) < 0.05 ? " — that is the module's DC Isc, not the inverter output circuit current" : "";
@@ -221,7 +222,7 @@ export function pvWorksheetFindings(project: ProjectRecord, input: PvWorksheetGa
 // characters back and needed NEW immediately before the amps, so a one-line's "N NEW 240V/125A
 // BUS BAR RATING ... (BACKUP LOAD PANEL)" — a voltage between the word and the amps — read as a
 // second EXISTING busbar beside "EXISTING 240V/200A BUS BAR RATING, MAIN SERVICE PANEL", and the
-// finding held every track of Brittany Reavis (6a1c2127) and Randal Rowland (b0ab5169). The
+// finding held every track of Riley Sample and Morgan Fixture. The
 // status now comes from the NEAREST status word inside the statement (back to the previous
 // comma / semicolon / sentence end, at most 60 characters): NEW / (N) -> not the existing gear;
 // EXISTING / (E) -> explicitly the existing gear; neither -> unmarked.

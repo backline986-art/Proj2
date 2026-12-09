@@ -49,9 +49,13 @@ const made = createClient(db, { companyName: "Zzfixture Solar Co", businessEmail
 const client = intakeClientInOrg(db, made.id, DEFAULT_ORG_ID)!;
 assert.ok(client, "fixture client");
 
-/** A text plan set whose pages in `imagePages` are PICTURES carrying only a title block as text. */
+/** A text plan set whose pages in `imagePages` are PICTURES carrying only a title block as text.
+ *  Each call is a DIFFERENT file (its own subject line, metadata only): the door no longer reads the
+ *  same file twice (#483), and generated within one second two sets would be byte for byte equal. */
+let hybridSets = 0;
 async function hybridSet(pages: number, imagePages: number[]): Promise<Buffer> {
   const doc = await PDFDocument.create();
+  doc.setSubject(`fixture plan set ${++hybridSets}`);
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const cv = createCanvas(1200, 800);
   const ctx = cv.getContext("2d");
@@ -255,7 +259,7 @@ await check("(3d) PIN: the Parser page's save sends the record, and the dashboar
   const save = html.slice(html.indexOf("function buildSystemPayload() {"));
   assert.match(save.slice(0, save.indexOf("\n}\n")), /payload\.parseReview = ParserReview\.buildParseReviewRecord\(/);
   const js = fs.readFileSync(path.join(REPO, "frontend", "dashboard.js"), "utf8");
-  const start = js.indexOf("function parseReviewPanelHtml(review) {");
+  const start = js.indexOf("function parseReviewPanelHtml(review, snapshot) {");
   const source = js.slice(start, js.indexOf("\n}\n", start) + 2);
   const esc = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const plural = (n: number, w: string) => `${n} ${n === 1 ? w : `${w}s`}`;
@@ -266,7 +270,7 @@ await check("(3d) PIN: the Parser page's save sends the record, and the dashboar
   assert.match(out, /Pages 9, 10 <span class="muted">over the 8-page cap/);
   assert.match(out, /&lt;img src=x&gt;/);
   assert.doesNotMatch(out, /<img/);
-  assert.match(js, /parseReviewPanelHtml\(\(project\.parserSnapshot \|\| \{\}\)\.parseReview\)/, "renderReview shows the panel");
+  assert.match(js, /parseReviewPanelHtml\(\(project\.parserSnapshot \|\| \{\}\)\.parseReview, project\.parserSnapshot \|\| \{\}\)/, "renderReview shows the panel");
 });
 
 // --- (5) a photo is filed as what it shows ------------------------------------------------------
@@ -524,7 +528,7 @@ await check("(9a) MUST-PASS: a clean hybrid read at an unattended door SAYS whic
   assert.doesNotMatch(placed.project.parserConfidenceSummary, /without explicit review flags/);
   // The dashboard panel: shown for a vision-only record, the sentence in its summary line.
   const js = fs.readFileSync(path.join(REPO, "frontend", "dashboard.js"), "utf8");
-  const start = js.indexOf("function parseReviewPanelHtml(review) {");
+  const start = js.indexOf("function parseReviewPanelHtml(review, snapshot) {");
   const esc = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const plural = (n: number, w: string) => `${n} ${n === 1 ? w : `${w}s`}`;
   const panel = new Function("esc", "plural", `${js.slice(start, js.indexOf("\n}\n", start) + 2)}; return parseReviewPanelHtml;`)(esc, plural) as (r: unknown) => string;

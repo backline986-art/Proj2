@@ -1,3 +1,5 @@
+import { claimUploadName, type UploadNameRules } from "../../../shared/src/uploadNaming";
+import type { UploadNaming } from "./uploadPayload";
 import fs from "fs";
 import path from "path";
 import type { PortalRecipe, ProjectRecord, RecipeSelector, RecipeStep, StagedReviewCapture } from "../../../shared/src/types";
@@ -113,6 +115,8 @@ import { isVolatileControlId, volatileControlIdKind } from "../../../shared/src/
 import { COMPANY_SUFFIX_WORDS, ROW_PICK_WORDS } from "../../../shared/src/rowPick";
 import { isCompanyIdentityLabel } from "../../../shared/src/companyFacts";
 import { licenceKeyForLabel } from "../../../shared/src/licenceKinds";
+import { equipmentPartOf, joinMakeModel, literalIsJobsPart, mayBlankUnmatchedEquipmentLiteral, readCombinedEquipmentKey } from "../../../shared/src/equipmentParts";
+import { ampsKeyInPowerBox } from "../../../shared/src/outputAmps";
 import { completionEvidence, labelWords } from "../../../shared/src/portalSafety";
 import { bareAnswerPolarity, batteryControlKind, batteryControlOfStep, batteryDeclarationAnswer, batteryQuestionTextOfStep, parseHasBattery } from "../../../shared/src/batteryControls";
 import { parseHasGenerator, readsAsGeneratorPresenceQuestion } from "../../../shared/src/generatorStatus";
@@ -125,6 +129,7 @@ import { readFeeStop, secretValuesOf, type FeeStopKind, type FeeStopReading } fr
 import { reviewComparison, scrapeReviewScreen as scrapeReviewScreenShared, typedValueCarriesSecret, typedValuesOnReview, utilityIdentifiersEnteredBySteps, withTypedValues, type ReviewMismatch, type TypedValue } from "../reviewScreenScraper";
 import { controlReadsUnanswered, pinEmptyRequiredControl, PINNED_CONTROL_ATTR, SWEPT_BLANK_ATTR, sweepEmptyRequiredControls, type EmptyRequired } from "../requiredControlSweep";
 import { openPortal } from "../browser";
+import { isChallengeBox, requiredEmptyRefusal, requiredEmptyForSummary, requiredEmptyTell } from "../requiredEmptyAtSubmit";
 import { selectWithFallback, comboboxFaceInPage, type ComboboxPick } from "../comboboxFill";
 import { fillTypeahead, LOCATION_FORWARD_WORDS, locationResultRefusal, readLocationResultBoxes, typeaheadBoxReason, typeaheadFailureLine, typeaheadHeldValue, typeaheadPortalAnswered, TypeaheadStop, type LocationResultBox } from "../typeaheadFill";
 import { typeaheadMatchMode, type TypeaheadSite } from "../typeaheadMatch";
@@ -153,6 +158,15 @@ export const NOT_HANDED_OVER_NOTE = "THE RUN COULD NOT HAND THE REVIEW PAGE OVER
 /** #381: the review read-back was skipped — a native dialog waits for the person on the handed-over
  *  window (automation never answers one, and an open dialog stalls every page read). Appended to the
  *  run's "stopped at review." sentence. */
+/** IS THIS RECORDED STEP'S NAME THIS SWEPT REQUIRED BLANK? The one rule the re-assert matches a blank
+ *  to its recorded step by, and #277 matches a withheld literal to a required blank by: the same
+ *  words (case and punctuation aside — "*Name:" is "Name"), or one containing the other when the
+ *  shorter has more than six characters. */
+export function sameSweptName(a: string, b: string): boolean {
+  const norm = (t: string): string => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const na = norm(a); const nb = norm(b);
+  return !!na && !!nb && (na === nb || (nb.length > 6 && na.includes(nb)) || (na.length > 6 && nb.includes(na)));
+}
 export const REVIEW_READ_SKIPPED_SUMMARY = " The review screen was not read back: a dialog the portal opened is waiting in the window for your answer (automation never answers one), so verify every field yourself.";
 /** #381: what the capture says when a native dialog waits for the person on the window. */
 export const DIALOG_WAITING_CAPTURE = "A dialog the portal opened is waiting in the window for your answer (automation never answers one): the page was not read and nothing was recorded.";
@@ -239,9 +253,10 @@ export function humanPaymentHeldNote(abort: BackstopAbort, errorPage: boolean): 
   return `A PAYMENT REQUEST FROM THE REVIEW PAGE WAS HELD BACK — ${describeBackstopAbort(abort)}. Automation never pays, and nothing was paid: check the portal, and pay there yourself once you have seen whether the application was submitted.${errorPage ? ERROR_PAGE_GO_BACK : ""}`;
 }
 /** The person's submit was answered with a draft (PSE Part 1): nothing is filed, the track is staged
- *  again (the next run continues the draft), and the draft's number is never entered as a filing. */
+ *  by hand from the draft (#683: a run never reopens a draft), and the draft's number is never entered
+ *  as a filing. */
 export function humanDraftCreatedNote(applicationNumber: string, nextForm: string): string {
-  return `YOUR SUBMIT FROM THE REVIEW WINDOW CREATED DRAFT ${applicationNumber || "(no number shown)"}, not a filing (automation clicked nothing). NOTHING WAS FILED.${nextForm ? ` The filing is in "${nextForm}".` : ""} Stage this track again: the next run opens this draft and continues it. Do not enter the draft's number in the capture form.`;
+  return `YOUR SUBMIT FROM THE REVIEW WINDOW CREATED DRAFT ${applicationNumber || "(no number shown)"}, not a filing (automation clicked nothing). NOTHING WAS FILED.${nextForm ? ` The filing is in "${nextForm}".` : ""} Every run starts a new application and does not reopen this draft: complete it on the portal by hand. Do not enter the draft's number in the capture form.`;
 }
 
 // #333 round 4 (Helm Blocking 1) — THE PERSON'S SUBMIT CLICK IS A SIGHTING, COMMITTED ON EVIDENCE.
@@ -1557,6 +1572,9 @@ export class RecipeAdapter extends BasePortalAdapter {
    *  "a photo of the meter where the system will be interconnected", which is never in a
    *  plan set, so no recipe step exists for it and no QC rule looks for it. */
   private requiredStillEmpty: string[] = [];
+  /** #568: the sweep of the page the approved final submit is on, taken just before that click
+   *  (null = not taken for this ask; "unreadable" = taken and the page could not be read). */
+  private requiredEmptyAtClick: string[] | "unreadable" | null = null;
   /** THE ANSWER TO "IS THE INFORMATION ACTUALLY SET" — counted, not assumed.
    *
    *  The review-screen check cannot answer it on every portal: PacifiCorp's run ends on a page
@@ -1925,6 +1943,25 @@ export class RecipeAdapter extends BasePortalAdapter {
   private uploadsSettledUpTo = 0;
   /** D7: the name the portal's reviewer sees for an owed document's upload (by docType). */
   private uploadNames = new Map<string, string>();
+  /** #680: this run's upload names by file (distinct per run) and the files whose rename was reported. */
+  private uploadNameClaims = new Map<string, string>();
+  private uploadRenamesReported = new Set<string>();
+  private sentUploadNames = new Map<string, string>();
+  /** The agency's file-name rules for one upload: the run's claim keeps names distinct; a rename is
+   *  reported once per file, with the agency sentence(s) it came from. No rules: names unchanged. */
+  private uploadNamingFor(docType: string | undefined, filePath: string): UploadNaming {
+    const rules = this.options.uploadNameRules ?? null;
+    if (!rules) return {};
+    return {
+      rules, docType,
+      claim: (n) => claimUploadName(this.uploadNameClaims, filePath, n, rules),
+      onRenamed: (from, to) => {
+        if (this.uploadRenamesReported.has(filePath)) return;
+        this.uploadRenamesReported.add(filePath);
+        try { this.options.onUploadRenamed?.({ docType: docType ?? "", from, to, sources: rules.sources }); } catch { /* a report never stops the run */ }
+      },
+    };
+  }
   /** D7: owed documents already tried this run (one row per document, never twice). */
   private owedAttempted = new Set<string>();
   /** Doc types this run actually handed to a file control (recorded uploads and owed ones). */
@@ -2084,6 +2121,11 @@ export class RecipeAdapter extends BasePortalAdapter {
     private options: {
       autoSubmit?: boolean;
       beforeUpload?: (docType: string, file: string) => void;
+      /** The issuing agency's own file-name rules, read from its saved filing rules
+       *  (shared/src/uploadNaming.ts). Absent: names are unchanged. */
+      uploadNameRules?: UploadNameRules | null;
+      /** Told once per file the agency's rules renamed: old name, new name, the agency sentences. */
+      onUploadRenamed?: (r: { docType: string; from: string; to: string; sources: Array<{ sourceUrl: string; quote: string }> }) => void;
       /** A named person's approval of ONE run. Absent/null → the final submit is never clicked.
        *  There is no standing per-recipe arm. */
       runApproval?: RunApproval | null;
@@ -2099,7 +2141,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       /** THIS PROJECT'S SITE, for the existing-draft check (#302): before the recipe starts a new
        *  application, an unsubmitted draft already listed for this street stops the replay, named
        *  — a two-part portal made that draft at its Part 1 Submit, and a second one is a failure. */
-      siteDraft?: { street?: string; city?: string; zip?: string; siblingAtSameStreet?: boolean };
+      siteDraft?: { street?: string; city?: string; zip?: string; siblingAtSameStreet?: boolean; excludeNumbers?: string[] };
       /** THE REPLAY MAY CLICK A KNOWN DRAFT-CREATING SUBMIT ITSELF (#330). The backend's server-owned
        *  stamp (portalDraft.draftSubmitStampForReplay), passed only for the NEM track's own recipe and
        *  only when these exact steps are the ones the draft was seen with; stepIndex is in these
@@ -2235,28 +2277,39 @@ export class RecipeAdapter extends BasePortalAdapter {
   // (navigation, fills, AND uploads interleaved exactly as recorded) inside
   // fillApplication, so multi-page portals stay in the right order.
   async openSubmission(_project: ProjectRecord): Promise<PortalStepResult> {
-    // THE ADDRESS ALREADY HAS A DRAFT ON THIS ACCOUNT (#302). Read-only: the list the sign-in
-    // landed on is read, nothing is clicked. A draft found here is reported (existingDraft) for the
-    // backend to record, so the next stage opens THAT draft's next form instead of replaying an
-    // application start that would mint a second number for the same house.
+    // THE PROJECT'S OWN SET-ASIDE DRAFTS (#682, #683). Read-only: the list the sign-in landed on is
+    // read, nothing is clicked. Only a set-aside draft that reads FILED stops the replay (below).
     // The same read is the BEFORE of a person's filing in this window (#400): the row that is new
     // on the page they are left on is the application they filed.
     if (this.page && typeof this.page.evaluate === "function") {
       this.ledgerBefore = (await this.page.evaluate(readApplicationLedgerInPage).catch(() => null)) as LedgerEntry[] | null;
     }
     const street = String(this.options.siteDraft?.street ?? "").trim();
-    if (street && this.ledgerBefore) {
+    // The project's own set-aside drafts are read even when the project has no street to match by
+    // (#682 review): findSiteDraft reads their rows before anything else.
+    const setAside = Array.isArray(this.options.siteDraft?.excludeNumbers) && this.options.siteDraft!.excludeNumbers!.length > 0;
+    if (setAside && this.ledgerBefore) {
       const entries = this.ledgerBefore;
       const find = findSiteDraft(entries, { ...this.options.siteDraft, street });
-      if (find.found || find.ambiguous) {
-        const appNo = find.found ? find.entry.id : "";
-        // #232: the closing step says the recipe never ran, never "staged to the review screen".
-        this.replayEnd = { started: false, ok: false, pauseReason: null, stepIndex: -1, message: find.found ? `this address already has an unsubmitted draft on the portal (${appNo}).` : `${find.why}.` };
+      // EVERY RUN STARTS A NEW APPLICATION (#682, #683 owner ruling 2026-12-08 "Always new"): the
+      // replay never looks for, reopens or waits on an earlier draft — one listed for this street is
+      // left on the portal untouched and the recipe starts the application as recorded. The project's
+      // own set-aside drafts (excludeNumbers) are READ first (#682 review): one whose row POSITIVELY
+      // reads FILED (a person finished it and submitted it by hand on the portal) is a filing for this
+      // house, and starting the application again would file it twice. The replay stops before its
+      // first step, exactly as the learner does (existing_draft_filed); nothing is recorded as a draft,
+      // and nothing is superseded. A status Keelix does not know stops the same way (#684 review, named for a person); a blank status, or a list that could not be read: it runs.
+      if (!find.found && find.filed) {
+        const appNo = find.filedNumber ?? "";
+        const draft = `This project's draft${appNo ? ` ${appNo}` : ""}`;
+        // #684 review: a status Keelix does not know stops the same way, worded for a person to check.
+        const said = find.statusUnknown
+          ? `${draft} shows a status Keelix does not know, and if it was submitted, starting again would file the house twice — the recipe was not replayed. Check the draft on the portal: if it was submitted, record the filing on the track; if it is still a draft or was withdrawn, correct the recorded draft, then stage again.`
+          : `${draft} reads as filed on the portal, and starting again would file the house twice — the recipe was not replayed. Record the filing on the track, or correct the recorded draft, then stage again.`;
+        this.replayEnd = { started: false, ok: false, pauseReason: null, stepIndex: -1, message: `this project's draft${appNo ? ` ${appNo}` : ""} ${find.statusUnknown ? "shows a status Keelix does not know" : "reads as filed on the portal"}.` };
         return fail(
-          find.found
-            ? `${this.portalName}: this address already has an unsubmitted draft on the portal (${appNo}) — the recipe was not replayed, so no second application was started. Stage again: the next run opens that draft and continues it.`
-            : `${this.portalName}: ${find.why} — the recipe was not replayed, so no second application was started. A person opens the right draft.`,
-          { existingDraft: { applicationNumber: appNo, why: find.why, ambiguous: !find.found }, needsHuman: !find.found },
+          `${this.portalName}: Stopped before starting an application: ${find.why}. ${said}`,
+          { existingDraft: { applicationNumber: appNo, why: find.why, ambiguous: false, filed: true }, stopReason: "existing_draft_filed", needsHuman: true },
         );
       }
     }
@@ -2715,7 +2768,7 @@ export class RecipeAdapter extends BasePortalAdapter {
         return {
           notes: [humanDraftCreatedNote(v.draft?.applicationNumber ?? "", v.draft?.nextForm ?? "")],
           data: { ...data, humanDraftCreated: { applicationNumber: v.draft?.applicationNumber ?? "", nextForm: v.draft?.nextForm ?? "" } },
-          sentence: `your submit from the review window created draft ${n} — the submit this portal answers with a draft, never the filing. NOTHING WAS FILED: stage this track again, and the next run opens this draft.`,
+          sentence: `your submit from the review window created draft ${n} — the submit this portal answers with a draft, never the filing. NOTHING WAS FILED: complete this draft on the portal by hand (every run starts a new application, #683).`,
         };
       }
       case "stands":
@@ -2870,7 +2923,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       );
     }
     // THE REPLAY CLICKED A KNOWN DRAFT-CREATING SUBMIT AND THE PORTAL MADE THE DRAFT (#330). No review
-    // screen was staged: the next stage of this track opens that draft and continues it.
+    // screen was staged. (#683: no later run reopens that draft; a person completes it on the portal.)
     if (this.draftSubmitOutcome) {
       const d = this.draftSubmitOutcome;
       // THE DRAFT CARRIES WHAT THE REPLAY TYPED, SO THE PERSON IS TOLD WHAT IT TYPED BLIND (#236 review).
@@ -2879,7 +2932,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       // place the hand-off can name it. Message and data only: nothing here clicks or decides a click.
       const notes = this.reviewHandoffNotes;
       return ok(
-        `${this.portalName}: automation clicked "${d.clickedLabel.slice(0, 60)}" — the submit this portal answers with a draft, never the filing — and the portal created draft ${d.applicationNumber || "(no number shown)"}. NOTHING WAS FILED.${d.nextForm ? ` The filing is in "${d.nextForm}".` : ""} Stage this track again: the next run opens this draft and continues it (never a new application), and its own submit still stops for review.${notes.length ? ` ${notes.join(" ")}` : ""} AUTOMATION HAS STOPPED.`,
+        `${this.portalName}: automation clicked "${d.clickedLabel.slice(0, 60)}" — the submit this portal answers with a draft, never the filing — and the portal created draft ${d.applicationNumber || "(no number shown)"}. NOTHING WAS FILED.${d.nextForm ? ` The filing is in "${d.nextForm}".` : ""} Every run starts a new application and does not reopen this draft (#683): complete it on the portal by hand; its own submit is a person's.${notes.length ? ` ${notes.join(" ")}` : ""} AUTOMATION HAS STOPPED.`,
         {
           finalSubmitClicked: false, draftSubmitClickedByAutomation: true,
           ...(notes.length ? { reviewHandoffNotes: [...notes], reviewPageBlockedCalls: [...this.reviewPageBlockedCalls] } : {}),
@@ -3049,7 +3102,14 @@ export class RecipeAdapter extends BasePortalAdapter {
       ? live.personActedSinceHandOver(this.page, 2000) : undefined;
     const at = Date.now();
     const bs = this.handedOverBackstop;
-    if (!bs) { this.noteHumanSubmit(label, at, personInput); return; }
+    if (!bs) {
+      // #282 — in a failed step's window the click commits on sight (no backstop holds it), and is kept
+      // as the committed click: a capture that finds the review (or error) page reopens the watch for
+      // the person's next submit, and the page after it is judged from when they clicked.
+      if (this.fixWindowReading) this.lastCommittedClick = { label, at, abortsBefore: 0, requestsBefore: 0, personInput };
+      this.noteHumanSubmit(label, at, personInput);
+      return;
+    }
     if (this.pendingHumanClick) this.clickFloor = Math.max(this.clickFloor, this.pendingHumanClick.at);
     this.pendingHumanClick = { label, at, abortsBefore: bs.aborts.length, requestsBefore: bs.humanRequests.length, personInput };
     this.judgeHumanClick();
@@ -3317,12 +3377,19 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (!page || typeof this.options.onHumanFixStep !== "function") return false;
     // The page binding can be exposed only once: a watch this run already armed forwards fixes too.
     if (this.submitWatch) return this.submitWatch;
-    return armHumanCaptureOnPage(page, (step) => {
-      // THE PERSON'S SUBMIT IN THIS WINDOW (Helm, #257 review): no submit capture runs here (a failed
-      // run is not a staged filing), but a filing made in it must not be invisible. The sighting is
-      // handed on ONCE, as the signal step itself (the backend records it and never merges it), and
-      // nothing after it is reported.
+    // #282 — WHAT THE PAGES SHOWED BEFORE THE PERSON'S SUBMIT, the reading their completion page is judged
+    // against (judgeCompletion), as a hand-over's review reading is: taken now, then refreshed from each
+    // page the person reaches, until their submit is sighted.
+    await this.armFixWindowReading();
+    this.submitWatch = armHumanCaptureOnPage(page, (step) => {
+      // THE PERSON'S SUBMIT IN THIS WINDOW (Helm, #257 review): a filing made in it must not be
+      // invisible. The sighting is handed on ONCE, as the signal step itself (the backend records it
+      // and never merges it), and nothing after it is reported.
       if (String(step.note || "").includes(HUMAN_SUBMIT_OBSERVED_NOTE)) {
+        // #282 — AND IT IS THE SAME SIGHTING THE REVIEW WINDOW'S WATCH GETS: the runner's capture
+        // (index.ts armSubmitCapture, registered through armSubmitWatch on this same binding) reads the
+        // page it led to, so the person's filing is recorded whatever the run's stop reason.
+        this.sightHumanSubmit(step.value || undefined);
         if (this.humanFixLatched) return;
         this.humanFixLatched = true;
         try { this.options.onHumanFixStep?.(step); } catch { /* the person's window must never break */ }
@@ -3330,6 +3397,29 @@ export class RecipeAdapter extends BasePortalAdapter {
       }
       this.forwardHumanFix(step);
     }, { oneShot: false }).catch(() => false);
+    return this.submitWatch;
+  }
+
+  /** #282 — the window was left at a failed step: no review page was handed over, so there is no review
+   *  reading. The person walks the portal's pages from here; every number any of them showed before
+   *  their submit is never taken for the filing's, and the last page's submit control is what "the
+   *  form is gone" is read against. Read only; never refreshed while a submit is sighted. */
+  private fixWindowReading = false;
+  private async armFixWindowReading(): Promise<void> {
+    const page = this.page as { on?: (ev: string, fn: () => void) => void } | null;
+    if (this.fixWindowReading || !page) return;
+    this.fixWindowReading = true;
+    const take = async (): Promise<void> => {
+      if (this.humanSubmit) return;
+      const read = await this.readReviewForCapture().catch(() => null);
+      // A submit sighted while the page was being read: that read may be the completion's, never kept.
+      if (!read || this.humanSubmit) return;
+      const prior = this.reviewReading;
+      this.reviewReading = { ...read, numbers: new Set([...(prior?.numbers ?? []), ...read.numbers]) };
+    };
+    await take();
+    if (!this.reviewReading) this.reviewReading = { numbers: new Set(), filingControl: "", completionPhrase: null };
+    if (typeof page.on === "function") page.on("load", () => { void take(); });
   }
 
   /** #333 — HAND THE REVIEW PAGE TO THE PERSON, before the run's read-only housekeeping. The backstop
@@ -3730,8 +3820,14 @@ export class RecipeAdapter extends BasePortalAdapter {
       if (!mismatches.length) {
         // SAY WHAT WAS CONFIRMED, NOT JUST THAT NOTHING COMPLAINED. Zero mismatches on a page
         // where nothing could be compared is not a verified filing.
+        // #277 — NOR IS IT ONE BESIDE A REQUIRED BOX THE REPLAY LEFT EMPTY ON PURPOSE: "no mismatch" is
+        // never said then (the caller appends requiredLeftTell, naming the box).
+        // #568 — NOR BESIDE ANY REQUIRED BOX STILL EMPTY, recorded step or not (the caller appends
+        // requiredEmptyTell, naming it). A CAPTCHA / security-code box is a person's on every filing.
+        const clean = this.requiredLeftByReplay.length || requiredEmptyForSummary(this.requiredStillEmpty, this.requiredLeftByReplay).length
+          ? " — NOT complete:" : ", no mismatch.";
         return {
-          summary: ` Review screen checked against the project: ${fields.length} field(s) read, ${confirmed} project value(s) confirmed present, no mismatch.`,
+          summary: ` Review screen checked against the project: ${fields.length} field(s) read, ${confirmed} project value(s) confirmed present${clean}`,
           fieldsSeen: fields.length, confirmed, mismatches,
         };
       }
@@ -3881,8 +3977,8 @@ export class RecipeAdapter extends BasePortalAdapter {
     // cost seconds so the next fix targets the right one.
     // THE RECORDED ARRAY BLOCK. A learn records one array's worth of steps because that is
     // what the portal renders on a fresh application — but real projects routinely have
-    // several roof planes. Measured: Bren Trask has FOUR arrays (10+3+5+6 = 24 modules) and
-    // the recipe learned on him types "10"; Randal Rowland has two (18+5 = 23) and gets 18.
+    // several roof planes. Measured: Jane Example has FOUR arrays (10+3+5+6 = 24 modules) and
+    // the recipe learned on them types "10"; Morgan Fixture has two (18+5 = 23) and gets 18.
     // A 10.32 kW system was being filed as roughly 4.4 kW.
     // #386 — hand-patched row writes never replay, so they never stretch the block either (a row-2
     // Qty the merge bound to array1ModuleQuantity by value would otherwise become its last step).
@@ -4329,7 +4425,7 @@ export class RecipeAdapter extends BasePortalAdapter {
         // labels (Name, Last, Address, City, State, Zip, Email, Phone), so this guard saw
         // the customer segment "already on the page", skipped the Next, and the homeowner
         // steps overwrote the installer's details. Measured live: Charles Bitton of TML
-        // INTERNATIONAL replaced by the homeowner Randal Rowland, with the homeowner's
+        // INTERNATIONAL replaced by the homeowner Morgan Fixture, with the homeowner's
         // site address, in the PREPARER block of a real interconnection application.
         // Recorded steps carry section="" so there is no heading to disambiguate with —
         // but "we just wrote to this page" is decisive on its own and needs no recording.
@@ -4464,6 +4560,7 @@ export class RecipeAdapter extends BasePortalAdapter {
             const named = where ? `${label} [${where}]` : label;
             if (!this.requiredStillEmpty.includes(named)) this.requiredStillEmpty.push(named);
           }
+          this.noteWithheldRequired(blanks, where);
         }
         // PHOTOGRAPH THE FINISHED PAGE. Same moment as the sweep above: everything the
         // recipe will put on this page is on it, and the next click leaves it for good.
@@ -5039,10 +5136,12 @@ export class RecipeAdapter extends BasePortalAdapter {
     }
     {
       const where = await this.pageLabelNow();
-      for (const label of await this.emptyRequiredControls()) {
+      const finalBlanks = await this.emptyRequiredControls();
+      for (const label of finalBlanks) {
         const named = where ? `${label} [${where}]` : label;
         if (!this.requiredStillEmpty.includes(named)) this.requiredStillEmpty.push(named);
       }
+      this.noteWithheldRequired(finalBlanks, where);
     }
     // ONLY NOW. The sweep directly above is the last thing that can add a blank, and a
     // discharge that ran before it would be deciding on evidence that had not finished
@@ -5156,7 +5255,10 @@ export class RecipeAdapter extends BasePortalAdapter {
       reviewFieldsSeen: review.fieldsSeen, reviewFieldsConfirmed: review.confirmed, reviewMismatches: review.mismatches,
       ...(review.skipped ? { reviewReadSkipped: "a dialog waits for the person in the window" } : {}),
       attachmentLedger: this.attachmentLedger, unrecordedAnswered: this.unrecordedAnswered,
+      requiredLeftEmptyByReplay: [...this.requiredLeftByReplay],
     };
+    // #277 — a required box the replay left empty on purpose is named in the run's own message.
+    const leftTell = `${this.requiredLeftTell()}${requiredEmptyTell(this.requiredStillEmpty, this.requiredLeftByReplay)}`;
     // HONEST STATUS (runs-finish item 3). Live run 191e45c8 said "stopped at review" on Accela's
     // attachments page with 0 of 5 project values found, and was recorded ready-to-submit. A run
     // that ends on a page the shared reading says is NOT the review page, showing none of the
@@ -5202,9 +5304,9 @@ export class RecipeAdapter extends BasePortalAdapter {
         : ` The page it ended on is not the review screen, so it was not checked as one (${review.fieldsSeen} field(s) read there).`;
       // THE PICKS FIRST (#362): the run card and the stage line read this message's first line (the
       // backend's pausedRunSentence), so what automation picked leads it, before the where-it-stopped.
-      return { ...ok(`${this.draftPickTell ? `${this.draftPickTell} ` : ""}Replayed ${executed} recorded step(s); ${stop.message}${summary}`, { ...data, stoppedBeforeReview: stop.where, ...(stop.ranOut ? { reachedReview: false } : {}) }), pauseReason: "stopped_before_review" };
+      return { ...ok(`${this.draftPickTell ? `${this.draftPickTell} ` : ""}Replayed ${executed} recorded step(s); ${stop.message}${summary}${leftTell}`, { ...data, stoppedBeforeReview: stop.where, ...(stop.ranOut ? { reachedReview: false } : {}) }), pauseReason: "stopped_before_review" };
     }
-    return ok(`${this.draftPickTell ? `${this.draftPickTell} ` : ""}Replayed ${executed} recorded step(s); stopped at review.${review.summary}`, data);
+    return ok(`${this.draftPickTell ? `${this.draftPickTell} ` : ""}Replayed ${executed} recorded step(s); stopped at review.${review.summary}${leftTell}`, data);
   }
 
   /** WHERE DID THE RUN STOP, IF NOT AT REVIEW? (runs-finish item 3, the part that needs no wizard-
@@ -5346,6 +5448,75 @@ export class RecipeAdapter extends BasePortalAdapter {
    *  each, not once per resolveValue call (it runs in several loops). */
   private readonly inventedBindings = new Set<string>();
 
+  /** #277 — THE LABELS OF RECORDED FILLS THIS REPLAY CHOSE NOT TO TYPE: a free-text literal that
+   *  looks like the learn job's own data (its homeowner, its contact, its address), left BLANK by
+   *  resolveValue. Labels only (the step's note and selector label), never the recorded value: that
+   *  value is another job's — often another client's person — in a shared recipe. Joined with the
+   *  required-blank sweeps (noteWithheldRequired) so a required box left empty on purpose is named
+   *  where a person reads it, and the review check never reads "no mismatch" beside it. */
+  private readonly withheldLiteralLabels: string[] = [];
+  /** The required boxes the replay left empty on purpose, as `label [page]` (data:
+   *  requiredLeftEmptyByReplay). A subset of requiredStillEmpty, which is left as it is. */
+  private readonly requiredLeftByReplay: string[] = [];
+  /**
+   * #391 — A RECORDED LITERAL ON AN EQUIPMENT MAKE / MODEL CONTROL (DEFENCE IN DEPTH). The backend
+   * binder's R15 rebinds these before the steps arrive; a path that skipped it (or a step it could
+   * not rebind) still never types or selects another job's equipment. The one reading
+   * (shared/equipmentParts) of the step's label and recorded section: on a classified fill or select,
+   * the literal plays only when it already equals THIS job's value for that part (its certified
+   * model string counts as the model; case and spacing ignored, no make aliases); otherwise "" and
+   * the run says so. null = not an equipment make / model control — the other rules decide.
+   */
+  private equipmentLiteral(step: RecipeStep): string | null {
+    if (step.action !== "fill" && step.action !== "select") return null;
+    const literal = String(step.value ?? "").trim();
+    if (!literal) return null;
+    const reading = equipmentPartOf(step.selector?.label || step.note, step.fingerprint?.section);
+    if (!reading) return null;
+    // A select whose side nothing names may be the portal's own vocabulary: the other rules decide.
+    if (!mayBlankUnmatchedEquipmentLiteral(reading, step.action)) return null;
+    if (literalIsJobsPart(literal, reading, this.fieldValues)) return applyFormatHint(literal, String(step.note ?? ""));
+    const shown = String(step.selector?.label || step.note || "").replace(/\s+/g, " ").trim().slice(0, 40);
+    const key = `equipment:${shown}`;
+    if (!this.inventedBindings.has(key)) {
+      this.inventedBindings.add(key);
+      this.agingNotes.push(
+        `"${shown}" asks for ${reading.side === "unknown" ? "equipment" : `the ${reading.existing ? "existing system's " : ""}${reading.side}`} ${reading.part === "makeModel" ? "make and model" : reading.part}, and its recorded answer is not this job's — left BLANK rather than replaying the learn job's equipment`,
+      );
+    }
+    this.noteWithheldLiteral(step);
+    return "";
+  }
+
+  private noteWithheldLiteral(step: RecipeStep): void {
+    for (const raw of [step.note, step.selector?.label]) {
+      const label = String(raw ?? "").replace(/\s+/g, " ").trim();
+      if (label && !this.withheldLiteralLabels.includes(label)) this.withheldLiteralLabels.push(label);
+    }
+  }
+  /** A REQUIRED BOX THE SWEEP FOUND EMPTY THAT THE REPLAY LEFT EMPTY ON PURPOSE (#277). `blanks` are
+   *  the sweep's names (emptyRequiredControls / reassertBlanksOnce); matched to a withheld step by the
+   *  re-assert's own name rule (sameSweptName). A required box with no recorded step (a CAPTCHA's
+   *  "type the characters you see") was never withheld and is never named here. */
+  private noteWithheldRequired(blanks: string[], where: string): void {
+    if (!this.withheldLiteralLabels.length) return;
+    for (const raw of blanks) {
+      const label = raw.replace(/ — the portal flagged this field$/, "").replace(/\s+/g, " ").trim();
+      if (!this.withheldLiteralLabels.some((w) => sameSweptName(w, label))) continue;
+      const named = where ? `${label} [${where}]` : label;
+      if (this.requiredLeftByReplay.includes(named)) continue;
+      this.requiredLeftByReplay.push(named);
+      this.noteLeftForPersonWhy(`the REQUIRED box "${label.slice(0, 70)}"${where ? ` on "${where.slice(0, 50)}"` : ""} was left EMPTY — its recorded answer was the learn job's own, never typed onto this job; enter it by hand before submitting`);
+    }
+  }
+  /** The fill message's sentence for requiredLeftByReplay ("" when none). */
+  private requiredLeftTell(): string {
+    const left = this.requiredLeftByReplay;
+    if (!left.length) return "";
+    const names = left.slice(0, 4).map((n) => `"${n.slice(0, 140)}"`).join("; ");
+    return ` ${left.length} REQUIRED box(es) left EMPTY by the replay: ${names}${left.length > 4 ? ", …" : ""} — the recorded answer was the learn job's own and is not typed onto this job; enter by hand before submitting.`;
+  }
+
   /** REFUSING THE LEARN ROOF'S NUMBER IS HALF A FIX; THE OTHER HALF IS FILING THIS ROOF'S.
    *
    *  Measured on the PacifiCorp storage section replayed for a project that DOES have a
@@ -5421,6 +5592,11 @@ export class RecipeAdapter extends BasePortalAdapter {
       return String(this.fieldValues[step.field] ?? "").replace(/[-\s]/g, "");
     }
     if (step.field) {
+      // A BOX ASKING FOR POWER NEVER TAKES THE OUTPUT CURRENT (#424, shared/outputAmps — the one predicate
+      // the learn planner and the AHJ form filler ask too): a step bound to an amps key (invOutputA, or its
+      // old name invOutputW) whose label asks for watts / kW / VA fills nothing, so the box is left for a
+      // person instead of reading "1.21" as watts. A label naming amps, current, or no unit fills as before.
+      if (ampsKeyInPowerBox(step.field, String(step.selector?.label || step.selector?.name || step.selector?.text || step.note || ""))) return "";
       // A LICENCE STEP READS THE KIND ITS LABEL NAMES (licences skeptic L2 — shared licenceKeyForLabel,
       // the question recipeReplayBinding R9 asks of the same label): "CSL Number" bound to the generic
       // ccbLicenseNumber types THIS company's construction supervisor licence, or nothing — never the
@@ -5436,6 +5612,17 @@ export class RecipeAdapter extends BasePortalAdapter {
         const own = String(this.fieldValues[`array${this.arrayPass}Module${part}`] ?? "").trim();
         const first = String(this.fieldValues[`array1Module${part}`] ?? this.fieldValues[step.field] ?? "").trim();
         if (own && own.toLowerCase() !== first.toLowerCase()) return own;
+      }
+      // #391 — THE SAME FOR A COMBINED MODULE BOX: row N files array N's own make AND model, joined in
+      // the key's order, when they differ from array 1's. Only when array N has BOTH parts — half an
+      // identity is never typed; the shared path then files the job's combined value.
+      {
+        const combined = readCombinedEquipmentKey(step.field);
+        if (this.arrayPass > 1 && combined?.side === "module") {
+          const own = joinMakeModel(this.fieldValues[`array${this.arrayPass}ModuleManufacturer`], this.fieldValues[`array${this.arrayPass}ModuleModel`], combined.order);
+          const first = joinMakeModel(this.fieldValues.array1ModuleManufacturer, this.fieldValues.array1ModuleModel, combined.order) || String(this.fieldValues[step.field] ?? "").trim();
+          if (own && own.toLowerCase() !== first.toLowerCase()) return own;
+        }
       }
       // PREFER THE PORTAL'S OWN STRING for equipment models. The backend resolves
       // "<field>Certified" from the CEC list — the same list the portal builds its dropdown
@@ -5498,6 +5685,9 @@ export class RecipeAdapter extends BasePortalAdapter {
         //     size...) is the customer's, so it is refused and left blank for the reviewer.
         // Refusing is the safe direction: a blank required field is a visible stop, while a
         // stale name is an invisible one that reaches a real filing.
+        // #391 — an equipment make / model control: a select is no exception (see equipmentLiteral).
+        const equipmentAnswer = this.equipmentLiteral(step);
+        if (equipmentAnswer !== null) return equipmentAnswer;
         const closedVocabulary = step.action === "select" || step.action === "check";
         const labelText = `${step.selector?.label ?? ""} ${step.note ?? ""}`;
         if (!closedVocabulary && looksLikeProjectData(labelText, String(step.value))) {
@@ -5509,6 +5699,7 @@ export class RecipeAdapter extends BasePortalAdapter {
               `"${String(step.note ?? key).slice(0, 40)}" is bound to "${key}", which the value dictionary does not define, and its recorded answer looks like the learn project's own data — left BLANK rather than replaying another project's value`,
             );
           }
+          this.noteWithheldLiteral(step);
           return "";
         }
         if (!this.inventedBindings.has(key)) {
@@ -5531,6 +5722,12 @@ export class RecipeAdapter extends BasePortalAdapter {
     //
     // Same rule as the invented-key branch above, and the same safe direction: a closed
     // vocabulary answer is the portal's, free text under a project-data label is somebody's.
+    // #391 — EXCEPT AN EQUIPMENT MAKE / MODEL, FILL OR SELECT: an "Inverter Manufacturer" select's
+    // recorded option is the learn job's make, not the portal's word (see equipmentLiteral).
+    {
+      const equipmentAnswer = this.equipmentLiteral(step);
+      if (equipmentAnswer !== null) return equipmentAnswer;
+    }
     if (step.action !== "select" && step.action !== "check") {
       const labelText = `${step.selector?.label ?? ""} ${step.note ?? ""}`;
       if (looksLikeProjectData(labelText, String(step.value ?? ""))) {
@@ -5543,6 +5740,7 @@ export class RecipeAdapter extends BasePortalAdapter {
             `"${labelText.trim().slice(0, 40)}" carries a recorded literal that looks like the learn project's own data and is bound to nothing — left BLANK rather than replaying it onto this project`,
           );
         }
+        this.noteWithheldLiteral(step);
         return "";
       }
     }
@@ -7173,7 +7371,10 @@ export class RecipeAdapter extends BasePortalAdapter {
    *  reviewHandoffNotes, rewritten in place like the learn-answer line, at most four reasons shown. */
   private readonly leftForPersonListed: string[] = [];
   private noteLeftForPerson(step: RecipeStep): void {
-    const why = String(step.operatorItem ?? "").replace(/\s+/g, " ").trim();
+    this.noteLeftForPersonWhy(String(step.operatorItem ?? ""));
+  }
+  private noteLeftForPersonWhy(reason: string): void {
+    const why = reason.replace(/\s+/g, " ").trim();
     if (!why || this.leftForPersonListed.includes(why)) return;
     this.leftForPersonListed.push(why);
     const n = this.leftForPersonListed.length;
@@ -7333,7 +7534,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       if (!loc) continue;
       // The SAME payload the recorded upload step presents — never the raw stored path, whose
       // basename carries the on-disk UUID prefix into what the portal reviewer sees.
-      const payload = this.stageUpload(uploadPayloadFor(file, pdf));
+      const payload = this.stageUpload(uploadPayloadFor(file, pdf, undefined, this.uploadNamingFor(hit.docType, file)));
       this.options.beforeUpload?.(hit.docType, file);
       await this.noteUnrecordedWriteAt("data", `upload: ${label}`, loc);
       // A REFUSED ATTACH IS REPORTED, NEVER SWALLOWED. This was `.catch(() => false)` and a
@@ -9222,7 +9423,10 @@ export class RecipeAdapter extends BasePortalAdapter {
           ? await imageToPdfBytes(filePath).catch(() => null)
           : null;
         // The SAME payload builder the unrecorded-upload sweep uses (uploadPayload.ts).
-        const file = this.stageUpload(uploadPayloadFor(filePath, pdfBuf, step.docType ? this.uploadNames.get(step.docType) : undefined));
+        const file = this.stageUpload(uploadPayloadFor(filePath, pdfBuf, step.docType ? this.uploadNames.get(step.docType) : undefined, this.uploadNamingFor(step.docType, filePath)));
+        // #680: the name this file was REALLY sent under (its wrapped-PDF form included), for the owed
+        // path's "is it on the portal's list" checks.
+        this.sentUploadNames.set(filePath, typeof file === "string" ? path.basename(file) : file.name);
         // Custom Browse/Upload widgets tag their controls with data-al-upl at record time;
         // that attribute is gone on a fresh page, so re-tag before resolving the selector.
         //
@@ -9661,8 +9865,14 @@ export class RecipeAdapter extends BasePortalAdapter {
         }
       }
       this.uploadNames.set(o.docType, label);
-      const fileName = (() => { const p = uploadPayloadFor(filePath, null, label); removeUploadStaging(p.tempDir); return typeof p.file === "string" ? path.basename(p.file) : p.file.name; })();
-      if (await this.pageListsFile(fileName)) {
+      const nameOf = (pdfForm: boolean) => { const p = uploadPayloadFor(filePath, pdfForm ? Buffer.alloc(0) : null, label, this.uploadNamingFor(o.docType, filePath)); removeUploadStaging(p.tempDir); return typeof p.file === "string" ? path.basename(p.file) : p.file.name; };
+      // #680: the file may go up as itself or wrapped as a PDF (the slot decides at the attach): either
+      // form already on the list is this document.
+      let fileName = nameOf(false);
+      const pdfFormName = nameOf(true);
+      const listedAs = (await this.pageListsFile(fileName)) ? fileName : pdfFormName !== fileName && (await this.pageListsFile(pdfFormName)) ? pdfFormName : "";
+      if (listedAs) fileName = listedAs;
+      if (listedAs) {
         this.attachmentLedger.push({ docType: o.docType, label, status: "already listed", detail: `"${fileName}" is already on the portal's list` });
         this.agingNotes.push(`owed document already listed on the portal: ${label} ("${fileName}") — not attached twice`);
         continue;
@@ -9671,6 +9881,8 @@ export class RecipeAdapter extends BasePortalAdapter {
       await this.noteUnrecordedWrite("data", `owed document: ${label}`);
       const uploaded = await this.executeStep({ ...row.upload, docType: o.docType, note: `upload ${o.docType}: ${slotLabel}` }, false).catch(() => false);
       if (!uploaded) { fail("the page's file control did not take it"); continue; }
+      // The name the attach really sent (its PDF form when the slot wrapped it) is the one the list must show.
+      fileName = this.sentUploadNames.get(filePath) ?? fileName;
       // THE ROW IS NOW ON THE PAGE, UNSAVED. Anything that stops here leaves it pending, and the NEXT
       // document's Save would commit it under that document's Description and Type — so a failure from
       // here on stops the whole pass, and every owed document still to go is named.
@@ -10797,6 +11009,12 @@ export class RecipeAdapter extends BasePortalAdapter {
       const unconfirmed = Array.from(this.unconfirmedDocTypes);
       if (unconfirmed.length) out.push(`the portal's attachment list never showed ${unconfirmed.join(", ")} after its Save`);
     }
+    // #568: NEVER FILE WITH A REQUIRED BOX EMPTY — any page's sweep so far, and the sweep of this page
+    // taken just before the click (an unreadable sweep refuses). Only adds a refusal.
+    {
+      const blank = requiredEmptyRefusal(this.requiredStillEmpty, this.requiredEmptyAtClick);
+      if (blank) out.push(blank);
+    }
     const burned = approvedRunBurn(ctx.runId);
     if (burned && !this.finalSubmitAttempted) out.push(`this run's approval (runId ${ctx.runId.slice(0, 40)}) was already used in this process — ${burnWords(burned)}; one approval covers one filing attempt, a new run needs a new approval`);
     return out;
@@ -11079,6 +11297,9 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (flaggedFinal) {
       // #279: synchronous, like the gate — an automatically passed information page whose proof of
       // progress is not on record refuses the approved click too (only ever adds a refusal).
+      // #568: the page's required boxes, read BEFORE the synchronous gate below (no await may sit
+      // between that check and the claim). A read that fails is "unreadable", which refuses.
+      this.requiredEmptyAtClick = await this.requiredEmptyBeforeFinalClick();
       const infoHeld = this.infoAutoApprovedClickRefusal();
       const refusals = [...this.finalSubmitRefusalsNow(), ...(infoHeld ? [infoHeld] : [])];
       if (refusals.length) {
@@ -13627,7 +13848,7 @@ export class RecipeAdapter extends BasePortalAdapter {
     );
   }
 
-  private async sweepRequired(): Promise<{ empty: EmptyRequired[]; requiredSeen: string[] }> {
+  private async sweepRequired(): Promise<{ empty: EmptyRequired[]; requiredSeen: string[]; unreadable?: true }> {
     if (!this.page) return { empty: [], requiredSeen: [] };
     const found = await sweepEmptyRequiredControls(this.page);
     for (const name of found.requiredSeen) {
@@ -13945,8 +14166,16 @@ export class RecipeAdapter extends BasePortalAdapter {
         // field's own line above (a box the page clears on re-render, or a value this project
         // does not have — live Tigard, replay v13 of 2026-11-15, where "the portal clears them"
         // named the wrong fault); this line counts, names and hands over.
-        const names = remaining.slice(0, 5).map((b) => b.replace(/ — the portal flagged this field$/, "")).join(", ");
-        this.driftWarnings.push(`${remaining.length} required field(s) are still blank on this page after two passes (${names}) — each is named above with its reason; they need entering by hand before submit`);
+        // #277 — A BOX ONLY A PERSON TYPES (a CAPTCHA at review) IS NOT A RE-ASSERT THAT FAILED.
+        // Nothing ever fills it, so it is "still blank after two passes" on every filing, and as a
+        // drift warning it stopped every replay of that portal from scoring clean. It stays in the
+        // returned list (the caller puts it in requiredStillEmpty, where the approved final-submit
+        // click still refuses on it: requiredEmptyRefusal, #568); only this line leaves it out.
+        const stuck = remaining.filter((b) => !isChallengeBox(b));
+        if (stuck.length) {
+          const names = stuck.slice(0, 5).map((b) => b.replace(/ — the portal flagged this field$/, "")).join(", ");
+          this.driftWarnings.push(`${stuck.length} required field(s) are still blank on this page after two passes (${names}) — each is named above with its reason; they need entering by hand before submit`);
+        }
         break;
       }
     }
@@ -13968,10 +14197,7 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (blanks.length && !this.inPolicyRetry) {
       const norm = (t: string): string => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
       const bare = (b: string): string => b.replace(/ — the portal flagged this field$/, "");
-      const sameName = (a: string, b: string): boolean => {
-        const na = norm(a); const nb = norm(b);
-        return !!na && !!nb && (na === nb || (nb.length > 6 && na.includes(nb)) || (na.length > 6 && nb.includes(na)));
-      };
+      const sameName = sameSweptName;
       // A RADIO-GROUP OR CHECKBOX BLANK IS NEVER RE-RUN (#362): a radio group's "name" is the row's
       // whole text, and another page's select matched it and waited out its timeout, again and
       // again; another page's select re-run against a required agreement checkbox toggled it five
@@ -14127,11 +14353,25 @@ export class RecipeAdapter extends BasePortalAdapter {
   private async emptyRequiredControls(): Promise<string[]> {
     if (!this.page) return [];
     const found = await this.sweepRequired();
-    // Carry WHY a field counted as required into the operator's report: "the portal itself
-    // flagged this" and "the label has an asterisk" warrant different amounts of trust.
-    return found.empty.map((f) => (f.why === "complaint" || f.why === "unattributed-complaint"
-      ? `${f.name} — the portal flagged this field`
-      : f.name));
+    return found.empty.map(RecipeAdapter.sweptName);
+  }
+
+  /** Carry WHY a field counted as required into the operator's report: "the portal itself
+   *  flagged this" and "the label has an asterisk" warrant different amounts of trust. */
+  private static sweptName(f: EmptyRequired): string {
+    return f.why === "complaint" || f.why === "unattributed-complaint" ? `${f.name} — the portal flagged this field` : f.name;
+  }
+
+  /** #568: THE PAGE'S EMPTY REQUIRED BOXES, JUST BEFORE THE APPROVED FINAL SUBMIT — or "unreadable"
+   *  when the sweep could not read the page (it refuses the click; never "nothing is empty"). */
+  private async requiredEmptyBeforeFinalClick(): Promise<string[] | "unreadable"> {
+    if (!this.page) return "unreadable";
+    try {
+      const found = await this.sweepRequired();
+      return found.unreadable ? "unreadable" : found.empty.map(RecipeAdapter.sweptName);
+    } catch {
+      return "unreadable";
+    }
   }
 
   /** Nothing here to fill: no visible required control is empty. A page like ACA's

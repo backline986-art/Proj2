@@ -101,9 +101,11 @@ const venusProject = {
   interconnectionMethod: "Load-side breaker",
   parserSnapshot: { mounting: "Roof mount", planSetExtractedText: "GOVERNING CODES: 2021 IRC, 2021 IBC, 2020 NEC, 2021 IFC. SYSTEM SIZE: 8 kW DC" },
 } as unknown as ProjectRecord;
+// The NEC row carries a mandatory date long past (#512): a verified mismatch asks for a plan change
+// only once one is on record; F1 (seeded) is unchanged by it.
 const texasSeeded = (confidence: "seeded" | "verified"): JurisdictionCodeProfile => ({
   key: "tx|town of venus|unknown", state: "TX", ahj: "Town of Venus", confidence,
-  adoptedCodes: [{ code: "IRC", edition: "2021" }, { code: "NEC", edition: "2026", inheritedFrom: "state" }],
+  adoptedCodes: [{ code: "IRC", edition: "2021" }, { code: "NEC", edition: "2026", inheritedFrom: "state", effectiveDate: "2024-01-01", mandatoryDate: "2024-07-01" }],
   amendments: [], designCriteria: {}, prescriptive: {}, fireSetbacks: [], citations: [], updatedAt: "",
 } as JurisdictionCodeProfile);
 const basis = (confidence: "seeded" | "verified") =>

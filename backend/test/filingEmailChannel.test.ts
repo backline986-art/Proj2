@@ -24,6 +24,10 @@ import path from "node:path";
 import { setupStageFixture, check, finish } from "./_stageFixture";
 
 const fx = await setupStageFixture("filing-email");
+// The shared fixture stores 325 under the output-current key (a watt rating; #424). Above the 100 A bound QC asks
+// a person to confirm it, and Approve waits for that tick. This suite is about the filing door, not that
+// question, so its jobs carry a plausible per-unit current (outputAmpsKeys pins the hold itself).
+const newJob = () => fx.newProject({ invOutputW: "1.35" } as never);
 const { db, repo } = fx;
 const fe = await import("../src/filingEmail");
 const ufl = await import("../src/utilityFilingLookup");
@@ -93,7 +97,7 @@ await check("(a) an unverified record, an address not in the quote, or an off-do
 });
 
 await check("(b) setFilingEmail refuses with no lookup row, refuses an unusable record, and a re-lookup never rewrites it (rule 3)", () => {
-  const projectId = fx.newProject();
+  const projectId = newJob();
   const authority = nemAuthority(projectId);
   db.run("DELETE FROM utility_filing_lookups");
   assert.equal(fe.setFilingEmail(db, authority, { address: ADDRESS, sourceUrl: PAGE, quote: QUOTE }, "A. Person").saved, false);
@@ -132,7 +136,7 @@ await check("(c)(d)(e) the email gate is the one final-submit gate: approval of 
 
 // ── Staging through the real prepareSubmission ────────────────────────────────────────────────
 await check("(f) no approval → the email is staged as a DRAFT, nothing is sent, no portal opens", async () => {
-  const projectId = fx.newProject();
+  const projectId = newJob();
   seedUtilityLookup();
   verifyEmail(projectId);
   const before = sent.length;
@@ -146,7 +150,7 @@ await check("(f) no approval → the email is staged as a DRAFT, nothing is sent
 });
 
 await check("(g) rule 2: no account or meter number in the subject, the body or the audit copy", async () => {
-  const projectId = fx.newProject();
+  const projectId = newJob();
   const row = fe.listFilingEmailSends(db, projectId, "nem")[0] ?? await stageNem(projectId);
   for (const text of [row.subject, row.body, JSON.stringify(row.attachments)]) {
     assert.ok(!text.includes(ACCOUNT) && !text.includes(METER), `a secret reached the filing email: ${text.slice(0, 120)}`);
@@ -158,7 +162,7 @@ await check("(g) rule 2: no account or meter number in the subject, the body or 
 });
 
 await check("(c) an approval with the switch unset → draft only, the decline audited", async () => {
-  const projectId = fx.newProject();
+  const projectId = newJob();
   const before = sent.length;
   const row = await stageNem(projectId, { approvalId: approve(projectId).id, portalSwitch: "1" });
   assert.equal(row.status, "draft");
@@ -168,7 +172,7 @@ await check("(c) an approval with the switch unset → draft only, the decline a
 });
 
 await check("(d) an approval minted for ANOTHER track is not this run's → draft only", async () => {
-  const projectId = fx.newProject();
+  const projectId = newJob();
   const before = sent.length;
   const row = await stageNem(projectId, { approvalId: approve(projectId, "building").id, emailSwitch: "1" });
   assert.equal(row.status, "draft");
@@ -178,7 +182,7 @@ await check("(d) an approval minted for ANOTHER track is not this run's → draf
 
 let sentProjectId = "";
 await check("(e) MUST-PASS: approval of THIS run + FILING_EMAIL_ALLOW_SEND=1 + verified record → sent ONCE, recorded as the filing", async () => {
-  const projectId = (sentProjectId = fx.newProject());
+  const projectId = (sentProjectId = newJob());
   const approval = approve(projectId);
   const before = sent.length;
   const row = await stageNem(projectId, { approvalId: approval.id, emailSwitch: "1" });
@@ -200,7 +204,7 @@ await check("(h) one send per filing: a second approved run on a sent track neve
   await stageNem(sentProjectId, { approvalId: approve(sentProjectId).id, emailSwitch: "1" }).catch(() => null); // the duplicate guard may refuse outright
   assert.equal(sent.length, before, "a second approved run re-sent a filed track");
 
-  const projectId = fx.newProject();
+  const projectId = newJob();
   failNext = true;
   const failed = await stageNem(projectId, { approvalId: approve(projectId).id, emailSwitch: "1" });
   assert.equal(failed.status, "failed");
@@ -213,7 +217,7 @@ await check("(h) one send per filing: a second approved run on a sent track neve
 });
 
 await check("(i) the draft downloads as an .eml with our Message-ID; a sent one is never handed out again", async () => {
-  const projectId = fx.newProject();
+  const projectId = newJob();
   const row = await stageNem(projectId);
   const eml = await fe.filingEmailDraftEml(db, repo.getProjectDetail(db, projectId).project, row.id);
   const text = eml.content.toString("utf8");

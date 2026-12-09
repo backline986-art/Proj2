@@ -285,7 +285,8 @@ db.run("UPDATE permit_check_targets SET active = 0");
 
 /** A due target with NO portal URL, NO recipe and NO portal profile — runDuePermitChecks
  *  gathers nothing, takes its skip-and-reschedule branch, and the only visible move is
- *  last_checked_at. Entirely offline. */
+ *  next_check_at (a read that gathered nothing no longer advances last_checked_at — process review
+ *  2026-12-01). Entirely offline. */
 const dueTarget = (owner: string): { projectId: string; targetId: string } => {
   const p = mk(owner);
   const targetId = `tgt-${p.id}`;
@@ -300,9 +301,13 @@ const dueTarget = (owner: string): { projectId: string; targetId: string } => {
   );
   return { projectId: p.id, targetId };
 };
+/** When a sweep visited this target, or null: its last real read, else the reschedule an
+ *  unreadable visit makes (next_check_at moved past the fixture's day-old due time). */
 const lastCheckedAt = (targetId: string): string | null => {
-  const v = db.get<Row>("SELECT last_checked_at FROM permit_check_targets WHERE id = ?", [targetId])?.last_checked_at;
-  return v == null ? null : String(v);
+  const r = db.get<Row>("SELECT last_checked_at, next_check_at FROM permit_check_targets WHERE id = ?", [targetId]);
+  if (r?.last_checked_at != null) return String(r.last_checked_at);
+  const next = r?.next_check_at == null ? "" : String(r.next_check_at);
+  return next && next > new Date(Date.now() - 3_600_000).toISOString() ? next : null;
 };
 
 await check("BOOT → A SWEEP RUNS without waiting a full MONITOR_INTERVAL_MINUTES", async () => {

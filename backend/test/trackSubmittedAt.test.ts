@@ -7,7 +7,7 @@
 //
 // FULLY SUBMITTED IS A NARROW WORD HERE, and it is the whole safety property. Automation never
 // presses final submit (CLAUDE.md rule 1): a staged application sits at `awaiting_human_submit`
-// with its fields filled and nothing filed. On the live database, 11739 SE Reedway St and four
+// with its fields filled and nothing filed. On the live database, 100 SE Example St and four
 // others are in exactly that state. A page that showed a date for those would tell a client their
 // permit is with the city when it is sitting in our review window, and the review clock they think
 // is running is not.

@@ -7,7 +7,7 @@ import { addAuditLog } from "./audit";
 import { id } from "./ids";
 import { nowIso } from "./time";
 import { text as s } from "./json";
-import { extractPdfPages, extractPdfText } from "./batchImport";
+import { extractPdfLayoutText, extractPdfPages, extractPdfText } from "./batchImport";
 import { stampStructuralLetterVoid } from "./structuralLetterVoid";
 import { parseFeeSummary, recordFeeSummary } from "./feeSummary";
 import { parsePaidFeeReceipt, recordPaidFeeReceipt } from "./feeReceipts";
@@ -35,13 +35,15 @@ function isPdfDoc(row: Row): boolean {
 // set, each racing to write the same row. One in-flight extraction per document.
 const extractionsInFlight = new Set<string>();
 
-async function extractDocumentText(db: AppDb, docId: string, storedPath: string): Promise<void> {
+/** Exported for the regression test (projectDocumentsLayoutText); callers go through
+ *  saveProjectDocument or the lazy trigger. */
+export async function extractDocumentText(db: AppDb, docId: string, storedPath: string): Promise<void> {
   if (extractionsInFlight.has(docId)) return;
   extractionsInFlight.add(docId);
   let extracted = "";
   let pageTexts = "";
   try {
-    extracted = (await extractPdfText(storedPath, 40)).slice(0, MAX_PLAN_TEXT_CHARS);
+    extracted = (await extractPdfText(storedPath, MAX_PLAN_TEXT_PAGES)).slice(0, MAX_PLAN_TEXT_CHARS);
     // A `structural` document's pages, one entry each (#198): extracted_text collapses a run of
     // empty (scanned) pages, so the engineer's-letter candidate takes its page and page count here.
     if (s(db.get<Row>("SELECT doc_type FROM project_documents WHERE id = ?", [docId])?.doc_type) === "structural") {
@@ -51,10 +53,67 @@ async function extractDocumentText(db: AppDb, docId: string, storedPath: string)
     extractionsInFlight.delete(docId);
   }
   db.run("UPDATE project_documents SET extracted_text = ?, page_texts_json = ? WHERE id = ?", [extracted || "[no text layer]", pageTexts, docId]);
+  // The reading-order text of a plan-set-family document (#350), from the same file in the same pass.
+  if (PLAN_TEXT_DOC_TYPES.has(s(db.get<Row>("SELECT doc_type FROM project_documents WHERE id = ?", [docId])?.doc_type))) await recordLayoutText(db, docId, storedPath);
   // A plan set's pages whose text is drawn as outlines (#696), while the file is in hand.
   if (isPlanSetDocType(s(db.get<Row>("SELECT doc_type FROM project_documents WHERE id = ?", [docId])?.doc_type))) await recordOutlinedPages(db, docId, storedPath);
   if (extracted) recordFeeSummaryIfPresent(db, docId, extracted);
   if (extracted && /PHOTOVOLTAIC WORKSHEET/i.test(extracted) && /PV SYSTEM OVERVIEW/i.test(extracted)) await recordFiledWorksheetReading(db, docId, storedPath);
+}
+
+// A PLAN-SET-FAMILY DOCUMENT'S TEXT IN READING ORDER (#350, layout_text, v95). extracted_text is
+// pdf.js's stream order, one line per page, and stays byte for byte what it was: the design digest,
+// the evidence windows and the splitter were tuned on it. But a CAD table the drawing tool wrote
+// column by column comes apart there — every label, then every value — while the layout reader
+// (shared/src/pageTextLayout.ts, the text the model is handed at intake) puts each label and its
+// value on one line at any /Rotate. Stored here, under the same page and character caps, so a
+// DETERMINISTIC reader can ask "what is on the same line as this label". It is never a prompt input:
+// not the parser snapshot, not the design digest, not the planner or the reviewer (LLM cost and
+// rule 2 stay as they were; projectDocumentsLayoutText.test pins it).
+const MAX_PLAN_TEXT_PAGES = 40;
+const NO_TEXT_LAYER = "[no text layer]";
+// One read per document at a time. A second caller (the extraction pass while a view's lazy trigger
+// is already reading the file) waits on the read in flight instead of starting another, so when the
+// extraction pass returns, layout_text is written.
+const layoutExtractionsInFlight = new Map<string, Promise<void>>();
+
+/** Read and store one document's reading-order text. A failed or empty read stores the
+ *  no-text marker, so it is tried once, not on every view. Never throws. */
+function recordLayoutText(db: AppDb, docId: string, storedPath: string): Promise<void> {
+  const running = layoutExtractionsInFlight.get(docId);
+  if (running) return running;
+  const read = (async () => {
+    let layout = "";
+    try {
+      layout = (await extractPdfLayoutText(storedPath, MAX_PLAN_TEXT_PAGES)).text.slice(0, MAX_PLAN_TEXT_CHARS);
+    } catch { /* fall through to marker */ }
+    // Page markers alone are not text: an image-only set reads as no text layer.
+    const hasText = layout.replace(/^--- PAGE \d+ ---$/gm, "").trim() !== "";
+    try {
+      db.run("UPDATE project_documents SET layout_text = ? WHERE id = ?", [hasText ? layout : NO_TEXT_LAYER, docId]);
+    } catch { /* the row (or the DB) went away meanwhile */ }
+  })().finally(() => layoutExtractionsInFlight.delete(docId));
+  layoutExtractionsInFlight.set(docId, read);
+  return read;
+}
+
+/** THE LAZY TRIGGER, for a plan-set-family row a reader just looked at: a row never extracted gets the
+ *  whole extraction (both texts); a row extracted before layout_text existed gets the layout read only,
+ *  once — extracted_text is not re-written. Nothing is written synchronously (reads write nothing).
+ *  The row needs id, stored_path, content_type, original_filename, extracted_text and layout_text.
+ *  Exported for designDocumentLayoutTexts, which can pick an OLDER row than the newest of its type
+ *  (it skips split and text-less rows) — a row this module's own readers never visit. */
+export function startMissingExtraction(db: AppDb, row: Row): void {
+  if (!isPdfDoc(row) || !fs.existsSync(s(row.stored_path))) return;
+  if (!s(row.extracted_text)) void extractDocumentText(db, s(row.id), s(row.stored_path));
+  else if (!s(row.layout_text)) void recordLayoutText(db, s(row.id), s(row.stored_path));
+}
+
+/** The text a reading-order reader should use for one row: layout_text, or extracted_text until it
+ *  is filled. '' when the document has no text at all. */
+export function readingOrderTextOfRow(row: { layout_text?: unknown; extracted_text?: unknown }): string {
+  const usable = (v: unknown) => { const t = s(v); return t.trim() && t !== NO_TEXT_LAYER ? t : ""; };
+  return usable(row.layout_text) || usable(row.extracted_text);
 }
 
 /** The plan-set doc types (plan_set and the aliases operators file it under). */
@@ -172,24 +231,47 @@ function recordFeeSummaryIfPresent(db: AppDb, docId: string, extracted: string):
  * the text is available on the next report build.
  */
 export function planSetTextForProject(db: AppDb, projectId: string): string {
+  const parts: string[] = [];
+  for (const row of newestPlanTextRows(db, projectId, false)) {
+    const extracted = s(row.extracted_text);
+    if (extracted && extracted !== "[no text layer]") parts.push(extracted);
+    // Only whether layout_text is filled is selected here (this runs on every project view; the text
+    // itself can be 150k characters a row).
+    startMissingExtraction(db, row);
+  }
+  return parts.join("\n").slice(0, MAX_PLAN_TEXT_CHARS);
+}
+
+/** The plan-set equivalent of planSetTextForProject in READING ORDER (#350): the same documents
+ *  (latest per plan-set-family doc_type), each one's layout_text — or its extracted_text until the
+ *  lazy trigger has filled it. For deterministic readers only; never a prompt input. */
+export function planSetLayoutTextForProject(db: AppDb, projectId: string): string {
+  const parts: string[] = [];
+  for (const row of newestPlanTextRows(db, projectId, true)) {
+    const text = readingOrderTextOfRow(row);
+    if (text) parts.push(text);
+    startMissingExtraction(db, row);
+  }
+  return parts.join("\n").slice(0, MAX_PLAN_TEXT_CHARS);
+}
+
+/** The newest row per plan-set-family doc_type (ties: the later insert). `withLayout`: select the
+ *  layout text itself; otherwise only a stand-in saying whether it is filled (startMissingExtraction). */
+function newestPlanTextRows(db: AppDb, projectId: string, withLayout: boolean): Row[] {
+  const layoutCol = withLayout ? "layout_text" : "CASE WHEN layout_text = '' THEN '' ELSE '1' END AS layout_text";
   const rows = db.query<Row>(
-    "SELECT id, doc_type, stored_path, content_type, original_filename, extracted_text FROM project_documents WHERE project_id = ? ORDER BY uploaded_at DESC, rowid DESC",
+    `SELECT id, doc_type, stored_path, content_type, original_filename, extracted_text, ${layoutCol} FROM project_documents WHERE project_id = ? ORDER BY uploaded_at DESC, rowid DESC`,
     [projectId],
   );
-  const parts: string[] = [];
+  const out: Row[] = [];
   const seenTypes = new Set<string>();
   for (const row of rows) {
     const docType = s(row.doc_type);
     if (!PLAN_TEXT_DOC_TYPES.has(docType) || seenTypes.has(docType)) continue;
     seenTypes.add(docType);
-    const extracted = s(row.extracted_text);
-    if (extracted && extracted !== "[no text layer]") {
-      parts.push(extracted);
-    } else if (!extracted && isPdfDoc(row) && fs.existsSync(s(row.stored_path))) {
-      void extractDocumentText(db, s(row.id), s(row.stored_path));
-    }
+    out.push(row);
   }
-  return parts.join("\n").slice(0, MAX_PLAN_TEXT_CHARS);
+  return out;
 }
 
 // Uploaded files live OUTSIDE the SQLite database, so anything that backs the system
@@ -484,3 +566,41 @@ export const DOC_TYPE_ALIASES: Record<string, string[]> = {
   structural_letter: ["stamped_plans", "engineering_letter"],
   plan_set: ["combined_plan_set", "full_plan_set", "plan", "plan_pdf"],
 };
+
+// ── #510 S1: NO PLAN SET, NOTHING TO REVIEW (the `plan-set-absent` outside row) ─────────────────────
+// A Stage precondition on every track, in every state: it fires only when NO plan document was
+// uploaded at all. It never reads the docs.plan_set SLOT (that is Keelix's own classification, a slot
+// row of the policy table), and a plan set that WAS uploaded but whose text could not be read (a
+// scanned set, a failed read) never holds: it is a staff to-do, "plan set uploaded, not readable".
+
+/** The doc types that ARE plan sheets: the plan set (and the names it is filed under) and the sheets
+ *  a set is split into. A spec sheet or an engineer's letter alone is not a plan set. */
+const PLAN_DOCUMENT_TYPES: ReadonlySet<string> = new Set([
+  "plan_set", ...DOC_TYPE_ALIASES.plan_set, "sld", "site_plan", "structural", "electrical", "labels", "ground_footing", "trench_detail",
+]);
+
+/** Was any plan document uploaded to this project (a row of a plan-sheet type, whatever its file)? */
+export function planDocumentUploaded(db: AppDb, projectId: string): boolean {
+  const types = [...PLAN_DOCUMENT_TYPES];
+  const row = db.get<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM project_documents WHERE project_id = ? AND doc_type IN (${types.map(() => "?").join(", ")})`,
+    [projectId, ...types],
+  );
+  return Number(row?.n ?? 0) > 0;
+}
+
+/** Why the uploaded plan set cannot be read, or null: the newest plan-set row's text read stored the
+ *  no-text marker (a scanned set, or a read that failed). null too while no read has finished yet —
+ *  an unknown is not "unreadable", and the plan review says what it could not read on its own. */
+export function planSetUnreadableReason(db: AppDb, projectId: string): string | null {
+  const types = ["plan_set", ...DOC_TYPE_ALIASES.plan_set];
+  const row = db.get<Row>(
+    `SELECT extracted_text FROM project_documents WHERE project_id = ? AND doc_type IN (${types.map(() => "?").join(", ")})
+      ORDER BY uploaded_at DESC, rowid DESC LIMIT 1`,
+    [projectId, ...types],
+  );
+  if (!row) return null;
+  return s(row.extracted_text) === NO_TEXT_LAYER
+    ? "no text could be read from it (a scanned set with no text layer, or the read failed); a person reads the sheets, or upload a text PDF"
+    : null;
+}

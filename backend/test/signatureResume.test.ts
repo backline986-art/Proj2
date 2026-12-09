@@ -14,11 +14,14 @@
 //       the Submit → awaiting_human_submit; signed short of it → ready_to_submit; not signed or
 //       unreadable → awaiting_customer_signature; never requested → the re-staged signature step's
 //       own state. finalSubmitClicked is false on every one.
-//   (d) THE GATE, UNCHANGED, JUDGES THE RECIPE THAT RUNS: a project with a draft on record has its stage
-//       continue that draft, so the NEM recipe on file (recorded through Part 1, whose Submit is its one
-//       valid terminal isFinalSubmit click) never counts — with an approval of this run and
-//       PORTAL_ALLOW_FINAL_SUBMIT=1, the gate refuses (the same project without a draft is allowed:
-//       the setup is otherwise clean).
+//   (d) THE GATE, UNCHANGED, JUDGES THE RECIPE THAT RUNS: a project with a draft on record never has the
+//       NEM recipe on file (recorded through Part 1, whose Submit is its one valid terminal isFinalSubmit
+//       click) counted — with an approval of this run and PORTAL_ALLOW_FINAL_SUBMIT=1, the gate refuses
+//       (the same project without a draft is allowed: the setup is otherwise clean). A plain draft is
+//       not continued (#683 "Always new"): the stage runs a NEW application by replay — still refused at
+//       the gate, never armed to submit; a person submits. (d2) A SIGNATURE-HELD draft (#683 "Keep that
+//       draft") is continued: with the learner off it cannot be, so the stage stops before a browser
+//       opens (no new application, no second signature request), and the gate refused it as well.
 //   (e) Without the approval, or without PORTAL_ALLOW_FINAL_SUBMIT=1, the resume is refused at the gate.
 //   (f) A burned approval (spent by a run a gate refused) refuses the next run.
 //   (g) The next-step answer names the signature wait and never asks for a submit.
@@ -36,6 +39,10 @@ import assert from "node:assert/strict";
 import { setupStageFixture, check, finish } from "./_stageFixture";
 
 const fx = await setupStageFixture("signature-resume");
+// The shared fixture stores 325 under the output-current key (a watt rating; #424). Above the 100 A bound QC asks
+// a person to confirm it, and Approve waits for that tick. This suite is about the filing door, not that
+// question, so its jobs carry a plausible per-unit current (outputAmpsKeys pins the hold itself).
+const newJob = () => fx.newProject({ invOutputW: "1.35" } as never);
 const { db, repo, recipes } = fx;
 const st = await import("../src/signatureTrack");
 const draftMod = await import("../src/portalDraft");
@@ -106,10 +113,18 @@ await check("(a) the transitions, in order, and a confirmation only in front of 
   assert.equal(st.nemStageIsResume({ state: "ready_to_submit", at: "t" }), true);
   assert.equal(st.nemStageIsResume({ state: "awaiting_signature_request", at: "t" }), false, "a stage in front of Request Signatures is not a resume");
   assert.equal(st.nemStageIsResume(null), false);
+  // #682 — A NEW APPLICATION REPLACED THE DRAFT: the old draft's wait goes with it (the track is not
+  // left parked on a signature for an application no run follows), and the replacing run's own state
+  // at the same instant stands.
+  const S = (at: string) => ({ kind: "superseded" as const, at });
+  assert.equal(reduce([...flow, S("t4")], null), null, "the old draft's signature wait outlived its replacement");
+  assert.equal(reduce([...flow, S("t4"), R("awaiting_signature_request", "t4")], null)?.state, "awaiting_signature_request", "the replacing run's own state was wiped");
+  assert.equal(reduce([...flow, S("t4"), R("awaiting_signature_request", "t5")], null)?.state, "awaiting_signature_request");
+  assert.equal(reduce([...flow, S("t4")], { at: "t6" })?.state, "submitted", "filed still wins");
 });
 
 await check("(b) a person's confirmation: named, recorded, only in front of Request Signatures; the card never reads submitted", async () => {
-  const projectId = fx.newProject();
+  const projectId = newJob();
   assert.throws(() => st.confirmSignatureRequestSent(db, projectId, { confirmedBy: "Pat Operator" }), /nothing to confirm/, "confirmed with nothing staged");
   await runWithReviewState(projectId, "awaiting_signature_request");
   assert.equal(nemCard(projectId).signatureRequest?.state, "awaiting_signature_request");
@@ -159,12 +174,12 @@ await check("(d) a draft on record: the Part 1 recipe's terminal Submit never co
   try {
     // A named person verified where this utility files (the gate refuses an unverified door).
     fx.verifyDoor({ scope: "utility", utility: "PGE", portalUrl: "https://pge.powerclerk.example/MvcAccount/Login" });
-    const control = fx.newProject();
+    const control = newJob();
     const a0 = repo.createRunApproval(db, { projectId: control, track: "nem", approver: "Pat Approver" });
     await repo.prepareSubmission(db, control, "nem", true, false, a0.id);
     assert.equal(allowed(control).length, 1, `the control (no draft) was not allowed — the setup is not clean: ${JSON.stringify(declined(control))}`);
 
-    const projectId = fx.newProject();
+    const projectId = newJob();
     recordDraft(projectId);
     const a = repo.createRunApproval(db, { projectId, track: "nem", approver: "Pat Approver" });
     runnerCalls = 0;
@@ -173,16 +188,48 @@ await check("(d) a draft on record: the Part 1 recipe's terminal Submit never co
     const d = declined(projectId);
     assert.equal(d.length, 1);
     assert.ok(d[0].reasons.some((r: string) => /no recorded recipe drives this run/.test(r)), JSON.stringify(d[0].reasons));
-    assert.equal(d[0].continuesDraft, "NEM-90017");
+    assert.equal(d[0].draftNotContinued, "NEM-90017");
+    assert.equal(d[0].continuesDraft, undefined, "a plain draft was continued (#683: every run starts a new application)");
     assert.equal(d[0].approvedBy, "Pat Approver");
-    assert.equal(runnerCalls, 0, "the replay ran on a project with a draft");
+    // #683: a plain draft is never continued — the replay runs a NEW application. The gate was asked
+    // as for the draft and refused, so that run is never armed to click a submit (a person submits).
+    assert.equal(runnerCalls, 1, "the replay did not run: an old draft stopped the stage");
+    const opts = (lastOptions ?? {}) as { autoSubmit?: unknown; allowFinalSubmit?: unknown };
+    assert.equal(opts.autoSubmit, false, `the new application's replay was armed to submit: ${JSON.stringify(opts).slice(0, 200)}`);
+    assert.notEqual(opts.allowFinalSubmit, true);
+  } finally {
+    delete process.env.PORTAL_ALLOW_FINAL_SUBMIT;
+  }
+});
+
+await check("(d2) a SIGNATURE-HELD draft is kept: with the learner off the stage stops before a browser opens, and the gate refused it", async () => {
+  process.env.PORTAL_AUTOSEED = "0";
+  process.env.PORTAL_ALLOW_FINAL_SUBMIT = "1";
+  try {
+    for (const state of ["awaiting_customer_signature", "ready_to_submit", "signature_request_unconfirmed"]) {
+      const projectId = newJob();
+      await runWithReviewState(projectId, state);
+      recordDraft(projectId);
+      const a = repo.createRunApproval(db, { projectId, track: "nem", approver: "Pat Approver" });
+      runnerCalls = 0;
+      await repo.prepareSubmission(db, projectId, "nem", true, false, a.id);
+      assert.equal(runnerCalls, 0, `${state}: a new application was started over a signature-held draft`);
+      assert.equal(fx.audits("portal.draft_continuation_unavailable").filter((x) => x.project_id === projectId).length, 1, `${state}: the stop was not audited`);
+      assert.equal(fx.audits("portal.draft_not_continued").filter((x) => x.project_id === projectId).length, 0, `${state}: the signature-held draft was set aside`);
+      assert.equal(draftMod.openPortalDraftFor(db, projectId, "nem")?.applicationNumber, "NEM-90017", `${state}: the signature-held draft's record moved`);
+      assert.match(String(fx.latestRun(projectId)?.result_json ?? ""), /second signature request/);
+      const d = declined(projectId);
+      assert.equal(d.length, 1);
+      assert.equal(d[0].continuesDraft, "NEM-90017");
+      assert.equal(allowed(projectId).length, 0);
+    }
   } finally {
     delete process.env.PORTAL_ALLOW_FINAL_SUBMIT;
   }
 });
 
 await check("(e) a resume without the approval, or without PORTAL_ALLOW_FINAL_SUBMIT=1, is refused at the gate", async () => {
-  const projectId = fx.newProject();
+  const projectId = newJob();
   recordDraft(projectId);
   // No approval: Approve & auto-submit asked, nobody named.
   process.env.PORTAL_ALLOW_FINAL_SUBMIT = "1";
@@ -200,7 +247,7 @@ await check("(e) a resume without the approval, or without PORTAL_ALLOW_FINAL_SU
 });
 
 await check("(f) a burned approval refuses the next run", async () => {
-  const projectId = fx.newProject();
+  const projectId = newJob();
   recordDraft(projectId);
   const a = repo.createRunApproval(db, { projectId, track: "nem", approver: "Pat Approver" });
   db.run("UPDATE projects SET status = 'blocked' WHERE id = ?", [projectId]);
@@ -217,7 +264,7 @@ await check("(f) a burned approval refuses the next run", async () => {
 });
 
 await check("(g) the next-step answer names the signature wait and never asks for a submit", async () => {
-  const projectId = fx.newProject();
+  const projectId = newJob();
   await runWithReviewState(projectId, "awaiting_signature_request");
   await sleepMs(5);
   st.confirmSignatureRequestSent(db, projectId, { confirmedBy: "Pat Operator" });
