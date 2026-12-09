@@ -99,10 +99,15 @@ await check("MUST-EXCLUDE: stages the general rules answer read exactly as befor
 await check("MUST-EXCLUDE: non-PowerClerk text and permit readings with the same words keep today's classification", () => {
   const accela = (status: string): string =>
     `Record 187-26-000999-STR: Residential Structural Record Status: ${status} Expiration Date: 03/16/2027 Processing Status`;
-  for (const s of ["AHJ Inspection And Signatures Needed", "Signatures Needed", "Withdrawn"]) {
+  for (const s of ["AHJ Inspection And Signatures Needed", "Signatures Needed"]) {
     assert.deepEqual(read(accela(s), "permit"), ["needs_human_review", "Needs human review"], `permit Accela "${s}"`);
     assert.deepEqual(read(accela(s), "nem"), ["needs_human_review", "Needs human review"], `nem Accela "${s}"`);
     assert.deepEqual(read(s, "nem"), ["needs_human_review", "Needs human review"], `bare "${s}" with no PowerClerk shape`);
+  }
+  // A STATED "Withdrawn" is a stop for a person on any portal since #427 (permitMonitor.stopNoticeOf):
+  // the same needs_human_review outcome, now with the closed label instead of the generic one.
+  for (const track of ["permit", "nem"] as const) {
+    assert.deepEqual(read(accela("Withdrawn"), track), ["needs_human_review", POWERCLERK_STAGE_LABELS.closed], `${track} Accela "Withdrawn"`);
   }
   // A PowerClerk-shaped row on a PERMIT target is not read with the utility's vocabulary.
   assert.deepEqual(read(row("AHJ Inspection And Signatures Needed"), "permit"), ["needs_human_review", "Needs human review"]);
@@ -124,7 +129,10 @@ await check("every new label has vetted client wording on both tracks (never the
     for (const track of ["nem", "permit"] as const) {
       const words = publicCheckLabel(outcome, label, track);
       assert.ok(words && words !== label, `${outcome}::${label} (${track}) passes through raw: "${words}"`);
-      assert.match(words, /utility/, `${outcome}::${label} (${track}) does not name who holds it: "${words}"`);
+      // The closed label is also written for a jurisdiction's withdrawn / voided application (#427),
+      // so on the permit track it names the jurisdiction.
+      const holder = track === "permit" && label === POWERCLERK_STAGE_LABELS.closed ? /jurisdiction/ : /utility/;
+      assert.match(words, holder, `${outcome}::${label} (${track}) does not name who holds it: "${words}"`);
     }
   }
   assert.match(publicCheckLabel("waiting", POWERCLERK_STAGE_LABELS.inspectionAndSignatures, "nem"), /final inspection and signatures/);

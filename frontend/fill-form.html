@@ -7,7 +7,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="copyright" content="Copyright (c) 2026 Keelix. All rights reserved. Proprietary and confidential." />
   <meta name="keelix-provenance" content="kx-fcd3ffd4aa792bbd" />
-  <title>Fill a form · Keelix</title>
+  <title>Project forms · Keelix</title>
   <link rel="stylesheet" href="/styles.css" />
   <!-- Manrope is NOT linked here. It is vendored in frontend/vendor and declared with
        @font-face in /styles.css, which every page below loads — see the MANROPE block at
@@ -76,27 +76,47 @@
     }
     select:hover, input:hover { border-color: var(--muted); }
     select:focus, input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent); }
-    input[type=file] { padding: 7px 10px; background: var(--surface-2); cursor: pointer; }
-    input[type=file]::file-selector-button {
-      margin-right: 12px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 999px;
-      background: var(--card); color: var(--text); font: inherit; font-size: var(--text-xs); font-weight: 600; cursor: pointer;
-    }
+    /* The blank-form picker: the client portal's drop box (portal.html .drop), the input hidden in it. */
+    label.drop { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 4px; min-height: 112px; margin: 6px 0 0; padding: 16px; border: 1.5px dashed color-mix(in oklab, var(--muted) 45%, var(--line)); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text); font-size: var(--text-sm); font-weight: 400; cursor: pointer; transition: background .15s, border-color .15s; }
+    label.drop:hover { border-color: var(--primary); }
+    label.drop:focus-visible { outline: none; border-color: var(--primary); box-shadow: var(--focus-ring); }
+    label.drop.over { border-color: var(--primary); border-style: solid; border-width: 2px; background: color-mix(in oklab, var(--primary) 12%, var(--surface)); }
+    label.drop svg { color: var(--primary); margin-bottom: 4px; }
+    label.drop .big { font-size: 14px; font-weight: 600; }
+    label.drop .big u { color: var(--primary); text-decoration: none; border-bottom: 1px solid currentColor; }
+    label.drop .small { font-size: 12px; color: var(--muted); }
+    label.drop input { position: absolute; inset: 0; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+    .picked { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); font-size: var(--text-sm); }
+    .picked[hidden] { display: none; }
+    .picked .ico { flex: none; width: 28px; height: 32px; border-radius: 3px; display: grid; place-items: center; font-size: 9px; font-weight: 800; letter-spacing: .04em; color: #fff; background: oklch(55% .16 27); }
+    .picked .name { flex: 1 1 auto; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .picked .rm { flex: none; width: 32px; height: 32px; min-height: 0; padding: 0; justify-content: center; border-radius: 999px; background: transparent; border: 0; color: var(--text); font-size: 18px; }
+    .picked .rm:hover { background: var(--surface-2); }
+    .field-err { display: block; margin-top: 6px; font-size: var(--text-xs); font-weight: 600; color: var(--danger); }
+    .field-err:empty { display: none; }
+    .spin { width: 14px; height: 14px; border-radius: 999px; border: 2px solid currentColor; border-right-color: transparent; animation: ffspin .8s linear infinite; display: inline-block; }
+    @keyframes ffspin { to { transform: rotate(360deg); } }
     ::placeholder { color: color-mix(in oklab, var(--muted) 70%, transparent); }
     .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0 16px; }
-    /* Cards size to their own content; only the OR rule spans the full height, so
-       the shorter card no longer trails a block of empty white. */
-    .or-split { display: grid; grid-template-columns: 1fr auto 1fr; gap: 18px; align-items: start; }
-    .or-split .divider { align-self: stretch; }
+    /* The two ways stack, full width, with an OR rule between them: side by side, the short
+       lookup card trailed a block of empty white beside the tall upload card. */
+    .or-split { display: grid; grid-template-columns: 1fr; gap: 14px; }
     .or-split .ff-card { margin-bottom: 0; }
     .or-split .divider {
-      display: flex; flex-direction: column; align-items: center; gap: 10px;
+      display: flex; flex-direction: row; align-items: center; gap: 10px;
       color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .12em;
     }
-    .or-split .divider::before, .or-split .divider::after { content: ""; flex: 1; width: 1px; background: var(--line); }
+    .or-split .divider::before, .or-split .divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
     button.go { width: 100%; justify-content: center; margin-top: 18px; }
-    /* setStatus() assigns className outright, so this is styled BY ID. */
-    #status { font-size: var(--text-sm); line-height: 1.55; min-height: 18px; margin: 18px 0; color: var(--muted); }
-    #status.error { color: var(--danger); } #status.ok { color: var(--primary); } #status.warn { color: var(--warning); }
+    /* setStatus() assigns className outright, so this is styled BY ID. It lives inside the card
+       whose button was pressed, under that button. */
+    #status { font-size: var(--text-sm); line-height: 1.55; margin: 14px 0 0; color: var(--muted); }
+    #status:empty { display: none; }
+    #status.error, #status.ok, #status.warn { padding: 9px 12px; border-radius: var(--radius-sm); font-weight: 600; }
+    #status.error { color: oklch(45% .18 27); background: color-mix(in oklab, var(--danger) 10%, var(--card)); }
+    #status.ok { color: var(--primary-strong); background: color-mix(in oklab, var(--accent) 45%, var(--card)); }
+    #status.warn { color: oklch(38% .12 68); background: color-mix(in oklab, var(--warning) 14%, var(--card)); }
+    #status.page { margin: 0 0 16px; }
     .results { margin-top: 6px; }
     .form-row {
       display: flex; align-items: center; justify-content: space-between; gap: 14px;
@@ -106,8 +126,8 @@
     /* renderForms() reuses .hint inline inside a row for the "not available"
        message; the card-level bottom margin has no business there. */
     .form-row .hint { margin: 0; }
-    .form-row a { color: var(--primary); text-decoration: none; }
-    .form-row a:hover { text-decoration: underline; }
+    .form-row .button { white-space: nowrap; flex: none; }
+    @media (max-width: 560px) { .form-row { flex-direction: column; align-items: flex-start; } }
     .badge {
       font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
       padding: 3px 9px; border-radius: 999px; margin-left: 8px; border: 1px solid var(--border);
@@ -116,7 +136,6 @@
     .badge.filled { background: color-mix(in oklab, var(--accent) 40%, var(--card)); color: var(--primary-strong); border-color: color-mix(in oklab, var(--accent) 70%, var(--border)); }
     .badge.needs_manual { background: color-mix(in oklab, var(--warning) 14%, var(--card)); color: var(--warning); border-color: color-mix(in oklab, var(--warning) 35%, var(--border)); }
     .badge.error { background: color-mix(in oklab, var(--danger) 10%, var(--card)); color: var(--danger); border-color: color-mix(in oklab, var(--danger) 30%, var(--border)); }
-    @media (max-width: 720px) { .or-split { grid-template-columns: 1fr; } .or-split .divider { flex-direction: row; } .or-split .divider::before, .or-split .divider::after { height: 1px; width: auto; } }
   </style>
 </head>
 <body>
@@ -126,7 +145,7 @@
         <span class="brand-mark" aria-hidden="true"><img src="/assets/brand/keel-symbol-64.png" alt="" width="26" height="26" /></span>
         <span class="brand-word"><span class="brand-name">KEELIX</span><span class="brand-sub">AUTOMATION</span></span>
       </a>
-      <span>Form filling</span>
+      <span>Project forms</span>
     </div>
     <nav><a class="button ghost" href="/dashboard">&#8592; Dashboard</a></nav>
   </header>
@@ -152,7 +171,7 @@
       <div class="ff-card dim" id="findCard">
         <span class="ff-num">02 A</span>
         <h2>Look it up automatically</h2>
-        <div class="hint">Same auto-acquisition the autopilot uses: researches the AHJ's required form(s), downloads, maps, and fills — no upload needed.</div>
+        <div class="hint">We find the forms this jurisdiction requires and fill them for you. No upload needed.</div>
         <label for="formTypeFind">Form type</label>
         <select id="formTypeFind">
           <option value="">All required forms</option>
@@ -184,12 +203,19 @@
           <option value="checklist">Checklist</option>
         </select>
         <label for="upFile">Blank form PDF</label>
-        <input id="upFile" type="file" accept="application/pdf" />
+        <label class="drop" id="upDrop" tabindex="0" aria-label="Blank form PDF: drag the file here or browse">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+          <span class="big">Drag the blank form here or <u>browse</u></span>
+          <span class="small">PDF</span>
+          <input id="upFile" type="file" accept="application/pdf" />
+        </label>
+        <div class="picked" id="upPicked" hidden><span class="ico">PDF</span><span class="name" id="upPickedName"></span><button type="button" class="rm" id="upPickedRm" aria-label="Remove the chosen file">&times;</button></div>
+        <span class="field-err" id="upFileErr" role="alert"></span>
         <button class="primary go" id="uploadBtn">Upload &amp; fill</button>
       </div>
     </div>
 
-    <div id="status"></div>
+    <div id="status" class="page"></div>
     <div class="ff-card" id="resultsCard" style="display:none">
       <span class="ff-num">03</span>
       <h2>Filled forms</h2>
@@ -206,12 +232,29 @@
     const resultsCard = document.getElementById("resultsCard");
     const resultsEl = document.getElementById("results");
     const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;" }[c]));
-    const setStatus = (t, k) => { statusEl.textContent = t; statusEl.className = k || ""; };
+    const setStatus = (t, k) => { statusEl.textContent = t; statusEl.className = (k || "") + (statusEl.parentElement === document.querySelector(".ff-wrap") ? " page" : ""); };
+    // A message belongs under the button that caused it: the status line moves into that card.
+    const statusIn = (card) => { const btn = card.querySelector("button.go"); btn.insertAdjacentElement("afterend", statusEl); };
+    // A running action locks its button and says what it is doing on the button itself.
+    const busy = (btn, label) => {
+      const was = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = `<span class="spin" aria-hidden="true"></span> ${esc(label)}`;
+      return () => { btn.disabled = false; btn.innerHTML = was; };
+    };
+    const STATUS_WORDS = { filled: "Filled", needs_manual: "Check by hand", error: "Not filled" };
     let selected = null;
 
     async function loadProjects() {
       try {
         const res = await fetch("/api/projects?limit=200&sort=updated_desc");
+        // A failed load is NOT an empty list: it says so, and the cards stay locked.
+        if (!res.ok) {
+          sel.innerHTML = '<option value="">Couldn’t load projects</option>';
+          sel.disabled = true;
+          setStatus("Couldn’t load your projects. Reload the page to try again.", "error");
+          return;
+        }
         const data = await res.json();
         const list = data.projects || data.items || [];
         sel.innerHTML = '<option value="">— Select a project —</option>';
@@ -224,9 +267,39 @@
           o.dataset.ahj = p.ahj || ""; o.dataset.state = p.state || "";
           sel.appendChild(o);
         }
-        if (!list.length) setStatus("No projects yet — create one from the dashboard first.", "");
-      } catch (e) { setStatus("Could not load projects: " + e.message, "error"); }
+        if (!list.length) setStatus("No projects yet. Create one from the dashboard first.", "");
+      } catch (e) {
+        sel.innerHTML = '<option value="">Couldn’t load projects</option>';
+        sel.disabled = true;
+        setStatus("Couldn’t load your projects. Check your connection and reload the page.", "error");
+      }
     }
+
+    // The blank-form drop box: the chosen file shows by name with a remove button.
+    const upFile = document.getElementById("upFile");
+    const upDrop = document.getElementById("upDrop");
+    const upErr = document.getElementById("upFileErr");
+    const showPicked = () => {
+      const f = upFile.files && upFile.files[0];
+      document.getElementById("upPicked").hidden = !f;
+      upDrop.hidden = Boolean(f);
+      document.getElementById("upPickedName").textContent = f ? f.name : "";
+      document.getElementById("upPickedName").title = f ? f.name : "";
+      if (f) upErr.textContent = "";
+    };
+    upFile.addEventListener("change", showPicked);
+    document.getElementById("upPickedRm").addEventListener("click", () => { upFile.value = ""; showPicked(); upDrop.focus(); });
+    upDrop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); upFile.click(); } });
+    upDrop.addEventListener("dragenter", (e) => { e.preventDefault(); upDrop.classList.add("over"); });
+    upDrop.addEventListener("dragover", (e) => { e.preventDefault(); upDrop.classList.add("over"); });
+    upDrop.addEventListener("dragleave", (e) => { if (!upDrop.contains(e.relatedTarget)) upDrop.classList.remove("over"); });
+    upDrop.addEventListener("drop", (e) => {
+      e.preventDefault(); upDrop.classList.remove("over");
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (!f) return;
+      if (!/\.pdf$/i.test(f.name) && f.type !== "application/pdf") { upErr.textContent = "That isn’t a PDF. Drop the blank form as a PDF."; return; }
+      const dt = new DataTransfer(); dt.items.add(f); upFile.files = dt.files; showPicked();
+    });
 
     sel.addEventListener("change", () => {
       selected = sel.value || null;
@@ -246,19 +319,21 @@
       resultsEl.innerHTML = "";
       for (const f of forms) {
         const dl = (f.status === "filled" || f.status === "needs_manual")
-          ? `<a href="/api/projects/${encodeURIComponent(selected)}/filled-forms/${encodeURIComponent(f.formId)}" target="_blank" rel="noopener"><strong>⬇ Download PDF</strong></a>`
-          : `<span class="hint">${esc(f.message || "not available")}</span>`;
+          ? `<a class="button secondary" href="/api/projects/${encodeURIComponent(selected)}/filled-forms/${encodeURIComponent(f.formId)}" target="_blank" rel="noopener">Download PDF</a>`
+          : `<span class="hint">${esc(f.message || "Not available.")}</span>`;
         resultsEl.insertAdjacentHTML("beforeend",
-          `<div class="form-row"><span><strong>${esc(f.formName || "Form")}</strong> <span class="badge ${esc(f.status)}">${esc(f.status)}</span></span>${dl}</div>`);
+          `<div class="form-row"><span><strong>${esc(f.formName || "Form")}</strong> <span class="badge ${esc(f.status)}">${esc(STATUS_WORDS[f.status] || "Not filled")}</span></span>${dl}</div>`);
       }
       resultsCard.style.display = "";
     }
 
     document.getElementById("findBtn").addEventListener("click", async () => {
       if (!selected) return;
+      statusIn(findCard);
       // setStatus writes textContent, so "&amp;" rendered as the five literal
       // characters, not an ampersand. Entities belong in markup, never here.
-      setStatus("Researching & filling — this can take up to a minute…"); resultsCard.style.display = "none";
+      setStatus("Looking up and filling the forms. This can take up to a minute…"); resultsCard.style.display = "none";
+      const done = busy(document.getElementById("findBtn"), "Finding forms…");
       try {
         const formType = document.getElementById("formTypeFind").value;
         const res = await fetch(`/api/projects/${encodeURIComponent(selected)}/find-ahj-form`, {
@@ -266,20 +341,31 @@
           body: JSON.stringify(formType ? { formType } : {}),
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok) { setStatus(data.error || ("Lookup failed (" + res.status + ")."), "error"); return; }
+        if (!res.ok) { setStatus(res.status >= 500 ? "The lookup failed on our side. Try again in a minute." : (data.error || "The lookup failed."), "error"); return; }
+        // A lookup that found nothing is not a success, and the raw status key is never shown.
         const st = data.ensure ? data.ensure.status : "";
-        setStatus("Done — " + (data.ensure && data.ensure.message ? data.ensure.message : st), "ok");
+        const forms = (data.filled && data.filled.forms) || [];
+        const ahj = (sel.selectedOptions[0] && sel.selectedOptions[0].dataset.ahj) || "this jurisdiction";
+        if (st === "not_found" || st === "error" || !st) {
+          setStatus(`We couldn’t find a form for ${ahj}. Upload the blank form below instead.`, "warn");
+        } else {
+          const n = forms.filter((f) => f.status === "filled" || f.status === "needs_manual").length;
+          setStatus(n ? `Found and filled ${n} form${n === 1 ? "" : "s"}. Check each one below.` : (data.ensure && data.ensure.message) || "The forms were found but none could be filled.", n ? "ok" : "warn");
+        }
         renderForms(data.filled);
-      } catch (e) { setStatus("Error: " + e.message, "error"); }
+      } catch (e) { setStatus("Couldn’t reach the server. Check your connection and try again.", "error"); }
+      finally { done(); }
     });
 
     document.getElementById("uploadBtn").addEventListener("click", async () => {
       if (!selected) return;
+      statusIn(uploadCard);
       const file = document.getElementById("upFile").files[0];
       const ahj = document.getElementById("upAhj").value.trim();
-      if (!file) { setStatus("Choose a blank form PDF to upload.", "error"); return; }
-      if (!ahj) { setStatus("Enter the AHJ this form belongs to.", "error"); return; }
-      setStatus("Uploading & mapping the form…"); resultsCard.style.display = "none";
+      if (!file) { setStatus(""); upErr.textContent = "Choose the blank form PDF first."; upDrop.focus(); return; }
+      if (!ahj) { setStatus("Enter the jurisdiction (AHJ) this form belongs to.", "error"); document.getElementById("upAhj").focus(); return; }
+      setStatus("Uploading and mapping the form…"); resultsCard.style.display = "none";
+      const done = busy(document.getElementById("uploadBtn"), "Uploading…");
       try {
         const q = new URLSearchParams({ ahj, state: document.getElementById("upState").value.trim(),
           formType: document.getElementById("upType").value, filename: file.name });
@@ -298,7 +384,8 @@
         if (mapped) setStatus("Done — form filled from the project.", "ok");
         else setStatus(upData.message || "This form could not be mapped to project data, so it was NOT filled. Fill it by hand.", "warn");
         renderForms(pkg);
-      } catch (e) { setStatus("Error: " + e.message, "error"); }
+      } catch (e) { setStatus("Couldn’t reach the server. Check your connection and try again.", "error"); }
+      finally { done(); }
     });
 
     loadProjects();

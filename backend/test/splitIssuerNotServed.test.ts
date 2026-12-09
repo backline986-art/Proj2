@@ -51,7 +51,7 @@ let seenAhj = "";
 fx.stubRunner(async (_recipe: unknown, p: { ahj: string }) => {
   ran++; seenAhj = p.ahj;
   return { ok: false, finalSubmitClicked: false, message: "Stopped: the portal says this address is not served there",
-    steps: [{ ok: true, message: "Opened stub portal." }, { ok: false, message: `Stopped: the portal says this address is not served there — "${NOT_SERVED}".`, data: { notServed: NOT_SERVED } }] };
+    steps: [{ ok: true, message: "Opened stub portal." }, { ok: false, message: `Stopped: the portal says this address is not served there — "${NOT_SERVED}".`, data: { notServed: NOT_SERVED, notServedBasis: "row-selected" } }] };
 });
 await repo.prepareSubmission(db, projectId, "building");
 check("the borrowed replay ran once, on the city's view", ran === 1 && seenAhj === CITY, `ran=${ran} ahj=${seenAhj}`);

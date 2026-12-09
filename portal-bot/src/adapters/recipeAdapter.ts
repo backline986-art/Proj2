@@ -1,3 +1,5 @@
+import { claimUploadName, type UploadNameRules } from "../../../shared/src/uploadNaming";
+import type { UploadNaming } from "./uploadPayload";
 import fs from "fs";
 import path from "path";
 import type { PortalRecipe, ProjectRecord, RecipeSelector, RecipeStep, StagedReviewCapture } from "../../../shared/src/types";
@@ -23,7 +25,7 @@ export const LEARN_ANSWER_NOTE_PREFIX = "replayed the learn's answer:";
 /** #236 review: the review hand-off line naming the steps the binder left blank for a person. */
 export const LEFT_FOR_PERSON_NOTE_PREFIX = "not answered by the replay:";
 import { collectPortalErrorBanner } from "../safeAction";
-import { GROUP_TOGGLE_CSS, recordTypeGroupOf, tagToggleByText, toggledListOpen } from "./recordTypeGroup";
+import { GROUP_TOGGLE_CSS, groupHeadingOfControl, recordTypeGroupOf, tagToggleByText, toggledListOpen } from "./recordTypeGroup";
 import { SERVICE_FEEDER_200A_FIELD, SERVICE_FEEDER_400A_FIELD, isServiceFeeder200Label, isServiceFeeder400Label } from "../../../shared/src/serviceLineLabels";
 import { contactFieldKind, contactKeyFor, contactRoleOfStep, isContactOpener, type ContactFieldKind, type ContactRole, type ContactTrack } from "../../../shared/src/contactRoles";
 import { structureTypeMeaning } from "../../../backend/src/permitProcess";
@@ -104,12 +106,17 @@ export function looksLikeProjectData(label: string, value: string): boolean {
   if (BARE_NAME_LABEL.test(l) && !NAMES_A_THING_NOT_A_PERSON.test(l)) return true;
   return UNAMBIGUOUS_PII_VALUE.test(v) || PHONE_VALUE.test(v);
 }
-import { rankAddressVersions } from "../addressVersion";
+import { addressRowLabel, agencyGroupFit, chooseAddressVersion, rowVersionUnconfirmed, type AddressVersionChoice } from "../addressVersion";
+import { streetNameSearchTerms } from "../addressParse";
+import { listedAddressRowCount, taggedAddressRowCells, tickedAddressRowText } from "../addressRowsListed";
+import { noMatchSaid, readsAsJobAddress } from "../../../shared/src/addressMatch";
 import { jobValueShape } from "../jobValueShape";
 import { isVolatileControlId, volatileControlIdKind } from "../../../shared/src/volatileControlId";
 import { COMPANY_SUFFIX_WORDS, ROW_PICK_WORDS } from "../../../shared/src/rowPick";
 import { isCompanyIdentityLabel } from "../../../shared/src/companyFacts";
 import { licenceKeyForLabel } from "../../../shared/src/licenceKinds";
+import { equipmentPartOf, joinMakeModel, literalIsJobsPart, mayBlankUnmatchedEquipmentLiteral, readCombinedEquipmentKey } from "../../../shared/src/equipmentParts";
+import { ampsKeyInPowerBox } from "../../../shared/src/outputAmps";
 import { completionEvidence, labelWords } from "../../../shared/src/portalSafety";
 import { bareAnswerPolarity, batteryControlKind, batteryControlOfStep, batteryDeclarationAnswer, batteryQuestionTextOfStep, parseHasBattery } from "../../../shared/src/batteryControls";
 import { imageToPdfBytes, shouldConvertToPdf } from "../imageToPdf";
@@ -121,8 +128,9 @@ import { readFeeStop, secretValuesOf, type FeeStopKind, type FeeStopReading } fr
 import { reviewComparison, scrapeReviewScreen as scrapeReviewScreenShared, typedValueCarriesSecret, typedValuesOnReview, utilityIdentifiersEnteredBySteps, withTypedValues, type ReviewMismatch, type TypedValue } from "../reviewScreenScraper";
 import { controlReadsUnanswered, pinEmptyRequiredControl, PINNED_CONTROL_ATTR, SWEPT_BLANK_ATTR, sweepEmptyRequiredControls, type EmptyRequired } from "../requiredControlSweep";
 import { openPortal } from "../browser";
+import { isChallengeBox, requiredEmptyRefusal, requiredEmptyForSummary, requiredEmptyTell } from "../requiredEmptyAtSubmit";
 import { selectWithFallback, comboboxFaceInPage, type ComboboxPick } from "../comboboxFill";
-import { fillTypeahead, LOCATION_FORWARD_WORDS, locationResultRefusal, readLocationResultBoxes, typeaheadBoxReason, typeaheadFailureLine, typeaheadPortalAnswered, TypeaheadStop, type LocationResultBox } from "../typeaheadFill";
+import { fillTypeahead, LOCATION_FORWARD_WORDS, locationResultRefusal, readLocationResultBoxes, typeaheadBoxReason, typeaheadFailureLine, typeaheadHeldValue, typeaheadPortalAnswered, TypeaheadStop, type LocationResultBox } from "../typeaheadFill";
 import { typeaheadMatchMode, type TypeaheadSite } from "../typeaheadMatch";
 import { isPrintedDateLabel, resultRowRoleOf, type ResultRowRole } from "../learnDataInSelectors";
 import { assertFilerIdentityHeld, FilerIdentityStop, filerIdentityFieldForSelect, filerIdentityStopMessage, isFilerIdentityField, isUnansweredOption, readNativeSelect, selectFilerIdentity } from "../filerIdentitySelect";
@@ -136,7 +144,10 @@ import { siteOfUrl } from "../siteOf";
 import { isPathTenantedHost, portalHostOf, portalTenantKey, portalTenantOf, trackSafeUrl } from "../../../backend/src/portalChannel";
 import { dialogOpenedSince, readUnlessDialog } from "../personDialogs";
 import { cancelledMessage, cancelRequestOf, ReplayStallWatch, replayReviewTailMsFromEnv, replayStallMsFromEnv, type RunCancelRequest } from "./replayStopControl";
-import { autosavePending, installFilingBackstop, withBackstopWindow, withOwnWriteWindow, withAutomationInput, describeBackstopAbort, backstopSentLine, drainOwnWrites, unsavedAtReviewWarning, portalOwnCallsBlockedAtReview, reviewBlockedCallsLine, isStoppingAbort, type BackstopAbort, type FilingBackstop, type BackstopHumanRequest } from "../filingBackstop";
+import { autosavePending, installFilingBackstop, withBackstopWindow, withOwnWriteWindow, withAutomationInput, describeBackstopAbort, backstopSentLine, drainOwnWrites, unsavedAtReviewWarning, portalOwnCallsBlockedAtReview, reviewBlockedCallsLine, isStoppingAbort, type BackstopAbort, type FilingBackstop, type BackstopHumanRequest, type InfoPageAfterClickOutcome, type InfoPageAutoOptions, type InfoPageAutoPassRecord, type InfoPagePassOpen } from "../filingBackstop";
+import { INFO_PAGE_AUTO_PASS_WORDS } from "../../../shared/src/infoPageAutoPass";
+import { foreignInfoPageClickEffects, infoPageClickIncidentMessage, infoPageHeldSince, judgeInfoPageClickIncident, waitForInfoPageAutoAdmission, watchInfoPageClick, type InfoPageClickEffects, type InfoPageClickWatch } from "./infoPageClickWatch";
+import { infoPageProofStepRefusals, type InfoPageProofStep, type InfoPageRunState, type InfoPageRunStep } from "../../../shared/src/infoPagePass";
 
 /** #333: the run did not hand the review page over — its input watch could not be armed, or (Helm
  *  Should-fix 3) a stopping abort the watch did not flag as the person's is on record, so the run
@@ -146,6 +157,15 @@ export const NOT_HANDED_OVER_NOTE = "THE RUN COULD NOT HAND THE REVIEW PAGE OVER
 /** #381: the review read-back was skipped — a native dialog waits for the person on the handed-over
  *  window (automation never answers one, and an open dialog stalls every page read). Appended to the
  *  run's "stopped at review." sentence. */
+/** IS THIS RECORDED STEP'S NAME THIS SWEPT REQUIRED BLANK? The one rule the re-assert matches a blank
+ *  to its recorded step by, and #277 matches a withheld literal to a required blank by: the same
+ *  words (case and punctuation aside — "*Name:" is "Name"), or one containing the other when the
+ *  shorter has more than six characters. */
+export function sameSweptName(a: string, b: string): boolean {
+  const norm = (t: string): string => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const na = norm(a); const nb = norm(b);
+  return !!na && !!nb && (na === nb || (nb.length > 6 && na.includes(nb)) || (na.length > 6 && nb.includes(na)));
+}
 export const REVIEW_READ_SKIPPED_SUMMARY = " The review screen was not read back: a dialog the portal opened is waiting in the window for your answer (automation never answers one), so verify every field yourself.";
 /** #381: what the capture says when a native dialog waits for the person on the window. */
 export const DIALOG_WAITING_CAPTURE = "A dialog the portal opened is waiting in the window for your answer (automation never answers one): the page was not read and nothing was recorded.";
@@ -232,9 +252,10 @@ export function humanPaymentHeldNote(abort: BackstopAbort, errorPage: boolean): 
   return `A PAYMENT REQUEST FROM THE REVIEW PAGE WAS HELD BACK — ${describeBackstopAbort(abort)}. Automation never pays, and nothing was paid: check the portal, and pay there yourself once you have seen whether the application was submitted.${errorPage ? ERROR_PAGE_GO_BACK : ""}`;
 }
 /** The person's submit was answered with a draft (PSE Part 1): nothing is filed, the track is staged
- *  again (the next run continues the draft), and the draft's number is never entered as a filing. */
+ *  by hand from the draft (#683: a run never reopens a draft), and the draft's number is never entered
+ *  as a filing. */
 export function humanDraftCreatedNote(applicationNumber: string, nextForm: string): string {
-  return `YOUR SUBMIT FROM THE REVIEW WINDOW CREATED DRAFT ${applicationNumber || "(no number shown)"}, not a filing (automation clicked nothing). NOTHING WAS FILED.${nextForm ? ` The filing is in "${nextForm}".` : ""} Stage this track again: the next run opens this draft and continues it. Do not enter the draft's number in the capture form.`;
+  return `YOUR SUBMIT FROM THE REVIEW WINDOW CREATED DRAFT ${applicationNumber || "(no number shown)"}, not a filing (automation clicked nothing). NOTHING WAS FILED.${nextForm ? ` The filing is in "${nextForm}".` : ""} Every run starts a new application and does not reopen this draft: complete it on the portal by hand. Do not enter the draft's number in the capture form.`;
 }
 
 // #333 round 4 (Helm Blocking 1) — THE PERSON'S SUBMIT CLICK IS A SIGHTING, COMMITTED ON EVIDENCE.
@@ -315,7 +336,7 @@ const normPhrase = (s: string | null | undefined): string => String(s ?? "").toL
 // the replay is on the wrong page. PowerClerk's Ameren form reports zero inputs for several
 // seconds after its URL loads; judging it on the first DOM read failed whole runs.
 const DRIFT_SETTLE_MS = Math.max(2000, Number(process.env.RECIPE_DRIFT_SETTLE_MS ?? 15000));
-import { redactCaptureText, readbackMatches, detectChallengeFrame, frameSelectorFor, hasNumericValidationError, RETRY_BACKOFF_MS, sleep, smartWait, toBareNumber, waitForElement, waitForInteractiveControls } from "../safeAction";
+import { browserRefusesValue, redactCaptureText, readbackMatches, detectChallengeFrame, frameSelectorFor, hasNumericValidationError, RETRY_BACKOFF_MS, sleep, smartWait, toBareNumber, waitForElement, waitForInteractiveControls } from "../safeAction";
 import { ONE_TIME_CODE_FIELD, readSecondFactor, secondFactorReason } from "../safeAction";
 import { isPaymentField as isCardFieldIdentity, type FieldIdentity } from "../../../shared/src/portalSafety";
 import { findFilingStatus } from "../statusFinder";
@@ -328,9 +349,10 @@ import { tagUploadControls, visibleBodyText, policyScopeFor } from "./autoLearnA
 import { answerForUnrecordedControl, missingRequiredStopMessage, UNPINNED_CONTROL_WHY, type MissingRequired } from "../unrecordedControls";
 import { answerForRecordedPolicyStep, parsePolicyDefaultNote } from "../recordedPolicyAnswer";
 import { isComputeTotalsStep, prepareComputeSettle, waitForComputeSettled } from "../computeSettle";
-import { portalSaysNotServed } from "../../../shared/src/portalNotServed";
+import { portalSaysNotServed, readNotServed } from "../../../shared/src/portalNotServed";
 import { tightenAttachmentSaveStep } from "../attachmentSave";
 import { accessibleNameOf, nameAttributeCss, nameAttributeOf, nameAttributeOfCss, recordedNameAttribute } from "../../../shared/src/recipeSelector";
+import { noteHostBlockText, hostPauseLine } from "../../../backend/src/hostThrottle";
 
 // RecipeAdapter — replays a recorded portal recipe (see portal_recipes / the recorder).
 // Works for ANY AHJ or utility portal an admin has taught by recording. It substitutes
@@ -680,6 +702,43 @@ export class ReplayGuardRefusal extends Error {
   }
 }
 
+/**
+ * #279 (owner ruling 2026-11-24, "1 is yes") — WHAT REPLAY HANDS THE NETWORK BACKSTOP so a recorded
+ * forward click on an information page with NOTHING TO SEND may pass rule 4(b) once: the SAME one-time
+ * automatic slot a learn opens (filingBackstop.openInfoPagePass with `auto`). The one predicate
+ * (shared/src/infoPageAutoPass.ts) is read by the backstop at the click, never here. Built by the
+ * backend (repository prepareSubmission) from the same ledger the learn uses: the authority's
+ * person-verified domains, the address the recipe enters the portal on, the page switch keys switched
+ * off, the backend's prior-progress reasons for the AUTOMATIC pass (each refuses), this job's own
+ * values (the proof of progress after the pass), and three hooks — `reserve` (awaited at the
+ * admission: reads the off switch again and writes the ledger row), `reportIncident` (the page after
+ * read as filed / unread, or the page after took none of this job's data: the backend audits it and
+ * switches the page off for every job) and `judged` (the page after the pass was read). A PERSON'S
+ * verified page is never in it: replay hands the backstop `entries: []`. Malformed = none at all.
+ */
+export interface ReplayInfoPageAuto {
+  verifiedAuthorityHosts: string[];
+  entryUrls: string[];
+  switchedOff: string[];
+  priorInARow: number;
+  priorPassed: string[];
+  priorProgress: string[];
+  reserve: (rec: InfoPageAutoPassRecord) => ReadonlyArray<string> | Promise<ReadonlyArray<string>>;
+  proofValues: Record<string, string>;
+  reportIncident: (inc: { passId: string; where: string; why: string[] }) => void;
+  judged: (passId: string) => void;
+}
+
+/** #279 — THE PAGE AFTER AN AUTOMATICALLY PASSED INFORMATION PAGE was filed evidence or unreadable,
+ *  or the click's request was not the one the pass admits: the run stops here, named, at once —
+ *  never retried, reloaded or healed (its message never says "timeout"). */
+export class InfoPageAutoStop extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InfoPageAutoStop";
+  }
+}
+
 /** #232 — A STEP WHOSE CONTROL NEVER RESOLVED: no level of its recorded selector matched anything on
  *  the page within RecipeAdapter.TARGET_APPEAR_MS. Its message names the step and what it looked
  *  for; it never says "timeout", so the retry loop does not reload and retry it (a reload cannot
@@ -701,6 +760,18 @@ export class FinalSubmitStop extends Error {
   constructor(message: string, public readonly pauseReason: "mfa_captcha" | "fee_payment" | null) {
     super(message);
     this.name = "FinalSubmitStop";
+  }
+}
+
+/** THE ADDRESS LIST HAS NO ROW THIS RUN MAY CLICK (production 2026-11-27): none of the rows is this
+ *  job's own address, only another agency's version of it is listed, or several rows read as it
+ *  equally. Typed so the step loop returns AT ONCE with the rows named — never retried (the same
+ *  list gives the same answer), never healed (a heal reaches for the recorded "Select" fallback,
+ *  which is the FIRST row: another property), never skipped so the run walks on with no row chosen. */
+export class AddressRowStop extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AddressRowStop";
   }
 }
 
@@ -1500,6 +1571,9 @@ export class RecipeAdapter extends BasePortalAdapter {
    *  "a photo of the meter where the system will be interconnected", which is never in a
    *  plan set, so no recipe step exists for it and no QC rule looks for it. */
   private requiredStillEmpty: string[] = [];
+  /** #568: the sweep of the page the approved final submit is on, taken just before that click
+   *  (null = not taken for this ask; "unreadable" = taken and the page could not be read). */
+  private requiredEmptyAtClick: string[] | "unreadable" | null = null;
   /** THE ANSWER TO "IS THE INFORMATION ACTUALLY SET" — counted, not assumed.
    *
    *  The review-screen check cannot answer it on every portal: PacifiCorp's run ends on a page
@@ -1868,6 +1942,25 @@ export class RecipeAdapter extends BasePortalAdapter {
   private uploadsSettledUpTo = 0;
   /** D7: the name the portal's reviewer sees for an owed document's upload (by docType). */
   private uploadNames = new Map<string, string>();
+  /** #680: this run's upload names by file (distinct per run) and the files whose rename was reported. */
+  private uploadNameClaims = new Map<string, string>();
+  private uploadRenamesReported = new Set<string>();
+  private sentUploadNames = new Map<string, string>();
+  /** The agency's file-name rules for one upload: the run's claim keeps names distinct; a rename is
+   *  reported once per file, with the agency sentence(s) it came from. No rules: names unchanged. */
+  private uploadNamingFor(docType: string | undefined, filePath: string): UploadNaming {
+    const rules = this.options.uploadNameRules ?? null;
+    if (!rules) return {};
+    return {
+      rules, docType,
+      claim: (n) => claimUploadName(this.uploadNameClaims, filePath, n, rules),
+      onRenamed: (from, to) => {
+        if (this.uploadRenamesReported.has(filePath)) return;
+        this.uploadRenamesReported.add(filePath);
+        try { this.options.onUploadRenamed?.({ docType: docType ?? "", from, to, sources: rules.sources }); } catch { /* a report never stops the run */ }
+      },
+    };
+  }
   /** D7: owed documents already tried this run (one row per document, never twice). */
   private owedAttempted = new Set<string>();
   /** Doc types this run actually handed to a file control (recorded uploads and owed ones). */
@@ -2027,6 +2120,11 @@ export class RecipeAdapter extends BasePortalAdapter {
     private options: {
       autoSubmit?: boolean;
       beforeUpload?: (docType: string, file: string) => void;
+      /** The issuing agency's own file-name rules, read from its saved filing rules
+       *  (shared/src/uploadNaming.ts). Absent: names are unchanged. */
+      uploadNameRules?: UploadNameRules | null;
+      /** Told once per file the agency's rules renamed: old name, new name, the agency sentences. */
+      onUploadRenamed?: (r: { docType: string; from: string; to: string; sources: Array<{ sourceUrl: string; quote: string }> }) => void;
       /** A named person's approval of ONE run. Absent/null → the final submit is never clicked.
        *  There is no standing per-recipe arm. */
       runApproval?: RunApproval | null;
@@ -2042,7 +2140,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       /** THIS PROJECT'S SITE, for the existing-draft check (#302): before the recipe starts a new
        *  application, an unsubmitted draft already listed for this street stops the replay, named
        *  — a two-part portal made that draft at its Part 1 Submit, and a second one is a failure. */
-      siteDraft?: { street?: string; city?: string; zip?: string; siblingAtSameStreet?: boolean };
+      siteDraft?: { street?: string; city?: string; zip?: string; siblingAtSameStreet?: boolean; excludeNumbers?: string[] };
       /** THE REPLAY MAY CLICK A KNOWN DRAFT-CREATING SUBMIT ITSELF (#330). The backend's server-owned
        *  stamp (portalDraft.draftSubmitStampForReplay), passed only for the NEM track's own recipe and
        *  only when these exact steps are the ones the draft was seen with; stepIndex is in these
@@ -2079,6 +2177,9 @@ export class RecipeAdapter extends BasePortalAdapter {
        *  Nothing is merged by this: the backend keeps them on the run until a person saves them into
        *  the recipe. Stops at the person's final submit (nothing after a filing belongs to a recipe). */
       onHumanFixStep?: (step: RecipeStep) => void;
+      /** #279 — the automatic information-page pass on replay (see ReplayInfoPageAuto). Absent / null /
+       *  malformed = never asked: the terminal-page gate refuses an information page as drift, as before. */
+      infoPageAuto?: ReplayInfoPageAuto | null;
     } = {},
   ) {
     super();
@@ -2175,28 +2276,39 @@ export class RecipeAdapter extends BasePortalAdapter {
   // (navigation, fills, AND uploads interleaved exactly as recorded) inside
   // fillApplication, so multi-page portals stay in the right order.
   async openSubmission(_project: ProjectRecord): Promise<PortalStepResult> {
-    // THE ADDRESS ALREADY HAS A DRAFT ON THIS ACCOUNT (#302). Read-only: the list the sign-in
-    // landed on is read, nothing is clicked. A draft found here is reported (existingDraft) for the
-    // backend to record, so the next stage opens THAT draft's next form instead of replaying an
-    // application start that would mint a second number for the same house.
+    // THE PROJECT'S OWN SET-ASIDE DRAFTS (#682, #683). Read-only: the list the sign-in landed on is
+    // read, nothing is clicked. Only a set-aside draft that reads FILED stops the replay (below).
     // The same read is the BEFORE of a person's filing in this window (#400): the row that is new
     // on the page they are left on is the application they filed.
     if (this.page && typeof this.page.evaluate === "function") {
       this.ledgerBefore = (await this.page.evaluate(readApplicationLedgerInPage).catch(() => null)) as LedgerEntry[] | null;
     }
     const street = String(this.options.siteDraft?.street ?? "").trim();
-    if (street && this.ledgerBefore) {
+    // The project's own set-aside drafts are read even when the project has no street to match by
+    // (#682 review): findSiteDraft reads their rows before anything else.
+    const setAside = Array.isArray(this.options.siteDraft?.excludeNumbers) && this.options.siteDraft!.excludeNumbers!.length > 0;
+    if (setAside && this.ledgerBefore) {
       const entries = this.ledgerBefore;
       const find = findSiteDraft(entries, { ...this.options.siteDraft, street });
-      if (find.found || find.ambiguous) {
-        const appNo = find.found ? find.entry.id : "";
-        // #232: the closing step says the recipe never ran, never "staged to the review screen".
-        this.replayEnd = { started: false, ok: false, pauseReason: null, stepIndex: -1, message: find.found ? `this address already has an unsubmitted draft on the portal (${appNo}).` : `${find.why}.` };
+      // EVERY RUN STARTS A NEW APPLICATION (#682, #683 owner ruling 2026-12-08 "Always new"): the
+      // replay never looks for, reopens or waits on an earlier draft — one listed for this street is
+      // left on the portal untouched and the recipe starts the application as recorded. The project's
+      // own set-aside drafts (excludeNumbers) are READ first (#682 review): one whose row POSITIVELY
+      // reads FILED (a person finished it and submitted it by hand on the portal) is a filing for this
+      // house, and starting the application again would file it twice. The replay stops before its
+      // first step, exactly as the learner does (existing_draft_filed); nothing is recorded as a draft,
+      // and nothing is superseded. A status Keelix does not know stops the same way (#684 review, named for a person); a blank status, or a list that could not be read: it runs.
+      if (!find.found && find.filed) {
+        const appNo = find.filedNumber ?? "";
+        const draft = `This project's draft${appNo ? ` ${appNo}` : ""}`;
+        // #684 review: a status Keelix does not know stops the same way, worded for a person to check.
+        const said = find.statusUnknown
+          ? `${draft} shows a status Keelix does not know, and if it was submitted, starting again would file the house twice — the recipe was not replayed. Check the draft on the portal: if it was submitted, record the filing on the track; if it is still a draft or was withdrawn, correct the recorded draft, then stage again.`
+          : `${draft} reads as filed on the portal, and starting again would file the house twice — the recipe was not replayed. Record the filing on the track, or correct the recorded draft, then stage again.`;
+        this.replayEnd = { started: false, ok: false, pauseReason: null, stepIndex: -1, message: `this project's draft${appNo ? ` ${appNo}` : ""} ${find.statusUnknown ? "shows a status Keelix does not know" : "reads as filed on the portal"}.` };
         return fail(
-          find.found
-            ? `${this.portalName}: this address already has an unsubmitted draft on the portal (${appNo}) — the recipe was not replayed, so no second application was started. Stage again: the next run opens that draft and continues it.`
-            : `${this.portalName}: ${find.why} — the recipe was not replayed, so no second application was started. A person opens the right draft.`,
-          { existingDraft: { applicationNumber: appNo, why: find.why, ambiguous: !find.found }, needsHuman: !find.found },
+          `${this.portalName}: Stopped before starting an application: ${find.why}. ${said}`,
+          { existingDraft: { applicationNumber: appNo, why: find.why, ambiguous: false, filed: true }, stopReason: "existing_draft_filed", needsHuman: true },
         );
       }
     }
@@ -2276,6 +2388,7 @@ export class RecipeAdapter extends BasePortalAdapter {
         if (this.replayStop) return fail(this.replayStop.message, this.replayStopData());
         if (err instanceof FilerIdentityStop) return fail(err.message, { driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals });
         if (err instanceof TypeaheadStop) return fail(err.message, { driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, fieldsVerified: this.fieldsVerified, fieldsUnverified: this.fieldsUnverified });
+        if (err instanceof InfoPageAutoStop) return fail(err.message, { driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals });
         throw err;
       }).finally(() => clearInterval(stopTimer));
       // #340 — a cancel or a stall is the run's answer however the step in flight ended (its own
@@ -2290,7 +2403,11 @@ export class RecipeAdapter extends BasePortalAdapter {
         ? fail(stopped, { ...(ranOrStop.data ?? {}), driftWarnings: this.driftWarnings, guardRefusals: this.guardRefusals })
         : ranOrStop;
       // A dismissed dialog cancelled the approved click: the result says so in data too.
-      const r = this.finalSubmitNothingSent ? { ...ran, data: { ...(ran.data ?? {}), finalSubmitClicked: false, finalSubmitRequestSent: false } } : ran;
+      const r0 = this.finalSubmitNothingSent ? { ...ran, data: { ...(ran.data ?? {}), finalSubmitClicked: false, finalSubmitRequestSent: false } } : ran;
+      // #279: an automatic information-page pass that ended as an incident, or whose page after took
+      // none of this job's data, is the run's answer (while the backstop is still installed).
+      if (!this.infoAutoStop) await this.proveInfoAutoPage().catch(() => null);
+      const r = this.settleInfoAutoAtEnd(r0);
       // Hand-off: the route comes off FIRST, then every abort up to that moment is counted (an
       // abort between the last check and the hand-off is not lost).
       await this.backstop?.dispose().catch(() => null);
@@ -2309,6 +2426,9 @@ export class RecipeAdapter extends BasePortalAdapter {
       // Every abort is reported (driftWarnings + guardRefusals, pushed by backstopStop); a
       // filing/payment/lockdown abort turns ANY ending — "reached review", or a step that then
       // "did not advance" because its request was aborted — into the backstop's named failure.
+      // #279: an information-page incident leads (its words say the click's effect is unknown and
+      // where to look); the backstop's aborts stay in the warnings, never a "nothing was sent" lead.
+      if (stop && this.infoAutoStop && !r.ok) return this.endReplay(r);
       if (stop) return this.endReplay(fail(r.ok ? stop : `${stop} (The run then reported: ${String(r.message ?? "").slice(0, 300)})`, { ...(r.data ?? {}), driftWarnings: this.driftWarnings, guardRefusals: this.guardRefusals }));
       return this.endReplay(r);
     } finally {
@@ -2432,6 +2552,20 @@ export class RecipeAdapter extends BasePortalAdapter {
    *  step, click and key press refuses — so a caller that swallows the stop (the re-assert pass)
    *  cannot carry the run on to Next without the address. */
   private typeaheadStop = "";
+  /** The address list offered no row this run may click (AddressRowStop). Sticky for the run like
+   *  typeaheadStop: a caller that swallows the throw cannot carry the run on with no row chosen. */
+  private addressRowStop = "";
+  /** THE ROW THIS RUN SELECTED in an address list (pickAddressVersionLive / pickAddressRowForProject),
+   *  for the "not served" reading: the portal's sentence about an address is a verdict only after a
+   *  row was selected, and it is about THAT row. `label`: the row for a person (address and version
+   *  description); `otherVersions`: the other listed rows that are this job's address;
+   *  `versionUnconfirmed`: the row is a labelled agency version not known to be the issuing agency's
+   *  (addressVersion.rowVersionUnconfirmed). null until a row is selected. */
+  private addressPick: { label: string; otherVersions: string[]; versionUnconfirmed: boolean; /** ticked by a recorded step, not chosen by a picker */ unjudged?: boolean } | null = null;
+  /** The "not served" sentence was seen over a list with no row selected yet (said once). */
+  private notServedOverListNoted = false;
+  /** The address search was asked a second time by another term of the job's street (once per run). */
+  private addressSearchedAgain = false;
   /** #161 — the required read-only box(es) THIS run's location pick filled, and the job's location
    *  they must hold. Armed by a picked type-ahead (fillTypeaheadStep); asked at the next forward
    *  click (guardedClick), which an empty or disagreeing box refuses (a sticky stop). */
@@ -2633,7 +2767,7 @@ export class RecipeAdapter extends BasePortalAdapter {
         return {
           notes: [humanDraftCreatedNote(v.draft?.applicationNumber ?? "", v.draft?.nextForm ?? "")],
           data: { ...data, humanDraftCreated: { applicationNumber: v.draft?.applicationNumber ?? "", nextForm: v.draft?.nextForm ?? "" } },
-          sentence: `your submit from the review window created draft ${n} — the submit this portal answers with a draft, never the filing. NOTHING WAS FILED: stage this track again, and the next run opens this draft.`,
+          sentence: `your submit from the review window created draft ${n} — the submit this portal answers with a draft, never the filing. NOTHING WAS FILED: complete this draft on the portal by hand (every run starts a new application, #683).`,
         };
       }
       case "stands":
@@ -2788,7 +2922,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       );
     }
     // THE REPLAY CLICKED A KNOWN DRAFT-CREATING SUBMIT AND THE PORTAL MADE THE DRAFT (#330). No review
-    // screen was staged: the next stage of this track opens that draft and continues it.
+    // screen was staged. (#683: no later run reopens that draft; a person completes it on the portal.)
     if (this.draftSubmitOutcome) {
       const d = this.draftSubmitOutcome;
       // THE DRAFT CARRIES WHAT THE REPLAY TYPED, SO THE PERSON IS TOLD WHAT IT TYPED BLIND (#236 review).
@@ -2797,7 +2931,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       // place the hand-off can name it. Message and data only: nothing here clicks or decides a click.
       const notes = this.reviewHandoffNotes;
       return ok(
-        `${this.portalName}: automation clicked "${d.clickedLabel.slice(0, 60)}" — the submit this portal answers with a draft, never the filing — and the portal created draft ${d.applicationNumber || "(no number shown)"}. NOTHING WAS FILED.${d.nextForm ? ` The filing is in "${d.nextForm}".` : ""} Stage this track again: the next run opens this draft and continues it (never a new application), and its own submit still stops for review.${notes.length ? ` ${notes.join(" ")}` : ""} AUTOMATION HAS STOPPED.`,
+        `${this.portalName}: automation clicked "${d.clickedLabel.slice(0, 60)}" — the submit this portal answers with a draft, never the filing — and the portal created draft ${d.applicationNumber || "(no number shown)"}. NOTHING WAS FILED.${d.nextForm ? ` The filing is in "${d.nextForm}".` : ""} Every run starts a new application and does not reopen this draft (#683): complete it on the portal by hand; its own submit is a person's.${notes.length ? ` ${notes.join(" ")}` : ""} AUTOMATION HAS STOPPED.`,
         {
           finalSubmitClicked: false, draftSubmitClickedByAutomation: true,
           ...(notes.length ? { reviewHandoffNotes: [...notes], reviewPageBlockedCalls: [...this.reviewPageBlockedCalls] } : {}),
@@ -2967,7 +3101,14 @@ export class RecipeAdapter extends BasePortalAdapter {
       ? live.personActedSinceHandOver(this.page, 2000) : undefined;
     const at = Date.now();
     const bs = this.handedOverBackstop;
-    if (!bs) { this.noteHumanSubmit(label, at, personInput); return; }
+    if (!bs) {
+      // #282 — in a failed step's window the click commits on sight (no backstop holds it), and is kept
+      // as the committed click: a capture that finds the review (or error) page reopens the watch for
+      // the person's next submit, and the page after it is judged from when they clicked.
+      if (this.fixWindowReading) this.lastCommittedClick = { label, at, abortsBefore: 0, requestsBefore: 0, personInput };
+      this.noteHumanSubmit(label, at, personInput);
+      return;
+    }
     if (this.pendingHumanClick) this.clickFloor = Math.max(this.clickFloor, this.pendingHumanClick.at);
     this.pendingHumanClick = { label, at, abortsBefore: bs.aborts.length, requestsBefore: bs.humanRequests.length, personInput };
     this.judgeHumanClick();
@@ -3235,12 +3376,19 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (!page || typeof this.options.onHumanFixStep !== "function") return false;
     // The page binding can be exposed only once: a watch this run already armed forwards fixes too.
     if (this.submitWatch) return this.submitWatch;
-    return armHumanCaptureOnPage(page, (step) => {
-      // THE PERSON'S SUBMIT IN THIS WINDOW (Helm, #257 review): no submit capture runs here (a failed
-      // run is not a staged filing), but a filing made in it must not be invisible. The sighting is
-      // handed on ONCE, as the signal step itself (the backend records it and never merges it), and
-      // nothing after it is reported.
+    // #282 — WHAT THE PAGES SHOWED BEFORE THE PERSON'S SUBMIT, the reading their completion page is judged
+    // against (judgeCompletion), as a hand-over's review reading is: taken now, then refreshed from each
+    // page the person reaches, until their submit is sighted.
+    await this.armFixWindowReading();
+    this.submitWatch = armHumanCaptureOnPage(page, (step) => {
+      // THE PERSON'S SUBMIT IN THIS WINDOW (Helm, #257 review): a filing made in it must not be
+      // invisible. The sighting is handed on ONCE, as the signal step itself (the backend records it
+      // and never merges it), and nothing after it is reported.
       if (String(step.note || "").includes(HUMAN_SUBMIT_OBSERVED_NOTE)) {
+        // #282 — AND IT IS THE SAME SIGHTING THE REVIEW WINDOW'S WATCH GETS: the runner's capture
+        // (index.ts armSubmitCapture, registered through armSubmitWatch on this same binding) reads the
+        // page it led to, so the person's filing is recorded whatever the run's stop reason.
+        this.sightHumanSubmit(step.value || undefined);
         if (this.humanFixLatched) return;
         this.humanFixLatched = true;
         try { this.options.onHumanFixStep?.(step); } catch { /* the person's window must never break */ }
@@ -3248,6 +3396,29 @@ export class RecipeAdapter extends BasePortalAdapter {
       }
       this.forwardHumanFix(step);
     }, { oneShot: false }).catch(() => false);
+    return this.submitWatch;
+  }
+
+  /** #282 — the window was left at a failed step: no review page was handed over, so there is no review
+   *  reading. The person walks the portal's pages from here; every number any of them showed before
+   *  their submit is never taken for the filing's, and the last page's submit control is what "the
+   *  form is gone" is read against. Read only; never refreshed while a submit is sighted. */
+  private fixWindowReading = false;
+  private async armFixWindowReading(): Promise<void> {
+    const page = this.page as { on?: (ev: string, fn: () => void) => void } | null;
+    if (this.fixWindowReading || !page) return;
+    this.fixWindowReading = true;
+    const take = async (): Promise<void> => {
+      if (this.humanSubmit) return;
+      const read = await this.readReviewForCapture().catch(() => null);
+      // A submit sighted while the page was being read: that read may be the completion's, never kept.
+      if (!read || this.humanSubmit) return;
+      const prior = this.reviewReading;
+      this.reviewReading = { ...read, numbers: new Set([...(prior?.numbers ?? []), ...read.numbers]) };
+    };
+    await take();
+    if (!this.reviewReading) this.reviewReading = { numbers: new Set(), filingControl: "", completionPhrase: null };
+    if (typeof page.on === "function") page.on("load", () => { void take(); });
   }
 
   /** #333 — HAND THE REVIEW PAGE TO THE PERSON, before the run's read-only housekeeping. The backstop
@@ -3648,8 +3819,14 @@ export class RecipeAdapter extends BasePortalAdapter {
       if (!mismatches.length) {
         // SAY WHAT WAS CONFIRMED, NOT JUST THAT NOTHING COMPLAINED. Zero mismatches on a page
         // where nothing could be compared is not a verified filing.
+        // #277 — NOR IS IT ONE BESIDE A REQUIRED BOX THE REPLAY LEFT EMPTY ON PURPOSE: "no mismatch" is
+        // never said then (the caller appends requiredLeftTell, naming the box).
+        // #568 — NOR BESIDE ANY REQUIRED BOX STILL EMPTY, recorded step or not (the caller appends
+        // requiredEmptyTell, naming it). A CAPTCHA / security-code box is a person's on every filing.
+        const clean = this.requiredLeftByReplay.length || requiredEmptyForSummary(this.requiredStillEmpty, this.requiredLeftByReplay).length
+          ? " — NOT complete:" : ", no mismatch.";
         return {
-          summary: ` Review screen checked against the project: ${fields.length} field(s) read, ${confirmed} project value(s) confirmed present, no mismatch.`,
+          summary: ` Review screen checked against the project: ${fields.length} field(s) read, ${confirmed} project value(s) confirmed present${clean}`,
           fieldsSeen: fields.length, confirmed, mismatches,
         };
       }
@@ -3799,8 +3976,8 @@ export class RecipeAdapter extends BasePortalAdapter {
     // cost seconds so the next fix targets the right one.
     // THE RECORDED ARRAY BLOCK. A learn records one array's worth of steps because that is
     // what the portal renders on a fresh application — but real projects routinely have
-    // several roof planes. Measured: Bren Trask has FOUR arrays (10+3+5+6 = 24 modules) and
-    // the recipe learned on him types "10"; Randal Rowland has two (18+5 = 23) and gets 18.
+    // several roof planes. Measured: Jane Example has FOUR arrays (10+3+5+6 = 24 modules) and
+    // the recipe learned on them types "10"; Morgan Fixture has two (18+5 = 23) and gets 18.
     // A 10.32 kW system was being filed as roughly 4.4 kW.
     // #386 — hand-patched row writes never replay, so they never stretch the block either (a row-2
     // Qty the merge bound to array1ModuleQuantity by value would otherwise become its last step).
@@ -3844,18 +4021,77 @@ export class RecipeAdapter extends BasePortalAdapter {
       }
       // WHO IS FILING STOPPED THE RUN (#524) on a path that swallowed the throw (a gap-fill write, an
       // array re-run): stop here, named, before the next step.
-      if (this.filerIdentityStop || this.typeaheadStop) {
-        return fail(this.filerIdentityStop || this.typeaheadStop, { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, failedStepIndex: Math.max(0, stepIdx - 1), trace, fieldsVerified: this.fieldsVerified, fieldsUnverified: this.fieldsUnverified });
+      if (this.filerIdentityStop || this.typeaheadStop || this.addressRowStop || this.infoAutoStop) {
+        return fail(this.filerIdentityStop || this.typeaheadStop || this.addressRowStop || this.infoAutoStop!, { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, failedStepIndex: Math.max(0, stepIdx - 1), trace, fieldsVerified: this.fieldsVerified, fieldsUnverified: this.fieldsUnverified });
       }
       // THE PORTAL SAYS THIS ADDRESS IS NOT SERVED HERE (portal-truth D5): after every step that
       // moved the page (a click, a goto), ask the one predicate of the page's visible text. A replay
       // that lands on "No Building services were returned for this address" stops here, named, with
       // the portal's own words in data.notServed — the backend refuses the recipe for this entity.
+      //
+      // …BUT ONLY AS AN ANSWER ABOUT A SELECTED ROW (production 2026-11-27: the sentence stood under
+      // an address list, the row this run had taken was another agency's version of the address, and
+      // "the county does not file on this portal" was written down from it). readNotServed (shared,
+      // one reading with the learner): a list with no row selected yet is not an answer — the row is
+      // chosen first; a selected row beside other listed versions of the same address is an answer
+      // about THAT version — a pick problem for a person, with no notServed; so is a selected row that
+      // is some agency's labelled version, not known to be the issuing agency's; only the job's own
+      // row with no other version left, or a page with no address list at all, is the verdict.
       if (stepIdx > 0 && ["click", "goto"].includes(String(this.recipe.steps[stepIdx - 1]?.action))) {
-        const said = portalSaysNotServed(await visibleBodyText(this.page));
-        if (said) {
+        let said = portalSaysNotServed(await visibleBodyText(this.page));
+        // A ROW OF THE LIST IS TICKED and no picker of this run chose it (a recorded "select first
+        // address result" check ran as recorded): a row IS selected — but one this run never held
+        // against the job's address, so the sentence is that row's answer for a person, never a
+        // verdict about where the job files.
+        if (said && !this.addressPick) {
+          const ticked = await tickedAddressRowText(this.page);
+          if (ticked) this.addressPick = { label: addressRowLabel(ticked), otherVersions: [], versionUnconfirmed: true, unjudged: true };
+        }
+        const read = async () => readNotServed({
+          rowSelected: !!this.addressPick,
+          otherVersions: this.addressPick?.otherVersions.length ?? 0,
+          addressRowsListed: this.addressPick ? 0 : await listedAddressRowCount(this.page),
+          versionUnconfirmed: this.addressPick?.versionUnconfirmed === true,
+        });
+        let reading = said ? await read() : null;
+        // NO LIST AT ALL, AND THE NEXT STEP IS THE ADDRESS PICK: the portal took the search's single
+        // match itself and answered for it — which, for a street the portal keeps under another
+        // spelling (a lettered avenue, type first), can be another agency's version of the address.
+        // Before that is a verdict the search is asked ONCE more by the next term of this job's
+        // street (searchAddressAgain); a list that then appears is picked from as usual.
+        if (said && reading?.kind === "verdict" && reading.basis === "no-address-list" && !this.addressSearchedAgain) {
+          const next = this.recipe.steps[stepIdx];
+          const nextPicksAddress = !!next && (/data-al-row\s*=/.test(next.selector?.css ?? "") || /\baddress row:/i.test(String(next.note ?? "")) || /\bwork location:.*\baddress row\b/i.test(String(next.note ?? "")));
+          // …but NOT when the match the portal took is this job's own address: then its answer is the
+          // verdict about this job (as on main), and a second search could only clear it.
+          if (nextPicksAddress && !(await this.pageShowsJobAddress(this.page)) && await this.searchAddressAgain(this.page, stepIdx)) {
+            // AN UNPAINTED LIST IS NOT "NO LIST" (the rule the row picker applies): the first search's
+            // answer stands on the page until the new one paints. Wait, briefly, for rows to appear.
+            for (let waited = 0; waited < 8000 && (await listedAddressRowCount(this.page)) === 0; waited += 800) {
+              await this.page.waitForTimeout?.(800).catch(() => null);
+            }
+            said = portalSaysNotServed(await visibleBodyText(this.page));
+            reading = said ? await read() : null;
+          }
+        }
+        if (said && reading?.kind === "verdict") {
           return fail(`Stopped: the portal says this address is not served there — "${said}". This is not where this job's permit is filed; nothing was filed.`,
-            { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, failedStepIndex: stepIdx - 1, trace, notServed: said });
+            { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, failedStepIndex: stepIdx - 1, trace, notServed: said, notServedBasis: reading.basis });
+        }
+        if (said && reading?.kind === "version" && this.addressPick) {
+          const others = this.addressPick.otherVersions;
+          const agencyKnown = String(this.fieldValues.issuingAgency ?? "").trim();
+          const why = others.length
+            ? `and ${others.length} other version(s) of this address are listed (${others.slice(0, 4).map((t) => `"${t}"`).join(" | ")})`
+            : this.addressPick.unjudged
+              ? "and that row was ticked by the recorded step without being held against this job's address"
+              : `and that row is an agency's version of the address not known to be the issuing agency's (${agencyKnown || "no issuing agency is known for this job"})`;
+          return fail(`Address version: the row selected for this job ("${this.addressPick.label}") offers no services — the portal says "${said}" about that version, ${why}. The permit type this job files is not offered here under the selected version: a person chooses the version. This is the portal's answer about one row, not about where this job's permit is filed; nothing was filed.`,
+            { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, failedStepIndex: stepIdx - 1, trace });
+        }
+        if (said && !this.notServedOverListNoted) {
+          this.notServedOverListNoted = true;
+          this.agingNotes.push(`"${said.slice(0, 120)}" stands over an address list with no row selected yet — not an answer about this job's address; the row is chosen first`);
         }
       }
       const recordedStep = this.recipe.steps[stepIdx];
@@ -3873,6 +4109,15 @@ export class RecipeAdapter extends BasePortalAdapter {
       // names itself a session end is never filled or clicked. Same wording as the step-failure path,
       // so the run is kept as the environment's fault, never the recipe's.
       if (executed > 0) {
+        // THE PORTAL RATE-LIMITED THIS COMPUTER (live 2026-11-27: Cloudflare Error 1015 on Oregon
+        // ePermitting). A ban page has no wizard on it: stop before anything else is filled or
+        // clicked, say so, and pause the host for every automated read (hostThrottle).
+        const limited = await this.rateLimitPage();
+        if (limited) {
+          closePrevStepTiming();
+          trace.push({ i: stepIdx, action: String(recordedStep?.action ?? ""), note: String(recordedStep?.note ?? "").slice(0, 52), outcome: "not run (rate limited)", page: await currentPageLabel() });
+          return fail(`THE PORTAL RATE-LIMITED THIS RUN before step ${stepIdx + 1}: ${limited} The run stopped here: nothing further was filled or clicked, and nothing was submitted. Wait until then before staging or learning on this portal again; check the portal for the partly filled application.`, { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, failedStepIndex: stepIdx, trace, slowSteps });
+        }
         const ended = await this.sessionEndedBanner();
         if (ended) {
           closePrevStepTiming();
@@ -3992,6 +4237,10 @@ export class RecipeAdapter extends BasePortalAdapter {
       // #353, item 2): the auto-learner records PSE's Part 1 Submit with no stopForReview before it,
       // so that click step itself is where the page is answered — before clickDraftCreatingSubmit
       // reads it. A known control with no value stops here by name, before any click.
+      // #279: the page an automatically passed information page led to may BE the review page (the
+      // job's data entered, then the review stop or an approved click with no Next between): the proof
+      // is read here too, before the review lock and before any approved click's gate.
+      if (step.action === "stopForReview" || isFinalSubmitStep(step) || this.draftCreatingStepAt(stepIdx) >= 0) await this.proveInfoAutoPage();
       if (!pastReview && (step.action === "stopForReview" || isFinalSubmitStep(step) || this.draftCreatingStepAt(stepIdx) >= 0)) {
         // #232: the run got to its review marker — what ends it from here ends it AT review.
         this.reachedReviewMarker = true;
@@ -4175,7 +4424,7 @@ export class RecipeAdapter extends BasePortalAdapter {
         // labels (Name, Last, Address, City, State, Zip, Email, Phone), so this guard saw
         // the customer segment "already on the page", skipped the Next, and the homeowner
         // steps overwrote the installer's details. Measured live: Charles Bitton of TML
-        // INTERNATIONAL replaced by the homeowner Randal Rowland, with the homeowner's
+        // INTERNATIONAL replaced by the homeowner Morgan Fixture, with the homeowner's
         // site address, in the PREPARER block of a real interconnection application.
         // Recorded steps carry section="" so there is no heading to disambiguate with —
         // but "we just wrote to this page" is decisive on its own and needs no recording.
@@ -4310,6 +4559,7 @@ export class RecipeAdapter extends BasePortalAdapter {
             const named = where ? `${label} [${where}]` : label;
             if (!this.requiredStillEmpty.includes(named)) this.requiredStillEmpty.push(named);
           }
+          this.noteWithheldRequired(blanks, where);
         }
         // PHOTOGRAPH THE FINISHED PAGE. Same moment as the sweep above: everything the
         // recipe will put on this page is on it, and the next click leaves it for good.
@@ -4409,7 +4659,9 @@ export class RecipeAdapter extends BasePortalAdapter {
           // re-asks the same list the same question, and an optional skip leaves the portal's default
           // company standing.
           // A TYPEAHEAD QUESTION (#575) likewise: the same list would give the same near miss.
-          if (err instanceof FilerIdentityStop || err instanceof TypeaheadStop) {
+          // AN ADDRESS LIST WITH NO ROW THIS RUN MAY CLICK likewise (AddressRowStop): a heal would
+          // reach for the recorded "Select" fallback — the first row, another property.
+          if (err instanceof FilerIdentityStop || err instanceof TypeaheadStop || err instanceof AddressRowStop || err instanceof InfoPageAutoStop) {
             closePrevStepTiming();
             trace.push({ i: stepIdx, action: step.action, note: String(step.note ?? "").slice(0, 52), outcome: "FAILED", page: await currentPageLabel() });
             return fail(err.message, { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, failedStepIndex: stepIdx, trace, slowSteps, fieldsVerified: this.fieldsVerified, fieldsUnverified: this.fieldsUnverified, pageShotDir: this.pageShotDir, outcomeShotPath: this.outcomeShotPath });
@@ -4667,7 +4919,9 @@ export class RecipeAdapter extends BasePortalAdapter {
         // the operator logged in concurrently and PowerClerk — one session per account —
         // killed the bot's. Name the real event when the page itself announces it.
         const ended = await this.sessionEndedBanner();
-        return fail(`${ended ? `THE PORTAL ENDED THIS SESSION mid-run ("${ended}") — commonly a concurrent login with the same account (some portals allow exactly one session per user). The step failure below is the symptom, not the cause. ` : ""}Recipe step failed (${step.action}${step.note ? ` — ${step.note}` : ""}): ${lastErr instanceof Error ? lastErr.message : String(lastErr)}${context}`, { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, failedStepIndex: stepIdx, trace, slowSteps, requiredStillEmpty: this.requiredStillEmpty, unresolvedFields: this.unresolvedFields, fieldsVerified: this.fieldsVerified, fieldsUnverified: this.fieldsUnverified, requiredFieldsSeen: this.requiredFieldsSeen, stoppedAtPayment: this.stoppedAtPayment, pageShotDir: this.pageShotDir, outcomeShotPath: this.outcomeShotPath });
+        // A step that failed on a rate-limit / ban page failed BECAUSE of it: say that first.
+        const limited = ended ? "" : await this.rateLimitPage();
+        return fail(`${limited ? `THE PORTAL RATE-LIMITED THIS RUN: ${limited} The step failure below is the symptom, not the cause; nothing was submitted. ` : ""}${ended ? `THE PORTAL ENDED THIS SESSION mid-run ("${ended}") — commonly a concurrent login with the same account (some portals allow exactly one session per user). The step failure below is the symptom, not the cause. ` : ""}Recipe step failed (${step.action}${step.note ? ` — ${step.note}` : ""}): ${lastErr instanceof Error ? lastErr.message : String(lastErr)}${context}`, { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, failedStepIndex: stepIdx, trace, slowSteps, requiredStillEmpty: this.requiredStillEmpty, unresolvedFields: this.unresolvedFields, fieldsVerified: this.fieldsVerified, fieldsUnverified: this.fieldsUnverified, requiredFieldsSeen: this.requiredFieldsSeen, stoppedAtPayment: this.stoppedAtPayment, pageShotDir: this.pageShotDir, outcomeShotPath: this.outcomeShotPath });
       }
       // A COMMIT CLICK AFTER THIS PAGE'S UPLOADS (the attachment Save): the page must LIST the file
       // before the run moves on (runs-finish item 4). An advance leaves the page's uploads behind.
@@ -4881,10 +5135,12 @@ export class RecipeAdapter extends BasePortalAdapter {
     }
     {
       const where = await this.pageLabelNow();
-      for (const label of await this.emptyRequiredControls()) {
+      const finalBlanks = await this.emptyRequiredControls();
+      for (const label of finalBlanks) {
         const named = where ? `${label} [${where}]` : label;
         if (!this.requiredStillEmpty.includes(named)) this.requiredStillEmpty.push(named);
       }
+      this.noteWithheldRequired(finalBlanks, where);
     }
     // ONLY NOW. The sweep directly above is the last thing that can add a blank, and a
     // discharge that ran before it would be deciding on evidence that had not finished
@@ -4998,7 +5254,10 @@ export class RecipeAdapter extends BasePortalAdapter {
       reviewFieldsSeen: review.fieldsSeen, reviewFieldsConfirmed: review.confirmed, reviewMismatches: review.mismatches,
       ...(review.skipped ? { reviewReadSkipped: "a dialog waits for the person in the window" } : {}),
       attachmentLedger: this.attachmentLedger, unrecordedAnswered: this.unrecordedAnswered,
+      requiredLeftEmptyByReplay: [...this.requiredLeftByReplay],
     };
+    // #277 — a required box the replay left empty on purpose is named in the run's own message.
+    const leftTell = `${this.requiredLeftTell()}${requiredEmptyTell(this.requiredStillEmpty, this.requiredLeftByReplay)}`;
     // HONEST STATUS (runs-finish item 3). Live run 191e45c8 said "stopped at review" on Accela's
     // attachments page with 0 of 5 project values found, and was recorded ready-to-submit. A run
     // that ends on a page the shared reading says is NOT the review page, showing none of the
@@ -5044,9 +5303,9 @@ export class RecipeAdapter extends BasePortalAdapter {
         : ` The page it ended on is not the review screen, so it was not checked as one (${review.fieldsSeen} field(s) read there).`;
       // THE PICKS FIRST (#362): the run card and the stage line read this message's first line (the
       // backend's pausedRunSentence), so what automation picked leads it, before the where-it-stopped.
-      return { ...ok(`${this.draftPickTell ? `${this.draftPickTell} ` : ""}Replayed ${executed} recorded step(s); ${stop.message}${summary}`, { ...data, stoppedBeforeReview: stop.where, ...(stop.ranOut ? { reachedReview: false } : {}) }), pauseReason: "stopped_before_review" };
+      return { ...ok(`${this.draftPickTell ? `${this.draftPickTell} ` : ""}Replayed ${executed} recorded step(s); ${stop.message}${summary}${leftTell}`, { ...data, stoppedBeforeReview: stop.where, ...(stop.ranOut ? { reachedReview: false } : {}) }), pauseReason: "stopped_before_review" };
     }
-    return ok(`${this.draftPickTell ? `${this.draftPickTell} ` : ""}Replayed ${executed} recorded step(s); stopped at review.${review.summary}`, data);
+    return ok(`${this.draftPickTell ? `${this.draftPickTell} ` : ""}Replayed ${executed} recorded step(s); stopped at review.${review.summary}${leftTell}`, data);
   }
 
   /** WHERE DID THE RUN STOP, IF NOT AT REVIEW? (runs-finish item 3, the part that needs no wizard-
@@ -5188,6 +5447,75 @@ export class RecipeAdapter extends BasePortalAdapter {
    *  each, not once per resolveValue call (it runs in several loops). */
   private readonly inventedBindings = new Set<string>();
 
+  /** #277 — THE LABELS OF RECORDED FILLS THIS REPLAY CHOSE NOT TO TYPE: a free-text literal that
+   *  looks like the learn job's own data (its homeowner, its contact, its address), left BLANK by
+   *  resolveValue. Labels only (the step's note and selector label), never the recorded value: that
+   *  value is another job's — often another client's person — in a shared recipe. Joined with the
+   *  required-blank sweeps (noteWithheldRequired) so a required box left empty on purpose is named
+   *  where a person reads it, and the review check never reads "no mismatch" beside it. */
+  private readonly withheldLiteralLabels: string[] = [];
+  /** The required boxes the replay left empty on purpose, as `label [page]` (data:
+   *  requiredLeftEmptyByReplay). A subset of requiredStillEmpty, which is left as it is. */
+  private readonly requiredLeftByReplay: string[] = [];
+  /**
+   * #391 — A RECORDED LITERAL ON AN EQUIPMENT MAKE / MODEL CONTROL (DEFENCE IN DEPTH). The backend
+   * binder's R15 rebinds these before the steps arrive; a path that skipped it (or a step it could
+   * not rebind) still never types or selects another job's equipment. The one reading
+   * (shared/equipmentParts) of the step's label and recorded section: on a classified fill or select,
+   * the literal plays only when it already equals THIS job's value for that part (its certified
+   * model string counts as the model; case and spacing ignored, no make aliases); otherwise "" and
+   * the run says so. null = not an equipment make / model control — the other rules decide.
+   */
+  private equipmentLiteral(step: RecipeStep): string | null {
+    if (step.action !== "fill" && step.action !== "select") return null;
+    const literal = String(step.value ?? "").trim();
+    if (!literal) return null;
+    const reading = equipmentPartOf(step.selector?.label || step.note, step.fingerprint?.section);
+    if (!reading) return null;
+    // A select whose side nothing names may be the portal's own vocabulary: the other rules decide.
+    if (!mayBlankUnmatchedEquipmentLiteral(reading, step.action)) return null;
+    if (literalIsJobsPart(literal, reading, this.fieldValues)) return applyFormatHint(literal, String(step.note ?? ""));
+    const shown = String(step.selector?.label || step.note || "").replace(/\s+/g, " ").trim().slice(0, 40);
+    const key = `equipment:${shown}`;
+    if (!this.inventedBindings.has(key)) {
+      this.inventedBindings.add(key);
+      this.agingNotes.push(
+        `"${shown}" asks for ${reading.side === "unknown" ? "equipment" : `the ${reading.existing ? "existing system's " : ""}${reading.side}`} ${reading.part === "makeModel" ? "make and model" : reading.part}, and its recorded answer is not this job's — left BLANK rather than replaying the learn job's equipment`,
+      );
+    }
+    this.noteWithheldLiteral(step);
+    return "";
+  }
+
+  private noteWithheldLiteral(step: RecipeStep): void {
+    for (const raw of [step.note, step.selector?.label]) {
+      const label = String(raw ?? "").replace(/\s+/g, " ").trim();
+      if (label && !this.withheldLiteralLabels.includes(label)) this.withheldLiteralLabels.push(label);
+    }
+  }
+  /** A REQUIRED BOX THE SWEEP FOUND EMPTY THAT THE REPLAY LEFT EMPTY ON PURPOSE (#277). `blanks` are
+   *  the sweep's names (emptyRequiredControls / reassertBlanksOnce); matched to a withheld step by the
+   *  re-assert's own name rule (sameSweptName). A required box with no recorded step (a CAPTCHA's
+   *  "type the characters you see") was never withheld and is never named here. */
+  private noteWithheldRequired(blanks: string[], where: string): void {
+    if (!this.withheldLiteralLabels.length) return;
+    for (const raw of blanks) {
+      const label = raw.replace(/ — the portal flagged this field$/, "").replace(/\s+/g, " ").trim();
+      if (!this.withheldLiteralLabels.some((w) => sameSweptName(w, label))) continue;
+      const named = where ? `${label} [${where}]` : label;
+      if (this.requiredLeftByReplay.includes(named)) continue;
+      this.requiredLeftByReplay.push(named);
+      this.noteLeftForPersonWhy(`the REQUIRED box "${label.slice(0, 70)}"${where ? ` on "${where.slice(0, 50)}"` : ""} was left EMPTY — its recorded answer was the learn job's own, never typed onto this job; enter it by hand before submitting`);
+    }
+  }
+  /** The fill message's sentence for requiredLeftByReplay ("" when none). */
+  private requiredLeftTell(): string {
+    const left = this.requiredLeftByReplay;
+    if (!left.length) return "";
+    const names = left.slice(0, 4).map((n) => `"${n.slice(0, 140)}"`).join("; ");
+    return ` ${left.length} REQUIRED box(es) left EMPTY by the replay: ${names}${left.length > 4 ? ", …" : ""} — the recorded answer was the learn job's own and is not typed onto this job; enter by hand before submitting.`;
+  }
+
   /** REFUSING THE LEARN ROOF'S NUMBER IS HALF A FIX; THE OTHER HALF IS FILING THIS ROOF'S.
    *
    *  Measured on the PacifiCorp storage section replayed for a project that DOES have a
@@ -5263,6 +5591,11 @@ export class RecipeAdapter extends BasePortalAdapter {
       return String(this.fieldValues[step.field] ?? "").replace(/[-\s]/g, "");
     }
     if (step.field) {
+      // A BOX ASKING FOR POWER NEVER TAKES THE OUTPUT CURRENT (#424, shared/outputAmps — the one predicate
+      // the learn planner and the AHJ form filler ask too): a step bound to an amps key (invOutputA, or its
+      // old name invOutputW) whose label asks for watts / kW / VA fills nothing, so the box is left for a
+      // person instead of reading "1.21" as watts. A label naming amps, current, or no unit fills as before.
+      if (ampsKeyInPowerBox(step.field, String(step.selector?.label || step.selector?.name || step.selector?.text || step.note || ""))) return "";
       // A LICENCE STEP READS THE KIND ITS LABEL NAMES (licences skeptic L2 — shared licenceKeyForLabel,
       // the question recipeReplayBinding R9 asks of the same label): "CSL Number" bound to the generic
       // ccbLicenseNumber types THIS company's construction supervisor licence, or nothing — never the
@@ -5278,6 +5611,17 @@ export class RecipeAdapter extends BasePortalAdapter {
         const own = String(this.fieldValues[`array${this.arrayPass}Module${part}`] ?? "").trim();
         const first = String(this.fieldValues[`array1Module${part}`] ?? this.fieldValues[step.field] ?? "").trim();
         if (own && own.toLowerCase() !== first.toLowerCase()) return own;
+      }
+      // #391 — THE SAME FOR A COMBINED MODULE BOX: row N files array N's own make AND model, joined in
+      // the key's order, when they differ from array 1's. Only when array N has BOTH parts — half an
+      // identity is never typed; the shared path then files the job's combined value.
+      {
+        const combined = readCombinedEquipmentKey(step.field);
+        if (this.arrayPass > 1 && combined?.side === "module") {
+          const own = joinMakeModel(this.fieldValues[`array${this.arrayPass}ModuleManufacturer`], this.fieldValues[`array${this.arrayPass}ModuleModel`], combined.order);
+          const first = joinMakeModel(this.fieldValues.array1ModuleManufacturer, this.fieldValues.array1ModuleModel, combined.order) || String(this.fieldValues[step.field] ?? "").trim();
+          if (own && own.toLowerCase() !== first.toLowerCase()) return own;
+        }
       }
       // PREFER THE PORTAL'S OWN STRING for equipment models. The backend resolves
       // "<field>Certified" from the CEC list — the same list the portal builds its dropdown
@@ -5340,6 +5684,9 @@ export class RecipeAdapter extends BasePortalAdapter {
         //     size...) is the customer's, so it is refused and left blank for the reviewer.
         // Refusing is the safe direction: a blank required field is a visible stop, while a
         // stale name is an invisible one that reaches a real filing.
+        // #391 — an equipment make / model control: a select is no exception (see equipmentLiteral).
+        const equipmentAnswer = this.equipmentLiteral(step);
+        if (equipmentAnswer !== null) return equipmentAnswer;
         const closedVocabulary = step.action === "select" || step.action === "check";
         const labelText = `${step.selector?.label ?? ""} ${step.note ?? ""}`;
         if (!closedVocabulary && looksLikeProjectData(labelText, String(step.value))) {
@@ -5351,6 +5698,7 @@ export class RecipeAdapter extends BasePortalAdapter {
               `"${String(step.note ?? key).slice(0, 40)}" is bound to "${key}", which the value dictionary does not define, and its recorded answer looks like the learn project's own data — left BLANK rather than replaying another project's value`,
             );
           }
+          this.noteWithheldLiteral(step);
           return "";
         }
         if (!this.inventedBindings.has(key)) {
@@ -5373,6 +5721,12 @@ export class RecipeAdapter extends BasePortalAdapter {
     //
     // Same rule as the invented-key branch above, and the same safe direction: a closed
     // vocabulary answer is the portal's, free text under a project-data label is somebody's.
+    // #391 — EXCEPT AN EQUIPMENT MAKE / MODEL, FILL OR SELECT: an "Inverter Manufacturer" select's
+    // recorded option is the learn job's make, not the portal's word (see equipmentLiteral).
+    {
+      const equipmentAnswer = this.equipmentLiteral(step);
+      if (equipmentAnswer !== null) return equipmentAnswer;
+    }
     if (step.action !== "select" && step.action !== "check") {
       const labelText = `${step.selector?.label ?? ""} ${step.note ?? ""}`;
       if (looksLikeProjectData(labelText, String(step.value ?? ""))) {
@@ -5385,6 +5739,7 @@ export class RecipeAdapter extends BasePortalAdapter {
             `"${labelText.trim().slice(0, 40)}" carries a recorded literal that looks like the learn project's own data and is bound to nothing — left BLANK rather than replaying it onto this project`,
           );
         }
+        this.noteWithheldLiteral(step);
         return "";
       }
     }
@@ -6108,7 +6463,12 @@ export class RecipeAdapter extends BasePortalAdapter {
     }
     if (out.outcome === "picked") {
       await this.waitForAutosaveCommitted();
-      const shown = String((await scoped.inputValue?.({ timeout: 2000 }).catch(() => "")) ?? "").trim();
+      // pdx-address: the box, else the hidden <select> a select-replacement widget renders (its pick
+      // empties the box by design) — the one read-back (typeaheadHeldValue).
+      // pdx-address round 3: through the box that was filled (out.box) — the recorded locator may find
+      // nothing once the widget holds the pick (it drops the placeholder it was located by).
+      const held = out.box ?? scoped;
+      const shown = await typeaheadHeldValue(held);
       if (!shown) {
         this.driftWarnings.push(`FAILED "${label}": picked "${out.picked}" and the box was empty once the page saved — the portal did not keep the pick`);
         if (!this.fieldsUnverified.includes(fieldName)) this.fieldsUnverified.push(fieldName);
@@ -6116,7 +6476,7 @@ export class RecipeAdapter extends BasePortalAdapter {
         return false;
       }
       if (!this.fieldsVerified.includes(fieldName)) this.fieldsVerified.push(fieldName);
-      this.writtenTarget = scoped;
+      this.writtenTarget = held;
       return true;
     }
     const line = typeaheadFailureLine(label, out);
@@ -6979,7 +7339,10 @@ export class RecipeAdapter extends BasePortalAdapter {
    *  reviewHandoffNotes, rewritten in place like the learn-answer line, at most four reasons shown. */
   private readonly leftForPersonListed: string[] = [];
   private noteLeftForPerson(step: RecipeStep): void {
-    const why = String(step.operatorItem ?? "").replace(/\s+/g, " ").trim();
+    this.noteLeftForPersonWhy(String(step.operatorItem ?? ""));
+  }
+  private noteLeftForPersonWhy(reason: string): void {
+    const why = reason.replace(/\s+/g, " ").trim();
     if (!why || this.leftForPersonListed.includes(why)) return;
     this.leftForPersonListed.push(why);
     const n = this.leftForPersonListed.length;
@@ -7139,7 +7502,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       if (!loc) continue;
       // The SAME payload the recorded upload step presents — never the raw stored path, whose
       // basename carries the on-disk UUID prefix into what the portal reviewer sees.
-      const payload = this.stageUpload(uploadPayloadFor(file, pdf));
+      const payload = this.stageUpload(uploadPayloadFor(file, pdf, undefined, this.uploadNamingFor(hit.docType, file)));
       this.options.beforeUpload?.(hit.docType, file);
       await this.noteUnrecordedWriteAt("data", `upload: ${label}`, loc);
       // A REFUSED ATTACH IS REPORTED, NEVER SWALLOWED. This was `.catch(() => false)` and a
@@ -7252,7 +7615,12 @@ export class RecipeAdapter extends BasePortalAdapter {
     // rows appear, briefly, instead of concluding the search found nothing.
     const scanOnce = async (): Promise<Array<{ key: string; text: string }>> => await evalScope.evaluate(() => {
       const vis = (e: Element) => { const r = (e as HTMLElement).getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-      const out: Array<{ key: string; text: string }> = [];
+      const out: Array<{ key: string; text: string } | null> = [];
+      // A WRAPPER ROW IS NOT A SECOND VERSION. ACA nests the results grid in a layout table, so the
+      // <tr> around the grid reaches the same "Select" as the first row inside it — and a short grid
+      // (one or two rows) slips under the length cap below. Counted as a row it read as a second,
+      // equally good copy of the job's address. The inner row, met later, replaces it.
+      const rowOf = new Map<Element, number>();
       let n = 0;
       for (const tr of Array.from(document.querySelectorAll("tr"))) {
         if (!vis(tr)) continue;
@@ -7267,18 +7635,49 @@ export class RecipeAdapter extends BasePortalAdapter {
         const action = link ?? (ticks.length === 1 && /\d/.test(text) ? ticks[0] : null);
         if (!action) continue;
         if (!text || text.length > 400) continue;
+        const outer = rowOf.get(action);
+        if (outer !== undefined) out[outer] = null;
+        rowOf.set(action, out.length);
         const key = `rr${n++}`;
         (action as HTMLElement).setAttribute("data-al-row", key);
         out.push({ key, text });
       }
-      return out;
+      return out.filter((r) => r !== null) as Array<{ key: string; text: string }>;
     }).catch(() => [] as Array<{ key: string; text: string }>);
-    let rows = await scanOnce();
-    for (let waited = 0; rows.length === 0 && waited < 8000; waited += 800) {
-      await this.page.waitForTimeout?.(800).catch(() => null);
-      rows = await scanOnce();
+    const readRows = async (): Promise<Array<{ key: string; text: string }>> => {
+      let found = await scanOnce();
+      for (let waited = 0; found.length === 0 && waited < 8000; waited += 800) {
+        await this.page.waitForTimeout?.(800).catch(() => null);
+        found = await scanOnce();
+      }
+      return found;
+    };
+    let rows = await readRows();
+    // THE LIST HAS NO ROWS AT ALL and the recipe's search can be asked again by another term of
+    // this job's street (see searchAddressAgain): once — and ONLY when the page positively says the
+    // search found nothing (addressSearchSaidNothing). No list is not "nothing found": a portal that
+    // takes a search's single match itself shows no list either, and a second search by another
+    // term then REPLACED that match with a zero-result answer (PR #304 review) — the recipe's own
+    // search stands whenever the portal reports an address found or shows this job's address.
+    let searchedAgain = "";
+    if (rows.length === 0 && await this.addressSearchSaidNothing(evalScope)) {
+      searchedAgain = await this.searchAddressAgain(evalScope);
+      if (searchedAgain) rows = await readRows();
     }
     if (rows.length === 0) {
+      // THE WORK LOCATION IS EMPTY AFTER THE RUN'S OWN SECOND SEARCH, and the portal says so: the
+      // run stops here, named. It walked on before, to a "work location is required" page that the
+      // recipe's remaining steps then reported as "stopped at review". Worded in the "is not offered
+      // here" family (this job's address, not recipe drift); no notServed — nothing was answered
+      // about where the job files.
+      const nothing = this.addressSearchedAgain ? await this.addressSearchSaidNothing(evalScope) : "";
+      if (nothing) {
+        const jobLine = [String(this.fieldValues.street ?? "").trim(), [this.fieldValues.city, this.fieldValues.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ") || "this job's address";
+        const message = `Address row: the address search lists no row for this job's address (${jobLine}) — the portal says "${nothing.slice(0, 120)}" after the search was asked twice (as recorded, then by another term of this job's street). This job's address row is not offered here, and the run does not go on with an empty work location. Nothing was selected: a person searches the address by hand.`;
+        this.driftWarnings.push(`address grid: ${message}`.slice(0, 300));
+        this.addressRowStop = message;
+        throw new AddressRowStop(message);
+      }
       // The fifth silent return found today. A grid with no rows and no explanation is
       // indistinguishable from a grid that was never looked at — which is exactly what had
       // happened, in the main frame instead of the child one.
@@ -7306,7 +7705,19 @@ export class RecipeAdapter extends BasePortalAdapter {
     // take the city's row for a structural filing). bindRecipeForReplay writes it into the field
     // values for THIS project and track — the recipe's own recorded row means nothing here.
     const issuingAgency = String(this.fieldValues.issuingAgency ?? "").trim();
-    const { ranked, rejected, preference } = rankAddressVersions(rows.map((r: { key: string; text: string }) => r.text), {
+    // THE ROW IS CHOSEN BY THIS JOB'S OWN ADDRESS (chooseAddressVersion — one decision): the rows
+    // that are the job's street line in its city / ZIP, the issuing agency's version among them. The
+    // recorded description of the learn job's row ("address version: City Applications") is not an
+    // input; `wantsElectrical` only orders versions of the SAME address when no agency is known.
+    // The grid's own Address / City / ZIP cells where it has column headers (taggedAddressRowCells):
+    // the place, the street line and the unit are then read from them, never the owner or parcel
+    // columns of the row.
+    const judge = async (list: Array<{ key: string; text: string }>): Promise<AddressVersionChoice> => {
+      const cells = await taggedAddressRowCells(evalScope);
+      return judgeWith(list, list.map((r) => cells[r.key] ?? null));
+    };
+    const judgeWith = (list: Array<{ key: string; text: string }>, addressCells: Array<{ address?: string; city?: string; zip?: string } | null>): AddressVersionChoice => chooseAddressVersion(list.map((r) => r.text), {
+      addressCells,
       city: this.fieldValues.city,
       zip: this.fieldValues.zip,
       homeownerName: this.fieldValues.homeownerName,
@@ -7318,25 +7729,49 @@ export class RecipeAdapter extends BasePortalAdapter {
       // "150 W Main St" for a "150 N Capitol Blvd" job. The number alone only when no line is bound.
       street: (String(this.fieldValues.street ?? "").trim() || String(this.fieldValues.streetNumber ?? "").trim()) || undefined,
     });
-    // How many the grid offered, always — "which row did it pick" is unanswerable otherwise.
-    this.agingNotes.push(`address grid: ${rows.length} result(s) offered for ${String(this.fieldValues.city ?? "(no city)")} ${String(this.fieldValues.zip ?? "")}`.slice(0, 140));
-    if (ranked.length === 0) {
-      this.driftWarnings.push(`address grid: none of ${rows.length} result(s) are in ${this.fieldValues.city ?? "(no city)"} ${this.fieldValues.zip ?? ""} — refusing to open an application against another property`);
-      return false;
+    const offeredNote = (list: Array<{ key: string; text: string }>): void => {
+      // How many the grid offered, always — "which row did it pick" is unanswerable otherwise.
+      this.agingNotes.push(`address grid: ${list.length} result(s) offered for ${String(this.fieldValues.city ?? "(no city)")} ${String(this.fieldValues.zip ?? "")}`.slice(0, 140));
+    };
+    let choice = await judge(rows);
+    offeredNote(rows);
+    // NO ROW THIS RUN MAY CLICK, AND ANOTHER SEARCH MAY STILL LIST THE JOB'S OWN ROW (production
+    // 2026-11-27: the portal kept the job's lettered avenue type-first, so a search by the letter
+    // listed only another agency's version of the address). Search ONCE more by the next term of
+    // this job's street, then judge the new list by the very same rule. Never for a tie: the same
+    // rows would come back.
+    if (choice.kind === "stop" && searchedAgain) {
+      // The recorded search listed nothing and the second one listed these rows: say both were asked.
+      choice = { ...choice, message: `${choice.message} (Searched twice: as recorded, which listed nothing, then by "${searchedAgain}".)` };
+    } else if (choice.kind === "stop" && choice.searchAgain) {
+      const first = choice;
+      searchedAgain = await this.searchAddressAgain(evalScope);
+      if (searchedAgain) {
+        const again = await readRows();
+        if (again.length) {
+          rows = again;
+          choice = await judge(rows);
+          offeredNote(rows);
+        }
+        if (choice.kind === "stop") choice = { ...choice, message: `${again.length ? choice.message : first.message} (Searched twice: as recorded, then by "${searchedAgain}"${again.length ? "" : ", which listed nothing"}.)` };
+      }
     }
+    const preference = choice.preference;
     if (preference.note) this.agingNotes.push(`address version: ${preference.note}`.slice(0, 300));
-    // The agency's row is not on offer and the convention's pick is the OTHER kind of
-    // jurisdiction: clicking it files with an agency the lookup says does not issue this permit
-    // (rule 5's entity clause). Stop, named — the same way an unoffered record type stops.
-    if (preference.contradicts) {
-      // Worded in the "is not offered here" family on purpose: the replay-failure classifier
-      // (portalRecipes.replayFailureBlamesRecipe) reads that as THIS project's jurisdiction, not
-      // recipe drift, so a correct stop never demotes the recipe or queues a re-learn.
-      const why = `Address version: the issuing agency's row (${issuingAgency}) is not offered here — ${preference.note}. Refusing to file with the wrong agency: choose the row by hand, or correct the issuing agency on the per-job lookup.`;
-      this.driftWarnings.push(`address grid: ${preference.note}`.slice(0, 300));
-      throw new Error(why);
+    // NO ROW IS CLICKED AND THE RUN STOPS HERE, NAMED (AddressRowStop): none of the rows is this
+    // job's address, only another agency's version of it is listed (rule 5's entity clause: clicking
+    // it files with an agency the lookup says does not issue this permit), or several rows read as
+    // it equally. Never "skipped": the run used to walk on with no row chosen, or with the wrong one.
+    // Worded in the "is not offered here" family on purpose: the replay-failure classifier
+    // (portalRecipes.replayFailureBlamesRecipe) reads that as THIS project's jurisdiction, not
+    // recipe drift, so a correct stop never demotes the recipe or queues a re-learn.
+    if (choice.kind === "stop") {
+      this.driftWarnings.push(`address grid: ${choice.reason === "other-agency" ? preference.note : choice.message}`.slice(0, 300));
+      this.addressRowStop = choice.message;
+      throw new AddressRowStop(choice.message);
     }
-    const best = rows[ranked[0].index];
+    const best = rows[choice.index];
+    const rejectedCount = choice.rejected;
     // CLICK IN THE FRAME THE ROWS WERE READ IN (#178, #235). The scan above was made frame-aware for
     // Accela's work-location panel, but the click still looked for the stamped row in the MAIN
     // document — so a candidate list inside a dialog frame (Accela's "Address Search Result List"
@@ -7355,8 +7790,116 @@ export class RecipeAdapter extends BasePortalAdapter {
       });
     if (!okClick) return false;
     await smartWait(this.page, 2500);
-    this.agingNotes.push(`address version re-ranked live: ${(ranked[0].text.match(/(CITY|COUNTY|DEQ)\s+APPLICATIONS/i) || ["this property"])[0]}${preference.basis === "agency" ? ` (issuing agency ${issuingAgency})` : ""}${rejected.length ? `, ${rejected.length} other propert${rejected.length === 1 ? "y" : "ies"} rejected` : ""}`);
+    // The row this run selected, for the "not served" reading (readNotServed): the portal's sentence
+    // about an address is an answer only after this, and it is about THIS row.
+    this.addressPick = { label: choice.label, otherVersions: choice.otherVersions, versionUnconfirmed: rowVersionUnconfirmed(choice.text, issuingAgency, this.fieldValues.city) };
+    this.agingNotes.push(`address version re-ranked live: ${(choice.text.match(/(CITY|COUNTY|DEQ)\s+APPLICATIONS/i) || ["this property"])[0]}${preference.basis === "agency" ? ` (issuing agency ${issuingAgency})` : ""}${rejectedCount ? `, ${rejectedCount} other propert${rejectedCount === 1 ? "y" : "ies"} rejected` : ""}${searchedAgain ? ` (found on a second search, by "${searchedAgain}")` : ""}`);
     return true;
+  }
+
+  /**
+   * SEARCH THE ADDRESS ONCE MORE, BY THE NEXT TERM OF THIS JOB'S STREET — "" when it did not.
+   *
+   * The address pick follows a recorded split search: a street-name fill bound to this job's address
+   * (streetNameSearchPortion / streetNameCore) and ONE click between that fill and the pick. When the
+   * list that search returned has no row this run may click, the same box is filled with the next
+   * term of addressParse.streetNameSearchTerms that was not typed yet and the same recorded click is
+   * replayed — the learner's ladder (portion, then the full name), plus the two tokens of a lettered
+   * street. Once per run. A search form is the only thing touched: nothing is selected here, and the
+   * list that comes back is judged by the caller's own rule.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async searchAddressAgain(evalScope: { evaluate: (fn: any) => Promise<any> }, pickIdx = this.currentStepIdx): Promise<string> {
+    if (this.addressSearchedAgain) return "";
+    const steps = this.recipe.steps;
+    if (!(pickIdx > 0)) return "";
+    let nameIdx = -1;
+    for (let i = pickIdx - 1; i >= 0 && i >= pickIdx - 8; i--) {
+      const s = steps[i];
+      if (s.action === "goto" || s.action === "stopForReview") break;
+      if (s.action === "fill" && (s.field === "streetNameSearchPortion" || s.field === "streetNameCore")) { nameIdx = i; break; }
+    }
+    if (nameIdx < 0) return "";
+    const nameStep = steps[nameIdx];
+    const between = steps.slice(nameIdx + 1, pickIdx);
+    const clicks = between.filter((s) => s.action === "click");
+    if (clicks.length !== 1 || between.some((s) => !["click", "fill", "select"].includes(s.action))) return "";
+    const key = String(nameStep.field);
+    const typed = String(this.fieldValues[key] ?? "").trim().toLowerCase();
+    const address = String(this.fieldValues.projectAddress ?? "").trim() || String(this.fieldValues.street ?? "").trim();
+    const next = streetNameSearchTerms(address).find((t) => t.toLowerCase() !== typed);
+    if (!next) return "";
+    this.addressSearchedAgain = true;
+    // The rows on the page now are the FIRST search's: marked, so the new list is told from them.
+    await evalScope.evaluate(() => { document.querySelectorAll("[data-al-row]").forEach((n) => n.setAttribute("data-al-stale", "1")); }).catch(() => null);
+    const typedBefore = this.fieldValues[key];
+    this.fieldValues[key] = next;
+    const filled = await this.executeStep(nameStep, false).catch(() => false);
+    if (!filled) {
+      this.driftWarnings.push(`address grid: a second search by "${next}" could not be typed into the recorded street-name box — the first list stands`);
+      return "";
+    }
+    const clicked = await this.executeStep(clicks[0], false).catch(() => false);
+    if (!clicked) {
+      this.driftWarnings.push(`address grid: a second search by "${next}" was typed and the recorded search control could not be clicked — the first list stands`);
+      return "";
+    }
+    await smartWait(this.page, 2500);
+    let stale = 0;
+    for (let waited = 0; waited < 10000; waited += 500) {
+      stale = Number(await evalScope.evaluate(() => document.querySelectorAll("[data-al-stale]").length).catch(() => 0)) || 0;
+      if (!stale) break;
+      await this.page.waitForTimeout?.(500).catch(() => null);
+    }
+    // THE LIST NEVER CHANGED: the first search's own rows are still on the page (the click did
+    // nothing, or the grid has not repainted). That is not a second search's answer — the caller must
+    // not judge those rows again and report "searched twice". The first list stands, and it is said.
+    if (stale) {
+      await evalScope.evaluate(() => { document.querySelectorAll("[data-al-stale]").forEach((n) => n.removeAttribute("data-al-stale")); }).catch(() => null);
+      this.fieldValues[key] = typedBefore;
+      this.driftWarnings.push(`address grid: a second search by "${next}" was asked and the list did not change — the first list stands`);
+      return "";
+    }
+    this.agingNotes.push(`address grid: the first list had no row this run may select — searched again by "${next}" (another term of this job's street)`);
+    return next;
+  }
+
+  /**
+   * DOES THE PAGE POSITIVELY SAY THE ADDRESS SEARCH FOUND NOTHING? — the portal's own short no-match
+   * line ("Address Not Found.", "No records were returned for this search."; shared noMatchSaid), ""
+   * otherwise. Never when the page reports an address found / selected, or shows a line that reads
+   * as this job's own address (readsAsJobAddress): the portal took the search's match itself, and a
+   * stray "no records" line of another section is not the search's answer. An empty list alone is
+   * never "nothing found".
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async addressSearchSaidNothing(evalScope: { evaluate: (fn: any) => Promise<any> }): Promise<string> {
+    const lines = await this.addressPageLines(evalScope);
+    const site = this.jobSite();
+    const took = lines.some((l) => (/\b(?:address|location|parcel)\b[^.]{0,40}\b(?:found|selected|located|verified|validated)\b/i.test(l) && !noMatchSaid(l) && !/\b(?:no|not|none|never|unable|cannot|0)\b|n't\b/i.test(l)) || readsAsJobAddress(l, site));
+    if (took) return "";
+    return lines.map((l) => noMatchSaid(l)).find(Boolean) ?? "";
+  }
+
+  /** The visible page text as short lines (the reading addressSearchSaidNothing and
+   *  pageShowsJobAddress share). */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async addressPageLines(evalScope: { evaluate: (fn: any) => Promise<any> }): Promise<string[]> {
+    const text = String(await evalScope.evaluate(() => (document.body ? document.body.innerText : "")).catch(() => "") ?? "");
+    return text.split(/\n+/).map((l) => l.replace(/\s+/g, " ").trim()).filter((l) => l && l.length <= 200);
+  }
+
+  private jobSite(): { street: string; city: string | undefined; zip: string | undefined } {
+    return { street: String(this.fieldValues.street ?? "").trim() || String(this.fieldValues.projectAddress ?? "").trim(), city: this.fieldValues.city, zip: this.fieldValues.zip };
+  }
+
+  /** A line of the page reads as THIS job's own address (readsAsJobAddress, the pick's own rule): the
+   *  portal took the search's match itself and it is the job's property. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async pageShowsJobAddress(evalScope: { evaluate: (fn: any) => Promise<any> }): Promise<boolean> {
+    const site = this.jobSite();
+    if (!site.street) return false;
+    return (await this.addressPageLines(evalScope)).some((l) => readsAsJobAddress(l, site));
   }
 
   /** The newest OTHER open page of this page's browser context (a popup a click opened), waited for
@@ -7497,6 +8040,8 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (this.inputsClosed) throw new ReplayGuardRefusal(`${INPUT_CLOSED} (step ${String(step.note || step.action)})`);
     if (this.filerIdentityStop) throw new FilerIdentityStop(this.filerIdentityStop, String(step.field ?? ""));
     if (this.typeaheadStop) throw new TypeaheadStop(this.typeaheadStop);
+    if (this.addressRowStop) throw new AddressRowStop(this.addressRowStop);
+    if (this.infoAutoStop) throw new InfoPageAutoStop(this.infoAutoStop);
     // Which view each recorded write ran in (#362: a re-assert from another page is a pick).
     if (RecipeAdapter.WRITE_ACTIONS.has(step.action) && !this.inPolicyRetry) {
       const idx = this.recipe.steps.indexOf(step);
@@ -7522,6 +8067,14 @@ export class RecipeAdapter extends BasePortalAdapter {
     const written = this.writtenTarget;
     this.writtenTarget = null;
     if (done && !this.inPolicyRetry) await this.recordingOverwrotePick(written);
+    // #279: a CANDIDATE for the proof that the page an automatically passed information page led to
+    // took this job's own data (nothing is decided here: what the control HOLDS is read just before
+    // the run leaves the page — proveInfoAutoPage).
+    const proof = this.infoAutoProof;
+    if (done && written && proof && proof.kind === "form" && !proof.given && proof.candidates.length < 24 && /^(fill|select|check)$/.test(step.action)) {
+      const key = String(step.field ?? "");
+      proof.candidates.push({ step, target: written, value: String((key && this.fieldValues?.[key]) ?? step.value ?? "") });
+    }
     return done;
   }
 
@@ -7874,6 +8427,17 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (/data-al-row\s*=/.test(step.selector?.css ?? "")) {
       return this.pickAddressVersionLive(step);
     }
+    // THE LEARNER'S FALLBACK SHAPE FOR THE SAME PICK goes through the same one picker: a plain click
+    // on a row's "Select" by the LEARN job's row description (`tr:has-text("CITY APPLICATIONS")
+    // a:has-text("Select")`, note "work location: select … address row"), with the first "Select" as
+    // its fallback. Run as recorded it took the donor's row or the first one — and, never having
+    // gone through a picker, left the "not served" reading believing no row was selected, so a true
+    // "No … services were returned" answer about the job's own row was walked past to review (PR
+    // #304 review). The row is this job's (chooseAddressVersion), the selection is known, and no
+    // row for the job is the same named stop.
+    if (step.action === "click" && (/\bwork location:.*\baddress row\b/i.test(String(step.note ?? "")) || /^\s*tr:has-text\("[^"]*APPLICATIONS"\)\s+a:has-text\("Select"\)\s*$/i.test(step.selector?.css ?? ""))) {
+      return this.pickAddressVersionLive(step);
+    }
     // #174: the group a record type sits in is opened by its name (and never healed by position).
     if (recordTypeGroupOf(step)) return this.openRecordTypeGroup(step);
     if (this.isRecordTypeStep(step)) {
@@ -7900,6 +8464,35 @@ export class RecipeAdapter extends BasePortalAdapter {
       if (exactCount === 0 && (await this.page.getByRole(role, { name: wanted, exact: false }).count().catch(() => 0)) === 0) {
         await this.settle(4000);
         exactCount = await exact.count().catch(() => 0);
+      }
+      // THE RECORD TYPE IS CHOSEN UNDER THE JOB'S ISSUING AGENCY (production 2026-11-27: a statewide
+      // portal lists each agency's record types under the agency's own heading, and the same type
+      // name — "Residential - Structural" — stands under every agency that offers it). Each match's
+      // group heading is read off the page (recordTypeGroup.groupHeadingOfControl) and held against
+      // the looked-up issuing agency (addressVersion.agencyGroupFit — the predicate that reads the
+      // address rows). Listed under several headings: the ONE under the agency's is the type; none
+      // or several of those stays the refusal below. Listed once under a heading that plainly names
+      // ANOTHER agency: refused — ticking it files with that agency (rule 5's entity clause). A
+      // heading that is not a jurisdiction's name, or none read, changes nothing: an unknown never
+      // blocks and never decides.
+      const typeAgency = String(this.fieldValues.issuingAgency ?? "").trim();
+      const groups: Array<{ heading: string; fit: "names" | "other" | "unknown" }> = [];
+      if (typeAgency && exactCount >= 1 && exactCount <= 12) {
+        for (let k = 0; k < exactCount; k++) {
+          const heading = String(await exact.nth(k).evaluate(groupHeadingOfControl).catch(() => "") ?? "");
+          groups.push({ heading, fit: agencyGroupFit(heading, typeAgency, this.fieldValues.city) });
+        }
+      }
+      if (exactCount === 1 && groups[0]?.fit === "other") {
+        throw new Error(`Record type "${wanted}" is listed here under "${groups[0].heading.slice(0, 60)}", not under the issuing agency (${typeAgency}) — this job's type is not offered here under its own agency. Refusing to file with another agency: choose the address version by hand, or correct the issuing agency on the per-job lookup.`);
+      }
+      if (exactCount > 1) {
+        const own = groups.map((g, k) => (g.fit === "names" ? k : -1)).filter((k) => k >= 0);
+        if (own.length === 1) {
+          await withAutomationInput(this.page, () => exact.nth(own[0]).check({ timeout: 10000 }));
+          this.driftWarnings.push(`record type "${wanted}" selected by label under "${groups[own[0]].heading.slice(0, 60)}" — the issuing agency's group (${exactCount} groups list this type; positional fallback refused)`);
+          return true;
+        }
       }
       if (exactCount === 1) {
         await withAutomationInput(this.page, () => exact.first().check({ timeout: 10000 }));
@@ -8798,7 +9391,10 @@ export class RecipeAdapter extends BasePortalAdapter {
           ? await imageToPdfBytes(filePath).catch(() => null)
           : null;
         // The SAME payload builder the unrecorded-upload sweep uses (uploadPayload.ts).
-        const file = this.stageUpload(uploadPayloadFor(filePath, pdfBuf, step.docType ? this.uploadNames.get(step.docType) : undefined));
+        const file = this.stageUpload(uploadPayloadFor(filePath, pdfBuf, step.docType ? this.uploadNames.get(step.docType) : undefined, this.uploadNamingFor(step.docType, filePath)));
+        // #680: the name this file was REALLY sent under (its wrapped-PDF form included), for the owed
+        // path's "is it on the portal's list" checks.
+        this.sentUploadNames.set(filePath, typeof file === "string" ? path.basename(file) : file.name);
         // Custom Browse/Upload widgets tag their controls with data-al-upl at record time;
         // that attribute is gone on a fresh page, so re-tag before resolving the selector.
         //
@@ -9237,8 +9833,14 @@ export class RecipeAdapter extends BasePortalAdapter {
         }
       }
       this.uploadNames.set(o.docType, label);
-      const fileName = (() => { const p = uploadPayloadFor(filePath, null, label); removeUploadStaging(p.tempDir); return typeof p.file === "string" ? path.basename(p.file) : p.file.name; })();
-      if (await this.pageListsFile(fileName)) {
+      const nameOf = (pdfForm: boolean) => { const p = uploadPayloadFor(filePath, pdfForm ? Buffer.alloc(0) : null, label, this.uploadNamingFor(o.docType, filePath)); removeUploadStaging(p.tempDir); return typeof p.file === "string" ? path.basename(p.file) : p.file.name; };
+      // #680: the file may go up as itself or wrapped as a PDF (the slot decides at the attach): either
+      // form already on the list is this document.
+      let fileName = nameOf(false);
+      const pdfFormName = nameOf(true);
+      const listedAs = (await this.pageListsFile(fileName)) ? fileName : pdfFormName !== fileName && (await this.pageListsFile(pdfFormName)) ? pdfFormName : "";
+      if (listedAs) fileName = listedAs;
+      if (listedAs) {
         this.attachmentLedger.push({ docType: o.docType, label, status: "already listed", detail: `"${fileName}" is already on the portal's list` });
         this.agingNotes.push(`owed document already listed on the portal: ${label} ("${fileName}") — not attached twice`);
         continue;
@@ -9247,6 +9849,8 @@ export class RecipeAdapter extends BasePortalAdapter {
       await this.noteUnrecordedWrite("data", `owed document: ${label}`);
       const uploaded = await this.executeStep({ ...row.upload, docType: o.docType, note: `upload ${o.docType}: ${slotLabel}` }, false).catch(() => false);
       if (!uploaded) { fail("the page's file control did not take it"); continue; }
+      // The name the attach really sent (its PDF form when the slot wrapped it) is the one the list must show.
+      fileName = this.sentUploadNames.get(filePath) ?? fileName;
       // THE ROW IS NOW ON THE PAGE, UNSAVED. Anything that stops here leaves it pending, and the NEXT
       // document's Save would commit it under that document's Description and Type — so a failure from
       // here on stops the whole pass, and every owed document still to go is named.
@@ -9665,7 +10269,7 @@ export class RecipeAdapter extends BasePortalAdapter {
    */
   private async guardAction(intent:
     | { kind: "goto"; url: string; why: string }
-    | { kind: "click" | "press"; target: unknown; why: string; key?: string; passThrough?: boolean; finalSubmitApproved?: boolean; draftCreatingApproved?: boolean },
+    | { kind: "click" | "press"; target: unknown; why: string; key?: string; passThrough?: boolean; finalSubmitApproved?: boolean; draftCreatingApproved?: boolean; infoPageAuto?: InfoPagePassOpen | null },
   ): Promise<string> {
     const refuse = (reason: string): string => {
       const line = `REFUSED ${intent.kind} (${intent.why}): ${reason}`;
@@ -9729,6 +10333,13 @@ export class RecipeAdapter extends BasePortalAdapter {
     const label = await this.controlLabelOf(intent.target);
     // 1) Fees: never, in any mode, whatever the flag.
     if (isPayFee(label) || PAY_FEE_REPLAY_GATE.test(label)) return refuse(`"${label.slice(0, 60)}" pays a fee`);
+    // #279: an APPROVED click (the final submit, the known draft-creating submit) never follows an
+    // automatically passed information page whose proof of progress is not on record — only adds a
+    // refusal in front of the gates below, never lets anything through.
+    if (intent.finalSubmitApproved || intent.draftCreatingApproved) {
+      const held = this.infoAutoApprovedClickRefusal();
+      if (held) return refuse(held);
+    }
     if (intent.finalSubmitApproved) {
       // Only executeClick's flagged branch sets this, after finalSubmitRefusalsNow() passed.
       return "";
@@ -9744,6 +10355,9 @@ export class RecipeAdapter extends BasePortalAdapter {
     //     read as draft-created, or the run stops as an incident.
     if (intent.draftCreatingApproved) return "";
     const ctx = await this.pageSafetyContext();
+    // #279: the page this click / key press acts on shows a fillable control (or could not be read) —
+    // condition 5's formPageSeen for every later automatic information-page pass on this run.
+    if (ctx.readOnlyPage !== true) this.fillablePageSeen = true;
     // 2) THE filing click, as the shared predicate knows it: submit-worded, or "Continue
     //    Application" on a page that names itself the review step.
     if (isFinalSubmitControl(label, { reviewPage: ctx.reviewPage === true })) return refuse(`"${label.slice(0, 60)}" is the filing click on this page`);
@@ -9752,22 +10366,304 @@ export class RecipeAdapter extends BasePortalAdapter {
     // 3) A TERMINAL PAGE: it names itself the review step, or it is read-only and shows a
     //    filing-shaped control. On it, a pass-through click-through is refused whatever the
     //    control says, and so is any forward-shaped or unreadable control.
-    const terminal = ctx.reviewPage === true || (ctx.readOnlyPage === true && !!ctx.filingControl);
-    if (terminal) {
-      const why = ctx.reviewPage ? "the page names itself the review step" : `the page is read-only and shows the filing control "${String(ctx.filingControl).slice(0, 40)}"`;
-      if (intent.passThrough) return refuse(`terminal-page drift: ${why} — clicking through it would file the application`);
-      if (!label || /\b(continue|next|proceed|forward|submit|finish|finali[sz]e|complete|confirm|file|done|send|save\s*(and|&)\s*continue)\b/i.test(label)) {
-        return refuse(`terminal-page drift: ${why}, and "${label.slice(0, 60) || "(unreadable control)"}" would move past it`);
-      }
+    const drift = RecipeAdapter.terminalDriftWhy(label, ctx, intent.passThrough === true);
+    if (drift) {
+      // #279 (owner ruling 2026-11-24): the ONE exception — the network backstop opened its one-time
+      // AUTOMATIC slot for this exact control just now (executeClick's recorded forward click only;
+      // never a pass-through, a dismisser, a retry, Enter or an approved click). The predicate is the
+      // backstop's (shared/src/infoPageAutoPass.ts), never read here; the slot admits exactly the one
+      // expected request at 4(b), and the page after it is read before the run goes on.
+      const auto = intent.infoPageAuto;
+      if (auto && auto.automatic === true && auto.opened === true && intent.kind === "click" && !intent.passThrough && !intent.finalSubmitApproved && !intent.draftCreatingApproved) return "";
+      const autoWhy = auto ? (Array.isArray(auto.autoRefusals) && auto.autoRefusals.length ? auto.autoRefusals : auto.automatic === true ? ["the network backstop would not hold this click, so no automatic slot opened"] : auto.refusals) : [];
+      return refuse(`terminal-page drift: ${drift}${auto ? ` (not passed automatically as an information page with nothing to send: ${autoWhy.slice(0, 3).join("; ").slice(0, 400) || "no reason given"})` : ""}`);
     }
     return "";
   }
 
+  /** THE TERMINAL-PAGE GATE'S ONE READING (guardAction 3): a page that names itself the review step,
+   *  or is read-only and shows a filing-shaped control. On it a pass-through click-through is refused
+   *  whatever the control says, and so is any forward-shaped or unreadable control. Returns the drift
+   *  reason (what follows "terminal-page drift: "), or "" when the gate lets the click through. */
+  private static terminalDriftWhy(label: string, ctx: { reviewPage?: boolean; readOnlyPage?: boolean; filingControl?: string }, passThrough: boolean): string {
+    const terminal = ctx.reviewPage === true || (ctx.readOnlyPage === true && !!ctx.filingControl);
+    if (!terminal) return "";
+    const why = ctx.reviewPage ? "the page names itself the review step" : `the page is read-only and shows the filing control "${String(ctx.filingControl).slice(0, 40)}"`;
+    if (passThrough) return `${why} — clicking through it would file the application`;
+    if (!label || /\b(continue|next|proceed|forward|submit|finish|finali[sz]e|complete|confirm|file|done|send|save\s*(and|&)\s*continue)\b/i.test(label)) {
+      return `${why}, and "${label.slice(0, 60) || "(unreadable control)"}" would move past it`;
+    }
+    return "";
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // #279 (owner ruling 2026-11-24, "1 is yes") — THE AUTOMATIC INFORMATION-PAGE PASS ON REPLAY.
+  // Replay opens the same one-time pass a learn uses: just before the recorded forward click on a page
+  // the terminal-page gate would hold (or the next page of an automatic chain), it asks the network
+  // backstop's openInfoPagePass with `auto` and NO person's page (`entries: []`: a person's verified
+  // page stays the learner's). The backstop reads the one predicate itself; an opened automatic slot
+  // admits exactly one exact request at 4(b), the ledger row written AT THE ADMISSION. After the click
+  // the page it led to is read (checkInfoPageAfterClick): filed or unread is an incident (the backend
+  // switches the page off for every job) and the run stops; "form" or "other" go on under the proof
+  // hold exactly as the learn does. Nothing here reads or re-implements the predicate.
+  // ---------------------------------------------------------------------------------------------
+
+  /** The recipe steps whose forward click an automatic pass admitted (the run state's "admitted"). */
+  private infoAutoAdmittedSteps = new Set<number>();
+  /** Every automatic pass this run made, with what the page after it read as. */
+  private infoAutoPassed: Array<{ passId: string; where: string; outcome: InfoPageAfterClickOutcome }> = [];
+  /** The proof obligation the last pass left: "form" — the page after must take this job's own data
+   *  before the run leaves it; "other" — another page with no form, judged afresh at its own forward
+   *  click (the chain). Candidates are this run's recorded writes on that page. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private infoAutoProof: { passes: Array<{ passId: string; where: string }>; kind: "form" | "other"; candidates: Array<{ step: RecipeStep; target: any; value: string }>; given: boolean } | null = null;
+  /** Set by an incident: every later input is refused and the run ends with this message. */
+  private infoAutoStop: string | null = null;
+
+  /** The backend's automatic-pass input, every part given and well formed — or none at all. */
+  private infoAutoOptions(): ReplayInfoPageAuto | null {
+    const o = this.options.infoPageAuto;
+    if (!o || typeof o !== "object") return null;
+    const ok = typeof o.reserve === "function" && typeof o.reportIncident === "function" && typeof o.judged === "function"
+      && Array.isArray(o.verifiedAuthorityHosts) && Array.isArray(o.entryUrls) && Array.isArray(o.switchedOff) && Array.isArray(o.priorPassed) && Array.isArray(o.priorProgress)
+      && typeof o.priorInARow === "number" && Number.isFinite(o.priorInARow) && o.priorInARow >= 0
+      && !!o.proofValues && typeof o.proofValues === "object" && !Array.isArray(o.proofValues);
+    return ok ? o : null;
+  }
+
+  /** Ask the backstop for its one-time automatic slot for THIS recorded forward click, or null when
+   *  it is not asked (no input, no backstop, the gate would not hold the click and no chain is
+   *  pending). The run state is the WHOLE recipe prefix before this step (skipped steps included) and
+   *  every value this replay has entered so far, verified or not; condition 5 also gets the backend's
+   *  reasons. A refusal changes nothing: the gate refuses as before, naming why. */
+  private async askInfoAutoPass(scoped: unknown): Promise<InfoPagePassOpen | null> {
+    const auto = this.infoAutoOptions();
+    const bs = this.backstop;
+    if (!auto || !bs || typeof bs.openInfoPagePass !== "function" || this.infoAutoStop) return null;
+    const idx = this.currentStepIdx;
+    if (idx < 0 || idx >= this.recipe.steps.length) return null;
+    const chain = !!this.infoAutoProof && this.infoAutoProof.kind === "other" && !this.infoAutoProof.given;
+    if (!chain) {
+      const label = await this.controlLabelOf(scoped);
+      const ctx = await this.pageSafetyContext();
+      if (!RecipeAdapter.terminalDriftWhy(label, ctx, false)) return null;
+    }
+    const priorSteps: InfoPageRunStep[] = this.recipe.steps.slice(0, idx).map((s, i) => ({
+      action: String(s?.action ?? ""), note: s?.note, value: s?.action === "goto" ? s.value : undefined, admitted: this.infoAutoAdmittedSteps.has(i),
+    }));
+    const writes = this.fieldsVerified.length + this.fieldsUnverified.length + this.unrecordedWrites.length + this.uploadsPerformed.length;
+    const gapFills = Array.isArray(this.gapFillReport?.filled) ? this.gapFillReport.filled.length : 0;
+    const run: InfoPageRunState = {
+      priorSteps, formPageSeen: this.fillablePageSeen, continuedDraft: false, draftResume: false, signatureCheck: false, signatureStep: false, signatureDone: false,
+      writes, gapFills, priorProgress: auto.priorProgress.length > 0,
+      projectValues: Object.values(auto.proofValues).map((v) => String(v ?? "").trim()).filter((v) => v.length >= 4),
+      passUnavailable: false,
+    };
+    const reserve = auto.reserve;
+    const backstopAuto: InfoPageAutoOptions = {
+      verifiedAuthorityHosts: auto.verifiedAuthorityHosts.map((h) => String(h)), entryUrls: auto.entryUrls.map((u) => String(u)),
+      switchedOff: auto.switchedOff.map((k) => String(k)), priorInARow: auto.priorInARow, priorPassed: auto.priorPassed.map((k) => String(k)),
+      priorProgress: auto.priorProgress.map((x) => String(x)),
+      reserve: (rec) => reserve(rec),
+    };
+    let r: InfoPagePassOpen;
+    try {
+      // NEVER A PERSON'S PAGE: no verified entries and no person's reservation.
+      r = await bs.openInfoPagePass(this.page, scoped, { entries: [], run, auto: backstopAuto });
+    } catch (e) {
+      r = { opened: false, refusals: [`the automatic pass could not be asked (${String((e as { message?: string })?.message ?? e).slice(0, 80)})`], candidateWatch: false };
+    }
+    if (r.opened && r.automatic !== true) r = { opened: false, refusals: ["a slot that is not the automatic one is never replay's"], candidateWatch: false };
+    // A refusal may have opened a candidate WATCH (page text in memory): replay records no candidate.
+    if (!r.opened) { try { bs.closeInfoPagePass(); bs.takeInfoPageCandidate(); } catch { /* disposed */ } }
+    return r;
+  }
+
+  /** origin + path of a URL (the backstop's `where`); "" when it has none. */
+  private static whereOfUrl(url: string): string {
+    try { const u = new URL(url); return `${u.origin}${u.pathname}`; } catch { return String(url || "").split(/[?#]/)[0].slice(0, 200); }
+  }
+
+  /** Every automatic-pass incident this run reported: the backend's hook, and the run's result
+   *  (data.infoPageIncidents) so the backend can switch the page off even if the hook did not land. */
+  private infoAutoIncidents: Array<{ passId: string; where: string; why: string[] }> = [];
+  /** Set just before the click under an opened automatic slot is dispatched (guardedClick). */
+  private infoAutoClickAttempted = false;
+  /** #279 SHOULD-FIX — a page with a FILLABLE control was seen on this run (condition 5's
+   *  formPageSeen, as the learner sets it): read from the page every executed click / key press ran
+   *  on (guardAction's own reading). Unread counts as seen. */
+  private fillablePageSeen = false;
+
+  private reportInfoAutoIncident(inc: { passId: string; where: string; why: string[] }): void {
+    const rec = { passId: String(inc.passId ?? ""), where: String(inc.where ?? ""), why: (Array.isArray(inc.why) ? inc.why : []).map((w) => String(w)).slice(0, 8) };
+    if (!rec.passId) return;
+    this.infoAutoIncidents.push(rec);
+    try { this.infoAutoOptions()?.reportIncident(rec); } catch { /* the result carries it; the backend switches it off from there */ }
+  }
+
+  /** THE CLICK'S EFFECT IS UNKNOWN (#279): the automatic slot opened and the click went, but nothing
+   *  was admitted through it — or it also navigated / opened a page the pass does not admit. The
+   *  after-check runs on the clicked page and every page the click opened, the review lock is set, the
+   *  incident is ALWAYS reported (the backend switches the page off for every job), the run stops. */
+  private async infoAutoClickIncident(passes: Array<{ passId: string; where: string }>, effects: InfoPageClickEffects | null, foreign: string[], held: string[], admitted: boolean): Promise<never> {
+    this.infoAutoProof = null;
+    const why = await judgeInfoPageClickIncident(this.backstop, this.page, effects ?? { navs: [], popups: [], unwatched: true }, { admitted, held, foreign });
+    const auto = this.infoAutoOptions();
+    for (const p of passes) this.reportInfoAutoIncident({ ...p, why });
+    for (const p of passes) { try { auto?.judged(p.passId); } catch { /* reported */ } }
+    const msg = infoPageClickIncidentMessage(why, admitted);
+    this.infoAutoStop = msg;
+    if (!this.driftWarnings.includes(msg)) this.driftWarnings.push(msg);
+    throw new InfoPageAutoStop(msg);
+  }
+
+  /** After the asked click: close the slot, and when the backstop admitted the click's request through
+   *  the automatic slot, read the page it led to. Filed or unread: incident (the backend switches the
+   *  page off for every job), the run stops. "form" / "other": the proof obligation is armed. An
+   *  opened slot whose click went but admitted nothing, or a click that also navigated the page or
+   *  opened a new one: an incident whose effect is unknown (infoAutoClickIncident). */
+  private async settleInfoAutoClick(asked: InfoPagePassOpen, before: number, clicked: boolean, click: { watch: InfoPageClickWatch | null; where: string; heldBefore: number }): Promise<void> {
+    const bs = this.backstop;
+    const opened = asked.opened && asked.automatic === true;
+    if (!bs) { click.watch?.stop(); return; }
+    // The admission awaits the backend's reservation: a short bounded wait, the slot still open.
+    if (opened && clicked) await waitForInfoPageAutoAdmission(bs, before);
+    try { bs.closeInfoPagePass(); } catch { /* the slot has its own closers */ }
+    try { bs.takeInfoPageCandidate(); } catch { /* none */ }
+    const effects = click.watch ? click.watch.stop() : null;
+    const auto = this.infoAutoOptions();
+    const admitted = (Array.isArray(bs.infoPageAdmissions) ? bs.infoPageAdmissions.slice(before) : []).filter((a) => a.automatic === true && a.exempted === true);
+    const foreign = opened && effects ? foreignInfoPageClickEffects(effects, admitted.map((a) => a.where)) : [];
+    if (!admitted.length) {
+      if (opened && (clicked || foreign.length)) {
+        await this.infoAutoClickIncident([{ passId: String(asked.entryId ?? ""), where: click.where }], effects, foreign, infoPageHeldSince(bs, click.heldBefore), false);
+      }
+      return;
+    }
+    this.infoAutoAdmittedSteps.add(this.currentStepIdx);
+    if (foreign.length) {
+      for (const a of admitted) this.infoAutoPassed.push({ passId: a.entryId, where: a.where, outcome: "unread" });
+      await this.infoAutoClickIncident(admitted.map((a) => ({ passId: a.entryId, where: a.where })), effects, foreign, [], true);
+    }
+    try { await this.page.waitForLoadState("domcontentloaded", { timeout: 8_000 }); } catch { /* read what is there */ }
+    let after: { ok: boolean; refusals: string[]; outcome?: InfoPageAfterClickOutcome; filed?: string[] };
+    try { after = await bs.checkInfoPageAfterClick(this.page); }
+    catch (e) { after = { ok: false, refusals: [`the page after the click could not be read (${String((e as { message?: string })?.message ?? e).slice(0, 80)})`], outcome: "unread" }; }
+    // A backstop that gives no outcome is read as before: ok or an incident.
+    const outcome: InfoPageAfterClickOutcome = after.ok ? "form" : after.outcome ?? "filed";
+    const filed = outcome === "filed" && Array.isArray(after.filed) ? after.filed : [];
+    const why = [...new Set([...filed, ...(Array.isArray(after.refusals) ? after.refusals : [])])].slice(0, 8);
+    const passes = admitted.map((a) => ({ passId: a.entryId, where: a.where }));
+    for (const p of passes) this.infoAutoPassed.push({ ...p, outcome });
+    if (outcome === "filed" || outcome === "unread") {
+      this.infoAutoProof = null;
+      for (const p of passes) this.reportInfoAutoIncident({ ...p, why: why.length ? why : ["the page after the click could not be read"] });
+      for (const p of passes) { try { auto?.judged(p.passId); } catch { /* reported */ } }
+      const msg = `STOPPED AFTER AN AUTOMATICALLY PASSED INFORMATION PAGE: the network backstop let one request through on an information page with nothing to send, and the page it led to ${outcome === "filed" ? why.slice(0, 3).map((r) => r.replace(/^the page after the click /, "")).join("; ") : "could not be read"}. Nothing more was sent, nothing is recorded as filed, and automatic passing is switched off for that page until a named person re-enables it. The page may have filed — check the portal for this project before any run continues.`;
+      this.infoAutoStop = msg;
+      if (!this.driftWarnings.includes(msg)) this.driftWarnings.push(msg);
+      throw new InfoPageAutoStop(msg);
+    }
+    for (const p of passes) { try { auto?.judged(p.passId); } catch { /* the backend counts it unjudged: an incident, fail closed */ } }
+    this.infoAutoProof = { passes, kind: outcome === "form" ? "form" : "other", candidates: [], given: false };
+    this.agingNotes.push(`${INFO_PAGE_AUTO_PASS_WORDS} (${passes.map((p) => p.where).join(", ").slice(0, 160)}): the network backstop admitted its one request, and the page after it read as ${outcome === "form" ? "an application form — this job's own data must be entered there before the run leaves it" : "another page with no form — its own forward click is judged afresh"}`);
+  }
+
+  /** THE ONE LIFT (the learner's proveInfoPage): a recorded write on the page the last automatic pass
+   *  led to whose control, read back now, HOLDS this job's own value for its key outside the page's
+   *  chrome (shared infoPageProofStepRefusals). Then the backstop lifts its hold — only while the run
+   *  is still on that page's document. Read just before any click or key press that could leave it. */
+  private async proveInfoAutoPage(): Promise<void> {
+    const p = this.infoAutoProof;
+    const auto = this.infoAutoOptions();
+    const bs = this.backstop;
+    if (!p || p.kind !== "form" || p.given || !p.candidates.length || !auto || !bs || typeof bs.infoPageProofGiven !== "function") return;
+    if (typeof bs.infoPageProofState === "function" && bs.infoPageProofState() !== "pending") return;
+    if (!this.page || typeof this.page.evaluate !== "function") return;
+    await this.page.evaluate(PORTAL_SAFETY_IN_PAGE_SOURCE).catch(() => null);
+    for (const c of p.candidates) {
+      let read: { held: string[]; chrome: boolean; formLookup: boolean } | null = null;
+      if (c.target && typeof c.target.evaluate === "function") {
+        const r = await Promise.race([
+          c.target.evaluate((el: Element, g: string) => {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const ps = (globalThis as any)[g];
+            return ps && typeof ps.infoPageProofControlInPage === "function" ? ps.infoPageProofControlInPage(el) : null;
+          }, PORTAL_SAFETY_GLOBAL).catch(() => null),
+          sleep(3000).then(() => null),
+        ]) as { held?: unknown; chrome?: unknown; formLookup?: unknown } | null;
+        if (r && Array.isArray(r.held) && typeof r.chrome === "boolean") read = { held: r.held.map((x) => String(x ?? "")), chrome: r.chrome, formLookup: r.formLookup === true };
+      }
+      const proofStep: InfoPageProofStep = {
+        action: String(c.step.action ?? ""), field: c.step.field, note: c.step.note, value: c.value, sensitive: c.step.sensitive === true,
+        ...(read ? { held: read.held, chrome: read.chrome, formLookup: read.formLookup } : {}),
+      };
+      if (infoPageProofStepRefusals(proofStep, auto.proofValues).length) continue;
+      p.given = bs.infoPageProofGiven();
+      return;
+    }
+  }
+
+  /** #279 — an APPROVED click (the final submit, the known draft-creating submit) never follows an
+   *  automatic pass whose page-after did not take this job's own data (or that stopped the run).
+   *  Synchronous. "" = no objection from here (every other gate still decides). */
+  private infoAutoApprovedClickRefusal(): string {
+    if (this.infoAutoStop) return this.infoAutoStop;
+    if (!this.infoAutoPassed.length) return "";
+    const p = this.infoAutoProof;
+    const st = this.backstop && typeof this.backstop.infoPageProofState === "function" ? this.backstop.infoPageProofState() : "none";
+    if (p && p.kind === "form" && (st === "proved" || st === "continued")) return "";
+    return `an information page was passed automatically on this run and the page it led to has not taken this job's own data (${!p ? "no proof on record" : p.kind === "other" ? "it was another page with no form" : `proof ${st}`}) — an approved click never follows it`;
+  }
+
+  /** #279 — THE RUN'S END (the learner's settleInfoPageProof): the page an automatic pass led to read
+   *  as a form and the run left it, ended or stopped without that page taking this job's own data —
+   *  or it then sent the data somewhere other than the interview's own form — is an INCIDENT (the
+   *  backend switches the page off for every job; the run fails, nothing recorded as filed). A chain
+   *  that ended on another page with no form is not an incident, but the run is never a success from
+   *  there. Every pass is in the result's data. */
+  private settleInfoAutoAtEnd(res: PortalStepResult): PortalStepResult {
+    // Every incident reported is NAMED in the result too (data.infoPageIncidents): the backend switches
+    // each page off from there when the hook's write did not land — never an incident flag alone.
+    const withPasses = (r: PortalStepResult, extra: Record<string, unknown> = {}): PortalStepResult => (this.infoAutoPassed.length || this.infoAutoIncidents.length || Object.keys(extra).length
+      ? { ...r, data: { ...(r.data ?? {}), ...extra,
+        ...(this.infoAutoPassed.length ? { infoPageAutoPassed: this.infoAutoPassed.map((x) => ({ ...x })) } : {}),
+        ...(this.infoAutoIncidents.length ? { infoPageIncidents: this.infoAutoIncidents.map((x) => ({ ...x, why: [...x.why] })) } : {}) } }
+      : r);
+    if (this.infoAutoStop) {
+      return withPasses(res.ok ? fail(this.infoAutoStop, { ...(res.data ?? {}), driftWarnings: this.driftWarnings, guardRefusals: this.guardRefusals }) : res, { infoPageIncident: true });
+    }
+    const p = this.infoAutoProof;
+    if (!p) return withPasses(res);
+    const bs = this.backstop;
+    const st = bs && typeof bs.infoPageProofState === "function" ? bs.infoPageProofState() : "none";
+    const strayed = st === "strayed";
+    if (p.kind === "form" && !strayed && (st === "proved" || st === "continued")) return withPasses(res);
+    this.infoAutoProof = null;
+    if (p.kind === "other" && !strayed) {
+      if (!res.ok) return withPasses(res);
+      return withPasses(fail(`STOPPED AFTER AN INFORMATION PAGE: the network backstop let one request through on an information page with nothing to send, and the page it led to was not an application form — nothing on it read as filed, so automatic passing is not switched off, but the run entered none of this job's own data after it, so nothing it did is an application. Nothing more was sent and nothing is recorded as filed. (The run said: ${String(res.message ?? "").slice(0, 240)})`,
+        { ...(res.data ?? {}), driftWarnings: this.driftWarnings, guardRefusals: this.guardRefusals }), { infoPageNoProgress: true });
+    }
+    const left = st === "left";
+    if (bs && !left) { try { bs.lockReview("an automatically passed information page led to a page that took none of this job's data"); } catch { /* disposed */ } }
+    const why = [strayed
+      ? "the page the automatic pass led to took this job's data, then sent it somewhere other than the interview's own form (the backstop held it) — not the next step of this application"
+      : `the page the automatic pass led to read as a form, and the run ${left ? "left it" : "ended"} without entering any of this job's own data there`];
+    for (const a of p.passes) this.reportInfoAutoIncident({ ...a, why });
+    return withPasses(fail(`STOPPED AFTER AN AUTOMATICALLY PASSED INFORMATION PAGE: ${why[0]}. It may have been a receipt: the page may have filed — check the portal for this project. Nothing is recorded as filed, and automatic passing is switched off for that page until a named person re-enables it. (The run said: ${String(res.message ?? "").slice(0, 240)})`,
+      { ...(res.data ?? {}), driftWarnings: this.driftWarnings, guardRefusals: this.guardRefusals }), { infoPageIncident: true });
+  }
+
   /** Every click in replay. Refused → throws ReplayGuardRefusal (named), nothing clicked. */
-  private async guardedClick(target: unknown, why: string, opts?: { timeout?: number; force?: boolean }, flags: { passThrough?: boolean; finalSubmitApproved?: boolean; draftCreatingApproved?: boolean } = {}): Promise<void> {
+  private async guardedClick(target: unknown, why: string, opts?: { timeout?: number; force?: boolean }, flags: { passThrough?: boolean; finalSubmitApproved?: boolean; draftCreatingApproved?: boolean; infoPageAuto?: InfoPagePassOpen | null } = {}): Promise<void> {
     if (this.inputsClosed) throw new ReplayGuardRefusal(`${INPUT_CLOSED} (${why})`);
     if (this.filerIdentityStop) throw new FilerIdentityStop(this.filerIdentityStop, "");
     if (this.typeaheadStop) throw new TypeaheadStop(this.typeaheadStop);
+    if (this.infoAutoStop) throw new InfoPageAutoStop(this.infoAutoStop);
+    // #279: the page an automatically passed information page led to may be left only after it took
+    // this job's own data — read back now, just before any click can leave it (the learner's moment).
+    await this.proveInfoAutoPage();
     const reason = await this.guardAction({ kind: "click", target, why, ...flags });
     if (reason) throw new ReplayGuardRefusal(reason);
     await this.locationForwardCheck(target, why);
@@ -9780,6 +10676,8 @@ export class RecipeAdapter extends BasePortalAdapter {
     // portal's "submit" endpoint too (the backstop's filing-URL rule would abort it otherwise), and
     // it is checked after the click by the page it produced, not by its URL.
     if (flags.finalSubmitApproved || flags.draftCreatingApproved) this.backstop?.allowApprovedFiling(20_000, { page: this.page });
+    // #279: from here the click under an opened automatic slot may have acted, whatever it then throws.
+    if (flags.infoPageAuto && flags.infoPageAuto.opened) this.infoAutoClickAttempted = true;
     // #333 — THE FENCE: the run's own click is never recorded as a person's input.
     await withAutomationInput(this.inputPageOf(target), () => (target as { click: (o?: unknown) => Promise<void> }).click(opts));
   }
@@ -9819,6 +10717,8 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (this.inputsClosed) throw new ReplayGuardRefusal(`${INPUT_CLOSED} (${why})`);
     if (this.filerIdentityStop) throw new FilerIdentityStop(this.filerIdentityStop, "");
     if (this.typeaheadStop) throw new TypeaheadStop(this.typeaheadStop);
+    if (this.infoAutoStop) throw new InfoPageAutoStop(this.infoAutoStop);
+    await this.proveInfoAutoPage();
     const focused = /^(enter|numpadenter|space| )$/i.test(key) && this.page && typeof this.page.locator === "function"
       ? (target && typeof (target as { evaluate?: unknown }).evaluate === "function" ? target : this.page.locator(":focus"))
       : target;
@@ -10076,6 +10976,12 @@ export class RecipeAdapter extends BasePortalAdapter {
       // ...and one whose Save was followed by a list check that never showed it is not confirmed (S1).
       const unconfirmed = Array.from(this.unconfirmedDocTypes);
       if (unconfirmed.length) out.push(`the portal's attachment list never showed ${unconfirmed.join(", ")} after its Save`);
+    }
+    // #568: NEVER FILE WITH A REQUIRED BOX EMPTY — any page's sweep so far, and the sweep of this page
+    // taken just before the click (an unreadable sweep refuses). Only adds a refusal.
+    {
+      const blank = requiredEmptyRefusal(this.requiredStillEmpty, this.requiredEmptyAtClick);
+      if (blank) out.push(blank);
     }
     const burned = approvedRunBurn(ctx.runId);
     if (burned && !this.finalSubmitAttempted) out.push(`this run's approval (runId ${ctx.runId.slice(0, 40)}) was already used in this process — ${burnWords(burned)}; one approval covers one filing attempt, a new run needs a new approval`);
@@ -10357,7 +11263,13 @@ export class RecipeAdapter extends BasePortalAdapter {
     //    stopForReview, and a valid recipe shape. autoSubmit alone (a standing per-recipe arm)
     //    is not an approval, and never was meant to be one.
     if (flaggedFinal) {
-      const refusals = this.finalSubmitRefusalsNow();
+      // #279: synchronous, like the gate — an automatically passed information page whose proof of
+      // progress is not on record refuses the approved click too (only ever adds a refusal).
+      // #568: the page's required boxes, read BEFORE the synchronous gate below (no await may sit
+      // between that check and the claim). A read that fails is "unreadable", which refuses.
+      this.requiredEmptyAtClick = await this.requiredEmptyBeforeFinalClick();
+      const infoHeld = this.infoAutoApprovedClickRefusal();
+      const refusals = [...this.finalSubmitRefusalsNow(), ...(infoHeld ? [infoHeld] : [])];
       if (refusals.length) {
         this.driftWarnings.push(`final submit NOT clicked — ${refusals.join("; ")}`);
         // A REFUSED approval is spent too (C1): the backend burns it on a refusal, and a second
@@ -10486,20 +11398,44 @@ export class RecipeAdapter extends BasePortalAdapter {
     // click is recorded, even when its id could not be read.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const clicked: any = typeof scoped?.elementHandle === "function" ? await scoped.elementHandle({ timeout: 1000 }).catch(() => null) : null;
+    // #279 (owner ruling 2026-11-24) — THE RECORDED FORWARD CLICK ON AN INFORMATION PAGE: asked of the
+    // network backstop's one-time AUTOMATIC slot only here (never a pass-through, a dismisser, a retry,
+    // Enter, a flagged step or anything past review — those returned above or never reach this), and
+    // only where the terminal-page gate would hold the click or an automatic pass's chain is pending.
+    const infoAsk = await this.askInfoAutoPass(scoped);
+    const infoBefore = infoAsk && this.backstop && Array.isArray(this.backstop.infoPageAdmissions) ? this.backstop.infoPageAdmissions.length : 0;
+    // #279 — AN OPENED AUTOMATIC SLOT: the click is WATCHED (main-frame navigations and new pages) from
+    // here to the settle, and where it was clicked and what the backstop held so far are kept.
+    const infoOpened = !!infoAsk && infoAsk.opened && infoAsk.automatic === true;
+    const infoClick = {
+      watch: infoOpened ? watchInfoPageClick(this.page) : null,
+      where: infoOpened ? RecipeAdapter.whereOfUrl(typeof this.page?.url === "function" ? String(this.page.url() ?? "") : "") : "",
+      heldBefore: infoOpened && this.backstop && Array.isArray(this.backstop.infoPageRefusedRequests) ? this.backstop.infoPageRefusedRequests.length : 0,
+    };
+    this.infoAutoClickAttempted = false;
+    let infoClicked = false;
     try {
-      await this.guardedClick(scoped, `recipe click${step.note ? ` (${String(step.note).slice(0, 50)})` : ""}`);
-      let liveId: string | null = null;
-      if (clicked && typeof clicked.evaluate === "function") {
-        const read = await Promise.race([
-          clicked.evaluate((el: Element, s: { attr: string; v: string }) => { el.setAttribute(s.attr, s.v); return el.getAttribute("id") || ""; },
-            { attr: ACTED_ON_ATTR, v: `${this.actedToken}:${this.currentStepIdx}` }).catch(() => null),
-          sleep(1500).then(() => null),
-        ]);
-        liveId = typeof read === "string" ? read : null;
+      try {
+        await this.guardedClick(scoped, `recipe click${step.note ? ` (${String(step.note).slice(0, 50)})` : ""}`, undefined, infoAsk ? { infoPageAuto: infoAsk } : {});
+        infoClicked = true;
+        let liveId: string | null = null;
+        if (clicked && typeof clicked.evaluate === "function") {
+          const read = await Promise.race([
+            clicked.evaluate((el: Element, s: { attr: string; v: string }) => { el.setAttribute(s.attr, s.v); return el.getAttribute("id") || ""; },
+              { attr: ACTED_ON_ATTR, v: `${this.actedToken}:${this.currentStepIdx}` }).catch(() => null),
+            sleep(1500).then(() => null),
+          ]);
+          liveId = typeof read === "string" ? read : null;
+        }
+        this.clickRecords.set(this.currentStepIdx, { liveId });
+      } finally {
+        if (clicked && typeof clicked.dispose === "function") void clicked.dispose().catch(() => null);
       }
-      this.clickRecords.set(this.currentStepIdx, { liveId });
     } finally {
-      if (clicked && typeof clicked.dispose === "function") void clicked.dispose().catch(() => null);
+      // Whatever the click's own outcome: the slot is closed, and an admitted request's page after is
+      // read (a click that timed out after its request was admitted is judged the same way).
+      if (infoAsk) await this.settleInfoAutoClick(infoAsk, infoBefore, infoClicked || this.infoAutoClickAttempted, infoClick);
+      else infoClick.watch?.stop();
     }
     // A recorded Next/Continue advances a Vue wizard to a not-yet-bound section. Wait for an
     // interactive control to mount before the next fill so we never type onto an unmounted page
@@ -10523,6 +11459,26 @@ export class RecipeAdapter extends BasePortalAdapter {
 
   /** The page's own words when it has thrown the user out — "Session Ended", "logged out",
    *  "session expired" as a prominent heading — or "" when it hasn't. Best-effort. */
+  /** The page is a CDN rate-limit / ban / browser-check page (shared/src/rateLimitSignals.ts, the one
+   *  classifier): the host is paused for every automated read and the staff line comes back; "" when
+   *  the page is anything else. Reads the page's text only; never clicks. */
+  private async rateLimitPage(): Promise<string> {
+    if (!this.page || typeof this.page.evaluate !== "function") return "";
+    // A block page is small; a wizard page is not. textContent (no layout) sizes the page first: past
+    // 20,000 characters it is never one and nothing more is read. Only then the RENDERED text, which
+    // leaves out scripts (a page's own script may carry any words at all).
+    const text = await this.page.evaluate(() => {
+      const t = document.body?.textContent || "";
+      if (t.length > 20000) return "";
+      return `${document.title}\n${(document.body?.innerText || "").replace(/\s+/g, " ").slice(0, 6000)}`;
+    }).catch(() => "") as string;
+    if (!text) return "";
+    let url = "";
+    try { url = typeof this.page.url === "function" ? String(this.page.url()) : ""; } catch { url = ""; }
+    const pause = url ? noteHostBlockText(url, text, "recipe-run") : null;
+    return pause ? hostPauseLine(pause) : "";
+  }
+
   private async sessionEndedBanner(): Promise<string> {
     if (!this.page || typeof this.page.evaluate !== "function") return "";
     return this.page.evaluate(() => {
@@ -12620,6 +13576,9 @@ export class RecipeAdapter extends BasePortalAdapter {
     const want = String(expected ?? "").trim();
     if (!want) return true;
     if (!shown.trim()) return false; // the one unambiguous failure: we typed, the box is empty
+    // …and the other: the browser itself will refuse what the box holds (out of range, against its
+    // pattern) — the form will not post it, however well the text reads (browserRefusesValue).
+    if (await browserRefusesValue(scoped)) return false;
     const norm = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, "");
     const a = norm(shown), b = norm(want);
     if (a === b) return true;
@@ -12857,7 +13816,7 @@ export class RecipeAdapter extends BasePortalAdapter {
     );
   }
 
-  private async sweepRequired(): Promise<{ empty: EmptyRequired[]; requiredSeen: string[] }> {
+  private async sweepRequired(): Promise<{ empty: EmptyRequired[]; requiredSeen: string[]; unreadable?: true }> {
     if (!this.page) return { empty: [], requiredSeen: [] };
     const found = await sweepEmptyRequiredControls(this.page);
     for (const name of found.requiredSeen) {
@@ -13175,8 +14134,16 @@ export class RecipeAdapter extends BasePortalAdapter {
         // field's own line above (a box the page clears on re-render, or a value this project
         // does not have — live Tigard, replay v13 of 2026-11-15, where "the portal clears them"
         // named the wrong fault); this line counts, names and hands over.
-        const names = remaining.slice(0, 5).map((b) => b.replace(/ — the portal flagged this field$/, "")).join(", ");
-        this.driftWarnings.push(`${remaining.length} required field(s) are still blank on this page after two passes (${names}) — each is named above with its reason; they need entering by hand before submit`);
+        // #277 — A BOX ONLY A PERSON TYPES (a CAPTCHA at review) IS NOT A RE-ASSERT THAT FAILED.
+        // Nothing ever fills it, so it is "still blank after two passes" on every filing, and as a
+        // drift warning it stopped every replay of that portal from scoring clean. It stays in the
+        // returned list (the caller puts it in requiredStillEmpty, where the approved final-submit
+        // click still refuses on it: requiredEmptyRefusal, #568); only this line leaves it out.
+        const stuck = remaining.filter((b) => !isChallengeBox(b));
+        if (stuck.length) {
+          const names = stuck.slice(0, 5).map((b) => b.replace(/ — the portal flagged this field$/, "")).join(", ");
+          this.driftWarnings.push(`${stuck.length} required field(s) are still blank on this page after two passes (${names}) — each is named above with its reason; they need entering by hand before submit`);
+        }
         break;
       }
     }
@@ -13198,10 +14165,7 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (blanks.length && !this.inPolicyRetry) {
       const norm = (t: string): string => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
       const bare = (b: string): string => b.replace(/ — the portal flagged this field$/, "");
-      const sameName = (a: string, b: string): boolean => {
-        const na = norm(a); const nb = norm(b);
-        return !!na && !!nb && (na === nb || (nb.length > 6 && na.includes(nb)) || (na.length > 6 && nb.includes(na)));
-      };
+      const sameName = sameSweptName;
       // A RADIO-GROUP OR CHECKBOX BLANK IS NEVER RE-RUN (#362): a radio group's "name" is the row's
       // whole text, and another page's select matched it and waited out its timeout, again and
       // again; another page's select re-run against a required agreement checkbox toggled it five
@@ -13357,11 +14321,25 @@ export class RecipeAdapter extends BasePortalAdapter {
   private async emptyRequiredControls(): Promise<string[]> {
     if (!this.page) return [];
     const found = await this.sweepRequired();
-    // Carry WHY a field counted as required into the operator's report: "the portal itself
-    // flagged this" and "the label has an asterisk" warrant different amounts of trust.
-    return found.empty.map((f) => (f.why === "complaint" || f.why === "unattributed-complaint"
-      ? `${f.name} — the portal flagged this field`
-      : f.name));
+    return found.empty.map(RecipeAdapter.sweptName);
+  }
+
+  /** Carry WHY a field counted as required into the operator's report: "the portal itself
+   *  flagged this" and "the label has an asterisk" warrant different amounts of trust. */
+  private static sweptName(f: EmptyRequired): string {
+    return f.why === "complaint" || f.why === "unattributed-complaint" ? `${f.name} — the portal flagged this field` : f.name;
+  }
+
+  /** #568: THE PAGE'S EMPTY REQUIRED BOXES, JUST BEFORE THE APPROVED FINAL SUBMIT — or "unreadable"
+   *  when the sweep could not read the page (it refuses the click; never "nothing is empty"). */
+  private async requiredEmptyBeforeFinalClick(): Promise<string[] | "unreadable"> {
+    if (!this.page) return "unreadable";
+    try {
+      const found = await this.sweepRequired();
+      return found.unreadable ? "unreadable" : found.empty.map(RecipeAdapter.sweptName);
+    } catch {
+      return "unreadable";
+    }
   }
 
   /** Nothing here to fill: no visible required control is empty. A page like ACA's
@@ -13524,6 +14502,8 @@ export class RecipeAdapter extends BasePortalAdapter {
       return false;
     }
     this.driftWarnings.push(`address row chosen by matching "${picked.slice(0, 52)}" (the recorded row label belongs to the project this recipe was learned on)`);
+    // A row of the list is selected: the "not served" reading (readNotServed) is about it from here.
+    this.addressPick = { label: picked.slice(0, 80), otherVersions: [], versionUnconfirmed: rowVersionUnconfirmed(picked, String(this.fieldValues.issuingAgency ?? ""), this.fieldValues.city) };
     return true;
   }
 

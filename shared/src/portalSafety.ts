@@ -2211,7 +2211,7 @@ export function portalSafetyFactory() {
   // evidence, and the proof of progress (infoPageProofControlInPage) never takes a fill there as the
   // proof (round 3's verifier: the proof accepted the street typed into n14's HEADER lookup box, which
   // the form-evidence rule already excluded).
-  const INFO_CHROME = "header, nav, footer, aside, dialog, [role=banner], [role=search], [role=navigation], [role=contentinfo], [role=complementary], [role=dialog]";
+  const INFO_CHROME = "header, nav, footer, aside, dialog, search, [role=banner], [role=search], [role=navigation], [role=contentinfo], [role=complementary], [role=dialog]";
   // ROUND 3: CHROME BY NAME, NOT ONLY BY ELEMENT. An ASP.NET WebForms page wraps the whole page in
   // one POST form, and its header is a <div id="header"> with a permit LOOKUP (round 2's n14: two
   // empty boxes there counted as the application form). A field inside any element — itself, its
@@ -2227,12 +2227,16 @@ export function portalSafetyFactory() {
     const labels = (el as HTMLInputElement).labels;
     return labels ? Array.from(labels).map((l) => String(l.textContent || "")).join(" ") : "";
   };
-  const infoChromeNamed = (el: Element): boolean => {
+  // pdx-address: the same names WITHOUT search / lookup — the page's FRAME (header, nav, footer, menu,
+  // toolbar, top / side bar). A field named that way is chrome whatever else it is; only a required
+  // lookup of the main form is ever let past the search / lookup words (infoPageFormLookupInPage).
+  const INFO_FRAME_NAME = /(^|[^a-z0-9])(header|masthead|banner|nav|navbar|navigation|footer|menu|menubar|toolbar|topbar|sidebar)(?![a-z0-9])/;
+  const infoChromeNamed = (el: Element, names: RegExp = INFO_CHROME_NAME): boolean => {
     const d = el.ownerDocument;
     for (let n: Element | null = el; n && n !== d.body && n !== d.documentElement; n = n.parentElement) {
       const words = ["id", "class", "role"].map((a) => String(n!.getAttribute(a) || "")).join(" ")
         .replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_\-$:.]+/g, " ").toLowerCase();
-      if (INFO_CHROME_NAME.test(words)) return true;
+      if (names.test(words)) return true;
     }
     return false;
   };
@@ -2253,6 +2257,235 @@ export function portalSafetyFactory() {
     if (/^q$/i.test(String(el.getAttribute("name") || "")) || INFO_WIDGET.test(`${infoAttrWords(el)} ${infoLabelWords(el)}`)) return true;
     return false;
   };
+  // The text-entry controls a widget's own box is told from (a box's widget holds no other one).
+  const INFO_ENTRY = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]):not([type=checkbox]):not([type=radio]):not([type=file]), select, textarea';
+  /**
+   * Runs IN THE PAGE (pdx-address): THE NATIVE <select> A SELECT-REPLACEMENT WIDGET RENDERS for this
+   * box — selectize / chosen / select2-style: the page keeps a HIDDEN <select> (the value the form
+   * posts) and draws a container beside it holding the editable box you type into; a pick writes the
+   * select and empties the box. Read by STRUCTURE only, never a library's class name: walking the box's
+   * ancestors (at most four, never past a <form>) while each holds no other text-entry control, the
+   * first one whose previous or next sibling is a <select> that is not rendered (display:none,
+   * visibility:hidden, or clipped to 1px) AND belongs to the box's widget: an id the box's / container's
+   * id extends, or (round 2) marked as the widget's (tabindex=-1, aria-hidden) AND sharing one widget
+   * element with the box's wrapper (no other text-entry control in it, no <label> in the wrapper, an
+   * unnamed box) — never merely an adjacent sibling. null when there is none. The type-ahead fill (portal-bot
+   * typeaheadFill) and the proof of progress below ask this one reading.
+   */
+  const pairedSelectInPage = (el: Element | null | undefined): HTMLSelectElement | null => {
+    if (!el || el.tagName !== "INPUT") return null;
+    const d = el.ownerDocument;
+    let p: Element | null = el.parentElement;
+    for (let depth = 0; depth < 4 && p && p !== d.body && p !== d.documentElement && p.tagName !== "FORM"; depth++) {
+      const entries = p.querySelectorAll(INFO_ENTRY);
+      let other = false;
+      for (let i = 0; i < entries.length; i++) if (entries[i] !== el) { other = true; break; }
+      if (other) return null;
+      const sibs = [p.previousElementSibling, p.nextElementSibling];
+      for (let k = 0; k < sibs.length; k++) {
+        const s = sibs[k];
+        if (!s || s.tagName !== "SELECT") continue;
+        const cs = getComputedStyle(s);
+        const r = s.getBoundingClientRect();
+        if (!(cs.display === "none" || cs.visibility === "hidden" || (r.width <= 1 && r.height <= 1))) continue;
+        // ...AND MARKED AS RENDERED BY THE WIDGET, not merely hidden nearby: taken out of the tab order
+        // (tabindex=-1) or out of the accessibility tree (aria-hidden), or its id is the stem of the
+        // box's or of the widget container's id ("X" → "X-…" / "X_…"). A plain hidden <select> beside
+        // an ordinary text box is none of these, and the box stays a plain box.
+        const sid = String(s.getAttribute("id") || "");
+        const stem = (x: string): boolean => !!sid && x.length > sid.length && x.indexOf(sid) === 0 && /[-_]/.test(x.charAt(sid.length));
+        let idTied = !!sid && stem(String(el.getAttribute("id") || ""));
+        for (let q: Element | null = el.parentElement; !idTied && q && q !== p.parentElement; q = q.parentElement) idTied = stem(String(q.getAttribute("id") || ""));
+        const marked = String(s.getAttribute("tabindex") || "").trim() === "-1" || String(s.getAttribute("aria-hidden") || "").trim().toLowerCase() === "true";
+        // Round 2 (the reviewer's note): MARKED IS NOT ENOUGH ON ITS OWN — a select2-hidden state
+        // <select> next to an ordinary street box's column is marked the same way. Without an id tie,
+        // the box's wrapper and the select must be parts of ONE widget element: their common parent
+        // holds no other text-entry control, the wrapper carries no <label> of its own (a field group,
+        // not a widget's rendering), and the box has no name (a widget's typing box is never posted;
+        // the select is).
+        let sameWidget = false;
+        const w = p.parentElement;
+        if (marked && w && !el.hasAttribute("name") && !p.querySelector("label")) {
+          const parts = w.querySelectorAll(INFO_ENTRY);
+          sameWidget = true;
+          for (let i = 0; i < parts.length; i++) if (parts[i] !== el && parts[i] !== s) { sameWidget = false; break; }
+        }
+        if (idTied || sameWidget) return s as HTMLSelectElement;
+      }
+      p = p.parentElement;
+    }
+    return null;
+  };
+  /** Runs IN THE PAGE (pdx-address): a LOOKUP — an editable text box that completes from a list: an
+   *  ARIA type-ahead (role=combobox with aria-autocomplete list|both), an autocomplete widget's stamp
+   *  (isAutocompleteWidgetClass), or the box of a select-replacement widget (pairedSelectInPage). The
+   *  type attribute is read as the browser reads it (an unknown type such as "select-one" is text). */
+  const isLookupControlInPage = (el: Element | null | undefined): boolean => {
+    if (!el || el.tagName !== "INPUT") return false;
+    const ty = String((el as HTMLInputElement).type || "text").toLowerCase();
+    if (ty !== "text" && ty !== "search") return false;
+    const role = String(el.getAttribute("role") || "").trim().toLowerCase();
+    const completes = String(el.getAttribute("aria-autocomplete") || "").trim().toLowerCase();
+    if (role === "combobox" && (completes === "list" || completes === "both")) return true;
+    if (isAutocompleteWidgetClass(el.getAttribute("class"))) return true;
+    return !!pairedSelectInPage(el);
+  };
+  // A box whose OWN attributes say it searches the site, never a form's field.
+  const INFO_SITE_SEARCH = /\b(site\s*search|search\s*(?:the|this)?\s*site|global\s*search|quick\s*search|keywords?)\b/i;
+  // INFO_WIDGET's other words: a query, feedback, survey, comment, rating, newsletter or sign-in box.
+  // A lookup whose own attributes carry one is never lifted (only the search / lookup NAMES are).
+  const INFO_WIDGET_NOT_SEARCH = /\b(query|feedback|survey|comments?|rating|rate\s+(us|this|your)|subscribe|newsletter|log\s*in|login|sign\s*in|signin|username|password)\b/i;
+  /** Runs IN THE PAGE (pdx-address): a lookup's LABEL — its own <label>s, else aria-labelledby (on the
+   *  box or the select it renders), else the one <label> of its field group: the nearest ancestor (at
+   *  most five levels, never past a <form>) that holds a <label> pointing nowhere else and no other
+   *  text-entry control but the box and its select. Never the placeholder. "" when none. */
+  const lookupLabelInPage = (el: Element, sel: Element | null): string => {
+    const text = (n: Element | null | undefined): string => (n ? String(n.textContent || "").replace(/\s+/g, " ").trim() : "");
+    const own = `${infoLabelWords(el)} ${sel ? infoLabelWords(sel) : ""}`.replace(/\s+/g, " ").trim();
+    if (own) return own;
+    const d = el.ownerDocument;
+    const cands = [el, sel];
+    for (let k = 0; k < cands.length; k++) {
+      const c = cands[k];
+      if (!c) continue;
+      const ids = String(c.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean);
+      const t = ids.map((id) => text(d.getElementById(id))).join(" ").replace(/\s+/g, " ").trim();
+      if (t) return t;
+    }
+    let p: Element | null = el.parentElement;
+    for (let depth = 0; depth < 5 && p && p !== d.body && p !== d.documentElement && p.tagName !== "FORM"; depth++) {
+      const entries = p.querySelectorAll(INFO_ENTRY);
+      let other = false;
+      for (let i = 0; i < entries.length; i++) if (entries[i] !== el && entries[i] !== sel) { other = true; break; }
+      if (other) return "";
+      const labels = p.querySelectorAll("label");
+      for (let i = 0; i < labels.length; i++) {
+        const forId = String(labels[i].getAttribute("for") || "");
+        if (forId && forId !== el.id && (!sel || forId !== sel.id)) continue;
+        const t = text(labels[i]);
+        if (t) return t;
+      }
+      p = p.parentElement;
+    }
+    return "";
+  };
+  // pdx-address round 2 (the reviewer's blocker): A SEARCH OF RECORDS THAT ALREADY EXIST — "search",
+  // "find", "browse", "look up / lookup existing", "existing permits / records / applications", "my
+  // permits". Bare "lookup" is NOT in it on purpose: an application's own address field is drawn in a
+  // wrapper named "…-lookup".
+  const INFO_RECORD_SEARCH = /\b(search\w*|find\w*|browse\w*|look\s*up\s+existing|lookup\s+existing|existing\s+(?:permits?|records?|applications?|requests?|cases?|projects?)|my\s+(?:permits?|records?|applications?|requests?|cases?|projects?))\b/i;
+  /**
+   * Runs IN THE PAGE (pdx-address round 2): DOES THE LOOKUP'S NEAREST LABELLED CONTAINER NAME A SEARCH OF
+   * EXISTING RECORDS? (An ASP.NET page wraps everything in one POST form: a "Find existing permits"
+   * panel inside it holds the same select-backed address lookup, and a pick there is a search, never
+   * the application's data.) Read from the box and from the select it renders, up to and including
+   * their form (or the body when there is none), never the placeholder:
+   *   - the id and class of every ancestor (words split at separators and camelCase);
+   *   - every ancestor's aria-label and the text its aria-labelledby names (a labelled region);
+   *   - every enclosing <fieldset>'s own <legend>;
+   *   - the NEAREST heading (h1-h6, role=heading) before the control inside that form / body;
+   *   - the box's and the select's own name, id, aria-label and title.
+   * Returns what named it ("" when nothing did). A false hit is a false stop, the safe direction.
+   */
+  const lookupRecordSearchInPage = (el: Element, sel: Element | null): string => {
+    const d = el.ownerDocument;
+    const words = (s: string): string => String(s || "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_\-$:.]+/g, " ").replace(/\s+/g, " ").trim();
+    const textOf = (n: Element | null | undefined): string => (n ? String(n.textContent || "").replace(/\s+/g, " ").trim() : "");
+    const starts: Element[] = sel ? [el, sel] : [el];
+    for (let k = 0; k < starts.length; k++) {
+      const c = starts[k];
+      const own = words(["name", "id", "aria-label", "title"].map((a) => String(c.getAttribute(a) || "")).join(" "));
+      if (INFO_RECORD_SEARCH.test(own)) return `its own name "${own.slice(0, 60)}"`;
+      const stop: Element = c.closest("form") || d.body;
+      for (let n: Element | null = c.parentElement; n && n !== d.documentElement; n = n.parentElement) {
+        const named = words(`${n.getAttribute("id") || ""} ${n.getAttribute("class") || ""}`);
+        if (INFO_RECORD_SEARCH.test(named)) return `a container named "${named.slice(0, 60)}"`;
+        const ids = String(n.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean);
+        const region = `${n.getAttribute("aria-label") || ""} ${ids.map((id) => textOf(d.getElementById(id))).join(" ")}`.replace(/\s+/g, " ").trim();
+        if (region && INFO_RECORD_SEARCH.test(region)) return `a region labelled "${region.slice(0, 60)}"`;
+        if (n.tagName === "FIELDSET") {
+          let legend: Element | null = null;
+          for (let i = 0; i < n.children.length; i++) if (n.children[i].tagName === "LEGEND") { legend = n.children[i]; break; }
+          const lt = textOf(legend);
+          if (lt && INFO_RECORD_SEARCH.test(lt)) return `a fieldset titled "${lt.slice(0, 60)}"`;
+        }
+        if (n === stop) break;
+      }
+      // The nearest heading before the control, inside its form (or the body).
+      const heads = stop.querySelectorAll("h1, h2, h3, h4, h5, h6, [role=heading]");
+      let nearest: Element | null = null;
+      for (let i = 0; i < heads.length; i++) {
+        const h = heads[i];
+        if (h.contains(c)) continue;
+        if (h.compareDocumentPosition(c) & 4) nearest = h; else break;
+      }
+      const ht = textOf(nearest);
+      if (ht && INFO_RECORD_SEARCH.test(ht)) return `the heading "${ht.slice(0, 60)}"`;
+    }
+    return "";
+  };
+  /**
+   * Runs IN THE PAGE (pdx-address, hard rule 1): IS THIS LOOKUP A FIELD OF THE PAGE'S MAIN FORM? The
+   * proof of progress never counts a header / site search, but an application's own required address
+   * lookup (a required address field whose placeholder says "search", inside a wrapper named "…-lookup")
+   * was read as one and the run was held on a page it had filled correctly. True ONLY when ALL hold:
+   *   - it is a lookup (isLookupControlInPage);
+   *   - neither the box nor the select it renders sits inside a header / nav / footer / aside / dialog /
+   *     banner / search / navigation / contentinfo / complementary landmark, or under anything NAMED a
+   *     header, masthead, banner, nav, footer, menu, toolbar, top / side bar (INFO_FRAME_NAME);
+   *   - it belongs to a <form> that is not itself a search / feedback / sign-in widget and carries no
+   *     password field;
+   *   - its own attributes (name, id, placeholder, aria-label, title, class) do not say it searches the
+   *     site (INFO_SITE_SEARCH) or is a query / feedback / comment / rating / newsletter / sign-in box
+   *     (INFO_WIDGET_NOT_SEARCH: INFO_WIDGET's words but search), and its name is not "q";
+   *   - (round 2) nothing around it names a search of EXISTING records (lookupRecordSearchInPage: an
+   *     ancestor's id / class, a labelled region, a fieldset's legend, the nearest heading before it,
+   *     its own name / id / aria-label / title — "search", "find", "browse", "existing permits", "my
+   *     permits" …);
+   *   - it has a LABEL (lookupLabelInPage — never the placeholder) that, apart from its "required" mark,
+   *     is not search / find / keyword / feedback / sign-in worded (INFO_WIDGET, INFO_RECORD_SEARCH);
+   *   - it is REQUIRED: required / aria-required on the box or its select, or "(required)" / "*" in
+   *     that label.
+   * Only the search / lookup NAMES are lifted by this; the value it holds is judged in Node
+   * (infoPagePass.infoPageProofStepRefusals: this job's own value, by the address rule for an address).
+   */
+  const infoPageFormLookupInPage = (el: Element | null | undefined): boolean => {
+    if (!el || !isLookupControlInPage(el)) return false;
+    const sel = pairedSelectInPage(el);
+    const both: Element[] = sel ? [el, sel] : [el];
+    for (let k = 0; k < both.length; k++) {
+      const c = both[k];
+      if (c.closest(INFO_CHROME) || infoChromeNamed(c, INFO_FRAME_NAME)) return false;
+      const attrs = infoAttrWords(c);
+      if (/^q$/i.test(String(c.getAttribute("name") || "")) || INFO_SITE_SEARCH.test(attrs) || INFO_WIDGET_NOT_SEARCH.test(attrs)) return false;
+    }
+    // EVERY form the box or its select belongs to (form= ties one to a form elsewhere on the page) is
+    // judged: none may sit in a landmark or under a frame name, be a search / feedback / sign-in widget
+    // or carry a password field.
+    const forms: HTMLFormElement[] = [];
+    const addForm = (x: HTMLFormElement | null | undefined): void => { if (x && forms.indexOf(x) < 0) forms.push(x); };
+    addForm((el as HTMLInputElement).form);
+    addForm(el.closest("form") as HTMLFormElement | null);
+    if (sel) { addForm(sel.form); addForm(sel.closest("form") as HTMLFormElement | null); }
+    if (!forms.length) return false;
+    for (let k = 0; k < forms.length; k++) {
+      const f = forms[k];
+      if (f.closest(INFO_CHROME) || infoChromeNamed(f, INFO_FRAME_NAME) || INFO_WIDGET.test(infoAttrWords(f)) || f.querySelector("input[type=password]")) return false;
+    }
+    // Round 2: never a lookup whose nearest labelled container names a search of existing records.
+    if (lookupRecordSearchInPage(el, sel)) return false;
+    const label = lookupLabelInPage(el, sel);
+    const bare = label.replace(/\(\s*required\s*\)|\*/gi, " ").replace(/\s+/g, " ").trim();
+    if (!bare || INFO_WIDGET.test(bare) || INFO_SITE_SEARCH.test(bare) || INFO_RECORD_SEARCH.test(bare)) return false;
+    // ...and the box's / select's own aria-label and title are label text too (never the placeholder):
+    // a box that names itself "Search" is a search, whatever loose label sits beside it.
+    for (let k = 0; k < both.length; k++) {
+      const named = `${both[k].getAttribute("aria-label") || ""} ${both[k].getAttribute("title") || ""}`.replace(/\s+/g, " ").trim();
+      if (named && (INFO_WIDGET.test(named) || INFO_SITE_SEARCH.test(named))) return false;
+    }
+    const req = (c: Element): boolean => (c as HTMLInputElement).required === true || String(c.getAttribute("aria-required") || "").trim().toLowerCase() === "true";
+    return req(el) || (!!sel && req(sel)) || /\(\s*required\s*\)|\*/i.test(label);
+  };
   /**
    * Runs IN THE PAGE (round 4): WHAT ONE CONTROL HOLDS NOW, for the proof of progress — read after the
    * fill, its blur and the page's settle (a control that cleared or rewrote what was typed holds that,
@@ -2260,8 +2493,11 @@ export function portalSafetyFactory() {
    * every rendering of the value: an input's / textarea's value; a select's chosen option's text and
    * value; a checked checkbox / radio's value and label (unchecked: nothing); an editable element's
    * text. null = not a control.
+   * pdx-address: the box of a select-replacement widget holds ONLY what its hidden <select> holds (the
+   * pick empties the box by design) — the selected option's text and value, when it has a value; and
+   * `formLookup` says whether the box is a required lookup of the main form (infoPageFormLookupInPage).
    */
-  const infoPageProofControlInPage = (el: Element | null): { chrome: boolean; held: string[] } | null => {
+  const infoPageProofControlInPage = (el: Element | null): { chrome: boolean; held: string[]; formLookup: boolean } | null => {
     if (!el || typeof el.tagName !== "string") return null;
     const tag = el.tagName.toLowerCase();
     const held: string[] = [];
@@ -2273,11 +2509,20 @@ export function portalSafetyFactory() {
       const i = el as HTMLInputElement;
       const ty = String(i.type || "text").toLowerCase();
       if (ty === "checkbox" || ty === "radio") { if (i.checked) held.push(String(i.value || ""), infoLabelWords(i)); }
-      else held.push(String(i.value || ""));
+      else {
+        // pdx-address: the box of a select-replacement widget holds ONLY what its hidden <select>
+        // holds — the value the form posts (a pick empties the box; words left there are a query).
+        const sel = pairedSelectInPage(el);
+        if (sel) {
+          const o = sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+          if (o && String(o.value || "") !== "") held.push(String(o.text || ""), String(o.value || ""));
+          else held.push("");
+        } else held.push(String(i.value || ""));
+      }
     } else if (tag === "textarea") held.push(String((el as HTMLTextAreaElement).value || ""));
     else if ((el as HTMLElement).isContentEditable) held.push(String(el.textContent || ""));
     else return null;
-    return { chrome: infoPageFieldChromeInPage(el), held };
+    return { chrome: infoPageFieldChromeInPage(el), held, formLookup: infoPageFormLookupInPage(el) };
   };
 
   /**
@@ -2296,15 +2541,17 @@ export function portalSafetyFactory() {
    *     form that is itself a search / feedback / sign-in widget, or one carrying a password field,
    *     counts nothing. (A big form wrapping the whole page — DevHub's SmartGuide, ASP.NET — counts
    *     only its plain fields: its header search box and sidebar never do.)
+   *   - lookupForms (pdx-address round 2): how many of those same forms (every gate above) hold an
+   *     EMPTY, shown, enabled required lookup of the main form (infoPageFormLookupInPage);
    *   - frames: visible iframe / frame / object / embed (a page the reading cannot see into);
    *   - controlLabels: every visible button's label (a filing- or pay-worded one refuses, in Node);
    *   - terminal and text: the shared terminal reading and the navigator-cut text every door reads
    *     (the receipt / error reading and the new-number check run on it in Node).
    * `fillable` (any visible enabled fillable control) is kept for diagnostics only.
    */
-  const infoPageAfterClickInPage = (): { readable: boolean; fillable: number; terminal: boolean | null; text: string; formFields: number; frames: number; controlLabels: string[] } => {
+  const infoPageAfterClickInPage = (): { readable: boolean; fillable: number; terminal: boolean | null; text: string; formFields: number; lookupForms: number; frames: number; controlLabels: string[] } => {
     const d = (globalThis as { document?: Document }).document;
-    if (!d || !d.body) return { readable: false, fillable: 0, terminal: null, text: "", formFields: 0, frames: 0, controlLabels: [] };
+    if (!d || !d.body) return { readable: false, fillable: 0, terminal: null, text: "", formFields: 0, lookupForms: 0, frames: 0, controlLabels: [] };
     const t = terminalPageInPage();
     const text = String(pageTextWithoutNavigatorInPage(d) || "").replace(/\s+/g, " ").trim();
     const shown = (el: Element): boolean => {
@@ -2329,6 +2576,7 @@ export function portalSafetyFactory() {
     let pageOrigin = "";
     try { pageOrigin = new URL(String(d.URL || "")).origin; } catch { pageOrigin = ""; }
     let formFields = 0;
+    let lookupForms = 0;
     for (const f of Array.from(d.querySelectorAll("form")) as HTMLFormElement[]) {
       if (f.closest(INFO_CHROME)) continue;
       if (String(f.getAttribute("method") || "").trim().toLowerCase() !== "post") continue;
@@ -2355,11 +2603,80 @@ export function portalSafetyFactory() {
         return true;
       }).length;
       if (plain > formFields) formFields = plain;
+      // pdx-address round 2 (proposal (b), approved): does THIS form (it passed every gate above) hold
+      // an EMPTY, shown, enabled REQUIRED LOOKUP OF THE MAIN FORM (infoPageFormLookupInPage — the
+      // proof's own reading)? Empty = its select holds no value (a select-replacement box), or the box
+      // holds nothing.
+      const lookups = Array.from(f.elements).filter((el) => {
+        if (el.tagName !== "INPUT") return false;
+        const ctl = el as HTMLInputElement;
+        if (ctl.disabled === true || ctl.readOnly === true || !shown(el)) return false;
+        if (!infoPageFormLookupInPage(el)) return false;
+        const sel = pairedSelectInPage(el);
+        return sel ? String(sel.value || "") === "" : String(ctl.value || "").trim() === "";
+      }).length;
+      if (lookups > 0) lookupForms++;
     }
     const frames = Array.from(d.querySelectorAll("iframe, frame, object, embed")).filter((el) => shown(el)).length;
     const controlLabels = Array.from(d.querySelectorAll("button, input[type=submit], input[type=button], input[type=image], [role=button]"))
       .filter((el) => shown(el)).map((el) => String(controlLabelInPage(el) || "").replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 60);
-    return { readable: text.length > 0, fillable, terminal: typeof t.terminal === "boolean" ? t.terminal : null, text: text.slice(0, 20_000), formFields, frames, controlLabels };
+    return { readable: text.length > 0, fillable, terminal: typeof t.terminal === "boolean" ? t.terminal : null, text: text.slice(0, 20_000), formFields, lookupForms, frames, controlLabels };
+  };
+
+  /**
+   * #279 — THE FORWARD CONTROL'S OWN FORM, READ FOR THE AUTOMATIC INFORMATION-PAGE PASS (condition 4,
+   * "only navigation", and condition 2's signature surface). Separate from infoPageIdentityInPage on
+   * purpose: its output is NOT part of the identity (changing that would void every verification).
+   * Returns the label of EVERY submit-capable control of the control's form (a <button> that is not
+   * type=button / reset, an input[type=submit|image]) — shown or not, enabled or not — and how many
+   * drawing surfaces (<canvas>: a signature pad) the page carries — in its OPEN SHADOW ROOTS too —
+   * and the text inside those shadow roots (the identity's textContent does not reach it; the
+   * automatic pass reads it with the page's text). A closed shadow root cannot be read by anyone.
+   * Anything unread refuses.
+   */
+  const infoPageNavControlsInPage = (control: Element | null | undefined): { ok: true; submitters: string[]; drawSurfaces: number; shadowText: string } | { ok: false; why: string } => {
+    try {
+      const d = (globalThis as { document?: Document }).document;
+      if (!d || !d.body || !control) return { ok: false, why: "no document or no control" };
+      const form = control.closest("form");
+      if (!form) return { ok: false, why: "the control has no form" };
+      const id = String(form.getAttribute("id") ?? "");
+      const typeOf = (el: Element): string => String(el.getAttribute("type") ?? "").trim().toLowerCase();
+      const isSubmitter = (el: Element): boolean => {
+        const t = el.tagName.toLowerCase();
+        if (t === "button") return !/^(button|reset)$/.test(typeOf(el));
+        return t === "input" && /^(submit|image)$/.test(typeOf(el));
+      };
+      const all = Array.from(d.querySelectorAll("button, input"));
+      const mine = all.filter((el) => isSubmitter(el) && (form.contains(el) ? !el.hasAttribute("form") || el.getAttribute("form") === id : !!id && el.getAttribute("form") === id));
+      if (!mine.includes(control)) return { ok: false, why: "the control is not a submit control of its own form" };
+      if (mine.length > 40) return { ok: false, why: "the form carries more than 40 submit controls" };
+      const submitters = mine.map((el) => String(controlLabelInPage(el) || "").replace(/\s+/g, " ").trim().slice(0, 80));
+      // Open shadow roots, every depth: their drawing surfaces and their text (script / style skipped).
+      let drawSurfaces = d.querySelectorAll("canvas").length;
+      const shadowParts: string[] = [];
+      let roots = 0;
+      const pending: Array<Document | ShadowRoot> = [d];
+      while (pending.length) {
+        const root = pending.shift() as Document | ShadowRoot;
+        for (const el of Array.from(root.querySelectorAll("*"))) {
+          const sr = (el as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot;
+          if (!sr) continue;
+          roots += 1;
+          if (roots > 400) return { ok: false, why: "the page carries more than 400 shadow roots" };
+          drawSurfaces += sr.querySelectorAll("canvas").length;
+          for (const n of Array.from(sr.childNodes)) {
+            if (n.nodeType === 1 && /^(script|style|noscript|template)$/i.test((n as Element).tagName)) continue;
+            shadowParts.push(String(n.textContent ?? ""));
+          }
+          pending.push(sr);
+        }
+      }
+      const shadowText = shadowParts.join(" ").replace(/\s+/g, " ").trim().slice(0, 20_000);
+      return { ok: true, submitters, drawSurfaces, shadowText };
+    } catch (e) {
+      return { ok: false, why: `the form's controls could not be read (${String((e as { message?: string })?.message ?? e).slice(0, 60)})` };
+    }
   };
 
   return {
@@ -2367,8 +2684,12 @@ export function portalSafetyFactory() {
     isInterstitialForwardLabel,
     infoPageIdentityInPage,
     infoPageAfterClickInPage,
+    infoPageNavControlsInPage,
     infoPageFieldChromeInPage,
     infoPageProofControlInPage,
+    infoPageFormLookupInPage,
+    pairedSelectInPage,
+    isLookupControlInPage,
     dismissalRefusalInPage,
     implicitSubmitInPage,
     implicitSubmitRefusalInPage,
@@ -2569,6 +2890,19 @@ const SECRET_SEPARATOR_CLASS_ORIGINAL = "[\\s\\-\\u2010-\\u2015\\u2212.#/]";
  *  output stays exactly main's and phase 3 only ever adds redactions on top of it
  *  (redactSecretValuesUnicode.test pins that against a verbatim copy of main's function). */
 const SECRET_SEPARATOR_CLASS_436 = "[\\s\\-\\u2010-\\u2015\\u2212.#/,_()]";
+/**
+ * EVERY RUN OF `min` OR MORE DIGITS, SEPARATORS IGNORED — for prose that may quote an account or
+ * meter number NOBODY HOLDS AS A VALUE (a read's note about a bill it could not settle), where the
+ * value-keyed scrub above has nothing to match on. The separators are phase 1's own class (space,
+ * dashes, dot, #, /): no comma, so a page list ("2, 4, 6, 8, 10") and a thousands comma are not a
+ * run. `keep` is asked with the run's digits and answers true for a number the caller KNOWS is not
+ * a secret (a zip, a wattage, a street number); everything else is replaced. A fullwidth digit
+ * counts as a digit. Fails closed: two short numbers a space apart read as one run and go.
+ */
+export function redactDigitRuns(text: string, keep: (digits: string) => boolean = () => false, replace: (hit: string) => string = () => "[redacted]", min = 5): string {
+  const run = new RegExp(`${SECRET_DIGIT_CLASS}(?:${SECRET_SEPARATOR_CLASS_ORIGINAL}*${SECRET_DIGIT_CLASS}){${Math.max(1, min - 1)},}`, "g");
+  return text.replace(run, (hit) => (keep(hit.normalize("NFKC").replace(/\D/g, "")) ? hit : replace(hit)));
+}
 /** One character of a secret as a phase-3 pattern: a digit or a Latin letter also as its fullwidth
  *  form (U+FF10-FF19, U+FF21-FF3A; the lowercase fullwidth forms come in through the `iu` flags). */
 const fullwidthAware = (ch: string): string => {

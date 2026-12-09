@@ -146,11 +146,16 @@ async function runLocalSteps(db: AppDb, projectId: string, opts: StageStepOption
     // type as missing instead of counting the wrong sheet as attached.
     // Counted AFTER the withdrawal: a split whose every part was stale is no split at all.
     let gaps: string[] = [];
+    // Module data sheets of a microinverter job with no inverter spec that the page-index read has not
+    // been asked about (docSplitter, the AC-module rule): this pass holds the model, so it splits again
+    // to ask. Asked once per plan set: the answer, or that none came, is noted and never asked again.
+    let moduleSheetsToRead: number[] = [];
     if (planSet) {
       try {
         const { reconcileSplitParts, undecidedSpecSummary } = await import("./docSplitter");
         const reconciled = await reconcileSplitParts(db, projectId);
         gaps = reconciled.gaps;
+        moduleSheetsToRead = reconciled.moduleSheetsToRead;
         if (reconciled.withdrawn.length) {
           // A withdrawn spec part usually leaves its type to a person (#91): name the spec-named
           // pages they choose from, here too — a pass that does not re-split logs nothing else.
@@ -171,7 +176,7 @@ async function runLocalSteps(db: AppDb, projectId: string, opts: StageStepOption
           [projectId, planSet.uploadedAt],
         )?.n ?? 0)
       : 0;
-    if (planSet && (splitNewer === 0 || gaps.length > 0)) {
+    if (planSet && (splitNewer === 0 || gaps.length > 0 || moduleSheetsToRead.length > 0)) {
       step("split");
       try {
         const { buildUtilityPackage, undecidedSpecSummary } = await import("./docSplitter");
@@ -196,6 +201,9 @@ async function runLocalSteps(db: AppDb, projectId: string, opts: StageStepOption
             ? { specPagesByVision: Object.entries(pkg.specPagesByVision).map(([p, k]) => `${p}(${k})`).join(",") } : {}),
           ...(pkg.specPagesWithheld?.length ? { specPagesWithheld: pkg.specPagesWithheld.join(",") } : {}),
           ...(gaps.length ? { resplitFor: gaps.join(",") } : {}),
+          // The AC-module rule: module data sheets put to the read, and the ones also cut as the inverter spec.
+          ...(moduleSheetsToRead.length ? { moduleSheetsRead: moduleSheetsToRead.join(",") } : {}),
+          ...(pkg.acModuleSheetPages?.length ? { acModuleSheetPages: pkg.acModuleSheetPages.join(",") } : {}),
         });
       } catch (err) {
         logger.warn("stage-auto", "auto-split failed; document gates rule on what exists", {
@@ -329,6 +337,24 @@ async function runLocalSteps(db: AppDb, projectId: string, opts: StageStepOption
         reason: "No AHJ forms on file for this jurisdiction and acquisition produced none yet.",
         missingDocuments: (pkg.missingDocuments || []).map((d) => d.docType ?? d),
       });
+    }
+  }
+
+  // STEP 2.5 — A REVISED PLAN SET IS REVIEWED (#483). A job whose newest recorded review is older
+  // than the plan set it ships now (a revised set attached by a door, or a file a person named the
+  // plan set) is reviewed again on the new set, at whatever stage it is: here, after the split and
+  // QC above (a qc_failed job already stopped), so the stages stay in order. At ready_to_stage the
+  // step below does it with vision. Local and text-only: no model call; the review is recorded with
+  // the plan set it was made from.
+  if (status() !== "ready_to_stage") {
+    const { shippedPlanSet } = await import("./projectDocuments");
+    const { reviewOwedOnPlanSet } = await import("./attachedReading");
+    if (reviewOwedOnPlanSet(db, projectId, shippedPlanSet(db, projectId))) {
+      step("reviewer_gate");
+      const { getReviewerReport } = await import("./repository");
+      getReviewerReport(db, projectId);
+      ran.push("reviewer_gate(revised plan set)");
+      logger.info("stage-auto", "plan review re-run on the revised plan set", { project: projectId });
     }
   }
 

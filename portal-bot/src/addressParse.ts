@@ -6,6 +6,7 @@
 import type { RecipeStep } from "../../shared/src/types";
 import { contactRoleOfStep } from "../../shared/src/contactRoles";
 import { DIRECTION_CANON, DIRECTIONAL, STATE, SUFFIXES, UNIT_WORD } from "./draftCreated";
+import { letteredStreet } from "../../shared/src/addressMatch";
 
 // The street LINE only — the part before the first comma. projectAddress is stored as
 // "925 N Grant St, Lafayette, OR, 97127"; everything after the first comma is city/state/zip
@@ -95,6 +96,36 @@ export function readStreetLine(address: string): StreetLineParts {
 // separate fields). Including them returns zero results, which silently breaks the flow.
 export function parseStreetName(address: string): string {
   return readStreetLine(address).name;
+}
+
+// THE STREET-NAME SEARCH TERMS OF A SPLIT ADDRESS SEARCH, IN THE ORDER TO TRY THEM.
+//
+// The learner's ladder, written down once: the 3-character PORTION first (the portal's own hint —
+// "enter JUST the exact street number and a portion of the street name"), then the full core name.
+// Those two are the keys a recorded search fill binds (streetNameSearchPortion / streetNameCore).
+//
+// A LETTERED street adds the two tokens of its name, right after the portion (production replay,
+// 2026-11-27, a one-letter avenue): the job writes "100 D Ave", so the portion is the bare letter
+// "D" — but the portal's own record of the street was `AVE "D"`, type first, which a name search by
+// "D" never lists and a search by "Ave" does. Which of the two a portal keeps is its own data, so
+// both are terms: the letter and the type word. The replay types the bound term first and, when the
+// list has no row for the job's address under its issuing agency, searches ONCE more with the next
+// term here (recipeAdapter.pickAddressVersionLive); the row is still chosen by the job's own address.
+export function streetNameSearchTerms(address: string): string[] {
+  const p = readStreetLine(address);
+  const out: string[] = [];
+  const add = (term: string): void => {
+    const t = term.replace(/\s+/g, " ").trim();
+    if (t && !out.some((o) => o.toLowerCase() === t.toLowerCase())) out.push(t);
+  };
+  add(p.name.slice(0, 3));
+  const lettered = letteredStreet(streetLine(address));
+  if (lettered) {
+    add(lettered.letter.toUpperCase());
+    add(lettered.suffix[0].toUpperCase() + lettered.suffix.slice(1));
+  }
+  add(p.name);
+  return out;
 }
 
 // Leading directional of the street as written, upper-cased ("N", "NORTHEAST"), for Accela's

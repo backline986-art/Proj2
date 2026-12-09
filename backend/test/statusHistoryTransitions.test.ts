@@ -1030,7 +1030,7 @@ await check("...and the guard did not cost the feature: with the pass working, t
 
 await check("status.html RENDERS THE THIRD ANSWER: 'we could not confirm', on every reading", async () => {
   const html = await renderCustomerPage("status.html", broken!.status);
-  assert.doesNotMatch(html, /isn't valid anymore/, `the harness fed the page nothing it could render: ${html.slice(0, 200)}`);
+  assert.doesNotMatch(html, /isn't valid|couldn't load|isn't complete/, `the harness fed the page nothing it could render: ${html.slice(0, 200)}`);
   assert.match(html, /187-26-000401-STR/, `the page did not render the filings: ${html.slice(0, 300)}`);
 
   // THE RENDERED ROW FIRST, because that is the thing a homeowner reads. The caveat sits inside
@@ -1061,7 +1061,7 @@ await check("status.html RENDERS THE THIRD ANSWER: 'we could not confirm', on ev
 
 await check("status.html KEEPS THE TWO APART: a stale reading and a working check read differently", async () => {
   const html = await renderCustomerPage("status.html", publicProjectStatusPayload(db, driftToken)!);
-  assert.doesNotMatch(html, /isn't valid anymore/, html.slice(0, 200));
+  assert.doesNotMatch(html, /isn't valid|couldn't load|isn't complete/, html.slice(0, 200));
   assert.equal(occurrences(html, "could not confirm"), 0,
     `the pass RAN and the page still says we could not check: ${html.slice(0, 400)}`);
   assert.match(rowAfter(html, "187-26-000401-STR"), /needs confirming/,
@@ -1074,7 +1074,7 @@ await check("status.html KEEPS THE TWO APART: a stale reading and a working chec
 
 await check("portal.html RENDERS THE THIRD ANSWER TOO — the tracker is not the forgotten page", async () => {
   const html = await renderCustomerPage("portal.html", broken!.portal);
-  assert.doesNotMatch(html, /isn't valid/, `the harness fed the tracker nothing: ${html.slice(0, 200)}`);
+  assert.doesNotMatch(html, /isn't valid|couldn't load|isn't complete/, `the harness fed the tracker nothing: ${html.slice(0, 200)}`);
   assert.match(html, /187-26-000401-STR/, `the tracker did not render the filings: ${html.slice(0, 300)}`);
   assert.match(rowAfter(html, "187-26-000401-STR"), /could not confirm/,
     "the per-client tracker publishes the stalled permit with no caveat after our check failed");

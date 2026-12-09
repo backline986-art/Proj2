@@ -47,6 +47,9 @@ import { setupStageFixture, check, finish } from "./_stageFixture";
 
 const fx = await setupStageFixture("reviewer-blocker-override");
 const { db, repo } = fx;
+// #510 S2: this suite pins a named person's override ON TOP of rule blockers (rapid shutdown absent, among others) that the live
+// check policy now reads as warnings (an absence holds only on text AND vision with every page read). The policy is set aside (the strict direction: S2 only lowers).
+repo.setCheckPolicyLiveForTests(false);
 const { PDFDocument, StandardFonts } = await import("pdf-lib");
 const docs = await import("../src/projectDocuments");
 const { findPlanSetPdf } = await import("../src/pageImages");

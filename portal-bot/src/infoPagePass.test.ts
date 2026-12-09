@@ -32,7 +32,7 @@ import {
   INFO_PAGE_IDENTITY_VERSION, INFO_PAGE_NO_MATCH, INFO_PAGE_NO_PROGRESS, INFO_PAGE_PASS_CLOCK_SKEW_MS, INFO_PAGE_PASS_EXPIRED, INFO_PAGE_PASS_MAX_AGE_DAYS, INFO_PAGE_PASS_MAX_PROJECTS, digestInfoPageIdentity, infoPageAfterClickSentWording, infoPageJobValueKeys, infoPageJobValues, infoPagePassExpiryRefusals, infoPageProofNorm, infoPageLabeledCodes, infoPageProofOfProgressRefusals, infoPageProofStepRefusals, infoPageAfterClickRefusals, infoPageAfterClickIsNextInformationPage, infoPageBackstopRefusals, infoPageDriftedEntries, infoPageEvidence, infoPageMatchRefusals,
   infoPageNumberTokens, infoPageAfterClickAckWording, infoPageObservedRequest, infoPagePassRefusals, infoPagePrefixOf, infoPageProjectValueRefusals, infoPageRequestRefusals, infoPageRunStateRefusals,
   infoPageShapeRefusals, infoPageVerifyWarnings, isDigitRunValue, isMatchClassRefusal, isSecretLikeFieldName, mayPassInfoPage, opensInfoPageCandidateWatch, parseFormBodyFields, verifiedInfoPageFromCandidate,
-  INFO_PAGE_PRIOR_PROGRESS_REFUSAL,
+  INFO_PAGE_PRIOR_PROGRESS_REFUSAL, infoPageAckIsConditionOrNegation, infoPageAfterAutoPassAckEvidence,
   type InfoPageBackstopState, type InfoPageIdentityMaterial, type InfoPagePassContext, type InfoPageProofStep, type InfoPageRunState, type InfoPageRunStep,
 } from "../../shared/src/infoPagePass";
 import { classifySubmissionText, isInterstitialForwardLabel, portalSafetyFactory } from "../../shared/src/portalSafety";
@@ -420,6 +420,42 @@ console.log("\nAFTER THE CLICK (proposal §4; round 2): only POSITIVE evidence o
     }
     const legit = infoPageAfterClickRefusals(formReading(`Project Information Please complete the following. Site Address Unit / Suite Next ${INFO_TEXT}`), ackBase);
     check("Q4: the next step's form (the information page's own wording beside it) is not an acknowledgement", legit.length === 0, JSON.stringify(legit));
+    // pdx-address round 2: ONE condition / negation rule for both acknowledgement readers.
+    const LIVE_SHAPE = "Pick the work site. If the search does not successfully find the property, pick the nearest listed address and continue. Address (required) Unit or suite Gate code Next";
+    const live = infoPageAfterClickRefusals(formReading(LIVE_SHAPE), ackBase);
+    check("round 2: the live-shape sentence (\"If the search does not successfully find the property, …\") is NOT an acknowledgement — the after-click reader asks the same condition / negation rule as the automatic-pass reader",
+      infoPageAfterClickAckWording(LIVE_SHAPE).length === 0 && live.length === 0, JSON.stringify({ hits: infoPageAfterClickAckWording(LIVE_SHAPE), live }));
+    for (const t of ["It was never submitted.", "This request is not complete until you press Next.", "You haven't received a code yet."]) {
+      check(`round 2 mustExclude: "${t}" is no acknowledgement (both readers)`,
+        infoPageAfterClickAckWording(t).length === 0 && infoPageAfterAutoPassAckEvidence(formReading(t) as never, ackBase as never).length === 0,
+        JSON.stringify(infoPageAfterClickAckWording(t)));
+    }
+    // A CONDITION is no exemption (address review round 2): an unpunctuated "…if plans change" heading
+    // must not swallow a receipt's "Thank you"; "unless / whether" wording stops too (a safe false stop).
+    for (const t of ["Your request was successfully received.", "Thank you. If you have questions, call us.", "If approved, we will contact you within 5 business days.", "Success! You can now track it.", "What to do if plans change Thank you You are all set", "unless it was received by the City, call us", "Whether your request is accepted depends on the review."]) {
+      const r = infoPageAfterClickRefusals(formReading(`${t} Site Address Unit / Suite Next`), ackBase);
+      check(`round 2 mustPass: "${t}" still reads as an acknowledgement`, r.some((x) => /acknowledgement/.test(x)), JSON.stringify({ r, hits: infoPageAfterClickAckWording(t) }));
+    }
+    // pdx-address round 2, proposal (b): ONE form holding a required lookup of the main form is a form.
+    const one = (o: Record<string, unknown>) => ({ readable: true, fillable: 1, terminal: false, text: "Pick the work site Address (required) Next", formFields: 0, frames: 0, controlLabels: ["Previous", "Next"], ...o });
+    check("round 2 (b): one form holding an empty required lookup of the main form (lookupForms 1), no plain field — reads as a FORM",
+      infoPageAfterClickRefusals(one({ lookupForms: 1 }) as never, ackBase).length === 0, JSON.stringify(infoPageAfterClickRefusals(one({ lookupForms: 1 }) as never, ackBase)));
+    for (const [what, o, re] of [
+      ["no lookup (a one-control page with a plain required box)", { lookupForms: 0, formFields: 1 }, /no application form/],
+      ["the reading carries no lookup count", {}, /no application form/],
+      ["TWO forms each holding a lookup", { lookupForms: 2 }, /no application form/],
+      ["a lookup, and a submit-worded control", { lookupForms: 1, controlLabels: ["Previous", "Submit Application"] }, /submit-, filing- or pay-worded control/],
+      ["a lookup, and fresh acknowledgement wording", { lookupForms: 1, text: "Thank you, your request was received. Address (required) Next" }, /acknowledgement/],
+      ["a lookup, and a new record number", { lookupForms: 1, text: "Request 26-067890-000-00-PR Address (required) Next" }, /number that was not on the information page/],
+      ["a lookup, and a frame", { lookupForms: 1, frames: 1 }, /frame/],
+      ["a lookup, on the review page", { lookupForms: 1, terminal: true }, /review \/ terminal page/],
+    ] as Array<[string, Record<string, unknown>, RegExp]>) {
+      const r = infoPageAfterClickRefusals(one(o) as never, ackBase);
+      check(`round 2 (b): ${what} — still refuses`, r.some((x) => re.test(x)), JSON.stringify(r));
+    }
+    check("round 2: the rule itself — only a negation at most two words before (a condition is no exemption)",
+      [["If it is successfully", false], ["it was not yet received", true], ["If not, ok. It was received", false], ["Your request was received", false], ["does not successfully", true]]
+        .every(([t, want]) => infoPageAckIsConditionOrNegation(t as string, (t as string).lastIndexOf(" ") + 1) === want));
   }
   // #279 (owner's option 1): ANOTHER INFORMATION PAGE — refused (no form, "successfully"), but only its
   // own shape refused, it offers a Next, and it is not the verified page again: not an incident.
@@ -438,7 +474,7 @@ console.log("\nAFTER THE CLICK (proposal §4; round 2): only POSITIVE evidence o
     check("#279 MUST-EXCLUDE: a receipt with no way forward (round 2's f_receipt_miss2) stays an incident",
       !infoPageAfterClickIsNextInformationPage(infoPageAfterClickRefusals(noNext, base279), noNext, base279));
     for (const [why, text, labels] of [
-      ["a new record number", "Before You Apply Request 26-104233 was created successfully. Previous Next", ["Previous", "Next"]],
+      ["a new record number", "Before You Apply Request 26-067890 was created successfully. Previous Next", ["Previous", "Next"]],
       ["sent / received wording", "Your request was sent to the City. Previous Next", ["Previous", "Next"]],
       ["filed wording (the shared receipt reader)", "Your application has been submitted. Previous Next", ["Previous", "Next"]],
       ["a submit-worded control", "Before You Apply Have your site plan ready. Previous Submit Application", ["Previous", "Submit Application"]],
@@ -463,9 +499,9 @@ console.log("\nAFTER THE CLICK (proposal §4; round 2): only POSITIVE evidence o
   // the page reader reads them — a header search box or a feedback box is a visible fillable control
   // (fillable 1) but never a plain field of an application form (formFields 0).
   const bad: Array<[string, Record<string, unknown>, RegExp]> = [
-    ["s1 f_receipt_miss1: 'request has been created and sent … Request 26-104233-000-00-PR' + a header search box",
-      { text: "Your solar permit request has been created and sent to a Permit Tech for intake. Request 26-104233-000-00-PR.", fillable: 1, formFields: 0 }, /no application form/],
-    ["s1 f_receipt_miss1: …and its request number is new", { text: "Your solar permit request has been created and sent to a Permit Tech for intake. Request 26-104233-000-00-PR.", fillable: 1, formFields: 0 }, /number that was not on the information page/],
+    ["s1 f_receipt_miss1: 'request has been created and sent … Request 26-067890-000-00-PR' + a header search box",
+      { text: "Your solar permit request has been created and sent to a Permit Tech for intake. Request 26-067890-000-00-PR.", fillable: 1, formFields: 0 }, /no application form/],
+    ["s1 f_receipt_miss1: …and its request number is new", { text: "Your solar permit request has been created and sent to a Permit Tech for intake. Request 26-067890-000-00-PR.", fillable: 1, formFields: 0 }, /number that was not on the information page/],
     ["s1 f_receipt_miss2: 'We've got your permit request' + a search box", { text: "We've got your permit request. A Permit Tech will contact you.", fillable: 1, formFields: 0 }, /no application form/],
     ["s1 f_receipt_miss3: 'Your request was sent to the City on 10/16/2026' + a feedback textarea in main content", { text: "Your request was sent to the City on 10/16/2026. Tell us how we did.", fillable: 1, formFields: 0 }, /no application form/],
     ["s1 f_receipt_miss4: 'Intake request #A-26-0042 is now in the queue' + a search box", { text: "Intake request #A-26-0042 is now in the queue.", fillable: 1, formFields: 0 }, /number that was not on the information page/],
@@ -480,7 +516,7 @@ console.log("\nAFTER THE CLICK (proposal §4; round 2): only POSITIVE evidence o
     ["s2 confirmEdit: a prefilled input and 'Submit Application'", { text: "Confirm and send. Press Submit Application to send it to the City.", fillable: 1, formFields: 0, controlLabels: ["Previous", "Submit Application"] }, /submit-, filing- or pay-worded control/],
     ["s2 confirmCertify: an input, an 'I certify' box and 'Send to City'", { text: "I certify the information is correct. Send to City", fillable: 2, formFields: 0, controlLabels: ["Send to City"] }, /no application form/],
     // Each rule on its own (the other rules satisfied): what pins the rule, not the shape.
-    ["a new number beside a real two-field form (the token rule alone)", { text: "Project Information Request 26-104233 Site Address Unit / Suite Previous Next" }, /number that was not on the information page/],
+    ["a new number beside a real two-field form (the token rule alone)", { text: "Project Information Request 26-067890 Site Address Unit / Suite Previous Next" }, /number that was not on the information page/],
     ["a filing-worded control beside a real two-field form (the control rule alone)", { controlLabels: ["Previous", "Submit Application"] }, /submit-, filing- or pay-worded control/],
     ["a pay-worded control beside a real two-field form", { controlLabels: ["Previous", "Pay Fees"] }, /submit-, filing- or pay-worded control/],
     ["one empty plain field only (the field rule alone)", { formFields: 1 }, /no application form/],
@@ -508,10 +544,10 @@ console.log("\nAFTER THE CLICK (proposal §4; round 2): only POSITIVE evidence o
   check("refused: the information page's own tokens were not kept (no baseline)", infoPageAfterClickRefusals(form, null).some((x) => /own text was not kept/.test(x)));
   check("refused: a malformed baseline", infoPageAfterClickRefusals(form, { tokens: null } as never).some((x) => /own text was not kept/.test(x)));
   check("quoted evidence never carries the number itself", !infoPageAfterClickRefusals({ ...form, text: "Confirmation number: PR-2026-00042" }, baseline).join(" ").includes("2026")
-    && !infoPageAfterClickRefusals({ ...form, text: "Request 26-104233-000-00-PR" }, baseline).join(" ").includes("104233"));
+    && !infoPageAfterClickRefusals({ ...form, text: "Request 26-067890-000-00-PR" }, baseline).join(" ").includes("067890"));
   // The token shape.
   const tok = (t: string): string[] => infoPageNumberTokens(t);
-  const has: Array<[string, string]> = [["Request 26-104233-000-00-PR.", "26-104233-000-00-PR"], ["Intake request #A-26-0042", "A-26-0042"], ["Confirmation: PR-2026-00042", "PR-2026-00042"],
+  const has: Array<[string, string]> = [["Request 26-067890-000-00-PR.", "26-067890-000-00-PR"], ["Intake request #A-26-0042", "A-26-0042"], ["Confirmation: PR-2026-00042", "PR-2026-00042"],
     ["number is 26-104455-rs.", "26-104455-RS"], ["reference SR2026104455", "SR2026104455"], ["Receipt 1044552", "1044552"], ["Request #12345", "12345"], ["Ref 26–104455", "26-104455"]];
   for (const [t, want] of has) check(`a number-shaped token: "${t}" → ${want}`, tok(t).includes(want), JSON.stringify(tok(t)));
   const none = ["Step 2 of 5", "Max 1000 characters", "Copyright 2026", "COVID-19 notice", "ZIP 97204", "Form W-9", "Unit 4B", "10/16/2026"];
@@ -785,6 +821,11 @@ console.log("\nGREP PINS");
     ["portal.info_page_may_have_filed", "ACT_MAY_HAVE_FILED", "recordInfoPagePassIncidents"],
     // Round 4: a deleted project's uses, kept for the expiry count — one writer: the project deletion.
     ["portal.info_page_pass_use_retained", "ACT_USE_RETAINED", "deleteProjectInfoPages"],
+    // #279: the automatic pass — recorded only at its admission, switched off only by its one writer
+    // (an incident or a named person), re-enabled only by a named person.
+    ["portal.info_page_auto_passed", "ACT_AUTO_PASSED", "reserveInfoPageAutoPass"],
+    ["portal.info_page_auto_pass_off", "ACT_AUTO_OFF", "switchInfoPageAutoPassOff"],
+    ["portal.info_page_auto_pass_reenabled", "ACT_AUTO_ON", "reenableInfoPageAutoPass"],
   ];
   for (const [literal, constant, writer] of ledger) {
     const namers = everything.filter((f) => fs.readFileSync(f, "utf8").includes(literal)).map(rel).sort();
@@ -818,7 +859,11 @@ console.log("\nGREP PINS");
   check("round 3: the learner lifts the proof-of-progress hold at exactly one place, after the shared proof predicate",
     lifts.length === 1 && /infoPageProofStepRefusals\(/.test(noteBody) && /\.infoPageProofGiven\(/.test(noteBody), `${lifts.length} lift(s)`);
   const replay = fs.readFileSync(path.join(root, "portal-bot/src/adapters/recipeAdapter.ts"), "utf8");
-  check("replay never opens one (learner-only in this change: replay stops as on main)", !/openInfoPagePass/.test(replay));
+  // #279 (owner ruling 2026-11-24, "1 is yes"): replay opens the door at exactly ONE place, only the
+  // AUTOMATIC slot — never a person's verified page (a literal `entries: []`, no person's reservation).
+  const replayOpens = replay.match(/\.openInfoPagePass\([^)]*\)/g) ?? [];
+  check("replay opens an information-page pass at exactly one place, the automatic one only: entries: [] and no person's reservation",
+    replayOpens.length === 1 && /entries: \[\]/.test(replayOpens[0]) && /auto:/.test(replayOpens[0]) && !/reserve\b/.test(replayOpens[0]), JSON.stringify(replayOpens));
   // Helm's review of #369 (S6): the stand-in's "no reading" reaches the learner through two forwards
   // the backend test's stubbed learner never crosses — each is pinned here, and the learner fails
   // closed (unavailable) when either is dropped.
@@ -831,7 +876,13 @@ console.log("\nGREP PINS");
     /new AutoLearnAdapter\([^;]*infoPagePassUnavailable:\s*input\.infoPagePassUnavailable/.test(runnerIndex));
   check("#366 S6: the learner is unavailable unless told otherwise (only an explicit false opens a pass or a card)",
     /this\.infoPagePassUnavailable = options\.infoPagePassUnavailable !== false;/.test(adapterSrc));
-  check("round 3: replay never lifts the proof hold either", !/infoPageProofGiven/.test(replay));
+  // #279: replay lifts the proof-of-progress hold at exactly one place too, after the same shared
+  // proof predicate (proveInfoAutoPage).
+  const replayLifts = replay.match(/\.infoPageProofGiven\(/g) ?? [];
+  const proveAt = replay.indexOf("private async proveInfoAutoPage(");
+  const proveBody = proveAt < 0 ? "" : replay.slice(proveAt, replay.indexOf("private infoAutoApprovedClickRefusal(", proveAt));
+  check("round 3 / #279: replay lifts the proof hold at exactly one place, after the shared proof predicate",
+    replayLifts.length === 1 && /infoPageProofStepRefusals\(/.test(proveBody) && /\.infoPageProofGiven\(/.test(proveBody), `${replayLifts.length} lift(s)`);
   const infoFiles = files.filter((f) => /infoPage/i.test(fs.readFileSync(f, "utf8")) && /allowApprovedFiling/.test(fs.readFileSync(f, "utf8")))
     .filter((f) => !/filingBackstop\.ts$|recipeAdapter\.ts$/.test(f)).map(rel);
   check("no info-page code path calls allowApprovedFiling", infoFiles.length === 0, JSON.stringify(infoFiles));

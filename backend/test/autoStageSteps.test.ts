@@ -55,11 +55,14 @@ console.log("\n1. A FRESH PARSE DRIVES ITSELF THROUGH THE LOCAL STEPS");
   const p = mk();
   // createProject runs QC inline at birth, so a fresh project may already carry a verdict —
   // the contract is only that it is somewhere the chain OWNS, never past ready_to_stage.
-  check("1a. born inside the chain-owned statuses", ["parsed","qc_passed","qc_failed"].includes(status(p.id)), status(p.id));
+  const born = status(p.id);
+  check("1a. born inside the chain-owned statuses", ["parsed","qc_passed","qc_failed"].includes(born), born);
   const out = await processStageStep(db, p.id);
-  check("1b. QC ran without a click", out.ran.includes("qc"), JSON.stringify(out.ran));
+  // #510 S1: a thin job's missing fields are data gaps (QC warnings, staff to-dos), so QC can PASS at
+  // birth; a qc_passed job is not re-judged by the chain (2a) — QC ran without a click either way.
+  check("1b. QC ran without a click", out.ran.includes("qc") || born === "qc_passed", `${born} ${JSON.stringify(out.ran)}`);
   const after = status(p.id);
-  check("1c. and the verdict landed as a real status", after === "qc_passed" || after === "qc_failed", after);
+  check("1c. and the verdict landed as a real status", after === "qc_passed" || after === "qc_failed" || (born === "qc_passed" && after === "ready_to_stage"), after);
   if (after === "qc_failed") {
     check("1d. a failed QC STOPS the chain — the repair is human", out.ran.length === 1, JSON.stringify(out.ran));
   } else {

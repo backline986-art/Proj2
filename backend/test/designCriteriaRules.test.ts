@@ -274,8 +274,11 @@ check("C: basis-mismatch fires vs a SEEDED profile adopting NEC 2023 — a WARNI
   assert.match(f!.message, /NEC 2023/);
 });
 
-check("C #108: basis-mismatch vs a human-VERIFIED profile adopting NEC 2023 is a BLOCKER", () => {
-  const f = get(run(caseC, ctxFor({ confidence: "verified" })), BASIS);
+// #512: a verified mismatch blocks only once the adopted edition's RECORDED mandatory date has
+// passed; with none on file it is a warning that says the end date is unknown.
+const PAST = { effectiveDate: "2024-01-01", mandatoryDate: "2024-07-01" };
+check("C #108/#512: basis-mismatch vs a human-VERIFIED profile adopting NEC 2023, mandatory since 2024, is a BLOCKER", () => {
+  const f = get(run(caseC, ctxFor({ confidence: "verified", adoptedCodes: [{ code: "ORSC", edition: "2023", ...PAST }, { code: "OESC", edition: "2023", ...PAST }, { code: "NEC", edition: "2023", ...PAST }] })), BASIS);
   assert.ok(f, "mismatch must fire");
   assert.equal(f!.severity, "blocker");
   assert.match(f!.message, /NEC 2020/);
@@ -325,8 +328,8 @@ check("#108 MUST-PASS: a SEEDED profile with no editions on file -> callout nami
   assert.ok(!fs.some((x) => x.id.startsWith("city.code.basis") && x.severity === "blocker"));
 });
 
-check("#108 MUST-PASS: verified profile, plan on NEC 2020 vs adopted NEC 2023 -> basis-mismatch BLOCKER", () => {
-  const fs = run(utah, utCtx({ confidence: "verified", verifiedBy: "operator" }));
+check("#108 MUST-PASS: verified profile, plan on NEC 2020 vs adopted NEC 2023 (mandatory date passed, #512) -> basis-mismatch BLOCKER", () => {
+  const fs = run(utah, utCtx({ confidence: "verified", verifiedBy: "operator", adoptedCodes: [{ code: "IRC", edition: "2021" }, { code: "IBC", edition: "2021" }, { code: "NEC", edition: "2023", ...PAST }, { code: "IFC", edition: "2021" }] }));
   const f = get(fs, BASIS);
   assert.ok(f);
   assert.equal(f!.severity, "blocker");
@@ -479,16 +482,23 @@ check("#216 MUST-EXCLUDE: the same plan after the mandatory date -> blocker", ()
   assert.equal(njRun("2027-02-16")?.severity, "callout", "the day before still inside");
 });
 
-check("#216 MUST-EXCLUDE: before the new edition took effect the window is not open -> mismatch stays (nothing softens early)", () => {
+check("#512 MUST-PASS (was #216's 'nothing softens early'): before the new edition took effect, the plan's previous edition is the one in effect -> a callout, never a blocker", () => {
   // 2026-08-01: the 2024/2023 editions are not effective yet; editionsInEffect reports the previous
-  // edition applies, not a phase-in. This rule only reads phase-ins: the mismatch is as it was.
-  assert.equal(njRun("2026-08-01")?.severity, "blocker");
+  // edition applies. A job judged (filed) that day on the previous edition is right as drawn.
+  const f = njRun("2026-08-01");
+  assert.equal(f?.severity, "callout", f?.message);
+  assert.match(f!.message, /takes effect 2026-08-17/);
+  assert.equal(f!.installerCallout, false);
 });
 
-check("#216 MUST-EXCLUDE: a plan on an edition OLDER than the recorded previous one still blocks inside the window", () => {
+check("#216/#512: a plan on an edition OLDER than the recorded previous one inside the window is never softened to the phase-in callout — a WARNING (no mandatory date ends it on record)", () => {
   const old = project({ planSetExtractedText: "GOVERNING CODES: 2018 IRC, 2017 NEC. SYSTEM SIZE: 8 kW DC" }, { state: "NJ", ahj: "Township of Testfield" } as Partial<ProjectRecord>);
   const f = get(evaluateDesignCriteriaFindings(old, buildCodeContext("NJ", "Township of Testfield", njProfile()), { roofMounted: true, asOf: "2026-10-05" }), BASIS);
-  assert.equal(f?.severity, "blocker");
+  assert.equal(f?.severity, "warning", f?.message);
+  assert.doesNotMatch(f!.message, /still allowed during the phase-in/);
+  assert.match(f!.message, /is unknown/);
+  // After the mandatory date it blocks.
+  assert.equal(get(evaluateDesignCriteriaFindings(old, buildCodeContext("NJ", "Township of Testfield", njProfile()), { roofMounted: true, asOf: "2027-03-01" }), BASIS)?.severity, "blocker");
 });
 
 check("#216 MUST-EXCLUDE: one line in the window and one outside it -> still a blocker (softening only lowers, per line)", () => {
@@ -501,12 +511,13 @@ check("#216 MUST-EXCLUDE: one line in the window and one outside it -> still a b
   assert.match(f!.message, /still allowed during the phase-in/);
 });
 
-check("#216 MUST-EXCLUDE: a window that does not record WHICH edition it still allows does not soften", () => {
+check("#216/#512: a window that does not record WHICH edition it still allows does not soften to the phase-in callout — a WARNING, never a blocker before its mandatory date", () => {
   const f = njRun("2026-10-05", { adoptedCodes: [
     { family: "residential", code: "IRC", edition: "2024", ...njWindow },
     { family: "electrical", code: "NEC", edition: "2023", ...njWindow },
   ] });
-  assert.equal(f?.severity, "blocker");
+  assert.equal(f?.severity, "warning", f?.message);
+  assert.doesNotMatch(f!.message, /still allowed during the phase-in/);
 });
 
 check("#216 MUST-PASS: on a SEEDED profile the in-window plan is a callout too (never raised)", () => {
@@ -553,12 +564,13 @@ check("#216 MUST-PASS: a state code's printed model base is in grace when its st
   assert.equal(get(evaluateDesignCriteriaFindings(plan, ctx, { roofMounted: true, asOf: "2027-03-01" }), BASIS)?.severity, "blocker");
 });
 
-check("#216 MUST-EXCLUDE: Utah-shaped rows (no mandatoryDate) are unchanged -> blocker", () => {
+check("#512 MUST-PASS (was #216 'unchanged -> blocker'): Utah-shaped rows (no mandatoryDate) -> a WARNING that says the end date is unknown", () => {
   const f = get(evaluateDesignCriteriaFindings(utah, utCtx({ confidence: "verified", adoptedCodes: [
     { code: "IRC", edition: "2021", effectiveDate: "2021-07-01", previousEdition: "2018" }, { code: "IBC", edition: "2021" },
     { code: "NEC", edition: "2023", effectiveDate: "2025-07-01", previousEdition: "2020" }, { code: "IFC", edition: "2021" },
   ] }), { roofMounted: true, asOf: "2026-10-05" }), BASIS);
-  assert.equal(f?.severity, "blocker");
+  assert.equal(f?.severity, "warning", f?.message);
+  assert.match(f!.message, /no mandatory date is on file/);
 });
 
 check("#108 MUST-PASS: vision may never relax either code-basis finding", () => {

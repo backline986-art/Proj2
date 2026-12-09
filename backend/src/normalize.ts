@@ -3,6 +3,8 @@ import { nowIso } from "./time";
 import { firstEmail } from "../../shared/src/emailAddress";
 import { isBillHolderName } from "./accountHolders";
 import { isPlaceholderBatteryModel } from "../../shared/src/batteryControls";
+import { PARSE_REVIEW_KEY, parseReviewSummaryLines, sanitizeParseReview } from "./parseReview";
+import { LEGACY_OUTPUT_AMPS_KEY, withOutputAmpsKeys } from "../../shared/src/outputAmps";
 
 /** THE OPERATOR'S PER-TRACK ISSUER, as it is stored: flat parser-snapshot keys, written by
  *  PUT /api/projects/:id exactly like permitPathOverride / structureTypeOverride (updateProject merges
@@ -74,11 +76,26 @@ function confidenceSummary(payload: ParserPayload): string {
   const flags = payload.reviewFlags;
   const priorities = payload.utilityPriorityFlags;
   const lines: string[] = [];
-  if (Array.isArray(flags) && flags.length) lines.push(`${flags.length} parser review flag(s)`);
+  // THE PARSE'S OWN REVIEW RECORD (parseReview.ts): what every intake door saves of what it did not
+  // settle. Without it a save from any door read "completed without explicit review flags" —
+  // the Parser page never sent its flags, and the unattended doors had nowhere to put theirs.
+  const review = sanitizeParseReview(payload[PARSE_REVIEW_KEY], payload);
+  const flagCount = Array.isArray(flags) && flags.length ? flags.length : review?.flags.length ?? 0;
+  if (flagCount) lines.push(`${flagCount} parser review flag(s)`);
+  lines.push(...parseReviewSummaryLines(review, payload));
   if (Array.isArray(priorities) && priorities.length) lines.push(`${priorities.length} utility/electrical priority flag(s)`);
   const readiness = str(payload, "packetReadinessText");
   if (/MISSING/i.test(readiness)) lines.push("packet readiness has missing items");
   return lines.join("; ") || "parser completed without explicit review flags";
+}
+
+/** The snapshot with its parse-review record validated (it arrives posted by the Parser page) —
+ *  or without the key when there is nothing in it. */
+function withParseReview(snapshot: ParserPayload, payload: ParserPayload): ParserPayload {
+  if (!(PARSE_REVIEW_KEY in snapshot)) return snapshot;
+  const review = sanitizeParseReview(payload[PARSE_REVIEW_KEY], payload);
+  const { [PARSE_REVIEW_KEY]: _posted, ...rest } = snapshot;
+  return review ? { ...rest, [PARSE_REVIEW_KEY]: review } : rest;
 }
 
 // Canonical keys that canonicalizeSnapshot fills FROM A DIFFERENT parser field (first non-empty
@@ -99,6 +116,66 @@ export const CANONICAL_ALIAS_SOURCES: ReadonlyArray<readonly [string, readonly s
   ["mainServiceRating", ["busRating", "mainBreaker"]],
 ];
 
+// A FALLBACK NEVER REACHES PAST A READING THAT WAS READ AND WITHHELD (#445). At an unattended door a
+// low-confidence reading is kept off the project and listed in the snapshot's own parse-review record
+// (`saved: false`, parseReview.ts). The table above then filled the empty key from a DIFFERENT field
+// with no flag: a sheet reading "NEW 150A PANEL WITH 125A MAIN BREAKER", service rating read as 125 A
+// and withheld, saved 150 A (the bus) as an ordinary intake read while the review item still offered
+// 125 A (5 of 103 stored reads; 4 held a different number than the reader's own). So the walk down a
+// row stops at the first link whose reading was withheld and has no value on file: the key's own
+// reading, or a source above the one that would have filled it (bus rating read and withheld, main
+// breaker saved: the lower source is not the answer either, it would flip the moment a person
+// confirms the bus). The key stays blank until a person gives it a value. A field that was never
+// read at all is not in the record, so its fallback applies exactly as before. The Parser page posts
+// its values `saved: true` (a person saw them), so nothing changes at that door.
+
+/** The field ids the snapshot's parse-review record lists as READ BUT NOT SAVED. Read from the raw
+ *  record on purpose (it may be a posted one): anything that is not a row with a field id is ignored. */
+export function withheldReadingFields(snapshot: ParserPayload | null | undefined): Set<string> {
+  const out = new Set<string>();
+  const review = snapshot ? snapshot[PARSE_REVIEW_KEY] : null;
+  const rows = review && typeof review === "object" && !Array.isArray(review) ? (review as { uncertain?: unknown }).uncertain : null;
+  if (!Array.isArray(rows)) return out;
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const { field, saved } = row as { field?: unknown; saved?: unknown };
+    if (typeof field === "string" && field && saved !== true) out.add(field);
+  }
+  return out;
+}
+
+/** What one row of the table derives for `key` from the OTHER evidence in `snapshot`: the value and
+ *  the field it came from; `blockedBy` when the walk met a withheld reading first (nothing is
+ *  derived); null when no source holds a value. THE ONE ANSWER every reader of the table takes
+ *  (the fill, the stale-echo test, the diverged report, the "derived from" mark). */
+type AliasDerivation = { value: string; from: string } | { blockedBy: string } | null;
+function aliasDerivation(snapshot: ParserPayload, key: string, sources: readonly string[], withheld: ReadonlySet<string>): AliasDerivation {
+  if (withheld.has(key)) return { blockedBy: key };
+  for (const source of sources) {
+    const value = first(snapshot, [source]);
+    if (value) return { value, from: source };
+    if (withheld.has(source)) return { blockedBy: source };
+  }
+  return null;
+}
+const derivedValue = (d: AliasDerivation): string | null => (d && "value" in d ? d.value : null);
+
+/**
+ * ANY VALUE THE TABLE WROTE IS MARKED "derived from <field>" (#445): each canonical key whose stored
+ * value is exactly its derivation, with the source field it came from. The same echo test the edit
+ * doors use (staleDerivedKeys), so the mark and the behaviour cannot disagree: a key marked derived
+ * is one an edit to its source moves. fieldHistory.ts writes the mark on the field's history row.
+ */
+export function derivedAliasSources(snapshot: ParserPayload): Map<string, string> {
+  const out = new Map<string, string>();
+  const withheld = withheldReadingFields(snapshot);
+  for (const [key, sources] of CANONICAL_ALIAS_SOURCES) {
+    const derived = aliasDerivation(snapshot, key, sources, withheld);
+    if (derived && "value" in derived && str(snapshot, key) === derived.value) out.set(key, derived.from);
+  }
+  return out;
+}
+
 // A DERIVED ALIAS IS AN ECHO OF ITS EVIDENCE, NOT A FACT OF ITS OWN (#225). canonicalizeSnapshot
 // never clobbers a present key, so once `inverterModel` is stored it outlives an edit to `invModel`:
 // a design corrected from Enphase micros to a Sunny Boy string inverter kept the micro alias, and
@@ -112,8 +189,14 @@ export const CANONICAL_ALIAS_SOURCES: ReadonlyArray<readonly [string, readonly s
 export function staleDerivedKeys(snapshot: ParserPayload): string[] {
   const out: string[] = [];
   const has = (key: string): boolean => snapshot[key] !== undefined && snapshot[key] !== null && snapshot[key] !== "";
+  // A key the table could NOT have written (a withheld reading stops its walk, #445) is never an
+  // echo: a value stored there was given on its own (a person's answer to the withheld reading), and
+  // dropping it would lose it, because nothing re-derives it.
+  const withheld = withheldReadingFields(snapshot);
   for (const [key, sources] of CANONICAL_ALIAS_SOURCES) {
-    if (has(key) && str(snapshot, key) === first(snapshot, [...sources])) out.push(key);
+    const derived = aliasDerivation(snapshot, key, sources, withheld);
+    if (derived && "blockedBy" in derived) continue;
+    if (has(key) && str(snapshot, key) === (derivedValue(derived) ?? "")) out.push(key);
   }
   if (Array.isArray(snapshot["pvArrays"])) {
     const { pvArrays: stored, ...rest } = snapshot;
@@ -132,7 +215,13 @@ export function staleDerivedKeys(snapshot: ParserPayload): string[] {
 // value is evidence, never something a derivation overwrites — and an alias stored on its own
 // (differs from its source) is kept.
 export function mergeEditOverSnapshot(snapshot: ParserPayload, edit: ParserPayload): ParserPayload {
+  // An edit under the inverter output current's OLD key (a stale page, an old client) is an edit of
+  // the amps key (#424, shared/outputAmps): moved before the merge so it overrides the stored value.
+  edit = withOutputAmpsKeys(edit);
   const kept: Record<string, unknown> = { ...snapshot };
+  // An edit OF the amps key (a cleared box too) is the answer: a stored old name must not come back
+  // under the amps key at the save's move.
+  for (const [key, legacy] of Object.entries(LEGACY_OUTPUT_AMPS_KEY)) if (key in edit) delete kept[legacy];
   delete kept["hasExistingSystem"];
   delete kept["hasBattery"];
   for (const key of staleDerivedKeys(snapshot)) delete kept[key];
@@ -146,9 +235,15 @@ export function mergeEditOverSnapshot(snapshot: ParserPayload, edit: ParserPaylo
 // would survive mergeEditOverSnapshot and keep contradicting what the person just verified. Returns
 // the canonical key the verify must write too, or null. Only the primary source maps: verifying
 // mainBreaker is not a statement about mainServiceRating, which derives from busRating first.
-export function canonicalAliasForVerifiedField(fieldName: string, writtenKey: string): string | null {
+// NOR IS A VERIFY OF THE SOURCE AN ANSWER TO THE KEY'S OWN WITHHELD READING (#445): the reader read a
+// service rating of its own and it was withheld for a person, so a person confirming the BUS rating
+// has not said what the service rating is. With `stored` given, that verify writes its own field
+// only; the key keeps waiting for its own answer (verifying the key itself still writes it).
+export function canonicalAliasForVerifiedField(fieldName: string, writtenKey: string, stored?: ParserPayload | null): string | null {
+  const withheld = withheldReadingFields(stored);
   for (const [key, sources] of CANONICAL_ALIAS_SOURCES) {
-    if (key === fieldName || key === writtenKey || sources[0] === writtenKey) return key;
+    if (key === fieldName || key === writtenKey) return key;
+    if (sources[0] === writtenKey) return withheld.has(key) ? null : key;
   }
   return null;
 }
@@ -234,10 +329,13 @@ export function microEvidenceSupersededIn(snapshot: ParserPayload): boolean {
 // would be noise), and its values are a homeowner's contact details.
 export function divergedAliases(snapshot: ParserPayload): Array<{ key: string; stored: string; derived: string }> {
   const out: Array<{ key: string; stored: string; derived: string }> = [];
+  // A key whose own reading was withheld derives nothing (#445): a person's answer stored there is
+  // not a divergence from a source that never stood in for it.
+  const withheld = withheldReadingFields(snapshot);
   for (const [key, sources] of CANONICAL_ALIAS_SOURCES) {
     if (key === "homeownerPhone") continue;
     const stored = str(snapshot, key);
-    const derived = first(snapshot, [...sources]);
+    const derived = derivedValue(aliasDerivation(snapshot, key, sources, withheld));
     if (stored && derived && stored !== derived) out.push({ key, stored, derived });
   }
   return out;
@@ -249,6 +347,9 @@ export function divergedAliases(snapshot: ParserPayload): Array<{ key: string; s
 // canonical keys are preserved, so a future parser emitting canonical names
 // still works. This is what makes intake "pulled properly" end to end.
 export function canonicalizeSnapshot(payload: ParserPayload): ParserPayload {
+  // THE INVERTER OUTPUT CURRENT IS SAVED UNDER ITS AMPS KEY (#424): an old invOutputW / pvMicroOutputW
+  // moves to invOutputA / pvMicroOutputA (a value already there wins) and is not written again.
+  payload = withOutputAmpsKeys(payload);
   const pick = (keys: string[]): string => first(payload, keys);
   const has = (key: string): boolean => payload[key] !== undefined && payload[key] !== null && payload[key] !== "";
 
@@ -265,7 +366,9 @@ export function canonicalizeSnapshot(payload: ParserPayload): ParserPayload {
   // when present: a non-email in it is not a value worth keeping.
   const email = firstEmail(payload["homeownerEmail"], payload["ownerEmail"]);
   if (email || has("homeownerEmail")) canonical["homeownerEmail"] = email;
-  for (const [key, sources] of CANONICAL_ALIAS_SOURCES) set(key, pick([key, ...sources]));
+  // Each alias from its sources, first non-empty wins; a withheld reading stops the walk (#445).
+  const withheld = withheldReadingFields(payload);
+  for (const [key, sources] of CANONICAL_ALIAS_SOURCES) set(key, derivedValue(aliasDerivation(payload, key, sources, withheld)));
   set("moduleModel", pick(["moduleModel"]));
   set("batteryModel", pick(["batteryModel"]));
   set("serviceType", pick(["serviceType"]));
@@ -369,6 +472,8 @@ export function normalizeProject(
   createdAt = nowIso(),
 ): ProjectRecord {
   const updatedAt = nowIso();
+  // The amps keys (#424) before anything reads the payload, its parse-review record included.
+  payload = withOutputAmpsKeys(payload);
   return {
     id,
     clientId: typeof payload["client_id"] === "string" ? (payload["client_id"] as string)
@@ -390,7 +495,7 @@ export function normalizeProject(
     status,
     currentStage: status === "parsed" ? "Parsed by front-end engine" : status,
     parserConfidenceSummary: confidenceSummary(payload),
-    parserSnapshot: canonicalizeSnapshot(payload),
+    parserSnapshot: withParseReview(canonicalizeSnapshot(payload), payload),
     existingSystem: existingSystemFromSnapshot(payload),
     ...withTrackIssuers(payload),
     createdAt,
@@ -438,7 +543,8 @@ export const fieldAliases: Record<string, string[]> = {
   inverterMake: ["invMake", "pvMicroMake"],
   inverterModel: ["invModel", "pvMicroModel"],
   inverterQty: ["invQty", "pvMicroQty"],
-  inverterOutput: ["invOutputW", "pvMicroOutputW"],
+  // The amps keys first (#424: a review answer lands on invOutputA); the old names are read as aliases.
+  inverterOutput: ["invOutputA", "pvMicroOutputA", "invOutputW", "pvMicroOutputW"],
   batteryModel: ["batteryModel"],
   gatewayModel: ["gatewayModel"],
   interconnectionMethod: ["interco"],

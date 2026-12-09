@@ -35,7 +35,7 @@ const check = (label: string, fn: () => void): void => {
 
 const keel = createClient(db, { companyName: "Keel Test Solar", contactName: "Casey Contact", authorizedSignerName: "  Dana   Signer " });
 const other = createClient(db, { companyName: "Other Solar", contactName: "Olive Other", authorizedSignerName: "Oscar Other" });
-const contactOnly = createClient(db, { companyName: "Contact Only Solar", contactName: "Connie Contact" });
+const contactOnly = createClient(db, { companyName: "Contact Only Solar", contactName: "Corey Contact" });
 
 check("MUST-PASS the project's client's authorized signer, whitespace tidied", () => {
   assert.equal(learnSignerName(db, { clientId: keel.id }), "Dana Signer");

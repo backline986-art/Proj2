@@ -33,8 +33,8 @@ import { addAuditLog } from "./audit";
 import { logger } from "./logger";
 import { portalHostOf } from "./portalChannel";
 import { nowIso } from "./time";
-import { utilityFilingKey } from "./utilityFilingLookup";
-import { filingRowRequirements, QUOTE_NAMES_REQUIREMENT, shippedRecordFor, utilityOfficialHosts } from "./utilityRequirements";
+import { resolvedUtilityFilingKey, utilityFilingKey } from "./utilityFilingLookup";
+import { filingRowRequirements, isInterconnectionRule, QUOTE_NAMES_REQUIREMENT, ruleValueOf, shippedRecordFor, utilityOfficialHosts } from "./utilityRequirements";
 
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : v == null ? "" : String(v).trim());
 
@@ -45,6 +45,9 @@ export interface UtilityRequirementRead {
   sourceName: string;
   sourceUrl: string;
   quote: string;
+  /** An interconnection rule's value, kept only when its quote states it (ruleValueOf). */
+  limit?: number;
+  accepted?: boolean;
 }
 
 const MAX_READS = 12;
@@ -69,7 +72,10 @@ export function utilityRequirementReadsOf(raw: unknown, seenUrls: string[], webG
     if (!seenHosts.has(portalHostOf(sourceUrl))) { dropped.push(`requirement ${k}: ${portalHostOf(sourceUrl) || sourceUrl} is not a page the search returned`); continue; }
     if (!QUOTE_NAMES_REQUIREMENT[k](quote)) { dropped.push(`requirement ${k}: the quoted words do not name it ("${quote.slice(0, 80)}")`); continue; }
     if (reads.some((r) => r.key === k)) continue;
-    reads.push({ key: k, sourceName: str(o.sourceName).slice(0, 200) || sourceHostOf(sourceUrl), sourceUrl, quote });
+    // An interconnection rule is only as good as its value: one the quote does not state is dropped.
+    const value = isInterconnectionRule(k) ? ruleValueOf(k, o, quote, false) : {};
+    if (isInterconnectionRule(k) && k !== "homeowner_email_verification" && k !== "placard_wording" && value.limit === undefined && value.accepted === undefined) { dropped.push(`requirement ${k}: its value is not in the quoted words`); continue; }
+    reads.push({ key: k, sourceName: str(o.sourceName).slice(0, 200) || sourceHostOf(sourceUrl), sourceUrl, quote, ...value });
     if (reads.length >= MAX_READS) break;
   }
   return { reads, dropped };
@@ -150,6 +156,7 @@ export async function landResearchedUtilityRequirements(
       sourceUrl: r.sourceUrl,
       quote: r.quote,
       fetchedAt: page?.fetchedAt ?? at,
+      ...(isInterconnectionRule(r.key) ? { gates: ["reviewer" as const], ...ruleValueOf(r.key, r, r.quote, false) } : {}),
     };
     const i = next.findIndex((x) => x.key === r.key);
     const held = i >= 0 ? next[i] : null;
@@ -176,7 +183,7 @@ export async function landResearchedUtilityRequirements(
     out.landed.push(`${r.key} (${item.tier})`);
   }
   if (!out.landed.length) return { ...out, reason: out.conflicts.length ? "kept as a conflict for a person" : "nothing new to land" };
-  db.run("UPDATE utility_filing_lookups SET application_requirements_json = ? WHERE profile_key = ?", [JSON.stringify({ requirements: next }), utilityFilingKey(where.state, where.utility)]);
+  db.run("UPDATE utility_filing_lookups SET application_requirements_json = ? WHERE profile_key = ?", [JSON.stringify({ requirements: next }), resolvedUtilityFilingKey(db, where.state, where.utility, "application_requirements_json")]);
   addAuditLog(db, null, "system", ACTOR, "utility_filing.application_requirements_researched", { state: where.state, utility: where.utility, landed: out.landed, skipped: out.skipped });
   return { ...out, saved: true, reason: "landed" };
 }

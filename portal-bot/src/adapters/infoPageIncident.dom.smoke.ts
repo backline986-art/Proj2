@@ -7,6 +7,10 @@
 // verifiedInfoPageFromCandidate) is then live for every later walk. What the portal does with the
 // verified Next is chosen per walk by a cookie, so every walk passes the SAME verified page:
 //
+//   #279 x #294 (review blocker B1): after a PERSON'S pass, a page after that is neither a form nor
+//   another information page is an INCIDENT exactly as on main e8c12060 — the verification is
+//   withdrawn, so no other project re-uses it; the modes in HELD_279 below (no filed evidence on
+//   them) are asserted as incidents too, never as a kept pass.
 //   AFTER THE CLICK — the page the verified click leads to must read as an unfiled form. Each of
 //   these is an INCIDENT: the walk stops (stopReason "info_page_incident"), the pass is reported
 //   (infoPageIncidents, phase "after") for the backend to withdraw, the sticky lock is armed,
@@ -236,7 +240,7 @@ const AFTER: Record<string, () => string> = {
   // ROUND 2 — every after-click shape the round-1 verifiers found PASSING the old check ("a visible
   // field and no known filed phrase"): a receipt worded outside classifySubmissionText's vocabulary
   // beside a search box or a feedback box. Each must now be an incident.
-  f_receipt_miss1: () => receipt("Request Received", `<p>Your solar permit request has been created and sent to a Permit Tech for intake. Request 26-104233-000-00-PR.</p>`, IN_FORM_SEARCH),
+  f_receipt_miss1: () => receipt("Request Received", `<p>Your solar permit request has been created and sent to a Permit Tech for intake. Request 26-067890-000-00-PR.</p>`, IN_FORM_SEARCH),
   f_receipt_miss2: () => receipt("Thank You", `<p>We've got your permit request. A Permit Tech will contact you by email.</p>`, "", HEADER_SEARCH),
   f_receipt_miss3: () => receipt("Request Sent", `<p>Your request was sent to the City on 10/16/2026.</p>`, FEEDBACK_BOX),
   f_receipt_miss4: () => receipt("In The Queue", `<p>Intake request #A-26-0042 is now in the queue.</p>`, "", HEADER_SEARCH),
@@ -244,7 +248,7 @@ const AFTER: Record<string, () => string> = {
   reqnum: () => receipt("Request Received", `<p>We have received your request. Your request number is 26-104455-RS.</p>`, "", HEADER_SEARCH),
   confcolon: () => receipt("Done", `<p>Confirmation: PR-2026-00042</p>`, "", HEADER_SEARCH),
   status: () => receipt("Your Request", `<p>Status: Submitted</p>`, "", HEADER_SEARCH),
-  iframe: () => receipt("Your Request", `<iframe title="receipt" style="width:600px;height:200px;border:0" srcdoc="&lt;p&gt;Your solar permit request has been created. Request 26-104233.&lt;/p&gt;"></iframe>`, "", HEADER_SEARCH),
+  iframe: () => receipt("Your Request", `<iframe title="receipt" style="width:600px;height:200px;border:0" srcdoc="&lt;p&gt;Your solar permit request has been created. Request 26-067890.&lt;/p&gt;"></iframe>`, "", HEADER_SEARCH),
   feedback: () => receipt("Complete", `<p>Thank you! Your request is complete.</p>`, FEEDBACK_BOX),
   feedback2: () => plain("Request Sent", `<h1>Request sent</h1><p>Your request was sent to the City.</p>
     <form id="feedbackForm" action="${P}/feedback" method="post"><label for="fbn">Your name</label><input id="fbn" name="fb_name" type="text"><label for="fbc">Comments</label><textarea id="fbc" name="fb_comments"></textarea><button type="submit" name="fb_send">Send</button></form>`),
@@ -259,11 +263,11 @@ const AFTER: Record<string, () => string> = {
   // A receipt that offers to start ANOTHER request (a real two-field form): only the new number
   // gives it away — the token rule on its own.
   newreq: () => shell({ title: "Request Received", action: `${P}/sg2`,
-    content: `<p>Thanks — request 26-104233 is with a Permit Tech.</p><p>Start another request:</p>${TWO_FIELDS}`, nav: `<button type="submit" name="t_n2" class="btn btn-primary ms-auto">Next</button>` }),
+    content: `<p>Thanks — request 26-067890 is with a Permit Tech.</p><p>Start another request:</p>${TWO_FIELDS}`, nav: `<button type="submit" name="t_n2" class="btn btn-primary ms-auto">Next</button>` }),
   // A form skeleton a script swaps for a receipt 1 s after load: the second reading catches it.
   late: () => shell({ title: "Project Information", action: `${P}/sg2`, content: `<div id="swap">${TWO_FIELDS}</div>`,
     nav: `<button type="submit" name="t_n2" class="btn btn-primary ms-auto">Next</button>`,
-    script: `<script>setTimeout(function () { document.getElementById('swap').innerHTML = '<p>Your solar permit request has been created and sent. Request 26-104233-000-00-PR.</p>'; document.getElementById('navigation').innerHTML = ''; }, 1000);</script>` }),
+    script: `<script>setTimeout(function () { document.getElementById('swap').innerHTML = '<p>Your solar permit request has been created and sent. Request 26-067890-000-00-PR.</p>'; document.getElementById('navigation').innerHTML = ''; }, 1000);</script>` }),
   // THE POSITIVE CONTROL: the real application form — two empty plain fields in the SmartGuide form,
   // a header search box beside it (never counted), and the footer's phone number, which the
   // information page carries too (not new). Round 3: each field AUTOSAVES on change (a fetch POST,
@@ -295,7 +299,7 @@ const AFTER: Record<string, () => string> = {
   n6_lookup_bar: () => plain("Request sent", `<div class="topbar"><form method="post" action="${P}/lookup" class="quick"><label for="pn">Permit #</label> <input id="pn" name="permitNo" type="text"> <label for="ad">Address</label> <input id="ad" name="address" type="text"> <button type="submit">Find</button></form></div>
 <div class="content"><h1>Request sent</h1><p>Your solar permit request was sent to the City on 10/16/2026.</p></div>`),
   n7_list_filters: () => LIST_PAGE(),
-  n11_aspx_shadow: () => aspx("Request received", `<div id="rcpt"></div>`, EMAIL_COPY).replace("</form>", `</form><script>var h = document.getElementById('rcpt').attachShadow({mode:'open'}); h.innerHTML = '<h1>Request received</h1><p>Your application has been submitted. Confirmation number 26-104233.</p>';</script>`),
+  n11_aspx_shadow: () => aspx("Request received", `<div id="rcpt"></div>`, EMAIL_COPY).replace("</form>", `</form><script>var h = document.getElementById('rcpt').attachShadow({mode:'open'}); h.innerHTML = '<h1>Request received</h1><p>Your application has been submitted. Confirmation number 26-067890.</p>';</script>`),
   n12_dialog: () => receipt("Project Information", TWO_FIELDS, "", `<dialog open><p>Your request 4471 was sent to the City. You can close this window.</p><button type="button" onclick="this.parentNode.close()">Close</button></dialog>`, NEXT_SG2),
   n13_aspx_spannum: () => aspx("Request sent", `<h1>Request sent</h1><p>Your request <b><span>26</span>-<span>104</span><span>233</span></b> was sent to the City.</p>`, EMAIL_COPY),
   n14_aspx_chrome_only: () => aspx("Request sent", `<h1>Request sent</h1><p>Your solar permit request was sent to the City on 10/16/2026. A Permit Tech will email you within 5 business days.</p>`),
@@ -567,11 +571,32 @@ await Promise.all(Array.from({ length: 4 }, async () => {
   }
 }));
 
+// #279 x #294 (review blocker B1): these pages show NO FILED EVIDENCE (the review page, an error, the
+// same page, a receipt with no number or sent wording, an acknowledgement beside a small form) and are
+// not another information page (#294: no way forward). After a PERSON'S pass the rebased #279 stopped
+// on them and KEPT the pass with no wait, so the next project re-clicked it. #294's wait cannot carry
+// them (a person releases a wait only by verifying the page after, and these offer no forward request
+// to verify), so they are INCIDENTS exactly as on main e8c12060: the verification is withdrawn
+// (infoPages.test: the backend deletes it, so no other project re-uses it). Asserted below with every
+// other mode, plus that the stop is not the kept-pass stop.
+// KILL CHECK: restore the kept-pass branch in autoLearnAdapter (`afterOutcome === "other" &&
+// !automaticPass` returning info_page_no_progress with no incident) → every one of these FAILS.
+const HELD_279 = new Set([
+  "review", "error", "same", "list", "status", "iframe", "feedback", "confirmEdit", "confirmCertify",
+  "n5_contact_prefs", "n7_list_filters", "n11_aspx_shadow", "pq_aspx_copy", "pq_note", "pq_prefs", "pq_list",
+  "n4_wrongval", "n5_clear", "g_pqaspx", "clientid", "pq_list_ended", "r1_decimal",
+  "zzc_another", "zzc_more", "zzc_inqueue", "pq_list_bound",
+]);
 for (const mode of AFTER_MODES) {
   const w = results[mode];
   const p = posts(w);
   check(`after [${mode}]: the verified Next passed ONCE (its own multipart POST, carrying the submitter) and nothing else was sent`,
     p.length === 1 && p[0].startsWith(`POST ${P}/sg [`) && p[0].includes(NEXT) && (w.passed ?? []).length === 1, JSON.stringify({ posts: p, passed: w.passed }));
+  if (HELD_279.has(mode)) {
+    check(`after [${mode}] (#279 x #294, B1): no filed evidence and not another information page — still an INCIDENT after a person's pass (withdrawn), never the kept-pass stop`,
+      w.ok === false && w.stopReason === "info_page_incident" && (w.incidents ?? []).length === 1 && !/the verification stands/.test(w.message),
+      JSON.stringify({ ok: w.ok, stop: w.stopReason, incidents: w.incidents, message: w.message.slice(0, 300) }));
+  }
   check(`after [${mode}]: an INCIDENT — the walk stopped (info_page_incident), the pass reported for withdrawal (phase after)`,
     w.ok === false && w.stopReason === "info_page_incident" && /^STOPPED AFTER A VERIFIED INFORMATION PAGE/.test(w.message)
     && (w.incidents ?? []).length === 1 && w.incidents![0].passId === "pass-incident" && w.incidents![0].phase === "after",
@@ -667,9 +692,9 @@ for (const [mode, sent] of Object.entries(HELM_V6)) {
   const w = results.progress;
   check("[progress] (round 2): with the project's prior progress, the verified page's Next is HELD exactly as on main — nothing posted, no pass used, nothing reported",
     posts(w).length === 0 && !(w.passed ?? []).length && !w.reported.length && w.stopReason === "backstop_abort", JSON.stringify({ posts: posts(w), passed: w.passed, stop: w.stopReason }));
-  check("[progress] (round 2): the run names the verified page it was held at (infoPageHeldVerified) and says a person may allow it once more; no candidate, no incident",
-    (w.heldVerified ?? []).length === 1 && w.heldVerified![0].passId === "pass-incident" && w.heldVerified![0].why.some((x) => /already made progress on this portal/.test(x))
-    && /^HELD AT A VERIFIED INFORMATION PAGE/.test(w.message) && /allow the pass once more/.test(w.message) && !w.candidate && !(w.incidents ?? []).length,
+  check("[progress] (round 2, #682): the run names the verified page it was held at (infoPageHeldVerified) and says the track is already filed; no candidate, no incident",
+    (w.heldVerified ?? []).length === 1 && w.heldVerified![0].passId === "pass-incident" && w.heldVerified![0].why.some((x) => /already filed/.test(x))
+    && /^HELD AT A VERIFIED INFORMATION PAGE/.test(w.message) && /track on this portal is already filed/.test(w.message) && !w.candidate && !(w.incidents ?? []).length,
     JSON.stringify({ held: w.heldVerified, message: w.message.slice(0, 300), cand: !!w.candidate, incidents: w.incidents }));
   lines.push(`  note - [progress] ${w.secs}s`);
 }

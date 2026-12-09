@@ -27,9 +27,10 @@ import type {
   SubmittalTrackStatus,
 } from "../../shared/src/types";
 import { addAuditLog } from "./audit";
+import { agencyStatedReviewTime, agencyTurnaround } from "./agencyEstimate";
 import { usualReviewDays } from "./clientFilingUpdate";
 import { clientUpdatesSilenced, notifyClientOfStatusChange } from "./clientNotifier";
-import { isClientMilestoneEvent } from "./clientUpdates";
+import { isClientMilestoneEvent, READY_FOR_ISSUE_TEXT } from "./clientUpdates";
 import { HttpError } from "./httpError";
 import { text } from "./json";
 import { logger } from "./logger";
@@ -101,8 +102,8 @@ function preparingDetail(tracks: TrackProgress[]): string {
 /** The fixed client line for an agency step under review. Correction and fee wording match the
  *  Applications card's (clientPortal.publicCheckLabel), so one job never reads two ways. */
 function reviewDetail(open: TrackProgress[], doneCount: number, total: number, noun: string): string {
-  if (open.some((t) => t.status === "correction")) return "Correction requested — we are on it";
-  if (open.some((t) => t.status === "ready_for_issue")) return "Approved — fee or pickup due before issue";
+  if (open.some((t) => t.status === "correction")) return "Correction requested — being addressed";
+  if (open.some((t) => t.status === "ready_for_issue")) return READY_FOR_ISSUE_TEXT;
   if (total > 1 && doneCount > 0) return `${doneCount} of ${total} ${noun} issued`;
   return "";
 }
@@ -131,7 +132,9 @@ export function buildClientTimeline(db: AppDb, project: ProjectRecord, now: Date
   // status page never words an unconfirmed approval). The outcome word is `doneDetail`, shown only
   // once the step is done.
   type Draft = { key: ClientTimelineStepKey; label: string; done: boolean; at: string | null; start: string | null;
-    ready: boolean; detail: string; doneDetail: string; typical: number | null };
+    ready: boolean; detail: string; doneDetail: string; typical: number | null;
+    /** An agency review step: its estimate (or "no estimate yet") is shown while it is current (#507). */
+    estimate?: { nem: boolean; agency: string } };
   const steps: Draft[] = [];
 
   // --- the permit chain -------------------------------------------------------------------
@@ -161,10 +164,10 @@ export function buildClientTimeline(db: AppDb, project: ProjectRecord, now: Date
   // The usual days for the permit still open, at the agency that issues IT (a split-issuer job
   // files its electrical permit with another office) — the same agency the filing update quoted.
   let permitTypical: number | null = null;
+  let permitAgency = text(project.ahj);
   if (!permitIssued && permitOpen.length) {
-    let agency = text(project.ahj);
-    try { agency = text(projectForTrack(project, permitOpen[0].type).ahj) || agency; } catch { /* the project's AHJ */ }
-    permitTypical = usualReviewDays(db, { nem: false, state, agency, utility });
+    try { permitAgency = text(projectForTrack(project, permitOpen[0].type).ahj) || permitAgency; } catch { /* the project's AHJ */ }
+    permitTypical = usualReviewDays(db, { nem: false, state, agency: permitAgency, utility });
   }
   steps.push({
     key: "permit_issued",
@@ -176,6 +179,7 @@ export function buildClientTimeline(db: AppDb, project: ProjectRecord, now: Date
     ready: filedCount > 0,
     detail: permitIssued ? "" : reviewDetail(permitOpen, permitsDone.length, permits.length, "permits"),
     typical: permitTypical,
+    estimate: { nem: false, agency: permitAgency },
   });
 
   // --- the interconnection ----------------------------------------------------------------
@@ -201,9 +205,10 @@ export function buildClientTimeline(db: AppDb, project: ProjectRecord, now: Date
       at: nemApproved ? nem.doneAt : null,
       start: nem.filedAt,
       ready: nemFiled,
-      detail: nemApproved ? "" : nem.status === "correction" ? "Correction requested — we are on it"
+      detail: nemApproved ? "" : nem.status === "correction" ? "Correction requested — being addressed"
         : nem.status === "ready_for_issue" ? "Approved — fee due" : "",
       typical: nemFiled && !nemApproved ? usualReviewDays(db, { nem: true, state, agency: utility, utility }) : null,
+      estimate: { nem: true, agency: utility },
     });
   }
 
@@ -250,6 +255,33 @@ export function buildClientTimeline(db: AppDb, project: ProjectRecord, now: Date
   return {
     steps: steps.map((s): ClientTimelineStep => {
       const current = !s.done && s.ready && !CHAIN[s.key].some((k) => doneKeys.has(k as ClientTimelineStepKey));
+      // THE CLIENT'S ESTIMATE (#507): the usual days with the 9-in-10 figure and how many records it
+      // is from, only from five or more of the agency's own records: Keelix's filings, and past
+      // filings rebuilt from the imported mailbox (#507 follow-up), counted and named as such.
+      // Never a pooled or state figure. Without one, the agency's OWN stated review time from an
+      // official or person-verified page (its words, not ours), else "no estimate yet".
+      let typical: number | null = current ? s.typical : null;
+      let nineInTen: number | null = null;
+      let records: number | null = null;
+      let past: number | null = null;
+      let stated: { text: string; host: string } | null = null;
+      if (current && s.estimate) {
+        const who = { nem: s.estimate.nem, state, agency: s.estimate.agency, utility };
+        try {
+          const t = agencyTurnaround(db, who);
+          if (t.clientMayQuote && t.clientFirstReview) {
+            typical = t.clientFirstReview.medianDays;
+            nineInTen = Math.max(1, Math.round(t.clientFirstReview.nineInTenDays));
+            records = t.clientFirstReview.count;
+            past = t.pastFilings.clientFirstReview;
+          }
+        } catch { /* the usual days alone */ }
+        if (typical == null) {
+          const said = agencyStatedReviewTime(db, who);
+          if (said) stated = { text: said.text, host: said.host };
+        }
+      }
+      const quoted = current && typical != null;
       return {
         key: s.key,
         label: s.label,
@@ -259,7 +291,12 @@ export function buildClientTimeline(db: AppDb, project: ProjectRecord, now: Date
         detail: s.done ? s.doneDetail : s.detail,
         tookDays: s.done ? wholeDays(s.start, s.at) : null,
         daysSoFar: current ? wholeDays(s.start, nowIsoString) : null,
-        typicalDays: current && s.typical != null ? Math.max(1, Math.round(s.typical)) : null,
+        typicalDays: quoted ? Math.max(1, Math.round(typical!)) : null,
+        typicalNineInTenDays: nineInTen,
+        typicalRecordCount: records,
+        typicalPastFilingCount: past,
+        noEstimateYet: Boolean(current && s.estimate && !quoted && !stated),
+        agencyStated: quoted ? null : stated,
       };
     }),
   };

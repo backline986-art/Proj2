@@ -9,6 +9,8 @@ import { documentNameQueries, scopeResultsToState, stateScopeOf, stateScopedForm
 import { logger } from "./logger";
 import { persistLlmCall } from "./llmAccounting";
 import { createModelClient, ModelPayloadLeakError, projectKnownSecrets, runInModelCallScope, withIntakeDocumentRead, withModelSecrets } from "./modelPayloadScan";
+import { printedSecretValues, redactPrintedSecretIds, statedNonSecretNumbers } from "./projectSecrets";
+import { redactDigitRuns } from "../../shared/src/portalSafety";
 import { routeFor, taskForLabel, takeAdvisorSlot, describeRoutes, BASELINE_MODEL, type LlmEffort, type LlmTask, type ResolvedRoute, type AdvisorConfig } from "./modelRouting";
 import { lookupCecInverter, lookupCecModuleMake } from "./cecEquipment";
 import { planTextForExtraction } from "./structuralIntake";
@@ -34,6 +36,14 @@ const fallbackRecordModel = (): string => (process.env.AUTOPILOT_LLM_MODEL || BA
 /** A safety classifier declined the request (HTTP 200, stop_reason "refusal"). A NAMED failure: its
  *  content is not an answer, empty or otherwise, and re-sending the same bytes to the same model is
  *  refused the same way — callers must not read it as "nothing found" and must not retry it as-is. */
+/** The secrets a correction-text call runs with (#622): the project's own (saved, and every id its
+ *  text prints under a label) plus every id the correction text itself prints under one, so a later
+ *  mention of the same id without its label is redacted at the door too. */
+function correctionModelSecrets(input: { correctionText: string; project?: ProjectRecord }) {
+  const stated = statedNonSecretNumbers(input.project);
+  return [...projectKnownSecrets(input.project), ...printedSecretValues([input.correctionText], stated)];
+}
+
 export class LlmRefusalError extends Error {
   readonly label: string;
   readonly model: string;
@@ -370,6 +380,29 @@ export function getRecentLlmCalls(sinceEpochMs: number): LlmCallRecord[] {
 // ---------------------------------------------------------------------------
 // Stub (no API key configured)
 // ---------------------------------------------------------------------------
+
+/**
+ * WHAT EACH IMAGE OF A BILL / METER READ ACTUALLY SHOWS, from the read's own answer ("imageKinds").
+ * The label an image is sent under is only the upload box it was dropped in, so a bill in the meter
+ * box was filed — and later uploaded to a portal — as the meter photo. Validated here, never
+ * trusted: an index outside the images sent, a repeated index or an unknown kind is dropped. Returns
+ * 1-based indexes in the order the images were sent; [] when the read said nothing usable.
+ */
+export function imageKindsFromResponse(raw: string, imageCount: number): Array<{ index: number; shows: "utility_bill" | "meter_photo" | "neither" }> {
+  const block = /"imageKinds"\s*:\s*\[([^\]]*)\]/.exec(String(raw ?? ""));
+  if (!block) return [];
+  const out: Array<{ index: number; shows: "utility_bill" | "meter_photo" | "neither" }> = [];
+  for (const m of block[1].matchAll(/\{[^{}]*\}/g)) {
+    let entry: { index?: unknown; shows?: unknown };
+    try { entry = JSON.parse(m[0]) as { index?: unknown; shows?: unknown }; } catch { continue; }
+    const index = Number(entry.index);
+    const shows = String(entry.shows ?? "");
+    if (!Number.isInteger(index) || index < 1 || index > imageCount || out.some((o) => o.index === index)) continue;
+    if (shows !== "utility_bill" && shows !== "meter_photo" && shows !== "neither") continue;
+    out.push({ index, shows });
+  }
+  return out.sort((a, b) => a.index - b.index);
+}
 
 export class StubLLMProvider implements LLMProvider {
   async extractFields(): Promise<Record<string, unknown>> {
@@ -837,7 +870,10 @@ export function isTransientLlmError(err: unknown): boolean {
   // and its message often carries a number that would otherwise read as a server error
   // ("max_tokens 500000 exceeds the limit").
   if (/\bapi_?key\b|unauthorized|authentication|invalid_request|permission|not_found/i.test(m)) return false;
-  return /overloaded|rate.?limit|\b429\b|\b5\d\d\b|timeout|timed out|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|network|fetch failed|stream (error|ended)/i.test(m);
+  // "terminated" / "other side closed" / UND_ERR_SOCKET: undici's errors when the connection closes
+  // part-way through the reply. Seen on two full-plan-set reads in one run (2026-12-03), each lost
+  // to Unsorted because it was not retried.
+  return /overloaded|rate.?limit|\b429\b|\b5\d\d\b|timeout|timed out|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|network|fetch failed|stream (error|ended)|\bterminated\b|other side closed|UND_ERR_SOCKET/i.test(m);
 }
 
 /** Should instrument()'s OWN retry loop re-send this call?
@@ -1216,6 +1252,260 @@ export function weakDesignSourceReason(sourceUrl: string, sourceKind?: unknown):
 
 /** The quote conditions the value on the site (elevation, a lookup tool): not the jurisdiction's one value. */
 const SITE_CONDITIONAL = /\bsite[-\s]specific\b|\b(?:below|above|under|over)\s+\d[\d,]*\s*(?:ft|feet|')|\belevations?\b/i;
+/** WORDS THAT BAND A VALUE (#333): the site conditions above, and the words a zone / area / altitude
+ *  band is printed with ("Zone B", "Mountain areas", "Altitude 4,000 - 6,000 ft", "4,001 ft and
+ *  higher", "up to 4,000 ft", "> 4,000 ft"). One vocabulary for the quote and the page. */
+const BAND_WORDS = new RegExp(`${SITE_CONDITIONAL.source}|\\b(?:zones?|areas?|regions?|altitudes?)\\b|\\band\\s+(?:higher|lower|above|below|over|under|up)\\b|\\bup\\s+to\\b|[<>≤≥]`, "i");
+
+/** A line that runs on into the next one: it ends on a word that needs more ("for", "above", a
+ *  comma), or the next line starts mid-sentence (lower case, a parenthesis). A PDF's text extraction
+ *  wraps "25 psf for sites at" / "elevations above 1,000 ft" across lines; that is one clause. */
+const RUNS_ON = /(?:\b(?:for|at|above|below|over|under|of|in|to|and|or|with|where|when|if|except|than)|[,(=:-])\s*$/i;
+const CONTINUES = /^\s*[a-z(]/;
+
+/** WHICH DESIGN QUANTITY A LABEL NAMES (#333). "Snow" alone names both snow loads; a label for a
+ *  criterion with no number of its own here (seismic, exposure, a live load…) names "other". */
+type Quantity = "groundSnow" | "roofSnow" | "frost" | "wind" | "soil" | "other";
+function quantitiesNamed(label: string): Set<Quantity> {
+  const l = label.toLowerCase();
+  const s = new Set<Quantity>();
+  if (/ground\s+snow|\bp\s?g\b/.test(l)) s.add("groundSnow");
+  if (/roof\s+snow|\bp\s?[fsm]\b|flat\s+roof|sloped\s+roof/.test(l)) s.add("roofSnow");
+  if (/\bsnow\b/.test(l) && !s.has("groundSnow") && !s.has("roofSnow")) { s.add("groundSnow"); s.add("roofSnow"); }
+  if (/frost/.test(l)) s.add("frost");
+  if (/\bwind\b|\bv\s*_?\s*(?:ult|asd)\b|\bvult\b|\bvasd\b|ultimate\s+design/.test(l)) s.add("wind");
+  if (/\bsoils?\b|\bbearing\b/.test(l)) s.add("soil");
+  if (/seismic|\bsdc\b|exposure|(?:risk|occupancy)\s+cat|weathering|termite|decay|winter\s+design|ice\s+barrier|flood|\blive\s+load|\bdead\s+load/.test(l)) s.add("other");
+  return s;
+}
+const QUANTITY_OF: Partial<Record<LookupValue["criterion"], Quantity>> = {
+  groundSnowLoadPsf: "groundSnow", roofSnowLoadPsf: "roofSnow", frostDepthIn: "frost", windSpeedMph: "wind", soilBearingPsf: "soil",
+};
+
+/** The text's statements: its lines, joined across a line break that a wrapped sentence runs on
+ *  through (a PDF's "25 psf for sites at" / "elevations above 1,000 ft" is one statement). Each with
+ *  its offset in the text. */
+function statementsOf(text: string): Array<{ text: string; at: number }> {
+  const lines = text.split("\n");
+  const out: Array<{ text: string; at: number }> = [];
+  let at = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const start = at;
+    let j = i;
+    at += lines[i].length + 1;
+    while (j + 1 < lines.length && (RUNS_ON.test(lines[j]) || CONTINUES.test(lines[j + 1]))) { j++; at += lines[j].length + 1; }
+    out.push({ text: lines.slice(i, j + 1).join("\n"), at: start });
+    i = j;
+  }
+  return out;
+}
+
+/** A NEXT LABEL right before a number ("19 psf Roof Snow Load = 20 psf"): words that name a design
+ *  quantity, closed by "=" or ":", and not words that condition on the site ("for elevations:"). */
+const LABEL_BEFORE_NUMBER = /[A-Za-z][A-Za-z ()\/.'-]*\s*[=:]\s*$/;
+function nextLabelAt(between: string): number {
+  const m = LABEL_BEFORE_NUMBER.exec(between);
+  return m && quantitiesNamed(m[0]).size && !BAND_WORDS.test(m[0]) ? m.index : -1;
+}
+
+/**
+ * THE TEXT'S CLAUSES, EACH WITH THE QUANTITIES IT NAMES (#333). A statement is cut at ";" / "|"
+ * and at a next label; a clause names every quantity its words name, and a clause naming none ("…; 25 psf for elevations above 4,500 ft") belongs to the labelled clause
+ * before it on the same statement. A clause on a statement of its own with no label (a heading, "Above
+ * 4,000 ft: 40 psf", "Site-specific above 4,000 ft") names nothing.
+ */
+function labelledClauses(text: string): Array<{ text: string; named: Set<Quantity> }> {
+  const out: Array<{ text: string; named: Set<Quantity> }> = [];
+  for (const st of statementsOf(text)) {
+    let carried = new Set<Quantity>();
+    for (const piece of st.text.split(/[;|]/)) {
+      const nums = numbersIn(piece);
+      const cuts = [0];
+      for (let i = 0; i + 1 < nums.length; i++) {
+        const k = nextLabelAt(piece.slice(nums[i].end, nums[i + 1].at));
+        if (k >= 0) cuts.push(nums[i].end + k);
+      }
+      cuts.push(piece.length);
+      for (let c = 0; c + 1 < cuts.length; c++) {
+        const t = piece.slice(cuts[c], cuts[c + 1]);
+        // Named from its WHOLE text: "Roof Snow Load: 20 psf (ground snow 40 psf above 4,000 ft)"
+        // names ground snow too. Only a clause naming nothing carries the label before it.
+        const named = quantitiesNamed(t);
+        if (named.size) carried = named;
+        out.push({ text: t, named: named.size ? named : carried });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * IS THIS QUANTITY BANDED IN THE TEXT? (#333) A band word (an elevation, "site-specific", a zone, an
+ * area, an altitude, "and higher", "up to", "<"/">") counts against a value unless the clause that
+ * carries it names ANOTHER quantity and not this one (a bare "snow" names both snow loads): a roof
+ * snow banded by elevation on the next line leaves the ground snow line alone, while a band of the
+ * same quantity, an unlabelled band ("Above 4,000 ft: 40 psf"), a heading ("Below 4,000 ft
+ * elevation") or a site-specific note keeps the value site-specific, on whatever line it sits.
+ */
+function bandedIn(text: string, criterion: LookupValue["criterion"]): boolean {
+  const mine = QUANTITY_OF[criterion];
+  return labelledClauses(text).some((c) => BAND_WORDS.test(c.text) && (!c.named.size || (mine !== undefined && c.named.has(mine))));
+}
+
+/**
+ * THE NUMBER'S OWN CLAUSE (#333): the stretch of the quote that holds it, from the last line break /
+ * ";" / "|" before it to the next one after it (or to the next label), joined across a line break
+ * that a wrapped sentence runs on through. A site condition in it always makes the number
+ * site-specific; one elsewhere does unless it belongs to another quantity (bandedIn).
+ */
+function clauseOf(q: string, at: number, end: number): string {
+  const st = statementsOf(q).filter((x) => x.at <= at).pop() ?? { text: q, at: 0 };
+  const head = st.text.slice(0, at - st.at);
+  let tail = st.text.slice(end - st.at);
+  const stop = tail.search(/[;|]/);
+  if (stop >= 0) tail = tail.slice(0, stop);
+  const next = /\d/.exec(tail);
+  if (next) {
+    const k = nextLabelAt(tail.slice(0, next.index));
+    if (k >= 0) tail = tail.slice(0, k);
+  }
+  return st.text.slice(Math.max(head.lastIndexOf(";"), head.lastIndexOf("|")) + 1, end - st.at) + tail;
+}
+
+/** A page's own line that binds a number: "<label> = <number> <unit>" or "<label>: <number> <unit>",
+ *  the label starting the line. */
+const BINDING_LINE = /^([A-Za-z][^=:\n]{1,80}?)\s*[=:]\s*(\d[\d,]*(?:\.\d+)?)\s*[A-Za-z"'°]/;
+/** The reasons a number is in its quote but tied to no label of its own. */
+const BIND_FAILURE = /^quote does not bind the value to /;
+const pageKeyOf = (u: string): string => { try { const x = new URL(u); return `${x.hostname.toLowerCase()}${x.pathname.replace(/\/$/, "")}${x.search}`; } catch { return ""; } };
+
+/**
+ * A NUMERIC VALUE AGAINST ITS QUOTE: the number is in the quote with a unit the field holds, not in
+ * a range or list, not conditioned on the site in its own clause, and bound to its own label. Returns
+ * why it fails ("" when it holds) and, for ground snow, which quantity the label names.
+ */
+function checkNumberInQuote(key: string, criterion: LookupValue["criterion"], quote: string, value: number | string): { why: string; qualifier?: LookupValue["qualifier"] } {
+  let why = "";
+  let qualifier: LookupValue["qualifier"];
+  // Soil bearing is published with a thousands separator ("1,500 psf"): read as one number,
+  // not a "1, 500" list. Only there — a comma between two loads is a list.
+  const q = criterion === "soilBearingPsf" ? quote.replace(/(\d),(?=\d{3}(?!\d))/g, "$1") : quote;
+  const nums = numbersIn(q);
+  // EVERY NUMBER IS READ WITH ITS UNIT (#561): "2.5 feet" of frost is 30 in, "1.44 kPa" of snow
+  // is 30 psf, and "30 inches" of snow is a depth, never a load. A number matches the answer
+  // as published or once converted to the field's unit; a unit the field cannot hold drops it.
+  const measured = nums.map((x, i) => ({ ...x, i, ...publishedMeasure(criterion, q, nums, i) }));
+  const hits = measured.filter((x) => x.norm !== null && (x.n === value || x.norm === value));
+  const misfit = measured.find((x) => x.norm === null && x.n === value);
+  // The hits that may bind: not inside a range or list, and not conditioned on the site.
+  const banded = bandedIn(q, criterion);
+  const usable = banded ? [] : hits.filter((h) => !inRangeOrList(q, h.at, h.end) && !BAND_WORDS.test(clauseOf(q, h.at, h.end)));
+  if (!hits.length && misfit) why = `the value is published in ${misfit.unit}, not a unit this field holds`;
+  else if (!hits.length) why = "quote does not contain the value";
+  else if (hits.every((h) => inRangeOrList(q, h.at, h.end))) why = "value sits in a range or list";
+  // A site condition counts in the number's OWN clause, and anywhere else in the quote unless it is
+  // labelled for another quantity (#333): a quote that runs on into the next line's banded ROOF snow
+  // does not make this line's ground snow site-specific; a ground snow band on any line does.
+  else if (!usable.length) why = "quote makes the value site-specific";
+  else if (criterion === "frostDepthIn") {
+    const bound = usable.some((h) => {
+      const l = labelOf(q, nums, h.i);
+      return /frost/i.test(l.before) || /^\s*(?:in(?:ch(?:es)?)?\.?|")?\s*\(?\s*frost/i.test(l.after);
+    });
+    if (!bound) why = "quote does not bind the value to frost depth";
+  } else if (criterion === "roofSnowLoadPsf") {
+    // A ROOF SNOW label (roof snow / pf / pm) right before the number — never a bare "roof"
+    // (roof live / dead load), never a sloped ps, never a ground snow number re-labelled.
+    const bound = usable.some((h) => {
+      const l = labelOf(q, nums, h.i);
+      return snowClass(l) === "roof" && /roof\s+snow|\bp\s?[fm]\b/i.test(l.before)
+        && !/\blive\b|\bdead\b|\bsloped\b|\btotal\b|\bp\s?s\b/i.test(l.before);
+    });
+    if (!bound) why = "quote does not bind the value to roof snow";
+  } else if (criterion === "soilBearingPsf") {
+    const bound = usable.some((h) => /soil|bearing/i.test(labelOf(q, nums, h.i).before));
+    if (!bound) why = "quote does not bind the value to soil bearing";
+  } else if (criterion === "windSpeedMph") {
+    const classes = usable.map((h) => windClass(labelOf(q, nums, h.i)));
+    const speeds = nums.filter((x) => /^\s*mph\b/i.test(q.slice(x.end, x.end + 6)));
+    if (classes.includes("ult")) { /* bound to Vult / ultimate / wind */ }
+    else if (classes.includes("asd")) why = "quote labels the speed ASD/nominal";
+    else if (speeds.length > 1) why = "quote carries several speeds and none is labelled Vult";
+    else if (/\b(?:v\s*_?\s*asd|vasd|asd|nominal|allowable\s+stress)\b/i.test(q)) why = "quote labels the speed ASD/nominal";
+  } else {
+    const classes = usable.map((h) => snowClass(labelOf(q, nums, h.i)));
+    // Under the pg(asd) key only a number labelled pg(asd) counts; under the Pg key a number
+    // labelled pg(asd) is re-qualified (kept apart), never stored as the strength Pg.
+    if (key === "groundSnowLoadAsdPsf") {
+      if (classes.includes("pg_asd")) qualifier = "pg_asd";
+      else why = "the value is not the one labelled pg(asd)";
+    } else if (classes.includes("pg")) qualifier = "pg";
+    else if (classes.includes("pg_asd")) qualifier = "pg_asd";
+    else if (classes.includes("roof")) why = "the value is labelled roof snow, not ground snow";
+    else why = "quote does not bind the value to ground snow";
+  }
+  return { why, ...(qualifier ? { qualifier } : {}) };
+}
+
+/** A line with the digits of its label masked ("Ground Snow Load (ASCE 7-22) | 19 psf" -> its
+ *  label's "7-22" is not a number of the line). The label runs to the first "=", ":", "|" or tab. */
+function maskLabelDigits(line: string): string {
+  const k = line.search(/[=:|\t]/);
+  return k > 0 ? `${line.slice(0, k).replace(/\d/g, "#")}${line.slice(k)}` : line;
+}
+
+/**
+ * THE PAGE'S OWN BINDING LINE (#333). A table-shaped quote (a header row, then a value row) puts no
+ * label between the previous number and this one, so it binds nothing. The page THIS process read
+ * may still print the value on a line of its own — "Ground Snow Load = 19 psf". That line, verbatim
+ * from the page's bytes (never assembled from a label and a number), becomes the quote.
+ *
+ * FAIL-CLOSED: the line binds only when the page, as a whole, publishes ONE value for the quantity.
+ *   - The line holds exactly one number after its label (its label's own digits masked), whatever
+ *     unit a second number carries ("25 psf, Zone B 40"), and passes the quote checks itself.
+ *   - The rest of the page carries no band for the quantity (bandedIn, the quote path's own test, so
+ *     any unlabelled band word anywhere blocks).
+ *   - No other line carries a different number for the quantity: one in its unit, or a unitless one
+ *     on a line naming the quantity or a band word — unless that line names only other quantities.
+ *   - Lines that bind (a repeat of the same value) agree on the quantity (pg / pg(asd)).
+ * A line over 240 characters, or one that runs on into its neighbour, is not a single line's
+ * binding. Null when there is none.
+ */
+function bindingLineOnPage(key: string, criterion: LookupValue["criterion"], value: number | string, page: string): { line: string; qualifier?: LookupValue["qualifier"] } | null {
+  const mine = QUANTITY_OF[criterion];
+  const lines = page.split("\n").map((l) => l.trim());
+  const binds: Array<{ i: number; line: string; qualifier?: LookupValue["qualifier"] }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const m = BINDING_LINE.exec(line);
+    if (!m || line.length > 240) continue;
+    // A line that runs on from the one before or into the one after is not a binding of its own: a
+    // wrapped "Ground Snow Load = 25 psf for sites at" / "elevations above 1,000 ft" is one clause.
+    if ((i > 0 && RUNS_ON.test(lines[i - 1])) || CONTINUES.test(line) || RUNS_ON.test(line) || CONTINUES.test(lines[i + 1] ?? "")) continue;
+    const masked = maskLabelDigits(line);
+    // ONE VALUE PER LINE: a second number after the label, in any unit or none, is another value.
+    if (numbersIn(masked.slice(m[1].length)).length !== 1) continue;
+    const own = checkNumberInQuote(key, criterion, masked, value);
+    if (!own.why) binds.push({ i, line, ...(own.qualifier ? { qualifier: own.qualifier } : {}) });
+  }
+  if (!binds.length || binds.some((x) => (x.qualifier ?? "") !== (binds[0].qualifier ?? ""))) return null;
+  const rest = lines.filter((_, j) => !binds.some((x) => x.i === j));
+  // A band for the quantity anywhere else on the page: no single value.
+  if (bandedIn(rest.join("\n"), criterion)) return null;
+  for (const raw of rest) {
+    const named = quantitiesNamed(raw);
+    if (named.size && (mine === undefined || !named.has(mine))) continue; // names only other quantities
+    const line = maskLabelDigits(raw);
+    const nums = numbersIn(line);
+    const anyNumber = (mine !== undefined && named.has(mine)) || BAND_WORDS.test(line);
+    for (let j = 0; j < nums.length; j++) {
+      const u = publishedMeasure(criterion, line, nums, j);
+      if (u.norm === null || (u.unit === "" && !anyNumber)) continue;
+      if (nums[j].n !== value && u.norm !== value) return null;
+    }
+  }
+  return binds[0];
+}
 
 /**
  * Parse the lookup's JSON into values the profile may store. A value survives only when it is
@@ -1232,6 +1522,10 @@ export function parseDesignCriteriaLookup(
   truncated = false,
   /** The jurisdiction looked up — its own .org site is an official source; with null, no .org is. */
   jurisdiction: { ahj: string; state: string } | null = null,
+  /** Pages THIS process read (url + text), never the model's answer. A value its quote does not bind
+   *  is kept only when the page it cites prints a binding line for it, and that line, verbatim,
+   *  becomes its quote (#333). Without one (the web-lookup path) such a value stays dropped. */
+  retrievedPages: ReadonlyArray<{ url: string; text: string }> = [],
 ): DesignCriteriaResearchResult {
   const values: DesignCriteriaResearchResult["values"] = [];
   const dropped: string[] = [];
@@ -1241,7 +1535,7 @@ export function parseDesignCriteriaLookup(
       if (!v || typeof v !== "object") continue;
       const criterion: LookupValue["criterion"] = key === "groundSnowLoadAsdPsf" ? "groundSnowLoadPsf" : key;
       const sourceUrl = typeof v.sourceUrl === "string" ? v.sourceUrl.trim() : "";
-      const quote = typeof v.quote === "string" ? v.quote.trim() : "";
+      let quote = typeof v.quote === "string" ? v.quote.trim() : "";
       const isText = criterion === "windExposure" || criterion === "seismicDesignCategory" || criterion === "riskCategory"
         || criterion === "weathering" || criterion === "termite";
       // A risk category answered as "2" is Risk Category II.
@@ -1294,56 +1588,13 @@ export function parseDesignCriteriaLookup(
         if (!/termite/i.test(quote) || !quote.toLowerCase().replace(/\s+/g, " ").includes(String(value).toLowerCase())) why = "quote does not state the termite probability";
         else if (String(value).length > 120) why = "termite wording longer than the field";
       } else {
-        // Soil bearing is published with a thousands separator ("1,500 psf"): read as one number,
-        // not a "1, 500" list. Only there — a comma between two loads is a list.
-        const q = criterion === "soilBearingPsf" ? quote.replace(/(\d),(?=\d{3}(?!\d))/g, "$1") : quote;
-        const nums = numbersIn(q);
-        // EVERY NUMBER IS READ WITH ITS UNIT (#561): "2.5 feet" of frost is 30 in, "1.44 kPa" of snow
-        // is 30 psf, and "30 inches" of snow is a depth, never a load. A number matches the answer
-        // as published or once converted to the field's unit; a unit the field cannot hold drops it.
-        const measured = nums.map((x, i) => ({ ...x, i, ...publishedMeasure(criterion, q, nums, i) }));
-        const hits = measured.filter((x) => x.norm !== null && (x.n === value || x.norm === value));
-        const misfit = measured.find((x) => x.norm === null && x.n === value);
-        if (!hits.length && misfit) why = `the value is published in ${misfit.unit}, not a unit this field holds`;
-        else if (!hits.length) why = "quote does not contain the value";
-        else if (hits.every((h) => inRangeOrList(q, h.at, h.end))) why = "value sits in a range or list";
-        else if (SITE_CONDITIONAL.test(q)) why = "quote makes the value site-specific";
-        else if (criterion === "frostDepthIn") {
-          const bound = hits.filter((h) => !inRangeOrList(q, h.at, h.end)).some((h) => {
-            const l = labelOf(q, nums, h.i);
-            return /frost/i.test(l.before) || /^\s*(?:in(?:ch(?:es)?)?\.?|")?\s*\(?\s*frost/i.test(l.after);
-          });
-          if (!bound) why = "quote does not bind the value to frost depth";
-        } else if (criterion === "roofSnowLoadPsf") {
-          // A ROOF SNOW label (roof snow / pf / pm) right before the number — never a bare "roof"
-          // (roof live / dead load), never a sloped ps, never a ground snow number re-labelled.
-          const bound = hits.filter((h) => !inRangeOrList(q, h.at, h.end)).some((h) => {
-            const l = labelOf(q, nums, h.i);
-            return snowClass(l) === "roof" && /roof\s+snow|\bp\s?[fm]\b/i.test(l.before)
-              && !/\blive\b|\bdead\b|\bsloped\b|\btotal\b|\bp\s?s\b/i.test(l.before);
-          });
-          if (!bound) why = "quote does not bind the value to roof snow";
-        } else if (criterion === "soilBearingPsf") {
-          const bound = hits.filter((h) => !inRangeOrList(q, h.at, h.end)).some((h) => /soil|bearing/i.test(labelOf(q, nums, h.i).before));
-          if (!bound) why = "quote does not bind the value to soil bearing";
-        } else if (criterion === "windSpeedMph") {
-          const classes = hits.filter((h) => !inRangeOrList(q, h.at, h.end)).map((h) => windClass(labelOf(q, nums, h.i)));
-          const speeds = nums.filter((x) => /^\s*mph\b/i.test(q.slice(x.end, x.end + 6)));
-          if (classes.includes("ult")) { /* bound to Vult / ultimate / wind */ }
-          else if (classes.includes("asd")) why = "quote labels the speed ASD/nominal";
-          else if (speeds.length > 1) why = "quote carries several speeds and none is labelled Vult";
-          else if (/\b(?:v\s*_?\s*asd|vasd|asd|nominal|allowable\s+stress)\b/i.test(q)) why = "quote labels the speed ASD/nominal";
-        } else {
-          const classes = hits.filter((h) => !inRangeOrList(q, h.at, h.end)).map((h) => snowClass(labelOf(q, nums, h.i)));
-          // Under the pg(asd) key only a number labelled pg(asd) counts; under the Pg key a number
-          // labelled pg(asd) is re-qualified (kept apart), never stored as the strength Pg.
-          if (key === "groundSnowLoadAsdPsf") {
-            if (classes.includes("pg_asd")) qualifier = "pg_asd";
-            else why = "the value is not the one labelled pg(asd)";
-          } else if (classes.includes("pg")) qualifier = "pg";
-          else if (classes.includes("pg_asd")) qualifier = "pg_asd";
-          else if (classes.includes("roof")) why = "the value is labelled roof snow, not ground snow";
-          else why = "quote does not bind the value to ground snow";
+        ({ why, qualifier } = checkNumberInQuote(key, criterion, quote, value));
+        // NOT BOUND BY ITS QUOTE: the page it cites, as THIS process read it, may print its own
+        // binding line (#333). Never on the web-lookup path, which read no page.
+        if (BIND_FAILURE.test(why)) {
+          const page = retrievedPages.find((r) => pageKeyOf(r.url) !== "" && pageKeyOf(r.url) === pageKeyOf(sourceUrl));
+          const bound = page ? bindingLineOnPage(key, criterion, value, page.text) : null;
+          if (bound) { quote = bound.line; why = ""; qualifier = bound.qualifier; }
         }
       }
       // A staging / preview host is not the jurisdiction's published page (measured: a "prelive"
@@ -2038,12 +2289,14 @@ IDENTITY / SITE
 - meter: meter number/serial
 SYSTEM / EQUIPMENT
 - dcKw (number), acKw (number): system size kW DC / AC
-- interco: interconnection method (e.g. "Net Metering", "Load-side breaker", "Supply-side tap")
+- interco: interconnection method as the one-line draws it (e.g. "Load-side breaker", "Supply-side tap", "Line-side tap", "Feeder tap"). Say "Feeder tap" for a tap on feeder conductors; a tap is never "backfed breaker". "Supply side" and "line side" name ONE method: a sheet using both words is not a conflict
 - moduleMake, moduleModel, moduleWattage (number), moduleQty (number)
 - invMake, invModel, invQty (number) — for string inverters
-- invOutputW: string-inverter rated output CURRENT in amps (number; from datasheet/SLD)
+- invOutputA: string-inverter rated output CURRENT in AMPS per unit (number, e.g. 32; from datasheet/SLD). Never the watt or kW rating.
+- invRatedPowerW: string-inverter rated (nameplate) AC output POWER in WATTS per unit (number, e.g. 7600 for a 7.6 kW inverter), as the datasheet or the SLD's inverter table prints it. Omit if not stated; never compute it from the amps.
 - pvMicroMake, pvMicroModel, pvMicroQty (number) — for MICROINVERTERS (e.g. Enphase, AP Systems). Use these instead of inv* when the system uses microinverters.
-- pvMicroOutputW: microinverter rated output CURRENT in amps per unit (number; from the micro datasheet)
+- pvMicroOutputA: microinverter rated output CURRENT in AMPS per unit (number, e.g. 1.21; from the micro datasheet). Never the watt or VA rating.
+- pvMicroRatedPowerW: microinverter rated continuous AC output POWER in WATTS (VA) per unit (number, e.g. 290), as its datasheet or the SLD prints it. Omit if not stated; never compute it from the amps.
 - moduleVoc (number, volts), moduleIsc (number, amps), moduleVocTempCoeff (number, %/°C, negative as printed, e.g. -0.27): the MODULE's open-circuit voltage, short-circuit current and Voc temperature coefficient, read from the module DATASHEET page of the plan set (when the SLD's module table disagrees with the datasheet, the DATASHEET wins and say so in notes — a table copied from an older set is common). Omit when no datasheet page states them.
 - pvMicroMaxDcInputV (number, volts): the microinverter's maximum DC input voltage from its datasheet. Omit if not stated.
 - modulesPerString (number): modules in series in the longest string (string inverters only; from the SLD string table). Omit for microinverters.
@@ -2073,7 +2326,7 @@ EXISTING SYSTEM (system ADDITIONS: the plan set shows an existing PV system rema
 ELECTRICAL (read from the SLD / one-line and load calc — critical for plan review)
 - busRating: main service panel (MSP) busbar rating in amps (e.g. "200A")
 - mainBreaker: main breaker / main service rating in amps (e.g. "200A")
-- pvBreaker: PV backfeed breaker / OCPD size in amps (e.g. "40A")
+- pvBreaker: the PV OUTPUT OVERCURRENT DEVICE in amps (e.g. "40A"). Which device depends on interco: on a LOAD-SIDE connection it is the backfed PV breaker in the panel ("(N) 30A/2P PV BREAKER" -> "30A"); on a SUPPLY-SIDE (line-side) tap or a FEEDER tap there is no backfed breaker, and it is the FUSE rating in the PV disconnect ("60A FUSIBLE DISCONNECT W/ (2) 40A FUSES" -> "40A", never the 60A switch rating). A fuse rating printed in the tap's disconnect is STATED, not inferred. A BRANCH breaker inside a combiner (e.g. a micro combiner's 20A branch breakers) is NEVER the PV breaker. Omit when the sheets print neither.
 - acDiscReq: AC/manual disconnect — "yes/required/provided/shown" if a lockable visible load-break disconnect is shown, else note the exception
 - acDiscQty: how many AC disconnects the equipment schedule lists (a number, e.g. "1", "2")
 - acDiscAmps: the AC disconnect's amp rating from the equipment schedule (e.g. "60A")
@@ -2343,8 +2596,12 @@ Return ONLY JSON, no prose: {"pages":[{"page":<n>,"rotate":<the D of the upright
       // Say WHAT came back. Without a sample of the response there is no way to tell a
       // truncation from a refusal from an upstream error, and the operator is left with an
       // unactionable "could not parse". Redacted and capped — this text can contain
-      // project data.
-      const sample = String(raw || "").trim().slice(0, 200).replace(/\b\d[\d-]{6,}\b/g, "[redacted]") || "(empty response)";
+      // project data. RULE 2 (#622): the intake answer is never logged, so the sample keeps no id at
+      // all — every printed id under a label (the shared predicate, letters and dashes included) and
+      // then EVERY run of 5+ digits, separators ignored (an answer is JSON: "meter": {"value": …}
+      // carries no label the predicate reads, and a grouped "44 512 340" is one run). Redacted before
+      // the cap, so a cap cannot cut an id the rules would have matched whole.
+      const sample = redactDigitRuns(redactPrintedSecretIds(String(raw || "").trim().slice(0, 2000))).slice(0, 200) || "(empty response)";
       throw new LlmUnreadableResponseError(`${parseFailNote} The model's response could not be read as JSON — the document was NOT parsed. Response began: ${sample}`, null);
     }
 
@@ -2406,6 +2663,8 @@ You are shown one or more labeled images:
 Return ONLY JSON: {"fields":{"<id>":{"value":<string|number>,"confidence":<0..1>,"evidence":{"source":"utility_bill|meter_photo","sheet":"<region/label>","excerpt":"<verbatim text read>"}}}, "lowConfidenceFields":[...], "uncertainties":[{"field":"<id>","kind":"unreadable|guessed|inferred|conflicting|unconfirmed","reason":"<one short sentence>"}], "notes":"..."}
 Every lowConfidenceFields entry gets an "uncertainties" row saying WHY (a smudged digit, a value inferred from branding, two documents disagreeing).
 
+THE LABELS COME FROM UPLOAD BOXES AND CAN BE WRONG (a bill dropped in the meter box, and the reverse). Add to the JSON an "imageKinds" array with one entry per image, in the order shown: {"index": <1 for the first image, 2 for the second, ...>, "shows": "utility_bill" | "meter_photo" | "neither"} — what the image ACTUALLY shows whatever its label says: a utility bill / statement page, a photograph of the electric meter itself, or neither. When a label is wrong, still extract the fields from what the image shows, and cite the evidence "source" by what it shows.
+
 Include an "evidence" object for every field (where on the document you read it + a short verbatim excerpt) so a human can verify it.
 
 Field ids (omit if not present):
@@ -2442,16 +2701,22 @@ CRITICAL accuracy rules:
         messages: [{ role: "user", content }],
       }),
     );
-    return finalizeExtraction(
-      this.normalizeExtraction(this.textOf(msg), "Could not parse vision response."),
+    const raw = this.textOf(msg);
+    const extraction = finalizeExtraction(
+      this.normalizeExtraction(raw, "Could not parse vision response."),
       [...new Set(input.images.map((i) => (i.kind === "plan_page" ? "plan_set" : i.kind) as ParserFieldEvidence["source"]))],
     );
+    // What each image SHOWS, as the read saw it (the label is only the upload box it came from).
+    const imageKinds = imageKindsFromResponse(raw, input.images.length);
+    return imageKinds.length ? { ...extraction, imageKinds } : extraction;
   }
 
   /** The project object a caller hands in is a source of known secrets too: the payload scan matches
-   *  its account/meter in the correction text even outside a job's context. */
+   *  its account/meter in the correction text even outside a job's context — and (#622) every id the
+   *  project's text or the correction itself prints under a label, so the same id quoted again later
+   *  in the letter without its label is found too. */
   classifyCorrection(input: { correctionText: string; project?: ProjectRecord }): Promise<{ bucket: CorrectionBucket; confidence: number; notes: string }> {
-    return withModelSecrets(projectKnownSecrets(input.project), () => this.classifyCorrectionScoped(input));
+    return withModelSecrets(correctionModelSecrets(input), () => this.classifyCorrectionScoped(input));
   }
 
   private async classifyCorrectionScoped(input: { correctionText: string; project?: ProjectRecord }): Promise<{ bucket: CorrectionBucket; confidence: number; notes: string }> {
@@ -2502,7 +2767,7 @@ Return JSON: {"bucket": "<bucket>", "confidence": 0.0-1.0, "notes": "<brief reas
   }
 
   draftResponse(input: { correctionText: string; project?: ProjectRecord }): Promise<{ draft: string; confidence: number }> {
-    return withModelSecrets(projectKnownSecrets(input.project), () => this.draftResponseScoped(input));
+    return withModelSecrets(correctionModelSecrets(input), () => this.draftResponseScoped(input));
   }
 
   private async draftResponseScoped(input: { correctionText: string; project?: ProjectRecord }): Promise<{ draft: string; confidence: number }> {
@@ -2809,7 +3074,9 @@ Rules:
       parsed = issuerPageOnly(parsed, input.issuerPage);
       grounded = true;
     }
-    const out = parseDesignCriteriaLookup(parsed, grounded, truncated, { ahj: input.ahj, state: input.state });
+    // The AHJ's own page, as the issuer-site probe read it, is the one page this process holds: a
+    // value cited to it that its quote does not bind may bind by its own line there (#333).
+    const out = parseDesignCriteriaLookup(parsed, grounded, truncated, { ahj: input.ahj, state: input.state }, input.issuerPage?.text ? [input.issuerPage] : []);
     return fetches ? { ...out, notes: `${out.notes} Pages read: ${fetches}.`.trim() } : out;
   }
 

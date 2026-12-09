@@ -34,7 +34,7 @@ const { saveProjectDocument } = await import("./backend/src/projectDocuments");
 const db = await openDatabase();
 const llm = createLLMProvider();
 
-// The plan set is the PDF named like the folder ("Casey Testcase - Happy Valley, OR.pdf").
+// The plan set is the PDF named like the folder ("Jane Example - Anytown, OR.pdf").
 // Fall back to the largest PDF, which is the plan set in every sampled folder.
 function pickPlanSet(dir: string): string | null {
   const pdfs = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith(".pdf"))

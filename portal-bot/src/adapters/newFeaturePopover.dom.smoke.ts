@@ -98,7 +98,7 @@ const navigate: RecipeStep = {
   note: "navigate to application: New Pacific Power Customer Generation",
 } as RecipeStep;
 // BOUND, NOT FROZEN. This step exists only as proof that the step AFTER the popover ran, but
-// it used to carry "Randal" as an unbound literal under the label "Name" — which is the shape
+// it used to carry "Morgan" as an unbound literal under the label "Name" — which is the shape
 // of the cross-project leak recipeAdapter's looksLikeProjectData guard refuses: a recipe is
 // SHARED, so a person's name frozen into one replays onto every later customer. The guard was
 // widened to cover a bare "Name" (the label PowerClerk, PGE and Ameren all print beside their
@@ -106,10 +106,10 @@ const navigate: RecipeStep = {
 // blanked and this fixture stopped proving what it names. Binding it is what a real recorded
 // contact step carries anyway.
 const fillName: RecipeStep = {
-  action: "fill", phase: "fill", selector: { css: "#first" }, value: "Randal",
+  action: "fill", phase: "fill", selector: { css: "#first" }, value: "Morgan",
   field: "homeownerFirstName", note: "Name",
 } as RecipeStep;
-const NAME_VALUES = { homeownerFirstName: "Randal" };
+const NAME_VALUES = { homeownerFirstName: "Morgan" };
 
 const browser = await chromium.launch();
 const context = await browser.newContext();
@@ -139,7 +139,7 @@ check("the click landed on the FIRST attempt — no failure/reload cycle", () =>
 });
 check("the run actually progressed to the next page", () => {
   assert.equal(reached, true, "never left the home page");
-  assert.equal(nameValue, "Randal", `the next step did not run; got ${JSON.stringify(nameValue)}`);
+  assert.equal(nameValue, "Morgan", `the next step did not run; got ${JSON.stringify(nameValue)}`);
 });
 
 // CASE 2 — OVER-FIRING GUARD. No popover at all: the extra overlay pass must be invisible
@@ -156,7 +156,7 @@ const nameValue2 = await clean.locator("#first").inputValue().catch(() => "");
 check("a page with no overlay is unaffected", () => {
   assert.equal(r2.ok, true, `a clean page was broken: ${String(r2.message ?? "").slice(0, 240)}`);
   assert.equal(reached2, true);
-  assert.equal(nameValue2, "Randal", `got ${JSON.stringify(nameValue2)}`);
+  assert.equal(nameValue2, "Morgan", `got ${JSON.stringify(nameValue2)}`);
   assert.equal(loads, 1, `a clean page needed ${loads} loads — the extra pass caused a retry`);
 });
 

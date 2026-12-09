@@ -68,6 +68,7 @@
 
 import { createHash } from "node:crypto";
 import type { VerifiedInfoPage } from "./types";
+import { readsAsJobAddress } from "./addressMatch";
 import {
   INFO_PAGE_IDENTITY_VERSION,
   classifySubmissionText,
@@ -187,6 +188,13 @@ export interface InfoPageShape {
    *  not protect — a secret-like name or a digit-run value (infoPageHiddenSecretNames). Never a value.
    *  Missing (a digest from before this field) refuses. */
   hiddenSecretLike: string[];
+  /** #279 (the AUTOMATIC pass only — a person's verification does not read it): where the request the
+   *  forward control sends reads as committing something — the control's name or value, a hidden
+   *  input's name, or a hidden input's READABLE value worded submit / finalize / send / file / sign /
+   *  pay / certify / complete / confirm / accept / agree (infoPageRequestCommitWords). Names and the
+   *  matched word only, never a value. Missing (a digest from before this field) refuses the
+   *  automatic pass. */
+  requestCommitWords?: string[];
 }
 
 export interface InfoPageComponents {
@@ -318,6 +326,84 @@ export function infoPageHiddenSecretNames(m: InfoPageIdentityMaterial): string[]
 }
 
 /**
+ * #279 — DOES THE REQUEST ITSELF READ AS COMMITTING SOMETHING? (the automatic pass only; reviewer
+ * finding "request semantics".) A Spring WebFlow `_eventId_submit`, a `name=action value=submitApplication`
+ * submitter, a hidden `finalize=true` or `sendToCity=Y` all ride a plainly labelled Next. Read word by
+ * word (nameWords: camelCase, `_`, `$`, `-`, `.` split — so "profile" is never "file"):
+ *   - the forward control's NAME and VALUE;
+ *   - every hidden input's NAME (the control's form and the request body);
+ *   - every hidden input's value of at most 64 characters, read word by word whatever it looks like
+ *     ("finalizeAndSubmitApplication2" is read; a short random token can only rarely split into a
+ *     commit word, and then the page goes to a person — fail closed). A longer value is an opaque
+ *     blob (a view state) and is NOT read: it may carry server-held state, which is why the
+ *     automatic pass also refuses on any prior progress of the project (infoPageAutoPass.ts,
+ *     condition 5).
+ * Returns where and which word ("control name: submit"), never a value. Pure.
+ */
+const REQUEST_COMMIT_WORD = /^(?:lodge\w*|commit\w*|finish\w*|apply|applies|applied|issue|issues|issued|issuance|transmit\w*|process|processing|processed|deliver\w*|route|routes|routed|submit\w*|finali[sz]\w*|send|sends|sending|sendto|file|files|filed|filing|sign|signs|signed|signing|signature\w*|esign\w*|pay|pays|paid|paying|payment\w*|certif\w*|complete|completes|completed|completion|confirm\w*|accept\w*|agree\w*)$/;
+const requestCommitWordIn = (s: string): string => nameWords(s).find((w) => REQUEST_COMMIT_WORD.test(w)) ?? "";
+// An OPAQUE token is a long value in a base64 / base64url / hex alphabet only (a view state); a long
+// value with word separators ("ctl00$Main$btnSubmitApplication…") is read (round 3).
+const isOpaqueToken = (v: string): boolean => v.length > 64 && /^[A-Za-z0-9+/=_-]+$/.test(v);
+export function infoPageRequestCommitWords(m: InfoPageIdentityMaterial): string[] {
+  const out = new Set<string>();
+  const add = (where: string, s: string): void => { const w = requestCommitWordIn(s); if (w) out.add(`${where}: ${w}`); };
+  const control = m?.control ?? ({} as InfoPageIdentityMaterial["control"]);
+  add("the forward control's name", String(control.name ?? ""));
+  const cv = String(control.value ?? "").trim();
+  if (cv && !isOpaqueToken(cv)) add("the forward control's value", cv);
+  const hidden = new Set(Array.isArray(m?.facts?.hiddenNames) ? m.facts.hiddenNames.map(String) : []);
+  for (const n of hidden) add("a hidden input's name", n);
+  const readValue = (n: string, v: unknown): void => {
+    const val = String(v ?? "").trim();
+    if (!val || isOpaqueToken(val)) return;
+    add(`the value of hidden input "${String(n).slice(0, 40)}"`, val);
+  };
+  for (const f of Array.isArray(m?.structure?.forms) ? m.structure.forms : []) {
+    for (const [, type, name, v] of Array.isArray(f.elements) ? f.elements : []) {
+      if (v === null || v === undefined || String(type).toLowerCase() !== "hidden") continue;
+      add("a hidden input's name", String(name ?? ""));
+      readValue(String(name ?? ""), v);
+    }
+  }
+  for (const [n, v] of Array.isArray(m?.request?.body) ? m.request.body : []) {
+    if (n === control.name) continue;
+    if (hidden.has(n)) readValue(n, v);
+  }
+  return Array.from(out);
+}
+
+/**
+ * #279 — THE SWITCH KEY of an information page (round 3, item C): what the automatic pass's OFF
+ * SWITCH, its "never the same page twice on one run" rule and its ledger grouping are keyed on. The
+ * EXACT identity (identitySha256) hashes every hidden value, every request value and the page's
+ * whole text — an ASP.NET __VIEWSTATE, a CSRF token, a generated submitter name (a real permit
+ * wizard names its Next `t_n<13 digits>`) and the SIGNED-IN COMPANY'S NAME in the header — so it
+ * changes per load and per account, and an off switch keyed on it would not reach the next job. This
+ * key is the PLACE AND THE SHAPE only: the host, the path, the title, the headings, and the forms'
+ * shape by tag / type (method, media, action place, each element's tag and type). It leaves out
+ * the body text, every control label (the account toggle carries the company name), every control
+ * name and every hidden / request value, and masks every digit. Broad on purpose: a switch-off
+ * reaches every account's jobs on that page, and two information pages of one wizard that differ
+ * only by their prose are ONE page to "never twice" (the second goes to a person). The pass's own
+ * exact identity (identitySha256, text included) is still what the admitted request is checked
+ * against. Pure.
+ */
+export function infoPageSwitchKey(m: InfoPageIdentityMaterial): string {
+  const mask = (s: unknown): string => collapse(s).replace(/\d/g, "#").toLowerCase();
+  const place = (u: string): string => { try { const x = new URL(u); return `${x.host}${x.pathname}`.toLowerCase().replace(/^www\./, "").replace(/\d/g, "#"); } catch { return ""; } };
+  let host = "";
+  try { host = new URL(String(m.page.origin)).host.toLowerCase().replace(/^www\./, ""); } catch { host = ""; }
+  return sha256Hex(canon([
+    "switch-1",
+    host, mask(m.page.path),
+    mask(m.title),
+    m.structure.headings.map(([l, t]) => [String(l), mask(t)]),
+    m.structure.forms.map((f) => [String(f.method).toLowerCase(), String(f.enctype).toLowerCase(), place(f.action), f.elements.map(([t, ty]) => [String(t).toLowerCase(), String(ty).toLowerCase()])]),
+  ]));
+}
+
+/**
  * THE DIGEST: six component hashes and one identity hash over them, plus what is kept in clear
  * (origin, path, query KEYS, the control's tag/type/name/label, form field NAMES). Raw hidden
  * values, body values and the page text never leave this function.
@@ -365,6 +451,7 @@ export function digestInfoPageIdentity(m: InfoPageIdentityMaterial): InfoPageDig
     draftNotice: infoPageTextHasDraftNotice(m.text),
     amountDueNow: infoPageTextAsksAmountNow(m.text),
     hiddenSecretLike: infoPageHiddenSecretNames(m),
+    requestCommitWords: infoPageRequestCommitWords(m),
   };
   return {
     version: m.version,
@@ -487,9 +574,9 @@ export interface InfoPageRunState {
   signatureDone: boolean;
   writes: number;
   gapFills: number;
-  /** The backend says this project already made progress on this portal (critique [1]; round 2:
-   *  an earlier admitted pass, a learn that did not end held untouched, a run that reached review,
-   *  paused or was interrupted, a tracked number, a draft or a filing). */
+  /** The backend says this project's track on this portal is already FILED (#682, owner ruling
+   *  2026-12-07: a recorded submit, automation's final-submit click, a confirmation or record number,
+   *  an application waiting on payment). An earlier unfinished run is never this. */
   priorProgress: boolean;
   /** The project's own values (street, name, parcel, kW) — refused when on the page. */
   projectValues: string[];
@@ -532,10 +619,10 @@ export function infoPagePrefixOf(steps: ReadonlyArray<InfoPageRunStep>): InfoPag
   });
 }
 
-/** The refusal a run gets when the backend says this project already made progress on this portal
- *  (backend/src/infoPages.ts infoPagePriorProgress). Named so the learner can tell a page HELD AT A
- *  VERIFIED PAGE only because of it — a person may then allow the pass once more for the project. */
-export const INFO_PAGE_PRIOR_PROGRESS_REFUSAL = "this project already made progress on this portal (an earlier run passed a verified information page, may have entered data, reached review, paused, was interrupted, or recorded a number, a draft or a filing)";
+/** The refusal a run gets when the backend says this project's track on this portal is already FILED
+ *  (backend/src/infoPages.ts infoPagePriorProgress; #682: only a filing locks a job out, never an
+ *  earlier unfinished run). Named so the learner can tell a page HELD AT A VERIFIED PAGE because of it. */
+export const INFO_PAGE_PRIOR_PROGRESS_REFUSAL = "this project's track on this portal is already filed (a recorded submit, automation's final-submit click, a confirmation or record number, or an application waiting on payment) — a filed track is never passed or staged again";
 
 /** Run-state: every prior step is an entry click, a goto / wait, or an advance an earlier pass of
  *  this run admitted; every flag false. A LITERAL list under test: a new note prefix widens it. */
@@ -834,6 +921,10 @@ export interface InfoPageAfterClickReading {
    *  class or role names a header, nav, footer, menu, toolbar, search or lookup, search / feedback /
    *  sign-in boxes not counted (see portalSafety infoPageAfterClickInPage). */
   formFields: number;
+  /** pdx-address round 2 (proposal (b)): how many of those same forms hold an EMPTY, shown, enabled
+   *  REQUIRED LOOKUP OF THE MAIN FORM (portalSafety infoPageFormLookupInPage). Exactly 1 makes the page
+   *  a form even with fewer than INFO_PAGE_AFTER_CLICK_MIN_FIELDS empty plain fields. Absent = 0. */
+  lookupForms?: number;
   /** Visible iframe / frame / object / embed: what the reading cannot see into. */
   frames: number;
   /** Every visible button's label. */
@@ -857,7 +948,7 @@ export const INFO_PAGE_AFTER_CLICK_MIN_FIELDS = 2;
 
 /**
  * NUMBER-SHAPED TOKENS in a text, upper-cased, de-duplicated — what a confirmation, request,
- * receipt or reference number looks like WITHOUT a label (round 2: "Request 26-104233-000-00-PR",
+ * receipt or reference number looks like WITHOUT a label (round 2: "Request 26-067890-000-00-PR",
  * "Intake request #A-26-0042", "Your reference is SR-2026-104455" all passed
  * classifySubmissionText, whose record-number reading needs a "confirmation / record / application
  * … number" label). Deliberately broad, and only ever compared against the information page's own
@@ -993,14 +1084,36 @@ const AFTER_CLICK_ACK_WORDING: RegExp[] = [
   /\breceipt\b/gi,
   /\b(?:tracking|reference|ticket|case)\s*(?:number|no\.?|id|#|code)\b/gi,
 ];
-/** Every acknowledgement hit in a text, lower-cased with whitespace collapsed (the comparable form). */
+/**
+ * THE ONE RULE (pdx-address round 2, one question, one predicate): IS THE ACKNOWLEDGEMENT WORD AT
+ * `index` INSIDE A CONDITION OR A NEGATION? Then it is an instruction, not a report — "If the search
+ * does not successfully find the property, …", "unless it was received", "never submitted" (a live
+ * false stop, 2026-11-24; synthetic wording). Only the same clause counts: the text since the last sentence end, comma,
+ * semicolon or colon before the word — a condition word (if / unless / whether / in case) anywhere in
+ * it, or a negation (not / never / no / n't) at most two words before the word. Asked by BOTH
+ * acknowledgement readers (infoPageAfterClickAckWording, infoPageAfterAutoPassAckEvidence) so they
+ * can never disagree again. `text` is the whitespace-collapsed text the hit was found in.
+ */
+export function infoPageAckIsConditionOrNegation(text: string, index: number): boolean {
+  const clause = String(text ?? "").slice(0, Math.max(0, index)).split(/[.!?;:,]\s/).pop() ?? "";
+  // Conditions ("if", "unless") are NOT exempted (review round 2 of the address fix: an unpunctuated
+  // "…if plans change" heading swallowed a receipt's "Thank you"). Only a negation right before the
+  // word ("does not successfully", "never submitted", "haven't received") makes it an instruction.
+  return /\b(?:not|never|no)\s+(?:\S+\s+){0,2}$|n['’]t\s+(?:\S+\s+){0,2}$/i.test(clause);
+}
+
+/** Every acknowledgement hit in a text, lower-cased with whitespace collapsed (the comparable form).
+ *  A hit inside a condition or a negation is not one (infoPageAckIsConditionOrNegation). */
 export function infoPageAfterClickAckWording(text: string | null | undefined): string[] {
   // Invisible characters (zero-width, soft hyphen, bidi marks) never split a word apart.
   const t = String(text ?? "").replace(/[\u00AD\u200B-\u200F\u2060\uFEFF]/g, "").replace(/\s+/g, " ");
   const out = new Set<string>();
   for (const re of AFTER_CLICK_ACK_WORDING) {
     re.lastIndex = 0;
-    for (let m = re.exec(t); m; m = re.exec(t)) out.add(m[0].toLowerCase().replace(/’/g, "'"));
+    for (let m = re.exec(t); m; m = re.exec(t)) {
+      if (infoPageAckIsConditionOrNegation(t, m.index)) continue;
+      out.add(m[0].toLowerCase().replace(/’/g, "'"));
+    }
   }
   return Array.from(out);
 }
@@ -1019,7 +1132,8 @@ const isFilingWordedLabel = (l: string): boolean => isFinalSubmitControl(l) || i
  *     classifySubmissionText: what every submit outcome reads), and (round 3) no wording says
  *     something was sent or received (infoPageAfterClickSentWording — this door only);
  *   - ONE form offers at least INFO_PAGE_AFTER_CLICK_MIN_FIELDS empty plain fields outside the
- *     page's chrome (search / feedback / sign-in boxes never count);
+ *     page's chrome (search / feedback / sign-in boxes never count) — or (pdx-address round 2) exactly
+ *     ONE such form holds an empty required lookup of the main form (lookupForms === 1);
  *   - no frame, and no visible filing-, submit- or pay-worded control;
  *   - no number-shaped token that was not on the information page itself (infoPageNumberTokens) —
  *     and the information page's own tokens must have been kept (no baseline refuses).
@@ -1043,7 +1157,11 @@ export function infoPageAfterClickRefusals(r: InfoPageAfterClickReading | null |
   const ownAck = new Set(baseline && Array.isArray(baseline.ack) ? baseline.ack.map((x) => String(x).toLowerCase()) : []);
   const ack = infoPageAfterClickAckWording(r.text).filter((x) => !ownAck.has(x));
   if (ack.length) out.push(`the page after the click reads as an acknowledgement, not the next step ("${mask(ack[0])}")`);
-  if (!(typeof r.formFields === "number" && Number.isFinite(r.formFields) && r.formFields >= INFO_PAGE_AFTER_CLICK_MIN_FIELDS)) {
+  // pdx-address round 2 (proposal (b), approved by the owner): ONE form holding a required lookup of
+  // the main form (an empty address lookup the application asks for) is a form too, whatever its count
+  // of plain fields. Nothing else about this reading changes: every other refusal below still applies.
+  const lookupForm = r.lookupForms === 1;
+  if (!lookupForm && !(typeof r.formFields === "number" && Number.isFinite(r.formFields) && r.formFields >= INFO_PAGE_AFTER_CLICK_MIN_FIELDS)) {
     out.push(`the page after the click shows no application form (fewer than ${INFO_PAGE_AFTER_CLICK_MIN_FIELDS} empty plain fields in one form outside the page's header, navigation, footer and search; search, feedback and sign-in boxes do not count)`);
   }
   if (!(typeof r.frames === "number" && Number.isFinite(r.frames))) out.push("the page after the click was not read for frames");
@@ -1075,9 +1193,13 @@ const AFTER_CLICK_NO_FORM_REFUSAL = /^the page after the click shows no applicat
  * the verified page shown again. Anything else
  * (filed or error wording, something sent or received, a number that was not on the verified page, a
  * filing-, submit- or pay-worded control, the review / terminal reading, a frame, an unread page)
- * keeps today's incident: the verification is withdrawn. A page that answers true is NOT accepted
+ * keeps main's incident: the run stops behind the sticky lock and the person's verification is
+ * withdrawn (with its may-have-filed warning). A page that answers true is NOT accepted
  * either: nothing leaves it unless a person has verified it too (the backstop's NEXT INFORMATION
  * PAGE hold), so a person sees it, with its screenshot, before any run goes past it.
+ * Asked ONLY after a PERSON'S verified pass, and only when the page after shows no filed evidence:
+ * an automatic pass never leads to this state (its page after is judged by the automatic chain and
+ * its own acknowledgement rule), and an automatic pass never opens on such a page.
  */
 export function infoPageAfterClickIsNextInformationPage(refusals: ReadonlyArray<string>, r: Pick<InfoPageAfterClickReading, "text" | "controlLabels"> | null | undefined, baseline: InfoPageAfterClickBaseline | null | undefined): boolean {
   if (!Array.isArray(refusals) || !refusals.length) return false;
@@ -1091,6 +1213,75 @@ export function infoPageAfterClickIsNextInformationPage(refusals: ReadonlyArray<
   const after = norm(r?.text);
   if (!after || !baseline || typeof baseline.text !== "string" || !norm(baseline.text)) return false;
   return after !== norm(baseline.text);
+}
+
+/**
+ * #279, CONDITION 7 — DOES THE PAGE AFTER AN INFORMATION PAGE'S CLICK SHOW THAT SOMETHING WAS FILED?
+ * (owner ruling 2026-11-23.) Only FILED EVIDENCE, by the existing readers, nothing new:
+ *   - the shared confirmation reader says accepted (portalSafety classifySubmissionText: a
+ *     confirmation / record number or filed wording), or reads both filed and an error;
+ *   - the portal's own sent / received wording (infoPageAfterClickSentWording);
+ *   - a record number after a record word (infoPageLabeledCodes: "Request number 4471",
+ *     "Confirmation: KXQ-PLM-ZRT") that the information page itself did not carry.
+ * NOT filed evidence: a page with no form, acknowledgement vocabulary alone ("successfully", "thank
+ * you"), a bare unlabelled number (a date, a phone number), a review-reading page, a frame. After an
+ * AUTOMATIC pass such a page is simply ANOTHER PAGE: the proof-of-progress hold stays armed and its
+ * own forward click is judged afresh (the automatic pass's conditions 1-6) — unless it carries
+ * acknowledgement wording (infoPageAfterAutoPassAckEvidence). After a PERSON'S pass it is either
+ * another information page (infoPageAfterClickIsNextInformationPage: the pass waits for a person) or
+ * an incident all the same (the verification is withdrawn, as on main).
+ * Any hit stops the run, is audited, withdraws a person's verification and switches the automatic
+ * pass off for that page identity. An unread page is not judged here (the caller stops on it).
+ * Digits in quoted evidence are masked.
+ */
+export function infoPageAfterClickFiledEvidence(r: InfoPageAfterClickReading | null | undefined, baseline: InfoPageAfterClickBaseline | null | undefined): string[] {
+  if (!r || typeof r !== "object" || typeof r.text !== "string") return [];
+  const out: string[] = [];
+  const mask = (x: string | null): string => String(x ?? "").replace(/\d/g, "#").slice(0, 80);
+  const outcome = classifySubmissionText(r.text);
+  if (outcome.verdict === "accepted") out.push(`the page after the click reads as filed ("${mask(outcome.evidence)}")`);
+  else if (outcome.verdict === "unknown" && outcome.evidence) out.push(`the page after the click reads both as filed and as an error (${mask(outcome.evidence)})`);
+  const sent = infoPageAfterClickSentWording(r.text);
+  if (sent) out.push(`the page after the click says something was sent or received ("${mask(sent)}")`);
+  const before = new Set((baseline && Array.isArray(baseline.tokens) ? baseline.tokens : []).map((x) => String(x).toUpperCase()));
+  const fresh = infoPageLabeledCodes(r.text).filter((x) => !before.has(x));
+  if (fresh.length) out.push(`the page after the click shows a record number that was not on the information page ("${mask(fresh[0])}")`);
+  return out;
+}
+
+/**
+ * #279 ROUND 3 (F) — AFTER AN AUTOMATIC PASS ONLY: an ACKNOWLEDGEMENT alone on the page right after
+ * the click ("thank you", "successfully", "received", "submitted" — no number needed) counts as filed
+ * evidence for that automatic pass: an information page with nothing to send should never be followed
+ * by a page that thanks the applicant or says something was received. The run stops, the incident is
+ * audited and the page is switched off. Only wording the information page itself did NOT carry counts
+ * (baseline.ack). Asked only after an automatic pass (after a person's pass: infoPageAfterClickFiledEvidence,
+ * then #294's next-information reading; any other page after it is an incident all the same).
+ * #294's wider acknowledgement reading (infoPageAfterClickAckWording: "you will receive", "status:",
+ * "in review" …) is deliberately NOT counted here (review of #279, round 2): on an information page
+ * that is ordinary guidance ("You will receive an inspection notice after the permit is issued."), and
+ * counting it would stop #279's automatic chain of two empty information pages. Such a page is simply
+ * another page: its own forward click is judged afresh (conditions 1-6).
+ * Digits in quoted evidence are masked. Pure.
+ */
+const AUTO_PASS_ACK = /\bthank(?:s|\s+you)\b|\bsuccess(?:ful(?:ly)?)?\b|\breceived\b|\bsubmitted\b/gi;
+export function infoPageAfterAutoPassAckEvidence(r: InfoPageAfterClickReading | null | undefined, baseline: InfoPageAfterClickBaseline | null | undefined): string[] {
+  if (!r || typeof r !== "object" || typeof r.text !== "string") return [];
+  const strip = (t: string): string => String(t ?? "").replace(/[­​-‏⁠﻿]/g, "").replace(/\s+/g, " ");
+  const own = new Set(baseline && Array.isArray(baseline.ack) ? baseline.ack.map((x) => String(x).toLowerCase()) : []);
+  const hits = new Set<string>();
+  const text = strip(r.text);
+  for (const m of text.matchAll(AUTO_PASS_ACK)) {
+    const w = m[0].toLowerCase();
+    // NOT AN ACKNOWLEDGEMENT (live false stop, 2026-11-24): the word inside a CONDITION or a
+    // NEGATION is an instruction, not a report — the one rule both readers ask
+    // (infoPageAckIsConditionOrNegation).
+    if (infoPageAckIsConditionOrNegation(text, m.index ?? 0)) continue;
+    // The information page's own acknowledgement phrases (baseline.ack: "application was submitted",
+    // "successfully" …) — a word one of them carries is not new.
+    if (!own.has(w) && ![...own].some((a) => a.includes(w))) hits.add(w);
+  }
+  return hits.size ? [`the page after an automatically passed information page reads as an acknowledgement ("${Array.from(hits).slice(0, 3).join("\", \"")}") — counted as filed for an automatic pass`] : [];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1114,7 +1305,16 @@ export interface InfoPageProofStep {
   /** Every rendering of what the control holds (a select: its chosen option's text and value). */
   held?: string | ReadonlyArray<string>;
   chrome?: boolean;
+  /** pdx-address: the control is a REQUIRED LOOKUP OF THE PAGE'S MAIN FORM (portalSafety
+   *  infoPageFormLookupInPage: a lookup, outside every header / nav / footer / menu / toolbar
+   *  landmark or name, in a form that is no search / sign-in widget, labelled — never as a site
+   *  search — and required). Only `true` lifts the search / lookup chrome reading, and only then is
+   *  an address held judged by the address rule (readsAsJobAddress) instead of exact equality. */
+  formLookup?: boolean;
 }
+
+/** The bound fields whose value IS the project's site address (typeaheadMatch's SITE_ADDRESS_FIELDS). */
+const PROOF_ADDRESS_FIELDS = new Set(["street", "projectAddress"]);
 
 /** THE ONE NORMALIZER of a proof value (round 4): case, whitespace and punctuation dropped
  *  ("(503) 555-0199" = "5035550199"; "101 Solar Way" = "101 SOLAR WAY."), accents folded. Used for
@@ -1189,9 +1389,23 @@ export function infoPageProofStepRefusals(step: InfoPageProofStep | null | undef
   if (TRIVIAL_VALUE.test(value) || (value.match(/[A-Za-z0-9]/g) ?? []).length < 2) out.push("the value entered is empty or trivial");
   // ROUND 4 — THE VALUE THE CONTROL HOLDS, not the binding the planner claimed.
   const held = typeof step.held === "string" ? [step.held] : Array.isArray(step.held) ? (step.held as ReadonlyArray<unknown>).map((h) => String(h ?? "")) : null;
+  // pdx-address: a required lookup of the main form holding the job's ADDRESS — its selection reads
+  // as the portal's record ("12 ZZ TEST WAY, TESTVILLE 00001"), judged by the one address rule the
+  // pick itself used (shared addressMatch.readsAsJobAddress): a near miss (a directional, a unit,
+  // another city or ZIP) or another address is never the job's.
+  const lookupAddress = step.formLookup === true && own !== "" && PROOF_ADDRESS_FIELDS.has(field);
+  const site = lookupAddress
+    ? { street: String(jobValues![field] ?? ""), city: String(jobValues!.city ?? "") || undefined, zip: String(jobValues!.zip ?? "") || undefined }
+    : null;
+  const holdsOwn = (h: string): boolean => infoPageProofNorm(h) === own || (site !== null && readsAsJobAddress(h, site));
   if (!held) out.push("what the control holds after the fill was not read");
-  else if (own && !held.some((h) => infoPageProofNorm(h) === own)) out.push(`the control does not hold this job's own value for "${field.slice(0, 40)}" (it holds ${held.some((h) => h.trim()) ? "other text" : "nothing"}: the planner typed something else, or the page cleared or rewrote it)`);
-  if (step.chrome !== false) out.push(step.chrome === true
+  else if (own && !held.some(holdsOwn)) out.push(`the control does not hold this job's own value for "${field.slice(0, 40)}" (it holds ${held.some((h) => h.trim()) ? "other text" : "nothing"}: the planner typed something else, or the page cleared or rewrote it)`);
+  // pdx-address: a required lookup of the main form is read as chrome only for its search / lookup
+  // NAMES (a "…-lookup" wrapper, a placeholder that says "search"); formLookup is true
+  // only where no landmark, frame name, widget form or site-search label applies, so it lifts those
+  // names and nothing else.
+  if (step.chrome === true && step.formLookup === true) { /* a field of the form, not chrome */ }
+  else if (step.chrome !== false) out.push(step.chrome === true
     ? "the control sits in the page's header, navigation, footer, menu, toolbar, search or lookup — never form evidence, never the proof"
     : "whether the control sits in the page's chrome was not read");
   return out;

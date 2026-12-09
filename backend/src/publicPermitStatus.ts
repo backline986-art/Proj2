@@ -9,6 +9,13 @@
 // when setting up a permit_check_target — no manual platform selection required.
 //
 // SAFETY: read-only fetches only. Never submits, modifies, or pays.
+//
+// POLITE (hostThrottle.ts): every request here takes its host's turn — >= 10 s after the last request
+// to that host from ANY feature, inside the host's hourly budget — and its answer is judged: a 429, a
+// 503 with Retry-After or a Cloudflare 1015 / challenge page pauses the host for every feature, and a
+// paused host is sent nothing (the read comes back empty and the sweep words the pause on the card).
+
+import { HostPausedError, politeFetch } from "./hostThrottle";
 
 export type PortalPlatform =
   | "accela"
@@ -246,7 +253,7 @@ export async function searchAccelaRecordByNumber(
       if (!opts.allowUrl(at)) return { refused: `${at.slice(0, 200)} is not this filing's AHJ portal` };
       let res: Response;
       try {
-        res = await doFetch(at, {
+        res = await politeFetch(at, {
           method: form ? "POST" : "GET",
           redirect: "manual",
           signal: AbortSignal.timeout(15000),
@@ -256,8 +263,10 @@ export async function searchAccelaRecordByNumber(
             ...(form ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
           },
           ...(form ? { body: form.toString() } : {}),
-        });
+        }, { feature: "record-search", fetchImpl: doFetch });
       } catch (err) {
+        // A paused host was sent nothing: say so in the staff's words, not as a network failure.
+        if (err instanceof HostPausedError) return { refused: err.message };
         return { refused: `the portal did not answer (${err instanceof Error ? err.message.slice(0, 120) : String(err)})` };
       }
       keepCookies(res);
@@ -391,7 +400,7 @@ async function fetchEnerGovStatus(portalUrl: string, applicationNumbers: string[
     const apiBase = portalUrl.replace(/#.*$/, "").replace(/\/selfservice.*$/, "");
     const apiUrl = `${apiBase}/api/permit/search?permitNumber=${encodeURIComponent(num)}&pageNumber=1&pageSize=5`;
     try {
-      const res = await fetch(apiUrl, { signal: AbortSignal.timeout(10000) });
+      const res = await politeFetch(apiUrl, { signal: AbortSignal.timeout(10000) }, { feature: "status-read" });
       if (res.ok) {
         const json = await res.json().catch(() => null);
         if (json) return JSON.stringify(json).slice(0, 3000);
@@ -424,10 +433,10 @@ async function fetchSolarAppStatus(portalUrl: string, applicationNumbers: string
 // ---------------------------------------------------------------------------
 export async function fetchHtml(url: string): Promise<string | null> {
   try {
-    const res = await fetch(url, {
+    const res = await politeFetch(url, {
       signal: AbortSignal.timeout(12000),
       headers: { "User-Agent": "Mozilla/5.0 (compatible; permit-status-bot/1.0)" },
-    });
+    }, { feature: "status-read" });
     if (!res.ok) return null;
     return await res.text();
   } catch {
@@ -439,14 +448,30 @@ export async function fetchHtml(url: string): Promise<string | null> {
  *  reader (portalFeeReadings.ts) needs the page's Fees section, which sits far from the status
  *  and which the status extractor's first-match selectors never reach. Read-only GET. */
 export async function fetchRecordPageText(url: string): Promise<string | null> {
+  const page = await fetchRecordPage(url);
+  return page ? page.text : null;
+}
+
+/** The record page's text AND its links, from one GET (#590: the fee reader follows the page's
+ *  own Payments link; it never builds one). */
+export async function fetchRecordPage(url: string): Promise<RecordPage | null> {
   const html = await fetchHtml(url);
-  if (html == null) return null;
+  return html == null ? null : recordPageFromHtml(html);
+}
+
+export interface RecordPage { text: string; links: Array<{ text: string; href: string }> }
+
+export async function recordPageFromHtml(html: string): Promise<RecordPage | null> {
   try {
     const { load } = await import("cheerio");
     const $ = load(html);
     $("script, style, noscript, iframe, svg").remove();
+    const links: RecordPage["links"] = [];
+    $("a[href]").each((_, el) => {
+      if (links.length < 400) links.push({ text: $(el).text().replace(/\s+/g, " ").trim().slice(0, 80), href: String($(el).attr("href") ?? "") });
+    });
     const text = $("body").text().replace(/[ \t\r]+/g, " ").replace(/\n\s*(?:\n\s*)+/g, "\n").trim();
-    return text ? text.slice(0, 60000) : null;
+    return text ? { text: text.slice(0, 60000), links } : null;
   } catch {
     return null;
   }

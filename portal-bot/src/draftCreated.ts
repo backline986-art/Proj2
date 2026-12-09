@@ -172,106 +172,15 @@ export function chooseDraftForm(rows: ProjectFormRow[], nextForm: string): Draft
 
 export type SiteDraftFind =
   | { found: true; entry: LedgerEntry; why: string }
-  | { found: false; ambiguous: boolean; why: string };
+  | { found: false; ambiguous: boolean; why: string; filed?: boolean; filedNumber?: string;
+      /** With filed: the row's status is one Keelix does not know (#684 review) — the same stop as a
+       *  filed row (nothing started, nothing recorded), worded for a person to check the portal. */
+      statusUnknown?: boolean };
 
-// Exported (#575) so the typeahead matcher reads a street with the same vocabulary.
-export const DIRECTIONAL = /^(?:n|s|e|w|ne|nw|se|sw|north|south|east|west|northeast|northwest|southeast|southwest)$/;
-export const SUFFIXES: Readonly<Record<string, string>> = {
-  st: "st", street: "st", ave: "ave", av: "ave", avenue: "ave", rd: "rd", road: "rd", dr: "dr", drive: "dr", ln: "ln", lane: "ln",
-  ct: "ct", court: "ct", cir: "cir", circle: "cir", blvd: "blvd", boulevard: "blvd", way: "way", pl: "pl", place: "pl", ter: "ter",
-  terrace: "ter", trl: "trl", trail: "trl", pkwy: "pkwy", parkway: "pkwy", hwy: "hwy", highway: "hwy", loop: "loop", sq: "sq",
-  square: "sq", aly: "aly", alley: "aly", cv: "cv", cove: "cv", pt: "pt", point: "pt", run: "run", row: "row", walk: "walk", path: "path",
-};
-// Exported (#236) so addressParse reads a unit designator and a state code with the same vocabulary.
-export const UNIT_WORD = /^(?:unit|apt|apartment|ste|suite|bldg|building|lot|space|spc|trlr|rm|room|fl|floor|no|num|number)$/;
-export const STATE =/^(?:al|ak|az|ar|ca|co|ct|de|fl|ga|hi|id|il|in|ia|ks|ky|la|me|md|ma|mi|mn|ms|mo|mt|ne|nv|nh|nj|nm|ny|nc|nd|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|vt|va|wa|wv|wi|wy|dc)$/;
-const ZIP = /^\d{5}$/;
-const zip5 = (s: string): string => { const m = String(s || "").match(/\b(\d{5})(?:-\d{4})?\b/); return m ? m[1] : ""; };
-
-/** The parts of a site a list row can be held against. "1234 N Example St Unit B, Lynden, WA 98264"
- *  → house "1234", words ["example"], suffix "st", unit "b", city "lynden", zip "98264". Ordinals
- *  are street words ("1st" ≠ "3rd"); directionals are not (the row may abbreviate them); the suffix
- *  is kept apart, canonical, and compared only when both sides carry one. The street line is the
- *  first comma segment of the address, so a suffix-less street ("1234 Broadway, Lynden, WA 98264")
- *  never absorbs its city, state and ZIP into the words; without a comma, the words stop at a
- *  state code, a ZIP, a unit word or the given city. A unit is read after a unit word or a "#";
- *  a single letter right after the suffix ("1234 Main St B") counts only on the project's own
- *  address (`strict` off): on a list row a bare letter or number after the street is an initial,
- *  a date, a size or a fee column, not a unit. `after` is what the row says past the street line. */
-export interface SiteKey {
-  house: string; words: string[]; suffix: string; unit: string; city: string; zip: string; after: string[];
-  /** #575 — the street's directionals, canonical ("n", "sw"), in the order written: those inside the
-   *  street line, and one right after its suffix ("Main St NW"), read without being consumed (`after`
-   *  and the unit stay what they were). rowFit never reads it — a draft row may abbreviate them — but
-   *  a typeahead's address suggestion (typeaheadMatch) is never picked when its directional is not
-   *  the project's ("123 S Example Dr" for "123 W Example Dr"). */
-  dirs: string[];
-}
-export const DIRECTION_CANON: Readonly<Record<string, string>> = { north: "n", south: "s", east: "e", west: "w", northeast: "ne", northwest: "nw", southeast: "se", southwest: "sw" };
-export function siteKey(site: { street?: string; city?: string; zip?: string }, strict = false): SiteKey | null {
-  const raw = String(site.street ?? "");
-  const city = formKey(String(site.city ?? "")).split(" ")[0] || "";
-  const line = raw.includes(",") ? raw.slice(0, raw.indexOf(",")) : raw;
-  const toks = formKey(line.replace(/#/g, " unit ")).split(" ").filter(Boolean);
-  const houseAt = toks.findIndex((w) => /^\d+[a-z]?$/.test(w));
-  if (houseAt < 0) return null;
-  const words: string[] = []; let suffix = ""; let unit = ""; let i = houseAt + 1;
-  const dirs: string[] = [];
-  for (; i < toks.length; i++) {
-    const w = toks[i];
-    if (UNIT_WORD.test(w)) { unit = toks[i + 1] ?? ""; i += 2; break; }
-    if (ZIP.test(w) || STATE.test(w) || (city && w === city)) break;
-    if (SUFFIXES[w] && words.length) {
-      suffix = SUFFIXES[w]; i += 1;
-      const n = toks[i] ?? "";
-      if (UNIT_WORD.test(n)) { unit = toks[i + 1] ?? ""; i += 2; }
-      else if (!strict && /^[a-z]$/.test(n) && !DIRECTIONAL.test(n)) { unit = n; i += 1; }
-      else if (DIRECTIONAL.test(n)) dirs.push(DIRECTION_CANON[n] ?? n);
-      break;
-    }
-    if (DIRECTIONAL.test(w)) { dirs.push(DIRECTION_CANON[w] ?? w); continue; }
-    words.push(w);
-  }
-  const after = toks.slice(i).concat(formKey(raw.slice(line.length)).split(" ").filter(Boolean));
-  // A unit named after the city or ZIP ("… Lynden 98264 Unit B", "…, Apt 4"): still this site's unit.
-  if (!unit) { const k = after.findIndex((w) => UNIT_WORD.test(w)); if (k >= 0) unit = after[k + 1] ?? ""; }
-  const zip = zip5(String(site.zip ?? "")) || zip5(after.join(" ")) || "";
-  const cityOut = city || (after.find((w) => /^[a-z]{3,}$/.test(w) && !STATE.test(w)) ?? "");
-  return words.length ? { house: toks[houseAt], words, suffix, unit, city: cityOut, zip, after, dirs } : null;
-}
-
-/** Words a list row carries after an address that are never a city: statuses, actions, programs. */
-const ROW_NOISE = /^(?:application|applications|draft|unsubmitted|submitted|complete|completed|started|select|edit|view|open|continue|begin|delete|resume|withdraw|interconnection|net|metering|nem|solar|pv|residential|commercial|program|status|modified|created|updated|last|date|customer|account|acct|meter|id|no|num|number|total|kw|kwh|the|and|for|of)$/;
-const NOT_A_ZIP_AFTER = /^(?:account|acct|customer|meter|id|no|num|number|unit|apt|suite|ste|lot|space|spc|bldg|rm|fl)$/;
-
-export type RowFit = "confirmed" | "unconfirmed" | "ambiguous" | "other";
-/** How a list row fits the project's site. "other": a different house (a street word missing, a
- *  suffix or ZIP that disagrees, both sides naming different units). "confirmed": the same street
- *  line and the row names the project's city or ZIP. "unconfirmed": the same street line and the
- *  row names no city or ZIP. "ambiguous": the same street line but only one side names a unit, or
- *  the row names a city word that is not the project's — it may or may not be this site, so it is
- *  never claimed and always shown to a person.
- *  Only the address part of the row (from the house number on) is read: the record number's own
- *  digits ("NEM-90017") and the columns before it are not a ZIP or a unit. */
-export function rowFit(row: string, key: SiteKey): { fit: RowFit; why: string } {
-  const r = formKey(String(row || "").replace(/#/g, " unit "));
-  const has = (t: string, s = r) => new RegExp(`(^| )${t}( |$)`).test(s);
-  if (!has(key.house) || !key.words.every((w) => has(w))) return { fit: "other", why: "another street" };
-  const addressPart = r.slice(r.search(new RegExp(`(^| )${key.house}( |$)`))).trim();
-  const rowKey = siteKey({ street: addressPart, city: key.city }, true);
-  if (!rowKey || !key.words.every((w) => rowKey.words.includes(w))) return { fit: "other", why: "another street" };
-  if (key.suffix && rowKey.suffix && key.suffix !== rowKey.suffix) return { fit: "other", why: `the row's street is a ${rowKey.suffix}, not a ${key.suffix}` };
-  const toks = addressPart.split(" ");
-  const zips = toks.filter((w, k) => k > 0 && ZIP.test(w) && w !== rowKey.unit && !NOT_A_ZIP_AFTER.test(toks[k - 1]));
-  if (key.zip && zips.length && !zips.includes(key.zip)) return { fit: "other", why: `the row's ZIP ${zips[0]} is not ${key.zip}` };
-  if (key.unit && rowKey.unit && key.unit !== rowKey.unit) return { fit: "other", why: `the row is unit ${rowKey.unit}, not ${key.unit}` };
-  if (Boolean(key.unit) !== Boolean(rowKey.unit)) return { fit: "ambiguous", why: key.unit ? `the project is unit ${key.unit} and the row names no unit` : `the row names unit ${rowKey.unit} and the project names none` };
-  if (key.zip && zips.includes(key.zip)) return { fit: "confirmed", why: `the row carries ZIP ${key.zip}` };
-  if (key.city && has(key.city, addressPart)) return { fit: "confirmed", why: `the row names ${key.city}` };
-  const cityLike = rowKey.after.find((w) => /^[a-z]{3,}$/.test(w) && !STATE.test(w) && !DIRECTIONAL.test(w) && !ROW_NOISE.test(w) && !SUFFIXES[w] && !UNIT_WORD.test(w));
-  if (key.city && cityLike) return { fit: "ambiguous", why: `the row says "${cityLike}" after the street, not ${key.city}` };
-  return { fit: "unconfirmed", why: "the row names no city or ZIP" };
-}
+// THE STREET VOCABULARY AND THE SITE KEY live in shared/src/addressMatch.ts (pdx-address: the proof of
+// progress reads an address with the same rule); re-exported here so every importer is unchanged.
+export { DIRECTIONAL, SUFFIXES, UNIT_WORD, STATE, DIRECTION_CANON, siteKey, rowFit, type SiteKey, type RowFit } from "../../shared/src/addressMatch";
+import { siteKey, rowFit } from "../../shared/src/addressMatch";
 
 export interface SiteToMatch {
   applicationNumber?: string;
@@ -281,14 +190,87 @@ export interface SiteToMatch {
   /** Another project of this client has the same house number and street words (the backend
    *  knows): a row that names no city or ZIP can then be either house, and is never claimed. */
   siblingAtSameStreet?: boolean;
+  /** THIS PROJECT'S OWN DRAFTS THIS RUN WILL NOT CONTINUE (#682, owner ruling 2026-12-07): the old
+   *  ones a new application replaced, and the recorded one this run falls back from. Never FOUND as
+   *  the draft to open — but each one's row is READ first: one that reads filed stops the run
+   *  (filed), and each still counts as a record on its street line (a second application there). */
+  excludeNumbers?: string[];
 }
 
 /** A listed record's own status words, when it carries any that are not a draft's ("Not Submitted"
  *  is a draft's). */
-const FILED_STATUS = /(?<!\bnot\s)(?<!\bnot\s\s)\b(?:submitted|under\s+review|in\s+review|approved|accepted|received|completed?|withdrawn|cancell?ed|closed|rejected|denied|issued|active)\b/i;
+const FILED_STATUS = /(?<!\bnot\s)(?<!\bnot\s\s)\b(?:submitted|under\s+review|in\s+review|utility\s+review|permission\s+to\s+operate|pending\s+interconnection\s+approval|approved|accepted|received|completed?|withdrawn|cancell?ed|closed|rejected|denied|issued|active)\b/i;
+
+/** Words of a record that WAS filed (#682, #683): the known filed words, and the clearly
+ *  post-submission wording utilities show ("Under Utility Review", "Permission to Operate",
+ *  "Pending Interconnection Approval", "Approved"). A closed word (withdrawn / cancelled / rejected /
+ *  denied / closed) is not one of them: alone, the record was closed, not filed. */
+// "not submitted", "not yet submitted" are a draft's; "cancelled after submitted" is a closed record's
+// (#684 review: both used to read filed).
+const FILED_ONLY = /(?<!\bnot\s)(?<!\bnot\s\s)(?<!\bnot\syet\s)(?<!\bafter\s)(?<!\bafter\sbeing\s)\b(?:submitted|under\s+review|in\s+review|utility\s+review|permission\s+to\s+operate|pending\s+interconnection\s+approval|approved|accepted|received|completed?|issued|active)\b/i;
+
+/** A record's own text (a list row, a record page) POSITIVELY reads as FILED (#682, #683): it is not
+ *  an unsubmitted draft and it carries a filed word. Closed-only wording, or nothing read, is never
+ *  filed. (Whether unknown wording may start a new application is readOwnDraftRow's answer.) */
+export function readsAsFiled(text: string | null | undefined): boolean {
+  const row = squash(String(text ?? ""));
+  return !readsAsUnsubmittedDraft(row) && FILED_ONLY.test(row);
+}
+
+/** Unsubmitted wording beyond PowerClerk's own DRAFT_STATUS: "Not (yet) Submitted", "Unsubmitted". */
+const NOT_SUBMITTED = /\bnot\s+(?:yet\s+)?submitted\b|\bunsubmitted\b/i;
+/** A bare "Draft" status cell — counted only when no other status word sits beside it ("Draft
+ *  Agreement Sent" is not an unsubmitted draft). */
+const BARE_DRAFT = /\bdraft\b/gi;
+/** A record that was closed without (or after) filing. */
+const CLOSED_WORD = /\b(?:withdrawn|cancell?ed|closed|rejected|denied)\b/i;
+/** Words a portal's STATUS uses (#684 review): any of them on a row that reads neither unsubmitted,
+ *  closed nor filed is a status Keelix does not know. A row with none of them (an id, a name, an
+ *  address, a date) carries no status at all. */
+const STATUS_WORD = /\b(?:review(?:ed|ing)?|pending|progress|processing|processed|queued?|screen(?:ing|ed)|paid|payment|fees?|invoiced?|sign(?:ed|ature|ing)?|agreement|sent|scheduled|inspect(?:ion|ed)|granted|pto|hold|awaiting|waiting|open|opened|started|incomplete|assigned|approval|stud(?:y|ies)|engineering|technical|interconnect(?:ed|ion)?|energi[sz]ed|operational|installed|construction|verif(?:y|ied|ication)|required|requested|returned|resubmit(?:ted)?|corrections?|deficien(?:t|cy)|revisions?|utility|submittal|filed|lodged|registered|complete)\b/i;
+
+/** WHAT THE PROJECT'S OWN EARLIER DRAFT'S LIST ROW SAYS (#682, #684 review) — the one predicate both
+ *  doors use (the learner's look and the replay's pre-check, via findSiteDraft). A run starts a new
+ *  application over it only on "unsubmitted" (a draft word), "closed" (withdrawn / cancelled /
+ *  rejected / denied / closed, no filed word) or "blank" (no status words at all). "filed" stops as
+ *  before; "unknown" (status wording Keelix does not know: "Pending Review", "Paid", "In Queue")
+ *  stops too, named, for a person — an unknown status is never read as "not filed". */
+export type OwnDraftRowReading = "unsubmitted" | "closed" | "filed" | "blank" | "unknown";
+export function readOwnDraftRow(text: string | null | undefined): OwnDraftRowReading {
+  const row = squash(String(text ?? ""));
+  if (!row) return "blank";
+  if (readsAsUnsubmittedDraft(row)) return "unsubmitted";
+  if (readsAsFiled(row)) return "filed";
+  if (NOT_SUBMITTED.test(row)) return "unsubmitted";
+  if (CLOSED_WORD.test(row)) return "closed";
+  const hasDraft = /\bdraft\b/i.test(row);
+  const statusWords = STATUS_WORD.test(row.replace(BARE_DRAFT, " "));
+  if (hasDraft && !statusWords) return "unsubmitted";
+  return statusWords ? "unknown" : "blank";
+}
 
 export function findSiteDraft(entries: LedgerEntry[], site: SiteToMatch): SiteDraftFind {
-  const list = Array.isArray(entries) ? entries : [];
+  const idOf = (e: LedgerEntry | null | undefined) => String(e?.id || "").trim().toUpperCase();
+  const excluded = new Set((Array.isArray(site.excludeNumbers) ? site.excludeNumbers : []).map((n) => String(n ?? "").trim().toUpperCase()).filter(Boolean));
+  const all = Array.isArray(entries) ? entries : [];
+  // THE PROJECT'S OWN DRAFTS THIS RUN WILL NOT CONTINUE ARE READ BEFORE THEY ARE SET ASIDE (#682
+  // review). A recorded draft a person finished and submitted by hand on the portal is a filing for
+  // this house: a new application would file it twice, so the run stops, named — whichever door
+  // (the learner's look, or the replay's pre-check) is reading the list.
+  for (const e of all) {
+    const id = idOf(e);
+    if (!id || !excluded.has(id)) continue;
+    const row = String(e.row || "");
+    const reading = readOwnDraftRow(row);
+    if (reading === "filed") {
+      return { found: false, ambiguous: false, filed: true, filedNumber: String(e.id || "").trim(), why: `this project's own draft ${id} reads as filed on the portal (its row says "${squash(row).slice(0, 120)}")` };
+    }
+    // #684 review: a status Keelix does not know is never "not filed" — the same stop, named for a person.
+    if (reading === "unknown") {
+      return { found: false, ambiguous: false, filed: true, statusUnknown: true, filedNumber: String(e.id || "").trim(), why: `this project's own draft ${id} is listed with a status Keelix does not know (its row says "${squash(row).slice(0, 120)}")` };
+    }
+  }
+  const list = all.filter((e) => !excluded.has(idOf(e)));
   const number = String(site.applicationNumber ?? "").trim().toUpperCase();
   if (number) {
     const hits = list.filter((e) => String(e.id || "").trim().toUpperCase() === number);
@@ -296,7 +278,10 @@ export function findSiteDraft(entries: LedgerEntry[], site: SiteToMatch): SiteDr
       const row = String(hits[0].row || "");
       // A recorded draft whose row now carries a filed status was completed by hand: nothing to continue.
       if (!readsAsUnsubmittedDraft(row) && FILED_STATUS.test(row)) {
-        return { found: false, ambiguous: false, why: `the recorded draft ${number} no longer reads as an unsubmitted draft (its row says "${squash(row).slice(0, 120)}")` };
+        // #682: a row that reads withdrawn / cancelled / rejected / denied (and not filed) is a closed
+        // draft, not a filing — the run starts a new application. Anything else that reads filed stops.
+        const filed = readsAsFiled(row);
+        return { found: false, ambiguous: false, ...(filed ? { filed: true, filedNumber: String(hits[0].id || "").trim() } : {}), why: `the recorded draft ${number} no longer reads as an unsubmitted draft (its row says "${squash(row).slice(0, 120)}")` };
       }
       return { found: true, entry: hits[0], why: `the recorded draft ${number} is listed` };
     }
@@ -308,9 +293,11 @@ export function findSiteDraft(entries: LedgerEntry[], site: SiteToMatch): SiteDr
   // Every row on this street line (house number and street words), whatever its status or city: a
   // second record there, filed or not, is the portal's own proof that the line holds more than one
   // application, and a draft whose row names no city or ZIP could then be either one.
-  const fitted = list.map((e) => ({ e, ...rowFit(e.row || "", key) }));
+  // The project's own set-aside drafts are counted here too (#682 review): never a draft to open,
+  // but still the portal's proof that this line holds another application.
+  const fitted = all.map((e) => ({ e, ...rowFit(e.row || "", key) }));
   const onLine = fitted.filter((x) => x.why !== "another street");
-  const drafts = onLine.filter((x) => x.fit !== "other" && readsAsUnsubmittedDraft(x.e.row));
+  const drafts = onLine.filter((x) => !excluded.has(idOf(x.e)) && x.fit !== "other" && readsAsUnsubmittedDraft(x.e.row));
   if (!drafts.length) return { found: false, ambiguous: false, why: "no unsubmitted draft is listed for this street address" };
   if (drafts.length > 1) return { found: false, ambiguous: true, why: `${drafts.length} unsubmitted drafts are listed for this street address (${drafts.map((x) => where(x.e)).join(", ")}) — a person opens the right one` };
   const one = drafts[0];

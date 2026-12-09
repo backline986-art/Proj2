@@ -134,7 +134,11 @@ import {
   infoPagePrefixOf, infoPageProjectValueRefusals, infoPageRequestRefusals, isMatchClassRefusal, opensInfoPageCandidateWatch,
   type InfoPageAfterClickBaseline, type InfoPageAfterClickReading, type InfoPageDigest, type InfoPageExpectedRequest, type InfoPageIdentityMaterial, type InfoPageIdentityReading,
   type InfoPageObservedRequest, type InfoPagePrefixStep, type InfoPageRunState,
+  infoPageAfterClickFiledEvidence, infoPageAfterAutoPassAckEvidence, infoPageBackstopRefusals, infoPageRunStateRefusals, infoPageSwitchKey,
 } from "../../shared/src/infoPagePass";
+import {
+  infoPageAutoPassId, infoPageAutoPassRefusalLines, infoPageAutoPassRefusals, isInfoPageAutoPassId, type InfoPageNavReading,
+} from "../../shared/src/infoPageAutoPass";
 import type { VerifiedInfoPage } from "../../shared/src/types";
 import { dialogsLeftToPerson, leaveDialogsToPerson, readUnlessDialog } from "./personDialogs";
 
@@ -145,9 +149,72 @@ export type BackstopRule = "filing-url" | "dismisser-window" | "enter-window" | 
  *  and writes the use in one transaction (backend infoPages.reserveInfoPagePassUse). Returns the
  *  refusals; empty = reserved. A refusal, a throw, or no reservation at all holds the request exactly
  *  as on main. */
-export type InfoPageReserve = (entryId: string, where: string) => ReadonlyArray<string> | Promise<ReadonlyArray<string>>;
+export type InfoPageReserve = (entryId: string, where: string, meta?: InfoPageReserveMeta) => ReadonlyArray<string> | Promise<ReadonlyArray<string>>;
+/** What the backstop read of a PERSON'S verified page at its admission, carried with the reservation
+ *  (#279 x #294, B2): the page's SWITCH KEY (infoPageSwitchKey — the automatic pass's off-switch
+ *  key), so a wait or a withdrawal of that pass also holds / switches off the automatic pass for the
+ *  same page. Evidence for a hold only, never authority. */
+export interface InfoPageReserveMeta { switchKey?: string }
 /** The refusal when the run has no way to reserve a use (fail closed: held as on main). */
 export const INFO_PAGE_NO_RESERVATION = "a use of this verified page cannot be reserved on this run (no reservation given)";
+/** #279 x #294: the automatic pass's refusal on the page a person's verified page led to. */
+export const INFO_PAGE_AUTO_NOT_ON_NEXT_INFO = "the page a person's verified information page led to: only a person's verification of this page passes it, never the automatic pass";
+
+/** #279 — one AUTOMATIC pass, as handed to the backend at the admission (hashes and names only). */
+export interface InfoPageAutoPassRecord {
+  /** "auto:" + the page's SWITCH KEY (infoPageSwitchKey). */
+  passId: string;
+  /** The page's SWITCH KEY (place + shape, no body text, no labels, no names, no values): what the
+   *  off switch, "never twice" and the ledger grouping are keyed on. */
+  identitySha256: string;
+  /** The page's EXACT identity at this load, text included (what the admitted request was checked
+   *  against). */
+  exactSha256: string;
+  origin: string;
+  path: string;
+  controlLabel: string;
+  /** origin + path the admitted request went to. */
+  where: string;
+}
+
+/** #279 — what a caller hands openInfoPagePass so an information page with NOTHING TO SEND may be
+ *  passed with no person (shared/src/infoPageAutoPass.ts — the one predicate; conditions 1-6 and the
+ *  cap are read by the backstop itself, fresh, at the click). Absent = no automatic pass, ever. */
+export interface InfoPageAutoOptions {
+  /** Domains recorded PERSON-VERIFIED as the authority's own (condition 6). */
+  verifiedAuthorityHosts: ReadonlyArray<string>;
+  /** Condition 6: the address(es) this learn entered the authority's portal on (its portal URL). */
+  entryUrls: ReadonlyArray<string>;
+  /** Page SWITCH KEYS whose automatic pass is switched off (also asked server-side at
+   *  `reserve`). */
+  switchedOff: ReadonlyArray<string>;
+  /** Condition 8, PER JOB: automatic passes earlier attempts of this job already made (a headed retry
+   *  carries them — it never gets a fresh allowance). Not a finite number = refused. */
+  priorInARow: number;
+  /** …and the SWITCH KEYS of the pages they passed (never passed twice in one job). Not an array = refused. */
+  priorPassed: ReadonlyArray<string>;
+  /** Condition 5, read by the backend FOR THE AUTOMATIC PASS ONLY (round 3, D + B): this project's
+   *  prior progress on this portal WITHOUT a person's "allow once more", and the SHARED SESSION
+   *  (another project of the same client that got past the entry on the same portal host in the last
+   *  24 hours without a recorded filing). Every reason refuses; not an array = refused. */
+  priorProgress: ReadonlyArray<string>;
+  /** Asked (and awaited) at the admission: the backend checks the off switch again and records the
+   *  pass. Returns the refusals; empty = recorded. A refusal, a throw or a malformed answer holds
+   *  the request exactly as before. */
+  reserve: (p: InfoPageAutoPassRecord) => ReadonlyArray<string> | Promise<ReadonlyArray<string>>;
+}
+
+/** #279 — what the page after an information page's click read as:
+ *  "form"   positive evidence of an unfiled application form (as before: the proof hold is armed);
+ *  "filed"  FILED EVIDENCE (infoPageAfterClickFiledEvidence) — the run stops, the incident is
+ *           audited, a person's verification is withdrawn / the automatic pass is switched off;
+ *  "other"  simply another page (no form, no filed evidence): after an AUTOMATIC pass nothing is
+ *           switched off, the proof hold stays armed and that page's own forward click is judged
+ *           afresh; after a PERSON'S pass it is #294's next-information page (`nextInfoPage`: the pass
+ *           waits for a person) or, otherwise, a stop the learner reports as an incident (withdrawn);
+ *  "unread" the page could not be read: the run stops (sticky lock) and the learner reports an
+ *           incident (fail closed). */
+export type InfoPageAfterClickOutcome = "form" | "filed" | "other" | "unread";
 
 /** What openInfoPagePass answered (#344). `candidateWatch`: no verified page matched, and nothing
  *  else refused but (#366) at most the project's history on this portal — the backstop watches this
@@ -165,6 +232,12 @@ export interface InfoPagePassOpen {
    *  run): which one. The learner reports it when only the project's prior progress refused (round
    *  2: a person may allow the pass once more for that project). Never authority for anything. */
   heldVerifiedEntryId?: string;
+  /** #279: conditions 1-6 and the cap all held, so the page is passed (or needs no pass) with no
+   *  person. With `opened`: the slot is the automatic one. Without: the backstop would not have
+   *  held this page's forward request anyway (nothing opened, nothing recorded). */
+  automatic?: boolean;
+  /** #279: an automatic pass was asked for and refused — each failed condition, for a person. */
+  autoRefusals?: string[];
 }
 
 /** An unverified information page, captured when the watch opened — BEFORE the click (#344,
@@ -349,7 +422,7 @@ export interface FilingBackstop {
    *  other refusal opens nothing. Opening closes any earlier slot or watch. Round 5: the slot's
    *  request is let through only after `reserve` (awaited at that admission) reserved the use; with
    *  no `reserve` nothing opens. */
-  openInfoPagePass(page: unknown, control: unknown, opts: { entries: ReadonlyArray<VerifiedInfoPage>; run: InfoPageRunState; reserve?: InfoPageReserve }): Promise<InfoPagePassOpen>;
+  openInfoPagePass(page: unknown, control: unknown, opts: { entries: ReadonlyArray<VerifiedInfoPage>; run: InfoPageRunState; reserve?: InfoPageReserve; auto?: InfoPageAutoOptions }): Promise<InfoPagePassOpen>;
   /** Close the info-page slot and watch now (the caller's click is over). */
   closeInfoPagePass(): void;
   /** AFTER A VERIFIED INFORMATION PAGE'S CLICK (proposal §4): read the page it led to (main frame)
@@ -359,7 +432,7 @@ export interface FilingBackstop {
    *  page did not carry), twice, 1.2 s apart. Any refusal arms the sticky
    *  review lock (nothing more posts from here) and is the run's incident: it stops, the backend
    *  withdraws the pass, nothing is recorded as filed. */
-  checkInfoPageAfterClick(page?: unknown): Promise<{ ok: boolean; refusals: string[]; nextInfoPage?: boolean; text?: string }>;
+  checkInfoPageAfterClick(page?: unknown): Promise<{ ok: boolean; refusals: string[]; outcome?: InfoPageAfterClickOutcome; filed?: string[]; nextInfoPage?: boolean; text?: string }>;
   /** PROOF OF PROGRESS (round 3): the learner recorded a fill / select / check bound to this job's
    *  own data on the page a verified click led to (infoPagePass.infoPageProofStepRefusals). Lifts the
    *  hold checkInfoPageAfterClick armed — only while the run is still on that page's document (state
@@ -372,7 +445,7 @@ export interface FilingBackstop {
   takeInfoPageCandidate(): InfoPageCandidateTake | null;
   /** Each request the info-page slot admitted: exempted = it passed 4(b) only because of the
    *  pass (false: 4(b) would not have held it anyway). */
-  readonly infoPageAdmissions: Array<{ entryId: string; where: string; exempted: boolean }>;
+  readonly infoPageAdmissions: Array<{ entryId: string; where: string; exempted: boolean; automatic?: boolean }>;
   /** Each request that took the info-page slot and did NOT match (origin + path, why). */
   readonly infoPageRefusedRequests: Array<{ where: string; refusals: string[] }>;
   /** Let go: from its first line on, the handler lets every request that arrives through unjudged
@@ -687,6 +760,24 @@ async function readInfoPageIdentity(page: any, control: any): Promise<InfoPageId
   })();
   let timer: ReturnType<typeof setTimeout> | null = null;
   const timeout = new Promise<InfoPageIdentityReading>((r) => { timer = setTimeout(() => r({ ok: false, why: "the identity read timed out" }), INFO_PAGE_IDENTITY_TIMEOUT_MS); });
+  try { return await Promise.race([read, timeout]); } finally { if (timer) clearTimeout(timer); }
+}
+
+/** #279 — the forward control's own form, read fresh for the automatic pass (condition 4). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function readInfoPageNav(page: any, control: any): Promise<InfoPageNavReading> {
+  const read = (async (): Promise<InfoPageNavReading> => {
+    if (!page || typeof page.mainFrame !== "function" || !control || typeof control.evaluate !== "function") return { ok: false, why: "the control cannot be read" };
+    await page.mainFrame().evaluate(PORTAL_SAFETY_IN_PAGE_SOURCE).catch(() => null);
+    const r = await control.evaluate((el: unknown, g: string) => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const ps = (globalThis as any)[g];
+      return ps && typeof ps.infoPageNavControlsInPage === "function" ? ps.infoPageNavControlsInPage(el) : { ok: false, why: "the page has no form reader" };
+    }, PORTAL_SAFETY_GLOBAL, { timeout: INFO_PAGE_IDENTITY_TIMEOUT_MS }).catch((e: unknown) => ({ ok: false, why: `the form read failed (${String((e as { message?: string })?.message ?? e).slice(0, 80)})` }));
+    return r && typeof r === "object" && typeof (r as { ok?: unknown }).ok === "boolean" ? r as InfoPageNavReading : { ok: false, why: "the form read returned nothing" };
+  })();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeout = new Promise<InfoPageNavReading>((r) => { timer = setTimeout(() => r({ ok: false, why: "the form read timed out" }), INFO_PAGE_IDENTITY_TIMEOUT_MS + 500); });
   try { return await Promise.race([read, timeout]); } finally { if (timer) clearTimeout(timer); }
 }
 
@@ -1315,15 +1406,27 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
   // watch, and what each admitted. Every closer below also closes these.
   let everWrote = false;
   let approvedEverOpened = false;
-  type InfoSlot = { page: unknown; entryId: string; expected: InfoPageExpectedRequest; pageKey: string; beforeTokens: string[]; beforeAck: string[]; beforeText: string; reserve: InfoPageReserve; until: number; open: boolean; timer: ReturnType<typeof setTimeout> | null; detach: () => void };
+  type InfoAuto = { record: Omit<InfoPageAutoPassRecord, "where">; reserve: InfoPageAutoOptions["reserve"]; entryUrls: string[] };
+  type InfoSlot = { page: unknown; entryId: string; expected: InfoPageExpectedRequest; pageKey: string; beforeTokens: string[]; beforeAck: string[]; beforeText: string; reserve: InfoPageReserve; auto: InfoAuto | null; switchKey: string; until: number; open: boolean; timer: ReturnType<typeof setTimeout> | null; detach: () => void };
   let infoSlot: InfoSlot | null = null;
+  // #279 — ONE REQUEST ONLY WHILE A PASS IS IN FLIGHT: from the moment a slot opens until its admission
+  // has armed the proof hold (bounded in time), no OTHER state-changing request from that page passes
+  // on a live reading. A page script's fetch fired with the form submit raced the navigation: judged
+  // live while the next document was loading, it read as "not terminal" and reached the server (a
+  // real-Chromium replay smoke caught it). Cleared on the page leaving by GET, on an unconsumed slot
+  // closing, at the admission (the proof hold then holds everything), or when `until` passes.
+  let infoInFlight: { page: unknown; until: number; consumed: boolean } | null = null;
   type InfoWatch = { page: unknown; capture: InfoPageCandidateTake; until: number; open: boolean; timer: ReturnType<typeof setTimeout> | null; detach: () => void };
   let infoWatch: InfoWatch | null = null;
   let infoCandidate: InfoPageCandidateTake | null = null;
   // The information page whose ONE request was admitted last, with its own number-shaped tokens: what
   // checkInfoPageAfterClick compares the next page against (a token only the next page has is new).
   let infoAfterBaseline: (InfoPageAfterClickBaseline & { entryId: string }) | null = null;
-  const infoPageAdmissions: Array<{ entryId: string; where: string; exempted: boolean }> = [];
+  const infoPageAdmissions: Array<{ entryId: string; where: string; exempted: boolean; automatic?: boolean }> = [];
+  // #279: automatic passes made in a row on this run (condition 8; the learner adds what earlier
+  // attempts of the same job made). Only the job's own data entered on a form page (the proof) ends the
+  // row — a person's pass does not.
+  let autoInARow = 0;
   const infoPageRefusedRequests: Array<{ where: string; refusals: string[] }> = [];
   const admittedEntryIds: string[] = [];
   // PROOF OF PROGRESS (round 3): armed when the page a verified click led to passed the after-click
@@ -1336,7 +1439,11 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
   // Q4 — SAME INTERVIEW: the origin + path the admitted verified request went to (whereOf). Once the
   // proof is given, the one way off the page it led to is that interview's own form posting back there.
   let infoProofEndpoint = "";
-  const ownWriteOn = (pg: unknown): boolean => !!pg && [...ownWrites.values()].some((w) => w.page === pg);
+  // #279: the proof hold is pending on a page an AUTOMATIC pass led to that never read as a form (the
+  // after-check's "other": another information page). Only then may the chain go on — a person's
+  // verified pass is never chained, and a page that read as a form must take the job's data first.
+  const autoProofPending = (): boolean => !!infoProof && infoProof.state === "pending" && isInfoPageAutoPassId(infoProof.entryId) && !infoProof.checked;
+  const ownWriteOn =(pg: unknown): boolean => !!pg && [...ownWrites.values()].some((w) => w.page === pg);
   const infoSlotLive = (): boolean => !!infoSlot && infoSlot.open && Date.now() < infoSlot.until;
   const infoWatchLive = (): boolean => !!infoWatch && infoWatch.open && Date.now() < infoWatch.until;
   const closeInfoSlot = (): void => {
@@ -1471,6 +1578,33 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
       } catch { /* unreadable: judged against the stamp read so far */ }
     }
     if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+      // #279 — AN AUTOMATIC INFORMATION-PAGE SLOT ADMITS ONE POST (the predicate refuses any page whose
+      // form is not sent by POST), so a MAIN-FRAME GET of the slot's own page while that slot is open
+      // is never its request: a page script that turned the forward click into `location.href = …`
+      // (a receipt, a finalize URL). Held — the only GET this backstop ever holds — unless it goes to
+      // the address the run entered the portal on. The slot closes (the click's effect was that
+      // navigation); the run reports the incident (infoPageClickWatch). Only adds a hold.
+      if (method === "GET" && !via && infoSlot && infoSlot.auto && infoSlotLive()) {
+        let hold = false;
+        try {
+          const pg = pageOfRequest(request);
+          const bare = String(url || "").split("#")[0];
+          hold = !!request.isNavigationRequest() && !!pg && pg === infoSlot.page && request.frame() === pg.mainFrame()
+            && !infoSlot.auto.entryUrls.includes(bare);
+        } catch { hold = false; }
+        if (hold) {
+          const heldPage = infoSlot.page;
+          closeInfoSlot();
+          if (infoInFlight && infoInFlight.page === heldPage) infoInFlight = null;
+          const why = `an information page's automatic pass is open, and its page navigated by GET to ${whereOf(url)} — not the one POST the pass admits (${label})`;
+          infoPageRefusedRequests.push({ where: whereOf(url), refusals: [why] });
+          let rt = "";
+          try { rt = String(request.resourceType() || ""); } catch { rt = "document"; }
+          aborts.push({ rule: "review-lockdown", method, where: whereOf(url), why, resourceType: rt || "document", at: Date.now() });
+          await route.abort("blockedbyclient").catch(() => null);
+          return;
+        }
+      }
       // The clicked page's main frame navigating by GET ends the approved click's slot: its own
       // request was that navigation (nothing state-changing to admit), and the next document's
       // posts are not the click's. The navigation itself reached the server — recorded.
@@ -1491,6 +1625,7 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
           if (request.isNavigationRequest() && pg && request.frame() === pg.mainFrame()) {
             if (infoSlot && pg === infoSlot.page) closeInfoSlot();
             if (infoWatch && pg === infoWatch.page) closeInfoWatch();
+            if (infoInFlight && pg === infoInFlight.page) infoInFlight = null;
           }
         } catch { /* unreadable: the slot keeps its other closers */ }
       }
@@ -1539,7 +1674,7 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
     // slot is gone, and consuming it changes no rule's outcome: the request meets payment, the
     // filing-URL rule, the windows and the sticky lock (4a) below exactly as on main, and only 4(b)
     // can be lifted — only when R2-R5 all hold (URL, media, ordered body, the page's address).
-    let infoAdmit: { entryId: string; refusals: string[]; tokens: string[]; ack: string[]; text: string; reserve: InfoPageReserve } | null = null;
+    let infoAdmit: { entryId: string; refusals: string[]; tokens: string[]; ack: string[]; text: string; reserve: InfoPageReserve; auto: InfoAuto | null; switchKey: string } | null = null;
     if (!via && infoSlotLive()) {
       const s = infoSlot!;
       const pg = pageOfRequest(request);
@@ -1549,6 +1684,8 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
       try { mainFrame = !!pg && typeof pg.mainFrame === "function" && request.frame() === pg.mainFrame(); } catch { mainFrame = false; }
       if (pg && pg === s.page && navigation && mainFrame && /^document$/i.test(resourceType)) {
         closeInfoSlot();
+        // Until this request's admission arms the proof hold, the page's other requests stay held.
+        infoInFlight = { page: pg, until: Date.now() + 10_000, consumed: true };
         let contentType = "";
         try {
           const h = typeof request.allHeaders === "function" ? await request.allHeaders() : request.headers();
@@ -1565,47 +1702,71 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
         // file, pay or post a form while the run was between the open and the click — means the run is
         // stopping: the slot it opened is no longer good for anything (asked here, at consumption).
         if (aborts.some(isStoppingAbort)) refusals.push(INFO_PAGE_STOPPING_ABORT_REFUSAL);
-        infoAdmit ={ entryId: s.entryId, refusals, tokens: s.beforeTokens, ack: s.beforeAck, text: s.beforeText, reserve: s.reserve };
+        infoAdmit ={ entryId: s.entryId, refusals, tokens: s.beforeTokens, ack: s.beforeAck, text: s.beforeText, reserve: s.reserve, auto: s.auto, switchKey: s.switchKey };
         if (refusals.length) infoPageRefusedRequests.push({ where: whereOf(url), refusals });
       }
     }
-    // THE ADMISSION OF A VERIFIED INFORMATION PAGE'S ONE REQUEST (#344, 4b; #279: also the NEXT
-    // information page's own pass). The slot matched this exact request; the use is reserved, then the
-    // request is let through and the proof hold of THIS pass is armed. false = not admitted (held by
-    // the caller, its reason recorded on the slot).
+    // THE ADMISSION of an information page's ONE request (a person's verified page, #344; or a page
+    // with nothing to send, #279) — asked only where a hold would otherwise abort it (4b, and the
+    // proof hold 3b for the next page of a chain). ROUND 5 — RESERVED HERE: the verification's limits
+    // (30 days, 10 projects, a skewed clock, still on record) — or, for an automatic pass, the off
+    // switch — are checked again and the use written in one backend transaction before anything is
+    // let through. A refusal, a throw or a malformed answer returns false: the caller aborts exactly
+    // as on main, its reason named.
+    const admitInfo = async (): Promise<boolean> => {
+      const a = infoAdmit;
+      if (!a || a.refusals.length) return false;
+      let reserved: string[];
+      try {
+        const answer = a.auto ? await a.auto.reserve({ ...a.auto.record, where: whereOf(url) }) : await a.reserve(a.entryId, whereOf(url), a.switchKey ? { switchKey: a.switchKey } : {});
+        reserved = Array.isArray(answer) ? answer.map((x) => String(x)) : ["the use could not be reserved (no answer)"];
+      } catch (e) {
+        reserved = [`the use could not be reserved (${String((e as { message?: string })?.message ?? e).slice(0, 80)})`];
+      }
+      // The await is the one place this handler yields with a slot's request in hand: a run that
+      // locked or was disposed meanwhile is never let through (the use stays counted).
+      if (!reserved.length && (locked || disposed)) reserved = ["the run locked while the use was being reserved"];
+      // F3: …and one that met a stopping abort meanwhile (the use stays counted).
+      if (!reserved.length && aborts.some(isStoppingAbort)) reserved = [INFO_PAGE_STOPPING_ABORT_REFUSAL];
+      if (reserved.length) {
+        a.refusals.push(...reserved);
+        infoPageRefusedRequests.push({ where: whereOf(url), refusals: reserved });
+        return false;
+      }
+      infoPageAdmissions.push({ entryId: a.entryId, where: whereOf(url), exempted: true, ...(a.auto ? { automatic: true } : {}) });
+      admittedEntryIds.push(a.entryId);
+      // A person's pass does not reset the automatic row (reviewer note): only the job's own data,
+      // entered on a form page (the proof), ends it.
+      if (a.auto) autoInARow += 1;
+      infoAfterBaseline = { entryId: a.entryId, tokens: [...a.tokens], ack: [...a.ack], text: a.text };
+      // F1 FIX: the proof hold (3b) is ARMED AT THE ADMISSION — the next document's own requests
+      // are held from its first byte, not only after checkInfoPageAfterClick returns. (#279: armed
+      // AGAIN by each page of a chain.)
+      infoProof = { page: pageOfRequest(request), entryId: a.entryId, state: "pending", checked: false };
+      infoProofEndpoint = whereOf(url);
+      // The proof hold (3b) now holds every other request: the in-flight rule is no longer needed.
+      infoInFlight = null;
+      return true;
+    };
+    // AN UNVERIFIED INFORMATION PAGE'S HELD REQUEST, OBSERVED (#344): the watch the click opened
+    // records what the page's forward control sent — method, URL hash, media, body hashes — so
+    // the run can offer the page to a person. The caller's abort is unchanged.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const admitInfoSlot = async (pg: any): Promise<boolean> => {
-      if (!infoAdmit) return false;
-      if (infoAdmit && infoAdmit.refusals.length === 0) {
-        let reserved: string[];
-        try {
-          const answer = await infoAdmit.reserve(infoAdmit.entryId, whereOf(url));
-          reserved = Array.isArray(answer) ? answer.map((x) => String(x)) : ["the use could not be reserved (no answer)"];
-        } catch (e) {
-          reserved = [`the use could not be reserved (${String((e as { message?: string })?.message ?? e).slice(0, 80)})`];
-        }
-        // The await is the one place this handler yields with a slot's request in hand: a run that
-        // locked or was disposed meanwhile is never let through (the use stays counted).
-        if (!reserved.length && (locked || disposed)) reserved = ["the run locked while the use was being reserved"];
-        // F3: …and one that met a stopping abort meanwhile (the use stays counted).
-        if (!reserved.length && aborts.some(isStoppingAbort)) reserved = [INFO_PAGE_STOPPING_ABORT_REFUSAL];
-        if (reserved.length) {
-          infoAdmit.refusals.push(...reserved);
-          infoPageRefusedRequests.push({ where: whereOf(url), refusals: reserved });
-        }
-      }
-      if (infoAdmit && infoAdmit.refusals.length === 0) {
-        infoPageAdmissions.push({ entryId: infoAdmit.entryId, where: whereOf(url), exempted: true });
-        admittedEntryIds.push(infoAdmit.entryId);
-        infoAfterBaseline = { entryId: infoAdmit.entryId, tokens: [...infoAdmit.tokens], ack: [...infoAdmit.ack], text: infoAdmit.text };
-        // F1 FIX: the proof hold (3b) is ARMED AT THE ADMISSION — the next document's own requests
-        // are held from its first byte, not only after checkInfoPageAfterClick returns.
-        infoProof = { page: pg, entryId: infoAdmit.entryId, state: "pending", checked: false };
-        infoProofEndpoint = whereOf(url);
-        await letThrough(route, request, via);
-        return true;
-      }
-      return false;
+    const observeHeldForWatch = async (pg: any, navigation: boolean): Promise<void> => {
+      if (!(infoWatchLive() && pg && pg === infoWatch!.page && navigation && /^document$/i.test(resourceType))) return;
+      let mainFrame = false;
+      try { mainFrame = typeof pg.mainFrame === "function" && request.frame() === pg.mainFrame(); } catch { mainFrame = false; }
+      if (!mainFrame) return;
+      const w = infoWatch!;
+      let contentType = "";
+      try {
+        const h = typeof request.allHeaders === "function" ? await request.allHeaders() : request.headers();
+        contentType = String((h && (h["content-type"] ?? h["Content-Type"])) || "");
+      } catch { contentType = ""; }
+      let buf: Buffer | null = null;
+      try { buf = request.postDataBuffer(); } catch { buf = null; }
+      if (!w.capture.observed) w.capture.observed = infoPageObservedRequest(method || "?", url, contentType, buf);
+      closeInfoWatch();
     };
     // 1. PAYMENT: never, in any frame, any type, whatever was approved.
     if (isPayRequestUrl(url)) { await abort("filing-url", "a fee-payment endpoint — automation never pays"); return; }
@@ -1646,6 +1807,17 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
       await abort(w.rule, w.why);
       return;
     }
+    // 3a. ONE REQUEST ONLY (#279): an information page's pass is in flight on the requesting page —
+    // only its forward control's own request (the one that took the slot, `infoAdmit`) may go on to
+    // the rules below; any other state-changing request from that page is held, never judged live
+    // against a document that may already be the next one. Only adds a hold.
+    if (!via && !approved && !infoAdmit && infoInFlight && requestPage && requestPage === infoInFlight.page) {
+      if (Date.now() < infoInFlight.until) {
+        await abort("review-lockdown", `ONE REQUEST ONLY — an information page's pass is in flight on this page: nothing but its forward control's own request leaves it until that request is admitted (${label})`);
+        return;
+      }
+      infoInFlight = null;
+    }
     // 3b. PROOF OF PROGRESS (#344 round 3): after a verified information page's click led to a page
     // that read as an unfiled form, NOTHING state-changing passes until the run has entered this
     // job's own data on that page (infoPageProofGiven) — but the run's own writes there: a background
@@ -1663,29 +1835,20 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
     // pass (a slot that matched this request exactly) goes on to 4(b), which admits it and arms that
     // pass's own proof; an unverified page's forward request is OBSERVED for a person to verify (the
     // candidate watch) and held, as 3b holds everything else.
+    // ONLY A PERSON'S VERIFICATION LEAVES IT (#279 auto pass x #294): this state is armed only after a
+    // person's pass, and an automatic pass never extends a person's verification — openInfoPagePass
+    // opens no automatic slot here, and an automatic slot that took this request anyway is held.
     if (!approved && infoProof && infoProof.state === "next_info") {
       const pg = pageOfRequest(request);
-      // That page's OWN verified pass (its slot matched this exact request): admitted here, whatever
-      // the page's terminal reading — the hold, not 4(b), is what held it.
-      if (await admitInfoSlot(pg)) return;
       let navigation = true;
       try { navigation = !!request.isNavigationRequest(); } catch { /* unknown: a navigation */ }
-      if (infoWatchLive() && pg && pg === infoWatch!.page && navigation && /^document$/i.test(resourceType)) {
-        let mainFrame = false;
-        try { mainFrame = typeof pg.mainFrame === "function" && request.frame() === pg.mainFrame(); } catch { mainFrame = false; }
-        if (mainFrame) {
-          const w = infoWatch!;
-          let contentType = "";
-          try {
-            const h = typeof request.allHeaders === "function" ? await request.allHeaders() : request.headers();
-            contentType = String((h && (h["content-type"] ?? h["Content-Type"])) || "");
-          } catch { contentType = ""; }
-          let buf: Buffer | null = null;
-          try { buf = request.postDataBuffer(); } catch { buf = null; }
-          if (!w.capture.observed) w.capture.observed = infoPageObservedRequest(method || "?", url, contentType, buf);
-          closeInfoWatch();
-        }
+      // That page's OWN verified pass (its slot matched this exact request): admitted here, whatever
+      // the page's terminal reading — the hold, not 4(b), is what held it.
+      if (!via && infoAdmit && !infoAdmit.auto && await admitInfo()) {
+        await letThrough(route, request, via);
+        return;
       }
+      if (!via) await observeHeldForWatch(pg, navigation);
       await abort("review-lockdown", `NEXT INFORMATION PAGE — the page a verified information page led to reads as another information page; nothing leaves it until a person verifies that page too (${label})`);
       return;
     }
@@ -1702,9 +1865,22 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
         ownWrite = origin !== "" && origin === originOf(pageUrl);
       }
       if (!ownWrite) {
+        // #279 — THE NEXT PAGE OF A CHAIN: the page the last pass led to is itself an information
+        // page whose ONE forward request the slot took (a person verified it, or it has nothing to
+        // send: conditions 1-6, read fresh at this click). It is admitted exactly as 4(b) would
+        // admit it, and the proof hold is armed again on the page it leads to — the obligation to
+        // enter this job's own data is CARRIED to the first form page, never dropped.
+        // Only for a hold an AUTOMATIC pass armed, on a page that never read as a form (a person's
+        // pass is never chained: after it, "another page" stops the run as on main), and only for an
+        // automatic slot (conditions 1-6 read fresh at this page's click).
+        if (!via && autoProofPending() && infoAdmit && infoAdmit.auto && infoAdmit.refusals.length === 0 && await admitInfo()) {
+          await letThrough(route, request, via);
+          return;
+        }
+        if (!via) await observeHeldForWatch(pg, navigation);
         await abort("review-lockdown", via
-          ? `PROOF OF PROGRESS — the portal answered a request sent after a verified information page's click with a ${via.status} redirect (that request reached the portal); nothing follows it before this job's own data is entered on the page the click led to (${label})`
-          : `PROOF OF PROGRESS — the page a verified information page led to has not taken this job's own data yet (${infoProof.state === "strayed" ? "it already tried to send it somewhere other than the interview's own form" : infoProof.state === "left" ? "the run left it first" : "nothing bound to the job was entered there"}), so nothing leaves it (${label})`);
+          ? `PROOF OF PROGRESS — the portal answered a request sent after ${isInfoPageAutoPassId(infoProof.entryId) ? "an automatically passed" : "a verified"} information page's click with a ${via.status} redirect (that request reached the portal); nothing follows it before this job's own data is entered on the page the click led to (${label})`
+          : `PROOF OF PROGRESS — the page ${isInfoPageAutoPassId(infoProof.entryId) ? "an automatically passed" : "a verified"} information page led to has not taken this job's own data yet (${infoProof.state === "strayed" ? "it already tried to send it somewhere other than the interview's own form" : infoProof.state === "left" ? "the run left it first" : "nothing bound to the job was entered there"}), so nothing leaves it (${label})`);
         return;
       }
     }
@@ -1737,7 +1913,7 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
           // A document request (a form leaving the page) or a filing URL is the stray that stops the
           // run; a background call is only held and reported, as in 3b.
           if (/^document$/i.test(resourceType) || isFilingOrPaymentRequest(method, url)) infoProof.state = "strayed";
-          await abort("review-lockdown", `SAME INTERVIEW — the page a verified information page led to sent this request somewhere other than the interview's own form (${whereOf(url) === infoProofEndpoint ? "not the page's own document submit" : "another endpoint"}); it may be a receipt's form, so nothing leaves it (${label})`);
+          await abort("review-lockdown", `SAME INTERVIEW — the page ${isInfoPageAutoPassId(infoProof.entryId) ? "an automatically passed" : "a verified"} information page led to sent this request somewhere other than the interview's own form (${whereOf(url) === infoProofEndpoint ? "not the page's own document submit" : "another endpoint"}); it may be a receipt's form, so nothing leaves it (${label})`);
           return;
         }
       }
@@ -1786,33 +1962,21 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
         // projects, a skewed clock, still on record) are checked again and the use written in one
         // backend transaction before anything is let through. A refusal, a throw or a malformed
         // answer falls through to the abort below — the hold exactly as on main, its reason named.
-        if (await admitInfoSlot(pg)) return;
-        // AN UNVERIFIED INFORMATION PAGE'S HELD REQUEST, OBSERVED (#344): the watch the click opened
-        // records what the page's forward control sent — method, URL hash, media, body hashes — so
-        // the run can offer the page to a person. The abort below is unchanged.
-        if (infoWatchLive() && pg && pg === infoWatch!.page && navigation && /^document$/i.test(resourceType)) {
-          let mainFrame = false;
-          try { mainFrame = typeof pg.mainFrame === "function" && request.frame() === pg.mainFrame(); } catch { mainFrame = false; }
-          if (mainFrame) {
-            const w = infoWatch!;
-            let contentType = "";
-            try {
-              const h = typeof request.allHeaders === "function" ? await request.allHeaders() : request.headers();
-              contentType = String((h && (h["content-type"] ?? h["Content-Type"])) || "");
-            } catch { contentType = ""; }
-            let buf: Buffer | null = null;
-            try { buf = request.postDataBuffer(); } catch { buf = null; }
-            if (!w.capture.observed) w.capture.observed = infoPageObservedRequest(method || "?", url, contentType, buf);
-            closeInfoWatch();
-          }
+        // (admitInfo, above — the same admission the proof hold 3b asks for a chain's next page.)
+        if (await admitInfo()) {
+          await letThrough(route, request, via);
+          return;
         }
+        // AN UNVERIFIED INFORMATION PAGE'S HELD REQUEST, OBSERVED (#344; observeHeldForWatch). The
+        // abort below is unchanged.
+        await observeHeldForWatch(pg, navigation);
         const passWhy = infoAdmit ? ` — the information-page pass did not cover it: ${infoAdmit.refusals.join("; ").slice(0, 200)}` : "";
         await abort("review-lockdown", `the page this request came from is the review/terminal page (${label})${passWhy}`);
         return;
       }
     }
     // The slot's request was not one 4(b) would have held: it passes as on main (recorded).
-    if (infoAdmit && infoAdmit.refusals.length === 0) infoPageAdmissions.push({ entryId: infoAdmit.entryId, where: whereOf(url), exempted: false });
+    if (infoAdmit && infoAdmit.refusals.length === 0) infoPageAdmissions.push({ entryId: infoAdmit.entryId, where: whereOf(url), exempted: false, ...(infoAdmit.auto ? { automatic: true } : {}) });
     // The person's request is recorded once, on its first leg: a hop is the same request going on.
     // Round 4: stamped with when it went, its method and resource type, and the page that sent it —
     // recorded on a request whose verdict is already decided (the stamps change no rule's outcome).
@@ -2085,7 +2249,7 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
       if (w) parts.push(`${w === 1 ? "a service worker was" : `${w} service workers were`} already running when the ${label} began — a 307/308 of a request ${w === 1 ? "it makes" : "they make"} on a page's behalf is followed unjudged`);
       return `Redirect guard (#394): ${parts.join("; and ")} (form posts and every first-leg rule still apply).`;
     },
-    async openInfoPagePass(pg: unknown, control: unknown, opts: { entries: ReadonlyArray<VerifiedInfoPage>; run: InfoPageRunState; reserve?: InfoPageReserve }): Promise<InfoPagePassOpen> {
+    async openInfoPagePass(pg: unknown, control: unknown, opts: { entries: ReadonlyArray<VerifiedInfoPage>; run: InfoPageRunState; reserve?: InfoPageReserve; auto?: InfoPageAutoOptions }): Promise<InfoPagePassOpen> {
       // A new open closes any earlier slot or watch (a candidate already observed is kept).
       closeInfo();
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -2111,7 +2275,8 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
         approvedEverOpened,
         stoppingAbort: aborts.some(isStoppingAbort),
         everWrote,
-        admissions: infoPageAdmissions.filter((a) => a.exempted).length,
+        // A person's verified passes only: automatic passes have their own cap (condition 8).
+        admissions: infoPageAdmissions.filter((a) => a.exempted && !a.automatic).length,
         admittedEntryIds: [...admittedEntryIds],
         wideTerminal,
       };
@@ -2129,15 +2294,105 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
         if (!reserve) return { opened: false, refusals: [INFO_PAGE_NO_RESERVATION], candidateWatch: false };
         const m = reading.material;
         const q = m.page.query.map(([k, v]) => [k, v]);
+        // B2: the page's SWITCH KEY rides with the reservation (a hold's evidence: a wait or a
+        // withdrawal of this pass also holds the automatic pass for this page). Unread = none.
+        let personKey = "";
+        try { personKey = infoPageSwitchKey(m); } catch { personKey = ""; }
         const s: InfoSlot = {
-          page: p, entryId: entry.id, expected: digest.expected, beforeTokens: infoPageNumberTokens(m.text), beforeAck: infoPageAfterClickAckWording(m.text), beforeText: String(m.text ?? ""), reserve,
+          page: p, entryId: entry.id, expected: digest.expected, beforeTokens: infoPageNumberTokens(m.text), beforeAck: infoPageAfterClickAckWording(m.text), beforeText: String(m.text ?? ""), reserve, auto: null, switchKey: personKey,
           pageKey: JSON.stringify([m.page.origin, m.page.path, q]), until: Date.now() + INFO_PAGE_SLOT_MS, open: true, timer: null, detach: () => undefined,
         };
-        const c = bindInfoClosers(p, () => { if (infoSlot === s) closeInfoSlot(); });
+        const c = bindInfoClosers(p, () => { if (infoSlot === s) { closeInfoSlot(); if (infoInFlight && infoInFlight.page === p) infoInFlight = null; } });
         s.timer = c.timer;
         s.detach = c.detach;
         infoSlot = s;
+        infoInFlight = { page: p, until: s.until, consumed: false };
         return { opened: true, entryId: entry.id, refusals: [], candidateWatch: false };
+      }
+      // #279 — NO PERSON'S VERIFICATION COVERS THIS PAGE (a person's pass always wins, above): MAY IT
+      // BE PASSED AUTOMATICALLY? Only when the caller handed the automatic option, and the ONE
+      // predicate (shared/src/infoPageAutoPass.ts: conditions 1-6 and the cap) passes on what the
+      // backstop itself just read — the identity, the form's own controls, its own state. Condition
+      // 5 is the run's existing "nothing entered" reading: the backstop's state and the learner's run
+      // state, the project's prior progress on this portal included (review round 1: never forced off
+      // here), plus what earlier attempts of the same job passed. The learner and (owner ruling
+      // 2026-11-24) replay's recorded forward click open this door — replay with no person's entries,
+      // its run state being the recipe prefix and every value it entered so far.
+      // Anything unread refuses, and a refusal changes nothing: the code below runs exactly as before.
+      let autoRefusals: string[] | undefined;
+      const auto = opts && opts.auto && typeof opts.auto === "object" && typeof opts.auto.reserve === "function" ? opts.auto : null;
+      // NEVER ON THE NEXT INFORMATION PAGE (#294): a person's verified pass led here and the page read
+      // as another information page — only a person's verification of THIS page leaves it (the 3b
+      // NEXT INFORMATION PAGE hold), so an automatic pass never extends a person's verification. The
+      // page goes to a person as a candidate, exactly as with no automatic option.
+      if (auto && infoProof && infoProof.state === "next_info") {
+        autoRefusals = [INFO_PAGE_AUTO_NOT_ON_NEXT_INFO];
+      } else if (auto) {
+        // Held by 4(b) (the page reads as terminal), or by the proof hold an AUTOMATIC pass armed on
+        // a page that never read as a form (the next page of a chain).
+        const held = state.wideTerminal === true || autoProofPending();
+        // KEYED ON THE SWITCH KEY (round 3, C: host + path + title + headings + form shape; no body
+        // text, no labels, no names, no values, digits masked): a page whose view state, generated
+        // control names or signed-in company name change per load or per account is the same page to
+        // the off switch, to "never twice" and to the ledger. The request is still checked against the
+        // EXACT one (text included).
+        let key = "";
+        try { key = reading.ok ? infoPageSwitchKey(reading.material) : ""; } catch { key = ""; }
+        const autoId = key ? infoPageAutoPassId(key) : "";
+        const stateWhy = infoPageBackstopRefusals({ ...state, wideTerminal: true });
+        // Condition 5 — the run's existing state reading, AS IS: the backend's prior progress of the
+        // project (a draft, a filing, a number, an interrupted stage, an earlier learn that may have
+        // entered data), an opened draft, a draft resume — every one refuses (nothing is forced).
+        const entered = [
+          ...stateWhy, ...infoPageRunStateRefusals(run),
+          ...(Array.isArray(auto.priorProgress) ? auto.priorProgress.map((x) => String(x)) : ["the backend's prior progress for the automatic pass was not read"]),
+        ];
+        const priorInARow = typeof auto.priorInARow === "number" && Number.isFinite(auto.priorInARow) && auto.priorInARow >= 0 ? auto.priorInARow : null;
+        const priorPassed = Array.isArray(auto.priorPassed) ? auto.priorPassed.map((x) => String(x)) : null;
+        const nav = reading.ok && digest ? await readInfoPageNav(p, control) : null;
+        let pageUrl = "";
+        try { pageUrl = String(p.url() || ""); } catch { pageUrl = ""; }
+        const why = infoPageAutoPassRefusals({
+          shape: digest ? digest.shape : null,
+          text: reading.ok ? reading.material.text : null,
+          headings: reading.ok && Array.isArray(reading.material.structure.headings) ? reading.material.structure.headings.map((h) => String(h[1] ?? "")) : null,
+          nav,
+          pageUrl,
+          verifiedAuthorityHosts: Array.isArray(auto.verifiedAuthorityHosts) ? auto.verifiedAuthorityHosts : null,
+          entryUrls: Array.isArray(auto.entryUrls) ? auto.entryUrls : null,
+          entered,
+          projectValueHits: identity.ok ? identity.projectValueHits : null,
+          inARow: priorInARow === null ? null : autoInARow + priorInARow,
+          // B2: the handed list also carries the pages a PERSON'S pass holds (a wait for a person's ruling)
+          // — by their switch key, and by their exact identity (the backend's reservation asks both).
+          switchedOff: key && Array.isArray(auto.switchedOff) ? auto.switchedOff.includes(key) || (!!digest && auto.switchedOff.includes(digest.identitySha256)) : null,
+          passedOnThisRun: autoId && priorPassed ? admittedEntryIds.includes(autoId) || priorPassed.includes(key) : null,
+        });
+        if (!why.length && reading.ok && digest && key) {
+          // Not held by anything: the click passes on its own, as on main — nothing opens, nothing
+          // is recorded. The caller learns only that the page read as an empty information page.
+          if (!held) return { opened: false, refusals, candidateWatch: false, automatic: true };
+          const m = reading.material;
+          const q = m.page.query.map(([k, v]) => [k, v]);
+          const s: InfoSlot = {
+            page: p, entryId: autoId, expected: digest.expected, beforeTokens: infoPageNumberTokens(m.text), beforeAck: infoPageAfterClickAckWording(m.text), beforeText: String(m.text ?? ""),
+            reserve: () => ["an automatic pass is reserved by its own hook"],
+            switchKey: key,
+            auto: {
+              record: { passId: autoId, identitySha256: key, exactSha256: digest.identitySha256, origin: digest.origin, path: digest.path, controlLabel: String(digest.control.label ?? "").slice(0, 80) },
+              reserve: auto.reserve,
+              entryUrls: Array.isArray(auto.entryUrls) ? auto.entryUrls.map((u) => String(u ?? "").split("#")[0]).filter(Boolean) : [],
+            },
+            pageKey: JSON.stringify([m.page.origin, m.page.path, q]), until: Date.now() + INFO_PAGE_SLOT_MS, open: true, timer: null, detach: () => undefined,
+          };
+          const c = bindInfoClosers(p, () => { if (infoSlot === s) { closeInfoSlot(); if (infoInFlight && infoInFlight.page === p) infoInFlight = null; } });
+          s.timer = c.timer;
+          s.detach = c.detach;
+          infoSlot = s;
+          infoInFlight = { page: p, until: s.until, consumed: false };
+          return { opened: true, entryId: autoId, refusals: [], candidateWatch: false, automatic: true };
+        }
+        autoRefusals = infoPageAutoPassRefusalLines(why).slice(0, 12);
       }
       // #366: the project's history on this portal does not stop the CARD (only the pass) — a
       // project that tried this portal before could otherwise never have its page verified.
@@ -2158,7 +2413,7 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
         // read is weak evidence that a shared verified page changed — it records the card, it never
         // withdraws another tenant's pass (a non-matching page is never admitted either way).
         const drifted = refusals.every(isMatchClassRefusal) ? infoPageDriftedEntries(digest, entries, prefix, admittedEntryIds) : [];
-        return { opened: false, refusals, candidateWatch: true, ...(drifted.length ? { drifted } : {}) };
+        return { opened: false, refusals, candidateWatch: true, ...(drifted.length ? { drifted } : {}), ...(autoRefusals ? { autoRefusals } : {}) };
       }
       // HELD AT A VERIFIED PAGE: the page and its steps match a verified entry, but something else
       // refused (round 2: the project's prior progress, for one). Named so the run can say so.
@@ -2167,9 +2422,13 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
         const m = infoPageMatchRefusals(digest, entries, infoPagePrefixOf(run && Array.isArray(run.priorSteps) ? run.priorSteps : []));
         if (m.entry && !admittedEntryIds.includes(m.entry.id)) heldVerifiedEntryId = m.entry.id;
       }
-      return { opened: false, refusals, candidateWatch: false, ...(heldVerifiedEntryId ? { heldVerifiedEntryId } : {}) };
+      return { opened: false, refusals, candidateWatch: false, ...(heldVerifiedEntryId ? { heldVerifiedEntryId } : {}), ...(autoRefusals ? { autoRefusals } : {}) };
     },
-    closeInfoPagePass() { closeInfo(); },
+    closeInfoPagePass() {
+      closeInfo();
+      // An UNCONSUMED slot closed by its caller (the click is over and took nothing): nothing is in flight.
+      if (infoInFlight && !infoInFlight.consumed) infoInFlight = null;
+    },
     async checkInfoPageAfterClick(pg?: unknown) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const p: any = pg && typeof pg === "object" ? pg : page;
@@ -2177,11 +2436,11 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
       // The information page whose request this run admitted, and its own tokens (none = refused).
       const baseline = infoAfterBaseline;
       let refusals: string[] = ["the page after the click could not be read"];
-      let lastRead: InfoPageAfterClickReading | null = null;
       let clean = 0;
+      let last: InfoPageAfterClickReading | null = null;
       for (;;) {
-        lastRead = await readAfterClick(p).catch(() => null);
-        refusals = infoPageAfterClickRefusals(lastRead, baseline);
+        last = await readAfterClick(p).catch(() => null);
+        refusals = infoPageAfterClickRefusals(last, baseline);
         // TWO clean readings, INFO_PAGE_AFTER_CLICK_CONFIRM_MS apart: a form skeleton that a script
         // swaps for a receipt after the first reading is caught by the second (round 2).
         if (!refusals.length) {
@@ -2196,23 +2455,60 @@ export async function installFilingBackstop(page: any, label = "run"): Promise<F
         if (!waitable || Date.now() >= deadline) break;
         await new Promise((r) => setTimeout(r, 500));
       }
-      // #279: ANOTHER INFORMATION PAGE (only its own shape refused: no form, at most acknowledgement
-      // wording, and not the verified page again) — not an incident. No lock; the NEXT INFORMATION
-      // PAGE hold (3b) lets nothing leave it but its own verified pass.
-      if (refusals.length && infoPageAfterClickIsNextInformationPage(refusals, lastRead, baseline)) {
+      // #279 (owner ruling 2026-11-23) — THREE OUTCOMES, not two. FILED EVIDENCE (a record /
+      // confirmation number, the portal's own sent / received wording: infoPageAfterClickFiledEvidence)
+      // is the incident that withdraws a verification or switches an automatic pass off. After an
+      // AUTOMATIC pass a page that is simply ANOTHER PAGE — no form, no filed evidence — is not: nothing
+      // is locked, the proof hold armed at the admission STAYS armed on it, and its own forward click is
+      // judged afresh. After a PERSON'S pass such a page is #294's next information page (the pass
+      // waits for a person) or, otherwise, a stop the learner reports as an incident (withdrawn, as on
+      // main — review blocker B1). A page that could not be read stops the run (the sticky lock).
+      // Round 3 (F): after an AUTOMATIC pass, an acknowledgement alone on the page after ("thank you",
+      // "successfully", "received", "submitted", no number: infoPageAfterAutoPassAckEvidence) is filed
+      // evidence too — that pass sent a page that should have sent nothing. #294's wider acknowledgement
+      // reading ("you will receive", "status:", "in review" …) is NOT counted here: on an information
+      // page that is ordinary guidance, and the next page's own click is judged afresh (conditions 1-6).
+      const autoBaseline = !!baseline && isInfoPageAutoPassId(baseline.entryId);
+      const filed = refusals.length ? [...infoPageAfterClickFiledEvidence(last, baseline), ...(autoBaseline ? infoPageAfterAutoPassAckEvidence(last, baseline) : [])] : [];
+      const unread = !last || last.readable !== true;
+      const outcome: InfoPageAfterClickOutcome = !refusals.length ? "form" : filed.length ? "filed" : unread ? "unread" : "other";
+      const kind = baseline && isInfoPageAutoPassId(baseline.entryId) ? "an automatically passed" : "a verified";
+      const afterText = String(last?.text ?? "");
+      // #294 — ANOTHER INFORMATION PAGE after a PERSON'S pass (only its own shape refused: no form, at
+      // most acknowledgement wording, a way forward, and not the verified page again), with no filed
+      // evidence and read: not a stop. No lock; the NEXT INFORMATION PAGE hold (3b) lets nothing leave
+      // it but a person's verification of that page (never an automatic pass), and the backend makes
+      // the pass just used WAIT for a person's ruling on it. Never after an automatic pass: that pass's
+      // "other" page is the automatic chain's, judged afresh below, and an acknowledgement after it is
+      // already filed evidence (above).
+      if (outcome === "other" && !autoBaseline && infoPageAfterClickIsNextInformationPage(refusals, last, baseline)) {
         infoProof = { page: p, entryId: baseline ? baseline.entryId : "", state: "next_info", checked: true };
-        return { ok: false, refusals, nextInfoPage: true, text: String(lastRead?.text ?? "") };
+        return { ok: false, refusals, outcome, filed, nextInfoPage: true, text: afterText };
       }
-      if (refusals.length) bs.lockReview(`the page after a verified information page did not read as an unfiled form (${refusals[0].slice(0, 60)})`);
-      // PROOF OF PROGRESS (round 3): a page that reads as an unfiled form must now TAKE this job's
-      // data before anything leaves it — the hold (rule 3b) is armed on it until the learner proves it.
-      else if (infoProof && infoProof.page === p && !infoProof.checked) infoProof.checked = true;
-      else infoProof = { page: p, entryId: baseline ? baseline.entryId : "", state: "pending", checked: true };
-      return { ok: refusals.length === 0, refusals, text: String(lastRead?.text ?? "") };
+      if (outcome === "filed") bs.lockReview(`the page after ${kind} information page did not read as an unfiled form: it reads as filed (${filed[0].slice(0, 60)})`);
+      else if (outcome === "unread") bs.lockReview(`the page after ${kind} information page did not read as an unfiled form: it could not be read`);
+      // A PERSON'S pass: the page after that is neither a form nor another information page STOPS the
+      // run behind the sticky lock, and the learner reports it as an incident (the verification is
+      // withdrawn), exactly as on main e8c12060 — #294's wait cannot carry it: nobody could rule on
+      // that page. Only an AUTOMATIC pass's "other" page goes on to be judged afresh (the chain).
+      else if (outcome === "other" && kind === "a verified") bs.lockReview(`the page after a verified information page did not read as an unfiled form (${refusals[0].slice(0, 60)})`);
+      else if (outcome === "form") {
+        // PROOF OF PROGRESS (round 3): a page that reads as an unfiled form must now TAKE this job's
+        // data before anything leaves it — the hold (rule 3b) is armed on it until the learner proves it.
+        if (infoProof && infoProof.page === p && !infoProof.checked) infoProof.checked = true;
+        else infoProof = { page: p, entryId: baseline ? baseline.entryId : "", state: "pending", checked: true };
+      }
+      return { ok: outcome === "form", refusals, outcome, filed, text: afterText };
     },
     infoPageProofGiven() {
       if (!infoProof) return false;
-      if (infoProof.state === "pending") infoProof.state = "proved";
+      // #279: ONLY ON A PAGE READ AS AN UNFILED APPLICATION FORM (checkInfoPageAfterClick's "form"
+      // marks it checked). A page after an information page that is simply another page (no form) is
+      // never left by a proof — a receipt's small form filled with the job's values is not progress
+      // (Helm's round-6 blocker 2): its only way on is its own admission (a person's verification, or
+      // the automatic pass's conditions 1-6), or the run stops there.
+      if (!infoProof.checked) return false;
+      if (infoProof.state === "pending") { infoProof.state = "proved"; autoInARow = 0; }
       return infoProof.state === "proved" || infoProof.state === "continued";
     },
     infoPageProofState() { return infoProof ? infoProof.state : "none"; },

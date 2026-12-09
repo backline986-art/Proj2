@@ -8,7 +8,7 @@
 //
 // The evaluator used to see "for each additional" and refuse outright. That refusal was RIGHT
 // while the rest of the sentence went unread — quoting the stored $540.78 alone under-states a
-// $30,000 job by $51.30 and a $49,000 job by $246. But it left Bren Trask's real Portland filing
+// $30,000 job by $51.30 and a $49,000 job by $246. But it left Jane Example's real Portland filing
 // priced at $450: the 1.5%-of-valuation heuristic, which has never read Portland's fee table.
 // The operator's complaint about this exact screen was that PDX fees "can get upward of like
 // $1300 sometimes" and ours did not move.
@@ -41,12 +41,12 @@ const PORTLAND: FeeBracket[] = [
   { feeUsd: 797.28, minValuationUsd: 50001, maxValuationUsd: 100000, label: "$50,001 - $100,000 Fee for the first $50,000 | $ 797.28 ... For each additional $1,000 or fraction thereof up to and including $100,000 | $ | 6.81 (Maximum number of allowable* inspections: 7)" },
   { feeUsd: 1137.78, minValuationUsd: 100001, maxValuationUsd: null, label: "$100,001 and up | Fee for the first $100,000 | $ 1,137.78 ... For each additional $1,000 or fraction thereof | $ | 5.63" },
 ];
-const TRASK_BRACKET = PORTLAND[3];
+const EXAMPLE_BRACKET = PORTLAND[3];
 
 console.log("\n1. READING THE LADDER OUT OF THE JURISDICTION'S OWN WORDING");
 {
-  const l = parseValuationLadder(TRASK_BRACKET);
-  check("1a. Trask's bracket yields a ladder at all", l !== null);
+  const l = parseValuationLadder(EXAMPLE_BRACKET);
+  check("1a. Jane Example's bracket yields a ladder at all", l !== null);
   if (l) {
     check("1b. base $540.78 covers the first $25,000", l.baseUsd === 540.78 && l.aboveUsd === 25000, JSON.stringify(l));
     check("1c. $10.26 per $1,000 above it", l.ratePerStepUsd === 10.26 && l.stepUsd === 1000, JSON.stringify(l));
@@ -75,7 +75,7 @@ console.log("\n2. THE LADDER AND THE BRACKET MUST BE THE SAME MONEY");
 {
   // The label says the first $25,000 costs $540.78 while the bracket charges $600. Two readings
   // of one schedule that disagree — the condition this file already refuses to quote through.
-  const disagreeing: FeeBracket = { ...TRASK_BRACKET, feeUsd: 600 };
+  const disagreeing: FeeBracket = { ...EXAMPLE_BRACKET, feeUsd: 600 };
   check("2a. a label whose base contradicts the bracket's own fee yields NO ladder",
     parseValuationLadder(disagreeing) === null);
 
@@ -88,10 +88,10 @@ console.log("\n2. THE LADDER AND THE BRACKET MUST BE THE SAME MONEY");
 
 console.log("\n3. WALKING IT — THE NUMBERS, EXACTLY");
 {
-  const l = parseValuationLadder(TRASK_BRACKET)!;
+  const l = parseValuationLadder(EXAMPLE_BRACKET)!;
 
-  // BREN TRASK, the real project: jobValue $30,000. 540.78 + ceil(5000/1000) x 10.26 = 592.08.
-  check("3a. THE REAL ONE: Trask's $30,000 job is $592.08, not the stored $540.78",
+  // JANE EXAMPLE, the real project: jobValue $30,000. 540.78 + ceil(5000/1000) x 10.26 = 592.08.
+  check("3a. THE REAL ONE: Jane Example's $30,000 job is $592.08, not the stored $540.78",
     evaluateValuationLadder(l, 30000) === 592.08, String(evaluateValuationLadder(l, 30000)));
 
   // "or fraction thereof" — one dollar over a step boundary buys a WHOLE step.
@@ -144,7 +144,7 @@ console.log("\n4. WHAT MUST STILL REFUSE");
 // 5. A PUBLISHED TABLE PLUS A GUESSED INPUT IS STILL A GUESS.
 //
 // The ladder is only as good as the valuation under it: the same house prices at $592.08 from
-// Trask's real $30,000 contract figure and $602.34 from the per-watt estimate we fall back to
+// Jane Example's real $30,000 contract figure and $602.34 from the per-watt estimate we fall back to
 // when a project carries no valuation, because the guess landed one $1,000 step higher. Without
 // this, both print as published-schedule fees in identical ink — a number computed to the cent
 // off a figure nobody supplied, with nothing on screen to say so.
@@ -182,8 +182,8 @@ console.log("\n5. THE GRADE REACHES THE SCREEN");
 
   const published = (valuationEstimated: boolean) => () => ({
     feeUsd: 592.08,
-    bracketLabel: TRASK_BRACKET.label,
-    bracketQuote: TRASK_BRACKET.label,
+    bracketLabel: EXAMPLE_BRACKET.label,
+    bracketQuote: EXAMPLE_BRACKET.label,
     sourceUrl: "https://www.portland.gov/ppd/documents/building-and-other-permits-fee-schedule",
     sourceQuote: "Portland Permitting & Development, Building Permit Fee Schedule",
     confidence: "seeded" as const,

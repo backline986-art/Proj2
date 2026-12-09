@@ -15,10 +15,9 @@
 // WHAT THE REAL PLAN SETS ACTUALLY CARRY — MEASURED, NOT ASSUMED
 //
 // Corpus: the operator's drive, L:/INFINITY SOLAR DOCS/01 - CUSTOMERS. Ten customer plan
-// sets sampled (Casey Testcase, Abigail Boileau, Andrae Snegirev, Anthony Aletto, Arturo
-// Olguin-Ovalle, Bilal Hilowle, Bren Trask, Brian Bartley, Brittany Reavis, Connie
-// Rhinesmith), plus a full sweep of all 23 pages of
-// "Bren Trask - Portland, OR/Bren Trask - Portland, OR.pdf".
+// sets sampled (ten real customer folders, names withheld),
+// plus a full sweep of all 23 pages of
+// "Jane Example - Portland, OR/Jane Example - Portland, OR.pdf".
 //
 // Every one of the ten prints the same title block and NONE of them prints a CCB number:
 //
@@ -38,7 +37,7 @@
 //
 // The FIXTURE ITSELF IS THE LIVE SHAPE: the extraction block in section 1 is the verbatim
 // response from one real `extractProjectFields` call through this repo's own Claude
-// provider against that Trask plan set's extracted text — values, confidences and evidence
+// provider against that Jane Example plan set's extracted text — values, confidences and evidence
 // excerpts copied as returned. What it returned was a company name, an address and a
 // phone; no contractorCcb key at all.
 //
@@ -185,10 +184,10 @@ const record = (r: ClientResolution): ClientResolution => { everyResolution.push
 // ===========================================================================
 // 1. THE LIVE SHAPE — a real plan set, a real extraction, and the measured gap.
 // ===========================================================================
-console.log("\n1. THE LIVE SHAPE (Bren Trask - Portland, OR.pdf, one real extraction)");
+console.log("\n1. THE LIVE SHAPE (Jane Example - Portland, OR.pdf, one real extraction)");
 
 // Verbatim from one live `extractProjectFields` call against that plan set's text.
-const TRASK_EXTRACTION: Record<string, ParserExtractedField> = {
+const EXAMPLE_EXTRACTION: Record<string, ParserExtractedField> = {
   contractorCompany: {
     value: "Infinity Home Solutions",
     confidence: 0.92,
@@ -206,25 +205,25 @@ const TRASK_EXTRACTION: Record<string, ParserExtractedField> = {
   },
   // The homeowner's own details ride in the SAME extraction. They must never become a
   // company identity — the plan set is full of PII and only the installer block is read.
-  owner: { value: "Bren Trask", confidence: 0.95 },
+  owner: { value: "Jane Example", confidence: 0.95 },
   homeownerPhone: { value: "(503) 555-0101", confidence: 0.8 },
-  street: { value: "11739 SE Reedway St", confidence: 0.95 },
+  street: { value: "100 SE Example St", confidence: 0.95 },
 };
 
-const traskIdentity = installerIdentityFromExtraction(TRASK_EXTRACTION);
+const exampleIdentity = installerIdentityFromExtraction(EXAMPLE_EXTRACTION);
 
 check("the real plan set carries a company, an address and a phone — and NO CCB", () => {
-  assert.equal(traskIdentity.companyName, "Infinity Home Solutions");
-  assert.equal(traskIdentity.phone, "1-800-818-0598");
-  assert.equal(traskIdentity.address, "6405 E Mill Plain, Vancouver, WA 98661");
-  assert.equal(traskIdentity.ccbLicenseNumber, undefined,
+  assert.equal(exampleIdentity.companyName, "Infinity Home Solutions");
+  assert.equal(exampleIdentity.phone, "1-800-818-0598");
+  assert.equal(exampleIdentity.address, "6405 E Mill Plain, Vancouver, WA 98661");
+  assert.equal(exampleIdentity.ccbLicenseNumber, undefined,
     "a CCB appeared on a plan set that has none — the fixture has drifted off the live shape");
 });
 
 check("the homeowner's name and phone never become the installer's identity", () => {
-  assert.notEqual(traskIdentity.companyName, "Bren Trask");
-  assert.notEqual(traskIdentity.phone, "(503) 555-0101");
-  assert.equal(normalizePhone(traskIdentity.phone), "8008180598");
+  assert.notEqual(exampleIdentity.companyName, "Jane Example");
+  assert.notEqual(exampleIdentity.phone, "(503) 555-0101");
+  assert.equal(normalizePhone(exampleIdentity.phone), "8008180598");
 });
 
 check("THE MEASUREMENT: the printed name scores ZERO against both of the client's names", () => {
@@ -235,7 +234,7 @@ check("THE MEASUREMENT: the printed name scores ZERO against both of the client'
 });
 
 check("the real plan set PRE-SELECTS the real client on its phone, and asks for confirmation", () => {
-  const r = record(resolveClientForExtraction(db, TRASK_EXTRACTION, DEFAULT_ORG));
+  const r = record(resolveClientForExtraction(db, EXAMPLE_EXTRACTION, DEFAULT_ORG));
   assert.equal(r.decision, "preselect");
   assert.equal(r.clientId, TML.id);
   assert.equal(r.requiresConfirmation, true, "a phone match must never bind without a human");

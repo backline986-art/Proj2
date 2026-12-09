@@ -20,20 +20,28 @@
 // reads wrongly: this change is not allowed to move them either way.
 //   npx tsx backend/test/accelaRecordChrome.test.ts            (the checks)
 //   npx tsx backend/test/accelaRecordChrome.test.ts --print    (what this checkout reads, per case)
+import "./_isolate"; // FIRST: this suite now imports ../src/repository (the real emailStatusText)
 import assert from "node:assert/strict";
 import { classifyPermitStatusText, type TrackKind } from "../src/permitMonitor";
+import { emailStatusText } from "../src/repository";
 
 type Pinned = { name: string; text: string; track: TrackKind; outcome: string; label: string };
 
-/** The email tracker's status text, joined exactly as repository.ts emailStatusText joins it. */
+/** The email tracker's status text, from the REAL builder (repository.ts emailStatusText) — it used to
+ *  be a hand copy of the old header ("Email bucket:", "Workflow:", "Status: <bucket label>"), which
+ *  #497 removed: the label line was read as the portal's own stated status. */
 const email = (bucket: string, workflow: string, statusLabel: string, body: string): string =>
-  [
-    `Email bucket: ${bucket}`,
-    `Workflow: ${workflow}`,
-    `Status: ${statusLabel}`,
-    "Required action: Review email, add missing document/data, and update pre-submission QC rule.",
-    body,
-  ].join("\n");
+  emailStatusText({
+    subject: "",
+    rawSearchText: body,
+    redactedText: body,
+    record: {
+      type: bucket,
+      workflow,
+      statusLabel,
+      requiredAction: "Review email, add missing document/data, and update pre-submission QC rule.",
+    },
+  } as never);
 
 /** A fictional equivalent of the live Corvallis page: collection widget (no Expiration Date),
  *  the anonymous-visitor invitation, the conditions notice, and the More Details heading pair. */
@@ -144,11 +152,16 @@ const PINNED_BASE: Pinned[] = [
   P("2 page: Hold - Additional Information", "Permit BLD-2026-0101 Status Hold - Additional Information Applied 09/01/2026", "permit", CORR),
   P("2 page: bare Additional Information", "Additional Information", "permit", CORR),
   P("2 email: Please submit additional information for plan review.", email("permit_correction", "permit", "Permit correction", "Please submit additional information for plan review."), "permit", CORR),
-  // Base reads this one as needs_human_review ("Workflow: permit Status: Status update" extracts a
-  // stated "Status update"); pinned as base, not as right.
-  P("2 email: The City needs additional information to continue processing your permit.", email("status_update", "permit", "Status update", "The City needs additional information to continue processing your permit."), "permit", NHR),
+  // Base read this one as needs_human_review: "Workflow: permit Status: Status update" extracted a
+  // stated "Status up(date)" — our own bucket label read as the portal's status. Since #497 the label
+  // is not in the text, so the sender's words are read: a correction.
+  P("2 email: The City needs additional information to continue processing your permit.", email("status_update", "permit", "Status update", "The City needs additional information to continue processing your permit."), "permit", CORR),
   P("2 email: Request for Additional Information - Permit BLD-2026-0101", email("permit_correction", "permit", "Permit correction", "Request for Additional Information - Permit BLD-2026-0101"), "permit", CORR),
-  P("2 missing_info_request email: Please provide additional information", email("missing_info_request", "permit", "Missing information request", "Please provide additional information about the main service panel."), "permit", CORR),
+  // "Please provide …" is not an ask emailAsksForInformation knows, so the real builder reads this
+  // information request by its subject alone (the #522 unasked-request guard): needs_human_review. Main
+  // read it the same way; only the old hand-copied header in this file (body always appended, label
+  // "Missing information request" as a stated status) made it a correction.
+  P("2 missing_info_request email: Please provide additional information", email("missing_info_request", "permit", "Missing information request", "Please provide additional information about the main service panel."), "permit", NHR),
   P("2 plain text: Please submit additional information for plan review.", "Please submit additional information for plan review.", "permit", CORR),
   P("2 plain text: Request for Additional Information - Permit BLD-2026-0101", "Request for Additional Information - Permit BLD-2026-0101", "permit", CORR),
   // 3. A stated review status with "Additional Information" after it, on four page shapes.

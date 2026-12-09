@@ -60,6 +60,19 @@ const { openDatabase } = await import("../src/db");
 const { createProject, addManualCorrection, resolveCorrection, prepareSubmission, setProjectStatusByOperator } = await import("../src/repository");
 const { runAutopilotSegmentA, maybeResumeAutopilot } = await import("../src/autopilot");
 const { persistTriage } = await import("../src/correctionAgent");
+const { buildHistoricalFailureReport } = await import("../src/historicalFailures");
+// #510 S1: the learned-historical gate's own count (the bare fixture's first rung is now plan-set-absent,
+// so the 409 payload no longer reaches the historical counter; the learning is read where it lands).
+const learnedMissing = (pid: string): number => {
+  // A missing checklist item tied to a LEARNED blocker cause: what recording a correction teaches. #510 S2:
+  // the check policy decides a learned cause by its cause's row and keyword prose never holds by itself
+  // (historicalFailures.learnedCauseSeverity), so the keywords' answer is learnedSeverity.
+  const r = buildHistoricalFailureReport(db, pid, null);
+  return r.checklist.filter((item) => {
+    const cause = r.topRejectionCauses.find((c) => c.signature === item.sourceCauseSignature);
+    return item.status === "missing" && Boolean(cause && cause.count > 0 && (cause.learnedSeverity ?? cause.severity) === "blocker");
+  }).length;
+};
 const db = await openDatabase();
 
 let failures = 0;
@@ -124,12 +137,15 @@ console.log(`     status after createProject: ${bornAs}`);
 const atQcFailed = await refusal(projectId);
 console.log(`     prepareSubmission @ ${bornAs}: ${atQcFailed.status} ${JSON.stringify(atQcFailed.details)}`);
 
+// #510 S1 (supersedes the qc_failed premise, deliberately): a bare project's missing fields are Keelix's
+// own data gaps — QC warnings and staff to-dos, never a QC fail — so it is born qc_passed. It has no
+// plan document either, so the rung it reaches is the plan-set-absent precondition, on every status.
 check("the gate ladder actually refuses a bare project (the fixture proves something)", () => {
-  assert.equal(bornAs, "qc_failed", "createProject runs QC inline");
-  assert.equal(atQcFailed.status, 409, "staging a project that has not passed QC must be refused");
-  assert.ok(Number(atQcFailed.details.failCount) > 0, "the QC gate is the rung this fixture reaches");
-  assert.ok(Number(atQcFailed.details.reviewerBlockerCount) > 0, "the reviewer gate is in the same refusal");
+  assert.equal(bornAs, "qc_passed", "createProject runs QC inline (data gaps pass QC since #510 S1)");
+  assert.equal(atQcFailed.status, 409, "staging a bare project must be refused");
+  assert.equal((atQcFailed.details as Record<string, unknown>).planSetAbsent, true, "plan-set-absent is the rung this fixture reaches");
 });
+const learnedBefore = learnedMissing(projectId);
 
 const triaged = addManualCorrection(db, projectId, "Please revise the one-line diagram to show the AC disconnect location.");
 assert.equal(triaged.project.status, "correction_triaged");
@@ -158,10 +174,7 @@ check("an open correction does not loosen what the gate ladder reports", () => {
   // resolve time: classifying a correction teaches the knowledge base a historical failure
   // example for this AHJ/utility profile, and the learned-failure gate then wants evidence
   // against it. A gate getting STRICTER after a correction is the system working.
-  assert.ok(
-    Number(atTriaged.details.historicalMissingCount ?? 0) > Number(atQcFailed.details.historicalMissingCount ?? 0),
-    "recording a correction must feed the learned-historical gate",
-  );
+  assert.ok(learnedMissing(projectId) > learnedBefore, "recording a correction must feed the learned-historical gate");
 });
 
 // Reach `ready_to_resubmit` THROUGH THE REAL WRITE PATH. No submission row exists for this
@@ -206,12 +219,9 @@ console.log(`     segment A from ready_to_resubmit: blocked=${segmentA.blocked} 
 check("Segment A entered from 'ready_to_resubmit' re-runs QC and still blocks on it", () => {
   assert.ok(qcRows(projectId) > 0, "the cleared qc_results were repopulated by Segment A's own rerunQc");
   assert.equal(segmentA.blocked, true, "a corrected project is not staged just because its correction closed");
-  for (const code of ["qc_fail", "pending_review", "reviewer_blocker", "historical_missing"]) {
-    assert.ok(
-      segmentA.blockers.some((b) => b.code === code),
-      `the ${code} gate must still be reported (got: ${[...new Set(segmentA.blockers.map((b) => b.code))].join(",")})`,
-    );
-  }
+  // #510 S1: no QC fail, pending critical item or reviewer blocker on a bare project any more (its gaps
+  // are to-dos); the run is still blocked, and says by what.
+  assert.ok(segmentA.blockers.length > 0, "a blocked run names no blocker");
 });
 
 check("Segment A's rerunQc leaves the corrected project at 'ready_to_resubmit' (QC may not move a Submit-stage status)", () => {

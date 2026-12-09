@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import type { AppDb } from "./db";
 import type { PageReader } from "./agencyPageReader";
 import type {
+  AgencyReviewAsk,
   ApprovedDesignObservation,
   CommonCorrectionPattern,
   CodeEdition,
@@ -53,6 +54,7 @@ import { addAuditLog } from "./audit";
 import { exposureValue, extractStatedDesignCriteria, normCodeToken } from "./designCriteria";
 import { amendmentSourceKey } from "./amendmentChecks";
 import { reviewRuleFromRow } from "./ahjReviewRules";
+import { listAgencyReviewAsks } from "./agencyReviewAsks";
 import {
   CODE_FAMILIES, codeFamilyOf, editionLabel, editionsInEffect, familyAdoptionModel, isAdoptionModel,
   isCodeFamily, isFamilyAdoptionModel, locallyAdoptedFamilies, modelBaseOf, upcomingDue,
@@ -66,6 +68,7 @@ import { nowIso } from "./time";
 import { isOfficialSourceHost, landingTierFor, officialCitationFor, sourceHostOf } from "../../shared/src/officialSource";
 import { essRuleReadsOf, essRulesOf, type EssRuleKey, type EssRuleRead } from "../../shared/src/essRules";
 import { officialAuthorityHosts, urlsIn as issuerUrlsIn } from "./officialAuthorityHosts";
+import { editionCitationsFor, editionSourceFitsJurisdiction, landEdition, officialEditionSourceOf, type EditionLanding } from "./editionLanding";
 
 interface Row { [key: string]: unknown }
 const text = (v: unknown): string => (v == null ? "" : String(v));
@@ -174,6 +177,10 @@ export interface EffectiveCodeContext {
   /** This AHJ's APPROVED review rules, taught by its earlier corrections (#146, ahjReviewRules.ts).
    *  Loaded by resolveEffectiveCodeContext; absent from the pure builder. */
   reviewRules?: JurisdictionReviewRule[];
+  /** What this agency has ASKED FOR BEFORE in its notices' review comments (#430,
+   *  agencyReviewAsks.ts): seeded candidates, shown as one callout, never a check. Loaded by
+   *  resolveEffectiveCodeContext; absent from the pure builder and when the agency has none. */
+  agencyAsks?: AgencyReviewAsk[];
   /** Resolve a citation for a code family ("NEC", "IRC", …) from the adopted
    *  editions; returns a CodeReference shell the rule fills with section/title. */
   citationFor(code: string, section: string, title: string, fallback?: CodeReference): CodeReference;
@@ -214,7 +221,7 @@ function mapRow(row: Row): JurisdictionCodeProfile {
     state: text(row.state),
     ahj: text(row.ahj),
     confidence: text(row.confidence) === "verified" ? "verified" : "seeded",
-    adoptedCodes: Array.isArray(payload.adoptedCodes) ? payload.adoptedCodes : [],
+    adoptedCodes: withOfficialEditionSources(Array.isArray(payload.adoptedCodes) ? payload.adoptedCodes : [], sanitizeCitations(payload)),
     amendments: Array.isArray(payload.amendments) ? payload.amendments : [],
     designCriteria: payload.designCriteria ?? {},
     prescriptive: payload.prescriptive ?? {},
@@ -229,6 +236,17 @@ function mapRow(row: Row): JurisdictionCodeProfile {
     // The alternative roof-access policy (review-audit draft 08), shape-checked; absent when none.
     ...firePathwayPolicyField((payload as { firePathwayPolicy?: unknown }).firePathwayPolicy),
   };
+}
+
+/** THE OFFICIAL STAMP OF EACH ADOPTED EDITION, from ITS OWN ROW's citations (#510 S6): read time
+ *  only. A stored stamp is never trusted (it is dropped and recomputed), so a row cannot carry an
+ *  "official" edition except through an edition-research citation that still names it. */
+function withOfficialEditionSources(codes: CodeEdition[], citations: JurisdictionCodeProfile["citations"]): CodeEdition[] {
+  return codes.map((c) => {
+    const { officialSource: _stored, ...entry } = (c ?? {}) as CodeEdition;
+    const official = officialEditionSourceOf(citations, entry);
+    return official ? { ...entry, officialSource: official } : entry;
+  });
 }
 
 /** The battery (ESS) rules block (review-audit draft 05), shape-checked; absent when none. */
@@ -737,7 +755,7 @@ function upsert(db: AppDb, profile: JurisdictionCodeProfile, opts: { confidence:
   const payload = JSON.stringify({
     // Read-time presentation (inheritedFrom, layer, layerLabel) never lands in a row: a verify
     // through the PUT route sends the read back, and "not confirmed" must not be stored as a fact.
-    adoptedCodes: (profile.adoptedCodes ?? []).map(({ inheritedFrom: _read, layer: _l, layerLabel: _ll, ...c }: PresentedCodeEdition) => c),
+    adoptedCodes: (profile.adoptedCodes ?? []).map(({ inheritedFrom: _read, layer: _l, layerLabel: _ll, officialSource: _o, ...c }: PresentedCodeEdition) => c),
     amendments: profile.amendments ?? [],
     designCriteria: profile.designCriteria ?? {},
     prescriptive: profile.prescriptive ?? {},
@@ -803,8 +821,10 @@ export function saveResearchedCodeProfile(
   db: AppDb,
   profile: JurisdictionCodeProfile,
   /** AHJ research: the families it was ASKED for (the job payload). Absent -> the state's
-   *  local-adoption families when its model is known. Editions outside the scope are dropped. */
-  opts: { families?: CodeFamily[] } = {},
+   *  local-adoption families when its model is known. Editions outside the scope are dropped.
+   *  `editionPages`: the editions' source pages THIS process read (readEditionSourcePages); an edition
+   *  lands official only on one of them (#510 S6). `onEditionLanding` hears what landed and why not. */
+  opts: { families?: CodeFamily[]; editionPages?: RetrievedSourcePage[]; onEditionLanding?: (report: EditionLandingReport) => void } = {},
 ): JurisdictionCodeProfile {
   const incomingProvenance = provenanceOf(profile);
   const isResearch = !!incomingProvenance;
@@ -856,10 +876,341 @@ export function saveResearchedCodeProfile(
     return getCodeProfile(db, profile)!;
   }
   if (!isResearch) {
-    return upsert(db, existing ? keepCorrectionCitedValues(mapRow({ ...existing, profile_key: key }), profile) : profile, { confidence: "seeded" });
+    // #510 S6: an edition-research citation is written only by landEdition on the research path; one an
+    // import carries is dropped, so no stored citation vouches for its own host or tier.
+    const imported = { ...profile, citations: (profile.citations ?? []).filter((c) => c.kind !== "edition_research") };
+    return upsert(db, existing ? keepCorrectionCitedValues(mapRow({ ...existing, profile_key: key }), imported) : imported, { confidence: "seeded" });
   }
-  const incoming = scopeResearchToLayer(db, profile, opts.families);
-  return upsert(db, existing ? mergeResearchIntoRow(mapRow(existing), incoming) : incoming, { confidence: "seeded" });
+  // #510 S6: each edition that survived the scope lands official or seeded (landEdition), before the
+  // merge decides whether it may replace what the row holds.
+  const landed = landResearchedEditions(db, scopeResearchToLayer(db, profile, opts.families), opts.editionPages ?? []);
+  const incoming = landed.profile;
+  const store = (row: JurisdictionCodeProfile): JurisdictionCodeProfile => {
+    const saved = upsert(db, row, { confidence: "seeded" });
+    // Judged on the row as stored (a layered read may show the state's edition in place of a stored one).
+    const ownRow = db.get<Row>("SELECT * FROM jurisdiction_code_profiles WHERE profile_key = ?", [codeProfileKey(row)]);
+    const report = editionLandingReport(ownRow ? mapRow(ownRow) : saved, landed);
+    if (report.official.length || report.kept.length) {
+      addAuditLog(db, null, "system", "code research", "code_profile.editions_landed", { profileKey: saved.key, official: report.official, kept: report.kept });
+    }
+    opts.onEditionLanding?.(report);
+    return saved;
+  };
+  if (!existing) return store(incoming);
+  const held = mapRow(existing);
+  const merged = mergeResearchIntoRow(held, incoming);
+  // The shipped reference is source-verified truth and replaces machine-owned entries as before; a
+  // web research never takes away what the row already holds unless it states the change (#578).
+  if (incomingProvenance?.method === "reference_truth") return store(merged);
+  // An older edition the research's own source states is proposed to a person, not dropped silently.
+  const proposeOlder = (found: CodeEdition[]): void => {
+    try {
+      const fams = new Set(found.map((c) => codeFamilyOf(c)));
+      const proposed = { ...held, adoptedCodes: [...held.adoptedCodes.filter((c) => !fams.has(codeFamilyOf(c))), ...found] };
+      const p = proposeEditionUpdate(db, { ...held, key }, proposed, "research", { heldBack: true });
+      if (p) logger.info("code-profiles", `${held.state}/${held.ahj || "(state default)"}: an older edition its source states is ${p.isNew ? "stored as" : "already pending as"} proposal ${p.fingerprint} for a person`);
+    } catch (err) {
+      logger.warn("code-profiles", `older-edition proposal not recorded: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  // #510 S6 with #578: an entry keepHeldEditionFacts puts back brings its official citation back with
+  // it (edition citations follow the entries on the final row), so a held official entry is never
+  // silently demoted to seeded.
+  return store(keepHeldEditionFacts(held, merged, incoming, proposeOlder));
+}
+
+/** What a research's editions landed as (#510 S6), judged on the row AS STORED: each edition this read
+ *  landed official AND that the stored row holds official (its host and backed dates are the row's),
+ *  each one that did not (with every reason), and the row's official entries this read did not land. */
+export interface EditionLandingReport {
+  profileKey: string;
+  official: Array<{ edition: string; host: string; effectiveDate: boolean; mandatoryDate: boolean }>;
+  seeded: Array<{ edition: string; reasons: string[] }>;
+  /** Official entries on the stored row this read did not land official (a seeded, other-host or older
+   *  read did not replace them, or #578 kept them). */
+  kept: string[];
+}
+
+function editionLandingReport(row: JurisdictionCodeProfile, landed: { profile: JurisdictionCodeProfile; landings: Map<CodeEdition, EditionLanding> }): EditionLandingReport {
+  const official: EditionLandingReport["official"] = [];
+  const seeded: EditionLandingReport["seeded"] = [];
+  const label = (c: CodeEdition) => `${c.code} ${c.edition}`.trim();
+  const keyOf = (c: CodeEdition) => `${label(c)}|${c.sourceUrl ?? ""}`;
+  const sameEdition = (s: CodeEdition, c: CodeEdition) => s.code === c.code && String(s.edition) === String(c.edition);
+  const dedupe = (rs: string[]) => rs.filter((r, i, a) => a.indexOf(r) === i);
+  const landedOfficial = new Set<string>();
+  for (const [c, l] of landed.landings) {
+    const stored = row.adoptedCodes.find((s) => sameEdition(s, c) && String(s.sourceUrl ?? "") === String(c.sourceUrl ?? ""));
+    if (!stored) {
+      // The same edition from ANOTHER source is still on the row: say which, not "kept what it holds".
+      const other = row.adoptedCodes.find((s) => sameEdition(s, c));
+      const otherFrom = other ? (other.officialSource ? `, official from ${other.officialSource.host}` : other.sourceUrl ? `, cited to ${sourceHostOf(String(other.sourceUrl)) || "another source"}` : "") : "";
+      seeded.push({ edition: label(c), reasons: dedupe([...l.reasons, other ? `not stored from this page: the row keeps its own ${label(other)} entry${otherFrom}` : "not stored: the row kept what it holds for this family"]) });
+      continue;
+    }
+    if (l.tier === "official" && stored.officialSource) {
+      landedOfficial.add(keyOf(stored));
+      official.push({ edition: label(c), host: stored.officialSource.host, effectiveDate: stored.officialSource.effectiveDate, mandatoryDate: stored.officialSource.mandatoryDate });
+    } else if (l.tier === "official") {
+      seeded.push({ edition: label(c), reasons: ["landed official, but no official citation on the stored row backs the stored entry"] });
+    } else {
+      seeded.push({ edition: label(c), reasons: l.reasons });
+    }
+  }
+  const kept = row.adoptedCodes.filter((c) => c.officialSource && !landedOfficial.has(keyOf(c))).map((c) => `${label(c)} (from ${c.officialSource!.host})`);
+  return { profileKey: row.key, official, seeded, kept };
+}
+
+/**
+ * LAND EACH RESEARCHED EDITION (#510 S6) through editionLanding.landEdition: official only on a page
+ * this process read (`pages`), on the jurisdiction's own official host, with a quote in those bytes that
+ * names the edition's year bound to its code. Any edition citation the research itself carried is
+ * dropped first: a tier arriving any other way than this landing is never kept.
+ */
+function landResearchedEditions(db: AppDb, profile: JurisdictionCodeProfile, pages: RetrievedSourcePage[]): { profile: JurisdictionCodeProfile; landings: Map<CodeEdition, EditionLanding> } {
+  const byPage = new Map(pages.map((p) => [pageKey(p.url), p]));
+  const state = text(profile.state);
+  const ahj = text(profile.ahj);
+  const hosts = ahj ? personVerifiedAuthorityHostsSync(db, state, ahj) : [];
+  const model = stateAdoptionModel(db, state) ?? adoptionModelOf(profile.adoptionModel);
+  const citations = (profile.citations ?? []).filter((c) => c.kind !== "edition_research" && !String(c.field ?? "").startsWith("adoptedCodes."));
+  const landings = new Map<CodeEdition, EditionLanding>();
+  const adoptedCodes = (profile.adoptedCodes ?? []).map((raw) => {
+    const { officialSource: _o, ...c } = raw;
+    const fam = codeFamilyOf(c);
+    const page = c.sourceUrl ? byPage.get(pageKey(c.sourceUrl)) : undefined;
+    const land = landEdition(c, page ? { text: page.text, fetchedAt: page.fetchedAt } : undefined, {
+      state, ahj, ...(fam ? { familyModel: familyAdoptionModel(model, fam) } : {}), ownHosts: hosts, verifiedAuthorityHosts: hosts,
+    });
+    landings.set(c, land);
+    citations.push(...land.citations);
+    return c;
+  });
+  return { profile: { ...profile, adoptedCodes, citations }, landings };
+}
+
+/** Pages read to confirm official editions, per research (each on the reader's politeness and budget). */
+export const EDITION_OFFICIAL_CONFIRM_MAX_READS = 6;
+
+/**
+ * READ EACH EDITION'S SOURCE PAGE ONCE (#510 S6) when it could land official there: an official host
+ * that is the jurisdiction's own (editionSourceFitsJurisdiction), with a quote to find. One try per
+ * page; a failed read is logged and the edition lands seeded. Never throws.
+ */
+export async function readEditionSourcePages(
+  db: AppDb, profile: Pick<JurisdictionCodeProfile, "state" | "ahj" | "adoptedCodes">, reader: PageReader | null,
+): Promise<{ pages: RetrievedSourcePage[]; log: Array<{ url: string; ok: boolean; reason: string }> }> {
+  const pages: RetrievedSourcePage[] = [];
+  const log: Array<{ url: string; ok: boolean; reason: string }> = [];
+  if (!reader) return { pages, log };
+  const state = text(profile.state);
+  const ahj = text(profile.ahj);
+  const hosts = ahj ? personVerifiedAuthorityHostsSync(db, state, ahj) : [];
+  const urls = [...new Set((profile.adoptedCodes ?? [])
+    .filter((c) => text(c.quote) && c.sourceUrl && isOfficialSourceHost(c.sourceUrl, hosts)
+      && editionSourceFitsJurisdiction(c.sourceUrl, text(c.quote), { state, ahj, ownHosts: hosts, familyModel: "statewide_uniform" }, c).fits)
+    .map((c) => String(c.sourceUrl)))];
+  for (const url of urls.slice(0, EDITION_OFFICIAL_CONFIRM_MAX_READS)) {
+    try {
+      const page = await reader.read(url);
+      const fetchedAt = nowIso();
+      log.push({ url, ok: page.ok, reason: String(page.reason || "").slice(0, 160) });
+      if (page.ok && page.text) pages.push({ url, text: page.text, fetchedAt });
+    } catch (err) {
+      log.push({ url, ok: false, reason: (err instanceof Error ? err.message : String(err)).slice(0, 160) });
+    }
+  }
+  return { pages, log };
+}
+
+// --- A REFRESH NEVER MAKES A ROW WORSE (#578) ---------------------------------------------------
+//
+// Accuracy re-score, 2026-12-04: re-running code research on 7 state rows that held the shipped,
+// source-verified reference made 6 of them worse. One state's electrical code went back from its 2026
+// rules to a 2023 edition and its building codes were written as ordinals ("10th"); one lost its
+// mechanical and plumbing families; one lost its effective dates and its energy family; one lost its
+// phase-in end (mandatory) dates. mergeResearchIntoRow replaces a machine-owned family wholesale, so a
+// narrower or less-dated answer SUBSTITUTED for a fuller one.
+//
+// A research result never drops a family, a date, a previous edition or a phase-in end the row holds
+// unless the result cites a source that STATES the change (its own quote names the new edition or
+// date). Per family the row holds (sourced machine-owned entries: the reference or a grounded research
+// with its source URL; an import or a person's entry is already kept; a memory-era entry with no origin
+// or source is still replaced as before):
+//   · the research is silent on the family, or retires it as "local" when the row's own adoption
+//     model already said local -> the held entries stay (the research said nothing new about it);
+//   · the same edition -> the held entry stays the base: a field it lacks is filled from the
+//     research; a date or previous edition the research states differently replaces the held one only
+//     when the research's quote states that value;
+//   · an OLDER edition, or one not comparable (an ordinal where the row holds a year) -> the held
+//     entries stay: research never moves a family backwards or re-spells it;
+//   · a NEWER edition -> lands only when its quote names that edition, and then records the held
+//     edition as its previous edition when it states none; otherwise the held entries stay.
+// A family the row does not hold lands as research found it (an AHJ's local edition is added).
+
+const yearOf = (e: unknown): number => { const m = /\b(19|20)\d{2}\b/.exec(String(e ?? "")); return m ? Number(m[0]) : NaN; };
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+
+/** Does the quote state this ISO date ("2026-08-01", "August 1, 2026", "Aug. 1, 2026", "1 August 2026", "8/1/2026")? */
+export function quoteStatesDate(quote: unknown, iso: unknown): boolean {
+  const q = String(quote ?? "").toLowerCase().replace(/\s+/g, " ");
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso ?? "").trim());
+  if (!q || !m) return false;
+  const [y, mo, d] = [m[1], Number(m[2]), Number(m[3])];
+  if (q.includes(m[0])) return true;
+  const month = MONTHS[mo - 1];
+  if (!month) return false;
+  const mon = `(?:${month}|${month.slice(0, 3)}\\.?)`;
+  const pats = [
+    `\\b${mon}\\s+0?${d}(?:st|nd|rd|th)?,?\\s+${y}\\b`,
+    `\\b0?${d}(?:st|nd|rd|th)?\\s+(?:of\\s+)?${mon},?\\s+${y}\\b`,
+    `\\b0?${mo}[/.-]0?${d}[/.-](?:${y}|${y.slice(2)})\\b`,
+  ];
+  return pats.some((p) => new RegExp(p, "i").test(q));
+}
+/** A date's year is not an edition: "2021 IRC effective January 1, 2024" does not state a 2024 edition. */
+const MONTH_WORD = `(?:${MONTHS.map((m) => `${m}|${m.slice(0, 3)}\.?`).join("|")})`;
+const DATE_SPANS = new RegExp([
+  String.raw`\b\d{4}-\d{2}-\d{2}\b`,
+  String.raw`\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b`,
+  String.raw`\b${MONTH_WORD}\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\b`,
+  String.raw`\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?${MONTH_WORD},?\s+\d{4}\b`,
+  // A month and year ("January 2024", "Jan. 2024"), a month/year ("1/2024") and a year range ("the
+  // 2024-2025 cycle") are dates too (review of PR #595).
+  String.raw`\b${MONTH_WORD},?\s+\d{4}\b`,
+  // (a slash only, and a month number: "NFPA 70-2023" is a code and its edition, not a date)
+  String.raw`\b(?:0?[1-9]|1[0-2])/\d{4}\b`,
+  String.raw`\b\d{4}\s*(?:-|–|—|to|through)\s*\d{2,4}\b`,
+].join("|"), "gi");
+/** The model codes' own abbreviations: a year beside one names an edition. A state's own code
+ *  (ORSC, "780 CMR") is named by the entry itself (its code, title, basedOn). */
+const MODEL_CODE_WORDS = ["IRC", "IBC", "IFC", "IECC", "IEBC", "IMC", "IPC", "IFGC", "IPMC", "ISPSC", "IWUIC", "IgCC", "IZC", "IPSDC", "NEC", "NFPA", "UPC", "UMC", "USBC", "CMR", "ASHRAE", "ASCE", "NESC"];
+const reEscape = (v: string): string => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** The names a quote may call this entry by: its code, its title, the model code it is built on
+ *  (years stripped), and the model codes' abbreviations. */
+function editionNames(entry?: Partial<CodeEdition>): string[] {
+  const out = new Set<string>(MODEL_CODE_WORDS);
+  for (const v of [entry?.code, entry?.title, entry?.basedOn]) {
+    const t = String(v ?? "").replace(/\((?:[^()]*)\)/g, " ").replace(/\b(?:19|20)\d{2}\b/g, " ").replace(/\s+/g, " ").trim();
+    if (t.length >= 2) out.add(t);
+  }
+  return [...out].sort((a, b) => b.length - a.length);
+}
+/** Does the quote state this edition? A year counts only OUTSIDE any date and NEXT TO a code's name
+ *  ("the 2024 IRC", "IRC 2024", "NFPA 70-2023", "the 2021 edition of the IBC", "the 2024 New Mexico
+ *  Plumbing Code", "NFPA 1, 2021 edition"). A year that sits elsewhere in the sentence ("the 2021 IRC
+ *  was adopted in 2024", "applies during the 2024-2025 cycle") is not an edition (review of PR #595).
+ *  An edition that is not a year (an ordinal) must appear literally. */
+function quoteStatesEdition(quote: unknown, edition: unknown, entry?: Partial<CodeEdition>): boolean {
+  const q = String(quote ?? "").replace(DATE_SPANS, " ").replace(/\s+/g, " ");
+  const y = yearOf(edition);
+  if (Number.isNaN(y)) {
+    const e = String(edition ?? "").trim();
+    return !!e && q.toLowerCase().includes(e.toLowerCase());
+  }
+  const names = editionNames(entry).map(reEscape).join("|");
+  // Case-sensitive on purpose: "IRC" is a code, and in an all-caps quote a spelled-out name still
+  // ends in "CODE". A capitalized run ending in "Code" ("the 2024 New Mexico Plumbing Code") is a name.
+  const named = String.raw`(?:${names}|(?:[A-Z][\w.&'-]*\s+){0,6}(?:Codes?|CODES?))`;
+  const after = new RegExp(String.raw`\b${y}\s*(?:editions?\b\s*(?:of\s+(?:the\s+)?)?)?(?:${named})(?!\w)`);
+  const editionWord = new RegExp(String.raw`\b${y}\s+editions?\b`, "i");
+  const before = new RegExp(String.raw`(?:${named})\s*(?:\d+\s*)?[,(:-]?\s*(?:editions?\s+)?${y}\b`);
+  return after.test(q) || editionWord.test(q) || before.test(q);
+}
+const blankValue = (v: unknown): boolean => v === undefined || v === null || String(v).trim() === "";
+const HELD_FIELDS = ["effectiveDate", "mandatoryDate", "previousEdition"] as const;
+
+/** The held entry, its blanks filled from the research's same-edition entry, its stated dates taken
+ *  only where the research's quote states them. */
+function mergeSameEdition(have: CodeEdition, found: CodeEdition): CodeEdition {
+  const out: CodeEdition = { ...have };
+  for (const k of ["title", "basedOn", "sourceUrl", "quote"] as const) if (blankValue(out[k]) && !blankValue(found[k])) out[k] = found[k];
+  for (const k of HELD_FIELDS) {
+    const theirs = found[k];
+    if (blankValue(theirs)) continue;
+    if (blankValue(out[k])) { out[k] = theirs; continue; }
+    if (String(out[k]).trim() === String(theirs).trim()) continue;
+    const stated = k === "previousEdition" ? quoteStatesEdition(found.quote, theirs, found) : quoteStatesDate(found.quote, theirs);
+    if (stated) out[k] = theirs;
+  }
+  return out;
+}
+
+/** mergeResearchIntoRow's result, with every held family / date / previous edition / phase-in end the
+ *  research did not state a change to put back (see above).
+ *  AN OLDER EDITION ITS OWN SOURCE STATES (review of PR #595) still never lands on its own, but it is
+ *  not dropped in silence either: the held row may be the wrong one (a bad reference, an earlier
+ *  research). `onOlderStated` receives every such cited, quote-stated entry (one call, per family the
+ *  research's entries) so the caller records a proposal a person decides. */
+export function keepHeldEditionFacts(existing: JurisdictionCodeProfile, merged: JurisdictionCodeProfile, incoming: JurisdictionCodeProfile, onOlderStated?: (found: CodeEdition[]) => void): JurisdictionCodeProfile {
+  const olderStated: CodeEdition[] = [];
+  // Only a SOURCED machine-owned entry is held this way (the reference, or a grounded research with its
+  // source). A memory-era entry with no origin or no source is replaced by grounded research as before.
+  const held = existing.adoptedCodes.filter((c) => researchOwnedEntry(c) && !!c.origin && !blankValue(c.sourceUrl));
+  const families = [...new Set(held.map((c) => codeFamilyOf(c)).filter((f): f is CodeFamily => !!f))];
+  if (!families.length) return merged;
+  let codes = [...merged.adoptedCodes];
+  const kept: string[] = [];
+  for (const f of families) {
+    const have = held.filter((c) => codeFamilyOf(c) === f);
+    const now = codes.filter((c) => codeFamilyOf(c) === f);
+    // An import or a person's entry already holds the family: mergeResearchIntoRow kept it; nothing to do.
+    if (now.some((c) => !researchOwnedEntry(c))) continue;
+    // AN OFFICIAL ENTRY THE MERGE KEPT (#510 S6, rule 3) is refreshed only from its own host:
+    // mergeResearchIntoRow kept it whole against a seeded or other-host read, and nothing of that read
+    // (not even a date) is merged into it here.
+    if (now.some((c) => existing.adoptedCodes.includes(c) && officialEditionSourceOf(existing.citations, c))) continue;
+    const others = codes.filter((c) => codeFamilyOf(c) !== f);
+    const found = incoming.adoptedCodes.filter((c) => codeFamilyOf(c) === f);
+    if (!now.length) {
+      // Dropped. Only a research that STATES the family is local where the row did not say so retires it.
+      const saysLocalNow = !incoming.ahj && familyAdoptionModel(incoming.adoptionModel, f) === "local_adoption";
+      const saidLocal = familyAdoptionModel(existing.adoptionModel, f) === "local_adoption";
+      if (saysLocalNow && !saidLocal && !found.length) continue;
+      codes = [...others, ...have];
+      kept.push(`${f} (dropped)`);
+      continue;
+    }
+    if (!found.length) continue;
+    const base = have.reduce((a, b) => ((yearOf(b.edition) || 0) > (yearOf(a.edition) || 0) ? b : a));
+    const next = found.reduce((a, b) => ((yearOf(b.edition) || 0) > (yearOf(a.edition) || 0) ? b : a));
+    const hy = yearOf(base.edition);
+    const ny = yearOf(next.edition);
+    const sameEdition = (!Number.isNaN(hy) && hy === ny) || (Number.isNaN(hy) && Number.isNaN(ny) && String(base.edition).trim().toLowerCase() === String(next.edition).trim().toLowerCase());
+    // #510 S6: an edition this research LANDED OFFICIAL (its quote affirms that very edition, read in
+    // the bytes of the jurisdiction's own page) states it; its page and quote are what back it.
+    const nextOfficial = !!officialEditionSourceOf(incoming.citations ?? [], next);
+    let landed: CodeEdition[];
+    if (sameEdition) {
+      // The held entry stays the base (its dates and previous edition kept, #578). An official read of
+      // the same edition over a held entry that is NOT official brings its own page and quote, so its
+      // official citation backs the entry (rule 3: an official read replaces a seeded one); a held
+      // official entry keeps its own page, whose citations still back it and its dates.
+      const same = mergeSameEdition(base, next);
+      const officialRead = nextOfficial && !officialEditionSourceOf(existing.citations, base);
+      landed = [...have.filter((c) => c !== base), officialRead ? { ...same, sourceUrl: next.sourceUrl, quote: next.quote } : same];
+      if (HELD_FIELDS.some((k) => !blankValue(base[k]) && blankValue(next[k]))) kept.push(`${f} (dates)`);
+    } else if (!Number.isNaN(hy) && (Number.isNaN(ny) || ny < hy)) {
+      // Research never moves a family backwards on its own, even on an official read: an older edition
+      // its source states (or that landed official) goes to a person as a proposal.
+      landed = have;
+      const stated = !Number.isNaN(ny) && !blankValue(next.sourceUrl) && (nextOfficial || quoteStatesEdition(next.quote, next.edition, next));
+      if (stated) olderStated.push(...found);
+      kept.push(`${f} (${editionLabel(base)} over ${editionLabel(next)}${stated ? ", proposed to a person" : ""})`);
+    } else if (nextOfficial || quoteStatesEdition(next.quote, next.edition, next)) {
+      landed = now.map((c) => (c === next || (c.code === next.code && c.edition === next.edition)) && blankValue(c.previousEdition) ? { ...c, previousEdition: base.edition } : c);
+    } else {
+      landed = have;
+      kept.push(`${f} (${editionLabel(next)} not stated by its source)`);
+    }
+    codes = [...others, ...landed];
+  }
+  if (kept.length) logger.info("code-profiles", `${existing.state}/${existing.ahj || "(state default)"}: research kept the row's ${kept.join(", ")} — a refresh never drops what the row holds unless its source states the change`);
+  if (olderStated.length && onOlderStated) onOlderStated(olderStated);
+  // #510 S6: edition citations follow the entries on the final row (editionCitationsFor), so an entry put
+  // back here brings its official citation back with it, and one taken out leaves with its own.
+  const editionPool = [...existing.citations, ...(incoming.citations ?? [])];
+  return { ...merged, adoptedCodes: codes, citations: [...merged.citations.filter((c) => c.kind !== "edition_research"), ...editionCitationsFor(editionPool, codes)] };
 }
 
 /** Research codes are machine-owned: every entry is marked (a research result can never carry an
@@ -929,14 +1280,29 @@ export function mergeResearchIntoRow(existing: JurisdictionCodeProfile, incoming
   // retires a machine-owned state entry for it: the memory-era "IRC 2018" on Arizona's row said the
   // state adopts one, which is exactly what the research found it does not.
   const localAtState = (f: CodeFamily) => !incoming.ahj && familyAdoptionModel(incoming.adoptionModel, f) === "local_adoption";
+  // AN OFFICIAL EDITION IS REFRESHED ONLY FROM ITS OWN HOST (#510 S6, rule 3). A family whose
+  // machine-owned entry on the row was read official keeps it unless EVERY incoming entry of that
+  // family landed official from the same host: a seeded read never replaces it, and neither does an
+  // official read from another host (a person sorts that out). An official read replaces a seeded entry.
+  const officialOn = (row: JurisdictionCodeProfile, c: CodeEdition) => officialEditionSourceOf(row.citations, c);
+  const keepOfficial = new Set<CodeFamily>();
+  for (const f of CODE_FAMILIES) {
+    const onRow = existing.adoptedCodes.filter((c) => researchOwnedEntry(c) && fam(c) === f).map((c) => officialOn(existing, c)).filter((o): o is NonNullable<typeof o> => !!o);
+    if (!onRow.length) continue;
+    const found = incoming.adoptedCodes.filter((c) => fam(c) === f).map((c) => officialOn(incoming, c));
+    const sameHostRefresh = found.length > 0 && found.every((o) => !!o && onRow.some((r) => r.host === o.host));
+    if (!sameHostRefresh && (incomingFamilies.has(f) || localAtState(f))) keepOfficial.add(f);
+  }
   const keptResearch = existing.adoptedCodes.filter((c) => researchOwnedEntry(c) && (() => {
     const f = fam(c);
+    if (f && keepOfficial.has(f)) return true;
     return f ? !incomingFamilies.has(f) && !localAtState(f) : !incoming.adoptedCodes.some((n) => normCodeToken(n.code) === normCodeToken(c.code));
   })());
   const added = incoming.adoptedCodes.filter((c) => {
     const f = fam(c);
-    return !(f && importFamilies.has(f));
+    return !(f && (importFamilies.has(f) || keepOfficial.has(f)));
   });
+  const adoptedCodes = [...keptImports, ...keptResearch, ...added];
   const fillBlanks = <T extends object>(have: T, add: T): T => {
     const out: Record<string, unknown> = { ...(have as Record<string, unknown>) };
     for (const [k, v] of Object.entries(add as Record<string, unknown>)) {
@@ -951,7 +1317,7 @@ export function mergeResearchIntoRow(existing: JurisdictionCodeProfile, incoming
   const haveCite = new Set(existing.citations.map(citeKey));
   return {
     ...existing,
-    adoptedCodes: [...keptImports, ...keptResearch, ...added],
+    adoptedCodes,
     // An amendment already on the row keeps its check; one recorded before classification existed
     // takes the research's (a blank filled, like designCriteria below). Verified rows never get here.
     amendments: [
@@ -966,7 +1332,13 @@ export function mergeResearchIntoRow(existing: JurisdictionCodeProfile, incoming
     fireSetbacks: existing.fireSetbacks.length ? existing.fireSetbacks : incoming.fireSetbacks ?? [],
     // A battery (ESS) rule's citation travels with its value, field by field (landResearchedEssRules,
     // mergeReferenceEssRules): appended here without its value it would back a value it never stated.
-    citations: [...existing.citations, ...(incoming.citations ?? []).filter((c) => !haveCite.has(citeKey(c)) && !String(c.field ?? "").startsWith("essRules."))],
+    // An edition's citations travel with the entries they back (editionCitationsFor): a replaced
+    // entry's go, an added one's come, a kept one's stay.
+    citations: [
+      ...existing.citations.filter((c) => c.kind !== "edition_research"),
+      ...(incoming.citations ?? []).filter((c) => !haveCite.has(citeKey(c)) && !String(c.field ?? "").startsWith("essRules.") && c.kind !== "edition_research"),
+      ...editionCitationsFor([...existing.citations, ...(incoming.citations ?? [])], adoptedCodes),
+    ],
     ...(incoming.adoptionModel ? { adoptionModel: incoming.adoptionModel } : {}),
     ...(incoming.upcoming ? { upcoming: incoming.upcoming } : {}),
     ...(incoming.researchProvenance ? { researchProvenance: incoming.researchProvenance } : {}),
@@ -1050,7 +1422,11 @@ export function resolveEffectiveCodeContext(db: AppDb, state: string, ahj: strin
   const withLookup = designLookup ? { ...ctx, designLookup } : ctx;
   let reviewRules: JurisdictionReviewRule[] = [];
   try { reviewRules = listApprovedReviewRules(db, state, ahj); } catch { reviewRules = []; }
-  return reviewRules.length ? { ...withLookup, reviewRules } : withLookup;
+  const withRules = reviewRules.length ? { ...withLookup, reviewRules } : withLookup;
+  // A READ like the rest: a database without the table (an old file opened read-only) has none.
+  let agencyAsks: AgencyReviewAsk[] = [];
+  try { agencyAsks = listAgencyReviewAsks(db, state, ahj); } catch { agencyAsks = []; }
+  return agencyAsks.length ? { ...withRules, agencyAsks } : withRules;
 }
 
 /**
@@ -1432,7 +1808,7 @@ function fingerprintOf(key: string, changes: JurisdictionEditionProposal["change
 
 /** Record (once) that a verified row disagrees with grounded research / the reference data.
  *  Returns the proposal, or null when the row already states every proposed edition. */
-export function proposeEditionUpdate(db: AppDb, verifiedRow: JurisdictionCodeProfile, found: JurisdictionCodeProfile, source: "reference" | "research"): (JurisdictionEditionProposal & { isNew: boolean }) | null {
+export function proposeEditionUpdate(db: AppDb, verifiedRow: JurisdictionCodeProfile, found: JurisdictionCodeProfile, source: "reference" | "research", opts: { heldBack?: boolean } = {}): (JurisdictionEditionProposal & { isNew: boolean }) | null {
   const changes = editionChanges(verifiedRow.adoptedCodes, found.adoptedCodes ?? []);
   if (!changes.length) return null;
   const key = verifiedRow.key || codeProfileKey(verifiedRow);
@@ -1442,11 +1818,12 @@ export function proposeEditionUpdate(db: AppDb, verifiedRow: JurisdictionCodePro
     proposedCodes: (found.adoptedCodes ?? []).map(({ inheritedFrom: _r, layer: _l, layerLabel: _ll, ...c }: PresentedCodeEdition) => c),
     ...(found.adoptionModel ? { adoptionModel: found.adoptionModel } : {}),
     ...(found.upcoming?.length ? { upcoming: found.upcoming } : {}),
+    ...(opts.heldBack ? { heldBack: true } : {}),
   };
   const seen = db.get<Row>("SELECT id FROM audit_logs WHERE action = ? AND details LIKE ? ESCAPE '\\' LIMIT 1", [PROPOSAL_ACTION, `%"fingerprint":"${likeLiteral(fingerprint)}"%`]);
   if (seen) return { ...proposal, isNew: false };
   addAuditLog(db, null, "system", source === "reference" ? "reference code data" : "code research", PROPOSAL_ACTION, proposal as unknown as Record<string, unknown>);
-  logger.warn("code-profiles", `human-verified ${key} looks stale: ${changes.map((c) => `${c.family} ${c.current ?? "(none)"} -> ${c.proposed}`).join("; ")} — proposal ${fingerprint} awaits a person`);
+  logger.warn("code-profiles", `${opts.heldBack ? "sourced" : "human-verified"} ${key} ${opts.heldBack ? "may be too new" : "looks stale"}: ${changes.map((c) => `${c.family} ${c.current ?? "(none)"} -> ${c.proposed}`).join("; ")} — proposal ${fingerprint} awaits a person`);
   return { ...proposal, isNew: true };
 }
 
@@ -1524,7 +1901,9 @@ export function listEditionProposals(db: AppDb, profileKey?: string): Jurisdicti
       out.push(p);
       continue;
     }
-    if (text(row.confidence) !== "verified") continue;
+    // An editions proposal waits on a verified row; a held-back one (an older edition its source
+    // states, #578) waits on the sourced row research will not move backwards on its own.
+    if (text(row.confidence) !== "verified" && !p.heldBack) continue;
     if (!editionChanges(mapRow(row).adoptedCodes, p.proposedCodes).length) continue; // re-verified since
     out.push(p);
   }
@@ -1571,13 +1950,22 @@ export function applyEditionProposal(db: AppDb, fingerprint: string, actor: stri
   for (const c of adding) {
     if (c.sourceUrl && !cites.some((x) => x.sourceUrl === c.sourceUrl)) cites.push({ label: `${editionLabel(c)} — adopted edition source`, sourceUrl: c.sourceUrl, ...(c.quote ? { quote: String(c.quote).slice(0, 240) } : {}) });
   }
-  const saved = saveVerifiedCodeProfile(db, {
+  const nextRow: JurisdictionCodeProfile = {
     ...current,
     adoptedCodes: [...keep, ...adding.map((c) => ({ ...c, origin: "operator" as const }))],
     citations: cites,
     ...(p.adoptionModel ? { adoptionModel: p.adoptionModel } : {}),
     ...(p.upcoming ? { upcoming: p.upcoming } : {}),
-  }, actor || "operator");
+  };
+  // A held-back proposal on a row no person verified (#578): the person approved THESE editions, not
+  // the whole row, so the row is not marked verified; the approved entries carry the operator origin
+  // (a person's statement, which research never replaces).
+  if (text(row.confidence) !== "verified") {
+    const saved = upsert(db, nextRow, { confidence: "seeded" });
+    addAuditLog(db, null, "human", actor || "operator", "code_profile.edition_proposal_applied", { fingerprint, profileKey: p.profileKey, changes: p.changes, heldBack: true });
+    return { status: "applied", note: `Recorded ${p.changes.length} edition change(s) on ${p.profileKey} as approved by ${actor || "operator"}; the row is not marked verified.`, profile: saved };
+  }
+  const saved = saveVerifiedCodeProfile(db, nextRow, actor || "operator");
   addAuditLog(db, null, "human", actor || "operator", "code_profile.edition_proposal_applied", { fingerprint, profileKey: p.profileKey, changes: p.changes });
   return { status: "applied", note: `Re-verified ${p.profileKey} with ${p.changes.length} edition change(s).`, profile: saved };
 }
@@ -1888,8 +2276,10 @@ export async function runCodeResearch(
       const light = await lightCodeResearch(llm, { state, ahj, families });
       if (light.profile) {
         if (targetVerified) return { ...verifyCheckOutcome(db, key, targetRow(), light.profile, families), light: true, fullFailure: failureNotes.slice(0, 300) };
-        const saved = saveResearchedCodeProfile(db, light.profile, { ...(families?.length ? { families } : {}) });
-        return { saved: true, key: saved.key, confidence: saved.confidence, adoptedCodes: saved.adoptedCodes.length, light: true, lightKept: light.kept, lightDropped: light.dropped.slice(0, 6), fullFailure: failureNotes.slice(0, 300) };
+        const lightEditions = await editionPagesFor(db, light.profile, reader);
+        let lightLanding: EditionLandingReport | undefined;
+        const saved = saveResearchedCodeProfile(db, light.profile, { ...(families?.length ? { families } : {}), editionPages: lightEditions.pages, onEditionLanding: (r) => { lightLanding = r; } });
+        return { saved: true, key: saved.key, confidence: saved.confidence, adoptedCodes: saved.adoptedCodes.length, light: true, lightKept: light.kept, lightDropped: light.dropped.slice(0, 6), fullFailure: failureNotes.slice(0, 300), ...editionOutcome(lightLanding, lightEditions.log) };
       }
       return { saved: false, reason: `full research failed (${failureNotes.slice(0, 200)}); the lighter retry stored nothing: ${light.reason}`, ...evidence, lightDropped: light.dropped.slice(0, 6) };
     }
@@ -1900,8 +2290,29 @@ export async function runCodeResearch(
     return { ...outcome, ...evidence, ...(await essRulesOutcome(db, { state, ahj }, research, reader)) };
   }
   if (!research.profile.adoptedCodes.length && !research.profile.adoptionModel) return { saved: false, reason: "research found no adopted codes", ...evidence };
-  const saved = saveResearchedCodeProfile(db, research.profile, { ...(families?.length ? { families } : {}) });
-  return { saved: true, key: saved.key, confidence: saved.confidence, adoptedCodes: saved.adoptedCodes.length, ...evidence, ...(await essRulesOutcome(db, { state, ahj }, research, reader)) };
+  const editionPages = await editionPagesFor(db, research.profile, reader);
+  let landing: EditionLandingReport | undefined;
+  const saved = saveResearchedCodeProfile(db, research.profile, { ...(families?.length ? { families } : {}), editionPages: editionPages.pages, onEditionLanding: (r) => { landing = r; } });
+  return { saved: true, key: saved.key, confidence: saved.confidence, adoptedCodes: saved.adoptedCodes.length, ...evidence, ...editionOutcome(landing, editionPages.log), ...(await essRulesOutcome(db, { state, ahj }, research, reader)) };
+}
+
+/** The editions' source pages for the landing (#510 S6), read with the caller's reader (null = none;
+ *  undefined = the installation's default reader, created only when a page could land official). */
+export async function editionPagesFor(db: AppDb, profile: JurisdictionCodeProfile, reader: PageReader | null | undefined): Promise<{ pages: RetrievedSourcePage[]; log: Array<{ url: string; ok: boolean; reason: string }> }> {
+  try {
+    if (reader === null || !(profile.adoptedCodes ?? []).some((c) => c.sourceUrl && c.quote)) return { pages: [], log: [] };
+    const pageReader = reader ?? (await import("./permitProcessLookup")).defaultLookupReader(EDITION_OFFICIAL_CONFIRM_MAX_READS);
+    return await readEditionSourcePages(db, profile, pageReader);
+  } catch (err) {
+    logger.warn("code-profiles", `edition page reads failed for ${profile.state}/${profile.ahj || "(state default)"}`, { err: err instanceof Error ? err.message : String(err) });
+    return { pages: [], log: [] };
+  }
+}
+
+/** The job result's `editions`: what landed official, what stayed seeded and why, the pages read. */
+function editionOutcome(report: EditionLandingReport | undefined, log: Array<{ url: string; ok: boolean; reason: string }>): { editions?: EditionLandingReport & { pagesRead?: typeof log } } {
+  if (!report && !log.length) return {};
+  return { editions: { ...(report ?? { profileKey: "", official: [], seeded: [], kept: [] }), ...(log.length ? { pagesRead: log } : {}) } };
 }
 
 /** The research's ESS rule reads, landed (landResearchedEssRules): the job result's (and the manual
@@ -3275,16 +3686,17 @@ async function researchWithIssuerPage(
           : `no design-criteria page found (${pages(probe.pagesRead.length)}${probe.hubBudget !== undefined ? `; hub reads capped at ${probe.hubBudget}` : ""})`;
     return { research: await llm.researchDesignCriteria({ state, ahj }), issuerProbe };
   }
+  // The page THIS process read, for the official-source landing (#683): a value whose quote is in
+  // these bytes, on the authority's official host, lands official; a model's answer never does. The
+  // parser may also bind a value by its own line on it (#333) — the landing is unchanged.
+  const retrieved = probe!.candidateText && probe!.candidateReadAt ? [{ url, text: probe!.candidateText, fetchedAt: probe!.candidateReadAt }] : [];
   const { parseDesignCriteriaLookup } = await import("./llm");
-  const fromPage = parseDesignCriteriaLookup(probe!.raw ?? {}, true, false, { ahj, state });
+  const fromPage = parseDesignCriteriaLookup(probe!.raw ?? {}, true, false, { ahj, state }, retrieved);
   // ANSWERED needs a STRENGTH-LEVEL ground snow (#250): a page giving only the ASD pg (qualifier
   // pg_asd) still sends the web round to look for the strength-level one it does not state.
   const answered = fromPage.values.some((v) => v.criterion === "groundSnowLoadPsf" && v.qualifier !== "pg_asd") && fromPage.values.some((v) => v.criterion === "windSpeedMph");
   const read = pages(probe!.pagesRead.length);
   const dropped = /Dropped: [^]*?\.(?= |$)/.exec(fromPage.notes)?.[0] ?? "";
-  // The page THIS process read, for the official-source landing (#683): a value whose quote is in
-  // these bytes, on the authority's official host, lands official; a model's answer never does.
-  const retrieved = probe!.candidateText && probe!.candidateReadAt ? [{ url, text: probe!.candidateText, fetchedAt: probe!.candidateReadAt }] : [];
   if (answered) {
     return { research: {
       provider: "issuer_page", values: fromPage.values, webGrounded: true, issuerPage: { url, parsed: true }, retrieved,

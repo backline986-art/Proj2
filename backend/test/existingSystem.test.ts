@@ -29,8 +29,8 @@ const ok = (n: string) => { passed++; console.log(`ok   ${n}`); };
   ok("hasExistingSystem: Yes on any evidence, BLANK (never No) otherwise");
 }
 
-// 2) NEM size screens use the COMBINED capacity on additions. The Kristina
-//    Anderson shape (5.28 new + 5.16 existing = 10.44 combined) stays under the
+// 2) NEM size screens use the COMBINED capacity on additions. The Dana
+//    Synthetic shape (5.28 new + 5.16 existing = 10.44 combined) stays under the
 //    25 kW screen; a 6 kW addition to a 20 kW system (26 combined) crosses it.
 {
   const under = evaluateBaselineRules({ state: "OR", utility: "PGE", dcKw: 5.28, combinedDcKw: 10.44 });

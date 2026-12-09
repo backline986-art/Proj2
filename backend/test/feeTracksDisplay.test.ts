@@ -47,7 +47,7 @@ const NAMES = [
   "esc", "humanize", "fmtDate", "statusBadge", "httpUrl", "portalHostname", "feeMoney",
   "FEE_SOURCE_TEXT", "FEE_CONFIDENCE", "feeConfidenceKey", "FEE_PAYMENT_METHOD", "renderFeeCharges", "feeFaceSourceHtml",
   "feeComparisonHtml", "printedFormCheckHtml", "feePortalRecordsHtml", "renderFeeSheetLine",
-  "TRACK_STATUS_CLASS", "TRACK_CHANNEL_BASIS", "linkifyText", "trackChannelHtml", "OFF_TOOL_CHANNEL", "offToolChannelHtml", "trackPrerequisitesHtml", "trackSubmissionHtml", "ESS_STEP_BASIS", "trackEssStepHtml", "trackNextActionText",
+  "TRACK_STATUS_CLASS", "TRACK_CHANNEL_BASIS", "linkifyText", "trackChannelHtml", "OFF_TOOL_CHANNEL", "offToolChannelHtml", "trackPrerequisitesHtml", "SUBMISSION_KIND_WORDS", "trackSubmissionHtml", "FILING_RULE_LABEL", "trackFilingRulesHtml", "ESS_STEP_BASIS", "trackEssStepHtml", "trackNextActionText",
   // The permit card's issuer line and its set/clear control (split issuer) — trackCardHtml calls both.
   "TRACK_ISSUER_KEY", "TRACK_ISSUER_SOURCE", "trackIssuerHtml", "trackIssuerEditHtml", "saveTrackIssuer",
   // What the recipe will fill that the job has no value for (#445) — trackCardHtml calls it.

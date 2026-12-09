@@ -1,3 +1,4 @@
+import type { UploadNameRules } from "../../shared/src/uploadNaming";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -241,6 +242,9 @@ function resolveStorageStatePath(encryptedStatePath: string | null | undefined):
 
 interface StageOptions {
   beforeUpload?: (docType: string, file: string) => void;
+  /** The issuing agency's own file-name rules (shared/src/uploadNaming.ts); recipe replays only. */
+  uploadNameRules?: UploadNameRules | null;
+  onUploadRenamed?: (r: { docType: string; from: string; to: string; sources: Array<{ sourceUrl: string; quote: string }> }) => void;
   encryptedStorageStatePath?: string;
   headless?: boolean;
   reviewerReport?: ReviewerReport;
@@ -318,7 +322,7 @@ interface StageOptions {
   // login screen for three minutes; the dashboard needs this to say why. Recipe replays only.
   onProgress?: (p: import("./adapters/recipeAdapter").RecipeProgress) => void;
   /** The project's site, for the replay's existing-draft check (#302, RecipeAdapter siteDraft). */
-  siteDraft?: { street?: string; city?: string; zip?: string; siblingAtSameStreet?: boolean };
+  siteDraft?: { street?: string; city?: string; zip?: string; siblingAtSameStreet?: boolean; excludeNumbers?: string[] };
   /** The replay may click a recipe step healed as a KNOWN draft-creating submit itself (#330,
    *  RecipeAdapter draftSubmitStamp; draftSubmitGate decides). The backend's server-owned stamp,
    *  passed for the NEM track's own recipe only and only when the replayed steps are exactly the
@@ -338,13 +342,19 @@ interface StageOptions {
    *  open (at review, or at a failed step — then the window stays open for them; see runAdapter). The
    *  backend keeps them on the run; a person decides whether they go into the recipe. */
   onHumanFixStep?: (step: import("../../shared/src/types").RecipeStep) => void;
+  /** #279 (owner ruling 2026-11-24): what replay hands the network backstop so a recorded forward click
+   *  on an information page with nothing to send may pass 4(b) once, through the same one-time automatic
+   *  slot a learn opens (backend repository prepareSubmission; never a person's verified page). Absent =
+   *  never asked: the terminal-page gate refuses an information page as drift. */
+  infoPageAuto?: import("./adapters/recipeAdapter").ReplayInfoPageAuto | null;
 }
 
 // Headed, guided-manual staging leaves the browser OPEN at the review screen so the human
 // can verify every field and click Submit themselves — closing it (as the old code always
 // did) destroyed the very window they were meant to submit in. We track each left-open
-// adapter by its per-client userDataDir so the NEXT stage for the same client+portal closes
-// the prior window first, releasing the profile lock and preventing orphan browsers.
+// adapter by its userDataDir — one per client + portal (backend portalProfileDir.ts, #375) — so the
+// NEXT stage of the same filing on that portal closes the prior window first, releasing the profile
+// lock and preventing orphan browsers; a run on another portal has its own directory and never waits.
 const openStagingAdapters = new Map<string, import("./adapter").PortalAdapter>();
 // #281 — WHOSE window each one is, and the account lease it still holds. A window a person is in
 // is the same portal session as the run that opened it, so the run's login lease (accountLease.ts)
@@ -508,6 +518,21 @@ export async function armSubmitCapture(
   } catch { /* watching is best-effort — a run must never fail because of it */ }
 }
 
+/**
+ * #282 — A WINDOW LEFT OPEN AT A FAILED STEP IS WATCHED FOR THE PERSON'S SUBMIT TOO. The person's fixes
+ * are reported (armFixCaptureAfterFailure), and — on the same page binding — their submit is read off
+ * the page it led to, exactly as in a window left at review (armSubmitCapture): a person who finishes
+ * the application and files it in that window is recorded whatever the run's stop reason. Hard rule 1
+ * is untouched: the person clicks; this only reads. Best-effort: a run never fails because of it.
+ */
+export async function armFixWindow(adapter: import("./adapter").PortalAdapter, options: StageOptions): Promise<void> {
+  let armed = false;
+  try { armed = (await adapter.armFixCaptureAfterFailure?.()) === true; } catch { /* best-effort */ }
+  // Only on a watch the fix capture armed: its reading of the pages before the submit is what the
+  // completion page is judged against. Without it the read would be the loose one, never used here.
+  if (armed) await armSubmitCapture(adapter, options);
+}
+
 export function trackOpenAdapter(userDataDir: string, adapter: import("./adapter").PortalAdapter, owner = ""): void {
   openStagingAdapters.set(userDataDir, adapter);
   openWindowOwners.set(userDataDir, owner);
@@ -555,27 +580,61 @@ async function closePriorStagingBrowser(userDataDir: string | undefined): Promis
   try { await prior.close(); } catch { /* best effort — the human may have closed it already */ }
 }
 
-// Close the left-open review browsers belonging to ONE track of a client's profile root —
-// used when the operator finishes reviewing/patching a recording (recipe "finish"
-// endpoint, mark-submitted). Scoped to the track's possible profile subdirs because the
-// self-seed learner tracks under <clientId>/utility|AHJ while replay/hand-coded staging
-// tracks under <clientId>/<portal_profiles type> — and a client can have BOTH tracks'
-// review browsers open at once: marking the NEM track submitted must not destroy the
-// permit track's in-progress review session (or vice versa). Safe if already closed.
-export async function closeStagingBrowsersForTrack(
-  clientRoot: string | undefined,
-  scope: "utility" | "ahj",
-): Promise<number> {
-  if (!clientRoot) return 0;
-  // "mock" appears in both lists: it's the portal_profiles fallback dir used only in
-  // offline dev, where collateral closing is harmless.
-  const subdirs = scope === "utility"
-    ? ["utility", "powerclerk_pge", "mock"]
-    : ["AHJ", "accela_oregon", "mock"];
+// WHICH LEFT-OPEN WINDOWS A "DONE" DOOR CLOSES (#375). Profiles are per portal now
+// (<client>/<AHJ|utility>/<portal key>), so one client can have windows open on several portals of one
+// scope at once, and a stage and a correction reopen of one portal share a directory. Selection is by
+// the window's OWNER ("<project>|<filing>", or "reopen:<application>|<scope>"), never by directory alone:
+//   - mark-submitted for project P, track T closes P's own windows in T's scope — never another
+//     project's, never a correction reopen's;
+//   - recipe finish closes only the window(s) on that recipe's portal directory (computed by the
+//     backend's one function), never a correction reopen's.
+// Closing is narrowed, never widened: a window a person has open on another portal or for another
+// project is theirs. Pure, so the choice is unit-tested without a browser.
+export type StagingWindowClose =
+  | { kind: "project"; clientRoot: string; scope: "utility" | "ahj"; projectId: string }
+  | { kind: "portal"; dirs: string[] };
+
+/** The profile subdirectories of a client root that hold one scope's stage windows: the per-portal
+ *  scope directory, and the pre-#375 portal_profiles-type directories a hand-coded run may still use. */
+function scopeSubdirs(scope: "utility" | "ahj"): string[] {
+  return scope === "utility" ? ["utility", "powerclerk_pge", "mock"] : ["AHJ", "accela_oregon", "mock"];
+}
+function ownerProject(owner: string): string {
+  const i = owner.indexOf("|");
+  return i < 0 ? "" : owner.slice(0, i);
+}
+const isReopenOwner = (owner: string): boolean => owner.startsWith("reopen:");
+
+export function stagingWindowsToClose(
+  open: ReadonlyArray<{ dir: string; owner: string }>,
+  rule: StagingWindowClose,
+): string[] {
+  const norm = (p: string) => path.resolve(p).toLowerCase();
+  if (rule.kind === "portal") {
+    const wanted = new Set(rule.dirs.filter(Boolean).map(norm));
+    return open.filter((w) => wanted.has(norm(w.dir)) && !isReopenOwner(w.owner)).map((w) => w.dir);
+  }
+  if (!rule.clientRoot || !rule.projectId) return [];
+  const roots = scopeSubdirs(rule.scope).map((sub) => norm(path.join(rule.clientRoot, sub)));
+  return open
+    .filter((w) => {
+      const d = norm(w.dir);
+      if (!roots.some((r) => d === r || d.startsWith(r + path.sep))) return false;
+      return !isReopenOwner(w.owner) && ownerProject(w.owner) === rule.projectId;
+    })
+    .map((w) => w.dir);
+}
+
+/** Close the left-open review windows a "done" door owns (see stagingWindowsToClose). Safe if already
+ *  closed. Returns how many it closed. */
+export async function closeStagingBrowsers(rule: StagingWindowClose): Promise<number> {
+  const open = [...openStagingAdapters.keys()].map((dir) => ({ dir, owner: openWindowOwners.get(dir) ?? "" }));
   let closed = 0;
-  for (const [dir, adapter] of [...openStagingAdapters]) {
-    if (!subdirs.some((sub) => dir === path.join(clientRoot, sub) || dir.startsWith(path.join(clientRoot, sub) + path.sep))) continue;
+  for (const dir of stagingWindowsToClose(open, rule)) {
+    const adapter = openStagingAdapters.get(dir);
+    if (!adapter) continue;
     forgetOpenWindow(dir);
+    clearReviewOpen(dir);
     try { await adapter.close(); } catch { /* best effort — the human may have closed it already */ }
     closed++;
   }
@@ -627,7 +686,7 @@ async function runAdapter(
   // A headed, guided-manual run (stop at review, no autosubmit) leaves the browser open for
   // the human to submit. Set once we've staged cleanly to review; checked in finally.
   let leaveBrowserOpen = false;
-  // ...and whether that is a FAILED recipe step's window kept for the person's fix (no submit watch).
+  // ...and whether that is a FAILED recipe step's window kept for the person's fix (its submit is watched too, #282).
   let leftOpenForFix = false;
   // #281 — hold this run's portal login first (another run, or a person's open window, signed in
   // with the same login on this platform ends this run's session otherwise). Then re-staging the
@@ -822,6 +881,9 @@ async function runAdapter(
       capturedRecordLink: captured?.recordLink || "",
       ...(draftReference && draftReference.link ? { draftReference } : {}),
       ...(existingDraft ? { existingDraft } : {}),
+      // #682 review: the replay stopped because this project's own draft reads FILED on the portal —
+      // the same named stop as the learner's (existing_draft_filed).
+      ...(existingDraft && (existingDraft as { filed?: unknown }).filed === true ? { stopReason: "existing_draft_filed" } : {}),
       ...(draftCreatedByReplay ? { draftCreatedByReplay } : {}),
       ...(draftSubmitUnexpected ? { draftSubmitUnexpected } : {}),
       ...(stagedReview && typeof stagedReview === "object" ? { stagedReview } : {}),
@@ -854,9 +916,9 @@ async function runAdapter(
     // is released and the next run can launch.
     if (leftOpenForFix && options.userDataDir) {
       // The person finishes the step the replay could not; their fixes are reported, never merged
-      // here. No submit capture: a run that failed is not a staged filing (they mark it submitted).
+      // here; a submit they make in it is read and reported like one at review (#282).
       trackOpenAdapter(options.userDataDir, adapter, owner);
-      try { await adapter.armFixCaptureAfterFailure?.(); } catch { /* best-effort */ }
+      await armFixWindow(adapter, options);
     } else if (leaveBrowserOpen && options.userDataDir) {
       trackOpenAdapter(options.userDataDir, adapter, owner);
       // WATCH FOR THE OPERATOR'S SUBMIT. This is the window they file in, and the page that
@@ -908,6 +970,9 @@ export async function stageWithRecipe(
     abortSignal: options.abortSignal ?? null,
     stallTimeoutMs: options.stallTimeoutMs,
     onHumanFixStep: options.onHumanFixStep,
+    infoPageAuto: options.infoPageAuto ?? null,
+    uploadNameRules: options.uploadNameRules ?? null,
+    onUploadRenamed: options.onUploadRenamed,
   }), project, files, options));
 }
 
@@ -1063,7 +1128,7 @@ export async function learnPortal(input: {
    *  the backend checks the verification's limits again and writes the use in one transaction
    *  (infoPages.reserveInfoPagePassUse). Refusals (empty = reserved); a refusal, a throw or none
    *  given holds the request exactly as on main. */
-  reserveInfoPagePass?: (p: { passId: string; where: string }) => ReadonlyArray<string> | Promise<ReadonlyArray<string>>;
+  reserveInfoPagePass?: (p: { passId: string; where: string; switchKey?: string }) => ReadonlyArray<string> | Promise<ReadonlyArray<string>>;
   /** #344 round 2: told at once of every information page the backstop admitted (the backend
    *  writes the use down before the walk goes on). */
   onInfoPagePassed?: (p: { passId: string; where: string }) => void;
@@ -1071,6 +1136,9 @@ export async function learnPortal(input: {
    *  page after a verified information page must HOLD one of them, in a control bound to its key,
    *  before the run leaves it. */
   infoPageProofValues?: Record<string, string>;
+  /** #279: the automatic information-page pass (backend autoLearn: the authority's person-verified
+   *  domains, the page identities switched off, the admission hook). null / absent = none. */
+  infoPageAuto?: import("./filingBackstop").InfoPageAutoOptions | null;
   // Equipment identity (inverterMake/inverterModel/moduleMake/moduleModel) for the
   // adapter's deterministic PV-spec combobox pass.
   equipment?: Record<string, string>;
@@ -1115,7 +1183,7 @@ export async function learnPortal(input: {
       input.onProgress?.({ phase: "page", pageCount: 0, maxPages: input.maxPages ?? 18, message: `Paused for a person: ${String(info.reason ?? "").slice(0, 200)}` });
     } catch { /* a notifier must never change the outcome */ }
   };
-  const adapter = new AutoLearnAdapter(input.portalName, input.planner, { parkMs: input.parkMs, credentialForUrl: input.credentialForUrl, noProgressBudgetMs: input.noProgressBudgetMs, maxPages: input.maxPages, budgetMs: input.budgetMs, docsByType: input.docsByType, beforeUpload: input.beforeUpload, uploadMode: input.uploadMode, policyProfile: input.policyProfile, bindableFields: input.bindableFields, onProgress: input.onProgress, onPark, equipment: input.equipment, certifiedAliases: input.certifiedAliases, contactIdentity: input.contactIdentity, siteContactIdentity: input.siteContactIdentity, siteIdentity: input.siteIdentity, targetRecordType: input.targetRecordType ?? null, allowFinalSubmit: input.allowFinalSubmit, hasBattery: input.hasBattery, allowConsentAccept: input.allowConsentAccept, continueDraft: input.continueDraft, signatureRequestApproval: input.signatureRequestApproval ?? null, runId: input.runId, infoPagePasses: input.infoPagePasses, infoPagePriorProgress: input.infoPagePriorProgress, infoPagePassUnavailable: input.infoPagePassUnavailable, reserveInfoPagePass: input.reserveInfoPagePass, onInfoPagePassed: input.onInfoPagePassed, infoPageProofValues: input.infoPageProofValues });
+  const adapter = new AutoLearnAdapter(input.portalName, input.planner, { parkMs: input.parkMs, credentialForUrl: input.credentialForUrl, noProgressBudgetMs: input.noProgressBudgetMs, maxPages: input.maxPages, budgetMs: input.budgetMs, docsByType: input.docsByType, beforeUpload: input.beforeUpload, uploadMode: input.uploadMode, policyProfile: input.policyProfile, bindableFields: input.bindableFields, onProgress: input.onProgress, onPark, equipment: input.equipment, certifiedAliases: input.certifiedAliases, contactIdentity: input.contactIdentity, siteContactIdentity: input.siteContactIdentity, siteIdentity: input.siteIdentity, targetRecordType: input.targetRecordType ?? null, allowFinalSubmit: input.allowFinalSubmit, hasBattery: input.hasBattery, allowConsentAccept: input.allowConsentAccept, continueDraft: input.continueDraft, signatureRequestApproval: input.signatureRequestApproval ?? null, runId: input.runId, infoPagePasses: input.infoPagePasses, infoPagePriorProgress: input.infoPagePriorProgress, infoPagePassUnavailable: input.infoPagePassUnavailable, reserveInfoPagePass: input.reserveInfoPagePass, onInfoPagePassed: input.onInfoPagePassed, infoPageProofValues: input.infoPageProofValues, infoPageAuto: input.infoPageAuto ?? null });
   let tmpStatePath: string | undefined;
   let leaveOpen = false;
   // Hold the login (#281: the second sign-in of 2026-11-23 was a LEARN on another utility's tenant),

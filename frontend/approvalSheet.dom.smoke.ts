@@ -247,7 +247,7 @@ try {
     ...SHEET,
     checks: [
       { id: "city.elec.sizing-busbar-120.pass", outcome: "passed", category: "electrical", title: "Busbar 120 percent screen", text: "40 A + 200 A = 240 A, within 120 % of the 200 A busbar.", basis: "model code (NEC 2023 705.12(B)(3)(2))" },
-      { id: "city.elec.sizing-string-voc.not-checked", outcome: "not_checked", category: "electrical", title: `Voc <img src=z onerror="document.title='pwned'">`, text: "Not checked: the module Voc (datasheet) is not on the plans.", basis: "" },
+      { id: "city.elec.sizing-string-voc.not-checked", outcome: "not_checked", category: "electrical", title: `Voc <img src=z onerror="document.title='pwned'">`, text: "Not checked: the module Voc (datasheet) was not found in the plan text (the sheets may state it; a person checks).", basis: "" },
     ],
   });
   await page.waitForSelector("#approvalSheetModal:not([hidden]) [data-approval-checks]");

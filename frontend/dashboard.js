@@ -468,6 +468,7 @@ function statusBadge(status) {
     "Approved with conditions",
     "NEM / interconnection approved",
     "Interconnection approved with conditions",
+    "Interconnection approved, clear to build",
     "NEM approved",
   ]);
   // Count badges: color by zero vs non-zero so callers can pass a plain number.
@@ -582,6 +583,7 @@ async function loadKnowledgeBase() {
   try {
     const data = await api("/api/knowledge-base");
     state.knowledgeProfiles = data.profiles || [];
+    state.noticeSystems = data.noticeSystems || [];
     // The jurisdictions' code profiles, for the design criteria each KB card shows. Optional: a
     // failure (or no review entitlement) leaves the cards as they were.
     try {
@@ -603,6 +605,15 @@ async function loadKnowledgeBase() {
   }
 }
 
+// "This is the plan set" (#484) is offered on a PDF a person or a door put on the job that is not
+// already typed plan set: never on a sheet the splitter cut, nor on a form Keelix generated.
+const PLAN_SET_NAMEABLE_SOURCES = ["upload", "email_intake", "bulk_drop", "client_portal"];
+function planSetNameButtonHtml(d) {
+  const pdf = /pdf/i.test(String(d.contentType || "")) || /\.pdf$/i.test(String(d.originalFilename || ""));
+  if (!pdf || d.docType === "plan_set" || !PLAN_SET_NAMEABLE_SOURCES.includes(d.source)) return "";
+  return `<button type="button" class="secondary" style="font-size:12px;padding:2px 8px" data-doc-plan-set="${esc(d.id)}" title="Files this document as the job's plan set. The set is then split and reviewed.">This is the plan set</button>`;
+}
+
 async function loadProjectDocuments() {
   const listEl = $("projectDocsList");
   if (!listEl || !state.selectedProjectId) return;
@@ -613,8 +624,17 @@ async function loadProjectDocuments() {
     listEl.innerHTML = docs.length
       ? docs.map((d) => `<div class="card" style="padding:6px 8px;display:flex;justify-content:space-between;align-items:center;gap:8px">
           <span style="font-size:13px"><strong>${esc(d.docType || "general")}</strong> · <a href="/api/projects/${esc(state.selectedProjectId)}/documents/${esc(d.id)}">${esc(d.originalFilename)}</a> <span class="muted">(${Math.max(1, Math.round(d.sizeBytes / 1024))} KB)</span></span>
-          <button type="button" class="danger-button danger-button-sm" data-doc-del="${esc(d.id)}">Delete</button></div>`).join("")
+          <span style="display:flex;gap:6px;align-items:center">${planSetNameButtonHtml(d)}<button type="button" class="danger-button danger-button-sm" data-doc-del="${esc(d.id)}">Delete</button></span></div>`).join("")
       : '<p class="muted" style="font-size:12px">No documents uploaded yet.</p>';
+    // "THIS IS THE PLAN SET" (#484): a person's choice, which wins over how the door typed the file.
+    listEl.querySelectorAll("[data-doc-plan-set]").forEach((b) => b.addEventListener("click", async () => {
+      try {
+        await api(`/api/projects/${state.selectedProjectId}/documents/${b.getAttribute("data-doc-plan-set")}/plan-set`, { method: "POST" });
+        await loadProjectDocuments();
+        if (state.selectedProjectId) await selectProject(state.selectedProjectId);
+      }
+      catch (err) { $("docUploadStatus").textContent = err.message || "Could not name the plan set."; }
+    }));
     listEl.querySelectorAll("[data-doc-del]").forEach((b) => b.addEventListener("click", async () => {
       // Permanently removes the FILE from disk (only the append-only backup mirror
       // keeps a copy) — one accidental click on a plan set must not be silent.
@@ -1226,6 +1246,12 @@ async function loadPortalQuestions() {
   await loadProjectResource("portalQuestions", "portal-questions");
 }
 
+// THE ACCOUNT / METER READINGS THE DOCUMENTS DISAGREE ON (#423): staff see both on the field's review
+// card and pick one. Only the open disagreements come back (the field is still blank).
+async function loadBillFieldReadings() {
+  await loadProjectResource("billFieldReadings", "bill-field-readings");
+}
+
 function renderPortalQuestionChip() {
   const row = document.querySelector(".intake-link-row");
   if (!row) return;
@@ -1256,7 +1282,64 @@ function renderEmailTracker() {
     return;
   }
   const totalMatches = (state.emailTracker?.recentMatches || []).length;
-  $("emailTrackerStatus").textContent = `${sources.filter((source) => source.active).length} active email watch source(s). Last scan: ${active?.lastCheckedAt ? new Date(active.lastCheckedAt).toLocaleString() : "not run"}; last matched ${active?.lastMatchedCount || 0}/${active?.lastMessageCount || 0}; recent matches ${totalMatches}.${active?.lastError ? ` Error: ${active.lastError}` : ""}`;
+  const waiting = state.emailTracker?.unmatchedWaiting || 0;
+  $("emailTrackerStatus").textContent = `${sources.filter((source) => source.active).length} active email watch source(s). Last scan: ${active?.lastCheckedAt ? new Date(active.lastCheckedAt).toLocaleString() : "not run"}; last matched ${active?.lastMatchedCount || 0}/${active?.lastMessageCount || 0}; recent matches ${totalMatches}; ${waiting} unmatched.${active?.lastError ? ` Error: ${active.lastError}` : ""}`;
+  renderUnmatchedMail();
+}
+
+// UNMATCHED MAIL (#474): every message the tracker read and attached to no job. A person attaches
+// it to its job (the normal status update runs) or marks it not a job. Built with DOM calls, never
+// innerHTML: every string here came from an email.
+function renderUnmatchedMail() {
+  const panel = $("unmatchedMailPanel");
+  const list = $("unmatchedMailList");
+  if (!panel || !list) return;
+  const rows = state.emailTracker?.unmatched || [];
+  const waiting = state.emailTracker?.unmatchedWaiting || 0;
+  panel.hidden = !rows.length;
+  $("unmatchedMailSummary").textContent = waiting
+    ? `${waiting} email${waiting === 1 ? "" : "s"} matched no job. Each is tried again when a job gains a record number or address.`
+    : "";
+  const el = (tag, props = {}, children = []) => {
+    const node = document.createElement(tag);
+    Object.assign(node, props);
+    node.append(...children);
+    return node;
+  };
+  const projects = [].concat(state.projects || []);
+  const settle = async (button, item, action, body) => {
+    button.disabled = true;
+    try {
+      await api(`/api/email-tracker/unmatched/${encodeURIComponent(item.id)}/${action}`, { method: "POST", body: JSON.stringify(body || {}) });
+      showMessage(action === "attach" ? "Attached: the email's status update ran on that job." : "Marked not a job.");
+      state.emailTracker = await api("/api/email-tracker");
+      renderEmailTracker();
+    } catch (err) { button.disabled = false; showMessage(err.message || "Could not save that.", "error"); }
+  };
+  list.replaceChildren(...rows.map((item) => {
+    const candidateIds = new Set((item.candidates || []).map((c) => c.projectId));
+    const options = [
+      ...(item.candidates || []).map((c) => el("option", { value: c.projectId, textContent: `${c.label} (matched)` })),
+      ...projects.filter((p) => !candidateIds.has(p.id)).map((p) => el("option", { value: p.id, textContent: [p.homeownerName, p.projectAddress].filter(Boolean).join(" at ") || p.id })),
+    ];
+    const pick = el("select", {}, [el("option", { value: "", textContent: "Attach to job…" }), ...options]);
+    const attach = el("button", { type: "button", textContent: "Attach" });
+    attach.addEventListener("click", () => {
+      if (!pick.value) { showMessage("Choose the job first.", "error"); return; }
+      settle(attach, item, "attach", { projectId: pick.value });
+    });
+    const notJob = el("button", { className: "secondary", type: "button", textContent: "Not a job" });
+    notJob.addEventListener("click", () => settle(notJob, item, "not-a-job"));
+    const found = [...(item.identifiers?.recordNumbers || []), ...(item.identifiers?.streetLines || [])];
+    return el("div", { className: "panel" }, [
+      el("strong", { textContent: item.subject || "(no subject)" }),
+      el("div", { className: "muted", textContent: `From ${item.sender || "unknown sender"}, ${item.occurredAt ? new Date(item.occurredAt).toLocaleString() : new Date(item.createdAt).toLocaleString()}` }),
+      el("div", { textContent: `Reads as: ${item.reading || humanize(item.emailBucket || "")}` }),
+      found.length ? el("div", { className: "muted", textContent: `Found: ${found.join(", ")}` }) : "",
+      el("div", { textContent: item.reason }),
+      el("div", {}, [pick, " ", attach, " ", notJob]),
+    ]);
+  }));
 }
 
 // The sub-stage chip: WHERE INSIDE a stage this project actually sits.
@@ -1320,7 +1403,7 @@ function renderProjects() {
 
 function renderProjectTable() {
   const body = $("projectsBody");
-  const projects = state.projects;
+  const projects = sortRowsForView(state.projects, projectFilterState.sort);
   const total = state.projectsTotal ?? projects.length;
   if (!projects.length) {
     body.innerHTML = `<tr><td colspan="7" class="muted">No projects saved yet.</td></tr>`;
@@ -1334,9 +1417,9 @@ function renderProjectTable() {
       : `<span class="muted">—</span>`;
     return `
     <tr data-project-id="${project.id}" class="${project.id === state.selectedProjectId ? "active" : ""}">
-      <td class="project-cell"><strong>${esc(project.homeownerName || "Unnamed")}</strong><br><span class="muted">${esc(project.projectAddress || "No address")}</span>${project.clientName ? `<br><span class="muted" style="font-size:11px">🏢 ${esc(project.clientName)}</span>` : ""}</td>
+      <td class="project-cell"><input type="checkbox" class="bulk-pick" data-bulk-pid="${esc(project.id)}" aria-label="Select this job"${bulkPicked.has(project.id) ? " checked" : ""} /><strong>${esc(project.homeownerName || "Unnamed")}</strong><br><span class="muted">${esc(project.projectAddress || "No address")}</span>${project.clientName ? `<br><span class="muted" style="font-size:11px">🏢 ${esc(project.clientName)}</span>` : ""}</td>
       <td data-label="Assignee">${assigneeHtml}</td>
-      <td data-label="Stage">${stagePillHtml(project)}</td>
+      <td data-label="Stage">${stagePillHtml(project)}${stepAgeHtml(boardStepFor(project))}</td>
       <td data-label="Permit" class="lane-cell">${projectLaneStatusCell(project.latestPermitLabel, project.latestPermitOutcome, project.latestPermitCheckedAt, project.readyForIssue, "ready for issue")}</td>
       <td data-label="NEM" class="lane-cell">${projectLaneStatusCell(project.latestNemLabel, project.latestNemOutcome, project.latestNemCheckedAt, project.nemApproved, "NEM approved")}</td>
       <td data-label="QC" class="qc-cell">${project.qcFailCount ? `<strong class="danger">${project.qcFailCount} fail</strong>` : "0 fail"}<br><span class="muted">${project.qcWarningCount ?? 0} warn</span></td>
@@ -1350,9 +1433,75 @@ function renderProjectTable() {
     loadMoreRow.querySelector("#loadMoreBtn").addEventListener("click", loadMoreProjects);
   }
   body.querySelectorAll("tr[data-project-id]").forEach((row) => {
-    row.addEventListener("click", () => selectProject(row.dataset.projectId));
+    row.addEventListener("click", (e) => {
+      if (e.target && e.target.closest && e.target.closest("[data-bulk-pid]")) return; // ticking a box is not opening the job
+      selectProject(row.dataset.projectId);
+    });
   });
+  body.querySelectorAll("[data-bulk-pid]").forEach((box) => {
+    box.addEventListener("click", (e) => e.stopPropagation());
+    box.addEventListener("change", () => {
+      if (box.checked) bulkPicked.add(box.dataset.bulkPid); else bulkPicked.delete(box.dataset.bulkPid);
+      renderBulkAssignBar();
+    });
+  });
+  renderBulkAssignBar();
 }
+
+// ── WHO HOLDS A JOB (#432, #435) ──────────────────────────────────────────────────────────────
+// Bulk assign (the list's ticked rows), "take this job" (a card, or the job page) and the drop
+// screen's "assign to". Taking a colleague's job is never refused (owner, 2026-12-03); the reply
+// names whose it was and the page says so. Names reach the page through esc()/textContent only.
+const bulkPicked = new Set();
+function myUserId() { return state.authMe?.enabled && state.authMe?.user ? state.authMe.user.id : ""; }
+function assigneeOptionsHtml(first) {
+  return first + (state.users || []).filter((u) => u.active !== false)
+    .map((u) => `<option value="${esc(u.id)}">${esc(u.name || u.email || "Team member")}</option>`).join("");
+}
+function renderBulkAssignBar() {
+  const bar = $("bulkAssignBar");
+  if (!bar) return;
+  bar.hidden = bulkPicked.size === 0;
+  const count = $("bulkAssignCount");
+  if (count) count.textContent = `${bulkPicked.size} job${bulkPicked.size === 1 ? "" : "s"} selected`;
+}
+function takeoverNote(change) {
+  if (!change) return "";
+  if (change.kind === "taken_over") return ` It was ${change.previousName || "another person"}'s; the history records the takeover.`;
+  return "";
+}
+async function takeJob(projectId) {
+  try {
+    const out = await api(`/api/projects/${encodeURIComponent(projectId)}/assign`, { method: "POST", body: JSON.stringify({ take: true }) });
+    await loadProjects();
+    if (state.selectedProjectId === projectId && state.detail?.project) {
+      state.detail.project.assignedUserId = myUserId();
+      syncProjectAssignSelect();
+    }
+    showMessage(`This job is yours now.${takeoverNote(out?.change)}`, "info");
+  } catch (err) {
+    showMessage(err.message || "Could not take the job.", "error");
+  }
+}
+async function bulkAssign() {
+  const ids = [...bulkPicked];
+  if (!ids.length) return;
+  const value = $("bulkAssignSelect").value;
+  const body = value === "__me" ? { projectIds: ids, take: true } : { projectIds: ids, userId: value || null };
+  try {
+    const out = await api("/api/projects/bulk-assign", { method: "POST", body: JSON.stringify(body) });
+    const taken = (out?.changes || []).filter((c) => c.kind === "taken_over").length;
+    bulkPicked.clear();
+    await loadProjects();
+    await loadTeamWorkload();
+    showMessage(`${out?.changed ?? 0} of ${ids.length} job${ids.length === 1 ? "" : "s"} changed.${taken ? ` ${taken} taken over from a colleague; the history records each.` : ""}`, "info");
+  } catch (err) {
+    showMessage(err.message || "Could not assign the jobs.", "error");
+  }
+}
+if ($("bulkAssignBtn")) $("bulkAssignBtn").addEventListener("click", bulkAssign);
+if ($("bulkAssignClear")) $("bulkAssignClear").addEventListener("click", () => { bulkPicked.clear(); renderProjectTable(); });
+if ($("takeJobBtn")) $("takeJobBtn").addEventListener("click", () => { if (state.selectedProjectId) takeJob(state.selectedProjectId); });
 
 // WHAT EACH BOARD CARD NEEDS — the SERVER's answer, rendered. Every list row carries
 // `nextStep` (backend/src/nextStep.ts, the same rule table as the project page's banner and
@@ -1475,6 +1624,8 @@ function compactGateAnswer(step) {
     buttonId: step.button && step.button.id ? step.button.id : (step.buttonId || null),
     gateChecked: step.gateChecked === true, allFiled: step.allFiled === true,
     gateCanOverrule: step.gateCanOverrule === true, hasStagedDraft: step.hasStagedDraft === true,
+    // The step's age rides along, so a card keeps its "N days" once the gate's answer arrives.
+    ...(step.since ? { since: step.since } : {}),
   };
 }
 // Does this row still need the gate's answer? Any list answer the gate could pre-empt (the
@@ -1608,9 +1759,46 @@ function boardWhoHtml(attn) {
   return ` <span class="board-card-who muted" style="margin-left:6px;font-size:12px" title="Who acts next">Next: ${esc(who)}</span>`;
 }
 
+// HOW LONG THE STEP HAS WAITED (process review 2026-12-01: 32 of 33 cards read "today" while the
+// oldest item had waited 98 days). Whole days since the server's `since` for this answer. null when
+// there is no since, it does not parse, or it lies ahead of now (beyond a minute of clock skew): an
+// unknown age prints NOTHING, never "today" or "0 days". Pure; `now` is a parameter.
+// Lifted by backend/test/boardAges.test.ts and boardGateTruth.test.ts.
+function stepAgeDays(since, now) {
+  if (!since) return null;
+  const t = Date.parse(String(since));
+  const at = typeof now === "number" ? now : Date.now();
+  if (!Number.isFinite(t) || t > at + 60000) return null;
+  return Math.max(0, Math.floor((at - t) / 86400000));
+}
+function stepAgeHtml(step, now) {
+  const days = step ? stepAgeDays(step.since, now) : null;
+  if (days == null) return "";
+  const text = `${days} day${days === 1 ? "" : "s"}`;
+  return ` <span class="board-card-age muted" style="margin-left:6px;font-size:12px" data-age-days="${esc(String(days))}" title="${esc(`This step since ${String(step.since).slice(0, 10)}`)}">${esc(text)}</span>`;
+}
+// "OVERDUE FIRST" (the sort select): overdue answers first, then the step that has waited longest,
+// then rows whose age is unknown; ties keep the server's order. Any other sort leaves the rows as the
+// server sent them. The board and the table sort the rows they have loaded (PROJECT_PAGE_SIZE at a
+// time). Pure apart from boardStepFor's cached gate answers; lifted by backend/test/boardAges.test.ts.
+function sortRowsForView(rows, sort, now) {
+  const list = Array.isArray(rows) ? rows.slice() : [];
+  if (sort !== "overdue") return list;
+  const keyed = list.map((p, i) => {
+    const step = boardStepFor(p, now);
+    const days = step ? stepAgeDays(step.since, now) : null;
+    return { p, i, overdue: step && step.urgency === "overdue" ? 0 : 1, known: days == null ? 1 : 0, days: days == null ? 0 : days };
+  });
+  keyed.sort((a, b) => a.overdue - b.overdue || a.known - b.known || b.days - a.days || a.i - b.i);
+  return keyed.map((k) => k.p);
+}
+
 // Stage board: five columns; each project as a compact card in its current stage.
 function boardCardHtml(p, userMap) {
   const assignee = p.assignedUserId ? userMap[p.assignedUserId] : null;
+  // "Take this job" (#432): signed in, on any card that is not already mine. Inline (not myUserId())
+  // so this function stays self-contained for the tests that lift it out of the file.
+  const me = state.authMe && state.authMe.enabled && state.authMe.user ? state.authMe.user.id : "";
   const permit = p.readyForIssue ? "ready for issue" : (p.latestPermitLabel || (p.latestPermitOutcome ? p.latestPermitOutcome.replaceAll("_", " ") : ""));
   const nem = p.nemApproved ? "NEM approved" : (p.latestNemLabel || (p.latestNemOutcome ? p.latestNemOutcome.replaceAll("_", " ") : ""));
   const active = p.id === state.selectedProjectId ? " active" : "";
@@ -1623,7 +1811,7 @@ function boardCardHtml(p, userMap) {
   const nemAsOf = p.latestNemCheckedAt ? ` title="as of ${esc(fmtDate(p.latestNemCheckedAt, true))}"` : "";
   return `<button type="button" class="board-card${active}${p.isBlocked ? " is-blocked" : ""}${attnClass}" data-board-pid="${esc(p.id)}" data-attn="${esc(attn ? attn.key : "")}" data-attn-also="${esc(attn && attn.alsoSubmit ? "your_submit" : "")}">
     <span class="board-card-name">${esc(p.homeownerName || "Unnamed")}</span>
-    ${attn && attn.label ? `<span class="board-card-action"><span class="chip ${esc(attn.tone)}${attn.provisional ? " is-provisional" : ""}" title="${esc(attn.title || "")}">${esc(attn.label)}</span>${boardWhoHtml(attn)}</span>` : ""}
+    ${attn && attn.label ? `<span class="board-card-action"><span class="chip ${esc(attn.tone)}${attn.provisional ? " is-provisional" : ""}" title="${esc(attn.title || "")}">${esc(attn.label)}</span>${boardWhoHtml(attn)}${stepAgeHtml(boardStepFor(p))}</span>` : ""}
     <span class="board-card-addr muted" title="${esc(p.projectAddress || "No address")}">${esc(p.projectAddress || "No address")}</span>
     <span class="board-card-meta">
       ${permit ? `<span class="chip"${permitAsOf}>Permit: ${esc(permit)}</span>` : ""}
@@ -1632,6 +1820,7 @@ function boardCardHtml(p, userMap) {
       ${boardReviewCountChip(p, attn)}
     </span>
     ${assignee ? `<span class="board-card-assignee" title="${esc(`Assigned to ${assignee.name || "a team member"}`)}"><span class="dot" style="background:${esc(assignee.color)}"></span><span class="board-card-assignee-label">Assigned:</span> ${esc(assignee.name || "—")}</span>` : ""}
+    ${me && p.assignedUserId !== me ? `<span class="board-card-take" role="button" tabindex="0" data-take-pid="${esc(p.id)}" title="${esc(assignee ? `Take this job over from ${assignee.name || "a colleague"}` : "Assign this job to me")}">Take this job</span>` : ""}
   </button>`;
 }
 
@@ -1646,7 +1835,7 @@ function renderBoard() {
   el.classList.remove("board-skeleton");
   const userMap = Object.fromEntries((state.users || []).map((u) => [u.id, u]));
   const groups = new Map(PROJECT_STAGES.map((s) => [s.key, []]));
-  for (const p of state.projects) {
+  for (const p of sortRowsForView(state.projects, projectFilterState.sort)) {
     // Unknown/absent stageKey falls to the FIRST stage of the five (QC / Verify),
     // which is also where a legacy row that still says "intake" belongs.
     const key = groups.has(p.stageKey) ? p.stageKey : "qc";
@@ -1685,7 +1874,11 @@ function renderBoard() {
     </div>`;
   }).join("");
   el.querySelectorAll("[data-board-pid]").forEach((card) => {
-    card.addEventListener("click", () => selectProject(card.dataset.boardPid));
+    card.addEventListener("click", (e) => {
+      const take = e.target && e.target.closest ? e.target.closest("[data-take-pid]") : null;
+      if (take) { e.preventDefault(); e.stopPropagation(); takeJob(take.dataset.takePid); return; }
+      selectProject(card.dataset.boardPid);
+    });
   });
   renderNeedsMePills();
   if (window.lucide) window.lucide.createIcons();
@@ -1956,6 +2149,18 @@ function kbConfidenceBadge(profile) {
   return statusBadge(profile ? profile.confidence : "unknown");
 }
 
+// WHICH SYSTEM THIS AGENCY'S NOTICES COME FROM (#502): plain text, never a link. It is the notice
+// system, not where to file: nothing here opens or fills a portal. The standing words come from the
+// server ("Verified from <host>, <date>" only when the agency's own official page and its mail agree).
+function kbNoticeSystemHtml(profile) {
+  if (!profile || !profile.ahj) return "";
+  const want = String(profile.ahj).trim().toLowerCase();
+  const ns = (state.noticeSystems || []).find((n) => n.state === profile.state && String(n.agency || "").trim().toLowerCase() === want);
+  if (!ns) return "";
+  const where = [ns.host || "", ns.mailDomain && ns.mailDomain !== ns.host ? `mail from ${ns.mailDomain}` : ""].filter(Boolean).join(", ");
+  return `<p style="margin:2px 0;font-size:12px"><strong>Notices come from:</strong> ${esc(ns.vendor)}${where ? ` (${esc(where)})` : ""} <span class="muted">· ${esc(ns.words)}</span></p>`;
+}
+
 function renderKnowledgeProfile(profile) {
   const title = [profile.state, profile.ahj || "Any AHJ", profile.utility || "Any utility"].filter(Boolean).join(" / ");
   const timeline = profile.averageTimelineDays == null
@@ -1983,10 +2188,12 @@ function renderKnowledgeProfile(profile) {
         <span>📁 ${esc(String(Number(profile.projectCount) || 0))} project${Number(profile.projectCount) === 1 ? "" : "s"}</span>
         <span>⚠️ ${esc(String(Number(profile.correctionCount) || 0))} correction${Number(profile.correctionCount) === 1 ? "" : "s"}</span>
         ${timeline ? `<span>📅 ${esc(timeline)}</span>` : ""}
+        ${profile.turnaroundLine ? `<span title="${esc(profile.turnaround && profile.turnaround.basis === "own" ? "Clients see this agency's own figure." : `Clients see no estimate until this agency has ${profile.turnaround ? profile.turnaround.minRecords : 5} of our own timed records.`)}">⏱ ${esc(profile.turnaroundLine)}</span>` : ""}
         ${lastLearned ? `<span>🔄 Last learned ${esc(lastLearned)}</span>` : ""}
         ${sourceSummary ? `<span class="muted">Sources: ${esc(sourceSummary)}</span>` : ""}
       </div>
       ${profile.portalName ? `<p style="margin:2px 0;font-size:12px"><strong>Portal:</strong> ${esc(profile.portalName)}${profile.portalUrl ? ` — <a href="${esc(profile.portalUrl)}" target="_blank" rel="noopener">${esc((() => { try { return new URL(profile.portalUrl).hostname.replace(/^www[.]/i, ""); } catch { return profile.portalUrl; } })())}</a>` : ""}</p>` : ""}
+      ${kbNoticeSystemHtml(profile)}
       ${docs.length ? `<p style="margin:4px 0;font-size:12px"><strong>Required docs (${docs.length}):</strong> ${esc(docs.join(" · "))}</p>` : `<p style="margin:4px 0;font-size:12px;color:var(--muted)">No required documents learned yet.</p>`}
       ${corrections.length ? `<div style="margin-top:4px;font-size:12px"><strong>Common corrections:</strong> <ul style="margin:2px 0 0 16px;padding:0">${corrections.map((c) => `<li>${esc(c.rootCause)}${c.count > 1 ? ` (×${c.count})` : ""}</li>`).join("")}</ul></div>` : ""}
       ${profile.notes ? kbNotesHtml(profile.notes) : ""}
@@ -2454,6 +2661,7 @@ async function selectProject(projectId) {
   state.feeReceipts = [];
   state.feeSheet = null;
   state.portalQuestions = null;
+  state.billFieldReadings = null;
   $("emptyState").hidden = true;
   $("detailView").hidden = false;
   clearMessage();
@@ -2476,7 +2684,7 @@ async function selectProject(projectId) {
   await Promise.allSettled([
     loadSubmitGate(), loadLiveReadiness(), loadProjectTimelineSynced(),
     loadProcessMap(), loadProjectDocuments(),
-    loadSubmittalTracks(), loadPaymentQuotes(), loadFeeSheet(), loadPortalQuestions(),
+    loadSubmittalTracks(), loadPaymentQuotes(), loadFeeSheet(), loadPortalQuestions(), loadBillFieldReadings(),
     loadStageResults(), loadCorrectionNotice(),
     loadStaleReadings(),
     loadNextStep(projectId),
@@ -3000,6 +3208,11 @@ function renderFeeSheetLine(line) {
   const officialNote = line.confidence === "official" && line.officialSource && line.officialSource.host
     ? `<p class="fee-face-official" data-fee-official style="margin:2px 0;font-size:12px">${esc(officialSourceWords(line.officialSource.host, line.officialSource.fetchedAt))}. Keelix read it on the authority's own page.</p>`
     : "";
+  // WHAT AGENCY MAIL SHOWS WAS PAID (#505): an observation beside the amount, never the amount and
+  // never verified. The sentence is the server's own ("... An observation, not a rule.").
+  const mailObservationNote = line.mailObservation && line.mailObservation.text
+    ? `<p class="fee-face-mail-observation muted" data-fee-mail-observation style="margin:2px 0;font-size:12px">${esc(line.mailObservation.text)}</p>`
+    : "";
   const confirmControl = line.confirmable === true
     ? `<p class="fee-confirm" style="margin:4px 0"><button class="secondary" style="font-size:12px" data-fee-confirm="${esc(line.track)}" title="Mark the brackets and amounts on this card as verified by you — only those. Automation never changes a schedule a person has verified.">Confirm fee — I checked it against the published schedule</button></p>`
     : "";
@@ -3034,6 +3247,7 @@ function renderFeeSheetLine(line) {
         ? ""
         : `<p style="margin:2px 0;font-size:12px">${esc(FEE_PAYMENT_METHOD[line.paymentMethod] || line.paymentMethod || "")}</p>`}
       ${feeFaceSourceHtml(line)}
+      ${mailObservationNote}
       ${matchEvidence}
       ${portalProvenance}
       ${verifiedNote}
@@ -3851,6 +4065,11 @@ function renderProjectClass() {
   const project = detail.project;
   const cs = detail.classStatus;
   if (!project || !cs) { panel.hidden = true; state.projectClassFor = null; return; }
+  // Every job is residential for now (owner, 2026-12-04): an ordinary residential job shows no
+  // class picker. The panel appears only when the class actually holds the job — set commercial,
+  // or its evidence says "probably commercial" — because then a person must confirm it here
+  // before automation will touch it. The hold itself is unchanged (classStatus is server-owned).
+  if (cs.projectClass !== "commercial" && !cs.held) { panel.hidden = true; state.projectClassFor = null; return; }
   panel.hidden = false;
   const summary = $("projectClassSummary");
   const list = $("projectClassSignals");
@@ -3979,7 +4198,7 @@ async function applyStatusOverride() {
 // are MIRRORED here because this file cannot import them — backend/test/submitSeam.test.ts
 // fails the moment they drift from repository.ts.
 const NON_QC_REVIEW_FIELDS = ["correction", "permit_status", "prepare_submission", "autopilot"];
-const ADVISORY_REVIEW_ISSUE_TYPES = ["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts"];
+const ADVISORY_REVIEW_ISSUE_TYPES = ["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look", "Read but not saved"];
 function reviewItemBuckets(items) {
   const out = { qc: [], reading: [], notice: [] };
   for (const it of items || []) {
@@ -4231,7 +4450,8 @@ function renderRecordPortal() {
     ]},
     { heading: "Electrical", rows: [
       ["Inverter", [snap.invModel || snap.pvMicroModel, (snap.invQty || snap.pvMicroQty) && `x${snap.invQty || snap.pvMicroQty}`].filter(Boolean).join(" ")],
-      ["Inverter output (A)", snap.invOutputW || snap.pvMicroOutputW],
+      // The amps keys (#424), else their old W names on a job saved before the rename.
+      ["Inverter output (A)", snap.invOutputA || snap.pvMicroOutputA || snap.invOutputW || snap.pvMicroOutputW],
       ["Bus / Main / PV breaker (A)", [snap.busRating, snap.mainBreaker, snap.pvBreaker].filter(Boolean).join(" / ")],
     ]},
     { heading: "Battery (if any)", rows: [
@@ -4671,7 +4891,8 @@ async function autoLearnPortalUI() {
       : res.status === "draft"
         ? `Learned, but needs your verification before it's trusted. ${(v.issues || []).slice(0, 3).join("; ")}`
         : res.status === "paused"
-          ? `Paused on an MFA/CAPTCHA — complete it in the browser, then retry. A draft recipe was saved.`
+          // The server's own words for THIS pause (autoLearn.ts), never a blanket MFA/CAPTCHA.
+          ? (res.message || "Learning paused - needs a person. A draft recipe was saved.")
           : `Could not learn it automatically: ${res.message || ""} — record it manually instead.`;
     stopAutoLearnProgress();
     setAutoLearnBar(100);
@@ -5055,7 +5276,7 @@ function renderSubmitGate() {
   const gate = state.submitGate;
   if (!gate) {
     $("submitGateStatus").textContent = "not synced";
-    $("submitGate").innerHTML = `<p class="muted">Open a project to generate the PermitFlow + NEMflow submit gate.</p>`;
+    $("submitGate").innerHTML = `<p class="muted">Open a project to generate the Permit + NEM submit gate.</p>`;
     $("copySubmitGateBtn").disabled = true;
     // FAIL CLOSED: an un-loaded gate (e.g. the submit-gate fetch rejected and was swallowed by the
     // Promise.allSettled in selectProject) must NOT enable staging. Leaving the button enabled here
@@ -5432,6 +5653,73 @@ async function openGoLive() {
   $("goLiveBody").innerHTML = `<p class="muted">Loading…</p>`;
   await loadGoLive();
 }
+// AGENCY FOLLOW-UPS (owner, 2026-12-04): GET /api/review-followups, a read, rendered by
+// review-followups.js. Verify / Withdraw a status address and Send now each ask the named-person confirm
+// first (sign-in off: the person's name), then re-read the list.
+async function loadFollowups() {
+  const body = $("followupsBody");
+  const RF = window.ReviewFollowups;
+  if (!body || !RF) return;
+  let data;
+  try {
+    data = await api("/api/review-followups");
+  } catch (err) {
+    body.innerHTML = `<p class="muted">Agency follow-ups did not load: ${esc(err.message)}</p>`;
+    return;
+  }
+  body.innerHTML = RF.render(data);
+  const target = (btn) => ({ projectId: btn.dataset.rfProject, track: btn.dataset.rfTrack });
+  body.querySelectorAll("button[data-rf-verify]").forEach((btn) => btn.addEventListener("click", async () => {
+    const { projectId, track } = target(btn);
+    const form = btn.closest(".rf-contact-form");
+    const field = (k) => (form?.querySelector(`[data-rf-field="${k}"]`)?.value || "").trim();
+    const payload = { track, address: field("address"), sourceUrl: field("sourceUrl"), quote: field("quote") };
+    const auth = await authForDecision();
+    const verifiedBy = namedPersonConsent(auth, `Verify that the agency answers status questions at ${payload.address}?\n\nKeelix will email follow-ups for overdue reviews to this address.`, "verified this address", "a status address is verified by a named person");
+    if (verifiedBy == null) return;
+    btn.disabled = true;
+    try {
+      await api(`/api/projects/${encodeURIComponent(projectId)}/review-followups/contact`, { method: "PUT", body: JSON.stringify(verifiedBy ? { ...payload, verifiedBy } : payload) });
+      showMessage("Status address verified.", "info");
+    } catch (err) {
+      btn.disabled = false;
+      showMessage(`Verify failed: ${err.message}`, "error");
+      return;
+    }
+    await loadFollowups();
+  }));
+  body.querySelectorAll("button[data-rf-withdraw]").forEach((btn) => btn.addEventListener("click", async () => {
+    const { projectId, track } = target(btn);
+    const auth = await authForDecision();
+    const verifiedBy = namedPersonConsent(auth, "Withdraw this agency's status address? No follow-up goes to it until a person verifies one again.", "withdrew this address", "a status address is withdrawn by a named person");
+    if (verifiedBy == null) return;
+    try {
+      await api(`/api/projects/${encodeURIComponent(projectId)}/review-followups/contact?track=${encodeURIComponent(track)}`, { method: "DELETE", body: JSON.stringify(verifiedBy ? { verifiedBy } : {}) });
+    } catch (err) { showMessage(`Withdraw failed: ${err.message}`, "error"); return; }
+    await loadFollowups();
+  }));
+  body.querySelectorAll("button[data-rf-send]").forEach((btn) => btn.addEventListener("click", async () => {
+    const { projectId, track } = target(btn);
+    const auth = await authForDecision();
+    const decidedBy = namedPersonConsent(auth, "Send the status-check email to the agency now?", "sent this follow-up", "a follow-up is sent by a named person");
+    if (decidedBy == null) return;
+    btn.disabled = true;
+    try {
+      const r = await api(`/api/projects/${encodeURIComponent(projectId)}/review-followups/send`, { method: "POST", body: JSON.stringify(decidedBy ? { track, decidedBy } : { track }) });
+      showMessage(r.reason || "Follow-up sent.", r.sent ? "info" : "error");
+    } catch (err) {
+      showMessage(`Send failed: ${err.message}`, "error");
+    }
+    await loadFollowups();
+  }));
+  body.querySelectorAll('a[href^="#/project/"]').forEach((a) => a.addEventListener("click", () => { $("followupsModal").hidden = true; }));
+  if (window.lucide) window.lucide.createIcons();
+}
+async function openFollowups() {
+  $("followupsModal").hidden = false;
+  $("followupsBody").innerHTML = `<p class="muted">Loading…</p>`;
+  await loadFollowups();
+}
 async function openDestinationQueue() {
   $("destQueueModal").hidden = false;
   $("destQueueBody").innerHTML = `<p class="muted">Loading…</p>`;
@@ -5726,6 +6014,17 @@ function trackPrerequisitesHtml(t) {
   if (!steps.length) return "";
   return `<div class="track-prereqs" style="margin:0 0 6px;font-size:12px"><strong>Before this filing, at another office:</strong>
     <ol style="margin:2px 0 0 18px;padding:0">${steps.map((p) => { const urls = [p.sourceUrl, ...(Array.isArray(p.alsoSourceUrls) ? p.alsoSourceUrls : [])].map(httpUrl).filter(Boolean); return `<li>${esc(p.step)}${urls.length ? ` — ${urls.map((u) => linkifyText(u)).join(", ")}` : ""}</li>`; }).join("")}</ol></div>`;
+}
+
+// HOW THE AGENCY WANTS THE FILES (city how-to pages, 2026-12-07): file names, format, the upload
+// window, an authorization form… — each the agency page's own sentence, cited. Collapsed by default
+// (read before uploading). Untrusted text: esc() everything; URLs only through httpUrl + linkifyText.
+const FILING_RULE_LABEL = { file_naming: "File names", file_format: "File format", upload_deadline: "Upload window", applicant_authorization: "Authorization", fee_before_review: "Fee before review", resubmittal: "Resubmittals", permit_expiry: "Permit lapses" };
+function trackFilingRulesHtml(t) {
+  const rules = Array.isArray(t.filingRules) ? t.filingRules.filter((r) => r && r.rule) : [];
+  if (!rules.length) return "";
+  return `<details class="track-filing-rules" style="margin:0 0 6px;font-size:12px"><summary><strong>How the agency wants the files</strong> <span class="muted">(${rules.length} rule${rules.length === 1 ? "" : "s"} from its own pages)</span></summary>
+    <ul style="margin:2px 0 0 18px;padding:0">${rules.map((r) => { const u = httpUrl(r.sourceUrl); return `<li><span class="muted">${esc(FILING_RULE_LABEL[r.kind] || "Rule")}:</span> ${esc(r.rule)}${u ? ` — ${linkifyText(u)}` : ""}${r.official ? ' <span class="badge badge-info">from the agency\'s site</span>' : ""}</li>`; }).join("")}</ul></details>`;
 }
 
 // BATTERY / ESS (#246): the fire review / separate ESS permit as the AHJ's records on file say it —
@@ -6288,6 +6587,7 @@ function trackCardHtml(t) {
     ${trackChannelHtml(t)}
     ${trackSubmissionHtml(t)}
     ${trackPrerequisitesHtml(t)}
+    ${trackFilingRulesHtml(t)}
     ${trackEssStepHtml(t)}
     <p style="margin:0 0 6px;font-size:12px">→ ${linkifyText(trackNextActionText(t))}</p>
     ${trackPaymentHtml(t)}
@@ -6600,11 +6900,21 @@ function approvalOpenItemsHtml(sheet) {
   const items = Array.isArray(sheet.openItems) ? sheet.openItems : [];
   if (!items.length) return "";
   const toAck = items.filter((i) => i.needsAcknowledgement);
-  const others = items.filter((i) => !i.needsAcknowledgement);
+  // #510 S1: a form input not on file is never tickable: shown first, in red, to enter.
+  // #580: so is a form Keelix fills that Stage cannot produce now (keelixForm): its line says what to do.
+  const missing = items.filter((i) => i.missing);
+  const missingForms = missing.filter((i) => i.keelixForm).length;
+  const others = items.filter((i) => !i.needsAcknowledgement && !i.missing);
   const line = (i) => `${esc(i.title)}${i.text ? `<div style="font-size:12px">${esc(i.text)}</div>` : ""}${i.action ? `<div class="muted" style="font-size:12px">${esc(i.action)}</div>` : ""}`;
   return `<div data-approval-open-items style="border:1px solid var(--edge-warn);background:var(--tint-warn);border-radius:var(--radius-sm);padding:10px 12px">
       <strong>Open review items for this filing (${items.length})</strong>
-      ${toAck.length ? `<p style="margin:6px 0 4px">${toAck.length === 1 ? "This one is" : "These are"} measured against the plan's own numbers or a form no person has checked. Tick each to say you read it; Approve stays off until every box is ticked.</p>
+      ${missing.length ? `<p data-approval-missing style="margin:6px 0 4px;color:var(--ink-fail)"><strong>Not on file (${missing.length})</strong> — ${missingForms === missing.length
+        ? `this filing needs ${missing.length === 1 ? "this form" : "these forms"}, and Keelix cannot fill ${missing.length === 1 ? "it" : "them"} yet. A tick cannot confirm a form that is not there: ${missing.length === 1 ? "its line says" : "each line says"} what to do first.`
+        : missingForms
+          ? `this filing needs ${missing.length === 1 ? "it" : "them"}. A tick cannot confirm what is not there: each line says what to do first (enter a value on the project; a form Keelix fills as its line says).`
+          : `this filing's form needs ${missing.length === 1 ? "it" : "them"}. A tick cannot confirm a value that is not there: enter ${missing.length === 1 ? "it" : "each"} on the project first.`}</p>
+      <ul style="margin:4px 0 0 18px;padding:0;color:var(--ink-fail)">${missing.map((i) => `<li data-approval-missing-item="${esc(i.id)}" style="margin:4px 0">${line(i)}</li>`).join("")}</ul>` : ""}
+      ${toAck.length ? `<p style="margin:6px 0 4px">${toAck.length === 1 ? "This one is" : "These are"} measured against the plan's own numbers, a form no person has checked, a hold that waits on a verified source or a certain reading (it would block once that is settled), or a value a read left for a person to confirm. Tick each to say you read it; Approve stays off until every box is ticked. A tick confirms that one item only.</p>
       <ul style="list-style:none;margin:0;padding:0">${toAck.map((i) => `<li style="margin:6px 0"><label style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" data-approval-ack="${esc(i.id)}" data-approval-ack-hash="${esc(i.contentHash)}"><span>${line(i)}</span></label></li>`).join("")}</ul>` : ""}
       ${others.length ? `<ul data-approval-other-items style="margin:6px 0 0 18px;padding:0">${others.map((i) => `<li style="margin:4px 0">${line(i)}</li>`).join("")}</ul>` : ""}
     </div>`;
@@ -7645,7 +7955,7 @@ function renderProcessMap() {
   const map = state.processMap;
   if (!map) {
     $("processMapStatus").textContent = "not synced";
-    $("processMap").innerHTML = `<p class="muted">Open a project to generate the PermitFlow + NEMflow map.</p>`;
+    $("processMap").innerHTML = `<p class="muted">Open a project to generate the Permit + NEM map.</p>`;
     $("copyProcessMapBtn").disabled = true;
     return;
   }
@@ -7985,7 +8295,10 @@ function renderCodeRefs(refs = []) {
 
 function renderVisionVerdict(finding) {
   const v = finding.visionVerification;
-  if (!v || !v.checked) return "";
+  if (!v) return "";
+  // UNCHECKED: vision did not look, and the note says why (#622: the plan prints a meter/account
+  // number Keelix has not saved, so no sheet was sent). Never styled as a pass.
+  if (!v.checked) return v.note ? `<div class="evidence-card warning"><p>${esc(v.note)}</p></div>` : "";
   const cls = v.present ? "pass" : "warning";
   const icon = v.present ? "✓ Vision-verified on the sheet" : "⚠ Vision could not confirm on the sheet";
   // The left rule used to be an inline `border-left:3px solid var(--ok,#1a7f37)`.
@@ -8148,12 +8461,37 @@ async function reviewerOverrideAction(action, btn) {
  * recommended action). Full evidence + code anchors stay, one fold down, so the
  * card stays readable without losing provenance.
  */
+/** EVERY REVIEW OF THIS JOB, EACH UNDER THE PLAN SET IT WAS MADE FROM (#483): loaded when opened. */
+function wireReviewHistory(root) {
+  const box = root?.querySelector("[data-review-history]");
+  if (!box || !state.selectedProjectId) return;
+  const projectId = state.selectedProjectId;
+  box.addEventListener("toggle", async () => {
+    if (!box.open || box.dataset.loaded) return;
+    box.dataset.loaded = "1";
+    const body = box.querySelector("div");
+    try {
+      const out = await api(`/api/projects/${projectId}/reviewer-report/history`);
+      const reviews = out.reviews || [];
+      body.innerHTML = reviews.length
+        ? `<ul>${reviews.map((r) => `<li>${esc(new Date(r.at).toLocaleString())}: ${r.notReviewed ? "not reviewed (no plan set on file)" : `${esc(String(r.blockerCount))} blocker / ${esc(String(r.warningCount))} warn, from ${r.planSetFile ? `"${esc(r.planSetFile)}"` : r.planSetDocumentId ? "a plan set no longer on the job" : "a plan set not recorded"}`}${r.runs > 1 ? ` (${esc(String(r.runs))} runs)` : ""}${r.trigger ? ` · ${esc(r.trigger)}` : ""}</li>`).join("")}</ul>`
+        : "No review has been recorded on this job yet.";
+    } catch (err) { body.textContent = err.message || "Could not load the earlier reviews."; }
+  });
+}
+
 function renderReviewerGate() {
   ensureKeelixDetailStyles();
   const report = state.reviewerReport;
   if (!report) {
     $("reviewerCounts").textContent = "not run";
     $("reviewerGate").innerHTML = `<p class="muted">Runs automatically when docs are built — city-style correction comments, code anchors, and installer callouts, before staging.</p>`;
+    return;
+  }
+  // NOTHING WAS REVIEWED (#484): a job with no plan set on file gets one line, never a findings list.
+  if (report.notReviewed) {
+    $("reviewerCounts").textContent = "not reviewed";
+    $("reviewerGate").innerHTML = `<p class="kx-check-empty" data-not-reviewed="${esc(report.notReviewed.reason)}">${esc(report.notReviewed.message)} Upload the plan set, or press "This is the plan set" beside the right file under Documents.</p>`;
     return;
   }
   const findings = report.findings || [];
@@ -8238,6 +8576,8 @@ function renderReviewerGate() {
         <div class="kx-preflight-foot">
           Keelix identifies potential issues for review. Final code interpretation and project approval remain with the applicable authority and responsible project professionals.
           ${profile ? ` Matched profile: ${esc(profile.state)} / ${esc(profile.ahj)} / ${esc(profile.submissionMethod)}.` : " No seeded AHJ process profile matched."}
+          ${report.planSet ? ` Reviewed from the plan set "${esc(report.planSet.filename)}" (on file since ${esc(new Date(report.planSet.uploadedAt).toLocaleString())}).` : ""}
+          <details class="review-history" data-review-history><summary>Earlier reviews of this job</summary><div class="muted">Loading…</div></details>
         </div>
       </div>
       <article class="item ${submitButtonEnough ? "info" : "warning"}">
@@ -8247,6 +8587,7 @@ function renderReviewerGate() {
     </div>
   `;
   wireParcelAcceptance($("reviewerGate"));
+  wireReviewHistory($("reviewerGate"));
   // Note: installer callouts are a subset of the findings rendered above (each
   // carries installerCallout=true), so they're intentionally NOT shown again as a
   // separate block — that was duplicating the city-style correction comments.
@@ -8485,8 +8826,26 @@ const REVIEW_NEXT_LINE = {
   // A run's note is about the filing itself: it must not read as settled (an older one can name a
   // required question the run left blank), so it says what to do before the filing goes in.
   runNote: "Check this on the portal before you submit. Dismissing it only clears this note.",
+  // An unattended parse left values unsaved or pages unread: there IS something to do.
+  parseReview: "Each short value has its own card to accept or correct. Check the rest against the documents and enter the right value on the project. Dismissing it only clears this card.",
+  // ONE withheld reading on its own card (#413): the box already holds what the parser read.
+  withheld: "Accept saves the value in the box to the project and re-runs QC. Correct it first if the documents say otherwise. Dismiss leaves the field blank.",
 };
-const REVIEW_ADVISORY_TITLES = { "Run triage": "Note from the last portal run" };
+const REVIEW_ADVISORY_TITLES = { "Run triage": "Note from the last portal run", "Parser read needs a look": "The parser did not read everything" };
+
+// NO RESIDENTIAL INVERTER PUTS OUT MORE THAN THIS (amps): shared/outputAmps.PLAUSIBLE_OUTPUT_AMPS, the
+// guard QC's inverter-output row and baselineRules' 125% check use (outputAmpsKeys.test pins them equal).
+const PLAUSIBLE_OUTPUT_AMPS = 100;
+
+// A value above it is most likely the watt rating: asked before it is saved, never refused (#424).
+// true = save it. A plausible value (or no number) is never asked about.
+function confirmOutputAmps(value) {
+  // The first number stated, never digits joined across words (shared/outputAmps.implausibleOutputAmps).
+  const m = String(value || "").replace(/(\d),(?=\d{3}(?!\d))/g, "$1").match(/-?\d+(?:\.\d+)?/);
+  const n = m ? Number.parseFloat(m[0]) : Number.NaN;
+  if (!Number.isFinite(n) || n <= PLAUSIBLE_OUTPUT_AMPS) return true;
+  return window.confirm(`${n} A is more than any residential inverter puts out (${PLAUSIBLE_OUTPUT_AMPS} A). It may be the watt rating. The output current is in amps, from the datasheet. Save ${n} A anyway?`);
+}
 
 // The inverter (or microinverter) model and count on file, read from the same keys, in the same
 // order, as the lookup route (server.ts autofill-specs) — so the model shown is the model looked up.
@@ -8592,6 +8951,25 @@ function portalQuestionBodyHtml(item, ctx) {
       <div class="actions"><button class="primary" data-portal-answer="${esc(id)}" data-portal-key="${esc(q.key)}"><i data-lucide="check"></i><span>Save answer</span></button>${dismiss}</div>`;
 }
 
+// TWO DIFFERENT ACCOUNT / METER NUMBERS, BOTH SHOWN (#423). The documents disagreed, so intake saved
+// neither; the readings are kept for staff (GET /bill-field-readings) and shown here with where each was
+// read. "Use this one" answers the card through the ordinary edit (human-verify), so the pick is the
+// named person's, like a typed value. Every string is escaped.
+const BILL_READING_SOURCES = { plan_set: "plan set", utility_bill: "utility bill", meter_photo: "meter photo", structural_letter: "structural letter" };
+function billReadingsPickHtml(item, readings) {
+  const name = item.fieldName === "accountNumber" ? "account number" : "meter number";
+  const rows = (Array.isArray(readings) ? readings : []).map((r) => {
+    const where = [BILL_READING_SOURCES[r.source] || "document", r.sheet || ""].filter(Boolean).join(", ");
+    return `<li style="margin:0 0 4px"><strong>${esc(r.value)}</strong> <span class="muted">(${esc(where)})</span>
+        <button class="secondary" data-bill-pick="${esc(item.id)}" data-value="${esc(r.value)}"><i data-lucide="check"></i><span>Use this one</span></button></li>`;
+  }).join("");
+  if (!rows) return "";
+  return `<div class="bill-readings" data-bill-readings="${esc(item.fieldName)}" style="margin:0 0 6px">
+      <p style="margin:0 0 4px"><strong>The documents print two different ${esc(name)}s.</strong> Neither was saved. Pick the one for this service address:</p>
+      <ul style="margin:0 0 4px 18px;padding:0">${rows}</ul>
+    </div>`;
+}
+
 /**
  * One Human Review card. `ctx`: { project, snapshot, inverterLookup, noteQuestions, answeredQuestions }
  * — the selected project, its parser snapshot, the last inverter lookup this page made (or null), the
@@ -8609,15 +8987,23 @@ function reviewCardHtml(itemIn, ctxIn) {
   const item = noteQuestion ? { ...itemIn, portalQuestion: noteQuestion } : itemIn;
   const isQuestion = !!(item.portalQuestion && item.portalQuestion.key);
   const answeredOnFile = isQuestion && pending && !!(ctx.answeredQuestions && ctx.answeredQuestions[String(item.id)]);
-  const isAdvisory = !isQuestion && ADVISORY_REVIEW_ISSUE_TYPES.includes(item.issueType || "");
-  const isInverter = !isQuestion && !isAdvisory && item.fieldName === "inverterOutput";
+  // A WITHHELD READING'S OWN CARD (#413): advisory (it never holds a gate), but unlike a notice it has
+  // an answer, and the box already holds it: the value the parser read and did not save.
+  // (The type's name is the backend's parseReview.PARSE_WITHHELD_ISSUE_TYPE; it is also in the advisory list above.)
+  const isWithheld = !isQuestion && item.issueType === "Read but not saved";
+  const isAdvisory = !isQuestion && !isWithheld && ADVISORY_REVIEW_ISSUE_TYPES.includes(item.issueType || "");
+  const isInverter = !isQuestion && !isAdvisory && !isWithheld && item.fieldName === "inverterOutput";
   const isCorrection = item.fieldName === "correction";
   const isWarning = REVIEW_WARNING_FIELDS.has(item.fieldName);
   const label = isQuestion ? "Portal question for this job"
-    : isAdvisory ? (REVIEW_ADVISORY_TITLES[item.issueType] || reviewLabel(item))
-      : isInverter ? "Inverter output current (A)" : reviewLabel(item);
-  const tone = !pending ? "pass" : (isAdvisory || isWarning || answeredOnFile) ? "info" : "warning";
+    : isWithheld ? `${(REVIEW_FIELD_LABELS[item.fieldName] || [])[0] || camelToTitle(item.fieldName) || "A value"}: read, not saved`
+      : isAdvisory ? (REVIEW_ADVISORY_TITLES[item.issueType] || reviewLabel(item))
+        : isInverter ? "Inverter output current (A)" : reviewLabel(item);
+  const tone = !pending ? "pass" : (isAdvisory || isWithheld || isWarning || answeredOnFile) ? "info" : "warning";
   const next = (kind) => (pending ? `<p class="muted review-next" style="margin:6px 0 0;font-size:12px">${esc(REVIEW_NEXT_LINE[kind])}</p>` : "");
+  // The two readings the documents disagree on, for an account / meter card (#423): called only when the
+  // page loaded some for this field, so a card nothing disagrees on is unchanged.
+  const billPicks = pending && ctx.billFieldReadings && ctx.billFieldReadings[item.fieldName] ? billReadingsPickHtml(item, ctx.billFieldReadings[item.fieldName]) : "";
   let body = "";
   if (isQuestion) {
     body = portalQuestionBodyHtml(item, ctx) + next(answeredOnFile ? "questionAnswered" : "question");
@@ -8626,9 +9012,23 @@ function reviewCardHtml(itemIn, ctxIn) {
     // cause and suggested fix live in the run's triage note (project notes), never in a box here.
     const text = item.issueType === "Run triage" ? (item.sourceExcerpt || "The last portal run flagged something for the team.") : reviewNotesDisplay(item);
     body = `<p style="margin:0 0 4px">${esc(text)}</p>
+      ${billPicks}
       ${item.issueType !== "Run triage" && item.sourceExcerpt ? `<p style="margin:0 0 4px"><strong>Source:</strong> ${esc(item.sourceExcerpt)}</p>` : ""}
       ${pending ? `<div class="actions"><button class="secondary" data-review-action="reject" data-review-id="${esc(item.id)}"><i data-lucide="check"></i><span>Dismiss</span></button></div>` : ""}
-      ${next(item.issueType === "Run triage" ? "runNote" : "advisory")}`;
+      ${next(item.issueType === "Run triage" ? "runNote" : item.issueType === "Parser read needs a look" ? "parseReview" : "advisory")}`;
+  } else if (isWithheld) {
+    body = `
+      <p style="margin:0 0 4px">${esc(reviewNotesDisplay(item))}</p>
+      ${item.sourceExcerpt ? `<p style="margin:0 0 4px"><strong>Source:</strong> ${esc(item.sourceExcerpt)}</p>` : ""}
+      ${pending ? `
+        <div class="review-actions">
+          <input id="review-${esc(item.id)}" value="${esc(item.llmSuggestedValue || "")}" placeholder="Enter the value from the documents, then Accept" />
+          <div class="actions">
+            <button class="secondary" data-review-action="reject" data-review-id="${esc(item.id)}"><i data-lucide="x"></i><span>Dismiss</span></button>
+            <button class="primary" data-review-action="edit" data-review-id="${esc(item.id)}"><i data-lucide="check"></i><span>Accept</span></button>
+          </div>
+        </div>
+        ${next("withheld")}` : ""}`;
   } else if (isInverter && pending) {
     body = inverterOutputBodyHtml(item, ctx) + next("inverter");
   } else {
@@ -8643,6 +9043,7 @@ function reviewCardHtml(itemIn, ctxIn) {
     body = `
       <p style="margin:0 0 4px">${esc(reviewNotesDisplay(item))}</p>
       ${context.length ? `<p style="margin:0 0 4px">${context.join("<br>")}</p>` : ""}
+      ${billPicks}
       ${item.sourceExcerpt ? `<p style="margin:0 0 4px"><strong>Source:</strong> ${esc(item.sourceExcerpt)}</p>` : ""}
       ${isCorrection ? correctionReviewBodyHtml(item) : ""}
       ${pending && !isCorrection ? `
@@ -8660,6 +9061,55 @@ function reviewCardHtml(itemIn, ctxIn) {
       <div class="item-title"><strong>${esc(label)}</strong>${statusBadge(item.status)}</div>
       ${body}
     </article>`;
+}
+
+// THE PARSE'S OWN REVIEW RECORD (snapshot.parseReview, backend/src/parseReview.ts): the values the
+// read could not vouch for, the documents' disagreements, and the plan-set pages nobody read, with
+// the reason for each. Every string is escaped; the record is validated server-side but it began
+// as model and page text. "" when the project carries no record.
+function parseReviewPanelHtml(review, snapshot) {
+  if (!review || typeof review !== "object") return "";
+  const list = (v) => (Array.isArray(v) ? v : []);
+  const uncertain = list(review.uncertain);
+  // "Read but not saved" means the field is STILL empty (#413): once a person accepts or enters the
+  // value, the reading is no longer waiting on anyone (the record keeps what the parser read).
+  const holds = (field) => { const v = snapshot ? snapshot[field] : null; return v != null && String(v).trim() !== ""; };
+  const withheld = uncertain.filter((u) => u && !u.saved && !holds(u.field));
+  const kept = uncertain.filter((u) => u && u.saved);
+  const conflicts = list(review.conflicts);
+  const unread = list(review.pagesNotRead);
+  const missing = list(review.missing);
+  const flags = list(review.flags);
+  // Values the image read gave this job (picture pages, no text layer to check them against). The
+  // sentence is the backend's own (parseReview.ts visionReadLine); parseReviewIntake.test pins the two equal.
+  const vision = list(review.visionFields);
+  const visionPages = list(review.visionPages);
+  const visionLine = !vision.length ? "" : vision.length === 1 ? "1 field was read from picture pages: check it against the sheet" : vision.length + " fields were read from picture pages: check them against the sheet";
+  const total = withheld.length + kept.length + conflicts.length + unread.length + missing.length + vision.length;
+  if (!total && !flags.length) return "";
+  const door = { parser_page: "the Parser page", email_intake: "email intake", bulk_drop: "a bulk drop", client_portal: "the client's portal page" }[review.door] || "intake";
+  const valueLine = (u) => `<li><strong>${esc(u.field)}</strong>${u.value ? `: ${esc(u.value)}` : ""} <span class="muted">${esc([u.kind, u.sheet, u.printedOn ? "printed on " + u.printedOn : "", u.reason].filter(Boolean).join(" · "))}</span></li>`;
+  const section = (title, rows) => (rows.length ? `<p style="margin:8px 0 2px"><strong>${esc(title)}</strong></p><ul style="margin:0 0 4px 18px;padding:0">${rows.join("")}</ul>` : "");
+  const byReason = {};
+  for (const p of unread) { const why = String((p && p.reason) || "not read"); (byReason[why] = byReason[why] || []).push(p.page); }
+  const summary = [
+    withheld.length ? plural(withheld.length, "value") + " read but not saved" : "",
+    kept.length ? plural(kept.length, "saved value") + " not confirmed" : "",
+    conflicts.length ? plural(conflicts.length, "conflict") : "",
+    unread.length ? plural(unread.length, "page") + " not read" : "",
+    missing.length ? plural(missing.length, "field") + " no document states" : "",
+    visionLine,
+  ].filter(Boolean).join(" · ") || plural(flags.length, "review note");
+  return `<details class="item" data-parse-review style="margin-bottom:.6rem"${withheld.length || unread.length ? " open" : ""}>
+    <summary style="cursor:pointer"><strong>What the parser did not settle</strong> <span class="muted">(${esc(door)}) ${esc(summary)}</span></summary>
+    ${section("Read but NOT saved: accept each short value on its own card, or check it against the documents and enter it", withheld.map(valueLine))}
+    ${section("Plan-set pages nobody read", Object.keys(byReason).map((why) => `<li>Page${byReason[why].length === 1 ? "" : "s"} ${esc(byReason[why].join(", "))} <span class="muted">${esc(why)}</span></li>`))}
+    ${section("The documents disagree", conflicts.map((c) => `<li><strong>${esc(c.field)}</strong>: ${esc(list(c.readings).map((r) => [r.value, r.sheet || r.source].filter(Boolean).join(" on ")).join(" vs "))} <span class="muted">${esc(c.note || "")}</span></li>`))}
+    ${section("Saved as read, not confirmed", kept.map(valueLine))}
+    ${section(visionLine + (visionPages.length ? " (page" + (visionPages.length === 1 ? " " : "s ") + visionPages.join(", ") + ")" : ""), vision.map((f) => `<li><strong>${esc(f)}</strong></li>`))}
+    ${section("No document states these", missing.map((m) => `<li><strong>${esc(m.field)}</strong> <span class="muted">${esc(m.why || "")}</span></li>`))}
+    ${section("Parser review notes", flags.map((f) => `<li>${esc(f)}</li>`))}
+  </details>`;
 }
 
 function renderReview() {
@@ -8685,7 +9135,12 @@ function renderReview() {
   for (const a of (state.portalQuestions && state.portalQuestions.answeredItems) || []) {
     if (a && a.itemId && String(a.answer || "").trim()) answeredQuestions[String(a.itemId)] = String(a.answer).trim();
   }
-  const ctx = { project, snapshot: project.parserSnapshot || {}, inverterLookup: lookup, noteQuestions, answeredQuestions };
+  // The account / meter readings the documents disagree on, by field (#423; the route's open ones only).
+  const billFieldReadings = {};
+  for (const c of (state.billFieldReadings && state.billFieldReadings.conflicts) || []) {
+    if (c && c.field && Array.isArray(c.readings) && c.readings.length >= 2) billFieldReadings[c.field] = c.readings;
+  }
+  const ctx = { project, snapshot: project.parserSnapshot || {}, inverterLookup: lookup, noteQuestions, answeredQuestions, billFieldReadings };
   const reviewCard = (item) => reviewCardHtml(item, ctx);
 
   const pendingHtml = pending.map(reviewCard).join("");
@@ -8693,12 +9148,18 @@ function renderReview() {
     ? `<details style="margin-top:.5rem"><summary style="cursor:pointer;color:var(--muted);font-size:13px">${plural(resolved.length, "resolved item")}</summary><div class="stack" style="margin-top:.5rem">${resolved.map(reviewCard).join("")}</div></details>`
     : "";
 
-  $("reviewItems").innerHTML = (pending.length || resolved.length)
+  // What the parse itself did not settle (saved with the project by every intake door): shown here
+  // whether or not a review item exists, so "no review items" never reads as "everything was read".
+  const parseHtml = parseReviewPanelHtml((project.parserSnapshot || {}).parseReview, project.parserSnapshot || {});
+  $("reviewItems").innerHTML = parseHtml + ((pending.length || resolved.length)
     ? `<div class="stack">${pendingHtml}</div>${resolvedHtml}`
-    : `<p class="muted">No human review items.</p>`;
+    : `<p class="muted">No human review items.</p>`);
 
   $("reviewItems").querySelectorAll("button[data-review-action]").forEach((button) => {
     button.addEventListener("click", () => updateReview(button.dataset.reviewId, button.dataset.reviewAction));
+  });
+  $("reviewItems").querySelectorAll("button[data-bill-pick]").forEach((button) => {
+    button.addEventListener("click", () => updateReview(button.dataset.billPick, "edit", button.dataset.value));
   });
   $("reviewItems").querySelectorAll("button[data-inverter-confirm]").forEach((button) => {
     button.addEventListener("click", () => updateReview(button.dataset.inverterConfirm, "approve", button.dataset.value));
@@ -8873,6 +9334,19 @@ function formResearchInFlight() {
   return { since: row.inFlight.since, text: `Checking the AHJ's required official forms…${started}` };
 }
 
+// A CHECKLIST THAT LEFT ROWS UNANSWERED IS NOT A FILLED FORM (process review 2026-12-01: 1 of its
+// rows answered read as a green "filled" form). The server's count (FilledFormResult.checklistRows,
+// bcdChecklistFacts.bcd5952RowsAnswered) gives "N of M rows answered"; a result from before the count
+// that still says "Still needs evidence" is under-filled too, by its own words. "" = not a checklist,
+// or every row answered. Pure; lifted by backend/test/checklistUnderfill.test.ts.
+function checklistUnderfill(f) {
+  const rows = f && f.checklistRows;
+  if (rows && Number.isInteger(rows.total) && rows.total > 0 && Number.isInteger(rows.answered)) {
+    return rows.answered < rows.total ? `${rows.answered} of ${rows.total} rows answered` : "";
+  }
+  return f && typeof f.message === "string" && f.message.includes("Still needs evidence:") ? "checklist rows unanswered" : "";
+}
+
 function renderFilledForms(projectId) {
   const ff = state.filledForms;
   if (!ff) return "";
@@ -8934,7 +9408,8 @@ function renderFilledForms(projectId) {
     const ownersOf = f.requestedFieldOwners || {};
     const operatorBlanks = (f.unmappedRequested || []).filter((l) => ownersOf[l] !== "agency");
     const operatorItems = f.operatorItems || [];
-    const missingDetails = operatorBlanks.length > 0 || operatorItems.length > 0;
+    const underfill = checklistUnderfill(f);
+    const missingDetails = operatorBlanks.length > 0 || operatorItems.length > 0 || !!underfill;
     const extra = [
       f.filledFieldCount != null ? `${f.filledFieldCount} field(s) filled` : "",
       operatorBlanks.length && !f.message?.includes("Still needs:") ? `Needs details: ${operatorBlanks.join(", ")}` : "",
@@ -8944,7 +9419,7 @@ function renderFilledForms(projectId) {
     const cls = skipped ? "info" : !ok || missingDetails || unverified ? "warning" : "pass";
     const badge = skipped ? "not this path" : !ok ? (f.status || "not filled") : missingDetails ? "needs details" : unverified ? "needs verify" : builtIn ? "built-in map" : (isStored ? "verified" : "filled PDF");
     return `<article class="item ${cls}">
-      <div class="item-title"><span>${esc(f.formName || f.formId)}</span>${statusBadge(badge)}</div>
+      <div class="item-title"><span>${esc(f.formName || f.formId)}</span>${ok && underfill ? `<span class="badge badge-warning">${esc(underfill)}</span>` : statusBadge(badge)}</div>
       ${ok ? `<p><a href="/api/projects/${encodeURIComponent(projectId)}/filled-forms/${encodeURIComponent(f.formId)}" target="_blank" rel="noopener"><strong>⬇ Download filled ${esc(f.formName || "AHJ form")} (PDF)</strong></a></p>` : ""}
       ${unverified ? `<p class="muted">AI-mapped — open the PDF, confirm the fields and signature are placed correctly, then verify. A real submit is blocked until you do.</p>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
@@ -9706,6 +10181,26 @@ function permitTargetCardHtml(target, checks, ui) {
   const sourceLabel = ` · ${esc(permitTargetKindLabel(target))}`;
   const said = portalSaysFor(target, checks);
   const stopped = target.active === false;
+  // THE UTILITY'S OWN STAGE on this filing's newest portal reading, and whether it is the stage a
+  // person recorded as this utility's approval (permitMonitor.UtilityStageMeaning; owner 2026-12-04:
+  // a stage that reads "waiting on inspection and signatures" can be the NEM approval at one
+  // utility). Utility filings only. Declared INSIDE: tests lift this function by itself.
+  const utilityStageLine = (() => {
+    if (target.targetType !== "nem") return "";
+    const mine = (checks || []).filter((c) => c && c.targetId === target.id);
+    if (!mine.length) return "";
+    const newest = mine.reduce((a, b) => (String(b.createdAt) > String(a.createdAt) ? b : a));
+    const stage = String(newest.utilityStage || "").trim();
+    if (!stage) return "";
+    const recordedApproval = newest.statusLabel === "Interconnection approved, clear to build";
+    const button = ui?.editing || ui?.recording ? ""
+      : recordedApproval
+        ? ` <button type="button" class="secondary" style="font-size:12px" data-target-action="stage-withdraw" data-target-id="${id}" data-stage="${esc(stage)}">Not approval here: withdraw</button>`
+        : newest.outcome === "nem_approved" || newest.utilityStageRefusesApproval || newest.outcome === "correction_flagged" ? ""
+          : ` <button type="button" class="secondary" style="font-size:12px" data-target-action="stage-approve" data-target-id="${id}" data-stage="${esc(stage)}">This stage means approved here</button>`;
+    const note = recordedApproval ? ` <span class="muted">· recorded for this utility: approved, clear to build</span>` : "";
+    return `<p data-utility-stage><strong>Utility stage:</strong> “${esc(stage)}”${note}${button}</p>`;
+  })();
   const field = (key, label, value, type = "text") => `
         <label style="display:block;font-size:12px;margin-top:6px">${esc(label)}
           <input type="${type}" data-edit-field="${key}" value="${esc(value ?? "")}" style="width:100%"${type === "number" ? ` min="1" max="365" step="1"` : ""}>
@@ -9735,6 +10230,7 @@ function permitTargetCardHtml(target, checks, ui) {
     <article class="item info" data-permit-target="${id}">
       <div class="item-title"><span>${esc(target.portalName || target.jurisdiction || "Permit target")}${sourceLabel}</span>${statusBadge(target.latestOutcome || (stopped ? "not tracked" : "active"))}${platformLabel}</div>
       ${said ? `<p><strong>Portal says:</strong> “${esc(said.text)}” <span class="muted">· read ${esc(new Date(said.at).toLocaleString())}</span></p>` : ""}
+      ${utilityStageLine}
       <p>${esc([target.applicationNumber && `Application ${target.applicationNumber}`, target.permitNumber && `Permit ${target.permitNumber}`].filter(Boolean).join(" | ") || "No application/permit number recorded yet.")}</p>
       ${target.portalUrl ? `<p class="muted" style="word-break:break-all">${esc(target.portalUrl)}</p>` : ""}
       ${target.trackingUrl && target.trackingUrl !== target.portalUrl ? `<p class="muted" style="word-break:break-all">Status link: ${esc(target.trackingUrl)}</p>` : ""}
@@ -9781,6 +10277,10 @@ function handlePermitTargetClick(event) {
     savePermitTargetEdit(targetId, permitTargetEditPatch(target, values));
     return;
   }
+  if (action === "stage-approve" || action === "stage-withdraw") {
+    decideUtilityStage(action, button.dataset.stage || "", button);
+    return;
+  }
   if (action === "record-save") {
     const pick = card?.querySelector('[data-record-field="pick"]')?.value || "";
     const statusText = permitTargetStatusText(pick, card?.querySelector('[data-record-field="other"]')?.value);
@@ -9791,6 +10291,35 @@ function handlePermitTargetClick(event) {
     // recordPermitStatus closes this form and re-renders on success.
     recordPermitStatus("manual", targetId, statusText)
       .catch((err) => showMessage(err.message || "Could not record the status.", "error"));
+  }
+}
+
+// A NAMED PERSON says what this utility's stage means (PUT/DELETE .../utility-filing/stage-meanings).
+// It changes the READING only: the monitor's next check of the filing reads the stage under it, and
+// the filing's re-check is offered meanwhile. Shared for every job at this utility.
+async function decideUtilityStage(action, stage, btn) {
+  const projectId = state.selectedProjectId;
+  if (!projectId || !stage) return;
+  const utility = state.detail?.project?.utility || "this utility";
+  const auth = await authForDecision();
+  const lede = action === "stage-approve"
+    ? `Record that at ${utility} the stage "${stage}" means the interconnection is APPROVED and the installer is clear to build?\n\nEvery job at ${utility} that reaches this stage will read as approved. Next filing check picks it up.`
+    : `Withdraw the record that "${stage}" means approved at ${utility}? Jobs at this stage will read as waiting on the inspection and signatures again.\n\nJobs already marked approved stay approved and their clients keep the update they got: check those jobs by hand.`;
+  const decidedBy = namedPersonConsent(auth, lede, action === "stage-approve" ? "recorded it" : "withdrew it", "what a utility's stage means is recorded by a named person");
+  if (decidedBy == null) return;
+  if (btn) btn.disabled = true;
+  try {
+    await api(`/api/projects/${encodeURIComponent(projectId)}/utility-filing/stage-meanings`, {
+      method: action === "stage-approve" ? "PUT" : "DELETE",
+      body: JSON.stringify(action === "stage-approve" ? { stage, meaning: "approved", decidedBy } : { stage, decidedBy }),
+    });
+    showMessage(action === "stage-approve"
+      ? `Recorded. Re-check the filing to read it as approved now, or the next daily check will.`
+      : "Withdrawn. The next check reads the stage as before.");
+  } catch (err) {
+    showMessage(err.message || "Could not save what this stage means.", "error");
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -9874,6 +10403,22 @@ function renderPermitMonitor() {
         ${emailMatches.slice(0, 6).map((match) => `
           <p><strong>${esc(humanize(match.emailBucket))}</strong> ${esc(match.subject || "No subject")}</p>
           <p class="muted">${esc(match.matchReason)} | confidence ${Math.round((match.confidence || 0) * 100)}% | ${esc(fmtDate(match.createdAt))}</p>
+        `).join("")}
+      </article>
+    `;
+  }
+
+  // RECORD NUMBERS SEEN IN MAIL (#477): kept only so later mail finds this job. Never the filed
+  // number (that is on the filing card, typed by a person or read by a portal run) and never used
+  // to fill a form or a portal lookup — so it is worded as what it is: seen in mail, from whom, when.
+  const seenNumbers = state.detail.emailSeenRecordNumbers || [];
+  if (seenNumbers.length) {
+    $("permitChecks").innerHTML += `
+      <article class="item info">
+        <div class="item-title"><span>Numbers seen in mail</span>${statusBadge(seenNumbers.length)}</div>
+        ${seenNumbers.map((n) => `
+          <p><strong>${esc(n.number)}</strong>${n.track ? ` <span class="muted">(${esc(n.track === "nem" ? "utility" : "permit")})</span>` : ""}</p>
+          <p class="muted">Seen in mail from ${esc(n.sender || "unknown sender")}, ${esc(fmtDate(n.seenAt))}. Used only to match later mail; not confirmed as the filed number.</p>
         `).join("")}
       </article>
     `;
@@ -10116,6 +10661,17 @@ function reopenResultMessage(result) {
 // Pure — lifted by backend/test/correctionCardRender.test.ts. Every value is esc()'d.
 const CORRECTION_LEAD_CHARS = 280;
 
+// WHY IT WAS SENT BACK (common rejection reasons, 2026-12-03): the reason the correction's own words
+// suggested at intake, or the one a person set, with a control to change it. Counting reasons over
+// time says which review checks earn their keep. Every value esc()'d.
+function correctionReasonHtml(correction) {
+  const label = correction.rejectionReasonLabel || "";
+  const by = correction.rejectionReasonBy || "";
+  const who = !label ? "" : by === "keywords" ? " (suggested from its words)" : by ? ` (set by ${by})` : "";
+  return `<p class="correction-reason" style="margin:0 0 4px;font-size:12px"><strong>Why it was sent back:</strong> ${label ? esc(label) : `<span class="muted">not recorded</span>`}<span class="muted">${esc(who)}</span>
+        <button class="secondary" data-rejection-reason="${esc(correction.id)}" style="font-size:11px;margin-left:6px">${label ? "Change" : "Record"}</button></p>`;
+}
+
 function correctionCardHtml(correction, triage, projectStatus) {
   const text = String(correction.correctionText || "");
   const sourceText = String(correction.sourceText || "");
@@ -10149,6 +10705,7 @@ function correctionCardHtml(correction, triage, projectStatus) {
         <span class="muted">${esc(fmtDate(correction.createdAt, true))}</span>
       </div>
       <div class="correction-lead" style="margin:4px 0 6px"><strong>Correction</strong>${lead}${fellBack}</div>
+      ${correctionReasonHtml(correction)}
       ${correction.requiredAction ? `<p style="margin:0 0 4px"><strong>Required action:</strong> ${esc(correction.requiredAction)}</p>` : ""}
       ${correction.rootCause ? `<p class="muted" style="margin:0 0 4px"><strong>Root cause:</strong> ${esc(correction.rootCause)}</p>` : ""}
       ${correctionTriageHtml(correction, triage)}
@@ -10192,6 +10749,29 @@ function renderCorrections() {
           ? "Triage applied. The project is now WAITING ON THE DESIGNER — click “Revisions received” once the revised design is actually in hand. Nothing was submitted and the correction is still open."
           : "Proposed data updates applied. Nothing was submitted and the correction is still open — review the revised documents and the correction response before resubmitting.");
       } catch (err) { showMessage(err.message, "error"); button.disabled = false; }
+    });
+  });
+
+  $("corrections").querySelectorAll("button[data-rejection-reason]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const id = button.dataset.rejectionReason;
+      try {
+        const opts = await api(`/api/corrections/${encodeURIComponent(id)}/rejection-reasons`);
+        const select = document.createElement("select");
+        select.style.fontSize = "12px";
+        select.innerHTML = `<option value="">(not recorded)</option>${(opts.reasons || []).map((r) => `<option value="${esc(r.id)}"${r.id === opts.current ? " selected" : ""}>${esc(r.label)}</option>`).join("")}`;
+        const save = document.createElement("button");
+        save.className = "primary"; save.style.fontSize = "11px"; save.style.marginLeft = "6px"; save.textContent = "Save";
+        save.addEventListener("click", async () => {
+          save.disabled = true;
+          try {
+            await api(`/api/corrections/${encodeURIComponent(id)}/rejection-reason`, { method: "PATCH", body: JSON.stringify({ reason: select.value }) });
+            await selectProject(state.selectedProjectId);
+            showMessage("Rejection reason recorded.");
+          } catch (err) { showMessage(err.message, "error"); save.disabled = false; }
+        });
+        button.replaceWith(select, save);
+      } catch (err) { showMessage(err.message, "error"); }
     });
   });
 
@@ -10450,13 +11030,54 @@ function infoPagePassFilingWarningsHtml(list) {
   }).join("");
 }
 
+// #279 — the pages passed AUTOMATICALLY (nothing to send), beside the ones people verified. Always
+// "passed automatically", never "verified by"; a named person switches one off or back on.
+function infoPageAutoPassRowsHtml(list) {
+  const items = Array.isArray(list) ? list : [];
+  return items.slice(0, 200).map((a) => {
+    const off = a.status === "off";
+    return `
+    <article class="item ${off ? "warning" : "info"}" data-info-auto="${esc(a.id)}">
+      <div class="item-title"><span>${esc(a.origin)}${esc(a.path)}</span><span class="badge">${off ? "automatic pass switched off" : "passed automatically"}</span></div>
+      <p class="muted" style="font-size:12px">${esc(a.words || "")} · control <strong>${esc(a.controlLabel)}</strong> · ${esc(String(a.passCount || 0))} pass(es), last ${esc(String(a.lastPassedAt || "").slice(0, 10))} · identity ${esc(a.identityPrefix)}…</p>
+      ${off ? `<p class="muted" style="font-size:12px">Switched off ${esc(String(a.offAt || "").slice(0, 10))} by ${esc(a.offBy)}${a.offReason ? `: ${esc(a.offReason)}` : ""}. Every run holds this page for a person until a named person re-enables it.</p>` : ""}
+      <button class="secondary" data-info-auto-action="${off ? "reenable" : "switch-off"}" data-info-auto-id="${esc(a.id)}" style="font-size:12px">${off ? "Re-enable" : "Switch off"}</button>
+    </article>`;
+  }).join("");
+}
+
 async function loadInfoPagePasses() {
   const wrap = $("infoPagePasses");
   if (!wrap) return;
   let data;
   try { data = await api("/api/info-page-passes"); } catch (err) { wrap.innerHTML = `<p class="muted">${esc(err.message)}</p>`; return; }
   const passes = data.passes || [];
-  wrap.innerHTML = infoPagePassFilingWarningsHtml(data.filingWarnings) + infoPagePassRowsHtml(passes);
+  wrap.innerHTML = infoPagePassFilingWarningsHtml(data.filingWarnings) + infoPagePassRowsHtml(passes) + infoPageAutoPassRowsHtml(data.autoPasses);
+  wrap.querySelectorAll("button[data-info-auto-action]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const action = button.dataset.infoAutoAction === "reenable" ? "reenable" : "switch-off";
+      const auth = await authForDecision();
+      const name = namedPersonConsent(auth, action === "reenable"
+        ? "Re-enable the automatic pass for this information page? Runs may then pass it with no person while it has nothing to send."
+        : "Switch off the automatic pass for this information page? Every run then holds it for a person until a named person re-enables it.",
+        action === "reenable" ? "re-enabled this automatic pass" : "switched off this automatic pass", "a named person decides this");
+      if (name === null) return;
+      let reason = "";
+      if (action === "switch-off") {
+        reason = String(window.prompt("Why is it switched off? (required, up to 200 characters)", "") || "").trim();
+        if (!reason) { showMessage("A reason is required to switch an automatic pass off.", "warning"); return; }
+      }
+      button.disabled = true;
+      try {
+        const body = action === "reenable" ? { reenabledBy: name } : { switchedOffBy: name, reason: reason.slice(0, 200) };
+        await api(`/api/info-page-passes/auto/${encodeURIComponent(button.dataset.infoAutoId)}/${action}`, { method: "POST", body: JSON.stringify(body) });
+        loadInfoPagePasses();
+      } catch (err) {
+        showMessage(err.message, "error");
+        button.disabled = false;
+      }
+    });
+  });
   if ($("infoPagePassesCount")) $("infoPagePassesCount").textContent = `${passes.filter((p) => p.live === true).length} live`;
   wrap.querySelectorAll("button[data-info-withdraw]").forEach((button) => {
     button.addEventListener("click", async () => {
@@ -10477,6 +11098,21 @@ async function loadInfoPagePasses() {
   });
 }
 
+// A PAUSED RUN SAYS ITS OWN REASON (process review 2026-12-01: every pause read "MFA or CAPTCHA",
+// and told the person to click a Retry button this card does not have). The reason is the server's
+// words (PortalRun.pauseLabel, shared/src/pauseReason.ts); an unknown one is "Paused - needs a
+// person". No pause is told to start again outright: even a security-code / CAPTCHA pause can come
+// after a draft exists, so the person checks the portal first. "" for a run that is not paused.
+// Pure; lifted by backend/test/pauseLabels.test.ts.
+function pausedRunBannerHtml(run) {
+  if (!run || (run.status !== "paused_for_human" && run.pauseReason !== "mfa_captcha")) return "";
+  const label = run.pauseLabel || "Paused - needs a person";
+  const next = run.runType === "correction_reopen"
+    ? "Finish it in the open browser window, then check the portal before pressing Reopen correction form in portal again."
+    : "Finish it in the open browser window. Check the portal for a draft before pressing Stage in portal on the track card again.";
+  return `<p class="submit-gate-check warning" style="margin-top:6px">Portal paused: ${esc(label)}. ${esc(next)}</p>`;
+}
+
 function renderPortalRuns() {
   const runs = state.detail.portalRuns || [];
   const awaiting = runs.find((run) => run.status === "awaiting_human_submit");
@@ -10487,11 +11123,10 @@ function renderPortalRuns() {
   const paused = runs.find((run) => (run.status === "paused_for_human" || run.status === "awaiting_payment") && run.runType !== "correction_reopen");
   const runCard = (run) => {
     const isMfa = run.pauseReason === "mfa_captcha";
-    const cardClass = run.status === "failed" ? "fail" : isMfa || run.status === "awaiting_payment" || run.status === "cancelled" ? "warning" : "info";
+    const isPaused = run.status === "paused_for_human";
+    const cardClass = run.status === "failed" ? "fail" : isMfa || isPaused || run.status === "awaiting_payment" || run.status === "cancelled" ? "warning" : "info";
     const confirmLine = run.confirmationNumber ? `<p class="muted">Confirmation: <strong>${esc(run.confirmationNumber)}</strong></p>` : "";
-    const mfaBanner = isMfa
-      ? `<p class="submit-gate-check warning" style="margin-top:6px">Portal requires your attention — MFA or CAPTCHA detected. Complete it in the browser window, then click Retry to continue.</p>`
-      : "";
+    const mfaBanner = pausedRunBannerHtml(run);
     // THE REOPEN RUN'S OWN ACTION. Automation reopened the suspended filing's correction form,
     // staged the revised documents and STOPPED (hard rule 1 — the portal's resubmit is the
     // operator's click). This button is how that click gets recorded: it closes the
@@ -10508,7 +11143,9 @@ function renderPortalRuns() {
     // #340 — STOP A RUNNING STAGE. Only on a stage that is still filling ('running'); a run at the
     // review screen has no Stop (that window is the person's to submit or close). The server stops the
     // replay at its next step, closes its browser and records the run cancelled — never submitted.
-    const stopAction = run.status === "running" && run.runType === "prepare_submit"
+    // Only where the server says it can stop it (PortalRun.canStop: a replay this server drives). A
+    // learn is a prepare_submit run too, but the cancel route refuses it, so it gets no Stop button.
+    const stopAction = run.status === "running" && run.runType === "prepare_submit" && run.canStop === true
       ? `<div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <button class="secondary" data-stop-staging="${esc(run.id)}" style="font-size:12px">Stop staging</button>
           <span class="muted" style="font-size:11px">Stops at the next step: nothing more is filled or clicked, nothing is submitted.</span>
@@ -10683,6 +11320,10 @@ async function updateReview(reviewItemId, action, explicitValue) {
     if (input) input.focus();
     return;
   }
+  // AN OUTPUT CURRENT NO RESIDENTIAL INVERTER PUTS OUT IS QUESTIONED, NEVER REFUSED (#424): asked once
+  // before it is saved; OK saves it exactly as typed.
+  const reviewed = ((state.detail && state.detail.humanReviewItems) || []).find((x) => String(x.id) === String(reviewItemId));
+  if (action !== "reject" && reviewed && reviewed.fieldName === "inverterOutput" && !confirmOutputAmps(value)) return;
   // Capture every typed value NOW — before any await below re-renders and wipes
   // the inputs — so saving/rejecting one item never discards what was typed into
   // the others. Exclude the item being saved (it leaves the pending list).
@@ -10942,7 +11583,7 @@ async function copySubmitGate() {
     showMessage("No submit gate generated yet.", "warning");
     return;
   }
-  await writeClipboardText(text, "PermitFlow + NEMflow submit gate copied.");
+  await writeClipboardText(text, "Permit + NEM submit gate copied.");
 }
 
 async function copyOpsReport() {
@@ -10966,10 +11607,10 @@ async function copyLiveReadiness() {
 async function copyProcessMap() {
   const text = state.processMap?.reportText || "";
   if (!text) {
-    showMessage("No PermitFlow + NEMflow map generated yet.", "warning");
+    showMessage("No Permit + NEM map generated yet.", "warning");
     return;
   }
-  await writeClipboardText(text, "PermitFlow + NEMflow map copied.");
+  await writeClipboardText(text, "Permit + NEM map copied.");
 }
 
 async function copyInstallerPacket() {
@@ -11370,9 +12011,16 @@ function mboxResultMessage(result) {
     .map(([bucket, count]) => `${bucket.replaceAll("_", " ")}: ${count}`)
     .join(" | ");
   return [
-    `MBOX import learned ${result.learningEvents} event(s), imported ${result.failureExamplesImported} failure example(s), touched ${result.profilesTouched} profile(s).`,
+    `MBOX import read ${result.messagesScanned} email(s), learned ${result.learningEvents} event(s), imported ${result.failureExamplesImported} failure example(s), touched ${result.profilesTouched} profile(s).`,
     bucketSummary ? `Buckets: ${bucketSummary}.` : "",
     result.duplicateMessages ? `Duplicates skipped: ${result.duplicateMessages}.` : "",
+    result.prefilteredOut ? `Not from an agency, permit portal or utility (not read): ${result.prefilteredOut}.` : "",
+    (result.prefilteredSenderDomains || []).length
+      ? `Senders not read, most first (add an agency's domain under senderDomains and import again): ${result.prefilteredSenderDomains.map((d) => `${d.domain} (${d.count})`).join(", ")}.`
+      : "",
+    result.outsideDateWindow ? `Outside the date window: ${result.outsideDateWindow}.` : "",
+    result.attachmentNoticesRead ? `Notices read from their attached PDF: ${result.attachmentNoticesRead}.` : "",
+    result.attachmentNoticesUnreadable ? `Notices whose attached PDF had no readable text: ${result.attachmentNoticesUnreadable}.` : "",
     result.llmReviewRecommended ? `LLM review recommended for ${result.llmReviewRecommended} uncertain message(s).` : "",
   ].filter(Boolean).join("\n");
 }
@@ -11523,7 +12171,9 @@ async function runEmailTracker() {
     renderDetail();
     await refreshProjectListOnly();
     const errorText = result.sourceErrors?.length ? ` Errors: ${result.sourceErrors.join("; ")}` : "";
-    showMessage(`Email scan complete: ${result.messagesScanned} message(s), ${result.projectMatches} project match(es), ${result.statusChecksCreated} status update(s), ${result.correctionsCreated} correction(s).${errorText}`, result.sourceErrors?.length ? "warning" : "info");
+    // #474: the unmatched count rides the scan message — what matched nothing is listed under Unmatched mail.
+    const retried = result.retriedAttached ? ` ${result.retriedAttached} earlier unmatched email(s) now attached.` : "";
+    showMessage(`Email scan complete: ${result.messagesScanned} message(s), ${result.projectMatches} project match(es), ${result.statusChecksCreated} status update(s), ${result.correctionsCreated} correction(s), ${result.unmatchedMessages || 0} unmatched.${retried}${errorText}`, result.sourceErrors?.length ? "warning" : "info");
   } catch (err) {
     showMessage(err.message || "Email scan failed.", "error");
   }
@@ -11589,7 +12239,16 @@ function checkNowSummary(kind, result) {
     + (notes.length ? ` ${notes.join("; ")}${more > 0 ? `; and ${more} more` : ""}.` : "");
 }
 
+// A SWEEP OF EVERY FILING ASKS FIRST (process review 2026-12-01: "Permit checks" in the ⋯ menu looks
+// like a link and started a live read of every filing's portal with no confirm). The same confirm()
+// the dashboard's other run-starting buttons use (Stop staging, status override): the dashboard has
+// no in-page confirm of its own. Pure text; lifted by backend/test/pauseLabels.test.ts.
+function monitorSweepConfirmText(kind) {
+  return `Run ${kind} now?\n\nThis reads the live portal of EVERY active ${kind === "NEM checks" ? "interconnection" : "permit"} filing, one portal at a time, and can take a while. It never submits, pays a fee or answers MFA.`;
+}
+
 async function runPermitMonitor() {
+  if (!confirm(monitorSweepConfirmText("Permit checks"))) return;
   $("runPermitMonitorBtn").disabled = true;
   showMessage("Checking every permit filing now, one portal at a time…", "info");
   try {
@@ -11899,7 +12558,7 @@ function renderJobDropPreview(preview, source) {
   start.addEventListener("click", async () => {
     start.disabled = true;
     try {
-      const out = await api("/api/batch-import/job-drop/start", { method: "POST", body: JSON.stringify({ clientId: preview.clientId, ...source }) });
+      const out = await api("/api/batch-import/job-drop/start", { method: "POST", body: JSON.stringify({ clientId: preview.clientId, assignTo: $("jobDropAssign")?.value || "me", ...source }) });
       showMessage(`Queued ${out.queued} job${out.queued === 1 ? "" : "s"}. Each folder is read and checked like an emailed job; the list below fills in as they finish.`);
       box.hidden = true;
       box.replaceChildren();
@@ -11921,6 +12580,16 @@ function renderJobDropPreview(preview, source) {
 
 const JOB_DROP_STATUS_TEXT = { queued: "Waiting", running: "Reading…", created: "Project created", attached: "Added to the project at that address", unsorted: "Needs a person" };
 
+/** What a later drop's read changed on the job it was added to (#483), in one line: field names only. */
+function attachedReadingLine(r) {
+  const words = (keys) => keys.map((k) => String(k).replace(/[A-Z]/g, (c) => ` ${c.toLowerCase()}`).trim()).join(", ");
+  const parts = [];
+  if ((r.changed || []).length) parts.push(`changed from the new plan set: ${words(r.changed)}`);
+  if ((r.filled || []).length) parts.push(`filled where the job had nothing: ${words(r.filled)}`);
+  if ((r.held || []).length) parts.push(`not changed, for a person to compare: ${r.held.join(", ")}`);
+  return parts.length ? `Read and saved: ${parts.join("; ")}.` : "Read: nothing on the job changed.";
+}
+
 async function loadJobDrops() {
   const list = $("jobDropList");
   if (!list) return;
@@ -11935,9 +12604,25 @@ async function loadJobDrops() {
         parts.push(" (", open, ")");
       }
       if (f.reasonText) parts.push(jobDropEl("div", { className: "muted", textContent: f.reasonText }));
+      // WHAT A LATER DROP DID TO THE JOB (#483): names only, never values.
+      if (f.sameFiles) parts.push(jobDropEl("div", { className: "muted", textContent: "These files are already on the job: nothing was read and nothing changed." }));
+      if (f.reading) parts.push(jobDropEl("div", { className: "muted", textContent: attachedReadingLine(f.reading) }));
       if ((f.missing || []).length) parts.push(jobDropEl("div", { className: "muted", textContent: `Still needed: ${f.missing.join(", ")}` }));
       const refused = (f.files || []).filter((x) => x.refused);
       if (refused.length) parts.push(jobDropEl("div", { className: "muted", textContent: `Not used: ${refused.map((x) => `${x.name} (${x.refused})`).join("; ")}` }));
+      // THE DOOR'S QUESTION (#484): no file was typed plan set and this PDF has many pages. One
+      // press names it; the choice wins over how the door typed the file.
+      for (const asked of (f.files || []).filter((x) => x.planSetQuestion && !x.refused)) {
+        const yes = jobDropEl("button", { type: "button", className: "secondary", textContent: "Yes, this is the plan set" });
+        yes.addEventListener("click", async () => {
+          yes.disabled = true;
+          try {
+            await api("/api/batch-import/job-drop/plan-set", { method: "POST", body: JSON.stringify({ batchId: d.batchId, folder: f.folder, file: asked.name }) });
+            await loadJobDrops();
+          } catch (err) { yes.disabled = false; showMessage(err.message || "Could not name the plan set.", "error"); }
+        });
+        parts.push(jobDropEl("div", { className: "job-drop-question" }, [`${asked.name}: ${asked.planSetQuestion} `, yes]));
+      }
       return jobDropEl("li", {}, parts);
     });
     return jobDropEl("details", { className: "panel", open: done < d.total }, [
@@ -11994,7 +12679,7 @@ async function loadJobDrops() {
 // ----- Clients & contractor licensing -----
 const CLIENT_TEXT_FIELDS = [
   "companyName", "legalBusinessName", "dba", "contactName", "contactEmail", "phone", "billingStatus", "billingMode", "serviceFeeUsd", "serviceFeePermitUsd", "serviceFeeNemUsd", "pricingTier", "feeLimitUsd",
-  "requestLinksAutoSend", "handoffAutoSend", "intakeTag", "intakeSenders",
+  "requestLinksAutoSend", "handoffAutoSend", "agencyFollowups", "intakeTag", "intakeSenders",
   "ccbLicenseNumber", "ccbExpiration", "electricalLicenseNumber", "metroCityLicenseNumber",
   "electricalSupervisorName", "electricianLicenseNumber", "installerCertifications",
   "ein", "bondCarrier", "insuranceCarrier", "businessAddress", "businessCity", "businessState",
@@ -12261,6 +12946,8 @@ function syncProjectAssignSelect() {
   if (!select) return;
   renderProjectUserOptions();
   select.value = state.detail?.project?.assignedUserId || "";
+  const take = $("takeJobBtn");
+  if (take) take.hidden = !myUserId() || (state.detail?.project?.assignedUserId || "") === myUserId();
   updateHeadMetaSummary();
 }
 
@@ -13516,6 +14203,22 @@ function renderProjectUserOptions() {
     (state.users || []).map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join("");
   filterSel.value = current;
 
+  const bulkSel = $("bulkAssignSelect");
+  if (bulkSel) {
+    const cur3 = bulkSel.value;
+    bulkSel.innerHTML = assigneeOptionsHtml(`${myUserId() ? `<option value="__me">Me</option>` : ""}<option value="">Nobody</option>`);
+    if (cur3 && [...bulkSel.options].some((o) => o.value === cur3)) bulkSel.value = cur3;
+  }
+  const dropSel = $("jobDropAssign");
+  if (dropSel) {
+    const cur4 = dropSel.value;
+    // Signed out (one desk), "me" is nobody on the server; the first choice says so.
+    const meLabel = myUserId() ? "Assign to me" : "Assign to me (needs sign-in: nobody)";
+    dropSel.innerHTML = `<option value="me">${esc(meLabel)}</option><option value="nobody">Assign to nobody</option>` +
+      (state.users || []).filter((u) => u.active !== false && u.id !== myUserId())
+        .map((u) => `<option value="${esc(u.id)}">Assign to ${esc(u.name || u.email || "a team member")}</option>`).join("");
+    if (cur4 && [...dropSel.options].some((o) => o.value === cur4)) dropSel.value = cur4;
+  }
   const assignSel = $("projectAssignSelect");
   if (assignSel) {
     const cur2 = assignSel.value;
@@ -13529,11 +14232,12 @@ async function assignProjectUser() {
   if (!state.selectedProjectId) return;
   const userId = $("projectAssignSelect").value || null;
   try {
-    await api(`/api/projects/${state.selectedProjectId}/assign`, { method: "POST", body: JSON.stringify({ userId }) });
+    const out = await api(`/api/projects/${state.selectedProjectId}/assign`, { method: "POST", body: JSON.stringify({ userId }) });
+    if (state.detail?.project) state.detail.project.assignedUserId = userId;
     await loadProjects();
     await loadTeamWorkload();
-    updateHeadMetaSummary();
-    showMessage(userId ? "Project assigned." : "Assignment cleared.", "info");
+    syncProjectAssignSelect();
+    showMessage(`${userId ? "Project assigned." : "Assignment cleared."}${takeoverNote(out?.change)}`, "info");
   } catch (err) {
     showMessage(err.message || "Could not assign project.", "error");
   }
@@ -13718,6 +14422,7 @@ if ($("startBatchScanBtn")) $("startBatchScanBtn").addEventListener("click", sta
 
 // ----- NEM monitor button -----
 async function runNemMonitor() {
+  if (!confirm(monitorSweepConfirmText("NEM checks"))) return;
   $("runNemMonitorBtn").disabled = true;
   showMessage("Checking every NEM filing now, one portal at a time…", "info");
   try {
@@ -14335,6 +15040,10 @@ function closeKpiModal() { $("kpiModal").hidden = true; }
 
 $("openKpiBtn").addEventListener("click", openKpiModal);
 $("openDestQueueBtn").addEventListener("click", openDestinationQueue);
+$("openFollowupsBtn").addEventListener("click", openFollowups);
+$("closeFollowupsBtn").addEventListener("click", () => { $("followupsModal").hidden = true; });
+$("refreshFollowupsBtn").addEventListener("click", loadFollowups);
+$("followupsModal").addEventListener("click", (e) => { if (e.target.id === "followupsModal") $("followupsModal").hidden = true; });
 $("closeDestQueueBtn").addEventListener("click", () => { $("destQueueModal").hidden = true; });
 $("refreshDestQueueBtn").addEventListener("click", loadDestinationQueue);
 $("destQueueModal").addEventListener("click", (e) => { if (e.target.id === "destQueueModal") $("destQueueModal").hidden = true; });
@@ -14542,7 +15251,7 @@ connectSse();
 // shortcuts (Esc and Ctrl/Cmd+K still work) so normal data entry is unaffected.
 // ---------------------------------------------------------------------------
 (function installKeyboardShortcuts() {
-  const MODAL_IDS = ["portalLoginsModal", "knowledgeModal", "customersModal", "clientsModal", "usersModal", "kpiModal", "destQueueModal", "goLiveModal"];
+  const MODAL_IDS = ["portalLoginsModal", "knowledgeModal", "customersModal", "clientsModal", "usersModal", "kpiModal", "destQueueModal", "followupsModal", "goLiveModal"];
   const MODAL_CLOSERS = {
     knowledgeModal: () => $("closeKnowledgeBtn")?.click(),
     customersModal: () => $("closeCustomersBtn")?.click(),
@@ -14550,6 +15259,7 @@ connectSse();
     usersModal: () => $("closeUsersBtn")?.click(),
     kpiModal: () => $("closeKpiBtn")?.click(),
     destQueueModal: () => $("closeDestQueueBtn")?.click(),
+    followupsModal: () => $("closeFollowupsBtn")?.click(),
     goLiveModal: () => $("closeGoLiveBtn")?.click(),
     portalLoginsModal: () => $("closePortalLoginsBtn")?.click(),
   };
@@ -14665,6 +15375,7 @@ async function createClientLink(kind) {
   if (!clientId) return;
   const status = $("clientLinkStatus");
   $("clientLinkResultWrap").hidden = true;
+  status.className = "muted clients-creds-hint";
   status.textContent = "Creating link…";
   try {
     let result;
@@ -14680,8 +15391,16 @@ async function createClientLink(kind) {
     $("clientLinkResult").value = new URL(result.url, location.origin).href;
     $("clientLinkResultWrap").hidden = false;
     $("clientLinkResult").select();
-    status.textContent = kind === "tracking" ? "Read-only company tracking link. Copy and share it with this client." : "One-time login request, valid for 72 hours. Copy and share it with this client.";
+    status.className = "muted clients-creds-hint";
+    status.textContent = clientLinkStatusText(kind, result);
+    if (result.linkProblem) status.className += " error";
   } catch (err) { status.textContent = err.message || "Could not create link."; }
+}
+// Every client link a person copies by hand carries the server's own warning when a client could not
+// open it (backend clientLinkGuard.clientLinkForStaff) — the same words the company setup link uses.
+function clientLinkStatusText(kind, result) {
+  if (result && result.linkProblem) return `Do not send this yet: ${result.linkProblem}. Fix PUBLIC_BASE_URL, then create the link again.`;
+  return kind === "tracking" ? "Company link: this client follows every job and sends new ones (Send a new job). Copy and share it with this client." : "One-time login request, valid for 72 hours. Copy and share it with this client.";
 }
 // ---------------------------------------------------------------------------
 // COMPANY SETUP (backend/src/clientOnboarding.ts). Staff mint the client's own setup link, then accept,

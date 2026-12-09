@@ -1,4 +1,5 @@
-// A TWO-PART PORTAL'S DRAFT IS CONTINUED, NEVER STARTED AGAIN, AND PART 2'S SUBMIT STILL STOPS FOR REVIEW (#302).
+// EVERY RUN STARTS A NEW APPLICATION (#682, #683) EXCEPT A SIGNATURE-HELD DRAFT, WHICH IS RESUMED
+// (#302, #683 "Keep that draft"); A FILED ONE STOPS THE RUN, AND PART 2'S SUBMIT STILL STOPS FOR REVIEW.
 //
 // PSE's PowerClerk tenant: Part 1's Submit makes a draft ("Your draft application NEM-… has been
 // created. Please continue to Interconnection Application - Part 2 …"); the filing is at the end
@@ -7,8 +8,8 @@
 //   (1) THE DRAFT PAGE IS NOT A FILING. RecipeAdapter.captureSubmissionConfirmation on the real
 //       DOM of the draft-created page reports draftCreated (number + next form) and NO record
 //       number — the draft's NEM number is not a filing's.
-//   (2) THE LEARNER OPENS THE EXISTING DRAFT. Given continueDraft (the project's street, no
-//       recorded number — the live project's case), it finds the unsubmitted row on that street in
+//   (2) THE LEARNER OPENS A REQUIRED (SIGNATURE-HELD) DRAFT. Given continueDraft required (the
+//       project's street, no recorded number), it finds the unsubmitted row on that street in
 //       the application list (never the other address's approved record), opens it, picks
 //       "Interconnection Application - Part 2" [Begin] (never the Cancellation Form beside it,
 //       never Part 1's [View] receipt), and never touches "Start a New Application".
@@ -16,10 +17,23 @@
 //       review with Part 2's Submit recorded as the one final step but NOT clicked: 0 POSTs.
 //   (4) PSE's red "file as a modification on the original record" notice is a review note in the
 //       hand-off, not a stop.
-//   (5) A REQUIRED draft that is not on the list stops the run by name before anything is started.
-//   (6) A RECORDED DRAFT THAT WAS FILED SINCE is not continued: the list row (stale, no status) is
-//       found by number, but the record page reads Submitted, so its "Modification Request [Begin]"
-//       is never opened and the run stops by name (Helm review of PR #325).
+//   (5) MUST EXCLUDE (#683 "Keep that draft") — a REQUIRED (signature-held) draft that is not on the
+//       list is never replaced: the run stops by name (existing_draft_not_opened), no new application.
+//   (5b) MUST EXCLUDE — a required draft that IS listed but cannot be continued (its record offers no
+//       Part 2): stops by name; never the Cancellation Form, never a new application.
+//   (6) MUST EXCLUDE — A RECORDED DRAFT THAT WAS FILED SINCE is not continued and NOT replaced: the
+//       list row (stale, no status) is found by number, but the record page reads Submitted, so its
+//       "Modification Request [Begin]" is never opened, no new application is started, and the run
+//       stops by name (existing_draft_filed; Helm review of PR #325).
+//   (7) MUST EXCLUDE — A DRAFT THAT MAY BE ANOTHER JOB'S is never opened: this client has a sibling
+//       project on the street line and the draft's row names no city, so it is not claimed; the run
+//       starts a new application instead (#682), and that draft's record is never requested.
+//   (8) MUST PASS (#683 "Always new") — a NOT-required look with this project's unsubmitted draft
+//       listed on its street (the case the learner used to open): its record is never requested, never
+//       continued; the run starts a new application and stages it to review, 0 POSTs.
+//   (9) MUST EXCLUDE — a set-aside draft whose list row POSITIVELY reads filed ("Approved"): the run
+//       stops by name (existing_draft_filed), no new application. (9b) MUST PASS — a set-aside draft
+//       whose row carries no status Keelix knows (blank): unknown is never filed; a new application.
 //
 // Run: npx tsx portal-bot/src/adapters/draftContinue.dom.smoke.ts
 import "../smokeArtifactDirs";
@@ -55,7 +69,26 @@ const PAGES: Record<string, string> = {
       <tr><td><a href="/rec/80001">NEM-80001</a></td><td>Approved</td><td>Riley Sample</td><td>77 Other Rd, Lynden</td></tr>
       <tr><td><a href="/rec/70001">NEM-70001</a></td><td></td><td>Casey Example</td><td>9 Pine Ln, Lynden</td></tr>
       <tr><td><a href="/rec/90017">NEM-90017</a></td><td>Application Draft</td><td>Jordan Testcase</td><td>1234 N Example St, Lynden</td></tr>
+      <tr><td><a href="/rec/60001">NEM-60001</a></td><td>Application Draft</td><td>Morgan Sample</td><td>5 Elm Ct, Lynden</td></tr>
+      <tr><td><a href="/rec/50001">NEM-50001</a></td><td>Application Draft</td><td>Avery Sample</td><td>8 Birch Way</td></tr>
     </tbody></table>`),
+  "/rec/60001": shell("NEM-60001", `
+    <h1>NEM-60001</h1><p>Status: Application Draft</p><p>5 Elm Ct, Lynden</p>
+    <div class="card"><div class="card-header">Current Forms</div><table><tbody>
+      <tr><td>PSE - Cancellation Form <button type="button" onclick="location.href='/cancel'">Begin</button></td><td>New Form</td></tr>
+    </tbody></table></div>`),
+  // THE NEW APPLICATION (#682): Part 1, one page, then its review.
+  "/new": shell("Part 1 - Project", `
+    <h1>Interconnection Application - Part 1</h1><h2>Project Information</h2>
+    <form action="/p1/2" method="get">
+      <div><label for="site">Site Address</label><input id="site" name="site"></div>
+      <div><label for="sz">System Size (kW DC)</label><input id="sz" name="sz"></div>
+      <button type="submit">Next</button>
+    </form>`),
+  "/p1/2": shell("Part 1 - Review", `
+    <h1>Interconnection Application - Part 1</h1><h2>Part 1 Review</h2>
+    <p>Please review your application before submitting.</p>
+    <form action="/p1/submit" method="post"><button type="submit">Submit</button></form>`),
   "/rec/70001": shell("NEM-70001", `
     <h1>NEM-70001</h1><p>Status: Submitted - Under Utility Review</p><p>9 Pine Ln, Lynden</p>
     <div class="card"><div class="card-header">Current Forms</div><table><tbody>
@@ -105,8 +138,8 @@ const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 // name its Submit as the final submit (recorded, never clicked).
 const planner: LearnPlanner = async (req) => {
   const fills = req.fields.map((f, i) => ({ f, i })).filter((x) => x.f.fieldType === "text").map((x) => ({ selectorIndex: x.i, value: "Synthetic" }));
-  const atReview = /Step 5 of 5: Next Steps/.test(req.bodyText);
-  const next = req.fields.findIndex((f) => f.fieldType === "button" && /^next$/i.test(String(f.label ?? "").trim()));
+  const atReview = /Step 5 of 5: Next Steps|Part 1 Review/.test(req.bodyText);
+  const next = req.fields.findIndex((f) => f.fieldType === "button" && /^(next|start a new application)$/i.test(String(f.label ?? "").trim()));
   const submit = req.fields.findIndex((f) => f.fieldType === "button" && /^submit$/i.test(String(f.label ?? "").trim()));
   if (atReview) return { fills, atReview, ...(submit >= 0 ? { finalSubmitSelectorIndex: submit } : {}) };
   return { fills, atReview, ...(next < 0 ? {} : { advanceSelectorIndex: next }) };
@@ -172,13 +205,13 @@ try {
     await ctx.close().catch(() => null);
   }
 
-  // (5) a required draft that is not on the list: stop by name, start nothing.
+  // (5) a required (signature-held) draft that is not on the list: a stop by name, nothing started.
   {
     const { ctx, page } = await newPage();
     await page.goto(`${base}/home`);
     hits.length = 0; posts.length = 0;
     const adapter = new AutoLearnAdapter("Smoke PowerClerk", planner, {
-      maxPages: 6,
+      maxPages: 8,
       continueDraft: { nextForm: "Interconnection Application - Part 2", street: "55 Nowhere Ave, Lynden, WA", required: true },
     });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -186,9 +219,32 @@ try {
     let r: Awaited<ReturnType<AutoLearnAdapter["learn"]>> | null = null;
     try { r = await adapter.learn({ portalUrl: `${base}/home` } as never, { ...PROJECT, projectAddress: "55 Nowhere Ave, Lynden, WA" } as never); }
     catch { /* reported below */ }
-    check("(5) a required draft that is not listed stops the run by name and starts no application",
-      r?.ok === false && r?.stopReason === "existing_draft_not_opened" && !hits.includes("/new") && posts.length === 0,
-      `ok=${r?.ok} stop=${r?.stopReason} hits=[${hits.join(",")}] ${String(r?.message ?? "").slice(0, 300)}`);
+    const detail = `ok=${r?.ok} stop=${r?.stopReason} reached=${r?.reachedReview} hits=[${hits.join(",")}] ${String(r?.message ?? "").slice(0, 300)}`;
+    check("(5) a required (signature-held) draft that is not listed stops the run by name and starts no application",
+      r?.ok === false && r?.stopReason === "existing_draft_not_opened" && /second signature request/.test(String(r?.message ?? "")) && !hits.includes("/new") && posts.length === 0, detail);
+    check("(5) ...no other address's record opened",
+      !hits.some((h) => h.startsWith("/rec/")) && !hits.includes("/cancel"), detail);
+    await ctx.close().catch(() => null);
+  }
+
+  // (5b) a required draft that is listed but offers no continuing form: a stop by name, nothing started.
+  {
+    const { ctx, page } = await newPage();
+    await page.goto(`${base}/home`);
+    hits.length = 0; posts.length = 0;
+    const adapter = new AutoLearnAdapter("Smoke PowerClerk", planner, {
+      maxPages: 8,
+      continueDraft: { applicationNumber: "NEM-60001", nextForm: "Interconnection Application - Part 2", street: "5 Elm Ct, Lynden, WA", city: "Lynden", required: true },
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (adapter as any).page = page;
+    let r: Awaited<ReturnType<AutoLearnAdapter["learn"]>> | null = null;
+    try { r = await adapter.learn({ portalUrl: `${base}/home` } as never, { ...PROJECT, projectAddress: "5 Elm Ct, Lynden, WA" } as never); }
+    catch { /* reported below */ }
+    const detail = `ok=${r?.ok} stop=${r?.stopReason} reached=${r?.reachedReview} hits=[${hits.join(",")}] ${String(r?.message ?? "").slice(0, 300)}`;
+    check("(5b) premise: the recorded draft's record was opened (and offers no Part 2)", hits.includes("/rec/60001"), detail);
+    check("(5b) a required draft that cannot be continued stops by name: never the Cancellation Form, never a new application, 0 POSTs",
+      r?.ok === false && r?.stopReason === "existing_draft_not_opened" && !hits.includes("/cancel") && !hits.includes("/new") && posts.length === 0, detail);
     await ctx.close().catch(() => null);
   }
 
@@ -206,11 +262,67 @@ try {
     let r: Awaited<ReturnType<AutoLearnAdapter["learn"]>> | null = null;
     try { r = await adapter.learn({ portalUrl: `${base}/home` } as never, { ...PROJECT, projectAddress: "9 Pine Ln, Lynden, WA" } as never); }
     catch { /* reported below */ }
-    check("(6) a recorded draft whose record now reads filed is refused by name: no Modification Request, no new application",
-      r?.ok === false && r?.stopReason === "existing_draft_not_opened" && /does not read as an unsubmitted draft/.test(String(r?.message ?? ""))
+    check("(6) a recorded draft whose record now reads filed STOPS by name: no Modification Request, no new application",
+      r?.ok === false && r?.stopReason === "existing_draft_filed" && /does not read as an unsubmitted draft/.test(String(r?.message ?? ""))
         && !hits.includes("/mod") && !hits.includes("/new") && posts.length === 0,
       `ok=${r?.ok} stop=${r?.stopReason} hits=[${hits.join(",")}] ${String(r?.message ?? "").slice(0, 300)}`);
     await ctx.close().catch(() => null);
+  }
+
+  // (7) a draft that may be another job's (a sibling project on the street line, the row names no
+  //     city): never opened; the run starts a new application instead.
+  {
+    const { ctx, page } = await newPage();
+    await page.goto(`${base}/home`);
+    hits.length = 0; posts.length = 0;
+    const adapter = new AutoLearnAdapter("Smoke PowerClerk", planner, {
+      maxPages: 8,
+      continueDraft: { street: "8 Birch Way, Lynden, WA", city: "Lynden", siblingAtSameStreet: true },
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (adapter as any).page = page;
+    let r: Awaited<ReturnType<AutoLearnAdapter["learn"]>> | null = null;
+    try { r = await adapter.learn({ portalUrl: `${base}/home` } as never, { ...PROJECT, projectAddress: "8 Birch Way, Lynden, WA" } as never); }
+    catch { /* reported below */ }
+    const detail = `ok=${r?.ok} stop=${r?.stopReason} reached=${r?.reachedReview} continued=${JSON.stringify(r?.continuedDraft)} hits=[${hits.join(",")}] ${String(r?.message ?? "").slice(0, 300)}`;
+    check("(7) the draft that may be another job's is never opened (its record never requested), never continued",
+      !hits.includes("/rec/50001") && !r?.continuedDraft, detail);
+    check("(7) ...and the run is not stopped by it: a new application is started and staged to review, 0 POSTs",
+      hits.includes("/new") && r?.reachedReview === true && posts.length === 0, detail);
+    await ctx.close().catch(() => null);
+  }
+
+  // (8), (9), (9b) NOT-required looks (#683 "Always new"): nothing is opened; only a positively filed
+  // set-aside row stops the run.
+  const notRequired = async (cd: Record<string, unknown>, projectAddress: string) => {
+    const { ctx, page } = await newPage();
+    await page.goto(`${base}/home`);
+    hits.length = 0; posts.length = 0;
+    const adapter = new AutoLearnAdapter("Smoke PowerClerk", planner, { maxPages: 8, continueDraft: cd as never });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (adapter as any).page = page;
+    let r: Awaited<ReturnType<AutoLearnAdapter["learn"]>> | null = null;
+    try { r = await adapter.learn({ portalUrl: `${base}/home` } as never, { ...PROJECT, projectAddress } as never); }
+    catch { /* reported below */ }
+    await ctx.close().catch(() => null);
+    return { r, detail: `ok=${r?.ok} stop=${r?.stopReason} reached=${r?.reachedReview} continued=${JSON.stringify(r?.continuedDraft)} hits=[${hits.join(",")}] posts=${posts.length} ${String(r?.message ?? "").slice(0, 300)}` };
+  };
+  {
+    const { r, detail } = await notRequired({ street: PROJECT.projectAddress, city: "Lynden", zip: "98264" }, PROJECT.projectAddress);
+    check("(8) this project's unsubmitted draft listed on its street is never opened or continued",
+      !hits.includes("/rec/90017") && !hits.some((h) => h.startsWith("/p2/")) && !r?.continuedDraft, detail);
+    check("(8) ...the run starts a new application and stages it to review, 0 POSTs",
+      r?.stopReason !== "existing_draft_not_opened" && hits.includes("/new") && r?.reachedReview === true && posts.length === 0, detail);
+  }
+  {
+    const { r, detail } = await notRequired({ street: "77 Other Rd, Lynden, WA", city: "Lynden", excludeNumbers: ["NEM-80001"] }, "77 Other Rd, Lynden, WA");
+    check("(9) a set-aside draft whose row reads Approved stops the run by name: no new application, 0 POSTs",
+      r?.ok === false && r?.stopReason === "existing_draft_filed" && !hits.includes("/new") && !hits.includes("/rec/80001") && posts.length === 0, detail);
+  }
+  {
+    const { r, detail } = await notRequired({ street: "9 Pine Ln, Lynden, WA", city: "Lynden", excludeNumbers: ["NEM-70001"] }, "9 Pine Ln, Lynden, WA");
+    check("(9b) a set-aside draft whose row carries no known status is not filed: a new application, its record never opened",
+      r?.stopReason !== "existing_draft_filed" && hits.includes("/new") && r?.reachedReview === true && !hits.includes("/rec/70001") && posts.length === 0, detail);
   }
 } finally {
   await browser.close().catch(() => null);
