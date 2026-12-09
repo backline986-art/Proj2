@@ -2281,7 +2281,7 @@ VALUE TYPES: almost every field is a scalar. The few documented as structured (n
 
 Use EXACTLY these fieldId keys when you find a value (omit a key entirely if absent):
 IDENTITY / SITE
-- owner: full homeowner name(s) (e.g. "Abigail Boileau & Thomas Boileau")
+- owner: full homeowner name(s) (e.g. "Jane Example & John Example")
 - street, city, state (2-letter), zip: service address parts
 - ahj: Authority Having Jurisdiction (permitting city/county), e.g. "City of Newberg"
 - utility: the electric utility as the documents name it, in its common short form (e.g. "Eversource", "Oncor", "SRP", "APS", "Duke Energy", "PGE", "Pacific Power"). Any US utility; do not force it into another utility's naming.
