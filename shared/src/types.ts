@@ -3337,8 +3337,8 @@ export interface ReviewerFinding {
   evidenceFound?: ReviewerFindingEvidence[];
   /** Optional Claude-vision confirmation of this finding against the rendered sheet. */
   visionVerification?: ReviewerVisionVerdict;
-  /** The text severity a vision verdict relaxed to a callout (reviewerVision.applyVerdict); absent
-   *  when vision relaxed nothing. "blocker" = staging and Approve proceed past it on a vision read. */
+  /** The text severity a vision verdict relaxed (reviewerVision.applyVerdict): to "pass" when the
+   *  verdict cites its page (#516), else to a callout; absent when vision relaxed nothing. "blocker" = staging and Approve proceed past it on a vision read. */
   visionRelaxedFrom?: "warning" | "blocker";
   /** Set when a NAMED PERSON's override released this blocker on this project (#640;
    *  reviewerOverrides.applyReviewerBlockerOverrides): the finding reads as a callout, stays visible,

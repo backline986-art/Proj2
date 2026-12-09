@@ -778,7 +778,11 @@
 
     // (a) conflicts the model reported — resolve by rule where a rule exists.
     for (const [field, c] of conflictByField) {
-      const all = c.readings.map((r) => ({ field, value: r.value, source: r.source || 'plan_set', sheet: r.sheet || '', excerpt: r.excerpt || '' }));
+      // A bare "SHUTDOWN - NO" from the installer's site-survey box is not a reading of anything
+      // (#515): it drops out, and a conflict left with one reading is no conflict.
+      const all = c.readings.map((r) => ({ field, value: r.value, source: r.source || 'plan_set', sheet: r.sheet || '', excerpt: r.excerpt || '' }))
+        .filter((r) => !isBareShutdownFlag(`${r.value == null ? '' : r.value} ${r.excerpt}`));
+      if (all.length < 2) continue;
       if (field === 'owner') continue; // handled by the account-holder rule below
       // A calculated limit is not a conflict peer: the plain readings decide (withoutCalculations).
       const calc = withoutCalculations(all);
@@ -948,7 +952,7 @@
     // (e) structured conflicts from the plan text itself — unless the model already reported
     // the same contradiction under another field name (it files it under electricalCalcText).
     const rsd = rsdConflict(planText);
-    const rsdAlready = conflicts.some((c) => /SHUTDOWN\s*[-:–—]\s*NO/i.test(c.text) && /RAPID|690\.12/i.test(c.text));
+    const rsdAlready = conflicts.some((c) => c.readings.some((r) => RSD_DENIAL.test(`${r.value == null ? '' : r.value} ${r.excerpt}`)) && /RAPID|RSD|690\.12/i.test(c.text));
     if (rsd && !rsdAlready && !done.has('rapidShutdown')) pushConflict('rapidShutdown', rsd.readings, rsd.note);
 
     const counts = { resolved: resolved.length, unsure: unsure.length, missing: missing.length, conflicts: conflicts.length };
@@ -956,14 +960,23 @@
   }
 
   // -------------------------------------------------------------------------
-  // 6. RAPID SHUTDOWN — "SHUTDOWN - NO" beside NEC 690.12 labels is a real contradiction
-  //    (the customer asked the installer the same question). Structured, not prose.
+  // 6. RAPID SHUTDOWN — "RAPID SHUTDOWN - NO" / "RSD: NONE" beside NEC 690.12 labels is a real
+  //    contradiction. Structured, not prose. Only the words "rapid shutdown" or "RSD" deny it (#515):
+  //    a bare "SHUTDOWN - NO" is the installer's site-survey box ("ATTIC RUN - YES / ATTIC FAN - NO /
+  //    SHUTDOWN - NO", YES mostly on panel-upgrade jobs, i.e. a utility shutdown) and is no evidence
+  //    either way. "NO. 1" is a number sign, never a denial.
   // -------------------------------------------------------------------------
+  const RSD_DENIAL = /\b(?:RAPID[-\s]+SHUTDOWN|RSD)\s*[-:–—=]\s*(?:NO(?!\.\s*\d)|NONE|N\/A|NOT\s+(?:REQUIRED|PROVIDED|USED|APPLICABLE))(?![A-Z0-9])|\bNO\s+RAPID[-\s]+SHUTDOWN\b/i;
+  function isBareShutdownFlag(text) {
+    const t = String(text || '');
+    return /\bSHUTDOWN\s*[-:–—=]\s*NO(?!\.\s*\d)(?![A-Z0-9])/i.test(t) && !RSD_DENIAL.test(t) && !/RAPID|\bRSD\b|690\.12/i.test(t);
+  }
   function rsdConflict(planText) {
     const t = String(planText || '');
-    const no = t.match(/\bSHUTDOWN\s*[-:–—]\s*NO\b/i);
+    const no = t.match(RSD_DENIAL);
     if (!no) return null;
-    const rsd = t.match(/.{0,50}(?:RAPID[-\s]+SHUTDOWN|690\.12).{0,50}/i);
+    // The claim is read with every denial blanked, so "RAPID SHUTDOWN - NO" never claims it too.
+    const rsd = t.replace(new RegExp(RSD_DENIAL.source, 'gi'), ' ').match(/.{0,50}(?:RAPID[-\s]+SHUTDOWN|690\.12).{0,50}/i);
     if (!rsd) return null;
     return {
       field: 'rapidShutdown',
@@ -971,7 +984,7 @@
         { field: 'rapidShutdown', value: 'NO', source: 'plan_set', sheet: 'site/roof plan note', excerpt: clean(no[0]) },
         { field: 'rapidShutdown', value: 'rapid shutdown (NEC 690.12) labels/notes present', source: 'plan_set', sheet: 'electrical notes / labels', excerpt: clean(rsd[0]) },
       ],
-      note: 'the plan note says no shutdown while the electrical sheets carry 690.12 rapid-shutdown labels — confirm RSD compliance with the designer before filing',
+      note: 'a plan note denies rapid shutdown while the electrical sheets carry 690.12 rapid-shutdown labels — confirm RSD compliance with the designer before filing',
     };
   }
 
