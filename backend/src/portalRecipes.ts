@@ -48,6 +48,7 @@ import { disarmDraftCreatingSubmit, stepsEndOnHealedDraftSubmit } from "./portal
 import { firstEmail, looksLikeEmail } from "../../shared/src/emailAddress";
 import { contactKeyRole } from "../../shared/src/contactRoles";
 import { mountAdjective, mountKindForProject } from "./codeReviewRules";
+import { fileablePlanAnswer, planAnswerFieldValues, storedPlanAnswers } from "./planAnswers";
 import { DISCONNECT_DISTANCE_QUESTION, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence } from "../../shared/src/perJobQuestions";
 import { EXPORT_LIMITING_NO_EVIDENCE_KEY, exportLimitingFor } from "../../shared/src/exportLimiting";
 
@@ -2674,6 +2675,20 @@ export function resolveRecipeFieldValues(
   // an identity is not the equipment, and a blank is a visible stop. Unlike disconnectMakeModel, which
   // joins whatever part is present, on purpose. A battery whose "model" says there is none is none.
   Object.assign(merged, equipmentMakeModelFields(equipmentPartsOf(merged), isPlaceholderBatteryModel));
+  // THE PLAN QUESTIONS (#661), every key present ("" when the job has no answer), so a step bound to
+  // one never falls back to the learn job's recorded "No". A named staff member's answer first; else
+  // an answer the job already carries under the key (an intake answer in the snapshot); else the plan
+  // reading — only one that carries its page, sheet and verbatim line (planAnswers.fileablePlanAnswer).
+  // Reads only: the look-up itself runs on the staging path (planQuestionLookup.ts).
+  // An unreadable table loses only these answers (each key stays present, blank: the gate asks).
+  let planStored: ReturnType<typeof storedPlanAnswers> = [];
+  try { planStored = storedPlanAnswers(db, project.id); } catch { planStored = []; }
+  for (const a of planStored) {
+    if (a.source === "person" && fileablePlanAnswer(a)) merged[a.key] = a.answer;
+  }
+  for (const [key, value] of Object.entries(planAnswerFieldValues(planStored))) {
+    if (!String(merged[key] ?? "").trim()) merged[key] = value;
+  }
   return merged;
 }
 

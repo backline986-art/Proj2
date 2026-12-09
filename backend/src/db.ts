@@ -4425,6 +4425,42 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
       `);
     },
   },
+  {
+    // v105 (#661 part 1; main holds v104). Helm renumbers at merge if the queue changes — nothing here
+    // depends on the number.
+    version: 105,
+    name: "plan_question_answers",
+    up: (db) => {
+      // A PORTAL QUESTION'S ANSWER FROM THE JOB'S OWN PLANS (planQuestionLookup.ts / planAnswers.ts).
+      // One row per job and question key (shared/src/planLookupQuestions.ts): source 'plan' is a
+      // reading — the answer only with the page, sheet kind and verbatim plan line it was read from
+      // (the 10-18 line), else '' with what was found in evidence_json for the staff card; source
+      // 'person' is a named staff member's one-click answer, never replaced by a reading. A child of
+      // the project (org through projects.org_id; no org_id here). Created here, never lazily: the
+      // recipe resolver and the stage gate read it, and reads write nothing. Never a prompt input.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS plan_question_answers (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          question_key TEXT NOT NULL,
+          answer TEXT NOT NULL DEFAULT '',
+          source TEXT NOT NULL DEFAULT 'plan',
+          status TEXT NOT NULL DEFAULT '',
+          page INTEGER,
+          sheet TEXT NOT NULL DEFAULT '',
+          sheet_kind TEXT NOT NULL DEFAULT '',
+          quote TEXT NOT NULL DEFAULT '',
+          document_id TEXT NOT NULL DEFAULT '',
+          answered_by TEXT NOT NULL DEFAULT '',
+          evidence_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE (project_id, question_key),
+          FOREIGN KEY (project_id) REFERENCES projects(id)
+        );
+      `);
+    },
+  },
 ];
 
 /** v47 was edited in place while #218 was open (Helm's review at 0116f98a): a DB that ran an earlier

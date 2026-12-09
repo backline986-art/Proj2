@@ -1239,6 +1239,33 @@ app.post("/api/projects/:id/portal-questions", asyncHandler(async (req, res) => 
   res.json(out);
 }));
 
+// A PORTAL QUESTION THE JOB'S PLANS ANSWER (#661, planQuestionLookup.ts). GET: what the look-up found
+// per question (the answer with its page, sheet and verbatim plan line, or what was found when nothing
+// settled it). POST: a named staff member's one-click Yes / No for a question the plans did not settle;
+// a reading never replaces it. Under /api/projects/:id, so the project scope guard applies (another
+// org's project is a 404). Nothing here builds a prompt.
+app.get("/api/projects/:id/plan-answers", asyncHandler(async (req, res) => {
+  const { storedPlanAnswers } = await import("./planAnswers");
+  res.json({ answers: storedPlanAnswers(db, String(req.params.id)) });
+}));
+app.post("/api/projects/:id/plan-answers", asyncHandler(async (req, res) => {
+  const { isConfirmingPerson } = await import("./feeConfirm");
+  const by = namedPersonDecider(req, "decidedBy", "Sign in to answer a plan question.",
+    "Name the person answering: a plan question is answered by a named person.", isConfirmingPerson);
+  const { answerPlanQuestion } = await import("./planQuestionLookup");
+  const body = (req.body ?? {}) as { key?: unknown; answer?: unknown };
+  let saved;
+  try {
+    saved = answerPlanQuestion(db, String(req.params.id), String(body.key ?? ""), body.answer, by);
+  } catch (err) {
+    const status = (err as { status?: number }).status;
+    if (status === 400) throw new HttpError(400, (err as Error).message);
+    throw err;
+  }
+  try { enqueueStageSteps(db, String(req.params.id)); } catch { /* convenience, never the answer */ }
+  res.json({ answer: saved });
+}));
+
 // THE ONE-TIME SECURE CREDENTIAL LINK (onboarding guide §4). The operator mints a link for a
 // client naming the portals we need logins for; the customer opens it once, types the
 // credentials, and they land encrypted through the ordinary writer. Public routes sit under

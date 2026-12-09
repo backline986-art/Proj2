@@ -4198,7 +4198,7 @@ async function applyStatusOverride() {
 // are MIRRORED here because this file cannot import them — backend/test/submitSeam.test.ts
 // fails the moment they drift from repository.ts.
 const NON_QC_REVIEW_FIELDS = ["correction", "permit_status", "prepare_submission", "autopilot"];
-const ADVISORY_REVIEW_ISSUE_TYPES = ["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look", "Read but not saved"];
+const ADVISORY_REVIEW_ISSUE_TYPES = ["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look", "Read but not saved", "Plan question"];
 function reviewItemBuckets(items) {
   const out = { qc: [], reading: [], notice: [] };
   for (const it of items || []) {
@@ -8775,6 +8775,7 @@ function correctionReviewBodyHtml(item) {
 // empty model box above a separate amps box. Every card now asks one thing the person can answer
 // in place, and says in one line who acts and what happens after saving:
 const REVIEW_NEXT_LINE = {
+  planQuestion: "You answer it for this job from the plans. The portal run files your answer; staging waits until it is answered.",
   typed: "You enter it. Saving updates the project and re-runs QC.",
   question: "You answer it for this job. The next portal run fills in your answer. Dismissing it only clears this card: the portal still asks it on the next run.",
   // A question the job answered since the run asked it (a project save): nothing to choose.
@@ -8944,16 +8945,20 @@ function reviewCardHtml(itemIn, ctxIn) {
   const noteQuestion = pending && !itemIn.portalQuestion && ctx.noteQuestions ? ctx.noteQuestions[String(itemIn.id)] : null;
   const item = noteQuestion ? { ...itemIn, portalQuestion: noteQuestion } : itemIn;
   const isQuestion = !!(item.portalQuestion && item.portalQuestion.key);
+  // A PLAN QUESTION (#661): the job's plans did not settle a yes/no the portal asks. The card shows what
+  // the look-up found and takes one click; the answer is the named person's, kept for this job only.
+  const isPlanQuestion = !isQuestion && item.issueType === "Plan question";
   const answeredOnFile = isQuestion && pending && !!(ctx.answeredQuestions && ctx.answeredQuestions[String(item.id)]);
   // A WITHHELD READING'S OWN CARD (#413): advisory (it never holds a gate), but unlike a notice it has
   // an answer, and the box already holds it: the value the parser read and did not save.
   // (The type's name is the backend's parseReview.PARSE_WITHHELD_ISSUE_TYPE; it is also in the advisory list above.)
-  const isWithheld = !isQuestion && item.issueType === "Read but not saved";
-  const isAdvisory = !isQuestion && !isWithheld && ADVISORY_REVIEW_ISSUE_TYPES.includes(item.issueType || "");
-  const isInverter = !isQuestion && !isAdvisory && !isWithheld && item.fieldName === "inverterOutput";
+  const isWithheld = !isQuestion && !isPlanQuestion && item.issueType === "Read but not saved";
+  const isAdvisory = !isQuestion && !isPlanQuestion && !isWithheld && ADVISORY_REVIEW_ISSUE_TYPES.includes(item.issueType || "");
+  const isInverter = !isQuestion && !isPlanQuestion && !isAdvisory && !isWithheld && item.fieldName === "inverterOutput";
   const isCorrection = item.fieldName === "correction";
   const isWarning = REVIEW_WARNING_FIELDS.has(item.fieldName);
   const label = isQuestion ? "Portal question for this job"
+    : isPlanQuestion ? `Plan question: ${item.notes || camelToTitle(item.fieldName)}`
     : isWithheld ? `${(REVIEW_FIELD_LABELS[item.fieldName] || [])[0] || camelToTitle(item.fieldName) || "A value"}: read, not saved`
       : isAdvisory ? (REVIEW_ADVISORY_TITLES[item.issueType] || reviewLabel(item))
         : isInverter ? "Inverter output current (A)" : reviewLabel(item);
@@ -8965,6 +8970,14 @@ function reviewCardHtml(itemIn, ctxIn) {
   let body = "";
   if (isQuestion) {
     body = portalQuestionBodyHtml(item, ctx) + next(answeredOnFile ? "questionAnswered" : "question");
+  } else if (isPlanQuestion) {
+    body = `
+      <p style="margin:0 0 4px">${esc(item.sourceExcerpt || "The job's plans do not settle this question.")}</p>
+      ${pending ? `<div class="actions">
+          <button class="primary" data-plan-answer="${esc(item.fieldName)}" data-answer="Yes"><i data-lucide="check"></i><span>Yes</span></button>
+          <button class="primary" data-plan-answer="${esc(item.fieldName)}" data-answer="No"><i data-lucide="x"></i><span>No</span></button>
+        </div>` : ""}
+      ${next("planQuestion")}`;
   } else if (isAdvisory) {
     // THE FINDING, NOT THE ENGINEERING NOTE: a run triage item shows its one-line title; its root
     // cause and suggested fix live in the run's triage note (project notes), never in a box here.
@@ -9134,6 +9147,9 @@ function renderReview() {
       if (input) input.focus();
     });
   });
+  $("reviewItems").querySelectorAll("button[data-plan-answer]").forEach((button) => {
+    button.addEventListener("click", () => savePlanQuestionAnswer(button.dataset.planAnswer, button.dataset.answer, button));
+  });
   $("reviewItems").querySelectorAll("button[data-portal-answer]").forEach((button) => {
     button.addEventListener("click", () => savePortalQuestionAnswer(button.dataset.portalAnswer, button.dataset.portalKey, button));
   });
@@ -9147,6 +9163,32 @@ function renderReview() {
       } catch (err) { showMessage(err.message, "error"); button.disabled = false; }
     });
   });
+}
+
+// A PLAN QUESTION'S ONE-CLICK ANSWER (#661): Yes or No for this job, recorded under the named person
+// (signed in: the account; sign-in off: the name typed once and remembered on this browser).
+async function savePlanQuestionAnswer(key, answer, button) {
+  const auth = await authForDecision();
+  let decidedBy = "";
+  if (!(auth && auth.enabled)) {
+    let last = "";
+    try { last = localStorage.getItem("feeConfirmName") || ""; } catch { last = ""; }
+    decidedBy = last || String(window.prompt("Your name (recorded as the person who answered):", "") || "").trim();
+    if (!decidedBy) { showMessage("Enter your name: a plan question is answered by a named person.", "warning"); return; }
+    try { localStorage.setItem("feeConfirmName", decidedBy); } catch { /* per-viewer convenience only */ }
+  }
+  if (button) button.disabled = true;
+  try {
+    await api(`/api/projects/${state.selectedProjectId}/plan-answers`, {
+      method: "POST",
+      body: JSON.stringify({ key, answer, ...(decidedBy ? { decidedBy } : {}) }),
+    });
+    await selectProject(state.selectedProjectId);
+    showMessage(`Saved: ${answer}. The next stage files it.`);
+  } catch (err) {
+    showMessage(err.message, "error");
+    if (button) button.disabled = false;
+  }
 }
 
 // The answer a portal-question card holds right now: its checked radio, or its select's value.
