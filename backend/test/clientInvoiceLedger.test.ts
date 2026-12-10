@@ -172,7 +172,7 @@ async function main(): Promise<void> {
     expectThrow(() => L.voidClientInvoice(db, perSub.id, inv2.id, "oops"), /paid/) === "");
 
   // ---------------------------------------------------------------------
-  // 6. TRUE-UP: a provisional line settled by the recorded figure, once per figure.
+  // 6. ONLY THE ACTUAL BILLS (#632); a CORRECTED actual is trued up, once per figure.
   // ---------------------------------------------------------------------
   saveFeeSchedule(db, { state: "OR", ahj: "City of Coos Bay", track: "permit", discipline: "structural" }, {
     found: true, reason: "", basis: "flat",
@@ -186,26 +186,22 @@ async function main(): Promise<void> {
   db.run("UPDATE submission_payments SET fee_responsibility = 'keelix-pays' WHERE project_id = ?", [p2.id]);
   const s2 = L.buildClientStatement(db, monthly.id, period);
   const prov = s2.lines.filter((l) => l.projectId === p2.id && l.kind === "reimbursement");
-  check("a published-schedule fee bills PROVISIONALLY",
-    prov.length === 1 && prov[0].provisional && prov[0].amountUsd === 200, JSON.stringify(prov));
+  check("MUST EXCLUDE: a published-schedule fee with no person-confirmed actual is NOT billed",
+    prov.length === 0 && s2.excluded.some((x) => x.projectId === p2.id && /person-confirmed actual/.test(x.reason)),
+    JSON.stringify({ prov, excluded: s2.excluded.filter((x) => x.projectId === p2.id).map((x) => x.reason) }));
   // A quote is not a filing: a monthly client is billed our fee per filing RECORDED (#187,
   // filingServiceCharges.test), never per quote, and the statement says how.
   check("MONTHLY client: a quoted, unfiled job has no service-fee line, and the statement says how filings bill",
     !s2.lines.some((l) => l.kind === "service") && s2.notes.some((x) => /each filing is a line at the price saved/.test(x)), JSON.stringify(s2.notes));
   check("a login with no fee agreement is listed", s2.loginsWithoutFeeAgreement.length === 1, JSON.stringify(s2.loginsWithoutFeeAgreement));
-  const inv3 = L.createClientInvoice(db, monthly.id, period, "Test Person");
-  check("the provisional line is invoiced", inv3.reimbursementTotalUsd === 200, String(inv3.reimbursementTotalUsd));
-  check("  …and nothing more is billed while the fee stays provisional",
-    L.buildClientStatement(db, monthly.id, period).lines.length === 0);
 
   recordActualPermitFee(db, p2, "permit", 214.5);
-  const s3 = L.buildClientStatement(db, monthly.id, period);
-  const adj = s3.lines.filter((l) => l.role === "adjustment");
-  check("THE TRUE-UP: the recorded figure brings an ADJUSTMENT for the difference, not a second full line",
-    s3.lines.length === 1 && adj.length === 1 && adj[0].amountUsd === 14.5 && adj[0].adjusts?.billedUsd === 200
-    && adj[0].adjusts.invoiceNumbers.includes(inv3.number),
-    JSON.stringify(s3.lines.map((l) => [l.lineKey, l.amountUsd, l.role])));
-  L.createClientInvoice(db, monthly.id, period, "Test Person");
+  const s2b = L.buildClientStatement(db, monthly.id, period);
+  const actualLine = s2b.lines.filter((l) => l.projectId === p2.id && l.kind === "reimbursement");
+  check("once a person records the actual, exactly that amount bills (not provisional)",
+    actualLine.length === 1 && actualLine[0].amountUsd === 214.5 && !actualLine[0].provisional, JSON.stringify(actualLine));
+  const inv3 = L.createClientInvoice(db, monthly.id, period, "Test Person");
+  check("the actual is invoiced", inv3.reimbursementTotalUsd === 214.5, String(inv3.reimbursementTotalUsd));
   check("  …billed once: the next statement is empty", L.buildClientStatement(db, monthly.id, period).lines.length === 0);
   // A corrected figure re-entered later adjusts again, by the new difference.
   recordActualPermitFee(db, p2, "permit", 210);
