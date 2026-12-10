@@ -195,6 +195,7 @@ import {
   redactEmailText,
   isVerifiedKnowledge,
   type ClassifiedMboxMessage,
+  tradeOnlyRecordOf,
 } from "./knowledgeBase";
 import { canonicalAliasForVerifiedField, canonicalizeSnapshot, compactAlnum, divergedAliases, existingSystemFromSnapshot, fieldAliases, mergeEditOverSnapshot, MICRO_SUPERSEDED_KEY, normalizeProject, recordMicroSupersession, normalizeTokens, TRACK_ISSUER_SNAPSHOT_KEYS, withTrackIssuers } from "./normalize";
 import {
@@ -5664,6 +5665,44 @@ export function emailStatusText(message: ClassifiedMboxMessage): string {
 }
 
 /**
+ * ANOTHER AGENCY'S TRADE RECORD IS NOT THE JOB'S PLAN APPROVAL (#615). Some jobs have two agencies: a
+ * city reviews the building plans and a county (or the state) issues only the electrical permit over
+ * the counter. That trade record's "issued" mail often comes first, and filed as the job's approval
+ * it showed the job approved while the city's review was still open.
+ *
+ * An approval email that names ONLY a trade record (tradeOnlyRecordOf) is that record's news, not the
+ * job's plan approval, when the job's plan review is another record: the job files building and
+ * electrical apart (requiredTracks), or an active building / combination target carries a record
+ * number this email does not name. Its reading goes on that trade's own target when the job has one,
+ * else on no target (worded as the permit filing it is about), and its match row is kept as a status
+ * update, so the lane summary, the reviewer follow-ups and the review clock never read it as approval.
+ *
+ * A single-agency job is untouched: a job filed as one combination permit with no other record on
+ * file, or whose one record IS the trade record this email names, still reads the email as approval.
+ */
+export function tradeRecordFiling(db: AppDb, project: ProjectRecord, message: Pick<ClassifiedMboxMessage, "subject" | "newestText" | "record">): { trade: "electrical" | "plumbing" | "mechanical"; targetId: string | null } | null {
+  if (message.record.type !== "permit_approval") return null;
+  const trade = tradeOnlyRecordOf(`${message.subject}\n${message.newestText || ""}`);
+  if (!trade) return null;
+  const targets = db.query<Row>(
+    "SELECT id, target_type, permit_type, application_number, permit_number FROM permit_check_targets WHERE project_id = ? AND active = 1 ORDER BY created_at DESC",
+    [project.id],
+  );
+  const said = `${message.subject}\n${message.newestText || ""}`.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const planTarget = targets.some((row) => {
+    if (trackKind(text(row.target_type), text(row.permit_type)) !== "permit") return false;
+    if (!["building", "structural", "combo", "permit", ""].includes(text(row.permit_type))) return false;
+    const numbers = [text(row.application_number), text(row.permit_number)].map((n) => n.toUpperCase().replace(/[^A-Z0-9]/g, "")).filter((n) => n.length >= 4);
+    return numbers.length > 0 && !numbers.some((n) => said.includes(n));
+  });
+  let separate = false;
+  try { separate = requiredTracks(project).includes("building"); } catch { separate = false; }
+  if (!separate && !planTarget) return null;
+  const own = targets.find((row) => text(row.permit_type) === trade && trackKind(text(row.target_type), text(row.permit_type)) === "permit");
+  return { trade, targetId: own ? text(own.id) : null };
+}
+
+/**
  * FILE ONE PLACED EMAIL ON ITS JOB — the one path every placing takes (the tracker's own match, a
  * threaded reply, a retry of waiting unmatched mail, a person's "attach to this job" (#474)): the
  * second-stage invite check, the track from who is speaking (#478), the status reading, the match
@@ -5709,7 +5748,9 @@ async function fileEmailOnProject(
   const spoken = ctx.threaded
     ? { workflow: ctx.threaded.track === "nem" ? "nem" : "permit", basis: "thread" as const }
     : emailTrackFor(db, match, message);
-  const filing = emailTrackTargetId(db, match.project.id, spoken.workflow);
+  // Another agency's trade record (#615): filed on that trade's own target, never the plan review's.
+  const tradeRecord = ctx.threaded ? null : tradeRecordFiling(db, match.project, message);
+  const filing = tradeRecord ? { targetId: tradeRecord.targetId, track: "permit" as TrackKind } : emailTrackTargetId(db, match.project.id, spoken.workflow);
   const applicationNumber = extractTrackingNumber(message.rawSearchText, [/\b(?:application|app|record)\s*(?:number|#|no\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})/i]);
   const permitNumber = extractTrackingNumber(message.rawSearchText, [/\bpermit\s*(?:number|#|no\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})/i]);
   const updated = secondStageInvite ? before : await recordPermitStatusCheck(db, match.project.id, {
@@ -5739,7 +5780,7 @@ async function fileEmailOnProject(
       ctx.sourceId,
       message.sourceSignature,
       ctx.sourceLabel,
-      message.record.type,
+      tradeRecord ? "status_update" : message.record.type,
       message.record.workflow,
       match.confidence,
       match.reason,

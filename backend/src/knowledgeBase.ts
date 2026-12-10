@@ -1856,6 +1856,42 @@ function missingItemsAllLater(text: string): boolean {
 }
 /** An approval stated outright ("System Design Approved", "your design is approved"). */
 const MBOX_APPROVAL_STATED = /\b(?:is|are|has\s+been|have\s+been|was|were)\s+(?:now\s+)?approved\b|\b(?:design|application|plans?|permit|interconnection)\s+approved\b/i;
+/**
+ * A LIST OF THINGS TO FIX (#615). A reply typed "Permit … issued" or "… approved" whose body says
+ * "please address the following" and lists items is a return for corrections, whatever the subject
+ * says. Read on the newest message only, and only when that message states no approval of its own
+ * ("has been approved, with the following conditions to be addressed at inspection" stays an approval).
+ */
+const MBOX_FIX_ITEMS = /\b(?:please\s+(?:address|correct|fix|revise|resolve)\s+the\s+following|address\s+the\s+following\s+(?:items?|comments?)|the\s+following\s+(?:items?|comments?)\s+(?:must|need\s+to|needs\s+to)\s+be\s+(?:addressed|corrected|resolved|revised|fixed)|(?:items?|comments?)\s+(?:to\s+be|that\s+(?:must|need\s+to)\s+be)\s+(?:addressed|corrected|resolved)|returned\s+for\s+(?:corrections?|revisions?))\b/i;
+/** "On Hold" that returns the plans: a hold beside a return, a resubmittal or comments to answer (#615). */
+const MBOX_HOLD_RETURN = /\b(?:on\s+hold|placed\s+on\s+hold)\b[\s\S]{0,400}\b(?:returned|resubmit\w*|revised\s+plans?|upload\s+(?:revised|corrected)|see\s+(?:the\s+)?comments|comments?\s+(?:below|attached))\b/i;
+
+/**
+ * THE TRADE A RECORD BELONGS TO, WHEN IT IS ONLY A TRADE (#615): "Permit ELE-0001 issued",
+ * "plumbing permit PLB-12 issued", "24-0031-ELEC". Some jobs have two agencies: a city reviews the
+ * building plans and a county issues only the electrical permit over the counter. That trade record
+ * being issued is not the job's plan approval.
+ *
+ * Returns the one trade the email names, or null when it names none, names more than one, or also
+ * names a building, structural, combination or plan-review record (then it is not trade-only).
+ */
+export function tradeOnlyRecordOf(text: string): "electrical" | "plumbing" | "mechanical" | null {
+  const value = String(text || "");
+  const found = new Set<"electrical" | "plumbing" | "mechanical">();
+  const add = (word: string): void => {
+    const w = word.toUpperCase();
+    if (/^(?:ELEC?|ELC|EP|ELECTRICAL)$/.test(w)) found.add("electrical");
+    else if (/^(?:PLMB?|PLUM|PLB|PLUMBING)$/.test(w)) found.add("plumbing");
+    else if (/^(?:MECH?|MCH|MECHANICAL)$/.test(w)) found.add("mechanical");
+  };
+  for (const m of value.matchAll(/\b(ELEC?|ELC|EP|PLMB?|PLUM|PLB|MECH?|MCH)[-\s]?\d{2,}/gi)) add(m[1]);
+  for (const m of value.matchAll(/\b\d{2,}[-\w]*-(ELEC?|PLMB?|PLB|MECH?)\b/gi)) add(m[1]);
+  for (const m of value.matchAll(/\b(electrical|plumbing|mechanical)\s+(?:permit|record)\b/gi)) add(m[1]);
+  if (found.size !== 1) return null;
+  const planRecord = /\b(?:BLDG?|BP|RES|STR|COM|CMB)[-\s]?\d{2,}|\b\d{2,}[-\w]*-(?:BLDG?|STR|RES)\b|\b(?:building|structural|combination|combo)\s+(?:permit|record|review)\b|\bplan\s+review\b/i;
+  if (planRecord.test(value)) return null;
+  return [...found][0];
+}
 /** Words that say an email is about a filing at all, for a correction or stop that carries no solar word. */
 const MBOX_FILING_WORDS = /\b(?:application|permit|project|record|plans?|drawings?|submittal|resubmittal|inspection)\b/i;
 /** The stored label a receipt carries (emailStatusText reads it: a receipt is "received", whatever
@@ -1991,7 +2027,11 @@ function classifyMboxBucket(rawValue: string, rawParts: MboxBucketParts = { askT
   // Word families (#498): "Deficiency" / "deficiencies", "rejection", "Revisions" (plural, as a
   // notice's title), "resubmission required". "Denied" / "disapproved" read as the correction the
   // reading classifier already makes of them (permitMonitor.correctionPattern): a person answers it.
-  const correction = /\b(corrections?|required correction|deficien\w*|reject(?:ed|ions?)|denied|disapproved|revise|resubmit|resubmittal|resubmission\s+(?:required|needed)|revisions|revisions?\s+(?:needed|required|requested)|required\s+revisions?|review comments|not approved|failed review|plan check comments|check ?sheets?)\b/i.test(value);
+  const correctionWords = /\b(corrections?|required correction|deficien\w*|reject(?:ed|ions?)|denied|disapproved|revise|resubmit|resubmittal|resubmission\s+(?:required|needed)|revisions|revisions?\s+(?:needed|required|requested)|required\s+revisions?|review comments|not approved|failed review|plan check comments|check ?sheets?)\b/i.test(value);
+  // A reply typed "issued" / "approved" that states no approval and lists things to fix, or an
+  // "On Hold" that returns the plans, is a return for corrections (#615).
+  const fixItemsListed = MBOX_FIX_ITEMS.test(parts.newest) && !MBOX_APPROVAL_STATED.test(parts.newest);
+  const correction = correctionWords || fixItemsListed || MBOX_HOLD_RETURN.test(parts.askText);
   const approval = /\b(approved|approval|accepted|issued|issuance|ready to issue|ready for issue|permit issued|interconnection approved|application approved|pto granted|permission to operate)\b/i.test(value);
   const missingInfo = /\b(missing|incomplete|provide|please upload|please submit|required documents?|additional information|more information|cannot process|hold)\b/i.test(value);
   const fee = MBOX_FEE.test(value);
