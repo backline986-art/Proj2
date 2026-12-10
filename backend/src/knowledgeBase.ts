@@ -565,6 +565,9 @@ export interface ClassifiedMboxMessage {
   /** The In-Reply-To and References headers, raw: a reply to one of our filing emails (#667) is
    *  placed by the Message-ID they carry (filingEmail.filingEmailReplyProject). */
   threadRefs?: string;
+  /** From a sender already known to send notices (#498/#473: mboxNotice.senderDomainPasses): its mail
+   *  is never dropped unread, at worst it waits in the unmatched queue for a person. */
+  knownSender?: boolean;
 }
 
 function signatureFor(value: string): string {
@@ -2086,6 +2089,34 @@ function newestMessageSaysNothing(text: string): boolean {
 }
 
 /** Test hook: the bucket, workflow and stop kind of one message's text (pure). */
+/**
+ * ACCOUNT HOUSEKEEPING THAT NAMES NO RECORD (#473): a password reset, a sign-in code, a newsletter,
+ * a survey. The one kind of "not relevant" mail the tracker drops without trying a match.
+ */
+export function mboxIsAccountHousekeeping(message: Pick<ClassifiedMboxMessage, "subject" | "newestText">): boolean {
+  const ask = `${message.subject}\n${message.newestText}`;
+  return MBOX_HOUSEKEEPING.test(ask) && !MBOX_RECORD_TOKEN_RE.test(ask);
+}
+
+/**
+ * JOB MAIL THE WORDS DID NOT SORT (#473): a message the rules read as "not relevant" that the tracker
+ * found to be job mail anyway (it names a job's record number, street line, account or meter, it is
+ * a reply to our filing email, or it comes from a known notice sender). It is read as an unsorted
+ * agency notice, so a person opens it: never as an approval or any other stage.
+ */
+export function asUnsortedJobNotice(message: ClassifiedMboxMessage): ClassifiedMboxMessage {
+  return {
+    ...message,
+    record: {
+      ...message.record,
+      type: "agency_notice_unsorted",
+      workflow: message.record.workflow === "unknown" ? "permit" : message.record.workflow,
+      statusLabel: statusLabelForBucket("agency_notice_unsorted"),
+      confidence: 0.6,
+    },
+  };
+}
+
 export function classifyMboxBucketForTest(combined: string, subject: string, newestMessage: string, opts: { knownSender?: boolean } = {}) {
   return classifyMboxBucket(combined, { askText: `${subject}\n${newestMessage}`, subject, newest: newestMessage, knownSender: opts.knownSender });
 }
@@ -2286,7 +2317,7 @@ function buildMboxLearningRecord(input: {
   attachmentNames?: string[];
   /** Who is known to send notices (mboxNotice.buildSenderPrefilter); default: the shared host lists. */
   senderPrefilter?: SenderPrefilter;
-}): { record: MboxExtractedLearningRecord; state: string; portalName: string } {
+}): { record: MboxExtractedLearningRecord; state: string; portalName: string; knownSender: boolean } {
   // What this email asks is read from its newest message only, never the quoted history or footer.
   // An attached letter has no reply chain (its signature rule "______" is not a quote marker): it is
   // read from its first ask on, so the sample is the ask and not the letterhead and addressee.
@@ -2328,7 +2359,7 @@ function buildMboxLearningRecord(input: {
     sample,
     occurredAt: safeDate(input.date),
   };
-  return { record, state, portalName };
+  return { record, state, portalName, knownSender };
 }
 
 /** A correction example is filed only for a real deficiency request: a correction bucket AND a
@@ -2429,6 +2460,7 @@ export async function classifyMboxMessages(input: {
       state: built.state,
       portalName: built.portalName,
       threadRefs: `${parsed.headers["in-reply-to"] || ""} ${parsed.headers.references || ""}`.trim(),
+      knownSender: built.knownSender,
     });
   }
 
