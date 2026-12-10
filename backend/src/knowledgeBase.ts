@@ -2331,6 +2331,43 @@ function buildMboxLearningRecord(input: {
   return { record, state, portalName };
 }
 
+/**
+ * A UTILITY'S NOTICE IS READ FROM ITS SUBJECT ALONE (#504). A utility portal's notice body restates
+ * the whole process ("Once approved and your city inspection is received, you will be granted
+ * permission to operate"), so read as a status the body says approved, and its "inspection" made the
+ * notice the AHJ's. When the sender speaks for the job's utility, the subject names the stage:
+ * "Revision Needed", "Application Received", "AHJ Inspection Received", "Approved",
+ * "Permission to Operate Granted", "Cancelled as requested".
+ *
+ * Returns the bucket and label the subject alone gives, always on the utility's track. A subject that
+ * says nothing a rule reads keeps the body's stop or ask (a person's check), never the body's approval:
+ * that becomes a notice a person opens. "Approved" is the approval to build, which the NEM track's
+ * reading already takes as its approval (permitMonitor, operator ruling 2026-09-26).
+ */
+export function utilityNoticeRecordOf(subject: string, bodyRecord: Pick<MboxExtractedLearningRecord, "type" | "statusLabel">): { type: MboxEmailBucket; statusLabel: string } {
+  const said = `Interconnection notice: ${String(subject || "")}`;
+  const read = classifyMboxBucket(said, { askText: said, subject: String(subject || ""), newest: said, knownSender: true });
+  const nemBucket = (bucket: MboxEmailBucket): MboxEmailBucket => {
+    if (bucket === "permit_correction" || bucket === "missing_info_request") return "nem_correction";
+    if (bucket === "permit_approval") return "nem_approval";
+    // The AHJ's inspection, as the utility reports it, is a stage on the utility's record.
+    if (bucket === "inspection_final_notice") return "status_update";
+    return bucket;
+  };
+  if (read.bucket !== "agency_notice_unsorted" && read.bucket !== "spam_irrelevant") {
+    const type = nemBucket(read.bucket);
+    return {
+      type,
+      statusLabel: read.stop ? STOP_NOTICE_LABELS[read.stop] : read.receipt ? MBOX_RECEIPT_STATUS_LABEL : statusLabelForBucket(type),
+    };
+  }
+  const body = nemBucket(bodyRecord.type);
+  if (body === "nem_approval" || body === "permit_approval" || body === "status_update" || body === "spam_irrelevant") {
+    return { type: "agency_notice_unsorted", statusLabel: statusLabelForBucket("agency_notice_unsorted") };
+  }
+  return { type: body, statusLabel: body === bodyRecord.type && bodyRecord.statusLabel ? bodyRecord.statusLabel : statusLabelForBucket(body) };
+}
+
 /** A correction example is filed only for a real deficiency request: a correction bucket AND a
  *  specific category (correctionTaxonomy names one only when the email asks for that thing). */
 function shouldCreateFailureExample(record: MboxExtractedLearningRecord): boolean {
