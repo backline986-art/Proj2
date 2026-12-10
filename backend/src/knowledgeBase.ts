@@ -546,6 +546,45 @@ export function redactEmailText(value: string): string {
   return redact(value, 6000);
 }
 
+/**
+ * FREE TEXT BOUND FOR A SHARED ROW (#631). The correction rollup (common_corrections_json) is read by
+ * every tenant, and its root cause and required action are free text: a correction typed on the
+ * dashboard put a street address and a permit record number there. Before such text reaches a shared
+ * row it loses emails, street addresses, phone numbers and identifier-shaped digit runs (redact), record
+ * numbers ("BLD-0002", "SOL-25-0007"), a name after a greeting, an honorific or an owner / applicant /
+ * customer label, and any name or address the caller knows belongs to the job. A code section, a
+ * standard ("IEEE 1547-2018", "UL 1741-SA"), a date or plain advice passes unchanged.
+ */
+/** Capitalised words after an owner label that name a document or a role, not a person. */
+const NOT_A_PERSON_WORD = /^(?:Must|Shall|Should|To|The|A|An|Is|Has|Needs?|Provide|Builder|Authorization|Authorisation|Signature|Letter|Info|Information|Affidavit|Consent|Agreement|Form|Approval|Address|Account|Portal|Packet|Statement|Name|Occupied|Contractor|Copy|Sign|Signed)$/;
+
+export function sharedCorrectionText(value: string, known: { names?: readonly string[]; addresses?: readonly string[] } = {}): string {
+  let out = text(value);
+  if (!out.trim()) return "";
+  for (const raw of [...(known.addresses || []), ...(known.names || [])]) {
+    const v = text(raw).split(",")[0].trim();
+    if (v.length < 4) continue;
+    const pattern = new RegExp(`\\b${v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")}\\b`, "gi");
+    out = out.replace(pattern, (known.addresses || []).includes(raw) ? "[address]" : "[name]");
+  }
+  // Record numbers first, whole: the digit rule below would leave "BLD-[number]".
+  out = out.replace(new RegExp(String.raw`(?<![\w.-])${MBOX_RECORD_TOKEN}(?![\w.-])`, "gi"), (token: string, offset: number, whole: string) =>
+    (STANDARDS_BODY_BEFORE.test(whole.slice(Math.max(0, offset - 12), offset)) ? token : "[record]"));
+  out = redact(out, 400)
+    .replace(/\b(Hi|Hello|Hey|Dear|Attn:?|Attention:?)([ ,]+)((?:(?:Mr|Mrs|Ms|Dr)\.?\s+)?[A-Z][a-z]+(?:\s+[A-Z][a-z'-]+)?)/g, (whole: string, greet: string, sep: string, name: string) =>
+      (/^(?:All|Team|Everyone|There|Applicant|Customer|Contractor|Sir|Madam|Permit|Permits|Staff|Reviewer|Inspector)\b/.test(name) ? whole : `${greet}${sep}[name]`))
+    .replace(/\b(?:Mr|Mrs|Ms|Dr)\.?\s+[A-Z][a-z'-]+(?:\s+[A-Z][a-z'-]+)?/g, "[name]")
+    // "Owner: Jane Roe", "Homeowner Jane Roe": a labelled name. Without a colon only a two-word
+    // capitalised name counts, and never a form or document word ("Owner Builder form").
+    .replace(/\b((?:[Hh]ome\s*[Oo]wner|[Pp]roperty\s+[Oo]wner|[Oo]wner|[Aa]pplicant|[Cc]ustomer|[Rr]esident)(?:'s)?(?:\s+[Nn]ame)?)(\s*:\s*|\s+)([A-Z][a-z'-]+(?:\s+[A-Z][a-z'-]+){0,2})/g, (whole: string, label: string, sep: string, name: string) => {
+      const words = name.split(/\s+/);
+      if (words.some((w) => NOT_A_PERSON_WORD.test(w))) return whole;
+      if (!sep.includes(":") && words.length !== 2) return whole;
+      return `${label}${sep}[name]`;
+    });
+  return out;
+}
+
 export interface ClassifiedMboxMessage {
   sourceSignature: string;
   /** The pre-#277 signature of the same message (mboxSourceSignatures) — dedupe checks both. */
@@ -666,8 +705,10 @@ export function extractProjectFeatureTags(project: ProjectRecord): string[] {
   return [...tags].sort();
 }
 
-function mergeCorrections(existing: CommonCorrectionPattern[], incoming?: KnowledgeFacts["correction"], at = nowIso()): CommonCorrectionPattern[] {
-  if (!incoming) return existing;
+function mergeCorrections(existing: CommonCorrectionPattern[], rawIncoming?: KnowledgeFacts["correction"], at = nowIso()): CommonCorrectionPattern[] {
+  if (!rawIncoming) return existing;
+  // The shared row gets the scrubbed text only (#631).
+  const incoming = { ...rawIncoming, rootCause: sharedCorrectionText(rawIncoming.rootCause), requiredAction: sharedCorrectionText(rawIncoming.requiredAction) };
   const signature = correctionSignature(incoming);
   const found = existing.find((item) => item.signature === signature);
   // NO SAMPLE on the shared rollup. A raw correction excerpt can name the homeowner or a
@@ -730,16 +771,55 @@ function mapKnowledge(row: Row): PermitUtilityKnowledgeProfile {
 // raw samples still hold a `sample` key in their JSON until the scrub script runs; this
 // keeps it off every read path (the KB API, the next upsert's merge) in the meantime.
 export function sharedCorrectionPatterns(items: CommonCorrectionPattern[]): CommonCorrectionPattern[] {
-  return (Array.isArray(items) ? items : []).map((item) => ({
-    signature: text(item?.signature),
+  return (Array.isArray(items) ? items : []).map((item) => sharedCorrectionPattern(item));
+}
+
+/** One rollup entry as a shared row may carry it (#631): the fixed fields, its free text scrubbed
+ *  (sharedCorrectionText) and its signature re-made from the scrubbed text (the old one spelled the
+ *  raw root cause out). A row the scrub does not change keeps its signature as written. */
+function sharedCorrectionPattern(item: CommonCorrectionPattern, known: { names?: readonly string[]; addresses?: readonly string[] } = {}): CommonCorrectionPattern {
+  const rootCause = sharedCorrectionText(text(item?.rootCause), known);
+  const requiredAction = sharedCorrectionText(text(item?.requiredAction), known);
+  const changed = rootCause !== text(item?.rootCause) || requiredAction !== text(item?.requiredAction);
+  return {
+    signature: changed ? correctionSignature({ bucket: item?.bucket, rootCause, requiredAction } as NonNullable<KnowledgeFacts["correction"]>) : text(item?.signature),
     bucket: item?.bucket,
-    rootCause: text(item?.rootCause),
-    requiredAction: text(item?.requiredAction),
+    rootCause,
+    requiredAction,
     // A non-numeric count (a hand-edited or legacy row) is 0, never NaN: NaN fails every `> 0`
     // filter silently and poisons a `b.count - a.count` sort (#183).
     count: Number.isFinite(Number(item?.count)) ? Number(item?.count) : 0,
     lastSeenAt: text(item?.lastSeenAt),
-  }));
+  };
+}
+
+/**
+ * THE ONE-OFF CLEANUP OF A STORED ROLLUP (#631; scripts/scrub-shared-correction-rollup.ts). The
+ * entries as a shared row may carry them (sharedCorrectionPattern: no `sample`, scrubbed text), with
+ * entries the scrub made equal counted together: no count is lost. Says what it changed, in counts.
+ */
+export function scrubSharedCorrectionRollup(
+  raw: unknown,
+  known: { names?: readonly string[]; addresses?: readonly string[] } = {},
+): { items: CommonCorrectionPattern[]; samples: number; scrubbed: number; merged: number } {
+  const list = (Array.isArray(raw) ? raw : []).filter((c) => c && typeof c === "object") as CommonCorrectionPattern[];
+  let samples = 0;
+  let scrubbed = 0;
+  const bySignature = new Map<string, CommonCorrectionPattern>();
+  for (const item of list) {
+    if ("sample" in (item as unknown as Record<string, unknown>)) samples += 1;
+    const clean = sharedCorrectionPattern(item, known);
+    if (clean.rootCause !== text(item.rootCause) || clean.requiredAction !== text(item.requiredAction)) scrubbed += 1;
+    const seen = bySignature.get(clean.signature);
+    if (seen) {
+      seen.count += clean.count;
+      if (clean.lastSeenAt > seen.lastSeenAt) seen.lastSeenAt = clean.lastSeenAt;
+    } else {
+      bySignature.set(clean.signature, clean);
+    }
+  }
+  const items = [...bySignature.values()];
+  return { items, samples, scrubbed, merged: list.length - items.length };
 }
 
 function projectFromRow(row: Row): ProjectRecord {
@@ -1580,15 +1660,38 @@ export function rebuildKnowledgeRollup(db: AppDb, key: string): void {
      WHERE profile_key = ? AND project_id IS NOT NULL`,
     [key],
   );
-  const correctionRows = db.query<Row>(
-    `SELECT correction_bucket, root_cause, required_action, MAX(created_at) AS last_seen_at, COUNT(*) AS count
-     FROM historical_failure_examples
-     WHERE profile_key = ?
-     GROUP BY correction_bucket, root_cause, required_action
-     ORDER BY count DESC, last_seen_at DESC
-     LIMIT 25`,
+  // The source rows are org-scoped free text; what reaches the SHARED row is scrubbed first (#631),
+  // with the job's own homeowner name and address as known values, and entries the scrub makes
+  // equal are counted together.
+  const sourceRows = db.query<Row>(
+    `SELECT h.correction_bucket, h.root_cause, h.required_action, MAX(h.created_at) AS last_seen_at, COUNT(*) AS count,
+            p.homeowner_name, p.project_address
+     FROM historical_failure_examples h
+     LEFT JOIN projects p ON p.id = h.project_id
+     WHERE h.profile_key = ?
+     GROUP BY h.correction_bucket, h.root_cause, h.required_action, h.project_id`,
     [key],
   );
+  const grouped = new Map<string, Row>();
+  for (const row of sourceRows) {
+    const known = { names: [text(row.homeowner_name)].filter(Boolean), addresses: [text(row.project_address)].filter(Boolean) };
+    const scrubbed: Row = {
+      correction_bucket: text(row.correction_bucket),
+      root_cause: sharedCorrectionText(text(row.root_cause), known),
+      required_action: sharedCorrectionText(text(row.required_action), known),
+    };
+    const signature = correctionRollupSignature(scrubbed);
+    const seen = grouped.get(signature);
+    if (seen) {
+      seen.count = Number(seen.count) + Number(row.count ?? 0);
+      if (text(row.last_seen_at) > text(seen.last_seen_at)) seen.last_seen_at = text(row.last_seen_at);
+    } else {
+      grouped.set(signature, { ...scrubbed, count: Number(row.count ?? 0), last_seen_at: text(row.last_seen_at) });
+    }
+  }
+  const correctionRows = [...grouped.values()]
+    .sort((a, b) => Number(b.count) - Number(a.count) || text(b.last_seen_at).localeCompare(text(a.last_seen_at)))
+    .slice(0, 25);
   const commonCorrections = correctionRows.map((row) => ({
     signature: correctionRollupSignature(row),
     bucket: text(row.correction_bucket),
