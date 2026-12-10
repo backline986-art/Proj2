@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { trimSignatureMargins } from "./signatureTrim";
 import { backendDataDir } from "./statePaths";
 import { PDFDocument, PDFName, PDFRadioGroup, StandardFonts, degrees, rgb } from "pdf-lib";
 import type { ProjectRecord } from "../../shared/src/types";
@@ -1287,49 +1288,6 @@ function projectOrgId(db: AppDb, projectId: string): string {
 // falls back to the applicant signature. Returns how many were drawn.
 /** How far above its anchor a signature is lifted so it rests ON the rule, not under it. */
 const SIGNATURE_LIFT = 6;
-
-/**
- * Crop a signature image to its ink, so the placement box is spent on signature rather than
- * on the blank border around it. Best-effort: any failure returns the original bytes, since
- * a form with a slightly small signature beats a form with none.
- */
-async function trimSignatureMargins(bytes: Uint8Array, mime: string): Promise<{ bytes: Uint8Array; mime: string }> {
-  try {
-    const { createCanvas, loadImage } = await import("@napi-rs/canvas");
-    const img = await loadImage(Buffer.from(bytes));
-    const w = img.width, h = img.height;
-    if (!w || !h || w * h > 8_000_000) return { bytes, mime };
-    const probe = createCanvas(w, h);
-    const pctx = probe.getContext("2d");
-    pctx.drawImage(img, 0, 0);
-    const data = pctx.getImageData(0, 0, w, h).data;
-    let minX = w, minY = h, maxX = -1, maxY = -1;
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const i = (y * w + x) * 4;
-        // Ink is opaque AND dark. Alpha alone would keep a white-filled background;
-        // darkness alone would keep a transparent-but-dark antialias halo.
-        if (data[i + 3] <= 24 || (data[i] + data[i + 1] + data[i + 2]) / 3 >= 200) continue;
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-      }
-    }
-    if (maxX < 0 || maxY < 0) return { bytes, mime };           // no ink found — leave it alone
-    const pad = 2;                                               // keep a hair of breathing room
-    const sx = Math.max(0, minX - pad), sy = Math.max(0, minY - pad);
-    const sw = Math.min(w - sx, maxX - minX + 1 + pad * 2);
-    const sh = Math.min(h - sy, maxY - minY + 1 + pad * 2);
-    if (sw <= 0 || sh <= 0 || (sw === w && sh === h)) return { bytes, mime };
-    const out = createCanvas(sw, sh);
-    out.getContext("2d").drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-    // Always PNG out: the crop preserves transparency, which a JPEG round-trip would fill.
-    return { bytes: new Uint8Array(out.toBuffer("image/png")), mime: "image/png" };
-  } catch {
-    return { bytes, mime };
-  }
-}
 
 /**
  * THE SIGNATURE LINES THIS FORM LEAVES UNSIGNED, NAMED FOR THE OPERATOR — whatever the role, so no
