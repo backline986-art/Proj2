@@ -197,6 +197,7 @@ import {
   redactEmailText,
   isVerifiedKnowledge,
   type ClassifiedMboxMessage,
+  utilityNoticeRecordOf,
   tradeOnlyRecordOf,
 } from "./knowledgeBase";
 import { canonicalAliasForVerifiedField, canonicalizeSnapshot, compactAlnum, divergedAliases, existingSystemFromSnapshot, fieldAliases, mergeEditOverSnapshot, MICRO_SUPERSEDED_KEY, normalizeProject, recordMicroSupersession, normalizeTokens, TRACK_ISSUER_SNAPSHOT_KEYS, withTrackIssuers } from "./normalize";
@@ -5676,6 +5677,29 @@ export function emailStatusText(message: ClassifiedMboxMessage): string {
 }
 
 /**
+ * THE UTILITY'S OWN NOTICE, AS READ (#504). When the email is filed on the utility's track and its
+ * sender speaks for the job's utility (emailMatch.senderTrack: the host of the job's NEM filing, a
+ * utility platform, the utility's own domain or name), its stage comes from the SUBJECT alone
+ * (knowledgeBase.utilityNoticeRecordOf): the body restates the process and reads as an approval
+ * whatever the stage. The returned message is the one the reading, the match row and the fee flag
+ * take; its text is the subject only, so no restated "permission to operate" is ever read.
+ * Anything else comes back unchanged.
+ */
+export function utilityNoticeAsRead(db: AppDb, project: ProjectRecord, message: ClassifiedMboxMessage, workflow: string): ClassifiedMboxMessage {
+  if (workflow !== "nem") return message;
+  if (senderTrack(message.from, project, emailFilingHosts(db, project.id)) !== "nem") return message;
+  const stage = utilityNoticeRecordOf(message.subject, message.record);
+  const subject = String(message.subject || "");
+  return {
+    ...message,
+    record: { ...message.record, type: stage.type, statusLabel: stage.statusLabel, workflow: "nem" },
+    redactedText: `Subject: ${redactEmailSubject(message)}`,
+    newestText: subject,
+    rawSearchText: subject,
+  };
+}
+
+/**
  * ANOTHER AGENCY'S TRADE RECORD IS NOT THE JOB'S PLAN APPROVAL (#615). Some jobs have two agencies: a
  * city reviews the building plans and a county (or the state) issues only the electrical permit over
  * the counter. That trade record's "issued" mail often comes first, and filed as the job's approval
@@ -5761,6 +5785,9 @@ async function fileEmailOnProject(
     : emailTrackFor(db, match, message);
   // Another agency's trade record (#615): filed on that trade's own target, never the plan review's.
   const tradeRecord = ctx.threaded ? null : tradeRecordFiling(db, match.project, message);
+  // The utility's own notice is read from its subject (#504); everything below reads `asRead`.
+  // A mail naming only a trade permit record is a permit agency's news, never the utility's notice.
+  const asRead = ctx.threaded || tradeRecord ? message : utilityNoticeAsRead(db, match.project, message, spoken.workflow);
   const filing = tradeRecord ? { targetId: tradeRecord.targetId, track: "permit" as TrackKind } : emailTrackTargetId(db, match.project.id, spoken.workflow);
   // Only a value sitting right after its own label, with a digit (#480): never a word's tail.
   const applicationNumber = labelledTrackingNumber(message.rawSearchText, "application");
@@ -5769,12 +5796,12 @@ async function fileEmailOnProject(
     targetId: filing.targetId,
     track: filing.track,
     source: "email",
-    rawStatusText: emailStatusText(message),
+    rawStatusText: emailStatusText(asRead),
     applicationNumber,
     permitNumber,
     noticedAt: message.record.occurredAt || null,
     // The agency's fee request reads as the track's fee due (#576), not a generic review.
-    feeRequested: message.record.type === "fee_request",
+    feeRequested: asRead.record.type === "fee_request",
   });
   const statusCheck = secondStageInvite ? null : updated.permitStatusChecks[0] || null;
   const beforeCorrectionIds = new Set(before.corrections.map((item) => item.id));
@@ -5792,8 +5819,8 @@ async function fileEmailOnProject(
       ctx.sourceId,
       message.sourceSignature,
       ctx.sourceLabel,
-      tradeRecord ? "status_update" : message.record.type,
-      message.record.workflow,
+      tradeRecord ? "status_update" : asRead.record.type,
+      asRead.record.workflow,
       match.confidence,
       match.reason,
       statusCheck?.id || null,
@@ -5825,8 +5852,10 @@ async function fileEmailOnProject(
   );
   addAuditLog(db, match.project.id, "system", "email tracker", "email.project_matched", {
     sourceLabel: ctx.sourceLabel,
-    bucket: message.record.type,
-    workflow: message.record.workflow,
+    bucket: asRead.record.type,
+    workflow: asRead.record.workflow,
+    // The utility's own notice, read from its subject (#504): what the words alone had said.
+    ...(asRead !== message ? { readFromSubject: true, bodyBucket: message.record.type } : {}),
     // Where the reading was filed: the email's own track's target, or none (no target of
     // that kind on this project, or a workflow naming no single track).
     targetId: filing.targetId,
