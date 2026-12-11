@@ -187,7 +187,9 @@ import {
   importMboxKnowledge,
   importMboxKnowledgeFromFile,
   type MboxImportOptions,
+  asUnsortedJobNotice,
   classifyMboxMessages,
+  mboxIsAccountHousekeeping,
   knowledgePortalHosts,
   emailAsksForInformation,
   emailOwesOrWarns,
@@ -195,6 +197,7 @@ import {
   redactEmailText,
   isVerifiedKnowledge,
   type ClassifiedMboxMessage,
+  tradeOnlyRecordOf,
 } from "./knowledgeBase";
 import { canonicalAliasForVerifiedField, canonicalizeSnapshot, compactAlnum, divergedAliases, existingSystemFromSnapshot, fieldAliases, mergeEditOverSnapshot, MICRO_SUPERSEDED_KEY, normalizeProject, recordMicroSupersession, normalizeTokens, TRACK_ISSUER_SNAPSHOT_KEYS, withTrackIssuers } from "./normalize";
 import {
@@ -5355,6 +5358,9 @@ interface EmailProjectPlacement {
   numberTrack: TrackKind | null;
   /** The job's street line plus a second detail, and no tie (#477: only then is a number kept). */
   solid: boolean;
+  /** Placed by something only this job holds (#473): its record number, street line, account or
+   *  meter, or the thread of our filing email. Not by owner, agency, utility and city alone. */
+  identifier: boolean;
 }
 
 /** The bar a placement must reach. A street line alone (55) reaches it; so does a distinctive record
@@ -5476,7 +5482,7 @@ function matchProjectForEmail(
       score,
       street: street.hit,
       strongNumber: distinctive,
-      placement: { project, confidence: Math.min(0.99, score / 100), reason: reasons.join(", "), numberTrack: number?.track ?? null, solid },
+      placement: { project, confidence: Math.min(0.99, score / 100), reason: reasons.join(", "), numberTrack: number?.track ?? null, solid, identifier: street.hit || Boolean(number) || account || meter },
     });
   }
 
@@ -5494,6 +5500,20 @@ function matchProjectForEmail(
     return null;
   }
   return winner.placement;
+}
+
+/**
+ * IS MAIL THE WORDS CALLED "NOT RELEVANT" JOB MAIL ANYWAY (#473)? Yes when it is a reply to our filing
+ * email, when the scoped match places it by something only a job holds (identifier), when two jobs
+ * tie on the record number or street line it names, or when its sender is a known notice sender.
+ * A homeowner's name with the city, agency or utility is not enough: a newsletter can carry those.
+ */
+function mayBeJobMail(db: AppDb, message: ClassifiedMboxMessage, scope: { orgId: string; clientId?: string }, replyToOurFiling: boolean): boolean {
+  if (message.knownSender || replyToOurFiling) return true;
+  const tie: { candidates: ProjectRecord[] } = { candidates: [] };
+  const placed = matchProjectForEmail(db, message, scope, tie);
+  if (placed) return placed.identifier;
+  return tie.candidates.length > 1 && (labelledRecordNumbers(message.rawSearchText).length > 0 || streetLinesIn(message.rawSearchText).length > 0);
 }
 
 /** The job's active filings' portal hosts with their tracks — the sender reading's data (#478). */
@@ -5656,6 +5676,44 @@ export function emailStatusText(message: ClassifiedMboxMessage): string {
 }
 
 /**
+ * ANOTHER AGENCY'S TRADE RECORD IS NOT THE JOB'S PLAN APPROVAL (#615). Some jobs have two agencies: a
+ * city reviews the building plans and a county (or the state) issues only the electrical permit over
+ * the counter. That trade record's "issued" mail often comes first, and filed as the job's approval
+ * it showed the job approved while the city's review was still open.
+ *
+ * An approval email that names ONLY a trade record (tradeOnlyRecordOf) is that record's news, not the
+ * job's plan approval, when the job's plan review is another record: the job files building and
+ * electrical apart (requiredTracks), or an active building / combination target carries a record
+ * number this email does not name. Its reading goes on that trade's own target when the job has one,
+ * else on no target (worded as the permit filing it is about), and its match row is kept as a status
+ * update, so the lane summary, the reviewer follow-ups and the review clock never read it as approval.
+ *
+ * A single-agency job is untouched: a job filed as one combination permit with no other record on
+ * file, or whose one record IS the trade record this email names, still reads the email as approval.
+ */
+export function tradeRecordFiling(db: AppDb, project: ProjectRecord, message: Pick<ClassifiedMboxMessage, "subject" | "newestText" | "record">): { trade: "electrical" | "plumbing" | "mechanical"; targetId: string | null } | null {
+  if (message.record.type !== "permit_approval") return null;
+  const trade = tradeOnlyRecordOf(`${message.subject}\n${message.newestText || ""}`);
+  if (!trade) return null;
+  const targets = db.query<Row>(
+    "SELECT id, target_type, permit_type, application_number, permit_number FROM permit_check_targets WHERE project_id = ? AND active = 1 ORDER BY created_at DESC",
+    [project.id],
+  );
+  const said = `${message.subject}\n${message.newestText || ""}`.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const planTarget = targets.some((row) => {
+    if (trackKind(text(row.target_type), text(row.permit_type)) !== "permit") return false;
+    if (!["building", "structural", "combo", "permit", ""].includes(text(row.permit_type))) return false;
+    const numbers = [text(row.application_number), text(row.permit_number)].map((n) => n.toUpperCase().replace(/[^A-Z0-9]/g, "")).filter((n) => n.length >= 4);
+    return numbers.length > 0 && !numbers.some((n) => said.includes(n));
+  });
+  let separate = false;
+  try { separate = requiredTracks(project).includes("building"); } catch { separate = false; }
+  if (!separate && !planTarget) return null;
+  const own = targets.find((row) => text(row.permit_type) === trade && trackKind(text(row.target_type), text(row.permit_type)) === "permit");
+  return { trade, targetId: own ? text(own.id) : null };
+}
+
+/**
  * FILE ONE PLACED EMAIL ON ITS JOB — the one path every placing takes (the tracker's own match, a
  * threaded reply, a retry of waiting unmatched mail, a person's "attach to this job" (#474)): the
  * second-stage invite check, the track from who is speaking (#478), the status reading, the match
@@ -5701,7 +5759,9 @@ async function fileEmailOnProject(
   const spoken = ctx.threaded
     ? { workflow: ctx.threaded.track === "nem" ? "nem" : "permit", basis: "thread" as const }
     : emailTrackFor(db, match, message);
-  const filing = emailTrackTargetId(db, match.project.id, spoken.workflow);
+  // Another agency's trade record (#615): filed on that trade's own target, never the plan review's.
+  const tradeRecord = ctx.threaded ? null : tradeRecordFiling(db, match.project, message);
+  const filing = tradeRecord ? { targetId: tradeRecord.targetId, track: "permit" as TrackKind } : emailTrackTargetId(db, match.project.id, spoken.workflow);
   // Only a value sitting right after its own label, with a digit (#480): never a word's tail.
   const applicationNumber = labelledTrackingNumber(message.rawSearchText, "application");
   const permitNumber = labelledTrackingNumber(message.rawSearchText, "permit");
@@ -5732,7 +5792,7 @@ async function fileEmailOnProject(
       ctx.sourceId,
       message.sourceSignature,
       ctx.sourceLabel,
-      message.record.type,
+      tradeRecord ? "status_update" : message.record.type,
       message.record.workflow,
       match.confidence,
       match.reason,
@@ -5977,7 +6037,7 @@ export async function attachUnmatchedEmail(db: AppDb, rowId: string, projectId: 
   try { message = JSON.parse(text(row.message_json)) as ClassifiedMboxMessage; } catch { throw new HttpError(422, "The stored message could not be read."); }
   const { projectsAwaitingInvite } = await import("./secondStage");
   const who = String(actor || "operator").slice(0, 120);
-  const filed = await fileEmailOnProject(db, message, { project: mapProject(projectRow), confidence: 1, reason: `attached by ${who}`, numberTrack: null, solid: false }, {
+  const filed = await fileEmailOnProject(db, message, { project: mapProject(projectRow), confidence: 1, reason: `attached by ${who}`, numberTrack: null, solid: false, identifier: true }, {
     sourceId: text(row.source_id) || null, sourceLabel: text(row.source_label), orgId: text(row.org_id), threaded: null,
     awaitingInvite: projectsAwaitingInvite(db), resolvedBy: who,
   });
@@ -6091,7 +6151,8 @@ export async function runEmailTracker(
       // an unbucketed email costs nothing more than it did.
       const { noteSecondStageInvite, projectsAwaitingInvite } = await import("./secondStage");
       const awaitingInvite = projectsAwaitingInvite(db);
-      for (const message of classified.messages) {
+      for (const read of classified.messages) {
+        let message = read;
         if (message.record.type === "spam_irrelevant") {
           // A PLAN-UPLOAD INVITE READS AS NOTHING TO THE CLASSIFIER ("you are invited to upload your
           // plans" is no status, correction or fee). While a job waits on one, such an email is still
@@ -6107,9 +6168,20 @@ export async function runEmailTracker(
                 subject: message.subject, from: message.from, text: message.rawSearchText,
                 occurredAt: message.record.occurredAt || message.date, signature: message.sourceSignature,
               }, replyRow ? reply!.track : null);
+              continue;
             }
           }
-          continue;
+          // TRY THE MATCH BEFORE DROPPING (#473). Words decided "not relevant" before any job was
+          // tried, so a notice naming a job's own record number or street ("Application 24-000123
+          // status changed") was dropped with no row. It is job mail when it names something only a
+          // job holds, or is a reply to our filing email; a known notice sender's mail is never
+          // dropped (at worst it waits unmatched). Either way it is read as an unsorted notice, for a
+          // person. Only account housekeeping, and unknown senders' mail naming no job, still drop.
+          if (mboxIsAccountHousekeeping(message)) continue;
+          const { filingEmailReplyProject } = await import("./filingEmail");
+          const replyToOurFiling = Boolean(filingEmailReplyProject(db, message, { orgId: sourceOrgId, clientId: sourceClientId }));
+          if (!mayBeJobMail(db, message, { orgId: sourceOrgId, clientId: sourceClientId }, replyToOurFiling)) continue;
+          message = asUnsortedJobNotice(message);
         }
         if (db.get<Row>("SELECT id FROM email_project_matches WHERE source_signature IN (?, ?)", [message.sourceSignature, message.legacySourceSignature])
           || unmatchedMarkedNotAJob(db, message)) {
@@ -6126,7 +6198,7 @@ export async function runEmailTracker(
         const match: EmailProjectPlacement | null = threadedRow
           // A thread places by itself; it is never "solid" for #477 (no street line was read), so a
           // threaded reply keeps no number.
-          ? { project: mapProject(threadedRow), confidence: 0.99, reason: `reply to our filing email (${threaded!.via === "message_id" ? "thread" : "Ref tag"})`, numberTrack: null, solid: false }
+          ? { project: mapProject(threadedRow), confidence: 0.99, reason: `reply to our filing email (${threaded!.via === "message_id" ? "thread" : "Ref tag"})`, numberTrack: null, solid: false, identifier: true }
           : matchProjectForEmail(db, message, { orgId: sourceOrgId, clientId: sourceClientId }, tie);
         if (!match) {
           result.unmatchedMessages += 1;

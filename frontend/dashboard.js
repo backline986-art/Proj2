@@ -617,8 +617,10 @@ function planSetNameButtonHtml(d) {
 async function loadProjectDocuments() {
   const listEl = $("projectDocsList");
   if (!listEl || !state.selectedProjectId) return;
+  const openId = state.selectedProjectId;
   try {
-    const data = await api(`/api/projects/${state.selectedProjectId}/documents`);
+    const data = await api(`/api/projects/${openId}/documents`);
+    if (state.selectedProjectId !== openId) return; // another project was opened meanwhile
     const docs = data.documents || [];
     const cnt = $("projectDocsCount"); if (cnt) cnt.textContent = `${docs.length} file${docs.length === 1 ? "" : "s"}`;
     listEl.innerHTML = docs.length
@@ -1168,12 +1170,17 @@ async function loadOpsPlan() {
   state.opsBrief = brief;
 }
 
+// AN ANSWER FOR A PROJECT THAT IS NO LONGER OPEN IS DROPPED. Switching A → B while A's panels
+// were in flight used to write A's answers into B's state (whichever landed last won), and the
+// slower open then painted that mix. Every open-time loader keeps the id it asked for.
 async function loadProjectResource(key, endpoint) {
-  if (!state.selectedProjectId) {
+  const id = state.selectedProjectId;
+  if (!id) {
     state[key] = null;
     return;
   }
-  state[key] = await api(`/api/projects/${state.selectedProjectId}/${endpoint}`);
+  const answer = await api(`/api/projects/${id}/${endpoint}`);
+  if (state.selectedProjectId === id) state[key] = answer;
 }
 
 async function loadLiveReadiness() {
@@ -2634,7 +2641,12 @@ async function selectProject(projectId) {
   // coming back never shows the other project's typing as this one's.
   if (state.selectedProjectId !== projectId) state.projectEdit = null;
   state.selectedProjectId = projectId;
-  state.detail = await api(`/api/projects/${projectId}`);
+  // THE NEWEST OPEN WINS. A click on B while A is still loading makes A's open stand down at its
+  // next await: it never paints, so the screen never flips back to A after showing B.
+  const openSeq = (state.openSeq = (state.openSeq || 0) + 1);
+  const detail = await api(`/api/projects/${projectId}`);
+  if (state.openSeq !== openSeq) return;
+  state.detail = detail;
   state.workflow = null;
   state.applicationDocs = null;
   state.filledForms = null;
@@ -2673,6 +2685,13 @@ async function selectProject(projectId) {
   showPage("project");
   renderProjects();
   safeRender("opsActions", renderOpsActions);
+  // PAINT THE PROJECT NOW, NOT AFTER EVERY PANEL (switching speed). The page kept showing the
+  // PREVIOUS project's name, address and panels until the slowest of the loads below settled. The
+  // record is here, so it paints at once; each panel shows its empty/loading state (every panel
+  // already renders a null answer, which is also what a failed load leaves) until the repaint below.
+  // Nothing here can enable a staging or submit action: the gate, the next step and the autopilot
+  // rail were all reset above and stay closed until their own answers arrive.
+  renderDetail();
   // allSettled (not all): one failing/​flaky panel loader must NOT abort the others
   // or prevent renderDetail from running — otherwise the whole detail view breaks.
   // NOT LOADED ON OPEN (#361): the six hidden team panels (ops plan + brief, runbook, handoff
@@ -2689,7 +2708,8 @@ async function selectProject(projectId) {
     loadStaleReadings(),
     loadNextStep(projectId),
   ]);
-  renderDetail();
+  if (state.openSeq !== openSeq) return; // another project was opened meanwhile: it paints itself
+  renderDetail({ keepAutopilot: true });
   // THE FORMS FOUND BEFORE STAY ON SCREEN (operator 09-27: "the files that it finds don't stay if you
   // leave the project and come back"). Opening a project reset the packet + filled-forms card to empty
   // until Build / Find was clicked again, though the forms were stored all along. Load them in the
@@ -2711,7 +2731,7 @@ async function selectProject(projectId) {
         if (state.selectedProjectId !== projectId || state.filledForms) return;
         state.filledForms = filled;
       }
-      renderDetail();
+      if (state.selectedProjectId === projectId) renderDetail({ keepAutopilot: true });
     } catch { /* the Build / Find buttons still work; nothing to show yet */ }
   })();
 }
@@ -2759,6 +2779,7 @@ async function loadPaymentQuotes() {
     api(`/api/projects/${id}/payment-quote?track=permit`),
     api(`/api/projects/${id}/payment-quote?track=nem`),
   ]);
+  if (state.selectedProjectId !== id) return;
   state.paymentQuotes = { permit: permit.quote, nem: nem.quote };
   state.feeReceipts = permit.receipts || [];
 }
@@ -2916,6 +2937,7 @@ async function copyCorrectionNotice() {
 async function loadFeeSheet() {
   const id = state.selectedProjectId;
   const res = await api(`/api/projects/${id}/fee-sheet`);
+  if (state.selectedProjectId !== id) return;
   state.feeSheet = res.feeSheet;
 }
 
@@ -5067,7 +5089,7 @@ function renderStatusBox() {
   }
 }
 
-function renderDetail() {
+function renderDetail(options = {}) {
   ensureKeelixDetailStyles();
   const { project } = state.detail;
   safeRender("header", () => {
@@ -5082,7 +5104,8 @@ function renderDetail() {
     const words = trackStateWords(state.submittalTracks);
     $("metricPermit").textContent = words ? `Permit ${words.permit} / NEM ${words.nem}` : "Not checked";
   });
-  safeRender("autopilot", () => { refreshAutopilot(); });
+  // keepAutopilot: an open's second paint, whose rail was asked for by its first (one read, not two).
+  if (!options.keepAutopilot) safeRender("autopilot", () => { refreshAutopilot(); });
   // Each panel is isolated so a single bad value can't break the flow or the stepper.
   safeRender("clientSelect", syncProjectClientSelect);
   safeRender("assignSelect", syncProjectAssignSelect);
@@ -5435,14 +5458,13 @@ function renderSubmitGate() {
 // ----- Per-permit submittal tracks (NEM + building/electrical, tracked apart) -----
 async function loadSubmittalTracks() {
   if (!state.selectedProjectId) { state.submittalTracks = null; return; }
-  try {
-    const res = await api(`/api/projects/${state.selectedProjectId}/submittal-tracks`);
-    state.submittalTracks = res.tracks || [];
-  } catch {
-    state.submittalTracks = null;
-  }
-  await loadTrackLookups();
-  await loadProjectMilestones();
+  const id = state.selectedProjectId;
+  // The tracks, their lookups and the milestones are three independent reads: asked together, not
+  // one after another (an open waited for three round trips in a row here).
+  const tracks = api(`/api/projects/${id}/submittal-tracks`).then((res) => res.tracks || [], () => null);
+  const [list] = await Promise.all([tracks, loadTrackLookups(), loadProjectMilestones()]);
+  if (state.selectedProjectId !== id) return;
+  state.submittalTracks = list;
   updatePortalLoginsSummary();
   syncRecordPermitType();
 }
@@ -7390,12 +7412,15 @@ async function approveAndSubmit() {
 // marked "emails the client" send the client update once, the first time they are recorded.
 async function loadProjectMilestones() {
   if (!state.selectedProjectId) { state.projectMilestones = null; return; }
+  const id = state.selectedProjectId;
+  let milestones = null;
   try {
-    const res = await api(`/api/projects/${state.selectedProjectId}/milestones`);
-    state.projectMilestones = res.milestones || [];
+    const res = await api(`/api/projects/${id}/milestones`);
+    milestones = res.milestones || [];
   } catch {
-    state.projectMilestones = null;
+    milestones = null;
   }
+  if (state.selectedProjectId === id) state.projectMilestones = milestones;
 }
 
 function closeoutGroupHtml() {
