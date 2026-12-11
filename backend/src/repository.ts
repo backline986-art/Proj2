@@ -163,7 +163,7 @@ import { rejectionReasonById, sideForTrack, suggestRejectionReason } from "./rej
 import { extractCorrectionFromPage } from "./correctionExtract";
 import { parseCorrectionProposals, attachJurisdictionProposals } from "./correctionAgent";
 import type { AppDb } from "./db";
-import { carriesRecordNumber, isDistinctiveNumber, isOfficeStreetLine, labelledRecordNumbers, mayKeepNumbersFrom, readStreetLine, senderTrack, streetLinesIn } from "./emailMatch";
+import { carriesRecordNumber, isDistinctiveNumber, isOfficeStreetLine, labelledRecordNumbers, labelledTrackingNumber, mayKeepNumbersFrom, readStreetLine, senderTrack, streetLinesIn } from "./emailMatch";
 import { DEFAULT_ORG_ID } from "./db";
 import { memoRead, withReadMemo } from "./readMemo";
 import { HttpError } from "./httpError";
@@ -5349,14 +5349,6 @@ export function emailTrackTargetId(db: AppDb, projectId: string, workflow: strin
   return { targetId: own ? text(own.id) : null, track };
 }
 
-function extractTrackingNumber(raw: string, labels: RegExp[]): string {
-  for (const label of labels) {
-    const match = raw.match(label);
-    if (match?.[1]) return match[1].trim().slice(0, 80);
-  }
-  return "";
-}
-
 /** A placed email: the job, how sure, why — and what the track and the #477 keep read from it. */
 interface EmailProjectPlacement {
   project: ProjectRecord;
@@ -5770,8 +5762,9 @@ async function fileEmailOnProject(
   // Another agency's trade record (#615): filed on that trade's own target, never the plan review's.
   const tradeRecord = ctx.threaded ? null : tradeRecordFiling(db, match.project, message);
   const filing = tradeRecord ? { targetId: tradeRecord.targetId, track: "permit" as TrackKind } : emailTrackTargetId(db, match.project.id, spoken.workflow);
-  const applicationNumber = extractTrackingNumber(message.rawSearchText, [/\b(?:application|app|record)\s*(?:number|#|no\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})/i]);
-  const permitNumber = extractTrackingNumber(message.rawSearchText, [/\bpermit\s*(?:number|#|no\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})/i]);
+  // Only a value sitting right after its own label, with a digit (#480): never a word's tail.
+  const applicationNumber = labelledTrackingNumber(message.rawSearchText, "application");
+  const permitNumber = labelledTrackingNumber(message.rawSearchText, "permit");
   const updated = secondStageInvite ? before : await recordPermitStatusCheck(db, match.project.id, {
     targetId: filing.targetId,
     track: filing.track,
