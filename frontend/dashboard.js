@@ -1827,6 +1827,7 @@ function boardCardHtml(p, userMap) {
       ${boardReviewCountChip(p, attn)}
     </span>
     ${assignee ? `<span class="board-card-assignee" title="${esc(`Assigned to ${assignee.name || "a team member"}`)}"><span class="dot" style="background:${esc(assignee.color)}"></span><span class="board-card-assignee-label">Assigned:</span> ${esc(assignee.name || "—")}</span>` : ""}
+    ${!p.assignedUserId && Object.keys(userMap || {}).length && !p.archivedAt && p.status !== "handoff_ready" ? `<span class="board-card-assignee is-unassigned" title="No one on the team holds this job yet.">No one assigned</span>` : ""}
     ${me && p.assignedUserId !== me ? `<span class="board-card-take" role="button" tabindex="0" data-take-pid="${esc(p.id)}" title="${esc(assignee ? `Take this job over from ${assignee.name || "a colleague"}` : "Assign this job to me")}">Take this job</span>` : ""}
   </button>`;
 }
@@ -1937,7 +1938,20 @@ function renderNeedsMePills() {
   // Say what the counts cover: the whole board, or (if that fetch failed) only this page.
   const scope = `${whole ? `Counts cover the whole board (${total} project${total === 1 ? "" : "s"}), whatever the filters show.` : "Counts cover only the projects on this page."} Each project counts under the pill its chip names; one with a staged draft also counts under Your submit.`;
   wrap.title = scope;
-  wrap.innerHTML = `<button type="button" class="needs-pill${active ? "" : " is-active"}" data-attn-pill="" aria-pressed="${!active}">All</button>${pills.join("")}`;
+  // UNASSIGNED (#434): open jobs nobody holds, for the whole team. Shown once the team has people;
+  // a click narrows the board to them through the assignee filter, a second click shows everyone.
+  const unassignedOn = projectFilterState.userId === "unassigned";
+  const unassigned = (state.users || []).length && state.unassignedOpen != null
+    ? `<button type="button" class="needs-pill needs-pill-unassigned${state.unassignedOpen ? "" : " is-zero"}${unassignedOn ? " is-active" : ""}" id="unassignedPill" aria-pressed="${unassignedOn}" title="Open jobs that no one on the team holds yet. Archived and handed-off jobs are not counted.">${esc(`Unassigned (${state.unassignedOpen})`)}</button>`
+    : "";
+  wrap.innerHTML = `<button type="button" class="needs-pill${active ? "" : " is-active"}" data-attn-pill="" aria-pressed="${!active}">All</button>${pills.join("")}${unassigned}`;
+  const unassignedBtn = $("unassignedPill");
+  if (unassignedBtn) unassignedBtn.addEventListener("click", () => {
+    const next = projectFilterState.userId === "unassigned" ? "" : "unassigned";
+    projectFilterState.userId = next;
+    if ($("projectUserFilter")) $("projectUserFilter").value = next;
+    reloadProjects();
+  });
   wrap.querySelectorAll("[data-attn-pill]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const key = btn.dataset.attnPill || "";
@@ -14162,6 +14176,9 @@ async function fetchProjectPage(append) {
   const data = await api(`/api/projects?${params}`);
   const page = data.projects || [];
   state.projectsTotal = data.total ?? page.length;
+  // Open jobs with no person, for the whole team whatever the filters (#434).
+  state.unassignedOpen = Number.isFinite(data.unassignedOpen) ? data.unassignedOpen : null;
+  if (state.teamWorkload && state.teamWorkload.length) renderTeamWorkload(state.teamWorkload);
   if (append) {
     state.projects = [...state.projects, ...page];
   } else {
@@ -14194,6 +14211,7 @@ function renderProjectUserOptions() {
   const filterSel = $("projectUserFilter");
   const current = filterSel.value;
   filterSel.innerHTML = `<option value="">All assignees</option>` +
+    ((state.users || []).length ? `<option value="unassigned">Unassigned</option>` : "") +
     (state.users || []).map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join("");
   filterSel.value = current;
 
@@ -14451,6 +14469,14 @@ function renderTeamWorkload(workload) {
     if (window.lucide) window.lucide.createIcons();
     return;
   }
+  state.teamWorkload = workload;
+  // Open jobs nobody holds (#434), after the people, so the team's open work adds up.
+  const n = state.unassignedOpen;
+  const unassignedCard = n != null ? `
+      <article class="item ${n > 0 ? "warning" : "info"} team-unassigned">
+        <div class="item-title"><span>Unassigned</span><span class="muted">no one holds these</span></div>
+        <div class="workload-stats"><span><strong>${esc(String(n))}</strong> open</span>${n > 0 ? `<button type="button" class="secondary" id="teamUnassignedShow">Show them on the board</button>` : ""}</div>
+      </article>` : "";
   $("teamWorkload").innerHTML = workload.map((w) => {
     const color = (state.users || []).find((u) => u.id === w.user.id)?.color || "#6366f1";
     return `
@@ -14466,7 +14492,14 @@ function renderTeamWorkload(workload) {
           <span><strong>${w.pendingReviews}</strong> pending review</span>
         </div>
       </article>`;
-  }).join("");
+  }).join("") + unassignedCard;
+  const show = $("teamUnassignedShow");
+  if (show) show.addEventListener("click", () => {
+    projectFilterState.userId = "unassigned";
+    if ($("projectUserFilter")) $("projectUserFilter").value = "unassigned";
+    location.hash = "#/dashboard";
+    reloadProjects();
+  });
 }
 
 // ----- Users modal -----

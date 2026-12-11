@@ -165,6 +165,7 @@ import { parseCorrectionProposals, attachJurisdictionProposals } from "./correct
 import type { AppDb } from "./db";
 import { carriesRecordNumber, isDistinctiveNumber, isOfficeStreetLine, labelledRecordNumbers, labelledTrackingNumber, mayKeepNumbersFrom, readStreetLine, senderTrack, streetLinesIn } from "./emailMatch";
 import { DEFAULT_ORG_ID } from "./db";
+import { OPEN_JOB_SQL, UNASSIGNED_FILTER } from "./openJob";
 import { memoRead, withReadMemo } from "./readMemo";
 import { HttpError } from "./httpError";
 import { buildHistoricalFailureReport } from "./historicalFailures";
@@ -1760,7 +1761,7 @@ export function getProjectList(
      *  single-operator default tenant, which is what every pre-tenancy row is. */
     orgId?: string | null;
   } = {},
-): { projects: ProjectListItem[]; total: number } {
+): { projects: ProjectListItem[]; total: number; unassignedOpen: number } {
   const limit = Math.min(options.limit ?? 200, 500);
   const offset = options.offset ?? 0;
 
@@ -1781,7 +1782,10 @@ export function getProjectList(
     filterParams.push(q, q, q, q);
   }
   if (options.status) { conditions.push("p.status = ?"); filterParams.push(options.status); }
-  if (options.userId) { conditions.push("p.assigned_user_id = ?"); filterParams.push(options.userId); }
+  // "unassigned" (#434) is the jobs with no person; any other value is a person's id (the route
+  // refuses one that names nobody in this org, so an empty list never stands in for "no such filter").
+  if (options.userId === UNASSIGNED_FILTER) conditions.push("COALESCE(p.assigned_user_id, '') = ''");
+  else if (options.userId) { conditions.push("p.assigned_user_id = ?"); filterParams.push(options.userId); }
   if (options.clientId) { conditions.push("p.client_id = ?"); filterParams.push(options.clientId); }
 
   const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
@@ -1869,7 +1873,14 @@ export function getProjectList(
     };
   });
 
-  return { projects, total };
+  // OPEN WORK WITH NO PERSON (#434), for the whole tenant whatever the filters: the board's and the
+  // Team panel's "Unassigned: N". Same open-job rule as each person's workload (OPEN_JOB_SQL), so the
+  // people's open counts plus this one add up to the open jobs.
+  const unassignedOpen = Number(db.get<Row>(
+    `SELECT COUNT(*) as cnt FROM projects p WHERE COALESCE(p.assigned_user_id, '') = '' AND ${OPEN_JOB_SQL("p")}${scopeOrgId ? " AND p.org_id = ?" : ""}`,
+    scopeOrgId ? [scopeOrgId] : [],
+  )?.cnt ?? 0);
+  return { projects, total, unassignedOpen };
 }
 
 export function getProjectDetail(db: AppDb, projectId: string): ProjectDetail {
