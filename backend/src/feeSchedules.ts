@@ -4790,7 +4790,12 @@ const PER_UNIT_MONEY = String.raw`\$\s*([\d,]*\.?\d+)`;
 // A SECOND MULTIPLIER REFUSES (PR #522 re-review): "$30 per kW per year", "per month", "$5 per kW per
 // inverter" name a quantity this reader does not have (a period, an inverter count), so the unit does
 // not match and the label is refused, as main refused it.
-const PER_UNIT_UNIT = String.raw`(kw|kva|kilowatts?|watts?|w)(?![\w-])(?!\s*-?\s*(?:hours?|hrs?|h)\b)(?!\s*(?:\/\s*[a-z]|per\b|each\b|a\s+(?:year|month)\b|annual|yearly|monthly))`;
+// THE SAME MEANING IN OTHER WORDS REFUSES TOO (#532): "$30 per kW for each inverter", "for every
+// module", ", per string" name a count this reader does not have, and priced the rate alone ($240 at
+// 8 kW, the inverter count dropped). A thing that is not counted on the job ("per permit", "of
+// installed capacity") still prices.
+const PER_UNIT_COUNTED = String.raw`(?:inverters?|micro-?inverters?|modules?|panels?|strings?|meters?|units?|arrays?|optimizers?|batter(?:y|ies)|years?|months?)`;
+const PER_UNIT_UNIT = String.raw`(kw|kva|kilowatts?|watts?|w)(?![\w-])(?!\s*-?\s*(?:hours?|hrs?|h)\b)(?!\s*(?:\/\s*[a-z]|per\b|each\b|a\s+(?:year|month)\b|annual|yearly|monthly))(?!\s*,?\s*(?:per|for\s+(?:each|every)|each|every|a|an)\s+(?:additional\s+|add'?l\s+)?${PER_UNIT_COUNTED}\b)`;
 const PER_UNIT_RATE = String.raw`(?:\/|per|for\s+each|each)\s*(?:(?:additional|add'?l)\s+)?(?:(?:installed|rated|dc|ac)\s+)?${PER_UNIT_UNIT}`;
 const KW_BASE_PLUS_RATE = new RegExp(String.raw`${PER_UNIT_MONEY}\s*(?:for\s+(?:the\s+)?first\s+([\d.]+)\s*(kw|kva)(?![\w-])\s*,?\s*)?(?:\+|plus)\s*${PER_UNIT_MONEY}\s*${PER_UNIT_RATE}`, "i");
 const KW_RATE_ONLY = new RegExp(String.raw`${PER_UNIT_MONEY}\s*${PER_UNIT_RATE}`, "i");
