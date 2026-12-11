@@ -4,7 +4,7 @@ import { looksLikeEmail } from "../../shared/src/emailAddress";
 import { evaluateDesignCodeFindings, mountKindForProject, isMlpeDesignForProject, SPEC_SHEET_SOURCE } from "./codeReviewRules";
 import { pvWorksheetFindings, serviceRatingConsistencyFindings, type PvWorksheetGateInput } from "./pvWorksheetGate";
 import { extractRoofPlanDimensions, type DesignTextSource } from "./designCriteria";
-import { findAhjProcessProfile } from "./processProfiles";
+import { findAhjProcessProfile, nearAhjProcessProfiles } from "./processProfiles";
 import { findApplicationProfile } from "./applicationDocs";
 import { permitProcessFor } from "./permitProcess";
 import { evidenceForTopic, evidenceLines, fieldValue, requirementsForTopic, type EvidenceTopic, type ProjectEvidence } from "./projectEvidence";
@@ -364,7 +364,7 @@ export function buildReviewerReport(
       ? lookedMessage(looked)
       : statewide
         ? `The packet used the ${statewide.label} (${statewide.permits}); verify any local application, stamp or signature requirement.`
-        : "Use generic AHJ docs and verify local application/stamp/signature requirements manually before submittal."} ${codeRecord}`,
+        : "Use generic AHJ docs and verify local application/stamp/signature requirements manually before submittal."}${didYouMean(project)} ${codeRecord}`,
     true,
     {
       cityFeedback: "The project jurisdiction/process requirements could not be matched to the seeded AHJ profile table. Provide confirmation of the AHJ, portal path, required applications, signature/stamp requirements, and utility sequencing before submission.",
@@ -417,6 +417,15 @@ const FINAL_SUBMIT_REQUIREMENTS = [
  *  repository's chokepoint (buildReviewerReportFor) answers with it before reading anything else. */
 export function noPlanSetReviewerReport(project: ProjectRecord): ReviewerReport {
   return notReviewedReport(project.id, findAhjProcessProfile(project));
+}
+
+/** A profile whose name only contains this AHJ's, or sits inside it ("Exampleton" for "North
+ *  Exampleton"), is a DIFFERENT agency: named here as a question for a person, never applied (#490). */
+function didYouMean(project: ProjectRecord): string {
+  let near: Array<{ ahj: string; state: string }> = [];
+  try { near = nearAhjProcessProfiles(project).slice(0, 3); } catch { near = []; }
+  if (!near.length) return "";
+  return ` A similarly named agency has a profile on file (${near.map((n) => `${n.ahj}, ${n.state}`).join("; ")}); it is a different agency and was not applied — if it is this job's agency, correct the project's AHJ.`;
 }
 
 function notReviewedReport(projectId: string, profile: AhjProcessProfile | null): ReviewerReport {

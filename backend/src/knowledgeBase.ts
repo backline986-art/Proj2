@@ -30,7 +30,7 @@ import { FALLBACK_PROFILE_IDS, findApplicationProfile } from "./applicationDocs"
 import { citedFilingMethodFor, classifyChannelWords, getPermitProcessLookup, isStatewidePortalUrl, permitProcessKey, savePermitProcessLookup, UNCITED_FILING_METHOD } from "./permitProcess";
 import { usStateCode } from "./permitPath";
 import { enrichMboxLearningWithLlm, stripUrlsFromModelMemory } from "./llm";
-import { allAhjProcessProfiles, findAhjProcessProfile } from "./processProfiles";
+import { allAhjProcessProfiles, findAhjProcessProfile, jurisdictionNameRelation } from "./processProfiles";
 import { hasMpuScope } from "./serviceScope";
 import { nowIso } from "./time";
 import { logger } from "./logger";
@@ -3706,6 +3706,10 @@ function findKnowledgeByName(
       : kind === "utility" && provablyDifferentUtility(state, wanted, profile.utility)
         ? 0
         : knowledgeNameMatchScore(wanted, kind === "utility" ? profile.utility : profile.ahj);
+    // An agency whose name only CONTAINS another's ("North Exampleton" / "Exampleton"), or names the
+    // same place as another kind ("Exampleton County" / "City of Exampleton"), is a different
+    // government: its row is never this AHJ's (#490). Acronyms and operator short names still score.
+    if (score && kind === "ahj" && jurisdictionNameRelation(wanted, profile.ahj) === "contained") score = 0;
     if (!score) continue;
     if (rowState !== "unknown" && rowState === stateNorm) score += 6; // prefer state-pinned rows
     if (isVerifiedKnowledge(profile)) score += 4; // human-verified beats seeded on ties
