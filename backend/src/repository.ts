@@ -13262,6 +13262,9 @@ function filesFromProject(payload: ParserPayload): string[] {
     .slice(0, 20);
 }
 
+/** The statuses an answer (humanVerify) or a close (QC, intake, corrections) writes on a review item (#438). */
+const REVIEW_ANSWERED_STATUSES = new Set(["approved", "edited", "rejected", "resolved"]);
+
 export function humanVerify(
   db: AppDb,
   projectId: string,
@@ -13278,6 +13281,33 @@ export function humanVerify(
   const value =
     input.fieldValue?.trim() ||
     (input.action === "approve" ? text(item.llm_suggested_value) || text(item.parser_value) : text(item.parser_value));
+  const answeredValue = input.action === "reject" ? "" : value;
+  const person = text(input.verifiedBy).trim();
+  // AN ITEM THAT IS NO LONGER PENDING WAS ALREADY ANSWERED (#438). Two people with the same item open
+  // both got "saved" and the later answer silently replaced the first. Now: the same answer again (a
+  // double click, a retry) changes nothing and succeeds; the same NAMED person may change their own
+  // answer; anything else is a 409 that carries the answer on file and writes nothing. The check and
+  // the write below run in one synchronous call, so a second request cannot land between them.
+  // Background QC re-opening an item sets it back to pending, which this never refuses; only the
+  // statuses an answer or a close writes count as answered.
+  if (REVIEW_ANSWERED_STATUSES.has(text(item.status))) {
+    const priorStatus = text(item.status);
+    const priorBy = text(item.answered_by).trim();
+    const priorValue = text(item.answered_value);
+    const sameAnswer = priorStatus === status && priorValue === answeredValue;
+    const ownAnswer = !!person && priorBy === person && isNamedPersonWrite({ human_verified: 1, changed_by: person });
+    if (sameAnswer && !ownAnswer) return getProjectDetail(db, projectId);
+    if (!ownAnswer) {
+      const answer = { status: priorStatus, value: priorValue, by: priorBy };
+      // Rows answered before #438, or closed by QC and intake, carry no name or value: said plainly.
+      const said = !priorBy ? "It was closed earlier."
+        : priorStatus === "rejected" ? `${priorBy} dismissed it.`
+        : priorValue ? `${priorBy} answered "${priorValue}".` : `${priorBy} closed it.`;
+      throw new HttpError(409,
+        `Not saved: this item was already answered. ${said} Reload the project to see it, and edit the field there if it needs changing.`,
+        { reviewConflict: true, answer });
+    }
+  }
   // A WITHHELD READING'S OWN ITEM (#413) IS ANSWERED THROUGH THE ORDINARY EDIT DOOR. Its field can be
   // any parser key (a city, a conductor size, the micro's model), and applyVerifiedField keeps only
   // ten columns in step with the snapshot; updateProject re-derives every column, records the change
@@ -13293,7 +13323,6 @@ export function humanVerify(
   // The value is written FIRST, so a write that fails leaves the card open (never closed on a field
   // that is still blank). Its QC run closes the card as answered; the person's verdict follows below.
   if (withheldItem) {
-    const person = text(input.verifiedBy).trim();
     updateProject(db, projectId, { [withheldAnswerKey(oldPayload, fieldName)]: value } as ParserPayload, {
       // Only a NAMED person's answer is a person's (fieldHistory, #421); an unnamed click is recorded by its source.
       ...(isNamedPersonWrite({ human_verified: 1, changed_by: person }) ? { editedBy: person } : {}),
@@ -13302,9 +13331,11 @@ export function humanVerify(
   }
 
   db.transaction(() => {
-    db.run("UPDATE human_review_items SET status = ?, notes = ?, updated_at = ? WHERE id = ?", [
+    db.run("UPDATE human_review_items SET status = ?, notes = ?, answered_by = ?, answered_value = ?, updated_at = ? WHERE id = ?", [
       status,
       input.notes || text(item.notes),
+      person,
+      answeredValue,
       nowIso(),
       input.reviewItemId,
     ]);

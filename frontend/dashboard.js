@@ -11334,10 +11334,21 @@ async function updateReview(reviewItemId, action, explicitValue) {
     action,
     fieldValue: value,
   };
-  state.detail = await api(`/api/projects/${state.selectedProjectId}/human-verify`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+  try {
+    state.detail = await api(`/api/projects/${state.selectedProjectId}/human-verify`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    // SOMEONE ELSE ANSWERED THIS ITEM FIRST (#438): nothing was changed. Say who and what, and show
+    // the project as it stands now, instead of a raw error over a card that is already closed.
+    if (!(err && err.details && err.details.reviewConflict)) throw err;
+    showMessage(err.message, "warning");
+    state.detail = await api(`/api/projects/${state.selectedProjectId}`);
+    renderDetail();
+    Object.entries(savedInputs).forEach(([id, val]) => { const el = $(id); if (el) el.value = val; });
+    return;
+  }
   state.reviewerReport = null;
   await loadPmPackets();
   await loadLiveReadiness();
