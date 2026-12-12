@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import { performance } from "node:perf_hooks";
-import type { AcroFieldForMapping, AgentRunInput, AgentRunResult, AgentToolResult, AhjFieldMapResult, AhjFormUrlResult, AhjOverlayMapResult, AhjResearchResult, CorrectionBucket, InverterSpecLookup, LLMProvider, MboxExtractedLearningRecord, ParserLlmExtraction, PortalFieldPlan, PortalFieldPlanInput, PortalFillVerification, PortalFillVerifyInput, PortalFillVisionVerifyInput, ProjectRecord, UtilityResearchResult, AiPlanReviewResult, ReviewWorkType, JurisdictionCodeProfile, JurisdictionCodeResearchResult, JurisdictionCodeResearchInput, DesignCriteriaResearchResult, ParserExtractedField, ParserFieldEvidence, ParserExtractionConflict, ParserExtractionUncertainty, ParserExtractionResolution, PlanPageIndex, CodeEdition, CodeFamily, CodeFamilyAdoptionModel, JurisdictionAdoptionModel, UpcomingCodeEdition, WebLookupResult } from "../../shared/src/types";
+import type { AcroFieldForMapping, AgentRunInput, AgentRunResult, AgentToolResult, AhjFieldMapResult, AhjFormUrlResult, AhjOverlayMapResult, AhjResearchResult, CorrectionBucket, IntakeLookKind, InverterSpecLookup, LLMProvider, MboxExtractedLearningRecord, ParserLlmExtraction, PortalFieldPlan, PortalFieldPlanInput, PortalFillVerification, PortalFillVerifyInput, PortalFillVisionVerifyInput, ProjectRecord, UtilityResearchResult, AiPlanReviewResult, ReviewWorkType, JurisdictionCodeProfile, JurisdictionCodeResearchResult, JurisdictionCodeResearchInput, DesignCriteriaResearchResult, ParserExtractedField, ParserFieldEvidence, ParserExtractionConflict, ParserExtractionUncertainty, ParserExtractionResolution, PlanPageIndex, CodeEdition, CodeFamily, CodeFamilyAdoptionModel, JurisdictionAdoptionModel, UpcomingCodeEdition, WebLookupResult } from "../../shared/src/types";
 import { RECIPE_FIELD_DESCRIPTIONS } from "./portalRecipes";
 import { RESEARCH_PORTAL_UNCONFIRMED_NOTE } from "./researchedPortalUrl";
 import { documentNameQueries, scopeResultsToState, stateScopeOf, stateScopedFormQueries } from "./formSearchScope";
@@ -400,6 +400,31 @@ export function imageKindsFromResponse(raw: string, imageCount: number): Array<{
     const shows = String(entry.shows ?? "");
     if (!Number.isInteger(index) || index < 1 || index > imageCount || out.some((o) => o.index === index)) continue;
     if (shows !== "utility_bill" && shows !== "meter_photo" && shows !== "neither") continue;
+    out.push({ index, shows });
+  }
+  return out.sort((a, b) => a.index - b.index);
+}
+
+/**
+ * WHAT THE DROP DOOR'S CONTENT LOOK SAID EACH FILE IS ("kinds", #412), and NOTHING ELSE of its
+ * answer. Each entry is parsed on its own and only its index and its kind are taken: an index
+ * outside the files sent, a repeated index or a word that is not one of the four kinds is dropped,
+ * and so is every other key or sentence the answer carries (rule 2: if the model quoted a number
+ * off a bill despite being told not to, it stops here; it is never stored and never logged).
+ * 1-based indexes in the order the files were sent. A file with no entry was NOT answered: the
+ * caller treats it as not checked, never as "none of these".
+ */
+export function intakeLookKindsFromResponse(raw: string, fileCount: number): Array<{ index: number; shows: IntakeLookKind }> {
+  const block = /"kinds"\s*:\s*\[([^\]]*)\]/.exec(String(raw ?? ""));
+  if (!block) return [];
+  const out: Array<{ index: number; shows: IntakeLookKind }> = [];
+  for (const m of block[1].matchAll(/\{[^{}]*\}/g)) {
+    let entry: { index?: unknown; shows?: unknown };
+    try { entry = JSON.parse(m[0]) as { index?: unknown; shows?: unknown }; } catch { continue; }
+    const index = Number(entry.index);
+    const shows = String(entry.shows ?? "");
+    if (!Number.isInteger(index) || index < 1 || index > fileCount || out.some((o) => o.index === index)) continue;
+    if (shows !== "utility_bill" && shows !== "meter_photo" && shows !== "structural_letter" && shows !== "none") continue;
     out.push({ index, shows });
   }
   return out.sort((a, b) => a.index - b.index);
@@ -2619,6 +2644,44 @@ Return ONLY JSON, no prose: {"pages":[{"page":<n>,"rotate":<the D of the upright
     const text = await this.askLong("classifyPlanPages[orient]", system, user, 4000, undefined, images);
     const parsed = this.parseJson<{ pages?: unknown }>(text, {});
     return Array.isArray(parsed.pages) ? (parsed.pages as Array<{ page: number; rotate: number }>) : [];
+  }
+
+  /**
+   * THE DROP DOOR'S ONE CONTENT LOOK (#412, owner ruling 2026-12-02: "Yes, look inside"). A file
+   * its name does not type (a camera-named photo, a scan with no text layer) is shown ONCE, small,
+   * and the answer is one of four words per file: a utility bill, the meter's face, a sealed
+   * letter, or none of these. Before this, such a file was opened by nothing and intake said "bill
+   * missing" over a bill that was on the project.
+   *
+   * RULE 2. This is a look at the customer's own documents AT INTAKE, and it reads no value: the
+   * prompt forbids transcribing anything, the request carries no file name and no document text
+   * (images and "FILE n:" only), and the answer is parsed to the four kinds and nothing else
+   * (intakeLookKindsFromResponse): any other text in it is dropped unread, never stored, never
+   * logged (recordLlmCall keeps tokens, stop reason and latency only). It is NOT the exempt intake
+   * read (modelPayloadScan INTAKE_READ_TASKS): it has no text for the scan to exempt.
+   * Its own route (modelRouting typeIntakeDocuments, effort low): a four-way label, as the page index is.
+   */
+  async typeIntakeDocuments(input: {
+    images: Array<{ base64: string; mimeType: "image/png" | "image/jpeg" | "image/webp" }>;
+  }): Promise<Array<{ index: number; shows: IntakeLookKind }>> {
+    if (!input.images.length) return [];
+    const system = `You sort the files a solar installer dropped for ONE residential job. Each image is one file: a phone photo, a screenshot, or the first page of a scanned PDF. For EACH image say which ONE of these it is:
+
+  utility_bill       a page of the customer's electric utility bill or statement (account summary, charges, usage history)
+  meter_photo        a photograph of the electric utility METER itself: its face, dial, display or nameplate
+  structural_letter  a page of an engineer's letter or structural calculation for the job (letterhead or calculation text, usually with an engineer's seal or signature)
+  none               anything else: a roof, an attic, rafters, a house, a yard, an electrical panel or its inside, a breaker or its label, other equipment, a map or aerial screenshot, a drawing sheet or plan-set page, a permit, a contract, a datasheet, a blank or unreadable image
+
+An electrical panel, a breaker box or a disconnect is NOT the meter: it is none. A drawing sheet with an engineer's stamp is NOT a letter: it is none. When you are not sure, answer none.
+
+Do NOT read out, transcribe or repeat any number, name or address from the images. Answer with the kinds only.
+
+Return ONLY JSON of this shape, no prose, one entry per image in the order shown:
+{"kinds":[{"index":<1 for the first image, 2 for the second, ...>,"shows":"utility_bill|meter_photo|structural_letter|none"}]}`;
+    const user = `The ${input.images.length} image(s) above are files 1 to ${input.images.length} of one job, in order, each labelled with its number. Return the JSON.`;
+    const images = input.images.map((img, i) => ({ label: `FILE ${i + 1}:`, base64: img.base64, mimeType: img.mimeType }));
+    const text = await this.askLong("typeIntakeDocuments", system, user, 3000, undefined, images);
+    return intakeLookKindsFromResponse(text, input.images.length);
   }
 
   // Shared parser for both text and vision extraction results — captures

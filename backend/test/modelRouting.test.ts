@@ -106,6 +106,8 @@ const EFFORT_BEFORE_ROUTING: Record<string, string | undefined> = {
   extractFields: undefined, extractProjectFields: "high", extractProjectFieldsFromImages: "high", classifyCorrection: undefined,
   // classifyPlanPages did not exist before routing: it was BORN on the table at low (scannedPlanSet page index, 2026-09-27).
   classifyPlanPages: "low",
+  // typeIntakeDocuments was born on the table at low too (#412, the drop door's content look).
+  typeIntakeDocuments: "low",
   draftResponse: undefined, visionExtract: "high", reviewPlanSetGeneral: "high", synthesizeKnowledge: undefined,
   researchAhjRequirements: undefined, "researchAhjRequirements.fallback": "high", researchUtilityRequirements: undefined,
   "researchUtilityRequirements.fallback": "high", researchDesignCriteria: undefined, researchJurisdictionCodes: undefined,
