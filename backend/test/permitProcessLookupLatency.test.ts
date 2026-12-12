@@ -274,7 +274,13 @@ await check("(j1) the permit_process_lookup job queues the permit-track fee rese
   const original = proto.webLookup;
   proto.webLookup = async (i: Ask) => {
     if (i.label.endsWith(".process")) return { ...grounded(ownProcessAnswer()), resultUrls: [OWN] };
-    if (i.label.endsWith(".documentsFees")) { await sleep(50); feeJobsWhileDocsRan = feeJobs().length; }
+    // The early research is queued asynchronously (its own imports), so a slow runner needs more than
+    // a fixed 50 ms (#708). Wait for it, up to 3 s, while documents/fees is still unanswered: research
+    // queued only on landing still reads 0 here.
+    if (i.label.endsWith(".documentsFees")) {
+      for (let w = 0; w < 60 && !feeJobs().length; w++) await sleep(50);
+      feeJobsWhileDocsRan = feeJobs().length;
+    }
     return { ...empty, resultUrls: [OWN] };
   };
   try {

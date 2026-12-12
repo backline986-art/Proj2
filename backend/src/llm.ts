@@ -1252,10 +1252,13 @@ export function weakDesignSourceReason(sourceUrl: string, sourceKind?: unknown):
 
 /** The quote conditions the value on the site (elevation, a lookup tool): not the jurisdiction's one value. */
 const SITE_CONDITIONAL = /\bsite[-\s]specific\b|\b(?:below|above|under|over)\s+\d[\d,]*\s*(?:ft|feet|')|\belevations?\b/i;
-/** WORDS THAT BAND A VALUE (#333): the site conditions above, and the words a zone / area / altitude
- *  band is printed with ("Zone B", "Mountain areas", "Altitude 4,000 - 6,000 ft", "4,001 ft and
- *  higher", "up to 4,000 ft", "> 4,000 ft"). One vocabulary for the quote and the page. */
-const BAND_WORDS = new RegExp(`${SITE_CONDITIONAL.source}|\\b(?:zones?|areas?|regions?|altitudes?)\\b|\\band\\s+(?:higher|lower|above|below|over|under|up)\\b|\\bup\\s+to\\b|[<>≤≥]`, "i");
+/** WORDS THAT BAND A VALUE (#333, #394): the site conditions above, and the words a zone / area /
+ *  altitude band is printed with ("Zone B", "Mountain areas", "Altitude 4,000 - 6,000 ft", "4,001 ft
+ *  and higher", "4,000 ft or more", "up to 4,000 ft", "> 4,000 ft"). One vocabulary for the quote and
+ *  the page. Fail-closed: "30 inches or more" reads as a band too, and the value stays site-specific
+ *  rather than landing official. "Mountain" alone is not a band word: it names agencies (Mountain
+ *  View, Pine Mountain); "Mountain areas" / "Mountain zone" are caught by "areas" / "zone". */
+const BAND_WORDS = new RegExp(`${SITE_CONDITIONAL.source}|\\b(?:zones?|areas?|regions?|altitudes?)\\b|\\band\\s+(?:higher|lower|above|below|over|under|up)\\b|\\bor\\s+(?:more|less|higher|lower|greater|above|below|over|under)\\b|\\bup\\s+to\\b|[<>≤≥]`, "i");
 
 /** A line that runs on into the next one: it ends on a word that needs more ("for", "above", a
  *  comma), or the next line starts mid-sentence (lower case, a parenthesis). A PDF's text extraction
@@ -1372,6 +1375,21 @@ function clauseOf(q: string, at: number, end: number): string {
   return st.text.slice(Math.max(head.lastIndexOf(";"), head.lastIndexOf("|")) + 1, end - st.at) + tail;
 }
 
+/**
+ * ONE VALUE PER CLAUSE (#394), the quote path's half of the page path's "one number after the
+ * label" rule. inRangeOrList already refuses a value joined to another by "," "/" "-" "to" "or"; a
+ * second BARE number set off only by a tab or spaces ("Ground snow load: 25 psf<TAB>40", "25 psf 40",
+ * "25 psf\t40 psf") is another value for the same quantity too. Feet then inches ("2 ft 6 in") is one
+ * measure; a converted unit in brackets ("103 [51]", "30 inches (762 mm)") and a reference after a
+ * word ("25 psf per ASCE 7-22") are not set off by whitespace alone and pass.
+ */
+const BARE_SECOND_VALUE = /^[ \t]*(?:[A-Za-z"'°]+\.?)?[ \t]+\d/;
+const FEET_THEN_INCHES = /^[ \t]*(?:ft|feet|foot|')\.?[ \t]+\d[\d.]*[ \t]*(?:in(?:ch(?:es)?)?\b|")/i;
+function secondValueAfter(q: string, end: number): boolean {
+  const after = q.slice(end, end + 32);
+  return BARE_SECOND_VALUE.test(after) && !FEET_THEN_INCHES.test(after);
+}
+
 /** A page's own line that binds a number: "<label> = <number> <unit>" or "<label>: <number> <unit>",
  *  the label starting the line. */
 const BINDING_LINE = /^([A-Za-z][^=:\n]{1,80}?)\s*[=:]\s*(\d[\d,]*(?:\.\d+)?)\s*[A-Za-z"'°]/;
@@ -1444,6 +1462,9 @@ function checkNumberInQuote(key: string, criterion: LookupValue["criterion"], qu
     else if (classes.includes("roof")) why = "the value is labelled roof snow, not ground snow";
     else why = "quote does not bind the value to ground snow";
   }
+  // A bound value with a bare second number after it (#394): checked last, so a value that does not
+  // bind keeps its "does not bind" reason and the page path may still find its own line.
+  if (!why && usable.every((h) => secondValueAfter(q, h.end))) { why = "value sits in a range or list"; qualifier = undefined; }
   return { why, ...(qualifier ? { qualifier } : {}) };
 }
 
@@ -2281,7 +2302,7 @@ VALUE TYPES: almost every field is a scalar. The few documented as structured (n
 
 Use EXACTLY these fieldId keys when you find a value (omit a key entirely if absent):
 IDENTITY / SITE
-- owner: full homeowner name(s) (e.g. "Abigail Boileau & Thomas Boileau")
+- owner: full homeowner name(s) (e.g. "Jane Example & John Example")
 - street, city, state (2-letter), zip: service address parts
 - ahj: Authority Having Jurisdiction (permitting city/county), e.g. "City of Newberg"
 - utility: the electric utility as the documents name it, in its common short form (e.g. "Eversource", "Oncor", "SRP", "APS", "Duke Energy", "PGE", "Pacific Power"). Any US utility; do not force it into another utility's naming.

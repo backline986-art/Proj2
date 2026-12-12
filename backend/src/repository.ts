@@ -163,8 +163,9 @@ import { rejectionReasonById, sideForTrack, suggestRejectionReason } from "./rej
 import { extractCorrectionFromPage } from "./correctionExtract";
 import { parseCorrectionProposals, attachJurisdictionProposals } from "./correctionAgent";
 import type { AppDb } from "./db";
-import { carriesRecordNumber, isDistinctiveNumber, isOfficeStreetLine, labelledRecordNumbers, mayKeepNumbersFrom, readStreetLine, senderTrack, streetLinesIn } from "./emailMatch";
+import { carriesRecordNumber, isDistinctiveNumber, isOfficeStreetLine, labelledRecordNumbers, labelledTrackingNumber, mayKeepNumbersFrom, readStreetLine, senderTrack, streetLinesIn } from "./emailMatch";
 import { DEFAULT_ORG_ID } from "./db";
+import { OPEN_JOB_SQL, UNASSIGNED_FILTER } from "./openJob";
 import { memoRead, withReadMemo } from "./readMemo";
 import { HttpError } from "./httpError";
 import { buildHistoricalFailureReport } from "./historicalFailures";
@@ -187,7 +188,9 @@ import {
   importMboxKnowledge,
   importMboxKnowledgeFromFile,
   type MboxImportOptions,
+  asUnsortedJobNotice,
   classifyMboxMessages,
+  mboxIsAccountHousekeeping,
   knowledgePortalHosts,
   emailAsksForInformation,
   emailOwesOrWarns,
@@ -195,6 +198,8 @@ import {
   redactEmailText,
   isVerifiedKnowledge,
   type ClassifiedMboxMessage,
+  utilityNoticeRecordOf,
+  tradeOnlyRecordOf,
 } from "./knowledgeBase";
 import { canonicalAliasForVerifiedField, canonicalizeSnapshot, compactAlnum, divergedAliases, existingSystemFromSnapshot, fieldAliases, mergeEditOverSnapshot, MICRO_SUPERSEDED_KEY, normalizeProject, recordMicroSupersession, normalizeTokens, TRACK_ISSUER_SNAPSHOT_KEYS, withTrackIssuers } from "./normalize";
 import {
@@ -431,7 +436,7 @@ export function reviewerReportHistory(db: AppDb, projectId: string, limit = 50):
 //
 // The vision rules are unchanged (reviewerVision.applyVerdict): it only relaxes, only on a
 // high/medium-confidence "present" verdict, never a measured finding, and the finding stays visible
-// as a callout. Rule 1 is untouched: this decides which reviewer findings are blockers, before a named
+// (as a pass carrying the verdict when it cites its page, #516; else as a callout). Rule 1 is untouched: this decides which reviewer findings are blockers, before a named
 // person approves a run.
 //
 // buildReviewerReportFor stays exported for two readers only: the full vision pass, which must start
@@ -1756,7 +1761,7 @@ export function getProjectList(
      *  single-operator default tenant, which is what every pre-tenancy row is. */
     orgId?: string | null;
   } = {},
-): { projects: ProjectListItem[]; total: number } {
+): { projects: ProjectListItem[]; total: number; unassignedOpen: number } {
   const limit = Math.min(options.limit ?? 200, 500);
   const offset = options.offset ?? 0;
 
@@ -1777,7 +1782,10 @@ export function getProjectList(
     filterParams.push(q, q, q, q);
   }
   if (options.status) { conditions.push("p.status = ?"); filterParams.push(options.status); }
-  if (options.userId) { conditions.push("p.assigned_user_id = ?"); filterParams.push(options.userId); }
+  // "unassigned" (#434) is the jobs with no person; any other value is a person's id (the route
+  // refuses one that names nobody in this org, so an empty list never stands in for "no such filter").
+  if (options.userId === UNASSIGNED_FILTER) conditions.push("COALESCE(p.assigned_user_id, '') = ''");
+  else if (options.userId) { conditions.push("p.assigned_user_id = ?"); filterParams.push(options.userId); }
   if (options.clientId) { conditions.push("p.client_id = ?"); filterParams.push(options.clientId); }
 
   const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
@@ -1865,7 +1873,14 @@ export function getProjectList(
     };
   });
 
-  return { projects, total };
+  // OPEN WORK WITH NO PERSON (#434), for the whole tenant whatever the filters: the board's and the
+  // Team panel's "Unassigned: N". Same open-job rule as each person's workload (OPEN_JOB_SQL), so the
+  // people's open counts plus this one add up to the open jobs.
+  const unassignedOpen = Number(db.get<Row>(
+    `SELECT COUNT(*) as cnt FROM projects p WHERE COALESCE(p.assigned_user_id, '') = '' AND ${OPEN_JOB_SQL("p")}${scopeOrgId ? " AND p.org_id = ?" : ""}`,
+    scopeOrgId ? [scopeOrgId] : [],
+  )?.cnt ?? 0);
+  return { projects, total, unassignedOpen };
 }
 
 export function getProjectDetail(db: AppDb, projectId: string): ProjectDetail {
@@ -5346,14 +5361,6 @@ export function emailTrackTargetId(db: AppDb, projectId: string, workflow: strin
   return { targetId: own ? text(own.id) : null, track };
 }
 
-function extractTrackingNumber(raw: string, labels: RegExp[]): string {
-  for (const label of labels) {
-    const match = raw.match(label);
-    if (match?.[1]) return match[1].trim().slice(0, 80);
-  }
-  return "";
-}
-
 /** A placed email: the job, how sure, why — and what the track and the #477 keep read from it. */
 interface EmailProjectPlacement {
   project: ProjectRecord;
@@ -5363,6 +5370,9 @@ interface EmailProjectPlacement {
   numberTrack: TrackKind | null;
   /** The job's street line plus a second detail, and no tie (#477: only then is a number kept). */
   solid: boolean;
+  /** Placed by something only this job holds (#473): its record number, street line, account or
+   *  meter, or the thread of our filing email. Not by owner, agency, utility and city alone. */
+  identifier: boolean;
 }
 
 /** The bar a placement must reach. A street line alone (55) reaches it; so does a distinctive record
@@ -5484,7 +5494,7 @@ function matchProjectForEmail(
       score,
       street: street.hit,
       strongNumber: distinctive,
-      placement: { project, confidence: Math.min(0.99, score / 100), reason: reasons.join(", "), numberTrack: number?.track ?? null, solid },
+      placement: { project, confidence: Math.min(0.99, score / 100), reason: reasons.join(", "), numberTrack: number?.track ?? null, solid, identifier: street.hit || Boolean(number) || account || meter },
     });
   }
 
@@ -5502,6 +5512,20 @@ function matchProjectForEmail(
     return null;
   }
   return winner.placement;
+}
+
+/**
+ * IS MAIL THE WORDS CALLED "NOT RELEVANT" JOB MAIL ANYWAY (#473)? Yes when it is a reply to our filing
+ * email, when the scoped match places it by something only a job holds (identifier), when two jobs
+ * tie on the record number or street line it names, or when its sender is a known notice sender.
+ * A homeowner's name with the city, agency or utility is not enough: a newsletter can carry those.
+ */
+function mayBeJobMail(db: AppDb, message: ClassifiedMboxMessage, scope: { orgId: string; clientId?: string }, replyToOurFiling: boolean): boolean {
+  if (message.knownSender || replyToOurFiling) return true;
+  const tie: { candidates: ProjectRecord[] } = { candidates: [] };
+  const placed = matchProjectForEmail(db, message, scope, tie);
+  if (placed) return placed.identifier;
+  return tie.candidates.length > 1 && (labelledRecordNumbers(message.rawSearchText).length > 0 || streetLinesIn(message.rawSearchText).length > 0);
 }
 
 /** The job's active filings' portal hosts with their tracks — the sender reading's data (#478). */
@@ -5664,6 +5688,67 @@ export function emailStatusText(message: ClassifiedMboxMessage): string {
 }
 
 /**
+ * THE UTILITY'S OWN NOTICE, AS READ (#504). When the email is filed on the utility's track and its
+ * sender speaks for the job's utility (emailMatch.senderTrack: the host of the job's NEM filing, a
+ * utility platform, the utility's own domain or name), its stage comes from the SUBJECT alone
+ * (knowledgeBase.utilityNoticeRecordOf): the body restates the process and reads as an approval
+ * whatever the stage. The returned message is the one the reading, the match row and the fee flag
+ * take; its text is the subject only, so no restated "permission to operate" is ever read.
+ * Anything else comes back unchanged.
+ */
+export function utilityNoticeAsRead(db: AppDb, project: ProjectRecord, message: ClassifiedMboxMessage, workflow: string): ClassifiedMboxMessage {
+  if (workflow !== "nem") return message;
+  if (senderTrack(message.from, project, emailFilingHosts(db, project.id)) !== "nem") return message;
+  const stage = utilityNoticeRecordOf(message.subject, message.record);
+  const subject = String(message.subject || "");
+  return {
+    ...message,
+    record: { ...message.record, type: stage.type, statusLabel: stage.statusLabel, workflow: "nem" },
+    redactedText: `Subject: ${redactEmailSubject(message)}`,
+    newestText: subject,
+    rawSearchText: subject,
+  };
+}
+
+/**
+ * ANOTHER AGENCY'S TRADE RECORD IS NOT THE JOB'S PLAN APPROVAL (#615). Some jobs have two agencies: a
+ * city reviews the building plans and a county (or the state) issues only the electrical permit over
+ * the counter. That trade record's "issued" mail often comes first, and filed as the job's approval
+ * it showed the job approved while the city's review was still open.
+ *
+ * An approval email that names ONLY a trade record (tradeOnlyRecordOf) is that record's news, not the
+ * job's plan approval, when the job's plan review is another record: the job files building and
+ * electrical apart (requiredTracks), or an active building / combination target carries a record
+ * number this email does not name. Its reading goes on that trade's own target when the job has one,
+ * else on no target (worded as the permit filing it is about), and its match row is kept as a status
+ * update, so the lane summary, the reviewer follow-ups and the review clock never read it as approval.
+ *
+ * A single-agency job is untouched: a job filed as one combination permit with no other record on
+ * file, or whose one record IS the trade record this email names, still reads the email as approval.
+ */
+export function tradeRecordFiling(db: AppDb, project: ProjectRecord, message: Pick<ClassifiedMboxMessage, "subject" | "newestText" | "record">): { trade: "electrical" | "plumbing" | "mechanical"; targetId: string | null } | null {
+  if (message.record.type !== "permit_approval") return null;
+  const trade = tradeOnlyRecordOf(`${message.subject}\n${message.newestText || ""}`);
+  if (!trade) return null;
+  const targets = db.query<Row>(
+    "SELECT id, target_type, permit_type, application_number, permit_number FROM permit_check_targets WHERE project_id = ? AND active = 1 ORDER BY created_at DESC",
+    [project.id],
+  );
+  const said = `${message.subject}\n${message.newestText || ""}`.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const planTarget = targets.some((row) => {
+    if (trackKind(text(row.target_type), text(row.permit_type)) !== "permit") return false;
+    if (!["building", "structural", "combo", "permit", ""].includes(text(row.permit_type))) return false;
+    const numbers = [text(row.application_number), text(row.permit_number)].map((n) => n.toUpperCase().replace(/[^A-Z0-9]/g, "")).filter((n) => n.length >= 4);
+    return numbers.length > 0 && !numbers.some((n) => said.includes(n));
+  });
+  let separate = false;
+  try { separate = requiredTracks(project).includes("building"); } catch { separate = false; }
+  if (!separate && !planTarget) return null;
+  const own = targets.find((row) => text(row.permit_type) === trade && trackKind(text(row.target_type), text(row.permit_type)) === "permit");
+  return { trade, targetId: own ? text(own.id) : null };
+}
+
+/**
  * FILE ONE PLACED EMAIL ON ITS JOB — the one path every placing takes (the tracker's own match, a
  * threaded reply, a retry of waiting unmatched mail, a person's "attach to this job" (#474)): the
  * second-stage invite check, the track from who is speaking (#478), the status reading, the match
@@ -5709,19 +5794,25 @@ async function fileEmailOnProject(
   const spoken = ctx.threaded
     ? { workflow: ctx.threaded.track === "nem" ? "nem" : "permit", basis: "thread" as const }
     : emailTrackFor(db, match, message);
-  const filing = emailTrackTargetId(db, match.project.id, spoken.workflow);
-  const applicationNumber = extractTrackingNumber(message.rawSearchText, [/\b(?:application|app|record)\s*(?:number|#|no\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})/i]);
-  const permitNumber = extractTrackingNumber(message.rawSearchText, [/\bpermit\s*(?:number|#|no\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})/i]);
+  // Another agency's trade record (#615): filed on that trade's own target, never the plan review's.
+  const tradeRecord = ctx.threaded ? null : tradeRecordFiling(db, match.project, message);
+  // The utility's own notice is read from its subject (#504); everything below reads `asRead`.
+  // A mail naming only a trade permit record is a permit agency's news, never the utility's notice.
+  const asRead = ctx.threaded || tradeRecord ? message : utilityNoticeAsRead(db, match.project, message, spoken.workflow);
+  const filing = tradeRecord ? { targetId: tradeRecord.targetId, track: "permit" as TrackKind } : emailTrackTargetId(db, match.project.id, spoken.workflow);
+  // Only a value sitting right after its own label, with a digit (#480): never a word's tail.
+  const applicationNumber = labelledTrackingNumber(message.rawSearchText, "application");
+  const permitNumber = labelledTrackingNumber(message.rawSearchText, "permit");
   const updated = secondStageInvite ? before : await recordPermitStatusCheck(db, match.project.id, {
     targetId: filing.targetId,
     track: filing.track,
     source: "email",
-    rawStatusText: emailStatusText(message),
+    rawStatusText: emailStatusText(asRead),
     applicationNumber,
     permitNumber,
     noticedAt: message.record.occurredAt || null,
     // The agency's fee request reads as the track's fee due (#576), not a generic review.
-    feeRequested: message.record.type === "fee_request",
+    feeRequested: asRead.record.type === "fee_request",
   });
   const statusCheck = secondStageInvite ? null : updated.permitStatusChecks[0] || null;
   const beforeCorrectionIds = new Set(before.corrections.map((item) => item.id));
@@ -5739,8 +5830,8 @@ async function fileEmailOnProject(
       ctx.sourceId,
       message.sourceSignature,
       ctx.sourceLabel,
-      message.record.type,
-      message.record.workflow,
+      tradeRecord ? "status_update" : asRead.record.type,
+      asRead.record.workflow,
       match.confidence,
       match.reason,
       statusCheck?.id || null,
@@ -5772,8 +5863,10 @@ async function fileEmailOnProject(
   );
   addAuditLog(db, match.project.id, "system", "email tracker", "email.project_matched", {
     sourceLabel: ctx.sourceLabel,
-    bucket: message.record.type,
-    workflow: message.record.workflow,
+    bucket: asRead.record.type,
+    workflow: asRead.record.workflow,
+    // The utility's own notice, read from its subject (#504): what the words alone had said.
+    ...(asRead !== message ? { readFromSubject: true, bodyBucket: message.record.type } : {}),
     // Where the reading was filed: the email's own track's target, or none (no target of
     // that kind on this project, or a workflow naming no single track).
     targetId: filing.targetId,
@@ -5984,7 +6077,7 @@ export async function attachUnmatchedEmail(db: AppDb, rowId: string, projectId: 
   try { message = JSON.parse(text(row.message_json)) as ClassifiedMboxMessage; } catch { throw new HttpError(422, "The stored message could not be read."); }
   const { projectsAwaitingInvite } = await import("./secondStage");
   const who = String(actor || "operator").slice(0, 120);
-  const filed = await fileEmailOnProject(db, message, { project: mapProject(projectRow), confidence: 1, reason: `attached by ${who}`, numberTrack: null, solid: false }, {
+  const filed = await fileEmailOnProject(db, message, { project: mapProject(projectRow), confidence: 1, reason: `attached by ${who}`, numberTrack: null, solid: false, identifier: true }, {
     sourceId: text(row.source_id) || null, sourceLabel: text(row.source_label), orgId: text(row.org_id), threaded: null,
     awaitingInvite: projectsAwaitingInvite(db), resolvedBy: who,
   });
@@ -6098,7 +6191,8 @@ export async function runEmailTracker(
       // an unbucketed email costs nothing more than it did.
       const { noteSecondStageInvite, projectsAwaitingInvite } = await import("./secondStage");
       const awaitingInvite = projectsAwaitingInvite(db);
-      for (const message of classified.messages) {
+      for (const read of classified.messages) {
+        let message = read;
         if (message.record.type === "spam_irrelevant") {
           // A PLAN-UPLOAD INVITE READS AS NOTHING TO THE CLASSIFIER ("you are invited to upload your
           // plans" is no status, correction or fee). While a job waits on one, such an email is still
@@ -6114,9 +6208,20 @@ export async function runEmailTracker(
                 subject: message.subject, from: message.from, text: message.rawSearchText,
                 occurredAt: message.record.occurredAt || message.date, signature: message.sourceSignature,
               }, replyRow ? reply!.track : null);
+              continue;
             }
           }
-          continue;
+          // TRY THE MATCH BEFORE DROPPING (#473). Words decided "not relevant" before any job was
+          // tried, so a notice naming a job's own record number or street ("Application 24-000123
+          // status changed") was dropped with no row. It is job mail when it names something only a
+          // job holds, or is a reply to our filing email; a known notice sender's mail is never
+          // dropped (at worst it waits unmatched). Either way it is read as an unsorted notice, for a
+          // person. Only account housekeeping, and unknown senders' mail naming no job, still drop.
+          if (mboxIsAccountHousekeeping(message)) continue;
+          const { filingEmailReplyProject } = await import("./filingEmail");
+          const replyToOurFiling = Boolean(filingEmailReplyProject(db, message, { orgId: sourceOrgId, clientId: sourceClientId }));
+          if (!mayBeJobMail(db, message, { orgId: sourceOrgId, clientId: sourceClientId }, replyToOurFiling)) continue;
+          message = asUnsortedJobNotice(message);
         }
         if (db.get<Row>("SELECT id FROM email_project_matches WHERE source_signature IN (?, ?)", [message.sourceSignature, message.legacySourceSignature])
           || unmatchedMarkedNotAJob(db, message)) {
@@ -6133,7 +6238,7 @@ export async function runEmailTracker(
         const match: EmailProjectPlacement | null = threadedRow
           // A thread places by itself; it is never "solid" for #477 (no street line was read), so a
           // threaded reply keeps no number.
-          ? { project: mapProject(threadedRow), confidence: 0.99, reason: `reply to our filing email (${threaded!.via === "message_id" ? "thread" : "Ref tag"})`, numberTrack: null, solid: false }
+          ? { project: mapProject(threadedRow), confidence: 0.99, reason: `reply to our filing email (${threaded!.via === "message_id" ? "thread" : "Ref tag"})`, numberTrack: null, solid: false, identifier: true }
           : matchProjectForEmail(db, message, { orgId: sourceOrgId, clientId: sourceClientId }, tie);
         if (!match) {
           result.unmatchedMessages += 1;
@@ -13190,6 +13295,9 @@ function filesFromProject(payload: ParserPayload): string[] {
     .slice(0, 20);
 }
 
+/** The statuses an answer (humanVerify) or a close (QC, intake, corrections) writes on a review item (#438). */
+const REVIEW_ANSWERED_STATUSES = new Set(["approved", "edited", "rejected", "resolved"]);
+
 export function humanVerify(
   db: AppDb,
   projectId: string,
@@ -13206,6 +13314,33 @@ export function humanVerify(
   const value =
     input.fieldValue?.trim() ||
     (input.action === "approve" ? text(item.llm_suggested_value) || text(item.parser_value) : text(item.parser_value));
+  const answeredValue = input.action === "reject" ? "" : value;
+  const person = text(input.verifiedBy).trim();
+  // AN ITEM THAT IS NO LONGER PENDING WAS ALREADY ANSWERED (#438). Two people with the same item open
+  // both got "saved" and the later answer silently replaced the first. Now: the same answer again (a
+  // double click, a retry) changes nothing and succeeds; the same NAMED person may change their own
+  // answer; anything else is a 409 that carries the answer on file and writes nothing. The check and
+  // the write below run in one synchronous call, so a second request cannot land between them.
+  // Background QC re-opening an item sets it back to pending, which this never refuses; only the
+  // statuses an answer or a close writes count as answered.
+  if (REVIEW_ANSWERED_STATUSES.has(text(item.status))) {
+    const priorStatus = text(item.status);
+    const priorBy = text(item.answered_by).trim();
+    const priorValue = text(item.answered_value);
+    const sameAnswer = priorStatus === status && priorValue === answeredValue;
+    const ownAnswer = !!person && priorBy === person && isNamedPersonWrite({ human_verified: 1, changed_by: person });
+    if (sameAnswer && !ownAnswer) return getProjectDetail(db, projectId);
+    if (!ownAnswer) {
+      const answer = { status: priorStatus, value: priorValue, by: priorBy };
+      // Rows answered before #438, or closed by QC and intake, carry no name or value: said plainly.
+      const said = !priorBy ? "It was closed earlier."
+        : priorStatus === "rejected" ? `${priorBy} dismissed it.`
+        : priorValue ? `${priorBy} answered "${priorValue}".` : `${priorBy} closed it.`;
+      throw new HttpError(409,
+        `Not saved: this item was already answered. ${said} Reload the project to see it, and edit the field there if it needs changing.`,
+        { reviewConflict: true, answer });
+    }
+  }
   // A WITHHELD READING'S OWN ITEM (#413) IS ANSWERED THROUGH THE ORDINARY EDIT DOOR. Its field can be
   // any parser key (a city, a conductor size, the micro's model), and applyVerifiedField keeps only
   // ten columns in step with the snapshot; updateProject re-derives every column, records the change
@@ -13221,7 +13356,6 @@ export function humanVerify(
   // The value is written FIRST, so a write that fails leaves the card open (never closed on a field
   // that is still blank). Its QC run closes the card as answered; the person's verdict follows below.
   if (withheldItem) {
-    const person = text(input.verifiedBy).trim();
     updateProject(db, projectId, { [withheldAnswerKey(oldPayload, fieldName)]: value } as ParserPayload, {
       // Only a NAMED person's answer is a person's (fieldHistory, #421); an unnamed click is recorded by its source.
       ...(isNamedPersonWrite({ human_verified: 1, changed_by: person }) ? { editedBy: person } : {}),
@@ -13230,9 +13364,11 @@ export function humanVerify(
   }
 
   db.transaction(() => {
-    db.run("UPDATE human_review_items SET status = ?, notes = ?, updated_at = ? WHERE id = ?", [
+    db.run("UPDATE human_review_items SET status = ?, notes = ?, answered_by = ?, answered_value = ?, updated_at = ? WHERE id = ?", [
       status,
       input.notes || text(item.notes),
+      person,
+      answeredValue,
       nowIso(),
       input.reviewItemId,
     ]);
