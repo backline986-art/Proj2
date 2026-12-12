@@ -14,6 +14,7 @@ import { redactDigitRuns } from "../../shared/src/portalSafety";
 import { routeFor, taskForLabel, takeAdvisorSlot, describeRoutes, BASELINE_MODEL, type LlmEffort, type LlmTask, type ResolvedRoute, type AdvisorConfig } from "./modelRouting";
 import { lookupCecInverter, lookupCecModuleMake } from "./cecEquipment";
 import { planTextForExtraction } from "./structuralIntake";
+import { slotTextForExtraction } from "./slotText";
 import { CONTRACT_PRICE_LABEL, VALUATION_BOX_LABEL } from "./valuation";
 import { parseAmendmentCheck } from "./amendmentChecks";
 import { ESS_RULES_RESEARCH_RULE, ESS_RULES_RESEARCH_SCHEMA, researchedEssRules } from "./essRulesResearch";
@@ -402,6 +403,26 @@ export function imageKindsFromResponse(raw: string, imageCount: number): Array<{
     out.push({ index, shows });
   }
   return out.sort((a, b) => a.index - b.index);
+}
+
+/**
+ * THE READER'S WORD THAT A BILL OR LETTER SLOT HOLDS A PLAN SET ("misfiledPlanSets", #414), validated
+ * and never trusted: only the two slots a file name can fill wrongly, a whole document number from 1,
+ * each (slot, document) once, at most a handful. Anything else in the answer is dropped. [] when the
+ * read said none.
+ */
+export function misfiledPlanSetsFromAnswer(value: unknown): Array<{ slot: "utility_bill" | "structural_letter"; document: number }> {
+  const out: Array<{ slot: "utility_bill" | "structural_letter"; document: number }> = [];
+  for (const entry of Array.isArray(value) ? value : []) {
+    if (!entry || typeof entry !== "object") continue;
+    const slot = String((entry as { slot?: unknown }).slot ?? "").trim().toLowerCase();
+    const document = Number((entry as { document?: unknown }).document ?? 1);
+    if (slot !== "utility_bill" && slot !== "structural_letter") continue;
+    if (!Number.isInteger(document) || document < 1 || document > 20 || out.some((o) => o.slot === slot && o.document === document)) continue;
+    out.push({ slot, document });
+    if (out.length >= 8) break;
+  }
+  return out;
 }
 
 export class StubLLMProvider implements LLMProvider {
@@ -2296,6 +2317,8 @@ UNCERTAINTY AND CONFLICTS ARE STRUCTURED, NOT PROSE:
 - lowConfidenceFields is for values that are UNREADABLE (garbled text), GUESSED (no excerpt to cite), INFERRED (derived from something that is not the value itself, e.g. a breaker read off a 705.12 maximum calculation) or CONFLICTING (documents disagree). A value printed on a document beside its label ("Roof Height 25 ft", "PANELS WILL NOT EXTEND MORE THAN 6\" ABOVE") is STATED — it is NOT low confidence merely because no second document confirms it; if you list it anyway, its kind is "unconfirmed". Every lowConfidenceFields entry gets an "uncertainties" row with its kind and a reason.
 - Whenever two documents (or two places in one document) give DIFFERENT values for the same field — owner name on the title block vs the letter, dead load on the letter vs the plan set's array table, rafters vs trusses, "SHUTDOWN - NO" vs rapid-shutdown labels — report it in "conflicts" with EVERY reading and its source/excerpt (the structural letter's readings carry source "structural_letter"), and still put your best value in "fields". Do not bury a disagreement in notes only.
 - You are shown ONLY the documents listed below. The intake page may hold others you were not given: NEVER write that a bill, meter photo, plan set or letter was "not supplied" / "not provided" — describe only what the text you were given shows.
+- A heading may hold SEVERAL files of its kind, each under a "--- DOCUMENT n of m ---" line: they are separate documents (two letters, two bills). Read every one.
+- A MISFILED PLAN SET IS SAID AS DATA. The UTILITY_BILL and STRUCTURAL_LETTER texts were put under those headings by file name, which can be wrong. When the text under one of those two headings is plainly a full PLAN SET (a multi-sheet drawing set: sheet numbers or a sheet index, a site plan, an electrical diagram) and not a bill or an engineer's letter, add a top-level "misfiledPlanSets": [ { "slot": "UTILITY_BILL" | "STRUCTURAL_LETTER", "document": <its DOCUMENT number under that heading; 1 when the heading holds one document> } ] to the JSON, and say so in notes. Omit the key when neither is a plan set.
 
 EVIDENCE IS REQUIRED for accuracy: for every field, include an "evidence" object citing where you read it (which document, the sheet/page hint if visible, and a verbatim excerpt of AT MOST 100 CHARACTERS — just enough for a human to find the line; longer excerpts are truncated on receipt and only cost time). If you cannot cite a source, lower confidence and add the field to lowConfidenceFields.
 VALUE TYPES: almost every field is a scalar. The few documented as structured (notably pvArrays) MUST be emitted as real JSON arrays/objects, never as a stringified version of one.
@@ -2467,9 +2490,12 @@ Rules:
         parts.push(`=== PLAN_SET (SCANNED) ===\nThis plan set has NO text layer. The attached PLAN_SET PAGE images (pages ${pageImages.map((p) => p.page).join(", ")} of the set${roles || ", chosen as its likely cover/title, site plan, one-line and spec sheets"}) ARE the plan set: read them as the PLAN_SET document. Pages were turned upright where the page index showed the sheet printed sideways. For every field, evidence.source is "plan_set" and evidence.sheet names the page ("page 3") and sheet label if legible. Read the small print of tables (roof description / array table, design criteria, wire and OCPD tables, electrical calculations) closely — per-plane module count, tilt and azimuth go in pvArrays. Read only what the images show; a sheet you were not shown is not "absent".`);
       }
     }
-    if (input.utilityBillText?.trim()) parts.push(`=== UTILITY_BILL ===\n${input.utilityBillText.slice(0, 8000)}`);
-    if (input.meterText?.trim()) parts.push(`=== METER_PHOTO ===\n${input.meterText.slice(0, 2000)}`);
-    if (input.structuralLetterText?.trim()) parts.push(`=== STRUCTURAL_LETTER ===\n${input.structuralLetterText.slice(0, 12000)}`);
+    // The three bounded slots take their text from slotText.ts: the one place the bounds live, and
+    // the function parserExtraction asks how much of each document was read (#414). One file in a
+    // slot is the bytes it always was; several are each read under a "DOCUMENT n of m" line.
+    if (input.utilityBillText?.trim()) parts.push(`=== UTILITY_BILL ===\n${slotTextForExtraction("utility_bill", input.utilityBillText).text}`);
+    if (input.meterText?.trim()) parts.push(`=== METER_PHOTO ===\n${slotTextForExtraction("meter_photo", input.meterText).text}`);
+    if (input.structuralLetterText?.trim()) parts.push(`=== STRUCTURAL_LETTER ===\n${slotTextForExtraction("structural_letter", input.structuralLetterText).text}`);
     if (!parts.length) {
       return { provider: "claude", fields: {}, lowConfidenceFields: [], notes: "No document text supplied." };
     }
@@ -2604,6 +2630,7 @@ Return ONLY JSON, no prose: {"pages":[{"page":<n>,"rotate":<the D of the upright
       lowConfidenceFields?: string[];
       uncertainties?: unknown;
       conflicts?: unknown;
+      misfiledPlanSets?: unknown;
       notes?: string;
       [FAILED]?: boolean;
     }>(raw, { fields: {}, lowConfidenceFields: [], notes: parseFailNote, [FAILED]: true });
@@ -2653,6 +2680,7 @@ Return ONLY JSON, no prose: {"pages":[{"page":<n>,"rotate":<the D of the upright
       fields[key] = { value: value as ParserExtractedField["value"], confidence, evidence };
     }
     const lowConfidenceFields = Array.isArray(parsed.lowConfidenceFields) ? parsed.lowConfidenceFields.filter((f): f is string => typeof f === "string") : [];
+    const misfiledPlanSets = misfiledPlanSetsFromAnswer(parsed.misfiledPlanSets);
     return {
       provider: "claude",
       fields,
@@ -2660,6 +2688,7 @@ Return ONLY JSON, no prose: {"pages":[{"page":<n>,"rotate":<the D of the upright
       notes: typeof parsed.notes === "string" ? parsed.notes : "",
       uncertainties: normalizeUncertainties(parsed.uncertainties),
       conflicts: normalizeConflicts(parsed.conflicts),
+      ...(misfiledPlanSets.length ? { misfiledPlanSets } : {}),
     };
   }
 
