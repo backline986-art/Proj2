@@ -109,7 +109,9 @@ check("PLAIN LABEL: the header reads the bucket in words", () => {
 check("NOTHING EXTRACTED: the card says the whole page stands, shows its start, and keeps the rest collapsed", () => {
   const fell = correctionCardHtml(base({ correctionText: PAGE, extraction: "whole_text" }), null, "correction_triaged");
   assert.match(inline(fell), /No condition or review-comment block was found/);
-  assert.ok(inline(fell).length < 2500, `the fallback card shows ${inline(fell).length} characters inline`);
+  // Measured without the Close correction controls (#407, merged with main): they are markup, never page text.
+  const fellText = inline(fell).replace(/<div[^>]*data-close-correction-wrap[\s\S]*?<\/div>/, "");
+  assert.ok(fellText.length < 2500, `the fallback card shows ${fellText.length} characters inline`);
   assert.ok(detailsBlocks(fell).some((d) => d.includes("Portal record text (as read)") && d.includes("Silverlight")));
 });
 
