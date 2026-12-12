@@ -886,6 +886,25 @@ export async function runAutopilotSegmentA(
         // the same one filing.
         const perJobQuestions = (err.details as { unansweredPortalQuestions?: unknown } | undefined)?.unansweredPortalQuestions;
         const missingInputs = (err.details as { missingRecipeInputs?: unknown } | undefined)?.missingRecipeInputs;
+        // #733: A REFUSAL OF THE NEM FILING'S OWN INPUTS HOLDS ONLY THE NEM TRACK. The utility bill wait
+        // (#511: "the permit side is not held by this"), the NEM portal's own fields and the NEM package's
+        // own documents are refused per track — prepareSubmission scopes each to the track it stages
+        // (validatePortalFields / billWaitFields / stagingMissingDocuments). requiredTracks lists NEM
+        // first, so returning here left the building and electrical permits "not started" while the
+        // message promised they were not held. Each permit track still meets every one of its own gates
+        // in its own prepareSubmission call and still stops at review (rule 1); nothing here picks a
+        // portal (rule 5). A permit track's refusal is unchanged: it still stops the run.
+        const nemDetails = (err.details ?? {}) as { missingPortalFields?: unknown; missingDocuments?: unknown };
+        const nemOwnRefusal = t === "nem" && (
+          (Array.isArray(nemDetails.missingPortalFields) && nemDetails.missingPortalFields.length > 0)
+          || (Array.isArray(nemDetails.missingDocuments) && nemDetails.missingDocuments.length > 0));
+        if (nemOwnRefusal) {
+          trackBlockers.push(...blockers);
+          logger.warn("autopilot", "Segment A: the NEM filing is held by its own inputs — holding NEM, staging the permit tracks", {
+            project: projectId, track: t, ms: `${Math.round(performance.now() - t0)}ms`,
+          });
+          continue;
+        }
         if ((Array.isArray(perJobQuestions) && perJobQuestions.length) || (Array.isArray(missingInputs) && missingInputs.length)) {
           trackBlockers.push(...blockers);
           logger.warn("autopilot", "Segment A: this track's recipe needs per-job answers or fields the job does not have — holding this track, staging the rest", {
