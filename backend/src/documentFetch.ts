@@ -160,7 +160,11 @@ export type BrowserHopKind = "redirect" | "navigation" | "subresource";
 /** The question a launcher asks before its browser sends a request or follows a redirect: the
  *  refusal (do NOT send / follow it) or null (go ahead). Asked by the launcher, answered here, so
  *  the rule stays publicUrlGuard's and a launcher only has to wire it in (#407). */
-export type BrowserHopJudge = (url: string, kind: BrowserHopKind) => Promise<string | null>;
+export type BrowserHopJudge = (url: string, kind: BrowserHopKind, info?: BrowserHopInfo) => Promise<string | null>;
+/** What the launcher can say about a hop beyond its URL: whether a document load is the window's
+ *  own page (its main frame) or an embedded frame, the resource type, and for a redirect the URL it
+ *  leaves. Absent when the launcher cannot tell. */
+export interface BrowserHopInfo { mainFrame?: boolean; resourceType?: string; from?: string }
 
 /** `headless`: the window this process can open (documentBrowserMode) — the production launcher
  *  opens exactly that one; an injected test launcher can read which was asked for. */
@@ -975,6 +979,10 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
         render: opts.render === true && !DOCUMENT_URL.test(checked.url.toString()) && !DOCUMENT_URL.test(attempt.finalUrl || ""),
         blocked,
         httpStatus: attempt.status,
+        // THE CALLER'S RULE GOES INTO THE WINDOW TOO (PR #308 full review, item 4): Chromium follows
+        // a page's own redirects (a browser-only 302, location.replace, a meta refresh), so every
+        // document load and redirect the window makes is asked it, and so is where it lands.
+        ...(allowOn ? { allowOn } : {}),
         // The window was the one try this host gets. Refused on one object: no second window this
         // hour. Refused with a challenge, a notice or a 429, or on a second object: backed off. The
         // host counted is the one the window's bytes came from — and when the window did not say
@@ -1006,6 +1014,8 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
 /** The words a window result carries when what it saw cannot be read as the document: listed for a
  *  person (permitProcessLookup.readsNeedingAPerson matches them), never a clean miss. */
 export const PERSON_MUST_CHECK_DOCUMENT = "a person must check this document";
+/** The words a window result carries when the window was sent off the caller's allowed pages. */
+export const PERSON_MUST_CHECK_PAGE = "a person must check this page";
 /** A Chromium PDF-viewer shell (an <embed>/<object>/<iframe> of a PDF, the pdf-viewer element) or
  *  a page with no visible text at all. */
 export function isViewerShellOrEmpty(html: string): boolean {
@@ -1030,6 +1040,10 @@ async function browserAttempt(
      *  the scope the host record ended up at, the host it was counted against, and the URL it was
      *  counted at (the result's finalUrl, so a caller names the host that answered). */
     onSiteRefusal?: (reason: string, finalUrl: string | undefined, scope: RefusalScope) => { scope: RefusalScope; host: string; at: string };
+    /** The caller's rule for where the window may be (allowBrowserOn): asked of every redirect and
+     *  document load the window makes, and of the URL it lands on. A window that goes anywhere else
+     *  is not a read (a vendor sign-in page is not the authority's page). */
+    allowOn?: (url: string) => boolean;
   },
 ): Promise<FetchedDocument> {
   const deadline = Date.now() + cfg.timeoutMs;
@@ -1058,7 +1072,29 @@ async function browserAttempt(
   // blocked, since the page around it is still the public page we asked for.
   const verdicts = new Map<string, Promise<string | null>>();
   const refusedHops: Array<{ url: string; kind: BrowserHopKind; refusal: string }> = [];
-  const judgeHop: BrowserHopJudge = async (hopUrl, kind) => {
+  /** Redirects / document loads the window made OFF the caller's allowed pages (allowOn). */
+  const offAllowed: Array<{ url: string; kind: BrowserHopKind }> = [];
+  /** The asked URL and every redirect it followed (allowed ones): the document's own chain. */
+  const docChain = new Set<string>([url.toString()]);
+  const allowedByCaller = (u: string): boolean => {
+    if (!cfg.allowOn) return true;
+    try { return cfg.allowOn(u) === true; } catch { return false; }
+  };
+  const judgeHop: BrowserHopJudge = async (hopUrl, kind, info) => {
+    // The caller's rule is asked of the WINDOW's own page (its main frame; a launcher that cannot
+    // tell says nothing, and is treated as the main frame). An embedded map or video in a sub-frame
+    // is not where the window is, and stays under the private-address rule below only.
+    // A redirect of anything but a page counts only on the document's own chain (the in-page fetch
+    // of `url` and the hops it follows): an image or a script's call that redirects to a CDN is not
+    // where the window is.
+    const pageLoad = !info?.resourceType || info.resourceType === "Document";
+    const onDocChain = kind === "redirect" && !!info?.from && docChain.has(info.from);
+    if (kind !== "subresource" && info?.mainFrame !== false && (pageLoad || onDocChain) && !allowedByCaller(hopUrl)) {
+      offAllowed.push({ url: hopUrl, kind });
+      logger.info("document-fetch", "a real window was sent off the caller's allowed pages — stopped", { host: url.host, kind, target: hopUrl });
+      return "not one of the pages this caller opens a window on (the authority's own official pages)";
+    }
+    if (kind === "redirect" && info?.from && docChain.has(info.from)) docChain.add(hopUrl);
     let origin: string;
     try { origin = new URL(hopUrl).origin; } catch { origin = hopUrl; }
     // One verdict per origin per window: a page of forty images on one host is one lookup.
@@ -1071,8 +1107,21 @@ async function browserAttempt(
     }
     return refusal;
   };
+  /** The window went (or landed) off the caller's allowed pages: not a read, and not the site
+   *  refusing us (nothing is stamped on the host); a person must check the page. */
+  const offAllowedOutcome = (landed?: string): FetchedDocument | null => {
+    const off = offAllowed[0]?.url ?? (landed && !allowedByCaller(landed) ? landed : undefined);
+    if (!off) return null;
+    return {
+      ok: false, status: 0, contentType: "", via: "browser", browserMode: cfg.mode,
+      reason: `${cfg.blocked}. A real window on ${url.host} was sent off the authority's own pages, to ${off}; not read — ${PERSON_MUST_CHECK_PAGE}.`,
+      finalUrl: url.toString(),
+    };
+  };
   /** The attempt's outcome when the window was sent somewhere private, or null. */
   const privateOutcome = (): FetchedDocument | null => {
+    const off = offAllowedOutcome();
+    if (off) return off;
     const hop = refusedHops.find((h) => h.kind !== "subresource");
     if (!hop) return null;
     return {
@@ -1118,7 +1167,7 @@ async function browserAttempt(
       } catch (err) {
         return privateOutcome() ?? fail(`${cfg.blocked}. A real window could not load the page: ${err instanceof Error ? err.message : String(err)}`);
       }
-      const refusedPage = privateOutcome();
+      const refusedPage = privateOutcome() ?? offAllowedOutcome(visited.url);
       if (refusedPage) return refusedPage;
       const status = visited.status ?? 200;
       const html = visited.html || "";
@@ -1160,7 +1209,7 @@ async function browserAttempt(
     } catch (err) {
       return privateOutcome() ?? fail(`${cfg.blocked}. The in-page retrieval failed: ${err instanceof Error ? err.message : String(err)}`);
     }
-    const refusedDocument = privateOutcome();
+    const refusedDocument = privateOutcome() ?? offAllowedOutcome(got.url);
     if (refusedDocument) return refusedDocument;
 
     if (got.bytes.length > cfg.maxBytes) {
@@ -1291,13 +1340,20 @@ export function chromiumDocumentLauncher(headless: boolean): DocumentBrowserLaun
       // The hop guard goes on BEFORE the context and page exist, so every loader the window ever
       // has is created under it. Fail closed: a window whose redirects cannot be judged is not
       // opened at all (the attempt reports the launch failure).
-      await guardBrowserHops(browser, judgeHop);
+      // The window's main frame ids, filled once its page exists (the page has sent nothing yet): the
+      // guard tells the judge whether a document load is the window's own page or an embedded frame.
+      const mainFrames = new Set<string>();
+      await guardBrowserHops(browser, judgeHop, mainFrames);
       // No storage state, no stored cookies, no credentials: a fresh anonymous window every
       // time, which is all a public document needs.
       const context = await browser.newContext({ viewport: null, proxy });
       await context.addInitScript({ content: NAME_SHIM });
       const page = await context.newPage();
       page.setDefaultTimeout(timeoutMs);
+      const cdp = await context.newCDPSession(page);
+      const tree = await cdp.send("Page.getFrameTree") as { frameTree?: { frame?: { id?: string } } };
+      if (tree.frameTree?.frame?.id) mainFrames.add(tree.frameTree.frame.id);
+      await cdp.detach().catch(() => {});
       return buildSession(browser, context, page, timeoutMs);
     } catch (err) {
       // Setup failed after a successful launch: the caller never receives a session and so can
@@ -1317,6 +1373,7 @@ export const defaultDocumentLauncher: DocumentBrowserLauncher = (o) => chromiumD
  *  at the response stage (responseStatusCode set). */
 interface PausedRequest {
   requestId: string;
+  frameId?: string;
   request?: { url?: string };
   resourceType?: string;
   responseStatusCode?: number;
@@ -1342,7 +1399,7 @@ interface PausedRequest {
  * through; this rung runs only on an operator's own fetch after a wall (#406).
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export async function guardBrowserHops(browser: any, judge: BrowserHopJudge): Promise<void> {
+export async function guardBrowserHops(browser: any, judge: BrowserHopJudge, mainFrames?: ReadonlySet<string>): Promise<void> {
   const session = await browser.newBrowserCDPSession();
   session.on("Fetch.requestPaused", (e: PausedRequest) => {
     void (async () => {
@@ -1361,9 +1418,16 @@ export async function guardBrowserHops(browser: any, judge: BrowserHopJudge): Pr
         target = requestUrl;
         kind = e.resourceType === "Document" ? "navigation" : "subresource";
       }
+      // Which frame: the window's own page (a main frame the launcher recorded) or an embedded one.
+      // Unknown (no record, no frame id) says nothing, and the judge treats it as the main frame.
+      const info: BrowserHopInfo = {
+        ...(e.resourceType ? { resourceType: e.resourceType } : {}),
+        ...(mainFrames && mainFrames.size && e.frameId && e.resourceType === "Document" ? { mainFrame: mainFrames.has(e.frameId) } : {}),
+        ...(kind === "redirect" && requestUrl ? { from: requestUrl } : {}),
+      };
       let refused = false;
       if (/^https?:/i.test(target)) {
-        try { refused = (await judge(target, kind)) !== null; } catch { refused = true; }
+        try { refused = (await judge(target, kind, info)) !== null; } catch { refused = true; }
       }
       if (refused) await session.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "BlockedByClient" }).catch(() => null);
       else if (atResponse) await session.send("Fetch.continueResponse", { requestId: e.requestId }).catch(() => null);
