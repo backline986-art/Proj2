@@ -102,6 +102,12 @@ export interface FetchedDocument {
    *  rung exists for refuse headless), "headless" on a machine with no display to open one on
    *  (documentBrowserMode). Absent when only the plain rung ran. */
   browserMode?: BrowserMode;
+  /** Set when the plain fetch went round a redirect loop, or hit the hop cap (#501): the URL came
+   *  back to an address it had already asked, asked one host more than REDIRECT_HOPS_PER_HOST times,
+   *  or ran past MAX_REDIRECTS. The URL is backed off, process-wide, for HOST_BACK_OFF_MS, so the
+   *  next read of it sends nothing. Not the site refusing us (siteRefused stays unset, and the HOST
+   *  is not backed off: its other documents may still answer). */
+  redirectLoop?: true;
 }
 
 /** THE ONE "this address is a document" predicate (a PDF, a CivicPlus DocumentCenter / published-
@@ -205,6 +211,11 @@ const DEFAULT_BROWSER_TIMEOUT_MS = 45_000;
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
 /** Redirect hops followed by hand (fetch's own default is 20; a document needs a few). */
 const MAX_REDIRECTS = 10;
+/** REQUESTS TO ONE HOST IN ONE REDIRECT CHAIN (#501). A login page that redirects back to the link
+ *  it guards made ~22 requests to one vendor host in 15 s, four times in one research run (88 of the
+ *  run's 99 too-close pairs). A real document needs at most a scheme or path hop on its own host
+ *  (http -> https -> /current/), so a fourth request to the same host in one chain is a loop. */
+export const REDIRECT_HOPS_PER_HOST = 3;
 /** Past this, a body is a document, not a block page — never classify it as a wall. */
 const WALL_BODY_MAX = 100_000;
 
@@ -276,11 +287,15 @@ export interface WindowPass { opened: Set<string> }
 export type RefusalScope = "document" | "host";
 const hostRecords = new Map<string, HostRecord>();
 const hostChain = new Map<string, Promise<unknown>>();
+/** URLs whose plain fetch went round a redirect loop or hit the hop cap (#501): the URL as asked
+ *  -> when, and why. Asked again within HOST_BACK_OFF_MS, nothing is sent. Per URL, not per host:
+ *  a loop on one guarded link says nothing about the host's other documents. */
+const loopedUrls = new Map<string, { at: number; reason: string }>();
 interface PolitenessSeams { sleep: (ms: number) => Promise<void>; now: () => number; minGapMs: number }
 const REAL_POLITENESS: PolitenessSeams = { sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)), now: () => Date.now(), minGapMs: HOST_MIN_GAP_MS };
 let politeness: PolitenessSeams = { ...REAL_POLITENESS };
 /** Tests only: forget every host (documentFetch.test plays several jurisdictions on one origin). */
-export function _resetHostPoliteness(): void { hostRecords.clear(); hostChain.clear(); _resetHostThrottle(); }
+export function _resetHostPoliteness(): void { hostRecords.clear(); hostChain.clear(); loopedUrls.clear(); _resetHostThrottle(); }
 /** Tests only: a clock and a sleep that record instead of waiting, or a zero gap for a suite whose
  *  loopback stub stands in for twenty public hosts. Not an operator knob — the gap is the rule. */
 export function _setDocumentFetchPoliteness(seams: Partial<PolitenessSeams>): void { politeness = { ...REAL_POLITENESS, ...seams }; }
@@ -357,6 +372,22 @@ function backedOffResult(host: string, refusal: { refusedAt: number; refusedReas
     reason: `${host} refused automated clients ${agoMin} min ago (${refusal.refusedReason}) — backed off: nothing was sent, and the host is not asked again before ${until}.`,
   };
 }
+/** The live loop record of a URL (#501), or null — an expired one is forgotten here. */
+function urlLoop(url: string): { at: number; reason: string } | null {
+  const r = loopedUrls.get(url);
+  if (!r) return null;
+  if (politeness.now() - r.at > HOST_BACK_OFF_MS) { loopedUrls.delete(url); return null; }
+  return r;
+}
+function loopedResult(url: string, loop: { at: number; reason: string }): FetchedDocument {
+  const agoMin = Math.max(0, Math.round((politeness.now() - loop.at) / 60_000));
+  const until = new Date(loop.at + HOST_BACK_OFF_MS).toISOString();
+  return {
+    ok: false, status: 0, contentType: "", via: "http", finalUrl: url, redirectLoop: true,
+    reason: `Could not read: redirect loop ${agoMin} min ago (${loop.reason}) — nothing was sent, and this link is not asked again before ${until}.`,
+  };
+}
+
 /** A host paused by the shared throttle (hostThrottle.ts): nothing sent, the staff line as the reason. */
 function pausedResult(host: string, pause: HostPause, url: string): FetchedDocument {
   return { ok: false, status: 0, contentType: "", via: "http", finalUrl: url, hostBackedOff: true, siteRefused: true, refusedHost: host, reason: hostPauseLine(pause) };
@@ -504,6 +535,10 @@ interface HttpAttempt {
   backedOffHost?: { host: string; refusedAt: number; refusedReason: string };
   /** Every URL the plain rung requested, first to last (the asked URL, each redirect hop). */
   hops?: string[];
+  /** A redirect hop pointed at a host the shared throttle has paused (#501): nothing was sent to it. */
+  pausedHost?: { host: string; pause: HostPause };
+  /** The chain looped or hit a hop cap (#501): what happened, in words. Nothing more was sent. */
+  redirectLoop?: string;
 }
 
 async function httpAttempt(
@@ -511,10 +546,18 @@ async function httpAttempt(
   opts: { timeoutMs: number; userAgent: string; maxBytes: number; allowUrl?: (url: string) => string | null },
 ): Promise<HttpAttempt> {
   const blank: HttpAttempt = { status: 0, contentType: "", server: "", bytes: new Uint8Array(0), finalUrl: url };
-  // ONE deadline for the whole chain, as fetch's own redirect:"follow" had.
-  const signal = AbortSignal.timeout(opts.timeoutMs);
+  // ONE NETWORK BUDGET FOR THE WHOLE CHAIN, as fetch's own redirect:"follow" had — counted in time
+  // spent on the wire, not in the per-host gap waited between hops (#501): a 10 s gap before an
+  // http -> https hop must not eat a 20 s deadline and fail an ordinary redirect.
+  let budgetMs = opts.timeoutMs;
   let current = url;
   const hops: string[] = [];
+  // THE CHAIN SO FAR (#501): every URL asked, and how many requests each host got. A link that comes
+  // back to an address it already asked is a loop; a host asked more than REDIRECT_HOPS_PER_HOST
+  // times in one chain is a loop by another name (a login page that appends a counter).
+  const asked = new Set<string>();
+  const perHost = new Map<string, number>();
+  let lastStatus = 0;
   try {
     for (let hop = 0; ; hop++) {
       hops.push(current);
@@ -522,33 +565,69 @@ async function httpAttempt(
       // host answering 302 Location: http://169.254.169.254/ took the server there (#391).
       const refusal = await publicUrlRefusal(current);
       if (refusal) return { ...blank, finalUrl: current, refusedUrl: current, refusal };
-      // A hop onto a host that refused us within the hour is not followed (#130): the first URL's
-      // host was asked at the door; a redirect names a host nobody asked about yet.
+      const hopHost = politeHostOf(current);
       if (hop > 0) {
-        const hopHost = politeHostOf(current);
+        if (asked.has(current)) {
+          return { ...blank, status: lastStatus, finalUrl: current, redirectLoop: `the link redirected back to ${current}, which it had already asked` };
+        }
+        if ((perHost.get(hopHost) ?? 0) >= REDIRECT_HOPS_PER_HOST) {
+          return { ...blank, status: lastStatus, finalUrl: current, redirectLoop: `more than ${REDIRECT_HOPS_PER_HOST} requests to ${hopHost} in one redirect chain` };
+        }
+        if (hop > MAX_REDIRECTS) {
+          return { ...blank, status: lastStatus, finalUrl: current, redirectLoop: `more than ${MAX_REDIRECTS} redirects` };
+        }
+        // A hop onto a host that refused us within the hour is not followed (#130): the first URL's
+        // host was asked at the door; a redirect names a host nobody asked about yet.
         const backedOff = hostRefusal(hopHost);
         if (backedOff) return { ...blank, finalUrl: current, backedOffHost: { host: hopHost, ...backedOff } };
+        // ...nor one the shared throttle has paused or that is over its hour's budget (#501): the
+        // budget counts every request, and a hop is a request.
+        const pause = sharedPause(hopHost);
+        if (pause) return { ...blank, finalUrl: current, pausedHost: { host: hopHost, pause } };
       }
       // The caller's own door, asked of the same URL at the same moment (allowUrl).
       const callerRefusal = opts.allowUrl ? opts.allowUrl(current) : null;
       if (callerRefusal) return { ...blank, finalUrl: current, refusedUrl: current, refusal: callerRefusal, callerRefused: true };
+      // THE PER-HOST GAP APPLIES TO EVERY HOP (#501). The first request's gap was waited by
+      // fetchPublicDocument's per-host chain; a redirect onto the same host (or back to it) used
+      // to go out at once — 22 requests in 15 s round a login loop. Now each hop waits its host's
+      // gap from that host's last request, on the same seam the chain uses.
+      if (hop > 0 && politeness.minGapMs > 0) {
+        const wait = (hostRecords.get(hopHost)?.lastRequestAt ?? 0) + politeness.minGapMs - politeness.now();
+        if (wait > 0) await politeness.sleep(wait);
+      }
+      if (budgetMs <= 0) return { ...blank, status: lastStatus, finalUrl: current, networkError: `timed out after ${opts.timeoutMs} ms` };
+      asked.add(current);
+      perHost.set(hopHost, (perHost.get(hopHost) ?? 0) + 1);
+      const startedAt = Date.now();
       // ...AND AGAIN AT CONNECT TIME (#407): the check above and the connection are two lookups,
       // so the connection goes through a dispatcher that judges the addresses it dials.
-      const res = await fetch(current, {
-        ...(judgedFetchInit(current) as RequestInit),
-        redirect: "manual",
-        signal,
-        // NO cookies, NO authorization, NO credentials of any kind. A plain public GET.
-        headers: {
-          "user-agent": opts.userAgent,
-          accept: "text/html,application/xhtml+xml,application/pdf,application/xml;q=0.9,*/*;q=0.8",
-          "accept-language": "en-US,en;q=0.9",
-        },
-      });
+      let res: Response;
+      try {
+        res = await fetch(current, {
+          ...(judgedFetchInit(current) as RequestInit),
+          redirect: "manual",
+          signal: AbortSignal.timeout(budgetMs),
+          // NO cookies, NO authorization, NO credentials of any kind. A plain public GET.
+          headers: {
+            "user-agent": opts.userAgent,
+            accept: "text/html,application/xhtml+xml,application/pdf,application/xml;q=0.9,*/*;q=0.8",
+            "accept-language": "en-US,en;q=0.9",
+          },
+        });
+      } catch (err) {
+        // A connection the dispatcher refused was never a request; anything else may have been.
+        if (!connectTimeRefusal(err)) noteRequest(hopHost);
+        throw err;
+      }
+      // Every request moves its host's gap clock and counts against the hour's budget — each hop,
+      // not one stamp per chain (#501).
+      noteRequest(hopHost);
       const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
       if (location) {
         await res.body?.cancel().catch(() => {});
-        if (hop >= MAX_REDIRECTS) return { ...blank, status: res.status, finalUrl: current, networkError: `more than ${MAX_REDIRECTS} redirects` };
+        budgetMs -= Date.now() - startedAt;
+        lastStatus = res.status;
         const next = new URL(location, current);
         // The URL check at the door, re-asked of the hop: a redirect is a URL too, and one carrying
         // user:pass@ is as much a credential as the first.
@@ -617,6 +696,9 @@ export async function fetchPublicDocument(url: string, opts: FetchPublicDocument
     return { ok: false, status: 0, contentType: "", via: "http", reason: "Document downloads are off on this installation (DOCUMENT_FETCH=off).", finalUrl: url };
   }
   const host = politeHostOf(checked.url);
+  // A link that went round a redirect loop within the hour is not asked again (#501).
+  const looped = urlLoop(checked.url.toString());
+  if (looped) return loopedResult(url, looped);
   // A host that refused us within the hour is not asked: nothing is sent, and the reason says so.
   const refused = hostRefusal(host);
   if (refused) return backedOffResult(host, refused, url);
@@ -631,6 +713,8 @@ export async function fetchPublicDocument(url: string, opts: FetchPublicDocument
   const run = prev.catch(() => undefined).then(async (): Promise<FetchedDocument> => {
     const wait = (hostRecords.get(host)?.lastRequestAt ?? 0) + politeness.minGapMs - politeness.now();
     if (wait > 0 && politeness.minGapMs > 0) await politeness.sleep(wait);
+    const loopedMeanwhile = urlLoop(checked.url.toString());
+    if (loopedMeanwhile) return loopedResult(url, loopedMeanwhile);
     const again = hostRefusal(host);
     if (again) return backedOffResult(host, again, url);
     const pausedMeanwhile = sharedPause(host);
@@ -653,13 +737,35 @@ async function runLadder(url: URL, host: string, opts: FetchPublicDocumentOption
   const userAgent = opts.userAgent || BROWSER_UA;
 
   const attempt = await httpAttempt(checked.url.toString(), { timeoutMs, userAgent, maxBytes, allowUrl: opts.allowUrl });
-  // The gap clock starts when something was actually sent: a URL the guard refused at hop 0 was
-  // never a request. A redirect onto another host starts THAT host's clock too.
-  if (attempt.refusedUrl !== checked.url.toString()) noteRequest(host);
-  const landing = attempt.refusedUrl || attempt.backedOffHost ? "" : politeHostOf(attempt.finalUrl);
-  if (landing && landing !== host) noteRequest(landing);
+  // The gap clock moved inside httpAttempt, once per request actually sent, on the host each hop
+  // went to (#501) — never for a URL the guard refused before sending.
+  const landing = attempt.refusedUrl || attempt.backedOffHost || attempt.pausedHost || attempt.redirectLoop ? "" : politeHostOf(attempt.finalUrl);
   // The host that ANSWERED, which is the one a refusal is counted against.
   const answering = landing || host;
+
+  if (attempt.redirectLoop) {
+    // A LOOP OR A HOP CAP (#501): the link is backed off for the process, like a refusal, so the
+    // next read of it sends nothing — every feature used to retry it and earn the same 22 requests.
+    // Not the site refusing us: the host is not stamped and its other documents are still read.
+    const reason = `${checked.url.host}: ${attempt.redirectLoop}`.slice(0, 300);
+    loopedUrls.set(checked.url.toString(), { at: politeness.now(), reason });
+    logger.info("document-fetch", "a link went round a redirect loop — not asked again for an hour", { host, url: checked.url.toString(), why: attempt.redirectLoop });
+    return {
+      ok: false,
+      status: attempt.status,
+      contentType: "",
+      via: "http",
+      redirectLoop: true,
+      reason: `Could not read: redirect loop — ${reason}.`,
+      finalUrl: attempt.finalUrl,
+    };
+  }
+
+  if (attempt.pausedHost) {
+    // A redirect onto a host the shared throttle has paused or that is over its budget: not followed.
+    const p = attempt.pausedHost;
+    return { ...pausedResult(p.host, p.pause, attempt.finalUrl), reason: `${checked.url.host} redirected to ${attempt.finalUrl}; ${hostPauseLine(p.pause)}` };
+  }
 
   if (attempt.backedOffHost) {
     // A redirect onto a host that refused us this hour: the hop was not followed. The reason names
