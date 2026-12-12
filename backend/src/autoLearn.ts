@@ -30,7 +30,7 @@ import { FINAL_SUBMIT_GATE_SENTENCE, redactSecretValues } from "../../shared/src
 import { ampsKeyInPowerBox, LEGACY_OUTPUT_AMPS_KEYS } from "../../shared/src/outputAmps";
 import { INFO_PAGE_PASS_EXPIRED, infoPageJobValues } from "../../shared/src/infoPagePass";
 import { dropSecretFields, isPlannerSecretKey, isSecretFieldLabel, projectSecretValues, projectSecretValuesById, redactFieldValues, redactPrintedSecretIds, statedNonSecretNumbers } from "./projectSecrets";
-import { perJobAnswerKeyFor, perJobControlOfField } from "../../shared/src/perJobQuestions";
+import { SYSTEM_NEWNESS_CONFLICT_KEY, SYSTEM_NEWNESS_KEY, perJobAnswerKeyFor, perJobControlOfField, systemNewnessOptionFor } from "../../shared/src/perJobQuestions";
 import { parseHasBattery } from "../../shared/src/batteryControls";
 import { generatorFieldValue, generatorStatus, parseHasGenerator } from "../../shared/src/generatorStatus";
 import { recipeSequenceProblems, recipeSequenceSentence } from "../../shared/src/recipeSequence";
@@ -44,7 +44,7 @@ import { createLLMProvider, getRecentLlmCalls } from "./llm";
 import { getDecryptedCredentialForPortal, getDecryptedCredentialByUrl, listPortalCredentials, nearestStoredLogins, recordLoginOutcome } from "./portalCredentials";
 import { learnNoteTopicsFromMisses, activeLearnedNoteTerms } from "./noteTopics";
 import { COMBINED_EQUIPMENT_KEYS } from "../../shared/src/equipmentParts";
-import { RECIPE_FIELD_DESCRIPTIONS, deadFieldBindings, resolveRecipeFieldValues, startPortalRecording, savePortalRecipeSteps, getPortalRecipe, convertLiteralsToBoundFields, findAnyRecipeForProject, appendHumanPatchSteps, promoteRecordingIfEligible, recipeDepth, recipeProfileKey, portalEntityEvidence, stampCompanyAttestations, withholdClientLicenceLiteralsFor, recordPortalNotServed } from "./portalRecipes";
+import { RECIPE_FIELD_DESCRIPTIONS, deadFieldBindings, resolveRecipeFieldValues, startPortalRecording, savePortalRecipeSteps, getPortalRecipe, convertLiteralsToBoundFields, SYSTEM_NEWNESS_OPERATOR_ITEM, findAnyRecipeForProject, appendHumanPatchSteps, promoteRecordingIfEligible, recipeDepth, recipeProfileKey, portalEntityEvidence, stampCompanyAttestations, withholdClientLicenceLiteralsFor, recordPortalNotServed } from "./portalRecipes";
 import { notServedVerdictInResult } from "../../shared/src/portalNotServed";
 import { HUMAN_SUBMIT_OBSERVED_NOTE } from "../../portal-bot/src/humanCapture";
 import { submissionDocumentsByType, uploadDocumentGuard } from "./submissionDocuments";
@@ -269,9 +269,11 @@ export function plannerFieldView(projectFields: Record<string, string>): Record<
   // street line they are cut from, so offering them again would only spend prompt.
   // The output current's OLD names (#424) stay in the replay map for recipes recorded against them; the
   // model is offered only the amps keys, so a new binding never takes a W-named key again.
+  // New vs existing system (#379) is answered by the one mapping onto the control's options (the
+  // learner's own pass), never chosen by the model: neither its value nor its conflict note is offered.
   // The combined equipment keys (#391) are the deterministic equipment pass's and the save binder's,
   // placed by a control's label; the planner already reads the separate parts they are joined from.
-  const omit = new Set<string>([...DESIGN_NOTE_SOURCES, ...PLANNER_REVIEW_PROSE_KEYS, EXPORT_LIMITING_NO_EVIDENCE_KEY, FILING_CONTACT_EMAIL_KEY, ...ADDRESS_COMPONENT_FIELD_KEYS, ...LEGACY_OUTPUT_AMPS_KEYS, ...COMBINED_EQUIPMENT_KEYS]);
+  const omit = new Set<string>([...DESIGN_NOTE_SOURCES, ...PLANNER_REVIEW_PROSE_KEYS, EXPORT_LIMITING_NO_EVIDENCE_KEY, FILING_CONTACT_EMAIL_KEY, ...ADDRESS_COMPONENT_FIELD_KEYS, ...LEGACY_OUTPUT_AMPS_KEYS, ...COMBINED_EQUIPMENT_KEYS, SYSTEM_NEWNESS_KEY, SYSTEM_NEWNESS_CONFLICT_KEY]);
   const same = (a: string | undefined, b: string | undefined) =>
     String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
   const out: Record<string, string> = {};
@@ -862,6 +864,9 @@ export function buildPortalPlanner(
           const perJobKey = perJobAnswerKeyFor(String(target.label ?? ""), hasOptions
             ? { control: perJobControlOfField(target), options: target.options }
             : { control: perJobControlOfField(target), answer: f.value });
+          // New vs existing system (#379): the job's answer MAPPED onto this control's options (the one
+          // mapping), or nothing — the learner's own pass (autoLearnAdapter) then stops the page, named.
+          if (perJobKey === SYSTEM_NEWNESS_KEY) return { selectorIndex: f.index, value: systemNewnessOptionFor(fieldValues[perJobKey], target.options) ?? "", field: perJobKey };
           if (perJobKey) return { selectorIndex: f.index, value: String(fieldValues[perJobKey] ?? "").trim(), field: perJobKey };
         }
       return { selectorIndex: f.index, value: f.value, field: f.field };
@@ -1754,6 +1759,9 @@ async function autoLearnPortalInner(
       // silence about a battery is not the same as the project stating there isn't one.
       // The one tri-state parse (shared batteryControls) the learner and replay read too.
       hasBattery: parseHasBattery((project.parserSnapshot as Record<string, unknown> | undefined)?.hasBattery),
+      // #379: THIS job's new-vs-existing answer ("" = unknown), the replay map's own value — the learner
+      // maps it onto the control's options and stops the page, named, when it cannot.
+      systemNewness: resolveRecipeFieldValues(db, project, portalType, learnTrack, issuerTrack)[SYSTEM_NEWNESS_KEY] ?? "",
       // A back-up generator on the premises (shared generatorStatus): true / false when the job says
       // so, undefined when it does not — the learner then leaves the question for a person, named.
       hasGenerator: parseHasGenerator(generatorFieldValue(generatorStatus(project.parserSnapshot as Record<string, unknown> | undefined))),
@@ -2432,6 +2440,14 @@ async function autoLearnPortalInner(
   // a recorded value equal to ANY licence this job's client holds, still unbound after the pass above,
   // is withheld for a person — never replayed on another company's job.
   const boundSteps = withholdClientLicenceLiteralsFor(db, boundLiteralSteps, project.clientId);
+  // A NEW-VS-EXISTING ANSWER THAT SPOKE NEITHER SIDE (#379) was dropped at save, named: the recipe is
+  // not promoted while that stands — a person confirms the question reads the way the vocabulary says.
+  const newnessDropped = boundSteps.filter((st) => st.operatorItem === SYSTEM_NEWNESS_OPERATOR_ITEM);
+  if (newnessDropped.length) {
+    verification.issues.push(
+      `New vs existing system: ${newnessDropped.length} recorded answer(s) named neither a new nor an existing system and were dropped (${newnessDropped.slice(0, 3).map((st) => `"${String(st.selector?.label || st.note || "").slice(0, 50)}"`).join(", ")}) — review before trusting.`,
+    );
+  }
   if (ambiguousLiterals.length) {
     verification.issues.push(
       `Recorded literal value(s) match this project's data but could not be uniquely bound to a field (${ambiguousLiterals.slice(0, 6).map((a) => `"${a.value}"→${a.candidates.join("/")}`).join(", ")}). These would replay verbatim onto other projects — review before trusting.`,

@@ -5710,6 +5710,15 @@ export interface RecipeStep {
   field?: string;
   /** Literal value (goto url, press key, or a fixed fill/select value). */
   value?: string;
+  /** For select / radio (check) steps: the option texts the control offered when it was recorded —
+   *  the portal's own wording, placeholders removed, at most 25 — so a job-dependent choice can be
+   *  mapped onto them (#379). Never recorded on a sensitive step. Part of the stored step (and of
+   *  recipeStepsSignature) like every other field. */
+  options?: string[];
+  /** Set only by the replay binder, never stored: the answer an old recipe recorded at a new-vs-existing
+   *  select it rebound to the job's key. It only breaks a tie between options that speak THIS job's side
+   *  (systemNewnessOptionFor) — never an answer on its own (#379 review). */
+  recordedAnswer?: string;
   /** For upload: which document type to attach (e.g. "sld", "site_plan"). */
   docType?: string;
   /** For upload: the heading of the requirement slot the document went into ("Electrical Plans",

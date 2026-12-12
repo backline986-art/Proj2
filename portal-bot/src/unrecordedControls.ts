@@ -31,7 +31,7 @@
 // stage before a browser opens when the job has not answered (recipeReplayBinding
 // openPerJobQuestions) — this module does not touch that; it only answers a control the recipe could
 // not have asked about, and only when it is EMPTY.
-import { operatorPolicyAnswer, perJobAnswerKeyFor, perJobControlOfField, perJobRuleFor } from "../../shared/src/perJobQuestions";
+import { SYSTEM_NEWNESS_KEY, operatorPolicyAnswer, perJobAnswerKeyFor, perJobControlOfField, perJobRuleFor, systemNewnessOptionFor } from "../../shared/src/perJobQuestions";
 import { isSubmitIntent } from "../../shared/src/portalSafety";
 import { EXPORT_LIMITING_NO_EVIDENCE_KEY } from "../../shared/src/exportLimiting";
 import { isSensitiveLabel, POLICY_RADIO_DEFAULTS, policyDefaultRuleFor, type PolicyScope } from "./adapters/autoLearnAdapter";
@@ -286,6 +286,9 @@ export function answerForUnrecordedControl(
       const rule = perJobRuleFor(label);
       if (rule && negatedWhereMatched(label, rule.re)) return null;
       const own = String(fieldValues?.[perJob] ?? "").trim();
+      // New vs existing (#379): this job's answer MAPPED onto the control's own options, or no value —
+      // the run then stops on it by name. Never a pick by position.
+      if (perJob === SYSTEM_NEWNESS_KEY) return { kind: "bound", key: perJob, value: systemNewnessOptionFor(own, options) ?? "" };
       if (own) return { kind: "bound", key: perJob, value: own };
       // THE STANDING ANSWER IS LOOKED UP BY THE KEY, never re-derived from the wording (PR #353 round
       // 2): the per-job rule already decided WHICH question this is, and the operator's standing
@@ -326,7 +329,7 @@ export function missingValueHint(key: string | null): string {
   if (/^disconnect(Make|Model|MakeModel)$/.test(key)) {
     return "no AC disconnect part is on file (the plan set names none and the client has no standard disconnect make/model, or the standard part conflicts with the plan set; QC says which)";
   }
-  if (key === "disconnectWithin10ft" || key === "ownershipModel" || key === "systemConfiguration") {
+  if (key === "disconnectWithin10ft" || key === "ownershipModel" || key === "systemConfiguration" || key === SYSTEM_NEWNESS_KEY) {
     return "it is a per-job question only a person answers (the project's portal questions, or the intake link)";
   }
   if (key === "exportLimiting") {
