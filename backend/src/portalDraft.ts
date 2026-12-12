@@ -10,7 +10,15 @@
 //      draft's number is not a filing's (captureConfirmation is never called for it).
 //   2. THE DRAFT IS WRITTEN DOWN (an audit row, and the run's result_json when the run is known),
 //      so the next stage opens THAT draft's next form instead of starting a second application
-//      for the same house (owner ruling 2026-10-10: a second NEM number is a failure).
+//      for the same house (owner ruling 2026-10-10: a second NEM number is a failure). Superseded by
+//      the owner's ruling of 2026-12-07 (#682) where the draft CANNOT be reopened: the run then
+//      starts a new application instead of stopping, and the record moves to it
+//      (supersedePortalDraft, DRAFT_SUPERSEDED_ACTION). #683 then made every run start a new
+//      application, keeping a signature-held draft; and the owner's ruling of 2026-12-08 ("Yeah,
+//      stuff like PSE we can keep it working") keeps a draft THIS step's stamped click made (4
+//      below): the record says so when it is written (stampedSubmitMadeDraft), and the next stage
+//      resumes it into its next part (nemStageDraftDecision). Generic: keyed on the stamp, never a
+//      portal's name.
 //   3. THE RECIPE STEP THAT WAS RECORDED AS THE FINAL SUBMIT STOPS BEING ONE — but only the step
 //      whose label is what the person clicked, and only on the page's "created" wording, never on
 //      a bare status. The heal can only REMOVE an isFinalSubmit flag: it never adds one, moves one,
@@ -38,6 +46,10 @@ import { nowIso } from "./time";
 import { draftLabelKey, type DraftCreatingStamp } from "../../portal-bot/src/draftSubmitGate";
 
 export const DRAFT_CREATED_ACTION = "portal.draft_created";
+/** A NEW APPLICATION REPLACED THE TRACK'S DRAFT (#682, owner ruling 2026-12-07: "if a new one is
+ *  started, the draft stuff goes to that one"). Append-only: it names the draft record it replaced
+ *  (number + when that record was written); the record itself is kept as history. */
+export const DRAFT_SUPERSEDED_ACTION = "portal.draft_superseded";
 /** The incident (#330): a replay clicked a stamped draft-creating submit and the page after it did not read as a draft. */
 export const DRAFT_SUBMIT_UNEXPECTED_ACTION = "portal.draft_submit_unexpected";
 /** The note the heal writes on the step it healed. Information for a person only: nothing reads it
@@ -63,6 +75,9 @@ export interface PortalDraftRecord {
   nextForm: string;
   track: string;
   recordedAt: string;
+  /** The draft was made by the recipe's stamped draft-creating submit (a two-part portal's Part 1),
+   *  as the record written at the time says (stampedSubmitMadeDraft). Only the resume decision reads it. */
+  madeByStampedSubmit?: boolean;
 }
 
 type Row = Record<string, unknown>;
@@ -274,16 +289,52 @@ export function disarmDraftCreatingSubmit(db: AppDb, recipeId: string, ctx: { pr
   }
 }
 
-/** 1 + 2 + 3 above, for either path (the learn's left-open window, or a replay's). Never throws. */
+/**
+ * WAS THIS DRAFT MADE BY THE RECIPE'S STAMPED DRAFT-CREATING SUBMIT (4 above)? Answered ONCE, when
+ * the draft is written down, from the server-owned record only: the "created" wording, a known
+ * tenant and clicked label, and the recipe's stamp row naming that same tenant and label at the
+ * recipe's LAST step. Never a field portal-bot reports, never a portal name, never a note. A draft
+ * found on a list (strength "status"), a fix window's click or a run with no recipe is never one.
+ * Read by nothing but the NEM stage's resume decision (nemStageDraftDecision `twoPartKept`): it is
+ * never click authority and never read by the final-submit gate. Never throws.
+ */
+function stampedSubmitMadeDraft(db: AppDb, recipeId: string | null | undefined, draft: ObservedDraft): { recipeId: string; tenantKey: string; label: string } | null {
+  try {
+    if (!recipeId || draft.strength !== "created") return null;
+    const tenant = draftTenant(draft);
+    const clicked = s(draft.clickedLabel).trim();
+    if (!tenant || !clicked) return null;
+    const row = draftSubmitRow(db, recipeId);
+    if (!row || s(row.tenant_key).trim() !== tenant || !s(row.label).trim() || labelKey(row.label) !== labelKey(clicked)) return null;
+    const recipe = db.get<Row>("SELECT steps_json FROM portal_recipes WHERE id = ?", [recipeId]);
+    const steps = parseJson<RecipeStep[]>(s(recipe?.steps_json) || "[]", []);
+    if (!steps.length || Number(row.step_index) !== steps.length - 1) return null;
+    return { recipeId, tenantKey: tenant, label: s(row.label).slice(0, 80) };
+  } catch {
+    return null;
+  }
+}
+
+/** 1 + 2 + 3 above, for either path (the learn's left-open window, or a replay's). Never throws.
+ *  `stampRecipeId`: the recipe whose stamp THIS run was handed and clicked under (the replay's own
+ *  draft-creating click, #330) — read only, to write down that the draft came from a stamped submit;
+ *  it heals nothing. */
 export function recordPortalDraft(
   db: AppDb,
-  input: { projectId: string; track: string; draft: ObservedDraft; runId?: string | null; recipeId?: string | null; source: "learn" | "replay" },
+  input: { projectId: string; track: string; draft: ObservedDraft; runId?: string | null; recipeId?: string | null; stampRecipeId?: string | null; source: "learn" | "replay" },
 ): { healed: boolean; why: string } {
   const { projectId, track, draft } = input;
+  // The heal (and its stamp) first, so the record can say whether the click that made this draft is
+  // the recipe's stamped draft-creating submit (a two-part portal's Part 1, owner ruling 2026-12-08).
+  const healed = input.recipeId
+    ? healDraftCreatingFinalSubmit(db, input.recipeId, draft, { projectId, runId: input.runId ?? null })
+    : { healed: false, why: "no recipe to heal" };
+  const stampedSubmit = stampedSubmitMadeDraft(db, input.recipeId ?? input.stampRecipeId ?? null, draft);
   const details = {
     track, applicationNumber: s(draft.applicationNumber).slice(0, 40), nextForm: s(draft.nextForm).slice(0, 90),
     strength: draft.strength, source: input.source, runId: input.runId ?? null, recipeId: input.recipeId ?? null,
     evidence: s(draft.evidence).replace(/\d{4,}/g, (m) => (s(draft.applicationNumber).includes(m) ? m : "####")).slice(0, 240),
+    ...(stampedSubmit ? { stampedSubmit } : {}),
   };
   try { addAuditLog(db, projectId, "portal_bot", "submit capture", DRAFT_CREATED_ACTION, details); } catch { /* best-effort */ }
   if (input.runId) {
@@ -295,9 +346,7 @@ export function recordPortalDraft(
       }
     } catch { /* the audit row is the record the next stage reads */ }
   }
-  return input.recipeId
-    ? healDraftCreatingFinalSubmit(db, input.recipeId, draft, { projectId, runId: input.runId ?? null })
-    : { healed: false, why: "no recipe to heal" };
+  return healed;
 }
 
 /**
@@ -318,9 +367,127 @@ export function openPortalDraftFor(db: AppDb, projectId: string, track = "nem"):
       [projectId, track, recordedAt],
     );
     if (filedSince) return null;
-    return { applicationNumber: s(d.applicationNumber), nextForm: s(d.nextForm), track, recordedAt };
+    const stamped = d.stampedSubmit && typeof d.stampedSubmit === "object" ? d.stampedSubmit as Record<string, unknown> : null;
+    const record: PortalDraftRecord = {
+      applicationNumber: s(d.applicationNumber), nextForm: s(d.nextForm), track, recordedAt,
+      madeByStampedSubmit: !!(stamped && s(stamped.recipeId) && s(stamped.tenantKey) && s(stamped.label)),
+    };
+    // A NEW APPLICATION REPLACED THIS RECORD (#682): the track has no draft to open until the new
+    // application's own draft is written down (a later portal.draft_created, which wins above).
+    if (supersessionsFor(db, projectId, track).some((x) => x.applicationNumber === record.applicationNumber && x.draftRecordedAt === recordedAt)) return null;
+    return record;
   }
   return null;
+}
+
+/** Every recorded replacement of one track's draft (#682), newest first. Reads only. */
+function supersessionsFor(db: AppDb, projectId: string, track: string): Array<{ applicationNumber: string; draftRecordedAt: string }> {
+  try {
+    return db.query<Row>(
+      "SELECT details FROM audit_logs WHERE project_id = ? AND action = ? ORDER BY created_at DESC, rowid DESC LIMIT 40",
+      [projectId, DRAFT_SUPERSEDED_ACTION],
+    )
+      .map((r) => parseJson<Record<string, unknown>>(s(r.details) || "{}", {}))
+      .filter((d) => s(d.track) === track)
+      .map((d) => ({ applicationNumber: s(d.applicationNumber), draftRecordedAt: s(d.draftRecordedAt) }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * THE PROJECT'S OWN REPLACED DRAFTS (#682): numbers a new application took the place of. They may
+ * still be listed on the portal, unsubmitted; a run never finds them again (findSiteDraft's
+ * excludeNumbers) — neither the learner's look for a draft nor the replay's pre-check. The draft
+ * open on record now is never among them.
+ */
+export function supersededDraftNumbers(db: AppDb, projectId: string, track = "nem"): string[] {
+  const open = openPortalDraftFor(db, projectId, track);
+  const out = new Set<string>();
+  for (const x of supersessionsFor(db, projectId, track)) {
+    const n = x.applicationNumber.trim();
+    if (n && n !== s(open?.applicationNumber).trim()) out.add(n);
+  }
+  return [...out];
+}
+
+/**
+ * A NEW APPLICATION WAS STARTED, SO THE TRACK'S DRAFT GOES TO IT (#682, owner ruling 2026-12-07).
+ * Called only on evidence that a run reached the portal and took the new-application path, never at
+ * a decision made before a browser opened. Supersedes ONLY the record named (`applicationNumber`, ""
+ * when the record carried none): when another draft was written down since (the new application's
+ * own Part 1, say), the record has already moved and nothing is written. Appends one audit row;
+ * deletes nothing. Never throws. Returns the replaced record, or null.
+ */
+export function supersedePortalDraft(
+  db: AppDb,
+  input: { projectId: string; track: string; applicationNumber: string; why: string; runId?: string | null; source: "learn" | "stage" },
+): PortalDraftRecord | null {
+  try {
+    const open = openPortalDraftFor(db, input.projectId, input.track);
+    if (!open || open.applicationNumber !== s(input.applicationNumber)) return null;
+    const run = input.runId ? db.get<Row>("SELECT started_at FROM portal_runs WHERE id = ?", [input.runId]) : null;
+    addAuditLog(db, input.projectId, "system", "portal staging", DRAFT_SUPERSEDED_ACTION, {
+      track: input.track, applicationNumber: open.applicationNumber.slice(0, 40), draftRecordedAt: open.recordedAt,
+      why: s(input.why).replace(/\d{4,}/g, (m) => (open.applicationNumber.includes(m) ? m : "####")).slice(0, 240),
+      runId: input.runId ?? null, runStartedAt: run ? s(run.started_at) : null, source: input.source,
+    });
+    return open;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * THE NEM STAGE'S DRAFT DECISION, BEFORE THE ACTOR IS KNOWN (#302, #310, #682, #683). One answer for
+ * three questions about a recorded draft:
+ *  - continue: the draft this stage RESUMES — only one that waits on the customer's signature
+ *    (`signatureKept`: a signature was requested on it, or it is signed and waiting on its next part;
+ *    owner, 2026-12-08 01:50Z, "Keep that draft"), or one a TWO-PART portal's stamped Part 1 submit
+ *    made (`twoPartKept`: the record says the recipe's server-owned draft-creating stamp made it,
+ *    stampedSubmitMadeDraft; owner ruling 2026-12-08, "Yeah, stuff like PSE we can keep it working"
+ *    — the draft IS the application, its next part is where it is filed). Null otherwise;
+ *  - fallback: the recorded draft this stage does NOT continue, and why. Every other recorded draft
+ *    (owner ruling 2026-12-08 on #683, "Always new"): the run starts a NEW application, the old draft
+ *    is left untouched on the portal, and the record goes to the new application once the run has
+ *    reached the portal;
+ *  - gateAsksRecipe: whether the final-submit gate may judge the NEM recipe on file. Never, while a
+ *    draft is recorded — resumed OR set aside (#682 review): the fallback is judged exactly as the
+ *    draft run it replaced, so it is refused an automatic submit and never granted one. The recipe on
+ *    file was recorded through Part 1, whose flagged Submit only made the draft (#310).
+ */
+export function nemStageDraftDecision<D extends { applicationNumber: string }>(
+  recorded: D | null,
+  signatureKept: boolean,
+  twoPartKept = false,
+): { continue: D | null; fallback: { applicationNumber: string; why: string } | null; gateAsksRecipe: boolean; keptFor: "signature" | "two_part" | null } {
+  const fallback = recorded && !signatureKept && !twoPartKept
+    ? { applicationNumber: recorded.applicationNumber, why: "every run starts a new application (owner ruling 2026-12-08, #683); the earlier draft is left on the portal untouched" }
+    : null;
+  const keptFor = recorded && !fallback ? (signatureKept ? "signature" : "two_part") : null;
+  // gateAsksRecipe stays `!recorded` for EVERY kept draft, two-part included: a resumed draft replays
+  // no recipe, and the stamp is never final-submit authority (hard rule 1).
+  return { continue: fallback ? null : recorded, fallback, gateAsksRecipe: !recorded, keptFor };
+}
+
+/**
+ * WHO RESUMES A KEPT DRAFT, ONCE THE ACTOR IS KNOWN (#302, #310, #683). Asked only for a draft the
+ * stage keeps (nemStageDraftDecision `continue`: signature-held, or a two-part portal's stamped
+ * Part 1 draft). Only the learner resumes a draft. Any other actor (the recipe replay with
+ * PORTAL_AUTOSEED off, a hand-coded adapter) cannot — and a new application there would send the
+ * customer a second signature request, or click Part 1 again and make a second draft that never
+ * reaches Part 2 — so the stage stops before a browser opens, named, exactly as it did before #682.
+ * A draft the stage does not keep never reaches this question: every actor starts a new application.
+ * `actor` is the channel's own label (before the learner stands in for a replay).
+ */
+export function nemDraftActorDecision(actor: string, autoSeedEnabled: boolean):
+  | { kind: "continue" }
+  | { kind: "stop"; actor: string; why: string } {
+  const draftActor = autoSeedEnabled && actor === "RecipeAdapter" ? "AutoLearnAdapter" : actor;
+  if (draftActor === "RecipeAdapter" || draftActor === "PowerClerkAdapter" || draftActor === "OregonEPermittingAdapter") {
+    return { kind: "stop", actor: draftActor, why: autoSeedEnabled ? `${draftActor} is the actor for this portal` : "PORTAL_AUTOSEED is off on this server" };
+  }
+  return { kind: "continue" };
 }
 
 /**

@@ -40,6 +40,8 @@ const result = await relearnMboxKnowledgeFromFile(db, { orgId: flag("org") || DE
 console.log(`${apply ? "Replaced" : "Dry run (nothing written)"}: ${result.messagesScanned} message(s) read, ${result.matched} found among earlier imports, ${result.notImported} never imported (left alone).`);
 console.log(`Bucket changed on ${result.bucketChanged}. Correction examples: ${result.failureExamplesBefore} before -> ${result.failureExamplesAfter} after.`);
 for (const [category, n] of Object.entries(result.byCategory).sort((a, b) => b[1] - a[1])) console.log(`  ${String(n).padStart(4)}  ${category}`);
+const asks = result.agencyAsks;
+console.log(`Agency review asks (#430) from ${asks.comments} comment line(s): ${asks.rules} rule ask(s), ${asks.prerequisites} other-office-first, ${asks.feeFacts} fee fact(s), ${asks.unrecognized} not in the vocabulary, ${asks.skipped} on mail that cannot teach; ${asks.rowsWritten} candidate row(s) written.`);
 if (apply) console.log(`Shared correction counts rebuilt for ${result.profilesRebuilt} place(s).`);
 else console.log("Run again with --apply to write this.");
 db.close();

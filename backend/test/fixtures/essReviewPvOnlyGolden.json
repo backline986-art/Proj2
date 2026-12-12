@@ -301,6 +301,55 @@
         "evidenceStatus": "missing"
       },
       {
+        "id": "city.struct.roof-plan-unread",
+        "severity": "callout",
+        "category": "structural",
+        "title": "Roof plan drawing not yet read for obstructions under modules and attachment points",
+        "message": "The roof plan drawing has not been read for roof obstructions (vents, pipes, skylights) inside a module outline, or for attachment points drawn against the framing. The text of the package cannot answer either.",
+        "cityFeedback": "Show every roof obstruction on the roof plan clear of the module outlines, and the attachment points drawn on the rafters / trusses (or seams) at a readable scale.",
+        "designTeamAction": "Check the roof plan: no vent, pipe or skylight inside a module outline, and the attachment points drawn on the framing members.",
+        "evidenceNeeded": [
+          "Roof obstructions drawn on the roof plan, clear of the module outlines",
+          "Attachment points drawn on the framing members (or an enlarged attachment plan)"
+        ],
+        "codeReferences": [
+          {
+            "code": "IRC",
+            "section": "R324.4 / R324.6",
+            "title": "Roof-mounted PV: structural attachment and roof access",
+            "adoptionScope": "Residential rooftop PV; verify the locally adopted edition.",
+            "sourceUrl": "https://codes.iccsafe.org/content/IRC2021P1/chapter-3-building-planning",
+            "note": "Rooftop PV is attached to the roof structure as the design shows; roof penetrations and equipment under an array stay accessible and are shown on the roof plan."
+          }
+        ],
+        "installerCallout": false,
+        "evidenceFound": [
+          {
+            "kind": "source_excerpt",
+            "label": "Site/roof plan found — roof obstructions drawn on the roof plan, clear of the module outlines not verified",
+            "source": "Split page mapping",
+            "excerpt": "site plan roof plan",
+            "confidence": "high",
+            "pageHint": "Split page mapping",
+            "screenshotPath": "",
+            "verifier": "parser",
+            "note": "This shows the site/roof plan is on the set. It does not show roof obstructions drawn on the roof plan, clear of the module outlines; check the source sheet for that."
+          },
+          {
+            "kind": "screenshot_placeholder",
+            "label": "Screenshot crop slot",
+            "source": "Split page mapping",
+            "excerpt": "",
+            "confidence": "high",
+            "pageHint": "Split page mapping",
+            "screenshotPath": "/api/projects/ess-pin-1/evidence-image?topic=siteRoofPlan&hint=Split%20page%20mapping&excerpt=site%20plan%20roof%20plan",
+            "verifier": "parser",
+            "note": "Source page will render here. If no plan-set PDF is stored, upload it to Project Documents — then this slot shows the sheet. Use the source/page hint above meanwhile."
+          }
+        ],
+        "evidenceStatus": "weak"
+      },
+      {
         "id": "city.elec.labels-missing",
         "severity": "warning",
         "category": "electrical",
@@ -413,7 +462,7 @@
         "severity": "pass",
         "category": "electrical",
         "title": "Busbar 120 percent screen (705.12(B)(3)(2))",
-        "message": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+        "message": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
         "cityFeedback": "",
         "designTeamAction": "",
         "evidenceNeeded": [],
@@ -441,7 +490,7 @@
             "kind": "field_value",
             "label": "Recomputed from the plan's own values",
             "source": "Rule engine",
-            "excerpt": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+            "excerpt": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
             "confidence": "high",
             "pageHint": "",
             "screenshotPath": "",
@@ -455,11 +504,11 @@
         "severity": "callout",
         "category": "electrical",
         "title": "Wire table arithmetic (EGC, ampacity vs OCPD, raceway fill)",
-        "message": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+        "message": "Not checked: the plan-set sheet text (no text was extracted to look for a wire table in) could not be read.",
         "cityFeedback": "",
-        "designTeamAction": "State a wire table (conductor, OCPD, ground and raceway per tag) on the plan set so this check can run.",
+        "designTeamAction": "A person reads the plan-set sheet text (no text was extracted to look for a wire table in) from the sheets; the reader could not.",
         "evidenceNeeded": [
-          "a wire table (conductor, OCPD, ground and raceway per tag)"
+          "the plan-set sheet text (no text was extracted to look for a wire table in)"
         ],
         "codeReferences": [
           {
@@ -481,6 +530,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "unreadable",
         "ruleBasis": {
           "tier": "model_code",
           "source": "NEC 250.122",
@@ -491,9 +541,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input could not be read",
             "source": "Rule engine",
-            "excerpt": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+            "excerpt": "Not checked: the plan-set sheet text (no text was extracted to look for a wire table in) could not be read.",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -602,9 +652,9 @@
         "severity": "callout",
         "category": "electrical",
         "title": "AC size against the inverters",
-        "message": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+        "message": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State the inverter's rated output per unit; the inverter quantity on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for the inverter's rated output per unit; the inverter quantity; if the plan set does not state them, add them so this check can run.",
         "evidenceNeeded": [
           "the inverter's rated output per unit",
           "the inverter quantity"
@@ -621,13 +671,14 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "evidenceStatus": "missing",
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -1770,6 +1821,55 @@
         "evidenceStatus": "missing"
       },
       {
+        "id": "city.struct.roof-plan-unread",
+        "severity": "callout",
+        "category": "structural",
+        "title": "Roof plan drawing not yet read for obstructions under modules and attachment points",
+        "message": "The roof plan drawing has not been read for roof obstructions (vents, pipes, skylights) inside a module outline, or for attachment points drawn against the framing. The text of the package cannot answer either.",
+        "cityFeedback": "Show every roof obstruction on the roof plan clear of the module outlines, and the attachment points drawn on the rafters / trusses (or seams) at a readable scale.",
+        "designTeamAction": "Check the roof plan: no vent, pipe or skylight inside a module outline, and the attachment points drawn on the framing members.",
+        "evidenceNeeded": [
+          "Roof obstructions drawn on the roof plan, clear of the module outlines",
+          "Attachment points drawn on the framing members (or an enlarged attachment plan)"
+        ],
+        "codeReferences": [
+          {
+            "code": "IRC",
+            "section": "R324.4 / R324.6",
+            "title": "Roof-mounted PV: structural attachment and roof access",
+            "adoptionScope": "Residential rooftop PV; verify the locally adopted edition.",
+            "sourceUrl": "https://codes.iccsafe.org/content/IRC2021P1/chapter-3-building-planning",
+            "note": "Rooftop PV is attached to the roof structure as the design shows; roof penetrations and equipment under an array stay accessible and are shown on the roof plan."
+          }
+        ],
+        "installerCallout": false,
+        "evidenceFound": [
+          {
+            "kind": "source_excerpt",
+            "label": "Site/roof plan found — roof obstructions drawn on the roof plan, clear of the module outlines not verified",
+            "source": "Split page mapping",
+            "excerpt": "site plan roof plan",
+            "confidence": "high",
+            "pageHint": "Split page mapping",
+            "screenshotPath": "",
+            "verifier": "parser",
+            "note": "This shows the site/roof plan is on the set. It does not show roof obstructions drawn on the roof plan, clear of the module outlines; check the source sheet for that."
+          },
+          {
+            "kind": "screenshot_placeholder",
+            "label": "Screenshot crop slot",
+            "source": "Split page mapping",
+            "excerpt": "",
+            "confidence": "high",
+            "pageHint": "Split page mapping",
+            "screenshotPath": "/api/projects/ess-pin-1/evidence-image?topic=siteRoofPlan&hint=Split%20page%20mapping&excerpt=site%20plan%20roof%20plan",
+            "verifier": "parser",
+            "note": "Source page will render here. If no plan-set PDF is stored, upload it to Project Documents — then this slot shows the sheet. Use the source/page hint above meanwhile."
+          }
+        ],
+        "evidenceStatus": "weak"
+      },
+      {
         "id": "city.struct.design-criteria-unknown",
         "severity": "callout",
         "category": "structural",
@@ -2036,7 +2136,7 @@
         "severity": "pass",
         "category": "electrical",
         "title": "Busbar 120 percent screen (705.12)",
-        "message": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+        "message": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
         "cityFeedback": "",
         "designTeamAction": "",
         "evidenceNeeded": [],
@@ -2064,7 +2164,7 @@
             "kind": "field_value",
             "label": "Recomputed from the plan's own values",
             "source": "Rule engine",
-            "excerpt": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+            "excerpt": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
             "confidence": "high",
             "pageHint": "",
             "screenshotPath": "",
@@ -2078,11 +2178,11 @@
         "severity": "callout",
         "category": "electrical",
         "title": "Wire table arithmetic (EGC, ampacity vs OCPD, raceway fill)",
-        "message": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+        "message": "Not checked: the plan-set sheet text (no text was extracted to look for a wire table in) could not be read.",
         "cityFeedback": "",
-        "designTeamAction": "State a wire table (conductor, OCPD, ground and raceway per tag) on the plan set so this check can run.",
+        "designTeamAction": "A person reads the plan-set sheet text (no text was extracted to look for a wire table in) from the sheets; the reader could not.",
         "evidenceNeeded": [
-          "a wire table (conductor, OCPD, ground and raceway per tag)"
+          "the plan-set sheet text (no text was extracted to look for a wire table in)"
         ],
         "codeReferences": [
           {
@@ -2104,6 +2204,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "unreadable",
         "ruleBasis": {
           "tier": "model_code",
           "source": "NEC 250.122",
@@ -2114,9 +2215,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input could not be read",
             "source": "Rule engine",
-            "excerpt": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+            "excerpt": "Not checked: the plan-set sheet text (no text was extracted to look for a wire table in) could not be read.",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -2225,9 +2326,9 @@
         "severity": "callout",
         "category": "electrical",
         "title": "AC size against the inverters",
-        "message": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+        "message": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State the inverter's rated output per unit; the inverter quantity on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for the inverter's rated output per unit; the inverter quantity; if the plan set does not state them, add them so this check can run.",
         "evidenceNeeded": [
           "the inverter's rated output per unit",
           "the inverter quantity"
@@ -2244,13 +2345,14 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "evidenceStatus": "missing",
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -3374,6 +3476,66 @@
         "evidenceStatus": "weak"
       },
       {
+        "id": "city.struct.roof-plan-unread",
+        "severity": "callout",
+        "category": "structural",
+        "title": "Roof plan drawing not yet read for obstructions under modules and attachment points",
+        "message": "The roof plan drawing has not been read for roof obstructions (vents, pipes, skylights) inside a module outline, or for attachment points drawn against the framing. The text of the package cannot answer either.",
+        "cityFeedback": "Show every roof obstruction on the roof plan clear of the module outlines, and the attachment points drawn on the rafters / trusses (or seams) at a readable scale.",
+        "designTeamAction": "Check the roof plan: no vent, pipe or skylight inside a module outline, and the attachment points drawn on the framing members.",
+        "evidenceNeeded": [
+          "Roof obstructions drawn on the roof plan, clear of the module outlines",
+          "Attachment points drawn on the framing members (or an enlarged attachment plan)"
+        ],
+        "codeReferences": [
+          {
+            "code": "IRC",
+            "section": "R324.4 / R324.6",
+            "title": "Roof-mounted PV: structural attachment and roof access",
+            "adoptionScope": "Residential rooftop PV; verify the locally adopted edition.",
+            "sourceUrl": "https://codes.iccsafe.org/content/IRC2021P1/chapter-3-building-planning",
+            "note": "Rooftop PV is attached to the roof structure as the design shows; roof penetrations and equipment under an array stay accessible and are shown on the roof plan."
+          }
+        ],
+        "installerCallout": false,
+        "evidenceFound": [
+          {
+            "kind": "source_excerpt",
+            "label": "Site/roof plan found — roof obstructions drawn on the roof plan, clear of the module outlines not verified",
+            "source": "Uploaded plan set text",
+            "excerpt": "SITE PLAN. FIRE ACCESS PATHWAY 36 IN. SHEET PV-3 ELECTRICAL. AC DISCONNECT ON EXTERIOR WALL IN GARAGE SIDE YARD. UL 1741 SA INVERTER. UL 2703 RACKING. SMOKE ALARM NOTE. 3 FT FROM WINDOWS.",
+            "confidence": "high",
+            "pageHint": "SHEET PV-1 SITE PLAN. FIRE ACC",
+            "screenshotPath": "",
+            "verifier": "parser",
+            "note": "This shows the site/roof plan is on the set. It does not show roof obstructions drawn on the roof plan, clear of the module outlines; check the source sheet for that."
+          },
+          {
+            "kind": "source_excerpt",
+            "label": "Site/roof plan found — roof obstructions drawn on the roof plan, clear of the module outlines not verified",
+            "source": "Split page mapping",
+            "excerpt": "site plan roof plan",
+            "confidence": "high",
+            "pageHint": "Split page mapping",
+            "screenshotPath": "",
+            "verifier": "parser",
+            "note": "This shows the site/roof plan is on the set. It does not show roof obstructions drawn on the roof plan, clear of the module outlines; check the source sheet for that."
+          },
+          {
+            "kind": "screenshot_placeholder",
+            "label": "Screenshot crop slot",
+            "source": "Uploaded plan set text",
+            "excerpt": "",
+            "confidence": "high",
+            "pageHint": "SHEET PV-1 SITE PLAN. FIRE ACC",
+            "screenshotPath": "/api/projects/ess-pin-2/evidence-image?topic=siteRoofPlan&hint=SHEET%20PV-1%20SITE%20PLAN.%20FIRE%20ACC&excerpt=SITE%20PLAN.%20FIRE%20ACCESS%20PATHWAY%2036%20IN.%20SHEET%20PV-3%20ELECTRICAL.%20AC%20DISCONNECT%20ON%20EXTERIOR%20WALL%20IN%20GARAGE%20SIDE%20YARD.%20UL%201741%20SA%20INVERTER.%20UL%202703%20RACKING.%20SMOKE%20ALA",
+            "verifier": "parser",
+            "note": "Source page will render here. If no plan-set PDF is stored, upload it to Project Documents — then this slot shows the sheet. Use the source/page hint above meanwhile."
+          }
+        ],
+        "evidenceStatus": "weak"
+      },
+      {
         "id": "city.elec.labels-missing",
         "severity": "warning",
         "category": "electrical",
@@ -3486,7 +3648,7 @@
         "severity": "pass",
         "category": "electrical",
         "title": "Busbar 120 percent screen (705.12(B)(3)(2))",
-        "message": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+        "message": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
         "cityFeedback": "",
         "designTeamAction": "",
         "evidenceNeeded": [],
@@ -3514,7 +3676,7 @@
             "kind": "field_value",
             "label": "Recomputed from the plan's own values",
             "source": "Rule engine",
-            "excerpt": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+            "excerpt": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
             "confidence": "high",
             "pageHint": "",
             "screenshotPath": "",
@@ -3528,11 +3690,11 @@
         "severity": "callout",
         "category": "electrical",
         "title": "Wire table arithmetic (EGC, ampacity vs OCPD, raceway fill)",
-        "message": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+        "message": "Not checked: a wire-table header or row (conductor, OCPD, ground and raceway per tag) was not found in the plan text (the sheets may state it; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State a wire table (conductor, OCPD, ground and raceway per tag) on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for a wire-table header or row (conductor, OCPD, ground and raceway per tag); if the plan set does not state it, add it so this check can run.",
         "evidenceNeeded": [
-          "a wire table (conductor, OCPD, ground and raceway per tag)"
+          "a wire-table header or row (conductor, OCPD, ground and raceway per tag)"
         ],
         "codeReferences": [
           {
@@ -3554,6 +3716,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "ruleBasis": {
           "tier": "model_code",
           "source": "NEC 250.122",
@@ -3564,9 +3727,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+            "excerpt": "Not checked: a wire-table header or row (conductor, OCPD, ground and raceway per tag) was not found in the plan text (the sheets may state it; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -3675,9 +3838,9 @@
         "severity": "callout",
         "category": "electrical",
         "title": "AC size against the inverters",
-        "message": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+        "message": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State the inverter's rated output per unit; the inverter quantity on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for the inverter's rated output per unit; the inverter quantity; if the plan set does not state them, add them so this check can run.",
         "evidenceNeeded": [
           "the inverter's rated output per unit",
           "the inverter quantity"
@@ -3694,13 +3857,14 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "evidenceStatus": "missing",
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -4506,9 +4670,9 @@
         "severity": "callout",
         "category": "plan_set",
         "title": "Fire access pathway / ridge setback dimensions",
-        "message": "Not checked: the array setback from the ridge (at least 36 in) is not on the plans.",
+        "message": "Not checked: the array setback from the ridge (at least 36 in) was not found in the plan text (the sheets may state it; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State the array setback from the ridge (at least 36 in) on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for the array setback from the ridge (at least 36 in); if the plan set does not state it, add it so this check can run.",
         "evidenceNeeded": [
           "the array setback from the ridge (at least 36 in)"
         ],
@@ -4524,6 +4688,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "ruleBasis": {
           "tier": "model_code",
           "source": "IRC 2021 R324.6 default",
@@ -4534,9 +4699,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: the array setback from the ridge (at least 36 in) is not on the plans.",
+            "excerpt": "Not checked: the array setback from the ridge (at least 36 in) was not found in the plan text (the sheets may state it; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -4706,6 +4871,66 @@
             "confidence": "medium",
             "pageHint": "Uploaded plan set text",
             "screenshotPath": "/api/projects/ess-pin-2/evidence-image?topic=rackingAttachment&hint=Uploaded%20plan%20set%20text&excerpt=UL%202703%20RACKING.%20SMOKE%20ALARM%20NOTE.%203%20FT%20FROM%20WINDOWS.",
+            "verifier": "parser",
+            "note": "Source page will render here. If no plan-set PDF is stored, upload it to Project Documents — then this slot shows the sheet. Use the source/page hint above meanwhile."
+          }
+        ],
+        "evidenceStatus": "weak"
+      },
+      {
+        "id": "city.struct.roof-plan-unread",
+        "severity": "callout",
+        "category": "structural",
+        "title": "Roof plan drawing not yet read for obstructions under modules and attachment points",
+        "message": "The roof plan drawing has not been read for roof obstructions (vents, pipes, skylights) inside a module outline, or for attachment points drawn against the framing. The text of the package cannot answer either.",
+        "cityFeedback": "Show every roof obstruction on the roof plan clear of the module outlines, and the attachment points drawn on the rafters / trusses (or seams) at a readable scale.",
+        "designTeamAction": "Check the roof plan: no vent, pipe or skylight inside a module outline, and the attachment points drawn on the framing members.",
+        "evidenceNeeded": [
+          "Roof obstructions drawn on the roof plan, clear of the module outlines",
+          "Attachment points drawn on the framing members (or an enlarged attachment plan)"
+        ],
+        "codeReferences": [
+          {
+            "code": "IRC",
+            "section": "R324.4 / R324.6",
+            "title": "Roof-mounted PV: structural attachment and roof access",
+            "adoptionScope": "Residential rooftop PV; verify the locally adopted edition.",
+            "sourceUrl": "https://codes.iccsafe.org/content/IRC2021P1/chapter-3-building-planning",
+            "note": "Rooftop PV is attached to the roof structure as the design shows; roof penetrations and equipment under an array stay accessible and are shown on the roof plan."
+          }
+        ],
+        "installerCallout": false,
+        "evidenceFound": [
+          {
+            "kind": "source_excerpt",
+            "label": "Site/roof plan found — roof obstructions drawn on the roof plan, clear of the module outlines not verified",
+            "source": "Uploaded plan set text",
+            "excerpt": "SITE PLAN. FIRE ACCESS PATHWAY 36 IN. SHEET PV-3 ELECTRICAL. AC DISCONNECT ON EXTERIOR WALL IN GARAGE SIDE YARD. UL 1741 SA INVERTER. UL 2703 RACKING. SMOKE ALARM NOTE. 3 FT FROM WINDOWS.",
+            "confidence": "high",
+            "pageHint": "SHEET PV-1 SITE PLAN. FIRE ACC",
+            "screenshotPath": "",
+            "verifier": "parser",
+            "note": "This shows the site/roof plan is on the set. It does not show roof obstructions drawn on the roof plan, clear of the module outlines; check the source sheet for that."
+          },
+          {
+            "kind": "source_excerpt",
+            "label": "Site/roof plan found — roof obstructions drawn on the roof plan, clear of the module outlines not verified",
+            "source": "Split page mapping",
+            "excerpt": "site plan roof plan",
+            "confidence": "high",
+            "pageHint": "Split page mapping",
+            "screenshotPath": "",
+            "verifier": "parser",
+            "note": "This shows the site/roof plan is on the set. It does not show roof obstructions drawn on the roof plan, clear of the module outlines; check the source sheet for that."
+          },
+          {
+            "kind": "screenshot_placeholder",
+            "label": "Screenshot crop slot",
+            "source": "Uploaded plan set text",
+            "excerpt": "",
+            "confidence": "high",
+            "pageHint": "SHEET PV-1 SITE PLAN. FIRE ACC",
+            "screenshotPath": "/api/projects/ess-pin-2/evidence-image?topic=siteRoofPlan&hint=SHEET%20PV-1%20SITE%20PLAN.%20FIRE%20ACC&excerpt=SITE%20PLAN.%20FIRE%20ACCESS%20PATHWAY%2036%20IN.%20SHEET%20PV-3%20ELECTRICAL.%20AC%20DISCONNECT%20ON%20EXTERIOR%20WALL%20IN%20GARAGE%20SIDE%20YARD.%20UL%201741%20SA%20INVERTER.%20UL%202703%20RACKING.%20SMOKE%20ALA",
             "verifier": "parser",
             "note": "Source page will render here. If no plan-set PDF is stored, upload it to Project Documents — then this slot shows the sheet. Use the source/page hint above meanwhile."
           }
@@ -4980,7 +5205,7 @@
         "severity": "pass",
         "category": "electrical",
         "title": "Busbar 120 percent screen (705.12)",
-        "message": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+        "message": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
         "cityFeedback": "",
         "designTeamAction": "",
         "evidenceNeeded": [],
@@ -5008,7 +5233,7 @@
             "kind": "field_value",
             "label": "Recomputed from the plan's own values",
             "source": "Rule engine",
-            "excerpt": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+            "excerpt": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
             "confidence": "high",
             "pageHint": "",
             "screenshotPath": "",
@@ -5022,11 +5247,11 @@
         "severity": "callout",
         "category": "electrical",
         "title": "Wire table arithmetic (EGC, ampacity vs OCPD, raceway fill)",
-        "message": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+        "message": "Not checked: a wire-table header or row (conductor, OCPD, ground and raceway per tag) was not found in the plan text (the sheets may state it; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State a wire table (conductor, OCPD, ground and raceway per tag) on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for a wire-table header or row (conductor, OCPD, ground and raceway per tag); if the plan set does not state it, add it so this check can run.",
         "evidenceNeeded": [
-          "a wire table (conductor, OCPD, ground and raceway per tag)"
+          "a wire-table header or row (conductor, OCPD, ground and raceway per tag)"
         ],
         "codeReferences": [
           {
@@ -5048,6 +5273,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "ruleBasis": {
           "tier": "model_code",
           "source": "NEC 250.122",
@@ -5058,9 +5284,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+            "excerpt": "Not checked: a wire-table header or row (conductor, OCPD, ground and raceway per tag) was not found in the plan text (the sheets may state it; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -5169,9 +5395,9 @@
         "severity": "callout",
         "category": "electrical",
         "title": "AC size against the inverters",
-        "message": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+        "message": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State the inverter's rated output per unit; the inverter quantity on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for the inverter's rated output per unit; the inverter quantity; if the plan set does not state them, add them so this check can run.",
         "evidenceNeeded": [
           "the inverter's rated output per unit",
           "the inverter quantity"
@@ -5188,13 +5414,14 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "evidenceStatus": "missing",
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -6235,6 +6462,55 @@
         "evidenceStatus": "missing"
       },
       {
+        "id": "city.struct.roof-plan-unread",
+        "severity": "callout",
+        "category": "structural",
+        "title": "Roof plan drawing not yet read for obstructions under modules and attachment points",
+        "message": "The roof plan drawing has not been read for roof obstructions (vents, pipes, skylights) inside a module outline, or for attachment points drawn against the framing. The text of the package cannot answer either.",
+        "cityFeedback": "Show every roof obstruction on the roof plan clear of the module outlines, and the attachment points drawn on the rafters / trusses (or seams) at a readable scale.",
+        "designTeamAction": "Check the roof plan: no vent, pipe or skylight inside a module outline, and the attachment points drawn on the framing members.",
+        "evidenceNeeded": [
+          "Roof obstructions drawn on the roof plan, clear of the module outlines",
+          "Attachment points drawn on the framing members (or an enlarged attachment plan)"
+        ],
+        "codeReferences": [
+          {
+            "code": "IRC",
+            "section": "R324.4 / R324.6",
+            "title": "Roof-mounted PV: structural attachment and roof access",
+            "adoptionScope": "Residential rooftop PV; verify the locally adopted edition.",
+            "sourceUrl": "https://codes.iccsafe.org/content/IRC2021P1/chapter-3-building-planning",
+            "note": "Rooftop PV is attached to the roof structure as the design shows; roof penetrations and equipment under an array stay accessible and are shown on the roof plan."
+          }
+        ],
+        "installerCallout": false,
+        "evidenceFound": [
+          {
+            "kind": "source_excerpt",
+            "label": "Site/roof plan found — roof obstructions drawn on the roof plan, clear of the module outlines not verified",
+            "source": "Split page mapping",
+            "excerpt": "site plan roof plan",
+            "confidence": "high",
+            "pageHint": "Split page mapping",
+            "screenshotPath": "",
+            "verifier": "parser",
+            "note": "This shows the site/roof plan is on the set. It does not show roof obstructions drawn on the roof plan, clear of the module outlines; check the source sheet for that."
+          },
+          {
+            "kind": "screenshot_placeholder",
+            "label": "Screenshot crop slot",
+            "source": "Split page mapping",
+            "excerpt": "",
+            "confidence": "high",
+            "pageHint": "Split page mapping",
+            "screenshotPath": "/api/projects/ess-pin-3/evidence-image?topic=siteRoofPlan&hint=Split%20page%20mapping&excerpt=site%20plan%20roof%20plan",
+            "verifier": "parser",
+            "note": "Source page will render here. If no plan-set PDF is stored, upload it to Project Documents — then this slot shows the sheet. Use the source/page hint above meanwhile."
+          }
+        ],
+        "evidenceStatus": "weak"
+      },
+      {
         "id": "city.elec.labels-missing",
         "severity": "warning",
         "category": "electrical",
@@ -6347,7 +6623,7 @@
         "severity": "pass",
         "category": "electrical",
         "title": "Busbar 120 percent screen (705.12(B)(3)(2))",
-        "message": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+        "message": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
         "cityFeedback": "",
         "designTeamAction": "",
         "evidenceNeeded": [],
@@ -6375,7 +6651,7 @@
             "kind": "field_value",
             "label": "Recomputed from the plan's own values",
             "source": "Rule engine",
-            "excerpt": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+            "excerpt": "705.12(B)(3)(2): PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
             "confidence": "high",
             "pageHint": "",
             "screenshotPath": "",
@@ -6389,11 +6665,11 @@
         "severity": "callout",
         "category": "electrical",
         "title": "Wire table arithmetic (EGC, ampacity vs OCPD, raceway fill)",
-        "message": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+        "message": "Not checked: a wire-table header or row (conductor, OCPD, ground and raceway per tag) was not found in the plan text (the sheets may state it; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State a wire table (conductor, OCPD, ground and raceway per tag) on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for a wire-table header or row (conductor, OCPD, ground and raceway per tag); if the plan set does not state it, add it so this check can run.",
         "evidenceNeeded": [
-          "a wire table (conductor, OCPD, ground and raceway per tag)"
+          "a wire-table header or row (conductor, OCPD, ground and raceway per tag)"
         ],
         "codeReferences": [
           {
@@ -6415,6 +6691,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "ruleBasis": {
           "tier": "model_code",
           "source": "NEC 250.122",
@@ -6425,9 +6702,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+            "excerpt": "Not checked: a wire-table header or row (conductor, OCPD, ground and raceway per tag) was not found in the plan text (the sheets may state it; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -6536,9 +6813,9 @@
         "severity": "callout",
         "category": "electrical",
         "title": "AC size against the inverters",
-        "message": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+        "message": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State the inverter's rated output per unit; the inverter quantity on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for the inverter's rated output per unit; the inverter quantity; if the plan set does not state them, add them so this check can run.",
         "evidenceNeeded": [
           "the inverter's rated output per unit",
           "the inverter quantity"
@@ -6555,13 +6832,14 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "evidenceStatus": "missing",
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -7620,6 +7898,55 @@
         "evidenceStatus": "missing"
       },
       {
+        "id": "city.struct.roof-plan-unread",
+        "severity": "callout",
+        "category": "structural",
+        "title": "Roof plan drawing not yet read for obstructions under modules and attachment points",
+        "message": "The roof plan drawing has not been read for roof obstructions (vents, pipes, skylights) inside a module outline, or for attachment points drawn against the framing. The text of the package cannot answer either.",
+        "cityFeedback": "Show every roof obstruction on the roof plan clear of the module outlines, and the attachment points drawn on the rafters / trusses (or seams) at a readable scale.",
+        "designTeamAction": "Check the roof plan: no vent, pipe or skylight inside a module outline, and the attachment points drawn on the framing members.",
+        "evidenceNeeded": [
+          "Roof obstructions drawn on the roof plan, clear of the module outlines",
+          "Attachment points drawn on the framing members (or an enlarged attachment plan)"
+        ],
+        "codeReferences": [
+          {
+            "code": "IRC",
+            "section": "R324.4 / R324.6",
+            "title": "Roof-mounted PV: structural attachment and roof access",
+            "adoptionScope": "Residential rooftop PV; verify the locally adopted edition.",
+            "sourceUrl": "https://codes.iccsafe.org/content/IRC2021P1/chapter-3-building-planning",
+            "note": "Rooftop PV is attached to the roof structure as the design shows; roof penetrations and equipment under an array stay accessible and are shown on the roof plan."
+          }
+        ],
+        "installerCallout": false,
+        "evidenceFound": [
+          {
+            "kind": "source_excerpt",
+            "label": "Site/roof plan found — roof obstructions drawn on the roof plan, clear of the module outlines not verified",
+            "source": "Split page mapping",
+            "excerpt": "site plan roof plan",
+            "confidence": "high",
+            "pageHint": "Split page mapping",
+            "screenshotPath": "",
+            "verifier": "parser",
+            "note": "This shows the site/roof plan is on the set. It does not show roof obstructions drawn on the roof plan, clear of the module outlines; check the source sheet for that."
+          },
+          {
+            "kind": "screenshot_placeholder",
+            "label": "Screenshot crop slot",
+            "source": "Split page mapping",
+            "excerpt": "",
+            "confidence": "high",
+            "pageHint": "Split page mapping",
+            "screenshotPath": "/api/projects/ess-pin-3/evidence-image?topic=siteRoofPlan&hint=Split%20page%20mapping&excerpt=site%20plan%20roof%20plan",
+            "verifier": "parser",
+            "note": "Source page will render here. If no plan-set PDF is stored, upload it to Project Documents — then this slot shows the sheet. Use the source/page hint above meanwhile."
+          }
+        ],
+        "evidenceStatus": "weak"
+      },
+      {
         "id": "city.struct.design-criteria-unknown",
         "severity": "callout",
         "category": "structural",
@@ -7886,7 +8213,7 @@
         "severity": "pass",
         "category": "electrical",
         "title": "Busbar 120 percent screen (705.12)",
-        "message": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+        "message": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
         "cityFeedback": "",
         "designTeamAction": "",
         "evidenceNeeded": [],
@@ -7914,7 +8241,7 @@
             "kind": "field_value",
             "label": "Recomputed from the plan's own values",
             "source": "Rule engine",
-            "excerpt": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+            "excerpt": "705.12: PV breaker 40 A (parser) + 200 A main (parser) = 240 A, within 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A). Measured on the PV breaker rating. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
             "confidence": "high",
             "pageHint": "",
             "screenshotPath": "",
@@ -7928,11 +8255,11 @@
         "severity": "callout",
         "category": "electrical",
         "title": "Wire table arithmetic (EGC, ampacity vs OCPD, raceway fill)",
-        "message": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+        "message": "Not checked: a wire-table header or row (conductor, OCPD, ground and raceway per tag) was not found in the plan text (the sheets may state it; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State a wire table (conductor, OCPD, ground and raceway per tag) on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for a wire-table header or row (conductor, OCPD, ground and raceway per tag); if the plan set does not state it, add it so this check can run.",
         "evidenceNeeded": [
-          "a wire table (conductor, OCPD, ground and raceway per tag)"
+          "a wire-table header or row (conductor, OCPD, ground and raceway per tag)"
         ],
         "codeReferences": [
           {
@@ -7954,6 +8281,7 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "ruleBasis": {
           "tier": "model_code",
           "source": "NEC 250.122",
@@ -7964,9 +8292,9 @@
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+            "excerpt": "Not checked: a wire-table header or row (conductor, OCPD, ground and raceway per tag) was not found in the plan text (the sheets may state it; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",
@@ -8075,9 +8403,9 @@
         "severity": "callout",
         "category": "electrical",
         "title": "AC size against the inverters",
-        "message": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+        "message": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
         "cityFeedback": "",
-        "designTeamAction": "State the inverter's rated output per unit; the inverter quantity on the plan set so this check can run.",
+        "designTeamAction": "A person checks the sheets for the inverter's rated output per unit; the inverter quantity; if the plan set does not state them, add them so this check can run.",
         "evidenceNeeded": [
           "the inverter's rated output per unit",
           "the inverter quantity"
@@ -8094,13 +8422,14 @@
         ],
         "installerCallout": false,
         "checkOutcome": "not_checked",
+        "notCheckedReason": "not_on_plans",
         "evidenceStatus": "missing",
         "evidenceFound": [
           {
             "kind": "absence_check",
-            "label": "Input not on the plans",
+            "label": "Input not found in the plan text",
             "source": "Rule engine",
-            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+            "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
             "confidence": "low",
             "pageHint": "",
             "screenshotPath": "",

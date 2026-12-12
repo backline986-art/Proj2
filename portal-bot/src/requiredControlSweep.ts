@@ -83,6 +83,196 @@ export function controlReadsUnanswered(el: Element): boolean {
 }
 
 /**
+ * IS THIS CONTROL MARKED REQUIRED BY THE BLOCK IT SITS IN? — THE ONE READING for a marker that is
+ * neither on the control nor inside its own <label>.
+ *
+ * Live (a utility PowerClerk program, 2026-11-30): a required Yes/No question renders its caption and
+ * a separate red " * " span ABOVE a <fieldset> whose (visually hidden) legend repeats the caption
+ * without the asterisk; a required file slot renders "<label for=…>System Schematic</label><span> *
+ * </span>" several wrappers above an input whose own nearest label is the empty Browse face. Every
+ * reader that looked at the control, its label or its fieldset legend called both optional: the
+ * questions were left unanswered, the schematic slot empty, and the sweep said nothing was blank.
+ *
+ * So: climb from the control through its OWN block, and look for a VISIBLE required marker there: a
+ * leaf whose whole text is "*" or "(required)", an element whose data-test-role / class names a
+ * required indicator, an <abbr title="required">, a short caption ending in its asterisk ("Back-up
+ * generator? *"), or aria-required on the block.
+ *
+ * THE BLOCK IS THE SLOT'S HEADING AND NOTHING MORE (PR #395 review, blocker 3). A page legend
+ * "<p><span>*</span> indicates a required field</p>" sat beside an optional "Additional Documents
+ * (optional)" slot with no other control in between, and the first version of this climb read the
+ * legend's "*" as the slot's own marker. So:
+ *   - the control's FACE is not text: its own option labels (a radio's "Yes" / "No"), a picker face
+ *     (a label wrapping it, a "Browse" / "Choose file" label), every button (the Browse button, a "?"
+ *     help glyph), and anything display:none;
+ *   - the first ancestor with any text left fixes the slot's HEADING (its words);
+ *   - the climb stops (false) at the first ancestor that holds another control, or that adds a word
+ *     the heading does not have (a legend, a section title, the next field's caption), and at
+ *     <form> / <body>. Repeating the heading adds no word: a fieldset's visually hidden legend that
+ *     repeats the caption bare stays inside the block;
+ *   - a block whose text says "optional" is not required, whatever marker it carries; a block whose
+ *     text is notation talk ("indicates", "required field(s)", "asterisk", "denotes", "marked with",
+ *     "means required", "all fields", "= required", or opens with "* Required") is a legend, never a
+ *     marker;
+ *   - A LEGEND SENTENCE IS NOT TEXT EITHER (PR #395 re-check, Q3). In a flat panel - "<p><span>*</span>
+ *     = required</p><label>Additional Documents</label><input type=file>", no wrapper per slot - the
+ *     slot's first block with text is the panel, so the legend sat INSIDE its heading and its "*" read
+ *     as the slot's own marker. So an element laid out as a block of its own (display not inline)
+ *     whose whole text is an asterisk plus notation words only ("* Required", "* = required", "*
+ *     indicates a required field", "* Mandatory") is skipped with everything in it, like a face: it
+ *     gives the heading no words and the slot no marker. An INLINE "* Required" badge beside the
+ *     heading ("<label>Doc</label><span>* Required</span>") is the slot's own marker and still counts,
+ *     as does a star-less "Required" / "(required)" leaf.
+ * When unsure, false: the slot is left as the page's other readings say, for a person.
+ *
+ * SELF-CONTAINED ON PURPOSE, like controlReadsUnanswered: the sweep embeds its source and the upload
+ * tagger is handed it, so it has no outer references, no nested functions and its regexes inline.
+ */
+export function requiredMarkNearInPage(el: Element): boolean {
+  const own: Element[] = [el];
+  const type = String(el.getAttribute("type") || "").toLowerCase();
+  const nm = el.getAttribute("name");
+  const root = el.getRootNode() as Document | ShadowRoot;
+  if ((type === "radio" || type === "checkbox") && nm && typeof (root as Document).querySelectorAll === "function") {
+    const mates = (root as Document).querySelectorAll(`input[name="${CSS.escape(nm)}"]`);
+    for (let i = 0; i < mates.length; i++) if (own.indexOf(mates[i]) < 0) own.push(mates[i]);
+  }
+  // The control's face: an option's own label (radio / checkbox), a label wrapping the control, or a
+  // picker-face label ("Browse", "Choose file"). A file slot's <label for> that names the document is
+  // its heading, not its face.
+  const faces: Element[] = [];
+  for (let i = 0; i < own.length; i++) {
+    const lbls = (own[i] as HTMLInputElement).labels ? Array.from((own[i] as HTMLInputElement).labels as NodeListOf<HTMLLabelElement>) : [];
+    for (let j = 0; j < lbls.length; j++) {
+      const lt = String(lbls[j].textContent || "").replace(/\s+/g, " ").trim();
+      if (type === "radio" || type === "checkbox" || lbls[j].contains(own[i]) || !lt
+        || /^(browse|choose|select|upload|add|attach)\b[\w\s.]{0,24}$/i.test(lt)) faces.push(lbls[j]);
+    }
+  }
+  let heading: string[] | null = null;
+  let anc: Element | null = el.parentElement;
+  for (let depth = 0; anc && depth < 14; depth++, anc = anc.parentElement) {
+    const tag = anc.tagName.toLowerCase();
+    if (tag === "body" || tag === "html" || tag === "form") return false;
+    const ctrls = anc.querySelectorAll("input:not([type=hidden]):not([type=button]):not([type=submit]):not([type=reset]):not([type=image]), select, textarea");
+    let foreign = false;
+    for (let i = 0; i < ctrls.length; i++) if (own.indexOf(ctrls[i]) < 0) { foreign = true; break; }
+    if (foreign) return false;
+    // What of this block is NOT the control or its face: elements skipped with every descendant.
+    const all = Array.from(anc.querySelectorAll("*"));
+    const skipped = new Set<Element>();
+    for (let i = 0; i < all.length; i++) {
+      const m = all[i];
+      const tg = m.tagName.toLowerCase();
+      const parentSkipped = !!m.parentElement && m.parentElement !== anc && skipped.has(m.parentElement);
+      const mt = String(m.textContent || "").replace(/\s+/g, " ").trim();
+      if (parentSkipped || own.indexOf(m) >= 0 || faces.indexOf(m) >= 0
+        || /^(script|style|template|noscript|option|select|textarea|button)$/.test(tg)
+        || m.getAttribute("role") === "button"
+        || getComputedStyle(m).display === "none"
+        // A picker face that is no button (PR #395 re-check, Q4): an <a> / onclick / "btn"-classed
+        // element whose words are only "Browse" / "Choose file" / "Upload..." opens the hidden input.
+        || ((tg === "a" || m.hasAttribute("onclick") || /\b(?:btn|button)\b/i.test(typeof (m as HTMLElement).className === "string" ? (m as HTMLElement).className : ""))
+          && /^(?:browse|choose|select|upload|add|attach)\b.{0,24}$/i.test(mt))) { skipped.add(m); continue; }
+      // A legend sentence laid out as its own block: an asterisk plus notation words only.
+      if (mt.length <= 80 && mt.indexOf("*") >= 0 && !/^inline/.test(getComputedStyle(m).display)
+        && /^[\s=:\-]*(?:(?:indicates?|denotes?|means|is|are|=)\s+)?(?:an?\s+)?(?:required|mandatory)(?:\s+(?:fields?|items?|information|questions?|documents?|entries))?[\s.:!]*$/i.test(mt.replace(/\*/g, " "))) skipped.add(m);
+    }
+    let text = "";
+    const walker = (anc.ownerDocument || document).createTreeWalker(anc, 4);
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+      const p = t.parentElement;
+      if (p && p !== anc && skipped.has(p)) continue;
+      text += ` ${t.nodeValue || ""}`;
+    }
+    text = text.replace(/\s+/g, " ").trim();
+    const words = text.toLowerCase().match(/[a-z0-9]+/g) || [];
+    if (heading === null) {
+      if (words.length) heading = words;
+    } else {
+      // Anything beyond the slot's own heading is not this slot's block: stop.
+      for (let i = 0; i < words.length; i++) if (heading.indexOf(words[i]) < 0) return false;
+    }
+    if (/\boptional\b/i.test(text)) return false;
+    if (/asterisk|marked with|indicat|denote|all fields|means required|required\s+fields?\b|=\s*required\b|^\W*\*\s*[:\-]?\s*required\b/i.test(text)) return false;
+    if (anc.getAttribute("aria-required") === "true") return true;
+    for (let i = 0; i < all.length; i++) {
+      const m = all[i] as HTMLElement;
+      if (skipped.has(m)) continue;
+      const tg = m.tagName.toLowerCase();
+      const hook = `${m.getAttribute("data-test-role") || ""} ${typeof m.className === "string" ? m.className : ""}`;
+      const leaf = m.children.length === 0;
+      const lt = leaf ? String(m.textContent || "").replace(/\s+/g, " ").trim() : "";
+      // "*", "Required", "(required)", or an inline "* Required" badge (a block legend sentence of the
+      // same words was skipped above, so one that reaches here sits beside the heading).
+      const mark = (leaf && (lt === "*" || /^\*?\s*\(?required\)?\s*\*?$/i.test(lt)))
+        || /\brequired[-_]?(indicator|marker|mark|asterisk|star)\b/i.test(hook)
+        || (tg === "abbr" && /required/i.test(m.getAttribute("title") || ""))
+        || (leaf && lt.length <= 200 && /\S\s*\*$/.test(lt));
+      if (!mark) continue;
+      if (getComputedStyle(m).visibility === "hidden") continue;
+      // A MARK INSIDE A NOTATION SENTENCE IS NO SLOT'S MARK, WHATEVER ITS WORDING (PR #395 re-check 2,
+      // R2). "Fields marked <span>*</span> are required", "Items marked * are mandatory", "(*)
+      // Required", "Items with * must be completed", "* Required to submit": a list of legend
+      // sentences loses to the next portal's wording, so read the mark's POSITION in its own sentence
+      // (the shown text of its nearest block ancestor, at most this block). A slot's own "*" follows
+      // its caption's words, with at most a bare requirement word between it and the end of its block
+      // ("Site Plan *", "Site Plan * Required"). A legend's "*" is talked about:
+      //   - it OPENS its sentence and a requirement word follows ("* Required", "(*) Required");
+      //   - a connector and a requirement word follow ("* = required", "* are mandatory", "* is
+      //     required", "* indicates a mandatory item");
+      //   - a requirement word follows and the sentence goes on ("* Required. Max 10 MB", "* Required
+      //     to submit", "* must be completed");
+      //   - a verb leads into it ("marked", "denoted", "flagged", "indicated", "identified", with an
+      //     optional "with / by / an"), or a requirement word just before it ("Required fields (*)").
+      // A requirement word beside a "*" read that way is the same legend's ("Fields marked * are
+      // <b>required</b>"); a "* Required" badge or "Required" word with words AFTER it in its block
+      // stands in front of the next caption, as a legend does. When unsure, false.
+      let blk: Element = anc;
+      for (let up = m.parentElement; up && up !== anc; up = up.parentElement) {
+        if (!/^(inline|contents)/.test(getComputedStyle(up).display)) { blk = up; break; }
+      }
+      let before = "";
+      let after = "";
+      const tw: TreeWalker = (anc.ownerDocument || document).createTreeWalker(blk, 4);
+      for (let t: Node | null = tw.nextNode(); t; t = tw.nextNode()) {
+        const p: HTMLElement | null = t.parentElement;
+        if (!p || m.contains(p) || (p !== anc && skipped.has(p))) continue;
+        if (m.compareDocumentPosition(t) & 4) after += ` ${t.nodeValue || ""}`;
+        else before += ` ${t.nodeValue || ""}`;
+      }
+      const mText = String(m.textContent || "").replace(/\s+/g, " ").trim();
+      const starAt = mText.indexOf("*");
+      let notation = false;
+      if (/\b(?:required|mandatory)\b/i.test(mText) && /[a-z]/i.test(after)) notation = true;
+      else if (starAt >= 0) {
+        // The mark carries the star: what follows it, and what leads into it.
+        const pre = `${before} ${mText.slice(0, starAt)}`;
+        const post = `${mText.slice(starAt + 1)} ${after}`;
+        const lr = post.match(/^[\s)\]:\-]*(?:required|mandatory|must|compulsory|needed)\b([\s\S]*)$/i);
+        notation = /^[\s)\]:\-]*(?:=|(?:is|are|indicates?|denotes?|means|signifies)\s+(?:an?\s+|the\s+)?(?:required|mandatory|must|compulsory|needed)\b)/i.test(post)
+          || (!!lr && (!/[a-z]/i.test(pre) || /[a-z]/i.test(lr[1])))
+          || /\b(?:marked|denoted|flagged|indicated|identified)(?:\s+(?:with|by))?(?:\s+(?:an?|the))?(?:\s+(?:red|asterisk))?\s*[(\[]?\s*$/i.test(pre)
+          || /\b(?:required|mandatory)\b(?:\s+\w+){0,2}\s*[(\[]?\s*$/i.test(pre);
+      } else if (/\*/.test(`${before} ${after}`)) {
+        // A requirement word (or a star-less hook) beside a star in its block: the star's reading.
+        const s = before.lastIndexOf("*");
+        if (s < 0) notation = true;
+        else {
+          const pre = before.slice(0, s);
+          notation = !/[a-z]/i.test(pre) || /[a-z=]/i.test(before.slice(s + 1))
+            || /\b(?:marked|denoted|flagged|indicated|identified)(?:\s+(?:with|by))?(?:\s+(?:an?|the))?(?:\s+(?:red|asterisk))?\s*[(\[]?\s*$/i.test(pre)
+            || /\b(?:required|mandatory)\b(?:\s+\w+){0,2}\s*[(\[]?\s*$/i.test(pre);
+        }
+      }
+      if (notation) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Every visible required control still empty on the current page.
  *
  * Deliberately conservative about FALSE positives: a warning that fires on a correctly
@@ -91,23 +281,27 @@ export function controlReadsUnanswered(el: Element): boolean {
  */
 export async function sweepEmptyRequiredControls(
   page: Page,
-): Promise<{ empty: EmptyRequired[]; requiredSeen: string[] }> {
+): Promise<{ empty: EmptyRequired[]; requiredSeen: string[]; unreadable?: true }> {
   if (!page || typeof page.evaluate !== "function") return { empty: [], requiredSeen: [] };
   // The page runs the sweep with THE answered-reading (controlReadsUnanswered) handed in as source —
   // the same function text a single-control caller evaluates. The __name shim first: tsx/esbuild
   // wraps the sweep's inner arrow functions in __name(…) calls the page does not define.
   const swept = await page.evaluate(
-    `globalThis.__name = globalThis.__name || function (fn) { return fn; };\n(${sweepInPage.toString()})(${controlReadsUnanswered.toString()}, ${JSON.stringify(SWEPT_BLANK_ATTR)})`,
-  ).catch(() => ({ empty: [], requiredSeen: [] })) as { empty: EmptyRequired[]; requiredSeen: string[] };
+    `globalThis.__name = globalThis.__name || function (fn) { return fn; };\n(${sweepInPage.toString()})(${controlReadsUnanswered.toString()}, ${JSON.stringify(SWEPT_BLANK_ATTR)}, null, ${requiredMarkNearInPage.toString()})`,
+  ).catch(() => null) as { empty: EmptyRequired[]; requiredSeen: string[] } | null;
 
   // NORMALISE BEFORE RETURNING. The .catch above absorbs a page that throws, but not a page
   // that RESOLVES with something else — a stub, a page mid-navigation, an evaluate the portal
   // interrupted. This is a diagnostic: the worst it may ever do is report nothing. Iterating
   // an undefined here would abort a filing that was otherwise going fine, which is the only
   // outcome worse than a missing warning.
+  // #568: …and SAYS it reported nothing because it could not read the page (`unreadable`). Every
+  // diagnostic caller ignores the flag as before; the approved final-submit click refuses on it,
+  // because "could not tell" is never "nothing is empty".
   return {
     empty: Array.isArray(swept?.empty) ? swept.empty : [],
     requiredSeen: Array.isArray(swept?.requiredSeen) ? swept.requiredSeen : [],
+    ...(!swept || !Array.isArray(swept.empty) ? { unreadable: true as const } : {}),
   };
 }
 
@@ -134,7 +328,7 @@ export async function pinEmptyRequiredControl(page: Page, name: string, token: s
   if (!page || typeof page.evaluate !== "function") return 0;
   const pin = JSON.stringify({ name: String(name ?? ""), token: String(token ?? ""), attr: PINNED_CONTROL_ATTR });
   const res = await page.evaluate(
-    `globalThis.__name = globalThis.__name || function (fn) { return fn; };\n(${sweepInPage.toString()})(${controlReadsUnanswered.toString()}, null, ${pin})`,
+    `globalThis.__name = globalThis.__name || function (fn) { return fn; };\n(${sweepInPage.toString()})(${controlReadsUnanswered.toString()}, null, ${pin}, ${requiredMarkNearInPage.toString()})`,
   ).catch(() => null) as { pinned?: unknown } | null;
   return typeof res?.pinned === "number" ? res.pinned : 0;
 }
@@ -146,6 +340,8 @@ const sweepInPage = (
   unanswered: (el: Element) => boolean,
   BLANK: string | null,
   pin?: { name: string; token: string; attr: string } | null,
+  // requiredMarkNearInPage: a required marker in the block a radio group or a file slot sits in.
+  markedNear?: ((el: Element) => boolean) | null,
 ): { empty: Array<{ name: string; why: string; handed?: Array<{ next: string; unattributed: string }>; file?: boolean }>; requiredSeen: string[]; pinned?: number } => {
   {
     if (BLANK) for (const el of Array.from(document.querySelectorAll(`[${BLANK}]`))) el.removeAttribute(BLANK);
@@ -201,11 +397,89 @@ const sweepInPage = (
       return !!r && (r.width > 0 || r.height > 0);
     };
 
+    // A HIDDEN FILE INPUT'S SLOT (PR #395 review, blocker 4). Many portals render the slot as a heading
+    // and a visible Browse <button> and keep the <input type=file> display:none, the button calling
+    // input.click(). The slot is what a person sees, so it is judged by its block: climb from the
+    // input through ancestors that hold no other control (never past <form> / <body>) to the first one
+    // with text that is not a button's (its heading). `face`: a visible button / label in that block.
+    // A PICKER FACE THAT IS NO BUTTON (PR #395 re-check, Q4): "<a href class=btn>Browse</a>", "<span
+    // class=btn onclick=...>Browse...</span>" - an <a> / onclick / "btn"-classed element whose words
+    // are only "Browse" / "Choose file" / "Upload..." opens the hidden input just as a <button> does.
+    const pickerFace = (b: HTMLElement): boolean => {
+      const tg = b.tagName.toLowerCase();
+      const cls = typeof b.className === "string" ? b.className : "";
+      if (!(tg === "a" || b.hasAttribute("onclick") || /\b(?:btn|button)\b/i.test(cls))) return false;
+      return /^(?:browse|choose|select|upload|add|attach)\b.{0,24}$/i.test((b.textContent || "").replace(/\s+/g, " ").trim());
+    };
+    // A FILE NAME THE SLOT OFFERS IS NOT ONE IT HOLDS (PR #395 re-check, Q4): "Download
+    // authorization-form.pdf, sign it and upload it here" names a template, before anything is
+    // attached. Text in a sentence (or a link whose sentence) offers a download / template / sample /
+    // blank form / instructions is read for the slot's name, never as an uploaded file. A file the
+    // page lists as uploaded - as a link or not - carries no such words.
+    const OFFER = /\b(?:download|template|sample|blank|example|instructions?|print|fill\s+(?:out|in)|sign\s+(?:it|and))\b/i;
+    const offered = (host: Element): boolean => {
+      const a = host.closest("a");
+      const sentence = ((a && a.parentElement) || host).cloneNode(true) as Element;
+      // A listing's own Download / View BUTTON beside an uploaded file is not an offer sentence.
+      for (const b of Array.from(sentence.querySelectorAll('button, [role="button"], input, a'))) {
+        if (b.tagName.toLowerCase() !== "a" || /^\s*(?:download|view|open|preview|remove|delete)\s*$/i.test(b.textContent || "")) b.remove();
+      }
+      // The file names themselves are not the sentence's words: an uploaded "sample-layout.pdf" offers
+      // nothing; "Download authorization-form.pdf" still does.
+      const words = (s: string | null): string => String(s || "").replace(/[\w.()\[\]-]+\.(?:pdf|docx?|xlsx?|csv|jpe?g|png|gif|tiff?|zip|dwg|dxf)\b/gi, " ");
+      return OFFER.test(words(sentence.textContent)) || (!!a && OFFER.test(words(a.textContent)));
+    };
+    const slotOf = (el: HTMLElement): { block: HTMLElement; text: string; face: boolean; listed: boolean } | null => {
+      let face = false;
+      let p = el.parentElement;
+      for (let depth = 0; p && depth < 6; depth++, p = p.parentElement) {
+        const tg = p.tagName.toLowerCase();
+        if (tg === "form" || tg === "body" || tg === "html") return null;
+        const others = Array.from(p.querySelectorAll("input:not([type=hidden]), select, textarea")).some((o) => o !== el);
+        if (others) return null;
+        const btns = Array.from(p.querySelectorAll('button, [role="button"], input[type="button"], label')) as HTMLElement[];
+        const faces = (Array.from(p.querySelectorAll("a, [onclick], [class]")) as HTMLElement[]).filter((b) => pickerFace(b));
+        if ([...btns, ...faces].some((b) => visible(b) && getComputedStyle(b).visibility !== "hidden")) face = true;
+        let text = "";
+        let held = "";
+        const walker = document.createTreeWalker(p, 4);
+        for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+          const host = t.parentElement;
+          if (host && host.closest('button, [role="button"], script, style, template, noscript')) continue;
+          if (host && faces.some((f) => f.contains(host))) continue;
+          text += ` ${t.nodeValue || ""}`;
+          if (host && !offered(host)) held += ` ${t.nodeValue || ""}`;
+        }
+        text = text.replace(/\s+/g, " ").trim();
+        if (!text) continue;
+        // AN UPLOADED FILE THE PAGE LISTS IN THE SLOT: a file name ("plan-set.pdf", never an accept
+        // hint "(.pdf)", never a file the slot offers - `held` leaves those out), or the listing's own
+        // Remove / Delete button. Never a Download / View button: a slot offers "Download template"
+        // before anything is attached.
+        const listed = /[A-Za-z0-9_)\]-]\.(pdf|docx?|xlsx?|csv|jpe?g|png|gif|tiff?|zip|dwg|dxf)\b/i.test(held)
+          || btns.some((b) => visible(b) && /^\s*(remove|delete)\b/i.test(b.innerText || b.getAttribute("aria-label") || ""));
+        return { block: p, text, face, listed };
+      }
+      return null;
+    };
+    const hiddenSlots = new Map<HTMLElement, { block: HTMLElement; text: string; face: boolean; listed: boolean }>();
+
     // ---- the controls in play -------------------------------------------------------
     const controls = (Array.from(document.querySelectorAll("input, select, textarea")) as HTMLElement[])
       .filter((el) => {
         const t = (el.getAttribute("type") || "").toLowerCase();
         if (["hidden", "submit", "button", "checkbox", "radio", "image", "reset"].includes(t)) return false;
+        // A file input hidden behind its own visible Browse face (a styled <label> wrapping it) is a
+        // slot a person sees: its face, not its own box, says it is on the page.
+        if (t === "file" && !visible(el)) {
+          const face = el.closest("label");
+          if (face) return visible(face);
+          // ...or behind a Browse <button> in its slot block (slotOf, above).
+          const s = slotOf(el);
+          if (!s || !s.face || !visible(s.block)) return false;
+          hiddenSlots.set(el, s);
+          return true;
+        }
         return visible(el);
       });
 
@@ -357,7 +631,28 @@ const sweepInPage = (
     // How the page captions a control, and the name it is reported under. One reading, shared by
     // the report and by `handed` (a complaint's runner-up must be named as the report names it,
     // or a caller cannot tell it from a held slot).
-    const captionOf = (el: HTMLElement): { labelText: string; containerText: string } => {
+    // A BOX'S TEXT WITHOUT THE PAGE'S LEGEND (PR #395 re-check, Q3). In a flat panel the one
+    // container a control sits in may also hold the form's legend - "<p><span>*</span> Required</p>"
+    // or "* = required" - and its "*" read as this control's asterisk. A descendant laid out as its own
+    // block (display not inline) whose whole text is an asterisk plus notation words only is the
+    // form's notation: dropped here, the same reading requiredMarkNearInPage skips. An inline
+    // "* Required" badge beside a caption stays.
+    const LEGEND_SENTENCE = /^[\s=:\-]*(?:(?:indicates?|denotes?|means|is|are|=)\s+)?(?:an?\s+)?(?:required|mandatory)(?:\s+(?:fields?|items?|information|questions?|documents?|entries))?[\s.:!]*$/i;
+    const legendFree = (box: HTMLElement): string => {
+      let t = box.innerText || "";
+      for (const e of Array.from(box.querySelectorAll("*")) as HTMLElement[]) {
+        const et = (e.innerText || "").replace(/\s+/g, " ").trim();
+        if (!et || et.length > 80 || et.indexOf("*") < 0 || /^inline/.test(getComputedStyle(e).display)) continue;
+        if (LEGEND_SENTENCE.test(et.replace(/\*/g, " "))) t = t.replace(e.innerText || "", " ");
+      }
+      return t.replace(/\s+/g, " ").trim();
+    };
+    // (Helm review of e758e3ff) legendFree shapes a NAME only. Whether a control is REQUIRED reads the
+    // container's whole text, as main always has: a control's own hint is written exactly like the
+    // form's legend ("<div>* Required</div>"), so dropping it turned required controls optional. The
+    // cost is main's own over-read (an optional control beside a block legend in a one-control panel
+    // is named for a person) — the safe direction.
+    const captionOf = (el: HTMLElement): { labelText: string; containerText: string; rawContainerText: string } => {
       const id = el.getAttribute("id") || "";
       const forLbl = id ? document.querySelector(`label[for="${CSS.escape(id)}"]`) : null;
       const wrapLbl = el.closest("label");
@@ -376,11 +671,16 @@ const sweepInPage = (
       // whatever element it happens to be written in.
       const container = el.closest('[class*="form-group"], [class*="field"], [class*="row"], li, tr, dd, p, div');
       const ownsOne = !!container && container.querySelectorAll("input, select, textarea").length === 1;
-      const containerText = ownsOne ? ((container as HTMLElement).innerText || "").replace(/\s+/g, " ").trim() : "";
-      return { labelText, containerText };
+      const containerText = ownsOne ? legendFree(container as HTMLElement) : "";
+      const rawContainerText = ownsOne ? ((container as HTMLElement).innerText || "").replace(/\s+/g, " ").trim() : "";
+      return { labelText, containerText, rawContainerText };
     };
     const nameOf = (el: HTMLElement): string => {
       const { labelText, containerText } = captionOf(el);
+      // A hidden file slot behind a Browse button is named by its slot's heading (slotOf), not by the
+      // "Browse" face its own small container reads as.
+      const slot = hiddenSlots.get(el);
+      if (slot && !labelText) return slot.text;
       return labelText
         || (containerText && containerText.length <= 90 ? containerText : "")
         || el.getAttribute("aria-label")
@@ -389,13 +689,16 @@ const sweepInPage = (
         || "(unlabelled control)";
     };
     for (const el of controls) {
-      const { labelText, containerText } = captionOf(el);
-      const asterisk = /\*/.test(labelText) || (containerText.length <= 160 && /\*/.test(containerText));
+      const { labelText, containerText, rawContainerText } = captionOf(el);
+      const asterisk = /\*/.test(labelText) || (rawContainerText.length <= 160 && /\*/.test(rawContainerText));
+      // A FILE SLOT'S ASTERISK MAY SIT WITH ITS HEADING, wrappers above the input (requiredMarkNearInPage).
+      const fileSlot = el.tagName === "INPUT" && (el.getAttribute("type") || "").toLowerCase() === "file";
 
       const required = el.hasAttribute("required")
         || el.getAttribute("aria-required") === "true"
         || asterisk
-        || claimed.has(el);
+        || claimed.has(el)
+        || (fileSlot && !!markedNear && markedNear(el));
       if (!required) continue;
       // EVERY REQUIRED CONTROL, not only the empty ones. "Nothing was left blank" is only
       // half an answer: it cannot distinguish a page where twenty required fields were all
@@ -403,6 +706,7 @@ const sweepInPage = (
       // everything this permit needs actually present — needs the denominator.
       {
         const seenName = (labelText
+          || (hiddenSlots.has(el) ? hiddenSlots.get(el)!.text : "")
           || (containerText && containerText.length <= 90 ? containerText : "")
           || el.getAttribute("aria-label") || el.getAttribute("name") || "").replace(/\s*\*\s*$/, "").replace(/\s+/g, " ").trim().slice(0, 70);
         if (seenName && !requiredSeen.includes(seenName)) requiredSeen.push(seenName);
@@ -410,6 +714,9 @@ const sweepInPage = (
 
       // "Filled" must mean filled — controlReadsUnanswered, the one reading.
       if (!unanswered(el)) continue;
+      // A hidden slot whose block lists an uploaded file is filled: an async-upload portal clears the
+      // input once the file is sent and shows the file name in the slot instead.
+      if (hiddenSlots.get(el)?.listed) continue;
 
       const handed = (handedTo.get(el) ?? []).map((h) => ({ next: h.next ? tidy(nameOf(h.next)) : "", unattributed: h.unattributed }));
       const isFile = el.tagName === "INPUT" && (el.getAttribute("type") || "").toLowerCase() === "file";
@@ -429,8 +736,12 @@ const sweepInPage = (
     // A single unchecked radio is not a blank; a group where nothing is checked is exactly
     // one. PGE's required "disconnect within 10 feet" pair sat unanswered while this sweep
     // reported a clean page.
+    // A STYLED GROUP (PR #395 review, blocker 4): the inputs display:none, each answered through a
+    // sibling <label for> face. The group is judged by its inputs' checked state whatever their own
+    // visibility, when a face a person sees is there. A group in a hidden section has no visible face
+    // and stays out, as before.
     const radios = (Array.from(document.querySelectorAll("input[type=radio]")) as HTMLInputElement[])
-      .filter((el) => visible(el) || !!el.closest("label"));
+      .filter((el) => visible(el) || !!el.closest("label") || Array.from(el.labels ?? []).some((l) => visible(l)));
     const groups = new Map<string, HTMLInputElement[]>();
     for (const r of radios) {
       const key = r.getAttribute("name") || (r.getAttribute("id") || "").replace(/_\d+$/, "");
@@ -502,6 +813,8 @@ const sweepInPage = (
       let cont: HTMLElement | null = members[0].parentElement;
       while (cont && cont !== document.body && !members.every((r) => cont!.contains(r))) cont = cont.parentElement;
       if (!cont || cont === document.body) continue;
+      // Requiredness reads the container's whole text, as main does (Helm review of e758e3ff): a
+      // group's own "* Required" hint is written like the form's legend. legendFree only names it.
       const text = (cont.innerText || "").replace(/\s+/g, " ").trim();
       // Required by the markup too (#362): a member's own `required` / aria-required, or its
       // radiogroup's. A required "ready to submit?" group with no asterisk read as a clean page,
@@ -518,8 +831,12 @@ const sweepInPage = (
       const marked = answerable && (members.some((r) => r.required || r.getAttribute("aria-required") === "true")
         || !!members[0].closest('[role="radiogroup"][aria-required="true"]'));
       const caption = answerable ? rowCaptionOf(cont, members) : "";
-      if (!marked && !/\*/.test(text.slice(0, 200)) && !COMPLAINT.test(text) && !/\*/.test(caption)) continue;
-      push((caption || text).replace(/\s*\*\s*/g, " ").trim(), "radio-group");
+      // A group whose asterisk sits in its block but outside both its container and the caption read
+      // above (a red * span beside the question, the fieldset's hidden legend repeating it bare) is
+      // required too — requiredMarkNearInPage, the one reading the upload tagger shares.
+      const markedInBlock = answerable && !!markedNear && markedNear(members[0]);
+      if (!marked && !/\*/.test(text.slice(0, 200)) && !COMPLAINT.test(text) && !/\*/.test(caption) && !markedInBlock) continue;
+      push((caption || legendFree(cont) || text).replace(/\s*\*\s*/g, " ").trim(), "radio-group");
     }
 
     // ---- an unticked REQUIRED checkbox (#362, Helm review of 4081f12, SF5) ------------

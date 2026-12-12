@@ -29,14 +29,14 @@ This command only reads. It checks `.env`, the users table and the backup folder
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:4173/health | Select-Object ok, jobs   # 1. jobs.running should be 0 before you restart
-# 2. click the server window (title "Solar Autopilot Server - pinned ...") and press Ctrl+C,
+# 2. click the server window (title "Solar Autopilot Server - ...") and press Ctrl+C,
 #    then close the window. Also confirm nobody is mid-review in a portal window.
 # 3. the supervisor starts it again within ~30 s. Check:
 Get-Content data\logs\autostart.log -Tail 3
 Invoke-RestMethod http://127.0.0.1:4173/health | Select-Object ok, version
 ```
 
-Without autostart, restart by double-clicking `.probe\start-prod-pinned.cmd` after closing the window.
+Without autostart, restart by double-clicking the production launcher after closing the window. On the office box that is `.probe\start-prod-live.cmd`, which runs `npm start` from the install folder (§3.3). The older pinned launcher, `.probe\start-prod-pinned.cmd`, was retired on 2026-12-03 because its pinned checkout had fallen a month behind production.
 
 **What an outage costs.** When the server stops mid-run, portal jobs that were running (`prepare_submission`, `auto_learn`, `autopilot`) are not re-run on their own. At the next start they are marked failed and each one opens a **"Background job failed"** review item. For each item, a person checks the portal for a half-filled draft before staging that filing again. With `JOB_CONCURRENCY=4`, one outage can leave up to 4 of these.
 
@@ -46,7 +46,8 @@ Without autostart, restart by double-clicking `.probe\start-prod-pinned.cmd` aft
 
 ```powershell
 npx tsx scripts/ops/preflight.ts            # save this output; it is the "before"
-git -C .probe\prod-pinned rev-parse --short HEAD   # the pinned build production runs (0c466bb on 2026-09-24)
+git rev-parse --short HEAD                  # the build production runs (live-folder launcher, §3.3)
+# a machine still on a pinned launcher: git -C .probe\prod-pinned rev-parse --short HEAD
 Invoke-RestMethod http://127.0.0.1:4173/health | Format-List ok, version, db, jobs
 ```
 
@@ -113,7 +114,7 @@ Windows Update restarts the machine too. Set **Settings → Windows Update → A
 
 - A scheduled task, **`SolarAutopilot-Server`**. It runs at your sign-in, and again every 5 minutes in case the supervisor itself was killed. A second copy of the task never runs alongside the first (the trigger is ignored while one is running).
 - The task runs `scripts\ops\run-prod-supervised.ps1`, a loop that does the following:
-  - **Starts `.probe\start-prod-pinned.cmd`** only when **nothing listens on port 4173**, and no pinned server process is still starting up. So it **never starts a second copy**. If you started the server by hand, the loop waits, and takes over when that server exits.
+  - **Starts the production launcher** (`-StartScript`, see §3.3) only when **nothing listens on port 4173**, and no server process matching `-ProcessPattern` is still starting up. So it **never starts a second copy**. If you started the server by hand, the loop waits, and takes over when that server exits.
   - **Restarts the server when it exits.**
   - **Doesn't hang on `pause`.** It runs the start script with input from NUL, so the script's trailing `pause` returns at once.
   - **Backs off in a crash loop.** After five exits in a row, each under a minute, it waits 5 minutes between attempts.
@@ -122,7 +123,8 @@ Windows Update restarts the machine too. Set **Settings → Windows Update → A
 ### 3.2 Try it without installing anything
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\ops\install-autostart.ps1 -WhatIf
+powershell -ExecutionPolicy Bypass -File scripts\ops\install-autostart.ps1 -WhatIf `
+  -StartScript .probe\start-prod-live.cmd -ProcessPattern "*\SOLAR-Proj\node_modules\*backend/src/server.ts*"
 ```
 
 This prints the full task definition and ends with `Nothing registered (-WhatIf).` Check that the action points at `run-prod-supervised.ps1` with `-Port 4173`, and that the triggers are `Logon` and `Time repeating every PT5M`.
@@ -131,8 +133,29 @@ This prints the full task definition and ends with `Nothing registered (-WhatIf)
 
 Installing for your own account does not need admin.
 
+**The launcher.** The installer never guesses which launcher production uses. Pass it with `-StartScript`, together with `-ProcessPattern`: a `-like` pattern matching that server's `node.exe` command line, so the supervisor can recognise a server that is still booting. With no `-StartScript`, the installer uses the pinned launcher `.probe\start-prod-pinned.cmd` only if that file exists (with its own pattern). If it does not exist, the installer refuses and says what to pass. A launcher other than the pinned one with no `-ProcessPattern` is refused too, because the pinned pattern would never match its server and the supervisor could start a second copy.
+
+The office box runs the live install folder. Its launcher is a local file, `.probe\start-prod-live.cmd`. It is not in git, so create it by hand on the machine:
+
+```bat
+@echo off
+cd /d "C:\Users\isobl\SOLAR-Proj"
+title Solar Autopilot Server - live
+call npm start
+```
+
+`npm start` runs `node ... tsx ... backend/src/server.ts` from `C:\Users\isobl\SOLAR-Proj\node_modules`. Before you install, confirm the pattern matches the running server and nothing else:
+
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\ops\install-autostart.ps1
+Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
+  Where-Object { $_.CommandLine -like "*\SOLAR-Proj\node_modules\*backend/src/server.ts*" } | Select-Object ProcessId, CommandLine
+```
+
+Make the pattern include the install folder's own `node_modules` path. A bare `*server.ts*` would also match a test server started from a development worktree, and the supervisor would then wait for it instead of starting production. Even with the full path, a worktree whose `node_modules` is a junction to the install folder can show the same path on its server's command line. Don't leave such a server running on this machine: while production is down, the supervisor would wait on it.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\ops\install-autostart.ps1 `
+  -StartScript .probe\start-prod-live.cmd -ProcessPattern "*\SOLAR-Proj\node_modules\*backend/src/server.ts*"
 Get-ScheduledTask -TaskName SolarAutopilot-Server | Get-ScheduledTaskInfo    # LastTaskResult / NextRunTime
 Start-ScheduledTask -TaskName SolarAutopilot-Server                          # start the supervisor now
 Get-Content data\logs\autostart.log -Tail 5
@@ -311,6 +334,9 @@ There are two parts. The first works with the build production runs today.
   - Rotates old copies away.
   - Refuses to copy a source snapshot that no longer matches its checksum.
 - **The server itself**, after the next re-pin (§7). The newer build writes a `.sha256` next to every snapshot, and copies each new snapshot to `BACKUP_SECOND_DIR` as soon as it is taken. A failed second copy never fails the main backup, and is logged to `backend.log`.
+  - After each snapshot it also copies the document mirror to `BACKUP_SECOND_DIR\documents`, in the background. Only new or changed files are copied (size and modified time), nothing is deleted there, and links/junctions inside the tree are not followed. A file that cannot be copied is counted and the rest still copy.
+  - The outcome goes to `<BACKUP_DIR>\.offbox-documents.json` (counts and error codes only, never a file name). The scheduled sync writes the same record.
+  - The go-live check shows the database and the documents on separate lines. The documents line says "ok" only after a recent copy to this folder with no failed file. Otherwise it says "Documents not backed up" or "N document file(s) failed".
 
 The sync does not copy `portal-profiles\`: those browser sessions only work on this machine and this Windows account. After a restore elsewhere, the portals are signed into again using the saved passwords, which need §5.3.
 
@@ -371,6 +397,24 @@ For reference, the drill run read-only on 2026-09-24 against the newest snapshot
 
 **Once a quarter, run the drill on a different computer.** Copy the repo, run `npm install`, and point `--from` at the synced folder. That is the real test that the box can die.
 
+### 5.5 Restore the documents
+
+The database holds only each document's details and its full path on disk. The files themselves (plan sets, filled forms, issued permits, photos) come back from the `documents` folder next to the snapshots, in `BACKUP_DIR` or the off-machine folder. It has one folder per project, the same layout as the live tree.
+
+1. Stop the server. Restore the database first (§5.4 proves the snapshot).
+2. Copy the documents back **into the same folder path they had before**: `PROJECT_DOCS_DIR`, or `backend\data\project-documents` when that is unset. Each document row stores its full path, so the folder must have the same drive and path as on the old machine.
+   ```powershell
+   robocopy "C:\Users\<you>\OneDrive\SolarBackups\documents" "<PROJECT_DOCS_DIR>" /E /XJ /XF *.partial
+   ```
+   - `/E` copies sub-folders. `/XJ` does not follow junctions. `/XF *.partial` leaves out half-copied files.
+   - There is no `/MIR` and no `/MOVE`: a restore never deletes anything, and never empties the backup.
+3. Start the server. Open two or three projects and download a plan set from each.
+Before step 2, the restore drill (§5.4) run against the folder you copy from tells you whether the copy is complete: its `documents` line must read `PASS`, meaning every document row has its file in that backup.
+
+The backup keeps a copy of every document ever uploaded, including ones deleted since. A restore therefore brings back the deleted files too. They take up space, but no project lists them.
+
+If the old drive or path cannot be recreated, stop and tell Helm before you start the server. The document rows would point at the old location, and every download would fail.
+
 ## 6. Watchdog: someone is told
 
 ### 6.1 What it watches
@@ -430,10 +474,19 @@ The first run sends one **ARMED** message with the current picture: server up or
 
 The task starts at boot and runs whether or not anyone is signed in, so it can report a server that did not come back.
 
-- **If you can't run elevated:** install with `-Interactive`. It then runs only while you are signed in, and a console window flashes on each run.
+- **If you can't run elevated:** install with `-Interactive`. It then runs only while you are signed in. Add `-Headless` so that no console window flashes every 5 minutes. The task then runs the watchdog through `conhost.exe --headless`, a console with no window, and the output still goes to `data\ops\watchdog.log`:
+
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File scripts\ops\install-watchdog.ps1 -Interactive -Headless -WhatIf   # action: ...\conhost.exe --headless "...node.exe" ...
+  powershell -ExecutionPolicy Bypass -File scripts\ops\install-watchdog.ps1 -Interactive -Headless
+  ```
+
+  `-Headless` applies only with `-Interactive`, since the default (S4U) task already runs without a window.
 - **To remove it:** `scripts\ops\uninstall-watchdog.ps1` (add `-IncludeOffboxSync` to remove the sync task too).
 
 ## 7. Deploying a new version (re-pin)
+
+> **The office box no longer runs a pinned checkout** (retired 2026-12-03, see §3.3). It runs the install folder's own checkout, so a deploy there is a pull in that folder and then a restart (§0). The steps below apply only to a machine that still runs a pinned launcher.
 
 Production runs a pinned checkout, `.probe\prod-pinned`, so edits in the development tree cannot leak into it. Two things are **not** pinned: `frontend\` and `node_modules\` are served from the development tree. A frontend edit there goes live at once, against the older backend. Re-pin to keep the two close.
 
@@ -541,6 +594,7 @@ The October NEM fixes (#378 the review-page hand-over, #354, #400, #401, #385, #
 | `STAFF_ALERT_TO` / `STAFF_ALERT_WEBHOOK_URL` / `STAFF_DIGEST_HOUR` | – | the team's alerts when a run stops or a job changes state, and the morning digest (#487; no effect before it is deployed). Preflight `staff alerts` |
 | `FILING_CONTACT_EMAIL` | – | your tracking address, filled ONLY into a form's separate applicant / agent / additional-contact email box (#520). The contractor's own email box keeps the client's address; the homeowner's box (PowerClerk's NEM Applicant) is never touched |
 | `MONITOR_INTERVAL_MINUTES` | 15 | portal status checks and the tracking inbox; `0` turns both off (a test copy only) |
+| `EMAIL_POLL_MINUTES` | 5 | how often the live tracking inboxes (IMAP / Gmail) are read for agency emails; never slower than the monitor sweep, `0` reads them on it. Portal status reads stay at most once a day per open filing |
 | `BACKUP_DIR` | `backend/data/backups` | where snapshots are written first (production: `E:/SOLAR-Proj-Backups`) |
 | `BACKUP_INTERVAL_HOURS` / `BACKUP_KEEP` | 24 / 14 | snapshot cadence and how many to keep |
 | `BACKUP_SECOND_DIR` / `BACKUP_SECOND_KEEP` | off / `BACKUP_KEEP` | the off-box copy |
@@ -561,4 +615,4 @@ Logs and state:
 - `data\logs\autostart.log`: the supervisor.
 - `data\ops\watchdog.log`: every poll, alert and delivery.
 - `data\ops\watchdog-state.json`: the watchdog's state.
-- `<BACKUP_DIR>\.last-backup.json` and `.offbox-status.json`: backup and sync status.
+- `<BACKUP_DIR>\.last-backup.json` and `.offbox-status.json`: backup and sync status. `.offbox-documents.json`: the last off-machine document copy (by the server or the sync), read by the go-live check.

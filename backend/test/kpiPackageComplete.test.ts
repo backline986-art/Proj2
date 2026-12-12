@@ -110,6 +110,10 @@ console.log("\n3. QC LATER THAN THE DOCUMENTS; A FAIL THEN A RE-PASS MOVES IT LA
 const p2 = newProject(clientB.id, "Synthetic Owner Two");
 {
   db.run("DELETE FROM audit_logs WHERE project_id = ? AND action IN ('project.qc_status_written','project.qc_completed','project.qc_rerun')", [p2]);
+  // #510 S1: a thin synthetic job's missing fields are data gaps, so createProject's QC now PASSES and
+  // the legacy fallback (section 5) would stamp it today. This section is about a job whose QC FAILED:
+  // say so on the row, as the qc_failed facts below do.
+  db.run("UPDATE projects SET status = 'qc_failed' WHERE id = ?", [p2]);
   for (const t of [...INTAKE_DAY1, ...INTAKE_DAY2, ...INTAKE_DAY3]) attach(p2, t, day(1));
   qcEvent(p2, "qc_failed", day(1, "12"));
   touchProjectMetrics(db, p2);

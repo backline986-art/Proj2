@@ -69,6 +69,14 @@ const UNSCOPED_BY_DESIGN: Record<string, string> = {
   "/api/public/portal/:token": "tokenized per-client tracking page - the token resolves to one client_id and filters on it",
   "/api/public/portal/:token/upload": "Send a new job screen info - the token resolves to one client_id; returns only whether uploads are open and that client's name",
   "/api/public/portal/:token/jobs": "Send a new job - token resolves to one client_id; files run through email intake's pipeline under that client and its org, capped per day",
+  // Prepaid credits (accountCredits.ts, stripeCredits.ts). The token resolves to ONE client: the page
+  // reads only that client's balance and its org's active packages, and checkout starts a purchase for
+  // that client only (asserted in accountCredits.test.ts).
+  "/api/public/portal/:token/credits": "tokenized Account credits page - token resolves to one client_id; that client's balance and its org's packages",
+  "/api/public/portal/:token/credits/checkout": "starts a Stripe Checkout for the token's client only; off unless STRIPE_CHECKOUT=1; no card data reaches Keelix",
+  // Stripe has no session: the signature over the raw body (STRIPE_WEBHOOK_SECRET) IS the authorization;
+  // a purchase is credited only when the event's session is the one that purchase created.
+  "/api/public/billing/stripe/webhook": "Stripe-signed events only (HMAC over the raw body, 5-minute tolerance); unset secret = 404",
   // The client's own Company setup page (clientOnboarding.ts). Unscoped by session for the same reason
   // as its siblings (the company has no login), but the token resolves to exactly ONE clients.id (only
   // its SHA-256 is stored) and every read and write below it touches only that client's rows: so the
@@ -164,6 +172,11 @@ const UNSCOPED_BY_DESIGN: Record<string, string> = {
   "/api/imap": "operator-level mail integration",
   "/api/email-tracker/sources": "creates a source stamped with the caller's org",
   "/api/email-tracker/run": "takes the org from the session, never the body",
+  // Unmatched mail (#474): each row carries its own org (stamped from the source row); attach and
+  // not-a-job read through reqOrgFilter and 404 a row outside it (unmatchedRowInScope), and attach
+  // 404s a job outside the row's org (emailUnmatched.test boots no server: it calls the same functions).
+  "/api/email-tracker/unmatched/:id/attach": "rows carry their own org; reqOrgFilter, 404 outside it; the job must be in the row's org",
+  "/api/email-tracker/unmatched/:id/not-a-job": "rows carry their own org; reqOrgFilter, 404 outside it",
   // Email-in intake (#489): each row is stamped with its client's org (else the polling source's)
   // and the handlers 404 a row outside reqOrgFilter (emailIntake.rowInScope; emailIntake.test).
   "/api/email-intake": "rows carry their client's org; handlers read through reqOrgFilter and 404 outside it",
@@ -188,6 +201,7 @@ const SCOPED_LIST_ROUTES: Record<string, string> = {
   "/api/users": "reqOrgFilter",
   "/api/users/workload": "reqOrgFilter",
   "/api/email-tracker": "reqOrgFilter",
+  "/api/email-tracker/unmatched": "reqOrgFilter",
   "/api/email-intake": "reqOrgFilter",
   "/api/customers": "reqOrgFilter",
   "/api/kpi": "reqOrgFilter",
@@ -203,6 +217,8 @@ const SCOPED_LIST_ROUTES: Record<string, string> = {
   "/api/go-live": "reqOrgFilter",
   // Late invoices (#199): the org's own sent invoices past due; a read.
   "/api/billing/overdue": "reqOrgFilter",
+  // Agency follow-ups (owner 2026-12-04): the org's own filings in review and their follow-ups; a read.
+  "/api/review-followups": "reqOrgFilter",
 };
 
 const topLevel = (p: string): string => {

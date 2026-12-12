@@ -9,7 +9,9 @@
 //                      AHJ/utility (permit_fee_history), fuzzy name matching.
 //   3. published     — the jurisdiction's own published fee schedule, bracketed
 //                      to THIS project's size (backend/src/feeSchedules.ts).
-//   4. estimate      — valuation-based heuristic, clearly labelled as rough.
+//   4. printed form  — the fee table printed on the AHJ's own blank (printedFormFees.ts, #454),
+//                      dated and graded "estimated"; only where no saved schedule row exists (#586).
+//   5. estimate      — valuation-based heuristic, clearly labelled as rough.
 //
 // Why "published" sits below "learned" and above "estimate": a fee we actually
 // watched a portal charge beats a printed one, because schedules go stale and
@@ -58,6 +60,8 @@ import { officialFeeWords, officialSourceOfFeeResolution } from "./feeOfficial";
 import type { ProjectFeeResolution } from "./feeSchedules";
 import { resolveProjectCap, resolveServicePrice, underCap, type PriceBasis } from "./servicePrices";
 import { onboardingCredit } from "./onboardingCredit";
+import { creditBalance } from "./accountCredits";
+import { isQuoteSampleSource, mailFeeObservationFor } from "./mailFeeObservations";
 import { addAuditLog } from "./audit";
 
 /** The portal's own total for the filing — typed by a person ("actual") or read off the record
@@ -99,6 +103,7 @@ function mapPayment(row: Row): SubmissionPaymentRecord {
     paidAt: row.paid_at ? text(row.paid_at) : null,
     gateCollectedUsd: num(row.gate_collected_usd),
     creditAppliedUsd: num(row.credit_applied_usd) ?? 0,
+    accountCreditAppliedUsd: num(row.account_credit_applied_usd) ?? 0,
     updatedAt: text(row.updated_at),
   };
 }
@@ -119,6 +124,10 @@ interface ClientBilling {
   serviceFeeLabel: string;
   /** The onboarding credit taken off the fee (#208); serviceFeeUsd is already net of it. */
   creditUsd: number;
+  /** Prepaid account credits taken off the fee (accountCredits.ts), after the onboarding credit. */
+  accountCreditUsd: number;
+  /** Credits owed back after a disputed purchase: holds the gate. */
+  owedCredits: number;
 }
 
 /** The client's billing mode and OUR price for this track (#187): the client's own price per track,
@@ -132,8 +141,9 @@ function clientBilling(db: AppDb, project: ProjectRecord, track: "permit" | "nem
   const { capUsd } = resolveProjectCap(db, project.clientId, project.id);
   // The other track's PRICE counts toward the cap, credit or not: a credit pays a fee, it does not
   // lower it.
-  const other = db.get<Row>("SELECT service_fee_usd, credit_applied_usd FROM submission_payments WHERE project_id = ? AND track = ?", [project.id, track === "nem" ? "permit" : "nem"]);
-  const otherUsd = (Number(other?.service_fee_usd ?? 0) || 0) + (Number(other?.credit_applied_usd ?? 0) || 0);
+  const other = db.get<Row>("SELECT service_fee_usd, credit_applied_usd, account_credit_applied_usd FROM submission_payments WHERE project_id = ? AND track = ?", [project.id, track === "nem" ? "permit" : "nem"]);
+  const otherUsd = (Number(other?.service_fee_usd ?? 0) || 0) + (Number(other?.credit_applied_usd ?? 0) || 0)
+    + (Number(other?.account_credit_applied_usd ?? 0) || 0);
   const fee = price.priceUsd == null ? 0 : underCap(price.priceUsd, capUsd, otherUsd);
   const capLabel = price.priceUsd != null && fee < price.priceUsd
     ? `${price.label}, cut to $${fee.toFixed(2)} by the $${Number(capUsd).toFixed(2)} project cap`
@@ -144,14 +154,24 @@ function clientBilling(db: AppDb, project: ProjectRecord, track: "permit" | "nem
   const mine = db.get<Row>("SELECT id FROM submission_payments WHERE project_id = ? AND track = ?", [project.id, track]);
   const credit = fee > 0 ? Math.min(fee, onboardingCredit(db, project.clientId, text(mine?.id)).remainingUsd) : 0;
   const creditUsd = Math.round(credit * 100) / 100;
+  // PREPAID ACCOUNT CREDITS (accountCredits.ts): 1 credit = $1 off what is left of OUR fee, after the
+  // onboarding credit. Same rule as the onboarding credit: this row's own earlier claim is left out
+  // (it is being re-quoted), and only a PAID row spends credits.
+  const balance = creditBalance(db, project.clientId, text(mine?.id));
+  const afterOnboarding = Math.round((fee - creditUsd) * 100) / 100;
+  const accountCreditUsd = afterOnboarding > 0 ? Math.round(Math.min(afterOnboarding, balance.availableCredits) * 100) / 100 : 0;
+  const due = Math.round((afterOnboarding - accountCreditUsd) * 100) / 100;
+  const notes: string[] = [];
+  if (creditUsd > 0) notes.push(`$${creditUsd.toFixed(2)} taken from the onboarding credit`);
+  if (accountCreditUsd > 0) notes.push(`${accountCreditUsd.toFixed(2)} prepaid credits used`);
   return {
     billingMode: text(row?.billing_mode).toLowerCase(),
-    serviceFeeUsd: Math.round((fee - creditUsd) * 100) / 100,
+    serviceFeeUsd: due,
     serviceFeeBasis: price.basis,
-    serviceFeeLabel: creditUsd > 0
-      ? `${capLabel}; $${creditUsd.toFixed(2)} taken from the onboarding credit${fee - creditUsd <= 0 ? ", so nothing is due" : ""}`
-      : capLabel,
+    serviceFeeLabel: notes.length ? `${capLabel}; ${notes.join("; ")}${due <= 0 ? ", so nothing is due" : ""}` : capLabel,
     creditUsd,
+    accountCreditUsd,
+    owedCredits: balance.owedCredits,
   };
 }
 
@@ -177,7 +197,7 @@ function learnedFee(
   if (!wanted) return null;
   const rows = db.query<Row>(
     `SELECT state, ahj, utility, fee_usd, source FROM permit_fee_history
-      WHERE track = ? AND source NOT LIKE 'receipt_component:%'
+      WHERE track = ?
         AND NOT (COALESCE(project_id, '') = ? AND source IN ('operator', 'portal_review', 'portal_record'))`,
     [track, project.id],
   );
@@ -186,6 +206,9 @@ function learnedFee(
   let machineSamples = 0;
   let matchedName = "";
   for (const row of rows) {
+    // A receipt component (a line of a receipt) and a mail observation (an amount of unknown kind,
+    // #505) are not fees for a filing: the one predicate says which sources may be quote samples.
+    if (!isQuoteSampleSource(row.source)) continue;
     const rowState = text(row.state).trim().toUpperCase();
     if (state && rowState && rowState !== state) continue;
     const name = track === "nem" ? text(row.utility) : text(row.ahj);
@@ -359,6 +382,9 @@ interface ScheduleFee {
   pricedSubtotalUsd: number | null;
   /** What the floor leaves out, by name. */
   unpricedItems: string[];
+  /** Every item the floor leaves out is a PRESUMED line nothing read prints (#499): the floor is
+   *  then the amount shown even below the valuation guess, which knows nothing about such a line. */
+  floorOpenItemsPresumed: boolean;
   /** THE STATE SURCHARGE THE SCHEDULE DOES NOT HOLD (#421), one itemised charge per priced permit
    *  line that owes it (feeSchedules.stateSurchargeFor "modeled" → line.modeledStateSurcharge).
    *  NOT inside feeUsd / pricedSubtotalUsd, which are the schedule's own; the quote adds
@@ -503,6 +529,7 @@ function normalizeScheduleResult(raw: unknown): ScheduleFee | null {
     unpricedItems: !usable && Array.isArray(r.unpricedItems)
       ? (r.unpricedItems as unknown[]).map((s) => text(s).trim().slice(0, 160)).filter(Boolean).slice(0, 8)
       : [],
+    floorOpenItemsPresumed: !usable && r.floorOpenItemsPresumed === true,
     ...modeledSurchargesOf(r),
   };
 }
@@ -901,6 +928,12 @@ function computePaymentQuote(
     const estimate = (): { fee: number | null; basis: string } => (estimateMemo ??= estimatedFee(db, project, track));
     const floorWins = (): boolean => {
       if (floorUsd == null) return false;
+      // ONLY PRESUMED LINES OPEN (#499): the schedule priced every line it prints and every permit,
+      // and what holds the total is a line the strict default expects that nothing read names. The
+      // 1.5%-of-valuation guess knows nothing about that line either, so it never stands in for the
+      // priced lines: AT LEAST the floor, the open line named. A printed charge left open (a
+      // conditional review, an unresolved permit) keeps the larger-of rule below.
+      if (schedule?.floorOpenItemsPresumed) return true;
       const guess = estimate().fee;
       return guess == null || floorUsd >= guess;
     };
@@ -1038,11 +1071,14 @@ function computePaymentQuote(
         + (track === "permit" ? stateSurchargeNotice(db, project.state, schedule.surchargeGaps) : "");
     } else {
       const est = estimate();
-      // THE PRINTED FORM IS THE LAST RUNG (#454), below the valuation estimate: it answers only
-      // where NO saved schedule row exists at all (a held-but-unresolved one keeps its reason), no
-      // history, and not even a valuation to estimate from. It never stands in front of anything
-      // the ladder already ranks, and #421's Portland work owns any re-ranking above it.
-      const printed = est.fee == null && track === "permit" && !schedule ? printedFormQuote(feeProject) : null;
+      // THE PRINTED FORM SITS JUST ABOVE THE VALUATION GUESS (#586; it was the last rung under #454).
+      // The agency's own printed table knows this jurisdiction's lines; 1.5%-of-valuation knows
+      // nothing about it (measured on the demo job: about $154.80 quoted where the forms print
+      // $75.32 building + $105.28 electrical). It still answers only where NO saved schedule row
+      // exists at all (a held-but-unresolved one keeps its reason, and a floor keeps its own path
+      // above), and no recorded history: everything ranked above it keeps the amount (hard rule 3).
+      // Graded "estimated" below, never verified or official, and invoices.ts keeps it off an invoice.
+      const printed = track === "permit" && !schedule ? printedFormQuote(feeProject, est.fee) : null;
       permitFeeUsd = printed ? printed.feeUsd : est.fee;
       permitFeeSource = printed ? "printed_form" : est.fee == null ? "unknown" : "valuation_estimate";
       permitFeeConfidence = printed || est.fee != null ? "estimated" : "unknown";
@@ -1163,19 +1199,19 @@ function computePaymentQuote(
   if (persist && !existing) {
     db.run(
       `INSERT INTO submission_payments
-         (id, project_id, track, status, permit_fee_estimate_usd, permit_fee_actual_usd, service_fee_usd, credit_applied_usd, total_usd, fee_basis, quoted_at, updated_at)
-       VALUES (?, ?, ?, 'quoted', ?, NULL, ?, ?, ?, ?, ?, ?)`,
+         (id, project_id, track, status, permit_fee_estimate_usd, permit_fee_actual_usd, service_fee_usd, credit_applied_usd, account_credit_applied_usd, total_usd, fee_basis, quoted_at, updated_at)
+       VALUES (?, ?, ?, 'quoted', ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
       // The ESTIMATE column holds what research says; a portal read is not an estimate, so beside
       // one it keeps the researched figure (and permit_fee_actual_usd — a person's column — is
       // never written from a machine read).
-      [id(), project.id, track, permitFeeSource === "actual" ? null : permitFeeSource === "portal_record" ? researched.usd : permitFeeUsd, serviceFeeUsd, billing.creditUsd, totalUsd ?? 0, permitFeeBasis, ts, ts],
+      [id(), project.id, track, permitFeeSource === "actual" ? null : permitFeeSource === "portal_record" ? researched.usd : permitFeeUsd, serviceFeeUsd, billing.creditUsd, billing.accountCreditUsd, totalUsd ?? 0, permitFeeBasis, ts, ts],
     );
   } else if (persist && existing?.status === "quoted") {
     db.run(
       `UPDATE submission_payments
-         SET permit_fee_estimate_usd = ?, service_fee_usd = ?, credit_applied_usd = ?, total_usd = ?, fee_basis = ?, updated_at = ?
+         SET permit_fee_estimate_usd = ?, service_fee_usd = ?, credit_applied_usd = ?, account_credit_applied_usd = ?, total_usd = ?, fee_basis = ?, updated_at = ?
        WHERE id = ?`,
-      [permitFeeSource === "actual" ? existing.permitFeeEstimateUsd : permitFeeSource === "portal_record" ? researched.usd : permitFeeUsd, serviceFeeUsd, billing.creditUsd, totalUsd ?? 0, permitFeeBasis, ts, existing.id],
+      [permitFeeSource === "actual" ? existing.permitFeeEstimateUsd : permitFeeSource === "portal_record" ? researched.usd : permitFeeUsd, serviceFeeUsd, billing.creditUsd, billing.accountCreditUsd, totalUsd ?? 0, permitFeeBasis, ts, existing.id],
     );
   }
 
@@ -1222,6 +1258,8 @@ function computePaymentQuote(
     serviceFeeUsd,
     serviceFeeSource: billing.serviceFeeLabel,
     ...(billing.creditUsd > 0 ? { onboardingCreditUsd: billing.creditUsd } : {}),
+    ...(billing.accountCreditUsd > 0 ? { accountCreditUsd: billing.accountCreditUsd } : {}),
+    ...(billing.owedCredits > 0 ? { accountCreditsOwed: billing.owedCredits } : {}),
     totalUsd,
     // The gate takes our own fee and nothing else (#699), whoever the jurisdiction fee belongs
     // to. A 'card-on-file' or 'customer-pays' fee is never ours to collect; a 'keelix-pays' fee is
@@ -1443,6 +1481,14 @@ export function buildProjectFeeSheet(db: AppDb, project: ProjectRecord): Project
     known: quote.permitFeeUsd != null && quote.permitFeeConfidence !== "estimated",
     charges: quote.permitFeeCharges,
   }));
+  // WHAT AGENCY MAIL SHOWS WAS PAID (#505), beside the permit line and never in its amount: the
+  // quote ladder above never reads these rows (isQuoteSampleSource). Same AHJ and state learnedFee
+  // matches on.
+  {
+    const permitLine = lines.find((l) => l.track === "permit");
+    const observed = permitLine ? mailFeeObservationFor(db, project.state || "", project.ahj || "") : null;
+    if (permitLine && observed) permitLine.mailObservation = observed;
+  }
 
   // THE AHJ'S OWN CHARGE WHERE A STATE AGENCY ISSUES THE PERMITS (issue #56): its zoning /
   // site-development review, a line of its own, summed into the total like any other line.
@@ -1497,9 +1543,9 @@ export function buildProjectFeeSheet(db: AppDb, project: ProjectRecord): Project
             + `heuristic. Price ${unpricedCharges.length === 1 ? "that charge" : "those charges"} (or enter the portal's own fee) `
             + `and this becomes the schedule's figure. ${line.basis}`
           : line.source === "printed_form"
-          ? `${label} for ${who} is an ESTIMATE, not a known fee — the only figure on file is the fee table printed on `
-            + `${who}'s own form, which can be years out of date. No published schedule, portal figure, observed history or `
-            + `valuation is on file. Enter the portal's own fee to true it up. ${line.basis}`
+          ? `${label} for ${who} is an ESTIMATE, not a known fee — the figure is the fee table printed on `
+            + `${who}'s own form, which can be years out of date. No published schedule, portal figure or observed history `
+            + `is on file. Enter the portal's own fee to true it up. ${line.basis}`
           : line.source === "published_schedule"
           ? `${label} for ${who} is an ESTIMATE because this project carries NO JOB VALUATION. `
             + `${who}'s published schedule prices this filing off the job's valuation, so the $${line.feeUsd.toFixed(2)} `
@@ -1678,6 +1724,22 @@ export function assertSubmissionPaid(db: AppDb, project: ProjectRecord, trackInp
   if (!quote.required) return;
   const status = quote.payment?.status;
   if (status === "paid" || status === "waived") return;
+  // A DISPUTED CREDIT PURCHASE whose credits were already used leaves credits owed: new filings wait
+  // until a person settles it (a new purchase pays it back first, or a named adjustment).
+  if ((quote.accountCreditsOwed ?? 0) > 0) {
+    throw new HttpError(402, `Payment required before staging: this client owes ${Number(quote.accountCreditsOwed).toFixed(2)} credits after a disputed credit purchase. Settle it on the client's Credits first.`, {
+      paymentRequired: true,
+      quote,
+    });
+  }
+  // FULLY COVERED BY PREPAID ACCOUNT CREDITS (accountCredits.ts), alone or with the onboarding credit:
+  // nothing is left to collect, so the credits ARE the payment. Recorded as paid (which is what spends
+  // them), with the reference saying so, and audited.
+  if (status === "quoted" && quote.gateAmountUsd <= 0 && (quote.accountCreditUsd ?? 0) > 0) {
+    markSubmissionPaid(db, project, trackInput, { paymentReference: "Prepaid credits" });
+    addAuditLog(db, project.id, "system", "account credits", "billing.gate_paid_by_account_credits", { track: quote.track, credits: quote.accountCreditUsd, onboardingCreditUsd: quote.onboardingCreditUsd ?? 0 });
+    return;
+  }
   // FULLY COVERED BY THE ONBOARDING CREDIT (#208): nothing is left to collect, so the credit IS the
   // payment. Recorded as paid (which is what spends the credit: a quoted row never does), with the
   // reference saying so, and audited. A $0 fee with no credit behind it still waits for a person.

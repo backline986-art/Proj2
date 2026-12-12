@@ -128,10 +128,15 @@ export const FEE_LINE_KINDS: readonly FeeLineKindSpec[] = [
   },
   {
     kind: "processing", name: "Administrative / processing fee",
-    pattern: /\b(?:administrative|admin|processing|records?(?:\s+management)?|filing|issuance|application)\s+(?:fee|charge)s?\b/i,
+    pattern: /\b(?:administrative|administration|admin|processing|records?(?:\s+management)?|filing|issuance|application)\s+(?:fee|charge)s?\b/i,
     expected: false, fromSighting: true, outsideFilingTotal: false, needsFilingWord: false, tradeScoped: false,
   },
 ];
+
+/** THE ONE READING OF "an administrative fee" (#499): the processing pattern above and the
+ *  evaluator's "is this a local percent fee on the filing" both ask it, so "Administration fee"
+ *  cannot be a fee to one of them and a stranger to the other. */
+export const ADMINISTRATIVE_WORD_RE = /\b(?:administrative|administration|admin)\b/i;
 
 const SPEC_BY_KIND = new Map(FEE_LINE_KINDS.map((s) => [s.kind, s] as const));
 

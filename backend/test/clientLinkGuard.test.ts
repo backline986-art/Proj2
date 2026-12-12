@@ -189,6 +189,41 @@ await check("(b) re-send: a stranded message is not re-sent on a dead base, and 
   assert.ok(mails.at(-1)!.data.includes("keelix.example.test/status?token="), "the link was rebuilt from the public base");
 });
 
+// ── (b) the backlog re-send obeys the client-email switch ─────────────────────────────────────
+await check("(b) re-send: with CLIENT_NOTIFICATIONS=off a stranded message stays a draft and nothing is mailed; the allow list lets a test client through", async () => {
+  process.env.PUBLIC_BASE_URL = GOOD_BASE;
+  const before = { off: process.env.CLIENT_NOTIFICATIONS, allow: process.env.CLIENT_NOTIFICATIONS_ALLOW_CLIENTS };
+  try {
+    const c = makeClient();
+    const pid = makeProject(c.id);
+    const draftBody = `Hello.
+Live status page (no login needed): ${GOOD_BASE}/status?token=old
+`;
+    const comm = addCommunication(db, { projectId: pid, direction: "outbound", channel: "email", subject: "Permit issued", body: draftBody, loggedBy: "client-notifier (automated)", deliveryStatus: "draft", deliveryDetail: "SMTP was unset", recipient: c.inbox });
+    process.env.CLIENT_NOTIFICATIONS = "off";
+    delete process.env.CLIENT_NOTIFICATIONS_ALLOW_CLIENTS;
+    const r = await notifier.resendCommunication(db, { id: comm.id, projectId: pid, recipient: c.inbox, subject: "Permit issued", body: draftBody });
+    assert.equal(r.delivered, false, "a silenced client was re-sent");
+    assert.match(r.detail, /switched off/);
+    const row = db.get<Row>("SELECT * FROM communications WHERE id = ?", [comm.id])!;
+    assert.equal(row.delivery_status, "draft", "a held message must stay a draft, never failed or sent");
+    assert.equal(mailedTo(c.inbox), 0, "a silenced client was mailed");
+    // No project (no client to name): still off.
+    const loose = addCommunication(db, { projectId: null, direction: "outbound", channel: "email", subject: "Loose", body: "Hello.", loggedBy: "client-notifier (automated)", deliveryStatus: "draft", deliveryDetail: "", recipient: "loose@example.test" });
+    const r2 = await notifier.resendCommunication(db, { id: loose.id, projectId: null, recipient: "loose@example.test", subject: "Loose", body: "Hello." });
+    assert.equal(r2.delivered, false);
+    assert.equal(mailedTo("loose@example.test"), 0);
+    // The allow list (a test client) is the one exception.
+    process.env.CLIENT_NOTIFICATIONS_ALLOW_CLIENTS = c.id;
+    const ok = await notifier.resendCommunication(db, { id: comm.id, projectId: pid, recipient: c.inbox, subject: "Permit issued", body: draftBody });
+    assert.equal(ok.delivered, true, ok.detail);
+    assert.equal(mailedTo(c.inbox), 1);
+  } finally {
+    if (before.off === undefined) delete process.env.CLIENT_NOTIFICATIONS; else process.env.CLIENT_NOTIFICATIONS = before.off;
+    if (before.allow === undefined) delete process.env.CLIENT_NOTIFICATIONS_ALLOW_CLIENTS; else process.env.CLIENT_NOTIFICATIONS_ALLOW_CLIENTS = before.allow;
+  }
+});
+
 // ── (b) the request links ──────────────────────────────────────────────────────────────────────
 setPortalQuestionSource(() => []);
 const requestOutbox: Array<{ to: string; body: string }> = [];

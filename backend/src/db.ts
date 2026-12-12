@@ -900,6 +900,12 @@ function migrate(db: AppDb): void {
   // only by runTriage from the run's own page plan; the dashboard asks it in place and the answer
   // goes through /api/projects/:id/portal-questions (intakeRequests), which closes the item.
   addColumnIfMissing(db, "human_review_items", "portal_question_json", "TEXT NOT NULL DEFAULT ''");
+  // WHO ANSWERED A REVIEW ITEM, AND WITH WHAT (#438): a second answer to an item that is no longer
+  // pending is refused with the first one (humanVerify), so it is kept on the item. answered_by is the
+  // person's name ('' for an unnamed click or an automatic close); answered_value is the value the
+  // answer wrote ('' for a dismissal). Written only by humanVerify.
+  addColumnIfMissing(db, "human_review_items", "answered_by", "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing(db, "human_review_items", "answered_value", "TEXT NOT NULL DEFAULT ''");
 
   // Per-permit submittal tracks — a project can need NEM (utility), plus either a
   // combined building+electrical permit or SEPARATE building (BLD) and electrical
@@ -1296,6 +1302,41 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
           UNIQUE (profile_key, signature)
         );
         CREATE INDEX IF NOT EXISTS idx_review_rules_state_status ON jurisdiction_review_rules(state, status);
+      `);
+    },
+  },
+  {
+    // v103 (#430). Kept beside v46 (jurisdiction_review_rules) for the same reason v46 sits beside v5:
+    // the list runs sorted by version. Helm renumbers at merge if the queue changes.
+    version: 103,
+    name: "agency_review_asks",
+    up: (db) => {
+      // WHAT AN AGENCY HAS ASKED FOR BEFORE (#430, agencyReviewAsks.ts), read from the "Comment:"
+      // lines of its notices. SHARED ACROSS ORGS ON PURPOSE like jurisdiction_review_rules, so a row
+      // is one (agency, kind, topic) where the topic is an entry of a closed vocabulary: the
+      // reviewer's sentence, the record number, the homeowner and the address are never columns
+      // (they stay in the org-scoped historical_failure_examples). The ask's wording, category and
+      // bucket are the vocabulary's, read at load time. first/last_seen_at: the notices' own dates.
+      // confidence is 'seeded' and the CHECK keeps it so: an email comment is not an adopted rule, so
+      // no write can make a row verified or official (rule 3). No status column: a candidate is a note
+      // on the reviewer gate, never a check, and nothing approves it here (a comparable check runs only
+      // through #146's one approval, POST /api/corrections/:id/apply).
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS agency_review_asks (
+          profile_key TEXT NOT NULL,
+          state TEXT NOT NULL,
+          ahj TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('rule', 'prerequisite')),
+          topic TEXT NOT NULL,
+          confidence TEXT NOT NULL DEFAULT 'seeded' CHECK (confidence = 'seeded'),
+          source TEXT NOT NULL DEFAULT 'mail' CHECK (source = 'mail'),
+          first_seen_at TEXT NOT NULL,
+          last_seen_at TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (profile_key, kind, topic)
+        );
+        CREATE INDEX IF NOT EXISTS idx_agency_review_asks_state ON agency_review_asks(state);
       `);
     },
   },
@@ -4134,10 +4175,383 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
     },
   },
   {
-    // v97 (2026-12-01 process review, "finish buttons"). Helm renumbers at merge if the queue
+    // v96 (#477). The first ready PR takes the next free number (Helm, 2026-12-03); #410 / #407 move up at their merge.
+    version: 96,
+    name: "email_seen_record_numbers",
+    up: (db) => {
+      // A RECORD NUMBER SEEN IN MAIL (#477, owner ruling 2026-12-03 15:51Z): a permit / application
+      // number an email named after it was SOLIDLY matched to the job (the street line plus a second
+      // detail, never a tie). Read ONLY by the email matcher (emailMatchNumbers in repository.ts), so
+      // later mail that shows only the number finds the job. It never fills a form, a portal lookup,
+      // a status poll or a filing, never replaces a number a person typed or a portal run read
+      // (those live on permit_check_targets / submissions, untouched), and staff see it as "seen in
+      // mail from <sender>, <date>". number_key: the number without separators, lower-case — the
+      // matcher's comparison. track: the track the email was filed on when its sender or number
+      // settled it ('' when only the classifier's words did). Child of a project: reaches its org
+      // through it (no org_id, per the tenancy model).
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS email_seen_record_numbers (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          number TEXT NOT NULL,
+          number_key TEXT NOT NULL,
+          track TEXT NOT NULL DEFAULT '',
+          sender TEXT NOT NULL DEFAULT '',
+          seen_at TEXT NOT NULL DEFAULT '',
+          source_signature TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          UNIQUE (project_id, number_key),
+          FOREIGN KEY (project_id) REFERENCES projects(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_email_seen_record_numbers_key ON email_seen_record_numbers (number_key);
+      `);
+    },
+  },
+  {
+    // v97 (#474). Helm renumbers at merge if the queue changes — nothing here depends on the number.
+    version: 97,
+    name: "email_unmatched_messages",
+    up: (db) => {
+      // MAIL THAT MATCHED NO JOB (#474): every message the email tracker read (not one it dropped as
+      // irrelevant) and attached to nothing, kept so a person can see it, attach it to a job (the
+      // normal status update runs) or mark it not a job, and so it is tried again when a job of the
+      // org gains a record number or an address. ORG-SCOPED BY ITS OWN org_id (rule 6): most rows
+      // have no project, so the org is stamped at write from the source row, never a request body;
+      // read only through reqOrgFilter, another org's id is a 404. client_id: the source's own
+      // narrowing scope, reused when the row is retried. message_json: the message as the classifier
+      // read it — what a retry or an attach re-files; it never leaves this org's rows.
+      // status: waiting | attached | not_a_job. source_signature is the dedupe (a re-read inbox
+      // never adds a second row); legacy_signature is the pre-#277 one, checked alongside.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS email_unmatched_messages (
+          id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          client_id TEXT,
+          source_id TEXT,
+          source_label TEXT NOT NULL DEFAULT '',
+          source_signature TEXT NOT NULL UNIQUE,
+          legacy_signature TEXT NOT NULL DEFAULT '',
+          sender TEXT NOT NULL DEFAULT '',
+          subject TEXT NOT NULL DEFAULT '',
+          occurred_at TEXT NOT NULL DEFAULT '',
+          email_bucket TEXT NOT NULL DEFAULT '',
+          workflow TEXT NOT NULL DEFAULT '',
+          reading TEXT NOT NULL DEFAULT '',
+          identifiers_json TEXT NOT NULL DEFAULT '{}',
+          reason TEXT NOT NULL DEFAULT '',
+          candidates_json TEXT NOT NULL DEFAULT '[]',
+          message_json TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'waiting',
+          project_id TEXT,
+          resolved_by TEXT NOT NULL DEFAULT '',
+          resolved_at TEXT NOT NULL DEFAULT '',
+          last_tried_at TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_email_unmatched_org_status ON email_unmatched_messages (org_id, status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_email_unmatched_legacy_sig ON email_unmatched_messages (legacy_signature);
+      `);
+    },
+  },
+  {
+    // v98 (#502; Helm's number: #543 holds v97 and merged first).
+    // Helm renumbers at merge if the queue changes — nothing here depends on the number.
+    version: 98,
+    name: "agency_notice_systems",
+    up: (db) => {
+      // WHICH SYSTEM AN AGENCY'S NOTICES COME FROM (noticeSystems.ts): vendor, vendor host and the
+      // mail domain, read from imported mail's sender domains and link hosts only, never wording. One
+      // row per (state, agency, vendor site). The NOTICE system, kept apart from where to file: no
+      // filing door reads this table. Shared on purpose like the other jurisdiction tables: a fact
+      // about an agency, never a message's words, a name, an address or a path.
+      // verified_by / verified_at: a person's mark, written only by verifyNoticeSystem; an import
+      // never writes such a row. check_*: Keelix's latest read of the agency's own official page for
+      // the host (signal 2 of the two-signal rule; the tier is judged at read, never stored).
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS agency_notice_systems (
+          state TEXT NOT NULL,
+          agency TEXT NOT NULL,
+          agency_key TEXT NOT NULL,
+          site TEXT NOT NULL,
+          vendor TEXT NOT NULL DEFAULT '',
+          host TEXT NOT NULL DEFAULT '',
+          mail_domain TEXT NOT NULL DEFAULT '',
+          notice_count INTEGER NOT NULL DEFAULT 0,
+          mail_count INTEGER NOT NULL DEFAULT 0,
+          hosts_json TEXT NOT NULL DEFAULT '{}',
+          mail_domains_json TEXT NOT NULL DEFAULT '{}',
+          first_seen TEXT NOT NULL DEFAULT '',
+          last_seen TEXT NOT NULL DEFAULT '',
+          source TEXT NOT NULL DEFAULT 'mail',
+          verified_by TEXT NOT NULL DEFAULT '',
+          verified_at TEXT NOT NULL DEFAULT '',
+          check_status TEXT NOT NULL DEFAULT '',
+          check_page_url TEXT NOT NULL DEFAULT '',
+          check_link_url TEXT NOT NULL DEFAULT '',
+          check_quote TEXT NOT NULL DEFAULT '',
+          check_page_sha256 TEXT NOT NULL DEFAULT '',
+          check_detail TEXT NOT NULL DEFAULT '',
+          check_host TEXT NOT NULL DEFAULT '',
+          checked_at TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (state, agency_key, site)
+        )
+      `);
+    },
+  },
+  {
+    // v99 (common rejection reasons, owner's list 2026-12-03). Helm's number: #541 holds v98.
+    // Helm renumbers at merge if the queue changes — nothing here depends on the number.
+    version: 99,
+    name: "corrections_rejection_reason",
+    up: (db) => {
+      // WHY THE AGENCY OR UTILITY SENT IT BACK, as one reason from backend/data/reference-rejection-
+      // reasons.json (rejectionReasons.ts). '' = none. rejection_reason_by: "keywords" when the
+      // reading of the correction's words suggested it at intake, else the person who set it — the
+      // only way "rejected in error" or "other" is ever recorded. A child of corrections: it reaches
+      // an org through its project (no org_id).
+      addColumnIfMissing(db, "corrections", "rejection_reason", "TEXT NOT NULL DEFAULT ''");
+      addColumnIfMissing(db, "corrections", "rejection_reason_by", "TEXT NOT NULL DEFAULT ''");
+    },
+  },
+  {
+    // v100 (automatic follow-up when an agency's review runs past its expected time; Seamus
+    // 2026-12-04). Helm renumbers at merge if the queue changes: nothing here depends on the number.
+    version: 100,
+    name: "review_followups",
+    up: (db) => {
+      // WHERE AN AGENCY ANSWERS STATUS QUESTIONS, as a NAMED PERSON verified it (reviewFollowups.ts
+      // setFollowupContact is the only writer). SHARED knowledge on purpose, like the filing-email
+      // record: one agency's address serves every tenant. Keyed by the authority (filingEmail's
+      // FilingAuthority: kind + its lookup profile key), never by a project or an org.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS agency_followup_contacts (
+          authority_kind TEXT NOT NULL,
+          profile_key TEXT NOT NULL,
+          authority_name TEXT NOT NULL DEFAULT '',
+          address TEXT NOT NULL,
+          source_url TEXT NOT NULL DEFAULT '',
+          quote TEXT NOT NULL DEFAULT '',
+          verified_by TEXT NOT NULL,
+          verified_at TEXT NOT NULL,
+          PRIMARY KEY (authority_kind, profile_key)
+        );
+        -- One row per status-check email Keelix sent (or tried to) for one filing: a child of the
+        -- project (reaches an org through it). The UNIQUE claim is what makes "one per interval"
+        -- hold across two ticks: a second claim of the same filing's same follow-up fails.
+        CREATE TABLE IF NOT EXISTS review_followup_sends (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          track TEXT NOT NULL,
+          clock_start TEXT NOT NULL,
+          sequence INTEGER NOT NULL,
+          authority_kind TEXT NOT NULL DEFAULT '',
+          authority_name TEXT NOT NULL DEFAULT '',
+          recipient TEXT NOT NULL DEFAULT '',
+          subject TEXT NOT NULL DEFAULT '',
+          body TEXT NOT NULL DEFAULT '',
+          ref_tag TEXT NOT NULL DEFAULT '',
+          message_id TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL,
+          detail TEXT NOT NULL DEFAULT '',
+          sent_by TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          sent_at TEXT,
+          UNIQUE (project_id, track, clock_start, sequence),
+          FOREIGN KEY (project_id) REFERENCES projects(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_review_followup_sends_message ON review_followup_sends(message_id);
+      `);
+      // THE PER-CLIENT SWITCH: '' = Keelix follows up with the agency on its own; 'off' = never, not
+      // even from the button. Every client ALREADY on file when this runs starts 'off' (owner
+      // 2026-12-04: no follow-up emails for the client whose work is on file today); staff turn a
+      // client on in Clients. A client added later starts on.
+      addColumnIfMissing(db, "clients", "agency_followups", "TEXT NOT NULL DEFAULT ''");
+      db.run("UPDATE clients SET agency_followups = 'off'");
+    },
+  },
+  {
+    // v101 (#510 S2; main holds v100, #589). Helm renumbers at merge if the queue changes — nothing here depends on the number.
+    version: 101,
+    name: "run_approval_policy_lowered",
+    up: (db) => {
+      // WHAT THE CHECK POLICY HAD LOWERED WHEN THE APPROVER CLICKED (#510 design 2b, round 3). The policy
+      // can turn a rule's blocker into a warning, and what it decides can change after the click (a
+      // per-agency row, a new table version on deploy, an edition's tier or date). So the approval
+      // records the blockers the policy was lowering at that moment, as JSON [{findingId, fingerprint}];
+      // a run whose gate lowers a blocker not on that list stops at review (prepareSubmission adds it to
+      // automaticSubmitRefusals' existing unacknowledgedSinceApproval list: only ever a refusal). '[]'
+      // (also every approval minted before this column) = nothing was lowered then: any blocker the
+      // policy lowers now stops that run at review, the safe direction.
+      addColumnIfMissing(db, "portal_run_approvals", "policy_lowered_json", "TEXT NOT NULL DEFAULT '[]'");
+    },
+  },
+  {
+    version: 102,
+    name: "utility_filing_stage_meanings",
+    up: (db) => {
+      // WHAT A UTILITY'S PORTAL STAGE MEANS AT THAT UTILITY (owner, 2026-12-04: PacifiCorp's "AHJ
+      // Inspection & Signatures Needed" is the NEM approval, clear to build). A JSON list of
+      // UtilityStageMeaning records (permitMonitor.ts), each written by a NAMED PERSON through
+      // utilityStageMeanings.ts. Its own column, like storage_modes_json, so a lookup's payload
+      // write never touches it (rule 3). '' = none: the platform vocabulary reads the stage.
+      // addColumnIfMissing runs AFTER the table's CREATE block (v37).
+      addColumnIfMissing(db, "utility_filing_lookups", "stage_meanings_json", "TEXT NOT NULL DEFAULT ''");
+    },
+  },
+  {
+    // v104 (#423; main holds v103, #430). Nothing here depends on the number.
+    version: 104,
+    name: "bill_field_readings",
+    up: (db) => {
+      // THE READINGS OF AN ACCOUNT / METER NUMBER THE DOCUMENTS DISAGREE ON, KEPT FOR STAFF (#423,
+      // billFieldReadings.ts). When the plan set and the bill print two different meter numbers the
+      // parse saves neither, and its review record blanks both (rule 2). They live HERE instead, one
+      // row per distinct reading, with the document and sheet it was read on: shown to staff on the
+      // field's review item so a person picks one, and fed to the secret scrubbers so neither reaches
+      // a model. Nothing that builds a prompt, a log line or the project detail reads this table.
+      // A child of the project (reaches an org through projects.org_id, no org_id here). Created here,
+      // never lazily: QC and the reviewer read it, and reads write nothing.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS bill_field_readings (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          field TEXT NOT NULL,
+          value TEXT NOT NULL,
+          value_key TEXT NOT NULL,
+          source TEXT NOT NULL DEFAULT '',
+          sheet TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          UNIQUE (project_id, field, value_key),
+          FOREIGN KEY (project_id) REFERENCES projects(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_bill_field_readings_project ON bill_field_readings(project_id, field);
+      `);
+    },
+  },
+  {
+    // v105 (#661 part 1; main holds v104). Helm renumbers at merge if the queue changes — nothing here
+    // depends on the number.
+    version: 105,
+    name: "plan_question_answers",
+    up: (db) => {
+      // A PORTAL QUESTION'S ANSWER FROM THE JOB'S OWN PLANS (planQuestionLookup.ts / planAnswers.ts).
+      // One row per job and question key (shared/src/planLookupQuestions.ts): source 'plan' is a
+      // reading — the answer only with the page, sheet kind and verbatim plan line it was read from
+      // (the 10-18 line), else '' with what was found in evidence_json for the staff card; source
+      // 'person' is a named staff member's one-click answer, never replaced by a reading. A child of
+      // the project (org through projects.org_id; no org_id here). Created here, never lazily: the
+      // recipe resolver and the stage gate read it, and reads write nothing. Never a prompt input.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS plan_question_answers (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          question_key TEXT NOT NULL,
+          answer TEXT NOT NULL DEFAULT '',
+          source TEXT NOT NULL DEFAULT 'plan',
+          status TEXT NOT NULL DEFAULT '',
+          page INTEGER,
+          sheet TEXT NOT NULL DEFAULT '',
+          sheet_kind TEXT NOT NULL DEFAULT '',
+          quote TEXT NOT NULL DEFAULT '',
+          document_id TEXT NOT NULL DEFAULT '',
+          answered_by TEXT NOT NULL DEFAULT '',
+          evidence_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE (project_id, question_key),
+          FOREIGN KEY (project_id) REFERENCES projects(id)
+        );
+      `);
+    },
+  },
+  {
+    // v106 (prepaid account credits; accountCredits.ts), after #661's v105. Nothing here depends on the
+    // number. 1 credit = $1 off KEELIX'S OWN service fees, never an agency or utility fee.
+    version: 106,
+    name: "account_credits",
+    up: (db) => {
+      // (a) credit_packages: the org's package list (price + bonus credits), DATA a named admin sets.
+      // (b) credit_purchases: one row per package bought (pending until a payment is confirmed: a signed
+      //     Stripe event, or a named person recording a payment received by invoice / wire / check).
+      //     provider_ref (the Checkout Session id) is UNIQUE when set, so a retried event cannot credit twice.
+      // (c) credit_ledger: APPEND-ONLY grants and reversals (grant, bonus, refund, dispute, dispute_won,
+      //     adjust). Spends are NOT stored here: like the onboarding credit they are derived from the
+      //     paid gate rows (submission_payments.account_credit_applied_usd) and the credit lines on live
+      //     invoices, so a void or an un-paid row moves the balance with no hook and nothing spends twice.
+      //     idempotency_key is UNIQUE: every writer names the one event it records.
+      // (d) stripe_events: every Stripe event id handled once.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS credit_packages (
+          org_id TEXT NOT NULL,
+          package_key TEXT NOT NULL,
+          name TEXT NOT NULL,
+          price_usd REAL NOT NULL,
+          bonus_credits REAL NOT NULL DEFAULT 0,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          active INTEGER NOT NULL DEFAULT 1,
+          set_by TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (org_id, package_key)
+        );
+        CREATE TABLE IF NOT EXISTS credit_purchases (
+          id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          client_id TEXT NOT NULL,
+          package_key TEXT NOT NULL,
+          package_name TEXT NOT NULL DEFAULT '',
+          price_usd REAL NOT NULL,
+          base_credits REAL NOT NULL,
+          bonus_credits REAL NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'pending',
+          provider TEXT NOT NULL,
+          provider_ref TEXT NOT NULL DEFAULT '',
+          payment_intent TEXT NOT NULL DEFAULT '',
+          reference TEXT NOT NULL DEFAULT '',
+          requested_by TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          paid_at TEXT,
+          bonus_expires_at TEXT,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY (client_id) REFERENCES clients(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_credit_purchases_client ON credit_purchases(client_id, created_at);
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_credit_purchases_provider_ref
+          ON credit_purchases(provider, provider_ref) WHERE provider_ref <> '';
+        CREATE TABLE IF NOT EXISTS credit_ledger (
+          id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          client_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          lot TEXT NOT NULL,
+          credits REAL NOT NULL,
+          purchase_id TEXT NOT NULL DEFAULT '',
+          expires_at TEXT,
+          idempotency_key TEXT NOT NULL UNIQUE,
+          actor TEXT NOT NULL DEFAULT '',
+          note TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (client_id) REFERENCES clients(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_credit_ledger_client ON credit_ledger(client_id, created_at);
+        CREATE TABLE IF NOT EXISTS stripe_events (
+          event_id TEXT PRIMARY KEY,
+          type TEXT NOT NULL,
+          outcome TEXT NOT NULL DEFAULT '',
+          received_at TEXT NOT NULL
+        );
+      `);
+      addColumnIfMissing(db, "submission_payments", "account_credit_applied_usd", "REAL NOT NULL DEFAULT 0");
+    },
+  },
+  {
+    // v108 (2026-12-01 process review, "finish buttons"; was v97, renumbered at the main merge after
+    // main's v106 and #410's v107). Helm renumbers at merge if the queue
     // changes — nothing here depends on the number. Every column records a PERSON's act: who and
     // when, each also audited. Nothing here sends anything or touches a portal.
-    version: 97,
+    version: 108,
     name: "finish_buttons",
     up: (db) => {
       // CLOSE A CORRECTION BY HAND: why a person closed it (handled_by_hand | answered_by_reply |

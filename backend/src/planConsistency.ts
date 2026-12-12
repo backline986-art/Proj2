@@ -23,7 +23,7 @@ import type { PlanSheet, SheetQuote } from "./planAttachmentRead";
 
 /** One clause of a sheet: sentences end at "; " or ". " — but a decimal point has no space after it,
  *  and "NO. 2" is a number sign, so the clause keeps its number rather than ending in a bare "NO". */
-function clauses(text: string): string[] {
+export function clauses(text: string): string[] {
   return text.split(/;|(?<!\bNO)\.(?=\s|$)|(?<=\bNO)\.(?=\s*$|\s+[^\d\s])/).map((c) => c.trim()).filter(Boolean);
 }
 
@@ -41,10 +41,10 @@ function statedAt(clause: string, index: number, length: number): boolean {
   return !NEGATED_BEFORE.test(before) && !CONDITIONAL_BEFORE.test(before) && !NEGATED_AFTER.test(after);
 }
 
-interface Match { sheet: string; clause: string; index: number; text: string; groups: string[] }
+export interface Match { sheet: string; clause: string; index: number; text: string; groups: string[] }
 
 /** Every stated (not negated, not conditional) match of `re` on every sheet. */
-function statedMatches(sheets: PlanSheet[], re: RegExp): Match[] {
+export function statedMatches(sheets: PlanSheet[], re: RegExp): Match[] {
   const out: Match[] = [];
   const g = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
   for (const { sheet, text } of sheets) {
@@ -62,7 +62,7 @@ function statedMatches(sheets: PlanSheet[], re: RegExp): Match[] {
 }
 
 /** One quote per sheet and phrase: a label repeated on a sheet is one item. */
-function uniqueQuotes(ms: Array<{ sheet: string; text: string }>): SheetQuote[] {
+export function uniqueQuotes(ms: Array<{ sheet: string; text: string }>): SheetQuote[] {
   const seen = new Set<string>();
   const out: SheetQuote[] = [];
   for (const m of ms) {
@@ -192,13 +192,15 @@ export function readNecEditionCitations(sheets: PlanSheet[]): EditionCitations[]
 }
 
 // ---------------------------------------------------------------------------------------------
-// (4) RAPID SHUTDOWN: CLAIMED AND DENIED. A sheet that says "SHUTDOWN – NO" / "RSD: N/A" / "NO RAPID
-// SHUTDOWN" while another carries the RSD note or the 690.56(C) placard; and whether any sheet names
-// the initiation device (690.12(C), 2017+).
+// (4) RAPID SHUTDOWN: CLAIMED AND DENIED. A sheet that says "RAPID SHUTDOWN – NO" / "RSD: N/A" / "NO
+// RAPID SHUTDOWN" while another carries the RSD note or the 690.56(C) placard; and whether any sheet
+// names the initiation device (690.12(C), 2017+). Only the words "rapid shutdown" or "RSD" deny it
+// (#515): a bare "SHUTDOWN - NO" is the installer's site-survey box ("ATTIC RUN - YES / ATTIC FAN - NO /
+// SHUTDOWN - NO", YES mostly on panel-upgrade jobs, i.e. a utility shutdown) and says nothing either way.
 // ---------------------------------------------------------------------------------------------
 
 const RSD_CLAIM = /\bRAPID\s+SHUTDOWN\b|\bRSD\b|\b690\.12\b|\b690\.56\s*\(\s*C\s*\)/;
-const RSD_DENIAL = /\b(?:RAPID\s+)?SHUTDOWN\s*[:=–—-]\s*(?:NO(?!\.\s*\d)|NONE|N\/A|NOT\s+(?:REQUIRED|PROVIDED|USED|APPLICABLE))(?![A-Z0-9])|\bRSD\s*[:=–—-]\s*(?:NO(?!\.\s*\d)|NONE|N\/A|NOT\s+(?:REQUIRED|PROVIDED|USED|APPLICABLE))(?![A-Z0-9])|\bRAPID\s+SHUTDOWN\s+(?:IS\s+)?NOT\s+(?:REQUIRED|PROVIDED|USED|APPLICABLE)\b/;
+const RSD_DENIAL = /\bRAPID\s+SHUTDOWN\s*[:=–—-]\s*(?:NO(?!\.\s*\d)|NONE|N\/A|NOT\s+(?:REQUIRED|PROVIDED|USED|APPLICABLE))(?![A-Z0-9])|\bRSD\s*[:=–—-]\s*(?:NO(?!\.\s*\d)|NONE|N\/A|NOT\s+(?:REQUIRED|PROVIDED|USED|APPLICABLE))(?![A-Z0-9])|\bRAPID\s+SHUTDOWN\s+(?:IS\s+)?NOT\s+(?:REQUIRED|PROVIDED|USED|APPLICABLE)\b/;
 const NO_RAPID_SHUTDOWN = /\bNO\s+RAPID\s+SHUTDOWN\b/;
 
 export interface RapidShutdownReading { claimed: SheetQuote[]; denied: SheetQuote[]; initiation: SheetQuote[] }

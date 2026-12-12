@@ -178,14 +178,13 @@ async function main(): Promise<void> {
     JSON.stringify(emptyInv.notInvoiceable.map((x) => x.reason)));
 
   // ---------------------------------------------------------------------
-  // 3b. A PUBLISHED SCHEDULE MAY BILL; A GUESS MAY NOT.
+  // 3b. ONLY A PERSON-CONFIRMED ACTUAL BILLS (owner rule 2026-12-04, #632).
   //
-  // Waiting for somebody to type the portal's figure means a company is not billed for weeks,
-  // for money we already advanced. The jurisdiction's own schedule — bracketed to this project,
-  // carrying the document it was read from — carries the line instead, marked PROVISIONAL. What
-  // stays out is the rung below it in the quote ladder: 1.5% of contract value. On the live
-  // project this was first run against, that heuristic said $435.99 where the county's schedule
-  // says $360 — a 21% error on money being re-billed.
+  // An invoice re-bills money we advanced, so it carries the figure a person read off the
+  // portal's own fee screen and nothing else. The jurisdiction's published schedule stays on the
+  // fee sheet as an estimate; it does not reach an invoice, and neither does the rung below it in
+  // the quote ladder (1.5% of contract value). Until the actual is entered the fee is listed as
+  // not invoiceable, with the step that brings it in.
   // ---------------------------------------------------------------------
   const { saveFeeSchedule } = await import("../src/feeSchedules");
   saveFeeSchedule(db, { state: "OR", ahj: "City of Coos Bay", track: "permit", discipline: "structural" }, {
@@ -200,14 +199,17 @@ async function main(): Promise<void> {
   buildPaymentQuote(db, schedOnly, "permit");
   db.run("UPDATE submission_payments SET fee_responsibility = 'keelix-pays' WHERE project_id = ?", [schedOnly.id]);
   const schedInv = buildProjectInvoice(db, schedOnly);
-  const provisional = schedInv.lines.filter((l) => l.kind === "reimbursement" && l.provisional);
-  check("a PUBLISHED schedule carries the line when no portal figure is recorded yet",
-    provisional.length === 1 && provisional[0].amountUsd === 200 && provisional[0].basis === "published",
-    `${provisional.length} line(s): ${JSON.stringify(provisional.map((l) => [l.amountUsd, l.basis]))}`);
-  check("  …and it is marked PROVISIONAL, carrying the document it was read from",
-    provisional.length === 1 && provisional[0].provisional === true
-    && provisional[0].composition.some((c) => /coosbayor\.gov/.test(c.sourceUrl)),
-    JSON.stringify(provisional.map((l) => l.composition.map((c) => c.sourceUrl))));
+  const schedLines = schedInv.lines.filter((l) => l.kind === "reimbursement");
+  check("MUST EXCLUDE: a PUBLISHED schedule alone puts NO fee on the invoice",
+    schedLines.length === 0 && schedInv.reimbursementTotalUsd === 0,
+    `${schedLines.length} line(s): ${JSON.stringify(schedLines.map((l) => [l.amountUsd, l.basis]))}`);
+  const schedWhy = schedInv.notInvoiceable.filter((x) => /person-confirmed actual/i.test(x.reason));
+  check("  …and the fee is listed as waiting on a person-confirmed actual, with the step to record it",
+    schedWhy.length === 1 && /Record real fee/.test(schedWhy[0].resolution),
+    JSON.stringify(schedInv.notInvoiceable.map((x) => [x.reason, x.resolution])));
+  check("  …and that entry carries no amount (the estimate stays on the fee sheet)",
+    schedWhy.length === 1 && schedWhy[0].amountSeenUsd == null && !/\$\d/.test(schedWhy[0].reason),
+    JSON.stringify(schedWhy));
 
   // THE GUESS. Same shape, but a jurisdiction with no schedule on file — so the only number
   // available is the valuation heuristic, which must not reach an invoice.

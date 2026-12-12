@@ -54,7 +54,17 @@ function scripted(replies: Reply[]) {
   };
   return { llm: llm as never, calls, open: (i: number) => gates[i].open() };
 }
-const tick = () => new Promise((r) => setTimeout(r, 20));
+// ensureUtilityFilingLookedUp is fire-and-forget, and its status clears only after the whole tail
+// of runUtilityFilingLookup (site-vouch read, requirements landing, dynamic imports). A fixed
+// 20 ms tick raced that tail and failed under CI load (#658). So each step POLLS until the state it
+// is about has settled, up to a deadline, and the asserts after it say what was seen.
+// Kill check (#658): SETTLE_DEADLINE_MS=0 turns (b) red.
+const SETTLE_DEADLINE_MS = Number(process.env.SETTLE_DEADLINE_MS ?? 10_000);
+async function settled(done: () => boolean): Promise<void> {
+  const until = Date.now() + SETTLE_DEADLINE_MS;
+  while (!done() && Date.now() < until) await new Promise((r) => setTimeout(r, 5));
+}
+const statusOf = (utility: string) => ufl.utilityFilingLookupStatus("NM", utility)?.state ?? null;
 const ABORTED: Reply = { error: "Request was aborted.", timedOut: true };
 const rowCount = (where = "1=1") => (db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM utility_filing_lookups WHERE ${where}`)?.n ?? 0);
 const proj = (utility: string) => ({ state: "NM", utility, city: "" }) as never;
@@ -64,7 +74,7 @@ await check("(a) an aborted lookup is retried once, tighter; the card says so; n
   const s = scripted([ABORTED, ABORTED]);
   assert.equal(ufl.ensureUtilityFilingLookedUp(db, proj("Mesa Timeout Power"), s.llm), true);
   assert.equal(ufl.utilityFilingLookupStatus("NM", "Mesa Timeout Power")?.state, "running");
-  s.open(0); await tick();
+  s.open(0); await settled(() => s.calls.length === 2 && statusOf("Mesa Timeout Power") === "retrying");
   assert.equal(s.calls.length, 2, "the retry is queued after the abort");
   assert.deepEqual(s.calls[0], ufl.UTILITY_FILING_BUDGETS.full);
   assert.deepEqual(s.calls[1], ufl.UTILITY_FILING_BUDGETS.tight);
@@ -73,7 +83,7 @@ await check("(a) an aborted lookup is retried once, tighter; the card says so; n
   const retrying = ufl.utilityTrackPresentation(db, { state: "NM", utility: "Mesa Timeout Power" });
   assert.match(retrying.channel, /lookup timed out, retrying/);
   assert.equal(channelKindOf(retrying), "unknown");
-  s.open(1); await tick();
+  s.open(1); await settled(() => statusOf("Mesa Timeout Power") === "timed_out");
   assert.equal(s.calls.length, 2, "ONE retry, not a loop");
   assert.equal(ufl.utilityFilingLookupStatus("NM", "Mesa Timeout Power")?.state, "timed_out");
   const after = ufl.utilityTrackPresentation(db, { state: "NM", utility: "Mesa Timeout Power" });
@@ -91,7 +101,7 @@ await check("(b) the tight retry's grounded answer is stored seeded and the time
     text: ans({ value: { name: "Retry PowerClerk", url: null }, sourceUrl: "https://retry-electric.example.com/solar", quote: "Installers apply through Retry PowerClerk." }, { value: null }),
   }]);
   assert.equal(ufl.ensureUtilityFilingLookedUp(db, proj("Retry Electric"), s.llm), true);
-  s.open(0); s.open(1); await tick();
+  s.open(0); s.open(1); await settled(() => statusOf("Retry Electric") === null);
   assert.equal(s.calls.length, 2);
   const row = ufl.getUtilityFilingLookup(db, "NM", "Retry Electric");
   assert.equal(row?.filing.value?.name, "Retry PowerClerk");
@@ -106,7 +116,7 @@ await check("(c) a timeout's GROUNDED partial that passes the cited discipline i
     text: ans({ value: { name: "Partial Interconnection Portal", url: null }, sourceUrl: "https://partial-power.example.com/interconnection", quote: "Submit through the Partial Interconnection Portal." }, null),
   }]);
   assert.equal(ufl.ensureUtilityFilingLookedUp(db, proj("Partial Power"), s.llm), true);
-  s.open(0); await tick();
+  s.open(0); await settled(() => statusOf("Partial Power") === null);
   assert.equal(s.calls.length, 1, "a kept partial is not re-searched");
   const row = ufl.getUtilityFilingLookup(db, "NM", "Partial Power");
   assert.equal(row?.filing.value?.name, "Partial Interconnection Portal");
@@ -124,8 +134,9 @@ await check("(d) a grounded partial that kept nothing is NOT stored as a week-lo
   // Through the trigger: the same partial twice → two calls, no row.
   const s = scripted([{ ...ABORTED, groundedSearches: 3, resultUrls: ["https://half2.example.com"], text: "{" }, ABORTED]);
   ufl.ensureUtilityFilingLookedUp(db, proj("Half Two Electric"), s.llm);
-  s.open(0); s.open(1); await tick();
+  s.open(0); s.open(1); await settled(() => statusOf("Half Two Electric") === "timed_out");
   assert.equal(s.calls.length, 2);
+  assert.equal(statusOf("Half Two Electric"), "timed_out", "the retry ran and timed out too");
   assert.equal(ufl.getUtilityFilingLookup(db, "NM", "Half Two Electric"), null);
 });
 

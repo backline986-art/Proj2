@@ -34,7 +34,7 @@ delete process.env.ANTHROPIC_API_KEY;
 
 const { openDatabase } = await import("../src/db");
 const repo = await import("../src/repository");
-const { runQcForProject, checksForScope } = await import("../src/qc");
+const { runQcForProject, checksForScope, qcFieldRules } = await import("../src/qc");
 const { deriveJobScope, setPersonJobScope, classifyStorageMode } = await import("../src/jobScope");
 const { recordUtilityStorageModes, nemStorageExemption, storageModeRecordUsable, quoteNamesStorageMode } = await import("../src/utilityStorageModes");
 const { saveUtilityFilingLookup } = await import("../src/utilityFilingLookup");
@@ -67,7 +67,16 @@ function rows(projectId: string): Map<string, { status: string; severity: string
     "SELECT rule_id, qc_status, severity, message FROM qc_results WHERE project_id = ?", [projectId])
     .map((r) => [r.rule_id, { status: r.qc_status, severity: r.severity, message: r.message }]));
 }
-const failing = (projectId: string): string[] => [...rows(projectId)].filter(([, r]) => r.status === "fail").map(([k]) => k).sort();
+// #510 S1: a missing field is one of Keelix's own data gaps — QC writes it as a WARNING and the gate
+// report lists it as a MISSING to-do (the Stage of the filing whose form needs it refuses). "Failing"
+// here is still "the rows this scope demands and the job lacks": a QC fail, or a missing to-do's row.
+const failing = (projectId: string): string[] => {
+  const missingFields = new Set((repo.reviewerGateReportFor(db, repo.getProjectDetail(db, projectId).project).todos ?? [])
+    .filter((t) => t.state === "missing" && t.field).map((t) => t.field!));
+  const fieldOf = new Map(qcFieldRules().map((r) => [r.ruleId, r.fieldName]));
+  return [...rows(projectId)].filter(([k, r]) => r.status === "fail" || (r.status === "warning" && missingFields.has(fieldOf.get(k) ?? "")))
+    .map(([k]) => k).sort();
+};
 
 const PV_EIGHT = ["critical.ac_kw", "critical.dc_kw", "critical.inverter_output", "critical.module_make", "critical.module_model", "critical.module_qty", "critical.module_wattage", "critical.pv_breaker"];
 const TODAY = [
@@ -111,7 +120,8 @@ check("(2) storage-only without its battery facts is BLOCKED, one blocker per mi
   assert.deepEqual(failing(storageBare), [
     "critical.storage.ess_breaker", "critical.storage.operating_mode", "critical.storage.pcs_model", "critical.storage.power_kw", "critical.storage.usable_kwh",
   ]);
-  for (const id of failing(storageBare)) assert.equal(rows(storageBare).get(id)?.severity, "blocker");
+  // #510 S1: the same strictness as a module fact — each a missing to-do (written as a QC warning).
+  for (const id of failing(storageBare)) assert.equal(rows(storageBare).get(id)?.status, "warning");
 });
 const storageZero = project({ ...BATTERY, ...SHEETS_NO, batteryCapacityKwh: "0", batteryModel: "N/A", batteryQty: "2" });
 check("(2) a zero kWh or a placeholder battery model is not a battery fact", () => {

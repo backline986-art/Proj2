@@ -21,8 +21,8 @@
 // estimate, so its jurisdiction fee is held back for a person rather than risk billing it twice.
 //
 // AN ESTIMATE IS NOT AN INVOICE, and that is the load-bearing rule. submission_payments carries
-// permit_fee_estimate_usd (a quote — the published schedule, a learned median, or 1.5% of
-// valuation) alongside permit_fee_actual_usd (the number a person read off the portal's own fee
+// permit_fee_estimate_usd (a quote — the published schedule, a learned median, the fee table
+// printed on the agency's form, or 1.5% of valuation) alongside permit_fee_actual_usd (the number a person read off the portal's own fee
 // screen and typed in). Only the ACTUAL is invoiceable. Billing an estimate charges a company
 // for a number nobody paid, and it would look exactly like a real invoice.
 //
@@ -40,6 +40,7 @@ import type { ClientRecord, ProjectRecord, SubmissionPaymentRecord } from "../..
 import { getSubmissionPayment, defaultServiceFeeUsd } from "./submissionFees";
 import { feeForProject } from "./feeSchedules";
 import { officialSourceOfFeeLine } from "./feeOfficial";
+import { PRINTED_FORM_BASIS_PREFIX } from "./printedFormFees";
 import { officialSourceWords } from "../../shared/src/officialSource";
 import { getClient } from "./clients";
 import { text } from "./json";
@@ -92,9 +93,10 @@ export function publishedFeeProvenance(composition: InvoiceComposition[]): strin
 /** WHERE THE NUMBER CAME FROM, and the invoice always says.
  *
  *  'recorded'  — the figure a person read off the portal's own fee screen. The best answer.
- *  'published' — the jurisdiction's own published schedule, bracketed to this project, carrying
- *                the document and the sentence it was read from. An ESTIMATE, and billable:
- *                it is a number the authority publishes about this job, not a guess about it.
+ *  'published' — the jurisdiction's own published schedule. NO LONGER BILLED (owner rule
+ *                2026-12-04, #632: an invoice carries only a person-confirmed actual). The value
+ *                stays so invoices issued before that rule still read, and their provisional
+ *                lines are still trued up when the actual is recorded (clientInvoices).
  *  'service'   — our own fee, which is not an estimate of anything.
  *
  *  Deliberately no fourth value. submissionFees' ladder has a valuation heuristic below the
@@ -277,13 +279,13 @@ export function invoiceLinesForPayment(
   // on file" when the real blocker was that nobody had recorded who pays. A refusal that names
   // the wrong cause sends somebody to fix the wrong thing.
   //
-  // AN ESTIMATE FROM THE JURISDICTION'S OWN SCHEDULE IS BILLABLE; A GUESS ABOUT IT IS NOT.
-  // Waiting for somebody to type the portal's figure means a company goes unbilled for weeks over
-  // money we already advanced, so the authority's own published schedule — bracketed to this
-  // project, carrying the document and sentence it was read from — carries the line, marked
-  // PROVISIONAL until a recorded figure supersedes it.
+  // ONLY A PERSON-CONFIRMED ACTUAL IS BILLED (owner rule 2026-12-04, #632). The published
+  // schedule still prices quotes and the fee sheet, and it still answers "is this a $0 fee?" and
+  // supplies the breakdown beneath a recorded line, but it no longer carries an invoice line on
+  // its own: until a person records the portal's figure the fee is listed as pending, with no
+  // amount.
   //
-  // What stays out is the rung below the schedule in submissionFees' quote ladder: 1.5% of
+  // The rung below the schedule in submissionFees' quote ladder stays out too: 1.5% of
   // contract value, clamped. On the first live project this ran against it said $435.99 where the
   // county's schedule says $360 — a 21% error on money being re-billed, from a percentage that
   // has never read a fee table. The gate is structural rather than a check: feeForProject can only
@@ -334,7 +336,7 @@ export function invoiceLinesForPayment(
       resolution: "Nothing to do. This is recorded for the project's history, not for billing.",
       amountSeenUsd: billable,
     });
-  } else if (legacyGatePayment && (actual != null || publishedTotal != null)) {
+  } else if (legacyGatePayment && actual != null) {
     excluded.push({
       track,
       reason: `A fee of $${billable!.toFixed(2)} was advanced by us, but this track was paid at the per-submission gate before the gate recorded what it took — and that gate also asked for the ${track === "nem" ? "interconnection" : "permit"} fee. It may already be paid.`,
@@ -356,29 +358,29 @@ export function invoiceLinesForPayment(
       alreadyPaid: false,
     });
   } else if (publishedTotal != null) {
-    lines.push({
+    // AN INVOICE BILLS ONLY THE PERSON-CONFIRMED ACTUAL (owner, 2026-12-04; #632). The published
+    // schedule's figure is an estimate: it stays on the fee sheet and on quotes, and the invoice
+    // carries the fee as pending its actual, with no amount, until a person records the figure.
+    excluded.push({
       track,
-      kind: "reimbursement",
-      basis: "published",
-      provisional: true,
-      // The estimate says how far it is vouched for (fee round, 2026-11): a seeded schedule is named
-      // as seeded, with the date its source was read, and only a person's confirm reads "verified".
-      description: `${TRACK_LABEL[track]} — estimated from the published schedule${publishedFeeProvenance(published) ? ` (${publishedFeeProvenance(published)})` : ""}, pending the portal's own figure`,
-      amountUsd: publishedTotal,
-      composition: published,
-      reconciliation: "",
-      paymentReference: text(row.paymentReference),
-      recordedAt: "",
-      alreadyPaid: false,
+      reason: `The ${track === "nem" ? "interconnection" : "permit"} fee was advanced by us, but no person-confirmed actual is on file yet. Invoices bill only the actual; the published-schedule estimate stays on the fee sheet.`,
+      resolution: "Enter the portal-calculated fee from its own fee/review screen (\"Record real fee\"); the next invoice then carries it.",
+      amountSeenUsd: null,
     });
   } else {
     excluded.push({
       track,
       reason: row.permitFeeEstimateUsd == null
         ? "No jurisdiction fee is known for this track: nothing recorded from the portal, and no published schedule on file."
+        // The printed form's table (#586) ranks above the guess on a quote, but it is an estimate all
+        // the same: dated, possibly years stale, and never something the portal charged.
+        : text(row.feeBasis).startsWith(PRINTED_FORM_BASIS_PREFIX)
+        ? `The only figure available is the FEE TABLE PRINTED ON THE AGENCY'S OWN FORM ($${row.permitFeeEstimateUsd.toFixed(2)}). `
+          + "A printed table is a dated estimate that can be years out of date, not a fee anyone was charged, so it does not carry an invoice. "
+          + `Only a person-confirmed actual from the portal carries an invoice. ${row.feeBasis}`
         : `The only figure available is a VALUATION HEURISTIC ($${row.permitFeeEstimateUsd.toFixed(2)}) — ${row.feeBasis || "basis not recorded"}`.replace(/\.?$/, ".")
-          + " That is a guess about the jurisdiction rather than something read from it, so it does not carry an invoice. A published schedule would have; none is on file for this jurisdiction and track, or it could not be priced for this project's size.",
-      resolution: "Either research the jurisdiction's published schedule (scripts/research-fee-schedules.ts, then apply-fee-findings.ts), or enter the portal-calculated fee from its own fee/review screen (\"Record real fee\").",
+          + " That is a guess about the jurisdiction rather than something read from it, so it does not carry an invoice. Only a person-confirmed actual from the portal does.",
+      resolution: "Enter the portal-calculated fee from its own fee/review screen (\"Record real fee\"); the next invoice then carries it.",
       amountSeenUsd: row.permitFeeEstimateUsd,
     });
   }

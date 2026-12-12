@@ -43,6 +43,11 @@ process.env.BACKUP_DIR = path.join(tmpDir, "backups");
 const { openDatabase, DEFAULT_ORG_ID } = await import("../src/db");
 const { createClient } = await import("../src/clients");
 const repo = await import("../src/repository");
+// #510 S2: the live check policy warns on a utility item until its certainty work lands (an absence holds
+// only on text AND vision with every page read), while QC's package screen still lists it; (d) pins the
+// image-read evidence the two share, so the policy is set aside (the strict direction: S2 only lowers).
+process.env.AUTOPILOT_TEST_SEAMS = "1";
+repo.setCheckPolicyLiveForTests(false);
 const { runQcForProject } = await import("../src/qc");
 const ufl = await import("../src/utilityFilingLookup");
 const UR = await import("../src/utilityRequirements");

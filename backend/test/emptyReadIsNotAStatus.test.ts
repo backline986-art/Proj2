@@ -75,7 +75,10 @@ await check("(e1) THE POINT: issued + a public re-check that reads nothing -> st
   assert.equal(humanReviewChecks(targetId), 0, "a needs_human_review row was written");
   assert.equal(after.reviewItems, before.reviewItems, "a human-review item was raised for a read that gathered nothing");
   const sched = db.get<{ last_checked_at: string; next_check_at: string }>("SELECT last_checked_at, next_check_at FROM permit_check_targets WHERE id = ?", [targetId])!;
-  assert.ok(sched.last_checked_at > "2026-10-28T00:00:00.000Z" && sched.next_check_at > sched.last_checked_at, `not rescheduled: ${JSON.stringify(sched)}`);
+  // Rescheduled — but last_checked_at stays at the last REAL read: a check that read nothing is not
+  // "last checked today" on the client's page (process review 2026-12-01).
+  assert.ok(sched.next_check_at > new Date(Date.now() - 60_000).toISOString(), `not rescheduled: ${JSON.stringify(sched)}`);
+  assert.equal(sched.last_checked_at, "2026-10-28T00:00:00.000Z", `a read that gathered nothing advanced last_checked_at: ${JSON.stringify(sched)}`);
   assert.match(String(result.unreadable), /no readable status.*nothing recorded/i, `the caller was not told: ${JSON.stringify(result.unreadable)}`);
   assert.equal(result.permitCheckTargets.find((t) => t.id === targetId)?.latestOutcome, "issued", "the returned detail does not show the kept status");
   const audit = fx.audits("permit_status.unreadable").map((a) => JSON.parse(a.details)).filter((d) => d.targetId === targetId);

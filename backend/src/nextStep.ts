@@ -73,7 +73,7 @@ import type {
 } from "../../shared/src/types";
 import { stageForStatus } from "./projectStage";
 import { isTrackDone, requiredTracks, trackPermitTypes } from "./submittalTracks";
-import { utilityFilingKey, verifiedWithPermitKeys } from "./utilityFilingLookup";
+import { filedWithPermitFromKeys, verifiedFilingKeys } from "./utilityFilingLookup";
 import { trackKind } from "./permitMonitor";
 import { parseJson } from "./json";
 import { billingTrack } from "./submissionFees";
@@ -84,9 +84,11 @@ import { clientAsksForProject } from "./clientAsks";
 import { installerHandoffRecords, type InstallerHandoffRecord } from "./installerHandoff";
 import { SIGNATURE_REQUEST_CONFIRMED_ACTION, reduceNemSignatureState } from "./signatureTrack";
 import { visionRelaxedBlockers } from "./reviewerVision";
+import { reviewerBlockerFindings } from "./reviewerEngine";
 import { overriddenBlockers } from "./reviewerOverrides";
 import { startedAtLabel } from "./formAcquisitionPlan";
 import { paymentNeededForRun } from "./feePause";
+import { pauseReasonLabel } from "../../shared/src/pauseReason";
 import { feeDueReadings, feePaidMarks, trackFeeDueFrom } from "./feeDue";
 import { projectClassStatusFor } from "./projectClassHold";
 import {
@@ -183,7 +185,7 @@ export function reviewerGateRead(db: AppDb, project: ProjectRecord): {
   const report = withoutCodeResearch(() => reviewerGateReportFor(db, project));
   const asBlocker = (finding: ReviewerFinding): ReviewerBlocker => ({ code: finding.id, detail: finding.title, tracks: tracksHeld(findingHoldScope(finding)) });
   return {
-    blockers: report.findings.filter((finding) => finding.severity === "blocker").map(asBlocker),
+    blockers: reviewerBlockerFindings(report).map(asBlocker),
     visionRelaxed: visionRelaxedBlockers(report).map((finding) => ({ ...asBlocker(finding), finding })),
     overridden: overriddenBlockers(report).map((finding) => ({ ...asBlocker(finding), finding })),
   };
@@ -272,6 +274,9 @@ export interface TrackFacts {
    *  portal_runs.submit_capture_candidates of the staged run) — offered for one-click
    *  confirmation, never treated as a filing. Absent when there are none. */
   recordCandidates?: Array<{ recordNumber: string; recordLink: string; source: "completion_page" | "account_list" }>;
+  /** #282: the run the candidates were held on — the staged run, or the track's newest run when it
+   *  paused short of review or failed at a step and left its window open for a person. */
+  candidateRunId?: string;
   /** #28: the track's application is made on a two-stage agency and its plans are NOT uploaded in the
    *  second system yet (track_second_stages, no upload mark). The track is not filed and is never
    *  "to stage". inviteAt: when the filings inbox matched the agency's plan-upload invite, else null. */
@@ -464,7 +469,7 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
   const feePaid = feePaidMarks(db, ids);
 
   // #664: the utilities a person verified as filing inside the permit application — one query.
-  const withPermitKeys = verifiedWithPermitKeys(db);
+  const verifiedUtilityRows = verifiedFilingKeys(db);
 
   // #28: applications made on a two-stage agency whose plans are not marked as uploaded — one query.
   // (An older schema has no such table: nothing waits.)
@@ -479,6 +484,7 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
   const secondStages = groupBy(secondStageRows, (r) => s(r.project_id));
 
   const stagedRunIds: string[] = [];
+  const candidateRunIds: string[] = [];
   for (const project of projects) {
     const pid = project.id;
     const tracksRequired = requiredTracks(project);
@@ -490,6 +496,10 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
       const filedRow = projectFiled.find((r) => family.includes(s(r.permit_type)));
       const staged = familyRuns.find((r) => r.status === "awaiting_human_submit") ?? null;
       if (staged) stagedRunIds.push(staged.id);
+      // #282 — A PERSON'S SUBMIT IS HELD WHATEVER THE RUN'S STOP REASON: with no staged run, the newest
+      // run that paused or failed (its window left open) may hold unsure numbers read after it.
+      const candidateRun = staged ?? (familyRuns[0] && (familyRuns[0].status === "paused_for_human" || familyRuns[0].status === "failed") ? familyRuns[0] : null);
+      if (candidateRun && candidateRun !== staged) candidateRunIds.push(candidateRun.id);
       const kind = track === "nem" ? "nem" : "permit";
       // A numbered tracking target is evidence of a filing: its own tag, or (like isTrackDone's
       // pool) an untagged target of this kind that no required track claims.
@@ -508,6 +518,7 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
         // An application made by hand on a two-stage agency (#28) is on the portal with no run of ours.
         onPortal: familyRuns.some((r) => ON_PORTAL.has(r.status)) || Boolean(second),
         stagedRun: staged,
+        ...(candidateRun ? { candidateRunId: candidateRun.id } : {}),
         gapFillMissing: [],
         // THIS track's filing reads ready-for-issue — not "some permit filing does". Matched by kind
         // alone, one permit's fee made every permit track "approved", and the banner told the
@@ -529,7 +540,7 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
     // evidence of its own (no run, no filing, no finished target).
     const nemFacts = tracks.find((t) => t.track === "nem");
     if (nemFacts && !nemFacts.filed && !nemFacts.done && !nemFacts.latestRun
-      && withPermitKeys.has(utilityFilingKey(s(project.state), s(project.utility)))) {
+      && filedWithPermitFromKeys(verifiedUtilityRows, s(project.state), s(project.utility))) {
       const permits = tracks.filter((t) => t.track !== "nem");
       nemFacts.followsPermit = true;
       nemFacts.filed = permits.length > 0 && permits.every((t) => t.filed);
@@ -598,6 +609,20 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
           ...(confirmations.get(facts.projectId) ?? []).map((r) => ({ kind: "confirmed" as const, by: s(parseJson<Row>(s(r.details) || "{}", {}).confirmedBy), at: s(r.created_at) })),
         ], null);
         if (view) t.signatureState = view.state;
+      }
+    }
+  }
+  // #282 — the unsure numbers held on a track's newest run that paused or failed with its window left
+  // open (no staged run): only the candidates column is read, never result_json.
+  if (candidateRunIds.length) {
+    const cph = candidateRunIds.map(() => "?").join(",");
+    const held = new Map(db.query<Row>(`SELECT id, submit_capture_candidates FROM portal_runs WHERE id IN (${cph})`, candidateRunIds)
+      .map((r) => [s(r.id), recordCandidatesOf(r.submit_capture_candidates)] as const));
+    for (const facts of out.values()) {
+      for (const t of facts.tracks) {
+        if (t.stagedRun || !t.candidateRunId) continue;
+        const list = held.get(t.candidateRunId) ?? [];
+        if (list.length) t.recordCandidates = list;
       }
     }
   }
@@ -800,8 +825,8 @@ function decideNextStepUnparked(facts: NextStepFacts): NextStep {
   const hasStagedDraft = !facts.archived && (unfinished.some((t) => t.stagedRun) || facts.status === "awaiting_human_resubmit");
   // WHAT A PERSON MAY CONFIRM WITH ONE CLICK (#400), whatever the answer's key: numbers read after
   // their submit that were not sure enough to write. Carried on every answer of an unarchived job.
-  const recordCandidates: SubmitCaptureCandidate[] = facts.archived ? [] : unfinished.flatMap((t) => (t.stagedRun && t.recordCandidates?.length
-    ? t.recordCandidates.map((c) => ({ runId: t.stagedRun!.id, track: t.track, ...c }))
+  const recordCandidates: SubmitCaptureCandidate[] = facts.archived ? [] : unfinished.flatMap((t) => (t.candidateRunId && t.recordCandidates?.length
+    ? t.recordCandidates.map((c) => ({ runId: t.candidateRunId!, track: t.track, ...c }))
     : []));
   // Set once evaluation passes rule 7 (the submit gate). An answer produced after it, on a list
   // tier that never ran the gate, with something still to file, is one rule 7 could have pre-empted.
@@ -868,17 +893,21 @@ function decideNextStepUnparked(facts: NextStepFacts): NextStep {
   const paused = unfinished.filter((t) => t.latestRun?.status === "paused_for_human");
   if (facts.reopenPause) {
     return make("portal_paused", "me", "today",
-      `The correction reopen on the portal is paused for a person (${facts.reopenPause.pauseReason ?? "human input"}) — finish it in the open browser.`,
+      `The correction reopen on the portal is paused (${pauseReasonLabel(facts.reopenPause.pauseReason)}) — finish it in the open browser.`,
       [why(`Paused ${facts.reopenPause.startedAt.slice(0, 16).replace("T", " ")}`, "portalRuns")], null, facts.reopenPause.startedAt);
   }
   if (paused.length) {
     // A replay that stopped BEFORE the review page left a draft on the portal: staging again would
     // start a second one. The person finishes that page, continues to review, and submits there.
     const beforeReview = paused[0].latestRun?.pauseReason === "stopped_before_review";
+    // THE RUN'S OWN REASON (shared/src/pauseReason.ts), never a raw code or a blanket "MFA". No pause
+    // is told to "stage again" outright: even a security-code / CAPTCHA pause can come after a draft
+    // exists (mid-run, on the review page), and a second stage would open a second application.
+    const reason = paused[0].latestRun?.pauseReason;
     return make("portal_paused", "me", "today",
       beforeReview
         ? `The ${trackList(paused)} portal run stopped before the portal's review page — finish that page in the open browser (every attachment listed), continue to review, verify and submit there, then record the confirmation.`
-        : `The ${trackList(paused)} portal run is paused for a person (${paused[0].latestRun?.pauseReason ?? "human input"}) — finish it in the open browser, then stage again.`,
+        : `The ${trackList(paused)} portal run is paused (${pauseReasonLabel(reason)}) — finish it in the open browser; check the portal for a draft before staging again.`,
       paused.map((t) => why(`${TRACK_NAME[t.track]}: paused ${t.latestRun?.startedAt.slice(0, 16).replace("T", " ")}${t.latestRun?.errorMessage ? ` — ${t.latestRun.errorMessage.slice(0, 240)}` : ""}`, "portalRuns")),
       null, paused[0].latestRun?.startedAt);
   }
@@ -1210,6 +1239,10 @@ export function compactNextStep(step: NextStep): NextStepCompact {
   return {
     key: step.key, who: step.who, urgency: step.urgency, headline: step.headline, buttonId: step.button?.id ?? null,
     gateChecked: step.gateChecked, allFiled: step.allFiled, gateCanOverrule: step.gateCanOverrule, hasStagedDraft: step.hasStagedDraft,
+    // HOW LONG THIS STEP HAS WAITED (process review 2026-12-01): the board and the projects table
+    // print "N days" from it. Absent when the rule has no real timestamp: the card then shows no
+    // age, never "today".
+    ...(step.since ? { since: step.since } : {}),
   };
 }
 

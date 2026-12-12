@@ -1,5 +1,7 @@
 // WHEN TWO SYSTEM SIZES DISAGREE — one tolerance for every reader that cross-checks a size (the approval
-// sheet's DC / AC rows, the gate's city.elec.ac-size-mismatch). A leaf module: no imports.
+// sheet's DC / AC rows, the gate's city.elec.ac-size-mismatch). A leaf module: its one import is the
+// pure amps-key table (shared/outputAmps, #424), which imports nothing.
+import { LEGACY_OUTPUT_AMPS_KEY, type OutputAmpsKey } from "../../shared/src/outputAmps";
 
 /** Two sizes (kW) disagree when they differ by more than 3% (and more than 0.05 kW): a rounding on the
  *  title block never reads as a mismatch, a missing panel or a wrong inverter count does. */
@@ -25,8 +27,11 @@ export interface InverterAcReading {
 export const acSizesDisagree = (acKw: number, reading: InverterAcReading): boolean =>
   Math.abs(acKw - reading.kw) > Math.max(0.05, 0.03 * Math.max(acKw, reading.kw)) + reading.roundingKw;
 
-/** The inverters' AC from the parser's own keys. invOutputW / pvMicroOutputW hold the per-unit output
- *  CURRENT in amps (the parser prompt, despite the name); real payloads sometimes carry watts instead,
+/** The output current under its amps key, else its old name (#424, shared/outputAmps). */
+const ampsOut = (read: { num: (key: string) => number | null }, key: OutputAmpsKey): number | null => read.num(key) ?? read.num(LEGACY_OUTPUT_AMPS_KEY[key]);
+
+/** The inverters' AC from the parser's own keys. invOutputA / pvMicroOutputA hold the per-unit output
+ *  CURRENT in amps (the parser prompt; invOutputW / pvMicroOutputW before #424); real payloads sometimes carry watts instead,
  *  so a value above 100 is read as watts and an amp value as amps x the service's single-phase
  *  voltage (208 when the plan says so, else 240, "assumed" when the plan states none). Null when it
  *  cannot be derived or the sum is a different number on purpose: a battery (a hybrid or battery
@@ -37,8 +42,8 @@ export function inverterAcFromPlan(
   job: { battery: boolean; existingSystem: boolean },
 ): InverterAcReading | null {
   if (job.battery || job.existingSystem) return null;
-  const stringOut = read.num("invOutputW");
-  const unitOut = stringOut ?? read.num("pvMicroOutputW");
+  const stringOut = ampsOut(read, "invOutputA");
+  const unitOut = stringOut ?? ampsOut(read, "pvMicroOutputA");
   const unitQty = stringOut != null ? read.num("invQty") : (read.num("pvMicroQty") ?? read.num("invQty"));
   if (unitOut == null || !(unitOut > 0) || unitQty == null || !(unitQty > 0)) return null;
   if (threePhaseService(read)) return null;
@@ -63,8 +68,8 @@ export function threePhaseService(read: { text: (key: string) => string }): bool
 
 /** What the AC cross-check needs and the plan set does not state (in words), for a "not checked" record. */
 export function inverterAcMissingInputs(read: { num: (key: string) => number | null }): string[] {
-  const out = read.num("invOutputW") ?? read.num("pvMicroOutputW");
-  const qty = read.num("invOutputW") != null ? read.num("invQty") : (read.num("pvMicroQty") ?? read.num("invQty"));
+  const out = ampsOut(read, "invOutputA") ?? ampsOut(read, "pvMicroOutputA");
+  const qty = ampsOut(read, "invOutputA") != null ? read.num("invQty") : (read.num("pvMicroQty") ?? read.num("invQty"));
   return [
     out == null || !(out > 0) ? "the inverter's rated output per unit" : "",
     qty == null || !(qty > 0) ? "the inverter quantity" : "",

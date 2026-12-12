@@ -11,6 +11,7 @@
 // Kept out of clientNotifier.ts on purpose: that module is the delivery path several features
 // share; this is one event's rules (who, once, what it may say).
 // ---------------------------------------------------------------------------
+import { agencyTurnaround, CLIENT_ESTIMATE_MIN_RECORDS } from "./agencyEstimate";
 import type { AppDb } from "./db";
 import type { ProjectRecord } from "../../shared/src/types";
 import { redactSecretValues } from "../../shared/src/portalSafety";
@@ -42,7 +43,8 @@ export function clientSafeRecordNumber(value: unknown, secrets: readonly string[
 
 /** The fewest measured filings a review time rests on before a client is quoted it. One fast
  *  filing is an anecdote, and a client books a crew around this sentence. */
-const MIN_REVIEW_SAMPLES_TO_QUOTE = 3;
+// Five of Keelix's own timed records (owner ruling 2026-12-03, #507): agencyEstimate's one number.
+const MIN_REVIEW_SAMPLES_TO_QUOTE = CLIENT_ESTIMATE_MIN_RECORDS;
 
 /**
  * The usual filing-to-issued (permit) or filing-to-approved (NEM) time for this agency, in days,
@@ -61,7 +63,21 @@ export function usualReviewDays(db: AppDb, input: { nem: boolean; state: string;
   );
   const days = row?.average_timeline_days == null ? NaN : Number(row.average_timeline_days);
   if (!Number.isFinite(days) || days <= 0) return null;
-  return Number(row?.timeline_sample_count ?? 0) >= MIN_REVIEW_SAMPLES_TO_QUOTE ? days : null;
+  if (Number(row?.timeline_sample_count ?? 0) >= MIN_REVIEW_SAMPLES_TO_QUOTE) return days;
+  return null;
+}
+
+/** The usual days as the client is quoted them (#507 follow-up): Keelix's own measured median, else
+ *  the agency's figure with past filings from the mailbox counted in (five records either way). */
+export function quotedReviewDays(db: AppDb, input: { nem: boolean; state: string; agency: string; utility: string }): number | null {
+  const own = usualReviewDays(db, input);
+  if (own != null) return own;
+  try {
+    const t = agencyTurnaround(db, input);
+    return t.clientMayQuote && t.clientFirstReview && t.clientFirstReview.medianDays > 0 ? t.clientFirstReview.medianDays : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The audit action that marks a track's filing as already announced — the no-resend record. */
@@ -105,7 +121,7 @@ export function notifyClientOfFiling(
     if (!nem) {
       try { agency = text(projectForTrack(project, track).ahj) || text(project.ahj); } catch { agency = text(project.ahj); }
     }
-    const reviewDays = usualReviewDays(db, { nem, state: text(project.state), agency, utility: text(project.utility) });
+    const reviewDays = quotedReviewDays(db, { nem, state: text(project.state), agency, utility: text(project.utility) });
     return notifyClientOfStatusChange(db, project, {
       outcome: CLIENT_FILED_EVENT,
       statusLabel: "Filed",

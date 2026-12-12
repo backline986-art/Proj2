@@ -123,7 +123,8 @@ await check("MUST-PASS: QC on a Utah PacifiCorp job names Rocky Mountain Power (
 });
 await check("MUST-PASS: the reviewer's utility findings on a Utah job name Rocky Mountain Power (same finding IDs)", () => {
   const fs_ = buildReviewerReport(ut).findings.filter((f) => /^reviewer\.utility\.pacpower-/.test(f.id));
-  assert.ok(fs_.some((f) => f.id === "reviewer.utility.pacpower-meter-photo"), fs_.map((f) => f.id).join(","));
+  // #510 S2: the seeded meter-photo item warns now and may fold into its core-meter dedupe twin.
+  assert.ok(fs_.length > 0 && (fs_.some((f) => f.id === "reviewer.utility.pacpower-meter-photo") || buildReviewerReport(ut).findings.some((f) => f.id === "reviewer.core.meter")), fs_.map((f) => f.id).join(","));
   for (const f of fs_) {
     const words = JSON.stringify(f);
     assert.ok(/Rocky Mountain Power/.test(f.title), f.title);

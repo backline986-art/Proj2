@@ -48,6 +48,21 @@ check("...as are the rest of the failures a retry can actually fix", () => {
   }
 });
 
+// Seen twice in one 35-plan-set run (2026-12-03): extractProjectFields failed after ~53 s with
+// err=terminated (undici's TypeError when the connection closes mid-reply). It was not retried,
+// so each plan set went to Unsorted unread.
+check("a connection closed mid-reply (undici 'terminated', 'other side closed') is retryable", () => {
+  for (const m of ["terminated", "TypeError: terminated", "other side closed", "UND_ERR_SOCKET"]) {
+    assert.equal(isTransientLlmError(new TypeError(m)), true, `not retried: ${m}`);
+  }
+});
+
+check("...but a word that only CONTAINS it is not ('determinated', 'exterminated')", () => {
+  for (const m of ["the request was determinated invalid", "exterminated"]) {
+    assert.equal(isTransientLlmError(new Error(m)), false, `retried: ${m}`);
+  }
+});
+
 check("...and by status code, when the SDK gives one", () => {
   for (const status of [408, 409, 429, 500, 502, 503, 529]) {
     assert.equal(isTransientLlmError(Object.assign(new Error("x"), { status })), true, `not retried: ${status}`);
