@@ -1,3 +1,7 @@
+// #682 (owner ruling 2026-12-07): only a FILED track locks a job out — an earlier unfinished learn of
+// this project, of its other track, or a sibling's run is no reason any more. What follows is the
+// history of this file's cases, each turned to that ruling.
+//
 // THE AUTOMATIC INFORMATION-PAGE PASS'S PRIOR PROGRESS (#279 round 3, items D and B): backend/src/
 // infoPages.ts infoPageAutoPassPriorProgress on a scratch DB, written through the real write paths
 // (learn starts / clean ends, a person's hold + "allow once more", a staging run through the real
@@ -31,44 +35,41 @@ await check("a fresh project with no history and no sibling activity: no reason 
   assert.deepEqual(auto(b), []);
 });
 
-await check("D: a person's \"Allow once more for this project\" lifts the person path's learn history, NOT the automatic pass's", () => {
+await check("D (#682): an earlier learn of this project that did not end clean, and a person's hold at a verified page, are no reason for the automatic pass; a FILED track of this side is, on this side only", async () => {
   const p = fx.newProject();
   IP.recordInfoPageLearnStart(db, p, "ahj", 1, PORTAL);
   IP.recordInfoPageHeldVerified(db, p, "ahj", "run-d", [{ passId: "pass-d", where: `${PORTAL}` }]);
-  const before = IP.infoPagePriorProgressReasons(db, p, "ahj", [PORTAL]);
-  assert.ok(before.learn.length > 0, JSON.stringify(before));
-  IP.allowInfoPagePassOnceMore(db, p, "ahj", { by: "A. Person", userId: "u-1" });
-  const person = IP.infoPagePriorProgressReasons(db, p, "ahj", [PORTAL]);
-  assert.deepEqual(person.learn, [], `the person path should be lifted: ${JSON.stringify(person)}`);
+  assert.deepEqual(auto(p), []);
+  const project = repo.getProjectDetail(db, p).project;
+  const ST = await import("../src/submittalTracks");
+  const permitTrack = ST.requiredTracks(project).find((t) => t !== "nem")!;
+  ST.markTrackSubmitted(db, project, permitTrack, { submittedBy: "Pat Filer" });
   const a = auto(p);
-  assert.ok(a.some((x) => /this project already made progress on this portal: an earlier learn of this project did not end held/.test(x)), JSON.stringify(a));
+  assert.ok(a.length > 0 && a.every((x) => x.startsWith(IP.INFO_PAGE_FILED_PREFIX)), JSON.stringify(a));
+  assert.deepEqual(IP.infoPageAutoPassPriorProgress(db, p, PORTAL, "utility"), [], "the other side is not filed");
 });
 
-await check("SIBLINGS NO LONGER COUNT (owner ruling 2026-11-24, \"Easier the better\"): another project of the same client with an unfinished learn or an unfiled staging run on the same host does not refuse", async () => {
+await check("SIBLINGS NO LONGER COUNT (owner ruling 2026-11-24, \"Easier the better\"), NOR SINCE #682 DOES THIS PROJECT'S OWN unfinished learn or unfiled staging run", async () => {
   const a = fx.newProject();
   const b = fx.newProject();
   const S = "https://session.zzfixture.example/apply";
   IP.recordInfoPageLearnStart(db, a, "ahj", 1, S);
-  assert.deepEqual(auto(b, S).filter((x) => /another project/.test(x)), []);
+  assert.deepEqual(auto(b, S), []);
   fx.completeRecipe();
   const c = fx.newProject();
   fx.stubRunner(async () => ({ portalName: "stub", ok: true, finalSubmitClicked: false, pauseReason: null, steps: [{ ok: true, message: "staged" }] }));
   await repo.prepareSubmission(db, c);
+  assert.deepEqual(auto(c), [], "its own staged draft is not a filing");
   const d = fx.newProject();
-  assert.deepEqual(auto(d).filter((x) => /another project|staging or replay run/.test(x)), []);
-  // ...while this project's OWN unfinished learn still refuses.
+  assert.deepEqual(auto(d), []);
   IP.recordInfoPageLearnStart(db, d, "ahj", 1, PORTAL);
-  assert.ok(auto(d).some((x) => /this project already made progress/.test(x)), JSON.stringify(auto(d)));
+  assert.deepEqual(auto(d), [], "its own unfinished learn is no reason");
 });
 
-await check("THE OTHER TRACK: this project's utility learn on the same host that did not end clean refuses the permit side's automatic pass; on another host, or once it ended clean, it does not", () => {
-  const own = (r: string[]): string[] => r.filter((x) => /this project's utility track/.test(x));
+await check("THE OTHER TRACK (#682): this project's utility learn on the same host that did not end clean is no reason for the permit side", () => {
   const p = fx.newProject();
-  const start = IP.recordInfoPageLearnStart(db, p, "utility", 1, PORTAL);
-  assert.ok(own(auto(p)).length > 0, JSON.stringify(auto(p)));
-  assert.deepEqual(own(auto(p, OTHER_PORTAL)), []);
-  IP.recordInfoPageLearnClean(db, p, "utility", start);
-  assert.deepEqual(own(auto(p)), []);
+  IP.recordInfoPageLearnStart(db, p, "utility", 1, PORTAL);
+  assert.deepEqual(auto(p), []);
 });
 
 await check("UNREAD = REFUSED: an unknown project, an unreadable portal address", () => {

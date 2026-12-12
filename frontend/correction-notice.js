@@ -66,7 +66,7 @@
     return `
       <p class="muted cn-provenance">${esc(notice.provenanceLine)}</p>
       <p class="cn-counts"><strong>${esc(countsLine(notice))}</strong> <span class="muted">— prepared by the reviewer gate before submittal; not issued by the AHJ.</span></p>
-      ${items.length ? sections : '<p class="muted">No corrections: the gate found nothing to hold or comment on.</p>'}
+      ${notice.notReviewed ? `<p class="muted" data-not-reviewed>${esc(notice.notReviewed)}</p>` : items.length ? sections : '<p class="muted">No corrections: the gate found nothing to hold or comment on.</p>'}
       ${prior ? `<h4 style="margin-top:12px">Prior corrections matching this project <span class="muted" style="font-weight:400">— your organization's records</span></h4><ul class="cn-prior">${prior}</ul>` : ''}`;
   }
 

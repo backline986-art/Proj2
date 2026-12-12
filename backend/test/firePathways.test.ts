@@ -231,9 +231,13 @@ const db = await openDatabase();
 const client = createClient(db, { companyName: "Fire Pathway Test Solar", ccbLicenseNumber: "000000" });
 const created = createProject(db, { clientId: client.id, owner: "Synthetic Owner", street: "1 Test St", city: "Testport", state: "OR", ahj: "City of Testport", utility: "Test Power", dcKw: "6", acKw: "5" }).project;
 // A synthetic one-page roof plan whose TEXT states no dimension (the text rule cannot measure it).
+// It carries a title block like a real sheet: #622 never sends a sheet with no usable text layer
+// (under 40 letters and digits) on a job with no meter saved, and this job saves none.
 const pdf = await PDFDocument.create();
 const page = pdf.addPage([612, 792]);
-page.drawText("PV-2 ROOF PLAN - FIRE ACCESS PATHWAYS PER AHJ", { x: 40, y: 740, size: 14, font: await pdf.embedFont(StandardFonts.Helvetica) });
+const titleFont = await pdf.embedFont(StandardFonts.Helvetica);
+page.drawText("PV-2 ROOF PLAN - FIRE ACCESS PATHWAYS PER AHJ", { x: 40, y: 740, size: 14, font: titleFont });
+page.drawText("FIRE PATHWAY TEST SOLAR - SYNTHETIC OWNER RESIDENCE - SHEET PV-2 OF 6", { x: 40, y: 60, size: 9, font: titleFont });
 const pdfPath = path.join(tmpDir, "plan-set.pdf");
 fs.writeFileSync(pdfPath, await pdf.save());
 db.run(
@@ -296,7 +300,8 @@ await check("MUST PASS: cacheOnly with an empty cache — no call, the report un
 await check("MUST PASS: the vision pass makes ONE measurement and reports the short pathway as a warning", async () => {
   const out = await applyVisionToReviewerReport(db, fakeLlm, report);
   assert.equal(calls, 1, "exactly one vision call for the measurement");
-  assert.ok(allCalls <= 8, `${allCalls} vision calls in one pass — over MAX_VISION_CHECKS (8)`);
+  // + the roof-plan read (#493), which has its own one-call budget and never takes a relax slot.
+  assert.ok(allCalls <= 8 + 1, `${allCalls} vision calls in one pass — over MAX_VISION_CHECKS (8) + the roof-plan read (1)`);
   const f = out.findings.find((x) => x.id === BELOW);
   assert.equal(f?.severity, "warning");
   assert.equal(f!.visionVerification?.measured?.pathwayWidthIn, 18);

@@ -41,7 +41,7 @@ import { UTILITY_INTERCONNECTION_RULE_KEYS, UTILITY_REQUIREMENT_KEYS } from "../
 import { isOfficialSourceHost, shippedRowTier, sourceHostOf } from "../../shared/src/officialSource";
 import type { AppDb } from "./db";
 import { usStateCode } from "./permitPath";
-import { getUtilityFilingLookup, normalizeUtilityName, utilityFilingKey } from "./utilityFilingLookup";
+import { getUtilityFilingLookup, normalizeUtilityName, resolvedUtilityFilingKey } from "./utilityFilingLookup";
 import { isUtilityPlatformUrl } from "./portalChannel";
 import { importSeededUtilityKnowledge, knowledgeProfileKey } from "./knowledgeBase";
 
@@ -472,7 +472,7 @@ export function utilityOfficialHosts(db: AppDb, state: string, utility: string, 
 export function filingRowRequirements(db: AppDb | null, state: string, utility: string, opts: { honour?: boolean } = {}): { rowExists: boolean; requirements: UtilityApplicationRequirement[] } {
   if (!db || !normalizeUtilityName(utility)) return { rowExists: false, requirements: [] };
   try {
-    const row = db.get<{ application_requirements_json?: string }>("SELECT application_requirements_json FROM utility_filing_lookups WHERE profile_key = ?", [utilityFilingKey(state, utility)]);
+    const row = db.get<{ application_requirements_json?: string }>("SELECT application_requirements_json FROM utility_filing_lookups WHERE profile_key = ?", [resolvedUtilityFilingKey(db, state, utility, "application_requirements_json")]);
     if (!row) return { rowExists: false, requirements: [] };
     let stored: StoredRequirements = { requirements: [] };
     try { stored = JSON.parse(str(row.application_requirements_json) || "{}") as StoredRequirements; } catch { stored = { requirements: [] }; }
@@ -538,7 +538,7 @@ export function recordUtilityApplicationRequirements(
   const statedKeys = new Set(stated.map((s) => s.key));
   const kept = onRow.filter((r) => (input.mode === "merge" || r.tier !== "verified") && !statedKeys.has(r.key));
   const all = [...kept, ...stated];
-  db.run("UPDATE utility_filing_lookups SET application_requirements_json = ? WHERE profile_key = ?", [JSON.stringify({ requirements: all }), utilityFilingKey(where.state, where.utility)]);
+  db.run("UPDATE utility_filing_lookups SET application_requirements_json = ? WHERE profile_key = ?", [JSON.stringify({ requirements: all }), resolvedUtilityFilingKey(db, where.state, where.utility, "application_requirements_json")]);
   return { saved: true, reason: "recorded", requirements: all };
 }
 
@@ -547,7 +547,7 @@ export function clearUtilityApplicationRequirements(db: AppDb, where: { state: s
   const { rowExists, requirements } = filingRowRequirements(db, where.state, where.utility, { honour: false });
   if (!rowExists) return;
   const kept = requirements.filter((r) => r.tier !== "verified");
-  db.run("UPDATE utility_filing_lookups SET application_requirements_json = ? WHERE profile_key = ?", [kept.length ? JSON.stringify({ requirements: kept }) : "", utilityFilingKey(where.state, where.utility)]);
+  db.run("UPDATE utility_filing_lookups SET application_requirements_json = ? WHERE profile_key = ?", [kept.length ? JSON.stringify({ requirements: kept }) : "", resolvedUtilityFilingKey(db, where.state, where.utility, "application_requirements_json")]);
 }
 
 // ── What the dashboard panel shows (a read) ───────────────────────────────────────────────────

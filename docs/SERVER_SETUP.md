@@ -60,6 +60,7 @@ PORTAL_HEADLESS=true
 DOCUMENT_FETCH_BROWSER=0                # no headed-browser fallback for walled documents: a server has no display
 PUBLIC_BASE_URL=https://autopilot.yourco.com   # client-facing links in emails; NEVER leave the localhost default in production
 PORT=4000
+TZ=America/Boise                        # the time zone of the agencies you file with: upload windows in business days are counted on this calendar
 ```
 
 systemd unit (`/etc/systemd/system/solar.service`):

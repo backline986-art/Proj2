@@ -170,6 +170,8 @@ export function buildCorrectionNotice(report: ReviewerReport, ctx: CorrectionNot
     },
     items,
     priorCorrections,
+    // The gate reviewed nothing (no plan set on file, #484): an empty letter that says so.
+    ...(report.notReviewed ? { notReviewed: report.notReviewed.message } : {}),
   };
 }
 
@@ -185,7 +187,8 @@ export function renderCorrectionNoticeText(notice: CorrectionNotice): string {
     `Generated ${notice.generatedAt}`,
     `${notice.counts.hold} hold(s) · ${notice.counts.comment} comment(s) · ${notice.counts.info} informational`,
   ];
-  if (!notice.items.length) lines.push("", "No corrections: the gate found nothing to hold or comment on.");
+  if (notice.notReviewed) lines.push("", notice.notReviewed);
+  else if (!notice.items.length) lines.push("", "No corrections: the gate found nothing to hold or comment on.");
   for (const group of CORRECTION_NOTICE_GROUPS) {
     const items = notice.items.filter((i) => i.group === group);
     if (!items.length) continue;

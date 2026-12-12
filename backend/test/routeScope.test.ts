@@ -69,6 +69,14 @@ const UNSCOPED_BY_DESIGN: Record<string, string> = {
   "/api/public/portal/:token": "tokenized per-client tracking page - the token resolves to one client_id and filters on it",
   "/api/public/portal/:token/upload": "Send a new job screen info - the token resolves to one client_id; returns only whether uploads are open and that client's name",
   "/api/public/portal/:token/jobs": "Send a new job - token resolves to one client_id; files run through email intake's pipeline under that client and its org, capped per day",
+  // Prepaid credits (accountCredits.ts, stripeCredits.ts). The token resolves to ONE client: the page
+  // reads only that client's balance and its org's active packages, and checkout starts a purchase for
+  // that client only (asserted in accountCredits.test.ts).
+  "/api/public/portal/:token/credits": "tokenized Account credits page - token resolves to one client_id; that client's balance and its org's packages",
+  "/api/public/portal/:token/credits/checkout": "starts a Stripe Checkout for the token's client only; off unless STRIPE_CHECKOUT=1; no card data reaches Keelix",
+  // Stripe has no session: the signature over the raw body (STRIPE_WEBHOOK_SECRET) IS the authorization;
+  // a purchase is credited only when the event's session is the one that purchase created.
+  "/api/public/billing/stripe/webhook": "Stripe-signed events only (HMAC over the raw body, 5-minute tolerance); unset secret = 404",
   // The client's own Company setup page (clientOnboarding.ts). Unscoped by session for the same reason
   // as its siblings (the company has no login), but the token resolves to exactly ONE clients.id (only
   // its SHA-256 is stored) and every read and write below it touches only that client's rows: so the

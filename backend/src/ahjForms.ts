@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { trimSignatureMargins } from "./signatureTrim";
 import { backendDataDir } from "./statePaths";
 import { PDFDocument, PDFName, PDFRadioGroup, StandardFonts, degrees, rgb } from "pdf-lib";
 import type { ProjectRecord } from "../../shared/src/types";
@@ -18,6 +19,7 @@ import {
 import { namesWorkersComp, workersCompAffidavitItem } from "./formFieldChecks";
 import { HttpError } from "./httpError";
 import { firstEmail } from "../../shared/src/emailAddress";
+import { ampsKeyInPowerBox, outputAmpsKeyOf, outputAmpsValue } from "../../shared/src/outputAmps";
 import { contractorLicenceLabel } from "../../shared/src/licenceKinds";
 import { logger } from "./logger";
 import type { PageFrame, PageGeometry, SnapLine } from "./formRowGeometry";
@@ -1020,6 +1022,9 @@ function computed(name: string, ctx: FillContext): string {
   }
 }
 
+/** The parser-snapshot key a "snapshot.<key>" source reads ("" for any other source). */
+const snapshotSourceKey = (source: unknown): string => (typeof source === "string" && source.startsWith("snapshot.") ? source.slice("snapshot.".length) : "");
+
 export function resolveSource(source: FieldSource, ctx: FillContext): string {
   if (!source) return "";
   if (source.startsWith("lit:")) return source.slice(4);
@@ -1034,10 +1039,15 @@ export function resolveSource(source: FieldSource, ctx: FillContext): string {
       const lic = ctx.licences ? licenceSourceValue(source, ctx) : null;
       return lic ?? str(ctx.client[key]);
     }
-    case "snapshot":
+    case "snapshot": {
+      // The inverter output current under either of its names reads the amps key, else the old one
+      // (#424, shared/outputAmps): a form map written before the rename still finds the amps.
+      const amps = outputAmpsKeyOf(key);
+      if (amps) return str(outputAmpsValue(ctx.snapshot as Record<string, unknown>, amps));
       // An email cell takes an email address or nothing (looksLikeEmail, #71/#92): a name stored in
       // the email slot resolves blank, so no form prints it (nonEmailCells names the cell instead).
       return EMAIL_SNAPSHOT_SOURCE.test(source) ? firstEmail(ctx.snapshot[key]) : str(ctx.snapshot[key]);
+    }
     case "computed":
       return computed(key, ctx);
     default:
@@ -1278,49 +1288,6 @@ function projectOrgId(db: AppDb, projectId: string): string {
 // falls back to the applicant signature. Returns how many were drawn.
 /** How far above its anchor a signature is lifted so it rests ON the rule, not under it. */
 const SIGNATURE_LIFT = 6;
-
-/**
- * Crop a signature image to its ink, so the placement box is spent on signature rather than
- * on the blank border around it. Best-effort: any failure returns the original bytes, since
- * a form with a slightly small signature beats a form with none.
- */
-async function trimSignatureMargins(bytes: Uint8Array, mime: string): Promise<{ bytes: Uint8Array; mime: string }> {
-  try {
-    const { createCanvas, loadImage } = await import("@napi-rs/canvas");
-    const img = await loadImage(Buffer.from(bytes));
-    const w = img.width, h = img.height;
-    if (!w || !h || w * h > 8_000_000) return { bytes, mime };
-    const probe = createCanvas(w, h);
-    const pctx = probe.getContext("2d");
-    pctx.drawImage(img, 0, 0);
-    const data = pctx.getImageData(0, 0, w, h).data;
-    let minX = w, minY = h, maxX = -1, maxY = -1;
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const i = (y * w + x) * 4;
-        // Ink is opaque AND dark. Alpha alone would keep a white-filled background;
-        // darkness alone would keep a transparent-but-dark antialias halo.
-        if (data[i + 3] <= 24 || (data[i] + data[i + 1] + data[i + 2]) / 3 >= 200) continue;
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-      }
-    }
-    if (maxX < 0 || maxY < 0) return { bytes, mime };           // no ink found — leave it alone
-    const pad = 2;                                               // keep a hair of breathing room
-    const sx = Math.max(0, minX - pad), sy = Math.max(0, minY - pad);
-    const sw = Math.min(w - sx, maxX - minX + 1 + pad * 2);
-    const sh = Math.min(h - sy, maxY - minY + 1 + pad * 2);
-    if (sw <= 0 || sh <= 0 || (sw === w && sh === h)) return { bytes, mime };
-    const out = createCanvas(sw, sh);
-    out.getContext("2d").drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-    // Always PNG out: the crop preserves transparency, which a JPEG round-trip would fill.
-    return { bytes: new Uint8Array(out.toBuffer("image/png")), mime: "image/png" };
-  } catch {
-    return { bytes, mime };
-  }
-}
 
 /**
  * THE SIGNATURE LINES THIS FORM LEAVES UNSIGNED, NAMED FOR THE OPERATOR — whatever the role, so no
@@ -1948,6 +1915,8 @@ export async function fillLoadedForm(
         if (bound) overlaySource = bound.source;
       }
       let text = resolveSource(overlaySource, ctx);
+      // A BOX ASKING FOR POWER NEVER TAKES THE OUTPUT CURRENT (#424, shared/outputAmps): left blank.
+      if (text && ampsKeyInPowerBox(snapshotSourceKey(overlaySource), printed)) text = "";
       // The printed label names its licence (unverified maps) — the same rule as a widget's caption.
       let overlayRef: LicenceSourceRef | null = null;
       if (def.unverifiedMap && printed && ctx.licences) {
@@ -2215,6 +2184,12 @@ export async function fillLoadedForm(
       if (dupLicenceBlocked.has(fieldName)) {
         const a = licRef ? licenceAnswerFor(licRef, ctx) : null;
         operatorItems.push({ field: fieldName, label: `${label} (the same licence number as ${dupLicenceBlocked.get(fieldName)} — this slot asks for a different licence${a?.label ? ` than the ${a.label}` : ""}; enter it by hand)` });
+        continue;
+      }
+      // A BOX ASKING FOR POWER NEVER TAKES THE OUTPUT CURRENT (#424, shared/outputAmps — the predicate the
+      // learn planner and the replay ask too): the amps on file are not the watt rating it asks for.
+      if (value && ampsKeyInPowerBox(snapshotSourceKey(effectiveSource), `${widget.name} ${widget.caption ?? ""}`)) {
+        operatorItems.push({ field: fieldName, label: `${label} (asks for power; the inverter output current on file is in amps — enter the rating by hand)` });
         continue;
       }
       if (value && attestsAttachedDocument(`${widget.name} ${widget.caption ?? ""}`)) {

@@ -365,7 +365,7 @@ const LOOKUPS: Array<{ id: string; name: string; label: string; on: string; off:
     off: (env) => String(env.CORRECTION_AGENT ?? "") === "off" }, // repository.ts
   { id: "document-fetch", name: "DOCUMENT_FETCH", label: "Public document fetch", needsKey: false,
     on: "On: public documents an authority links (forms, fee sheets) are fetched, never from a private address.",
-    off: (env) => offWord(env, "DOCUMENT_FETCH"), extra: ["DOCUMENT_FETCH_BROWSER"] }, // documentFetch.ts
+    off: (env) => offWord(env, "DOCUMENT_FETCH"), extra: ["DOCUMENT_FETCH_BROWSER", "DOCUMENT_FETCH_HEADLESS"] }, // documentFetch.ts
 ];
 
 function lookupLines(env: Env): GoLiveLine[] {
@@ -397,6 +397,17 @@ function integrationLines(env: Env): GoLiveLine[] {
         : creds ? `On: invoices a person pushes go to ${where}; payment status is read daily. It never emails a client or takes a payment.`
           : "On, but the app's client id or secret is not set: every push is refused.",
       settings: settings(env, "QUICKBOOKS_SYNC", "QUICKBOOKS_ENVIRONMENT", "QUICKBOOKS_CLIENT_ID", "QUICKBOOKS_CLIENT_SECRET", "QUICKBOOKS_REDIRECT_URI", "QUICKBOOKS_AUTH_URL", "QUICKBOOKS_TOKEN_URL", "QUICKBOOKS_API_BASE"),
+    },
+    {
+      // stripeCredits.stripeCheckoutEnabled, restated: "1" exactly AND a secret key. Credits are added only
+      // on a signed event, so on without the webhook secret is red: clients would pay and get nothing.
+      id: "stripe-credits", area: "integrations", label: "Credit payments (Stripe)",
+      state: String(env.STRIPE_CHECKOUT ?? "").trim() !== "1" ? "off" : has(env, "STRIPE_SECRET_KEY") && has(env, "STRIPE_WEBHOOK_SECRET") ? "ok" : "red",
+      meaning: String(env.STRIPE_CHECKOUT ?? "").trim() !== "1" ? "Off: clients see a preview of the credit packages; nothing is charged."
+        : !has(env, "STRIPE_SECRET_KEY") ? "On, but the Stripe secret key is not set: no payment page can open."
+          : !has(env, "STRIPE_WEBHOOK_SECRET") ? "On, but the webhook signing secret is not set: a client could pay and get no credits."
+            : "On: clients buy credits on Stripe's own page; credits are added only on Stripe's signed events.",
+      settings: settings(env, "STRIPE_CHECKOUT", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PAYMENT_METHODS", "STRIPE_API_BASE"),
     },
     {
       id: "tracking-inbox-env", area: "integrations", label: "Tracking inbox settings",
@@ -497,8 +508,9 @@ function testOnlyLines(env: Env): GoLiveLine[] {
     { id: "test-seams", area: "test", label: "Test seams",
       state: seams ? "red" : "ok",
       meaning: seams ? "On: test hooks that can replace safety checks are installable. Remove AUTOPILOT_TEST_SEAMS." : "Off.",
-      // CHECK_POLICY_LIVE=0 sets the #510 check policy aside, read only under AUTOPILOT_TEST_SEAMS=1 (checkPolicy.ts).
-      settings: settings(env, "AUTOPILOT_TEST_SEAMS", "CHECK_POLICY_LIVE") },
+      // CHECK_POLICY_LIVE=0 sets the #510 check policy aside, and REVIEW_PRESUMES_PLAN_SET=1 lets a fixture job
+      // with no plan document be reviewed (#484, repository.ts); both read only under AUTOPILOT_TEST_SEAMS=1.
+      settings: settings(env, "AUTOPILOT_TEST_SEAMS", "CHECK_POLICY_LIVE", "REVIEW_PRESUMES_PLAN_SET") },
     { id: "seed-installer", area: "test", label: "Test installer seed",
       state: seed ? "warn" : "ok",
       meaning: seed ? "On: a fresh database gains a pre-filled test installer." : "Off.",
@@ -658,7 +670,7 @@ async function dataLines(env: Env, db: AppDb | null, orgId: string | null, opts:
  *  Shown only as set / not set. A name here or on a line above, or in TEST_ONLY_SETTINGS — the test
  *  fails on any environment read the server-side code makes that none of them lists. */
 export const OTHER_SETTINGS: readonly string[] = [
-  "API_BASE", "ARTIFACT_PRUNE_INTERVAL_HOURS", "AUTOLEARN_CLICK_BUDGET_MS", "AUTOLEARN_DEBUG", "AUTOLEARN_DEBUG_SCREENSHOTS",
+  "API_BASE", "CREDIT_BONUS_EXPIRY_DAYS", "CREDIT_DAILY_CAP_USD", "EMAIL_POLL_MINUTES", "ARTIFACT_PRUNE_INTERVAL_HOURS", "AUTOLEARN_CLICK_BUDGET_MS", "AUTOLEARN_DEBUG", "AUTOLEARN_DEBUG_SCREENSHOTS",
   "AUTOLEARN_NAV_DWELL_MS", "AUTOLEARN_NO_ACTIVE_SCOPE", "AUTOLEARN_PAGE_CAPTURE", "AUTOLEARN_PLANNER_STALL_MS", "AUTOLEARN_RUN_DEBUG", "AUTOLEARN_RUN_DIR", "AUTOLEARN_RUN_KEEP",
   "AUTOLEARN_SAVE_SETTLE_MS", "AUTOLEARN_STALL_MS", "AUTOLEARN_TRACE", "AUTOPILOT_ADVISOR_MAX_REQUESTS", "AUTOPILOT_KEEP_QUICKEDIT",
   "AUTOPILOT_LOG_FILE", "AUTOPILOT_LOG_MAX_BYTES", "AUTO_RELEARN_STALE", "AHJ_NEAR_MISS_CHECK", "AHJ_PROCESS_REFERENCE_PATH",
@@ -680,7 +692,7 @@ export const OTHER_SETTINGS: readonly string[] = [
   "PROJECT_DOCS_DIR", "RECIPE_DRIFT_SETTLE_MS", "RECIPE_RECORDING_STALE_MS", "RECIPE_SELF_HEAL", "RECORDER_TOKEN", "REPLAY_CAPTURE_DIR",
   "REPLAY_CAPTURE_KEEP", "REPLAY_RUN_DIR", "REPLAY_RUN_KEEP", "REVIEW_DAILY_LIMIT", "REVIEW_SAVE_DRAIN_MS", "RUN_TRIAGE",
   "SCREENSHOT_KEEP", "SHUTDOWN_DRAIN_MS", "SOFFICE_BIN", "STAGED_REVIEW_WALK", "STATE_RULES_REFERENCE_PATH", "SUBMISSION_SERVICE_FEE_USD",
-  "UTILITY_REQUIREMENTS_REFERENCE_PATH", "WAL_CHECKPOINT_MS", "WEB_RESEARCH_TIMEOUT_MS",
+  "UTILITY_ALIASES_REFERENCE_PATH", "UTILITY_REQUIREMENTS_REFERENCE_PATH", "WAL_CHECKPOINT_MS", "WEB_RESEARCH_TIMEOUT_MS",
 ];
 
 /** Read only by benchmarks, probes and smokes that share server modules. Never needed live; shown

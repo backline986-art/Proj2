@@ -2483,8 +2483,20 @@ export function portalSafetyFactory() {
       const named = `${both[k].getAttribute("aria-label") || ""} ${both[k].getAttribute("title") || ""}`.replace(/\s+/g, " ").trim();
       if (named && (INFO_WIDGET.test(named) || INFO_SITE_SEARCH.test(named))) return false;
     }
+    return lookupRequiredInPage(el, sel, label);
+  };
+  /** Runs IN THE PAGE (#385): IS THIS LOOKUP REQUIRED — required / aria-required on the box or the
+   *  hidden <select> its widget renders (pairedSelectInPage), or "(required)" / "*" in its label
+   *  (lookupLabelInPage, never the placeholder). The proof of progress above and the type-ahead fill's
+   *  "a rejected pick on a required box stops the run" both ask this one reading. `sel` / `label` may
+   *  be passed when the caller already read them. */
+  const lookupRequiredInPage = (el: Element | null | undefined, sel?: Element | null, label?: string): boolean => {
+    if (!el) return false;
+    const s = sel === undefined ? pairedSelectInPage(el) : sel;
     const req = (c: Element): boolean => (c as HTMLInputElement).required === true || String(c.getAttribute("aria-required") || "").trim().toLowerCase() === "true";
-    return req(el) || (!!sel && req(sel)) || /\(\s*required\s*\)|\*/i.test(label);
+    if (req(el) || (!!s && req(s))) return true;
+    const l = label === undefined ? lookupLabelInPage(el, s ?? null) : label;
+    return /\(\s*required\s*\)|\*/i.test(l);
   };
   /**
    * Runs IN THE PAGE (round 4): WHAT ONE CONTROL HOLDS NOW, for the proof of progress — read after the
@@ -2689,6 +2701,7 @@ export function portalSafetyFactory() {
     infoPageProofControlInPage,
     infoPageFormLookupInPage,
     pairedSelectInPage,
+    lookupRequiredInPage,
     isLookupControlInPage,
     dismissalRefusalInPage,
     implicitSubmitInPage,

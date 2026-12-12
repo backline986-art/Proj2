@@ -241,6 +241,45 @@ await check("a project object the caller holds (withModelSecrets) is matched out
   assert.equal(out.messages[0].content, `Please confirm acct ${REDACTED}.`);
 });
 
+// #641 re-review (rule 2, the model door): the account / meter READINGS the documents disagreed on
+// (bill_field_readings, #423) join the job's known values, but a failed read of them must lose ONLY
+// them. The context read's one try keeps what it holds, so a strict read there threw before anything
+// was pushed and the door knew nothing of the job: not its saved account and meter, not the ids its
+// own text prints, not its client's portal password. Every value below is sent BARE (no label), so
+// only the known-values list can catch it; the pattern scan alone cannot.
+{
+  const { recordBillFieldReadings } = await import("../src/billFieldReadings");
+  const R_ACCOUNT = "7712093345";
+  const R_METER = "61230987";
+  const R_PRINTED = "5512340987"; // printed under its label in the job's own text, saved nowhere
+  const R_READING = "4410029387"; // a reading the documents disagreed on, saved nowhere else
+  const R_PASSWORD = "Quill-Harbor-Lantern";
+  const rClient = createClient(db, { companyName: "Readings Fail Solar", ccbLicenseNumber: "999003", businessEmail: "office@readings-fail.example" });
+  createPortalCredential(db, rClient.id, { portalType: "utility", portalUrl: "https://nem.example.com", username: "synthetic-user-2", password: R_PASSWORD });
+  const rProject = createProject(db, { customerName: "Lee Example", address: "2 Example St", city: "Exampleville", state: "OR" } as never).project.id;
+  db.run("UPDATE projects SET account_number = ?, meter_number = ?, parser_json = ?, client_id = ? WHERE id = ?",
+    [R_ACCOUNT, R_METER, JSON.stringify({ reviewNarrative: `The second bill shows Account Number: ${R_PRINTED} for this service.` }), rClient.id, rProject]);
+  recordBillFieldReadings(db, rProject, [{ field: "accountNumber", readings: [{ value: R_READING, source: "utility_bill", sheet: "" }, { value: R_ACCOUNT, source: "plan_set", sheet: "" }] }]);
+  const rSend = () => runWithLlmContext({ projectId: rProject, jobId: "job-readings", orgId: null }, () =>
+    runInModelCallScope({ label: "reviewPlanSetGeneral" }, () => scanModelRequest({ model: "m", max_tokens: 1, messages: [{ role: "user",
+      content: `refs ${R_ACCOUNT} / ${R_METER} / ${R_PRINTED} / ${R_READING} and ${R_PASSWORD}` }] }).messages[0].content as string));
+
+  await check("#641: with the readings readable, a reading the documents disagreed on is a known value at the door", () => {
+    const sent = rSend();
+    for (const v of [R_ACCOUNT, R_METER, R_PRINTED, R_READING, R_PASSWORD]) assert.ok(!sent.includes(v), `${v.slice(0, 3)}… reached the model: ${sent}`);
+  });
+
+  await check("#641: with the readings read FAILING, the door still knows the saved account and meter, the printed ids and the portal passwords", () => {
+    db.run("ALTER TABLE bill_field_readings RENAME TO bill_field_readings_off");
+    try {
+      const sent = rSend();
+      for (const v of [R_ACCOUNT, R_METER, R_PRINTED, R_PASSWORD]) assert.ok(!sent.includes(v), `${v.slice(0, 3)}… reached the model with the readings unreadable: ${sent}`);
+    } finally {
+      db.run("ALTER TABLE bill_field_readings_off RENAME TO bill_field_readings");
+    }
+  });
+}
+
 // ---------------------------------------------------------------------------------------------
 // 4. THE INTAKE LINE
 // ---------------------------------------------------------------------------------------------

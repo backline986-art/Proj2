@@ -41,6 +41,7 @@ const hostFilter = arg("host").toLowerCase();
 const { openDatabase } = await import("../backend/src/db");
 const { RECIPE_FIELD_DESCRIPTIONS, appendRecipeNoteSegment, getPortalRecipe } = await import("../backend/src/portalRecipes");
 const { extractPortalQuestions } = await import("../backend/src/portalQuestionBank");
+const { isPlanAnswerKey } = await import("../shared/src/planLookupQuestions");
 
 const db = await openDatabase();
 const line = (s = ""): void => console.log(s);
@@ -85,7 +86,8 @@ for (const row of targets) {
     const binding = String(q.suggestedBinding ?? "").trim();
     if (!binding || q.classification !== "per-job") continue;
     // A binding the resolver cannot answer would REPLACE a literal with a permanent blank.
-    if (!(binding in RECIPE_FIELD_DESCRIPTIONS)) continue;
+    // A plan question's key (#661) is answered by the resolver from the job's plan answers.
+    if (!(binding in RECIPE_FIELD_DESCRIPTIONS) && !isPlanAnswerKey(binding)) continue;
     wanted.set(norm(q.portalLabel), binding);
   }
   if (wanted.size === 0) continue;
