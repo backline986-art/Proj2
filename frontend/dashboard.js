@@ -4234,7 +4234,7 @@ async function applyStatusOverride() {
 // are MIRRORED here because this file cannot import them — backend/test/submitSeam.test.ts
 // fails the moment they drift from repository.ts.
 const NON_QC_REVIEW_FIELDS = ["correction", "permit_status", "prepare_submission", "autopilot"];
-const ADVISORY_REVIEW_ISSUE_TYPES = ["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look", "Read but not saved"];
+const ADVISORY_REVIEW_ISSUE_TYPES = ["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look", "Read but not saved", "Plan question"];
 function reviewItemBuckets(items) {
   const out = { qc: [], reading: [], notice: [] };
   for (const it of items || []) {
@@ -6002,6 +6002,47 @@ function trackChannelHtml(t) {
   return lines.join("");
 }
 
+// HOW THE AUTHORITY TAKES SUBMISSIONS, STEP BY STEP (server: submissionChannel.ts, 2026-11-29), as its
+// own official pages say it: what was read (each fact with its page and its own words), what the site
+// refused, and what a person must confirm. Found from the source, never a person's verification, and
+// never a door: it changes no channel and sends nothing. Untrusted text: esc() everything; URLs only
+// through httpUrl + linkifyText.
+const SUBMISSION_KIND_WORDS = {
+  portal: "online, in the city's own system",
+  email_then_portal: "email the inbox first; staff then open the record in the online system and send access; the files are uploaded there",
+  email: "by email",
+  counter_mail: "at the counter or by mail",
+};
+function trackSubmissionHtml(t) {
+  const s = t && t.submission;
+  if (!s || typeof s !== "object") return "";
+  const factLine = (label, f) => {
+    if (!f || !f.quote) return "";
+    const src = httpUrl(f.sourceUrl);
+    const where = src ? `<a href="${esc(src)}" target="_blank" rel="noopener">${esc(portalHostname(src) || src)}</a>` : esc(f.sourceUrl || "");
+    return `<li><strong>${esc(label)}:</strong> ${esc(f.value || "")} — read on ${where}${f.fetchedAt ? ` (${esc(String(f.fetchedAt).slice(0, 10))})` : ""}: “${esc(f.quote)}”</li>`;
+  };
+  const items = [];
+  if (s.kind && SUBMISSION_KIND_WORDS[s.kind]) items.push(factLine("How", { ...(s.basis || {}), value: SUBMISSION_KIND_WORDS[s.kind] }));
+  items.push(factLine("Inbox", s.inbox));
+  items.push(factLine("Online system", s.portalHost));
+  items.push(factLine("Account", s.account));
+  for (const r of Array.isArray(s.fileRules) ? s.fileRules : []) items.push(factLine("File rule", { ...r, value: "" }));
+  items.push(factLine("Electrical permit issued by", s.electricalIssuer));
+  if (s.outranked && s.outranked.quote) items.push(factLine("Outranked (a counter / mail address another page lists)", s.outranked));
+  const refused = (Array.isArray(s.unread) ? s.unread : []).filter((u) => u && u.url);
+  for (const u of refused) {
+    const src = httpUrl(u.url);
+    items.push(`<li style="color:var(--warning, #b7791f)"><strong>Site refused automated read:</strong> ${src ? linkifyText(src) : esc(u.url)} — a person must check it</li>`);
+  }
+  const body = items.filter(Boolean).join("");
+  if (!body) return "";
+  const head = s.kind ? "How this authority takes submissions, read from its own pages" : "Keelix could not read how this authority takes submissions";
+  return `<div class="track-submission" data-submission-steps style="margin:0 0 6px;font-size:12px"><strong>${esc(head)}</strong>
+    <ul style="margin:2px 0 0 18px;padding:0">${body}</ul>
+    <div class="muted" style="margin-top:2px">Found from the source, not confirmed by a person. A person confirms where the filing goes before anything is filed; nothing is sent from this.</div></div>`;
+}
+
 // Offices that must see the plans BEFORE this filing (Waltham: fire review, then building) — each
 // step cited. When drawn as a list, the next-action sentence drops its own copy of the same steps.
 function trackPrerequisitesHtml(t) {
@@ -6295,6 +6336,12 @@ function trackSecondStageHtml(t) {
             ? ` <span class="muted" data-second-stage-invite-hidden="${type}">Its link (on ${esc(inv.linkHidden.host)}) is not shown: ${esc(inv.linkHidden.why || "the host is not on file for this agency's permit filing")}. Open it from the email itself.</span>`
             : ""}</p>`
     : `<p class="muted" style="margin:2px 0" data-second-stage-no-invite="${type}">No invite matched in the filings inbox yet.</p>`;
+  // THE AGENCY'S OWN UPLOAD WINDOW (its saved filing rules), counted from the invite: shown in the
+  // reader's own time, red once it has passed. Display only.
+  const due = ss.uploadDue && Number.isFinite(Date.parse(ss.uploadDue.by)) ? ss.uploadDue : null;
+  const dueLine = due
+    ? `<p style="margin:2px 0;${due.overdue ? "color:var(--danger)" : ""}" data-second-stage-due="${type}" data-overdue="${due.overdue ? "1" : "0"}"><strong>${due.overdue ? "Upload window passed" : "Upload due by"}</strong> ${esc(new Date(due.by).toLocaleString())} <span class="muted">(the agency's page: “${esc(due.phrase)}”${http(due.sourceUrl) ? ` — <a href="${esc(due.sourceUrl)}" target="_blank" rel="noopener">its page</a>` : ""})</span>${due.overdue ? ". Upload now and check the application is still open." : ""}</p>`
+    : "";
   const docs = Array.isArray(ss.documents) ? ss.documents : [];
   const docList = docs.length
     ? `<p style="margin:4px 0 0"><strong>Upload these by hand</strong> (the job's required-documents list for this permit):</p>
@@ -6305,6 +6352,7 @@ function trackSecondStageHtml(t) {
   return `<div class="submit-gate-check warning" style="margin:4px 0 6px;font-size:12px" data-second-stage="${type}" data-second-stage-state="${esc(ss.state)}">
     <p style="margin:0 0 2px"><strong>Second stage${ss.system ? `: ${esc(ss.system)}` : ""}</strong>${who}. Application ${esc((ss.application && ss.application.number) || "")} made ${esc(String((ss.application && ss.application.at) || "").slice(0, 10))}. <strong>Not filed yet.</strong></p>
     ${invite}
+    ${dueLine}
     ${docList}
     <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:flex-end;margin:6px 0 2px" data-second-stage-form="${type}">
       <label class="track-field"><span>Confirmation number</span><input data-second-stage-field="confirmationNumber" data-track="${type}" placeholder="as the second system shows it" /></label>
@@ -6580,6 +6628,7 @@ function trackCardHtml(t) {
     ${trackIssuerHtml(t)}
     ${offToolChannelHtml(t)}
     ${trackChannelHtml(t)}
+    ${trackSubmissionHtml(t)}
     ${trackPrerequisitesHtml(t)}
     ${trackFilingRulesHtml(t)}
     ${trackEssStepHtml(t)}
@@ -8814,6 +8863,7 @@ function correctionReviewBodyHtml(item) {
 // empty model box above a separate amps box. Every card now asks one thing the person can answer
 // in place, and says in one line who acts and what happens after saving:
 const REVIEW_NEXT_LINE = {
+  planQuestion: "You answer it for this job from the plans. The portal run files your answer; staging waits until it is answered.",
   typed: "You enter it. Saving updates the project and re-runs QC.",
   question: "You answer it for this job. The next portal run fills in your answer. Dismissing it only clears this card: the portal still asks it on the next run.",
   // A question the job answered since the run asked it (a project save): nothing to choose.
@@ -8983,16 +9033,20 @@ function reviewCardHtml(itemIn, ctxIn) {
   const noteQuestion = pending && !itemIn.portalQuestion && ctx.noteQuestions ? ctx.noteQuestions[String(itemIn.id)] : null;
   const item = noteQuestion ? { ...itemIn, portalQuestion: noteQuestion } : itemIn;
   const isQuestion = !!(item.portalQuestion && item.portalQuestion.key);
+  // A PLAN QUESTION (#661): the job's plans did not settle a yes/no the portal asks. The card shows what
+  // the look-up found and takes one click; the answer is the named person's, kept for this job only.
+  const isPlanQuestion = !isQuestion && item.issueType === "Plan question";
   const answeredOnFile = isQuestion && pending && !!(ctx.answeredQuestions && ctx.answeredQuestions[String(item.id)]);
   // A WITHHELD READING'S OWN CARD (#413): advisory (it never holds a gate), but unlike a notice it has
   // an answer, and the box already holds it: the value the parser read and did not save.
   // (The type's name is the backend's parseReview.PARSE_WITHHELD_ISSUE_TYPE; it is also in the advisory list above.)
-  const isWithheld = !isQuestion && item.issueType === "Read but not saved";
-  const isAdvisory = !isQuestion && !isWithheld && ADVISORY_REVIEW_ISSUE_TYPES.includes(item.issueType || "");
-  const isInverter = !isQuestion && !isAdvisory && !isWithheld && item.fieldName === "inverterOutput";
+  const isWithheld = !isQuestion && !isPlanQuestion && item.issueType === "Read but not saved";
+  const isAdvisory = !isQuestion && !isPlanQuestion && !isWithheld && ADVISORY_REVIEW_ISSUE_TYPES.includes(item.issueType || "");
+  const isInverter = !isQuestion && !isPlanQuestion && !isAdvisory && !isWithheld && item.fieldName === "inverterOutput";
   const isCorrection = item.fieldName === "correction";
   const isWarning = REVIEW_WARNING_FIELDS.has(item.fieldName);
   const label = isQuestion ? "Portal question for this job"
+    : isPlanQuestion ? `Plan question: ${item.notes || camelToTitle(item.fieldName)}`
     : isWithheld ? `${(REVIEW_FIELD_LABELS[item.fieldName] || [])[0] || camelToTitle(item.fieldName) || "A value"}: read, not saved`
       : isAdvisory ? (REVIEW_ADVISORY_TITLES[item.issueType] || reviewLabel(item))
         : isInverter ? "Inverter output current (A)" : reviewLabel(item);
@@ -9004,6 +9058,14 @@ function reviewCardHtml(itemIn, ctxIn) {
   let body = "";
   if (isQuestion) {
     body = portalQuestionBodyHtml(item, ctx) + next(answeredOnFile ? "questionAnswered" : "question");
+  } else if (isPlanQuestion) {
+    body = `
+      <p style="margin:0 0 4px">${esc(item.sourceExcerpt || "The job's plans do not settle this question.")}</p>
+      ${pending ? `<div class="actions">
+          <button class="primary" data-plan-answer="${esc(item.fieldName)}" data-answer="Yes"><i data-lucide="check"></i><span>Yes</span></button>
+          <button class="primary" data-plan-answer="${esc(item.fieldName)}" data-answer="No"><i data-lucide="x"></i><span>No</span></button>
+        </div>` : ""}
+      ${next("planQuestion")}`;
   } else if (isAdvisory) {
     // THE FINDING, NOT THE ENGINEERING NOTE: a run triage item shows its one-line title; its root
     // cause and suggested fix live in the run's triage note (project notes), never in a box here.
@@ -9173,6 +9235,9 @@ function renderReview() {
       if (input) input.focus();
     });
   });
+  $("reviewItems").querySelectorAll("button[data-plan-answer]").forEach((button) => {
+    button.addEventListener("click", () => savePlanQuestionAnswer(button.dataset.planAnswer, button.dataset.answer, button));
+  });
   $("reviewItems").querySelectorAll("button[data-portal-answer]").forEach((button) => {
     button.addEventListener("click", () => savePortalQuestionAnswer(button.dataset.portalAnswer, button.dataset.portalKey, button));
   });
@@ -9186,6 +9251,32 @@ function renderReview() {
       } catch (err) { showMessage(err.message, "error"); button.disabled = false; }
     });
   });
+}
+
+// A PLAN QUESTION'S ONE-CLICK ANSWER (#661): Yes or No for this job, recorded under the named person
+// (signed in: the account; sign-in off: the name typed once and remembered on this browser).
+async function savePlanQuestionAnswer(key, answer, button) {
+  const auth = await authForDecision();
+  let decidedBy = "";
+  if (!(auth && auth.enabled)) {
+    let last = "";
+    try { last = localStorage.getItem("feeConfirmName") || ""; } catch { last = ""; }
+    decidedBy = last || String(window.prompt("Your name (recorded as the person who answered):", "") || "").trim();
+    if (!decidedBy) { showMessage("Enter your name: a plan question is answered by a named person.", "warning"); return; }
+    try { localStorage.setItem("feeConfirmName", decidedBy); } catch { /* per-viewer convenience only */ }
+  }
+  if (button) button.disabled = true;
+  try {
+    await api(`/api/projects/${state.selectedProjectId}/plan-answers`, {
+      method: "POST",
+      body: JSON.stringify({ key, answer, ...(decidedBy ? { decidedBy } : {}) }),
+    });
+    await selectProject(state.selectedProjectId);
+    showMessage(`Saved: ${answer}. The next stage files it.`);
+  } catch (err) {
+    showMessage(err.message, "error");
+    if (button) button.disabled = false;
+  }
 }
 
 // The answer a portal-question card holds right now: its checked radio, or its select's value.

@@ -75,7 +75,7 @@ ok("meter: provenance routes the reading; one compare predicate; verbatim plan-t
 // 3. RESOLUTION — resolve deterministically before flagging, never by inventing.
 // ---------------------------------------------------------------------------
 const planTextSF = `PV 0.0 COVER  JANE SAMPLE RESIDENCE  100 EXAMPLE RD  INTERCONNECTION METHOD: LOAD BREAKER
-SHUTDOWN - NO   MID CLAMPS 16   Distributed Load 2.58 Per SqFt
+RAPID SHUTDOWN - NO   MID CLAMPS 16   Distributed Load 2.58 Per SqFt
 E 1.2 NOTES  RAPID SHUTDOWN PER NEC 690.12  LABELS PER 690.56`;
 const field = (value: unknown, source: string, excerpt: string, confidence = 0.55, sheet = "") => ({ value, confidence, evidence: { source, sheet, excerpt } });
 const textPass = (fields: Record<string, unknown>, low: string[], extra: Record<string, unknown> = {}) => ({ kind: "text", label: "text", docsGiven: ["plan_set", "structural_letter"], response: { fields, lowConfidenceFields: low, notes: "", ...extra } });
@@ -192,8 +192,18 @@ const visionPass = (fields: Record<string, unknown>) => ({ kind: "vision", label
   // RSD: labels alone, no "SHUTDOWN - NO" → no conflict
   assert.equal(PR.rsdConflict("E 1.2 NOTES RAPID SHUTDOWN PER NEC 690.12"), null);
   assert.equal(PR.rsdConflict("SHUTDOWN - NO"), null);
+  // #515 MUST-EXCLUDE: the installer's site-survey box beside a microinverter one-line and RSD labels
+  const surveyBox = "SITE PLAN NOTE : ATTIC RUN - YES  ATTIC FAN - NO  SHUTDOWN - NO  MID CLAMPS 16\nE 1.1 (10) MICRO-INVERTERS, ONE PER MODULE\nE 1.2 NOTES RAPID SHUTDOWN PER NEC 690.12  LABELS PER 690.56";
+  assert.equal(PR.rsdConflict(surveyBox), null, "a bare SHUTDOWN - NO beside ATTIC RUN is not a rapid-shutdown denial");
+  const surveyItems = PR.resolveReviewItems({ attached: ["plan_set"], planText: surveyBox, passes: [textPass({}, [], { conflicts: [{ field: "electricalCalcText", readings: [{ value: "SHUTDOWN - NO", source: "plan_set", excerpt: "ATTIC FAN - NO  SHUTDOWN - NO" }, { value: "rapid shutdown labels shown", source: "plan_set", excerpt: "RAPID SHUTDOWN 690.12" }] }] })] });
+  assert.equal(surveyItems.conflicts.length, 0, "the model's conflict built on the survey box's SHUTDOWN - NO is dropped too");
+  // #515 MUST-PASS: "RAPID SHUTDOWN: NONE" on a string-inverter set against the 690.12 labels raises it
+  const denied = PR.rsdConflict("E 1.1 (1) STRING INVERTER 7.6KW  RAPID SHUTDOWN: NONE\nE 1.2 LABELS: PV SYSTEM EQUIPPED WITH RAPID SHUTDOWN PER NEC 690.12");
+  assert.ok(denied && /RAPID SHUTDOWN: NONE/.test(denied.readings[0].excerpt) && /690\.12/.test(denied.readings[1].excerpt), JSON.stringify(denied));
+  assert.ok(PR.rsdConflict("RSD - N/A\nRAPID SHUTDOWN PER 690.12"), "RSD - N/A is a denial");
+  assert.equal(PR.rsdConflict("RAPID SHUTDOWN INITIATOR - NO. 1 AT MAIN SERVICE"), null, "NO. 1 is a number sign");
   // RSD reported by the model under another field name is not listed twice
-  const rsdOnce = PR.resolveReviewItems({ attached: ["plan_set"], planText: planTextSF, passes: [textPass({}, [], { conflicts: [{ field: "electricalCalcText", readings: [{ value: "SHUTDOWN - NO", source: "plan_set", excerpt: "SHUTDOWN - NO" }, { value: "rapid shutdown labels shown", source: "plan_set", excerpt: "RAPID SHUTDOWN 690.12" }] }] })] });
+  const rsdOnce = PR.resolveReviewItems({ attached: ["plan_set"], planText: planTextSF, passes: [textPass({}, [], { conflicts: [{ field: "electricalCalcText", readings: [{ value: "RAPID SHUTDOWN - NO", source: "plan_set", excerpt: "RAPID SHUTDOWN - NO" }, { value: "rapid shutdown labels shown", source: "plan_set", excerpt: "RAPID SHUTDOWN 690.12" }] }] })] });
   assert.equal(rsdOnce.conflicts.length, 1, "one RSD conflict, not the model's plus the page's");
   // a whole-feet height resolves its 0 inches even when the model calls it inferred
   const inches = PR.resolveReviewItems({ attached: ["plan_set", "structural_letter"], planText: planTextSF, passes: [textPass({ buildingHeightInches: field(0, "structural_letter", "Roof Height 25 ft", 0.5) }, ["buildingHeightInches"], { uncertainties: [{ field: "buildingHeightInches", kind: "inferred", reason: "height given only in whole feet" }] })] });

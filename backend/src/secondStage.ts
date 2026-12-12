@@ -50,6 +50,7 @@ import { permitProcessFor, projectForTrack } from "./permitProcess";
 import { hostFitsTrackAndEntity, portalHostOf, recipeDisciplineForTrack } from "./portalChannel";
 import { portalEntityEvidence } from "./portalRecipes";
 import { sniffFileKind } from "./fileTypes";
+import { uploadDueFrom, uploadWindowFrom } from "./uploadWindow";
 import { DOCS_DIR } from "./projectDocuments";
 
 type Row = Record<string, unknown>;
@@ -552,6 +553,10 @@ export interface SecondStageView {
   sentence: string;
   application?: { number: string; at: string; by: string; via: string };
   invite?: { subject: string; from: string; receivedAt: string; link?: string; linkHidden?: { host: string; why: string } };
+  /** THE UPLOAD WINDOW the agency's own page states (its saved filing rules, uploadWindow.ts), counted
+   *  from the invite's arrival: when the upload is due, and whether that time has passed. Absent when no
+   *  saved rule states a window or no invite is on file. Display only. */
+  uploadDue?: { by: string; overdue: boolean; phrase: string; sourceUrl: string; quote: string };
   uploaded?: { at: string; by: string; confirmationNumber: string; screenshotUrl?: string };
   screenshotUrl?: string;
 }
@@ -615,16 +620,29 @@ export function secondStageView(db: AppDb, project: ProjectRecord, track: Submit
   }
   const tail = ` Automation does not open the invite or upload anything; mark the upload done here with the confirmation number or a screenshot.`;
   if (!invite) {
+    const ww = (() => { try { return uploadWindowFrom(permitProcessFor(view)?.filingRules); } catch { return null; } })();
+    const waitWindow = ww ? ` (the agency's page says ${ww.phrase} of the invite)` : "";
     return {
       ...base, state: "waiting_invite", pending: true, statusLabel: "Application made — waiting for the plan-upload invite", application,
       ...(shot ? { screenshotUrl: shot } : {}),
-      sentence: `Application ${row.firstStageNumber} is made${row.firstStageVia === "paid" ? " and its fee paid" : ""} (${day(row.firstStageAt)}). Waiting for ${agency || "the agency"}'s plan-upload invite${base.trigger ? ` (${base.trigger})` : ""}. NOT filed yet. When it arrives (it may reach another inbox), upload the plans in ${system} by hand.${tail}`,
+      sentence: `Application ${row.firstStageNumber} is made${row.firstStageVia === "paid" ? " and its fee paid" : ""} (${day(row.firstStageAt)}). Waiting for ${agency || "the agency"}'s plan-upload invite${base.trigger ? ` (${base.trigger})` : ""}. NOT filed yet. When it arrives (it may reach another inbox), upload the plans in ${system} by hand${waitWindow}.${tail}`,
     };
   }
+  // THE AGENCY'S OWN UPLOAD WINDOW (its saved filing rules), counted from the invite's arrival.
+  const due = invite.receivedAt ? (() => { try { return uploadDueFrom(permitProcessFor(view)?.filingRules, invite.receivedAt!); } catch { return null; } })() : null;
+  const uploadDue = due ? { by: due.by, overdue: Date.parse(due.by) < Date.now(), phrase: due.window.phrase, sourceUrl: due.window.sourceUrl, quote: due.window.quote } : undefined;
+  // The clock time is left to the card, which shows it in the reader's own time (never a bare UTC here).
+  const dueWords = uploadDue
+    ? uploadDue.overdue
+      ? ` The agency's page says to upload ${uploadDue.phrase}: that window has passed (the job card shows when, in your own time). Upload now and check with ${agency || "the agency"} that the application is still open.`
+      : ` The agency's page says to upload ${uploadDue.phrase}: the job card shows the due time in your own time.`
+    : "";
   return {
-    ...base, state: "upload", pending: true, statusLabel: "Invite received — upload the plans by hand", application, invite,
+    ...base, state: "upload", pending: true,
+    statusLabel: uploadDue?.overdue ? "Upload window passed — upload the plans now" : "Invite received — upload the plans by hand",
+    application, invite, ...(uploadDue ? { uploadDue } : {}),
     ...(shot ? { screenshotUrl: shot } : {}),
-    sentence: `The plan-upload invite arrived ${day(invite.receivedAt)}. Upload the plans in ${system} by hand (the documents listed below). NOT filed yet.${tail}`,
+    sentence: `The plan-upload invite arrived ${day(invite.receivedAt)}. Upload the plans in ${system} by hand (the documents listed below). NOT filed yet.${dueWords}${tail}`,
   };
 }
 

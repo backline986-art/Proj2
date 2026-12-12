@@ -11,7 +11,7 @@ import { knowledgeNameMatchScore } from "../../../backend/src/knowledgeBase";
 import { BasePortalAdapter, HUMAN_REVIEW_MESSAGE, type PortalContext, type PortalStepResult } from "../adapter";
 import { openPortal } from "../browser";
 import { selectWithFallback, readClosedComboboxOptions } from "../comboboxFill";
-import { fillTypeahead, locationResultRefusal, readLocationResultBoxes, typeaheadBoxReason, typeaheadFailureLine, typeaheadHeldValue, type LocationResultBox } from "../typeaheadFill";
+import { fillTypeahead, locationResultRefusal, pairedSelectRefusal, readLocationResultBoxes, readPairedSelects, typeaheadBoxReason, typeaheadFailureLine, typeaheadHeldMatches, typeaheadHeldValue, type LocationResultBox, type PairedSelectTouch, type TypeaheadOutcome } from "../typeaheadFill";
 import { usStateCode } from "../../../backend/src/usState";
 import { typeaheadMatchMode, type TypeaheadSite } from "../typeaheadMatch";
 import { withoutLearnDataInSelectors, type LearnIdentity } from "../learnDataInSelectors";
@@ -25,6 +25,7 @@ import type { LoginStatus, LoginDetail } from "./loginFlow";
 import { enterApplicationFlow, isExcludedEntryLabel, normalizeEntryLabel, chooseApplicationType, markSiteChrome, scanChoiceTiles } from "./applicationEntry";
 import { explainProgramChoice, explainRecordTypeChoice, jobClassOf, namesJobClassAndDiscipline, offeredLabels, programClassFit, programSelector, scanProgramGroups, type ProgramGroup, type ProgramJob, type RecordTypeChoice } from "./applicationProgram";
 import { planHiddenReveal, planLabelProxy } from "./revealHidden";
+import { optionNamedBy, otherProcessSentence, storedTypePickRefused, typeChoiceGroupsOf, typeChoicePickRefusal, typeChoiceStops, typeChoiceTrackOf, typeChoiceTracksName, typeChoiceTracksOf, typeNotOfferedMessage, typeNotOfferedReason, typeQuestionOf, typeQuestionOfLink, type TypeChoiceGroup } from "./typeChoice";
 import { describeTaggedToggle, GROUP_TOGGLE_CSS, recordTypeGroupNote, recordTypeOfCatalogButton, tagToggleByText, toggleSelectorCandidates, type GroupToggleInfo } from "./recordTypeGroup";
 import { looksLikeConsentWall, planConsentDismissal } from "./consentBanner";
 import { chooseRow, scanRowChoices, markAddressRow, type AddressRowPick } from "./rowChooser";
@@ -86,7 +87,7 @@ import type { InfoPageCandidateCapture, InfoPageIncident, InfoPageNextInformatio
 import { hostOfUrl, sameCredentialScope } from "../siteOf";
 import { attachmentTypeFor, isDocumentTypeList, isPlanSetDocType } from "./attachmentTypes";
 import {
-  contactFieldKind, contactKeyFor, contactKeyForRole, contactKeyRole, contactRoleOfStep, contactSectionRole, isContactOpener, planContactSections,
+  contactFieldKind, contactKeyFor, contactKeyForRole, contactKeyRole, contactRoleOfStep, contactSectionRole, isCityStateZipLabel, isContactOpener, planContactSections,
   type ContactFieldKind, type ContactRole, type ContactTrack,
 } from "../../../shared/src/contactRoles";
 import { portalSaysNotServed, readNotServed, type NotServedBasis } from "../../../shared/src/portalNotServed";
@@ -2668,6 +2669,8 @@ interface AppliedFill {
    *  meterNumber): the read-back then checks the box is non-empty and re-types it by the same
    *  name. The value itself is never held here. */
   secretBinding?: string;
+  /** #385 — a picked type-ahead: its rule and the suggestion picked, for typeaheadHeldMatches. */
+  typeahead?: { mode: "site" | "address" | "exact" | "company"; site: TypeaheadSite; picked: string };
 }
 
 /** What the required-field sweep (collectUnfilledRequired) never counts as a blank: secret boxes the
@@ -3218,6 +3221,12 @@ export class AutoLearnAdapter extends BasePortalAdapter {
    *  find nothing, or the widget's hidden <select>, once the widget holds the pick (it drops the
    *  placeholder the box was located by). */
   private typeaheadPickBoxes = new WeakMap<RecipeStep, unknown>();
+  /** #385 — a picked type-ahead step's rule (mode, site) and the suggestion picked, for the read-back's
+   *  one predicate (fieldHoldsValue → typeaheadHeldMatches). Memory only. */
+  private typeaheadPickFacts = new WeakMap<RecipeStep, { mode: "site" | "address" | "exact" | "company"; site: TypeaheadSite; picked: string }>();
+  /** #385 — every select-replacement box's hidden <select> a type-ahead fill touched (by key), with the
+   *  record it accepted ("" for a rejected fill): asked before the page is left (typeaheadPairedSelectResult). */
+  private pairedSelectGuards = new Map<string, PairedSelectTouch & { label: string }>();
   /** Lines for the person at review that come from the PAGE, not the run (#302: PSE's red
    *  "file as a modification on the original record" notice). */
   private pageReviewNotes: string[] = [];
@@ -3239,6 +3248,11 @@ export class AutoLearnAdapter extends BasePortalAdapter {
    *  kind, radio group and section) is refused. Re-read on every iteration the page is planned, so
    *  a re-plan of the same page keeps the guard; null when the page does not offer it. */
   private verifiedRecordTypeOnPage: { label: string; fieldType: ExtractedField["fieldType"]; group?: string; section?: string } | null = null;
+  /** #373: the TYPE CHOICES on the page the planner is about to be asked about (typeChoice.ts): each
+   *  question that asks which kind of application this is, the controls that answer it and the
+   *  options the record-type matcher names for this job's track. Read by the fill door, which takes
+   *  only a matched option of a choice. Reset on every page. */
+  private typeChoicesOnPage: Array<TypeChoiceGroup & { controls: ExtractedField[] }> = [];
   /** #166: the verified record type was ticked (and recorded) once this run. */
   private verifiedRecordTypeTicked = false;
   /** The verified pick was a catalog BUTTON (a navigation): the walk re-reads the page next. */
@@ -7761,6 +7775,87 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       && String(field.section ?? "") === String(on.section ?? "");
   }
 
+  /** The tracks this run's type choices are held to (typeChoice.typeChoiceTracksOf): the discipline's
+   *  own, or with no discipline every track, as the replay does (#373 review: many small cities permit
+   *  PV as an electrical permit). */
+  private typeChoiceTracks(): ReturnType<typeof typeChoiceTracksOf> {
+    return typeChoiceTracksOf(this.permitDiscipline);
+  }
+
+  /** #373: read the page's type choices (typeChoice.typeChoiceGroupsOf) for the fill door, and return
+   *  the stop when one of them offers no option the matcher names for this track. A choice that holds
+   *  the person-verified record type this page offers is that pass's, never this one's. */
+  private async typeChoicePass(fields: ExtractedField[], bodyText: string, pageCount: number): Promise<{ message: string } | null> {
+    this.typeChoicesOnPage = [];
+    const tracks = this.typeChoiceTracks();
+    const track = typeChoiceTracksName(tracks);
+    const groups = typeChoiceGroupsOf(fields, tracks, { ownNames: this.contactIdentity.ownNames });
+    const on = this.verifiedRecordTypeOnPage;
+    for (const g of groups) {
+      const controls = g.members.map((i) => fields[i]);
+      if (on && controls.some((f) => sameRecordType(f.label || "", on.label) || this.sameRecordTypeList(f, on))) continue;
+      this.typeChoicesOnPage.push({ ...g, controls });
+    }
+    for (const g of this.typeChoicesOnPage) {
+      this.debug?.event({ type: "type_choice_read", page: pageCount, track, question: g.question.slice(0, 100), kind: g.kind, options: g.options.slice(0, 12).map((o) => o.slice(0, 60)), matched: g.matched.slice(0, 6), differentKinds: g.differentKinds });
+    }
+    // Two or more options, another kind of work among them, and none of them this job's: the portal
+    // does not offer it here (typeChoice.typeChoiceStops). One option is not a choice of type; a match
+    // (or several: roof vs ground mount) is the planner's, through the fill door; a list naming no
+    // other kind of work (Residential/Commercial, Level 1/2/3, New/Revision) is the planner's too.
+    const unmatched = this.typeChoicesOnPage.find((g) => typeChoiceStops(g));
+    if (!unmatched) return null;
+    // The page's own words, read whole (lines kept) only now: the loop's body text is one collapsed
+    // line cut to a status snippet, and the sentence that says where this application goes is often
+    // below the list. Redacted like any capture (digit runs, email addresses); the snippet when the
+    // read fails.
+    const fullText = await this.page?.locator("body").innerText({ timeout: 3000 }).catch(() => "") ?? "";
+    const readable = fullText ? redactCaptureText(this.scrubSecrets(String(fullText)), 20_000) : bodyText;
+    const elsewhere = otherProcessSentence(readable, [unmatched.question, ...unmatched.options]);
+    this.debug?.event({ type: "type_choice_not_offered", page: pageCount, track, reason: typeNotOfferedReason(tracks), question: unmatched.question.slice(0, 100), options: unmatched.options.slice(0, 12).map((o) => o.slice(0, 60)), elsewhere: elsewhere.slice(0, 240) });
+    return { message: typeNotOfferedMessage({ track: tracks, question: unmatched.question, options: unmatched.options, elsewhere, page: pageCount }) };
+  }
+
+  /** #373: the fill door's answer for a pick on a type choice. "" = not a type choice, or a matched
+   *  option; otherwise why the pick is refused. Only a list of DIFFERENT applications (an option
+   *  naming another kind of work) holds its picks to the matched options. A control met without its
+   *  page reading (revealed later, a rescan) is refused only when its option itself names another
+   *  kind of work (typeChoice.typeChoicePickRefusal). */
+  private typeChoiceRefusal(field: ExtractedField, option: string): string {
+    const tracks = this.typeChoiceTracks();
+    const track = typeChoiceTracksName(tracks);
+    const own = (f: ExtractedField): boolean => f === field
+      || (f.fieldType === field.fieldType && String(f.label ?? "") === String(field.label ?? "") && String(f.group ?? "") === String(field.group ?? ""));
+    const g = this.typeChoicesOnPage.find((x) => x.controls.some(own));
+    const opt = String(option ?? "").replace(/\s+/g, " ").trim();
+    // A select read with no options (a lazy list) is judged on the value alone, below.
+    if (g && !(g.kind === "select" && !g.options.length)) {
+      // A select's value is what the planner wrote: the option it names (exact, else the one that
+      // contains it). A value naming none of the options, or several, is not a match.
+      const named = field.fieldType === "select" ? optionNamedBy(g.options, opt) : opt;
+      return !typeChoicePickRefusal(g, named, tracks) ? "" : `"${opt.slice(0, 60)}" is not this job's application (${track} track) (the choice "${g.question.slice(0, 80)}" offers ${g.matched.length ? g.matched.map((m) => `"${m.slice(0, 60)}"`).join(" | ") : "none"} for this job)`;
+    }
+    const q = typeQuestionOf(field);
+    if (!q) return "";
+    return !typeChoicePickRefusal(null, opt, tracks, { ownNames: this.contactIdentity.ownNames }) ? "" : `"${opt.slice(0, 60)}" is not this job's application (${track} track) (asked "${q.slice(0, 80)}")`;
+  }
+
+  /** #373: the navigate door's answer for a link or button offered under a type question ("Which type
+   *  of permit?" over a list of links): "" unless it names another kind of work and no track of this
+   *  run matches it (typeChoice.storedTypePickRefused). A catalog button ("Apply Re-Roof") is judged
+   *  by the type behind its verb. */
+  private typeChoiceNavRefusal(field: ExtractedField): string {
+    if (field.tile) return "";
+    const q = typeQuestionOfLink(field);
+    if (!q) return "";
+    const label = String(field.label ?? "").replace(/\s+/g, " ").trim();
+    const option = recordTypeOfCatalogButton(label) ?? label;
+    const tracks = this.typeChoiceTracks();
+    const track = typeChoiceTracksName(tracks);
+    return !storedTypePickRefused(option, tracks, { ownNames: this.contactIdentity.ownNames }) ? ""
+      : `"${option.slice(0, 60)}" is offered under "${q.slice(0, 80)}" and is not this job's application (${track} track)`;
+  }
+
   /**
    * #166 — THE PERSON-VERIFIED RECORD TYPE IS THE PICK, BEFORE THE PLANNER IS ASKED.
    *
@@ -9134,9 +9229,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         // signature pass typed the signer on a page never read, and the run said "filled 1 page(s)".
         let typeChosen = false;
         if (!applicationStarted && this.page) {
-          const track = /elec/i.test(this.permitDiscipline) ? "electrical"
-            : /struct|build/i.test(this.permitDiscipline) ? "structural"
-            : "solar";
+          const track = typeChoiceTrackOf(this.permitDiscipline);
           const picked = await chooseApplicationType(this.page, track, { ownNames: this.contactIdentity.ownNames }).catch(() => null);
           if (picked && picked.ok && this.typeLabelsChosen.has(normalizeEntryLabel(picked.choice.label))) {
             // The type was chosen this run already; the page it opened carries the same label (a
@@ -9385,6 +9478,20 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           this.debug?.event({ type: "record_type_pick_navigated", page: pageCount });
           await this.waitForDynamicFieldsSettle().catch(() => null);
           continue;
+        }
+      }
+      // #373 — A TYPE CHOICE THAT OFFERS NOTHING FOR THIS JOB IS A STOP, BEFORE THE PLANNER.
+      // "What type of application do you need today?" over re-roof, re-siding, sewer and tank, and no
+      // solar, PV, building or electrical option: the planner ticked "Re-Roof RESIDENTIAL" and pressed
+      // Next. Whatever the list is drawn as (checkbox group, radio group, select), a choice whose
+      // options the record-type matcher does not name for this track stops here, named, with the
+      // options offered and the page's own pointer elsewhere. Nothing is ticked, Next is not pressed,
+      // and no type step is recorded. A choice the person-verified record type settled (#166) is
+      // that pass's. A choice with a match goes to the planner, and the fill door takes only a match.
+      {
+        const stop = await this.typeChoicePass(fields, bodyText, pageCount);
+        if (stop) {
+          return { ...fail(steps, this.portalName, stop.message, null, pageCount, portalNotices), stopReason: "type_not_offered" };
         }
       }
       // THE PAGE MUST STILL BE THE ONE READ (#410). A pass above can leave another page on screen
@@ -10183,6 +10290,14 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           this.debug?.event({ type: "navigate_tile_rejected", page: pageCount, label: (navField.label || "").slice(0, 60) });
           pendingHint = `"${(navField.label || "").slice(0, 40)}" is a choice tile (a permit type) and is never clicked by the planner. ` +
             `If this page has another way forward — a link or button that starts or continues the application — use that; otherwise return no navigation.`;
+        } else if (navField && this.typeChoiceNavRefusal(navField)) {
+          // #373: A TYPE OFFERED AS A LINK IS TAKEN ONLY WHEN IT MATCHES. The chooser enters a matching
+          // type by its vocabulary before the planner is asked; a link under "Which type of permit?"
+          // that the matcher does not name for this track is the nearest option, never the answer.
+          const why = this.typeChoiceNavRefusal(navField);
+          this.debug?.event({ type: "type_choice_nav_refused", page: pageCount, label: (navField.label || "").slice(0, 60), why });
+          pendingHint = `${why}: a permit type is never chosen as the nearest option. ` +
+            `If this page has another way forward that is not a choice of application type, use that; otherwise return no navigation.`;
         } else if (navField && (isDashboard ? this.isOffLimitsDashboardTarget(navField) : this.isOffLimitsButton(navField))) {
           // The planner picked a control that reaches into the operator's existing records
           // (or, on a dashboard, anything that isn't starting a new application). Refuse and
@@ -10637,6 +10752,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             required: !!field.required,
             group: field.group,
             secretBinding: this.typedSecretBinding(step),
+            ...(this.typeaheadPickFacts.has(step) ? { typeahead: this.typeaheadPickFacts.get(step) } : {}),
           });
         }
       }
@@ -11264,6 +11380,15 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       //        this job's address: the walk ends here, named — the forward control is never clicked.
       {
         const stopped = await this.typeaheadLocationResult(steps, pageCount, portalNotices, fillVerifyMisses, pageTrace);
+        if (stopped) return stopped;
+      }
+      // d4b-paired) THE HIDDEN SELECTS THE PAGE IS LEFT WITH (#385). A select-replacement box posts its
+      //         hidden <select>: holding anything but nothing or the record the walk accepted (a pick
+      //         the fill rejected, a swap after the blur), the walk ends here, named. And a type-ahead
+      //         the read-back's re-pick could not keep on a required box ends the page the same way.
+      {
+        const stopped = this.typeaheadNoMatchResult(steps, pageCount, portalNotices, fillVerifyMisses, pageTrace)
+          ?? await this.typeaheadPairedSelectResult(steps, pageCount, portalNotices, fillVerifyMisses, pageTrace);
         if (stopped) return stopped;
       }
 
@@ -13354,9 +13479,11 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       if (refusal) this.debug?.event({ type: "enter_submit_refused", via: "typeahead", label: label.slice(0, 60), reason: refusal.slice(0, 160) });
       return refusal;
     };
-    const out = loc
+    const out: TypeaheadOutcome = loc
       ? await fillTypeahead(this.page, loc, { value: v, mode, site, enterGate, parcels: this.typeaheadParcels })
       : { outcome: "unusable" as const, why: "the box could not be located" };
+    // #385: the hidden select a select-replacement box posts is asked again before the page is left.
+    if (out.pairedSelect) this.notePairedSelect(out.pairedSelect, label);
     // Outcome and counts only — never the address or the suggestions themselves.
     this.debug?.event({ type: "typeahead_fill", label: label.slice(0, 60), mode, outcome: out.outcome, ...("offered" in out ? { offered: out.offered.length } : {}), ...(out.outcome === "picked" && out.via ? { via: out.via } : {}) });
     if (out.outcome !== "picked") {
@@ -13366,8 +13493,18 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       // #139 — NO MATCH, AFTER THE WHOLE ADDRESS AND ITS CORE. The job's own address (or any box the
       // page requires) is never left to the advance: the portal's own manual-entry door, once, or a
       // NAMED stop on this page — never the same search again, never the page_repeat_stop guard.
+      // #385 — A PICK A SELECT-REPLACEMENT BOX DID NOT KEEP is the same stop on such a box: "not held"
+      // was a soft miss the walk advanced past, and the page's Next posted whatever the widget kept in
+      // its hidden select (a neighbour's record, or free text). No manual-entry door for it: the list
+      // DID offer the job's address. A PLAIN box keeps today's soft miss (a widget whose box reads
+      // empty by design walks on — widgetCorpus react-select); a plain widget that keeps hidden state
+      // after a reject is NOT covered by this (follow-up issue filed from #385).
+      if (out.outcome === "not_held" && out.pairedSelect) {
+        const required = !!field.required || /\*/.test(String(field.label ?? "")) || out.pairedSelect?.required === true;
+        if ((mode === "site" || required) && !this.typeaheadNoMatchStop) this.typeaheadNoMatchStop = { line, label };
+      }
       if (out.outcome === "no_suggestions" || out.outcome === "no_match") {
-        const required = !!field.required || /\*/.test(String(field.label ?? ""));
+        const required = !!field.required || /\*/.test(String(field.label ?? "")) || out.pairedSelect?.required === true;
         if (mode === "site" || required) {
           const door = mode === "site" && loc ? await this.tryManualEntryDoor(field, label, loc) : null;
           if (door?.ok) {
@@ -13406,6 +13543,8 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     // and picks ITS job's suggestion by the same rule. The job's own address typed unbound is
     // rebound to `street` (correctTruncatedAddressFill's reason: never this project's literal).
     if (out.box) this.typeaheadPickBoxes.set(step, out.box);
+    // #385: what the read-back judges the box by (typeaheadHeldMatches) — this fill's rule and its pick.
+    this.typeaheadPickFacts.set(step, { mode, site, picked: out.picked });
     const bindable = (k: string): boolean => !this.bindableFields.size || this.bindableFields.has(k);
     if (fillReq.field && bindable(fillReq.field)) step.field = fillReq.field;
     else if (mode === "site" && bindable("street")) step.field = "street";
@@ -13444,6 +13583,35 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     return {
       ...fail(steps, this.portalName, `Stopped for a person on page ${pageCount}: 📍 Not selected — "${g.label}": ${refusal}. Select the location by hand (or correct the project's address) and run again; the steps before this page were recorded.`, null, pageCount, portalNotices),
       stopReason: "typeahead_location_unselected",
+      typeaheadMisses: [...this.typeaheadMisses],
+      requiredFieldMisses: misses,
+      pageTrace: pageTrace.slice(0, 40),
+    };
+  }
+
+  /** #385 — remember (or replace) the hidden select a type-ahead fill touched, for the page's exit. */
+  private notePairedSelect(touch: PairedSelectTouch, label: string): void {
+    this.pairedSelectGuards.set(`${touch.how}\u0000${touch.key}`, { ...touch, label });
+  }
+
+  /** #385 — THE PAIRED SELECTS, BEFORE THE PAGE IS LEFT. Every select-replacement box's hidden select a
+   *  type-ahead fill touched, read now: holding nothing or exactly the record the walk accepted passes
+   *  (typeaheadFill.pairedSelectRefusal); anything else ends the walk NAMED — the forward control is
+   *  never clicked on a record the walk did not accept. null when there is nothing to ask. */
+  private async typeaheadPairedSelectResult(steps: RecipeStep[], pageCount: number, portalNotices: string[], fillVerifyMisses: string[], pageTrace: string[]): Promise<LearnResult | null> {
+    if (!this.pairedSelectGuards.size) return null;
+    const guards = [...this.pairedSelectGuards.values()];
+    this.pairedSelectGuards.clear();
+    const read = await readPairedSelects(this.page, guards);
+    const refusal = pairedSelectRefusal(read.map((r, i) => ({ ...r, label: guards[i].label })));
+    if (!refusal) return null;
+    const bad = read.find((r) => r.found && r.value && r.value !== r.accepted);
+    const label = bad ? guards[read.indexOf(bad)].label : guards[0].label;
+    this.debug?.event({ type: "typeahead_paired_select_refused", page: pageCount, label: label.slice(0, 60) });
+    const misses = fillVerifyMisses.includes(label) ? [...fillVerifyMisses] : [...fillVerifyMisses, label];
+    return {
+      ...fail(steps, this.portalName, `Stopped for a person on page ${pageCount}: 📍 Not selected — ${refusal}. Select this job's own record by hand (or correct the project's address) and run again; the steps before this page were recorded.`, null, pageCount, portalNotices),
+      stopReason: "typeahead_paired_select_refused",
       typeaheadMisses: [...this.typeaheadMisses],
       requiredFieldMisses: misses,
       pageTrace: pageTrace.slice(0, 40),
@@ -13634,6 +13802,22 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           discipline: this.permitDiscipline,
           why: "the offered type is a different permit discipline than this filing",
         });
+        return null;
+      }
+    }
+
+    // DETERMINISTIC GUARD (#373): A TYPE CHOICE TAKES ONLY A MATCH. On a control that answers "what
+    // type of application / permit / record" (typeChoice.ts — the question's wording, in any
+    // rendering), the planner, a rescan or any later writer may pick only an option the record-type
+    // matcher names for this job's track. Anything else is refused: nothing ticked or selected,
+    // nothing recorded, so no recipe can inherit a nearest-option permit type. Clearing a box is
+    // never a pick.
+    if (isCheckable || field.fieldType === "select") {
+      const picking = field.fieldType === "select" ? value.trim() !== "" : !/^(false|no|off|0|unchecked)$/i.test(value.trim());
+      const option = field.fieldType === "select" ? value : String(field.label ?? "");
+      const why = picking ? this.typeChoiceRefusal(field, option) : "";
+      if (why) {
+        this.debug?.event({ type: "type_choice_pick_refused", label: String(field.label ?? "").slice(0, 70), value: value.slice(0, 60), discipline: this.permitDiscipline, why });
         return null;
       }
     }
@@ -13863,8 +14047,10 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             if (NOT_LISTED_CHECKBOX.test(ownText)) throw new Error(`refusing to check "not listed" escape hatch (${ownText.slice(0, 60)})`);
             await loc.check({ timeout: 5000 });
           }
-        } else if (AutoLearnAdapter.MASKED_LABEL.test(field.label || "")) {
-          // Masked/segmented control: keystrokes, not a value assignment (see MASKED_LABEL).
+        } else if (AutoLearnAdapter.MASKED_LABEL.test(field.label || "") && !isCityStateZipLabel(field.label)) {
+          // Masked/segmented control: keystrokes, not a value assignment (see MASKED_LABEL). ONE box
+          // for city, state and zip (#687) is free text, not a zip mask: the zip rule below cut
+          // "Fernhollow, OR 97000" to "97000".
           const isPhone = /\b(phone|telephone|fax)\b/i.test(field.label || "");
           // "partial" still means the control IS segmented — writing the whole number into
           // one box is exactly the state the portal rejects, so only fall through when no
@@ -15552,10 +15738,20 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           const mode = typeaheadMatchMode({ label: a.label, value: a.expected, projectStreet: this.typeaheadSite.street });
           const site: TypeaheadSite = mode === "site" ? { ...this.typeaheadSite, street: this.typeaheadSite.street || a.expected } : { street: a.expected };
           const again = await fillTypeahead(this.page, loc, { value: a.expected, mode, site });
+          if (again.pairedSelect) this.notePairedSelect(again.pairedSelect, a.label);
           if (again.outcome !== "picked") {
             const line = typeaheadFailureLine(a.label, again);
             if (line && !this.typeaheadMisses.includes(line)) this.typeaheadMisses.push(line);
             if (again.outcome === "ask" && !this.typeaheadQuestion) this.typeaheadQuestion = line;
+            // #385: the re-pick of a select-replacement box (the job's own address, or a required box)
+            // that found nothing or was not kept ends the page named (typeaheadNoMatchResult, asked
+            // before the page is left).
+            if (again.pairedSelect && (again.outcome === "not_held" || again.outcome === "no_match" || again.outcome === "no_suggestions")
+              && (mode === "site" || a.required || again.pairedSelect.required === true) && !this.typeaheadNoMatchStop) {
+              this.typeaheadNoMatchStop = { line, label: a.label };
+            }
+          } else {
+            a.typeahead = { mode, site, picked: again.picked };
           }
         } else if (a.fieldType === "select") {
           if (await selectWithFallback(this.page!, loc, a.expected)) this.unofferedSelects.delete(a.selector);
@@ -15594,6 +15790,16 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         : String((await loc.inputValue().catch(() => "")) ?? "").trim();
       if (!v) return false;
       if (/^(please select|select\.\.\.|-- ?select|choose)/i.test(v)) return false;
+      // #385 — A TYPE-AHEAD IS HELD ONLY BY WHAT ITS FILL PICKED: the fill's own predicate
+      // (typeaheadHeldMatches — the suggestion picked, else the same address / company / exact value),
+      // never "non-empty". A select-replacement widget that swapped the pick for another record after
+      // the blur is not held, so the pass below types and picks again (or the page names the box).
+      if (a.fillStrategy === "typeahead" && a.expected) {
+        const mode = a.typeahead?.mode ?? typeaheadMatchMode({ label: a.label, value: a.expected, projectStreet: this.typeaheadSite.street });
+        const site: TypeaheadSite = a.typeahead?.site
+          ?? (mode === "site" ? { ...this.typeaheadSite, street: this.typeaheadSite.street || a.expected } : { street: a.expected });
+        return typeaheadHeldMatches(v, { mode, value: a.expected, site, picked: a.typeahead?.picked });
+      }
       // The browser itself will refuse what the control holds (out of range, against its pattern):
       // the form will not post it — not held (browserRefusesValue, replay's fillHeld reads the same).
       if (a.fillStrategy !== "typeahead" && await browserRefusesValue(loc)) return false;

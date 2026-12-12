@@ -365,7 +365,7 @@ const LOOKUPS: Array<{ id: string; name: string; label: string; on: string; off:
     off: (env) => String(env.CORRECTION_AGENT ?? "") === "off" }, // repository.ts
   { id: "document-fetch", name: "DOCUMENT_FETCH", label: "Public document fetch", needsKey: false,
     on: "On: public documents an authority links (forms, fee sheets) are fetched, never from a private address.",
-    off: (env) => offWord(env, "DOCUMENT_FETCH"), extra: ["DOCUMENT_FETCH_BROWSER"] }, // documentFetch.ts
+    off: (env) => offWord(env, "DOCUMENT_FETCH"), extra: ["DOCUMENT_FETCH_BROWSER", "DOCUMENT_FETCH_HEADLESS"] }, // documentFetch.ts
 ];
 
 function lookupLines(env: Env): GoLiveLine[] {

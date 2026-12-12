@@ -20,12 +20,16 @@ const FEE_TIER_NO_BOX_REASON = "the recorded kVA tier box was not found on this 
 /** #166: the learner's note on a person-verified record-type / work-item pick (autoLearnAdapter
  *  noteVerifiedRecordTypeTicked) — the replay finds that step by label, never by position. */
 const VERIFIED_RECORD_TYPE_NOTE = /^\s*record type \(verified\):\s*/i;
+/** #373: a record-type pick the learn made itself: the person-verified type (#166), the record-type
+ *  pass's pick, or the category it ticked to open that pick's list ("record type category: …"). */
+const LEARNER_RECORD_TYPE_NOTE = /^\s*record type(?: \(verified\)| category)?:\s*/i;
 /** #236: the review hand-off line naming the unbound answers a replay typed as recorded. */
 export const LEARN_ANSWER_NOTE_PREFIX = "replayed the learn's answer:";
 /** #236 review: the review hand-off line naming the steps the binder left blank for a person. */
 export const LEFT_FOR_PERSON_NOTE_PREFIX = "not answered by the replay:";
 import { collectPortalErrorBanner } from "../safeAction";
 import { GROUP_TOGGLE_CSS, groupHeadingOfControl, recordTypeGroupOf, tagToggleByText, toggledListOpen } from "./recordTypeGroup";
+import { ALL_TYPE_CHOICE_TRACKS, isBareNavigation, optionNamedBy, storedTypePickRefused, typeChoiceTracksName, typeChoiceTracksOf, typeOptionMatchesSome, typeQuestionOf, type TypeChoiceTrack } from "./typeChoice";
 import { SERVICE_FEEDER_200A_FIELD, SERVICE_FEEDER_400A_FIELD, isServiceFeeder200Label, isServiceFeeder400Label } from "../../../shared/src/serviceLineLabels";
 import { contactFieldKind, contactKeyFor, contactRoleOfStep, isContactOpener, type ContactFieldKind, type ContactRole, type ContactTrack } from "../../../shared/src/contactRoles";
 import { structureTypeMeaning } from "../../../backend/src/permitProcess";
@@ -130,7 +134,7 @@ import { controlReadsUnanswered, pinEmptyRequiredControl, PINNED_CONTROL_ATTR, S
 import { openPortal } from "../browser";
 import { isChallengeBox, requiredEmptyRefusal, requiredEmptyForSummary, requiredEmptyTell } from "../requiredEmptyAtSubmit";
 import { selectWithFallback, comboboxFaceInPage, type ComboboxPick } from "../comboboxFill";
-import { fillTypeahead, LOCATION_FORWARD_WORDS, locationResultRefusal, readLocationResultBoxes, typeaheadBoxReason, typeaheadFailureLine, typeaheadHeldValue, typeaheadPortalAnswered, TypeaheadStop, type LocationResultBox } from "../typeaheadFill";
+import { clearPairedTypeahead, fillTypeahead, LOCATION_FORWARD_WORDS, locationResultRefusal, pairedSelectRefusal, readLocationResultBoxes, readPairedSelects, typeaheadBoxReason, typeaheadBoxRequired, typeaheadFailureLine, typeaheadHeldMatches, typeaheadHeldValue, typeaheadPortalAnswered, TypeaheadStop, type LocationResultBox, type PairedSelectTouch } from "../typeaheadFill";
 import { typeaheadMatchMode, type TypeaheadSite } from "../typeaheadMatch";
 import { isPrintedDateLabel, resultRowRoleOf, type ResultRowRole } from "../learnDataInSelectors";
 import { assertFilerIdentityHeld, FilerIdentityStop, filerIdentityFieldForSelect, filerIdentityStopMessage, isFilerIdentityField, isUnansweredOption, readNativeSelect, selectFilerIdentity } from "../filerIdentitySelect";
@@ -2570,6 +2574,9 @@ export class RecipeAdapter extends BasePortalAdapter {
    *  they must hold. Armed by a picked type-ahead (fillTypeaheadStep); asked at the next forward
    *  click (guardedClick), which an empty or disagreeing box refuses (a sticky stop). */
   private locationResultGuard: { boxes: LocationResultBox[]; site: TypeaheadSite; parcels: string[]; label: string } | null = null;
+  /** #385 — every select-replacement box's hidden <select> a type-ahead step touched (by key), with the
+   *  record it accepted ("" for a rejected fill): asked at the next forward click (pairedSelectForwardCheck). */
+  private pairedSelectGuards = new Map<string, PairedSelectTouch & { label: string; fieldName: string }>();
   /** #139 — the names (note / label, loose) of search boxes the PORTAL answered on Enter: the box
    *  comes back empty while the selection shows elsewhere, so the required sweep's re-assert must not
    *  take it for a blank and search again (a second identical search, a second location row). */
@@ -6444,6 +6451,8 @@ export class RecipeAdapter extends BasePortalAdapter {
     const clickGate = (loc: unknown): Promise<string> => this.guardAction({ kind: "click", target: loc, why: `type-ahead search control beside "${label}"` });
     const parcels = [this.fieldValues.parcelNumber, this.fieldValues.parcel].map((p) => String(p ?? "").trim()).filter(Boolean);
     const out = await fillTypeahead(this.page, scoped, { value: v, mode, site, enterGate, clickGate, parcels });
+    // #385: the hidden select a select-replacement box posts is asked again before the forward control.
+    if (out.pairedSelect) this.notePairedSelect(out.pairedSelect, label, fieldName);
     // #161: a pick of the job's location that fills a required read-only selection arms the forward
     // question: the step's "Next" is clicked only while that selection holds this job's location.
     if (out.outcome === "picked" && mode === "site" && out.resultBoxes?.length) {
@@ -6475,6 +6484,32 @@ export class RecipeAdapter extends BasePortalAdapter {
         this.typeaheadFailureNamed = true;
         return false;
       }
+      // #385 — NON-EMPTY IS NOT HELD: the read-back is judged by the fill's own predicate
+      // (typeaheadHeldMatches). A box (or the select it renders) that now holds another record — the
+      // widget swapped the pick once the page saved — is FAILED, cleared (the paired-aware clear for a
+      // select-replacement box), never verified; on a required box the run stops for a person.
+      if (!typeaheadHeldMatches(shown, { mode, value: v, site, picked: out.picked })) {
+        let left = "";
+        if (out.pairedSelect) {
+          const r = await clearPairedTypeahead(this.page, held, out.pairedSelect);
+          left = r.text || r.value;
+          this.notePairedSelect({ ...out.pairedSelect, accepted: "", acceptedText: "" }, label, fieldName);
+        } else if (typeof held?.fill === "function") {
+          await held.fill("", { timeout: 2000 }).catch(() => null);
+        }
+        this.driftWarnings.push(`FAILED "${label}": picked "${out.picked}", but once the page saved the box held "${shown.slice(0, 120)}" — not this job's; cleared`);
+        if (!this.fieldsUnverified.includes(fieldName)) this.fieldsUnverified.push(fieldName);
+        this.typeaheadFailureNamed = true;
+        const required = out.pairedSelect ? out.pairedSelect.required : await typeaheadBoxRequired(held);
+        if (required || left) {
+          const line = `"${label}": picked "${out.picked}", but once the page saved it held "${shown.slice(0, 120)}", which is not this job's${left ? `, and its hidden selection still holds "${left.slice(0, 120)}" after it was cleared` : ""}.`;
+          const msg = `Stopped for a person: ${line} Select this job's own record by hand (or correct the project's address) and run again.`;
+          this.typeaheadStop = msg;
+          if (!this.driftWarnings.includes(`STOPPED: ${line}`)) this.driftWarnings.push(`STOPPED: ${line}`);
+          throw new TypeaheadStop(msg);
+        }
+        return false;
+      }
       if (!this.fieldsVerified.includes(fieldName)) this.fieldsVerified.push(fieldName);
       this.writtenTarget = held;
       return true;
@@ -6483,6 +6518,19 @@ export class RecipeAdapter extends BasePortalAdapter {
     if (!this.fieldsUnverified.includes(fieldName)) this.fieldsUnverified.push(fieldName);
     if (out.outcome === "ask") {
       const msg = `Stopped for a person: ${line} Answer it (or correct the project's address) and run again.`;
+      this.typeaheadStop = msg;
+      if (!this.driftWarnings.includes(`STOPPED: ${line}`)) this.driftWarnings.push(`STOPPED: ${line}`);
+      throw new TypeaheadStop(msg);
+    }
+    // #385 — A PICK A SELECT-REPLACEMENT BOX DID NOT KEEP, ON A REQUIRED BOX, STOPS THE RUN: "not held"
+    // was a soft miss the replay walked past, and the page's Next then posted whatever the widget kept
+    // in its hidden select (the fill's paired-aware clear has put it back; nothing was accepted). A
+    // PLAIN box keeps today's soft miss: the required sweep before Next types and picks it again
+    // (typeaheadSelectedValue smoke, "T"). A plain widget that keeps hidden state after the reject is
+    // NOT covered by this (follow-up issue filed from #385).
+    if (out.outcome === "not_held" && out.pairedSelect?.required === true) {
+      const msg = `Stopped for a person: ${line} The box is required, so the application does not go on without it; select this job's own record by hand (or correct the project's address) and run again.`;
+      this.typeaheadFailureNamed = true;
       this.typeaheadStop = msg;
       if (!this.driftWarnings.includes(`STOPPED: ${line}`)) this.driftWarnings.push(`STOPPED: ${line}`);
       throw new TypeaheadStop(msg);
@@ -8406,8 +8454,68 @@ export class RecipeAdapter extends BasePortalAdapter {
     return false;
   }
 
+  /** The tracks a recorded type pick is held to at replay: the project's permit type, else the
+   *  discipline the learn stored on the recipe, each read as the learn reads it
+   *  (typeChoice.typeChoiceTracksOf: a value naming no discipline, "solar" or "combo", is every track);
+   *  with neither known, every track (a re-roof is still no track's application). */
+  private typeChoiceTracks(): { tracks: readonly TypeChoiceTrack[]; name: string } {
+    // Either source's track is accepted (the project's permit type AND the discipline the recipe was
+    // learned under, as filingIsElectrical reads them): a recipe that works today is not refused
+    // because one of the two says something else.
+    const sources = [String(this.fieldValues?.permitType ?? "").trim(), String(this.recipe?.discipline ?? "").trim()].filter(Boolean);
+    if (!sources.length) return { tracks: ALL_TYPE_CHOICE_TRACKS, name: "solar, electrical or building" };
+    const tracks = [...new Set(sources.flatMap((d) => typeChoiceTracksOf(d)))];
+    return { tracks, name: typeChoiceTracksName(tracks) };
+  }
+
+  /**
+   * #373 — A STORED STEP THAT PICKS AN APPLICATION TYPE THE MATCHER DOES NOT NAME FOR THIS JOB STOPS FOR
+   * A PERSON. A recipe learned before the fill door existed can carry "Re-Roof RESIDENTIAL" ticked
+   * under "What type of application do you need today?"; a recipe learned for one track can be
+   * replayed for another. Old recipes carry no marker, so the question is read off the LIVE control
+   * (the learner's own extractor, typeChoice.typeQuestionOf), and the option it would pick is refused
+   * only when it ITSELF names another kind of work that no track of this job matches
+   * (typeChoice.storedTypePickRefused). A stored "Level 2", "Residential" or "Alteration" under
+   * "Application Type" is a classification of the same application and replays as recorded. "" = not
+   * a type choice, not another kind of work, a match, or unreadable (an unknown never blocks here).
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async recordedTypePickRefusal(step: RecipeStep, scoped: any): Promise<string> {
+    // The learn's own record-type picks are not the fill door's: the person-verified record type
+    // (#166, "record type (verified): …") and the record-type pass's class/discipline pick ("record
+    // type: …", explainRecordTypeChoice, and the category it opened) are ticked directly, and the learn's type-choice pass leaves
+    // those lists alone (typeChoicePass skips the verified one; the record-type pass runs first and
+    // advances). Replay agrees with the learn: holding them to the narrower type vocabulary here would
+    // stop a verified "Residential Alteration" on a combo job that the learn chose and a person checked.
+    if (LEARNER_RECORD_TYPE_NOTE.test(String(step.note ?? ""))) return "";
+    if (step.action === "check" && /^(false|no|off|0|unchecked)$/i.test(String(step.value ?? "").trim())) return "";
+    if (!scoped || typeof scoped.first !== "function") return "";
+    const one = scoped.first();
+    if (typeof one?.evaluateAll !== "function") return "";
+    const raws = await one.evaluateAll(extractFieldsInPage).catch(() => null) as RawField[] | null;
+    const raw = Array.isArray(raws) && raws.length === 1 ? raws[0] : null;
+    if (!raw) return "";
+    const f = toExtractedField(raw);
+    const q = typeQuestionOf(f, f.fieldType === "radio");
+    if (!q) return "";
+    const value = step.action === "select" ? this.resolveValue(step) : "";
+    const option = step.action === "select" ? (optionNamedBy(f.options ?? [], value) || value) : String(f.label ?? "");
+    const { tracks, name } = this.typeChoiceTracks();
+    if (!storedTypePickRefused(option, tracks)) return "";
+    return `the recorded step picks "${option.slice(0, 60)}" for "${q.slice(0, 100)}", which is not this job's application (${name} track) — a person decides the application type here; nothing was picked`;
+  }
+
   private async executeStepInner(step: RecipeStep, pastReview: boolean): Promise<boolean> {
     this.dismissalTarget = null;
+    // #373: a recorded permit-type click (the learner's chooser, "permit type: …") must name THIS job's
+    // track: a recipe learned on one track and replayed on another would file the other's permit.
+    {
+      const m = /^permit type:\s*(.+)$/i.exec(String(step.note ?? "").trim());
+      const { tracks, name } = this.typeChoiceTracks();
+      if (step.action === "click" && m && !isBareNavigation(m[1]) && !typeOptionMatchesSome(m[1], tracks)) {
+        throw new ReplayGuardRefusal(`the recorded permit type "${m[1].slice(0, 60)}" is not this job's application (${name} track) — a person decides the application type here; nothing was clicked`);
+      }
+    }
     // ONE CONTACT, ONE IDENTITY at replay (see trackContactBlock) — before the step runs, so a
     // dialog Continue is preceded by the dialog made the section identity.
     await this.trackContactBlock(step).catch(() => null);
@@ -8735,6 +8843,11 @@ export class RecipeAdapter extends BasePortalAdapter {
     // #237 (1) — A NON-ADVANCING CLICK THAT RESOLUTION, RESCUES AND ALL, LEFT ON A HIDDEN CONTROL is
     // skipped, named, instead of waited for (10 s) and clicked into a 30 s timeout.
     if (step.action === "click" && await this.learnStateSkip(step, "after", scoped)) return false;
+    // #373: A RECORDED PICK ON A TYPE CHOICE MUST STILL BE THIS JOB'S TYPE. Read on the live control.
+    if (step.action === "check" || step.action === "select") {
+      const why = await this.recordedTypePickRefusal(step, scoped);
+      if (why) throw new ReplayGuardRefusal(why);
+    }
     switch (step.action) {
       case "goto": {
         // F3 — DOMCONTENTLOADED, NOT LOAD. Live run 99baa5d0: the entry goto was answered with
@@ -10667,6 +10780,7 @@ export class RecipeAdapter extends BasePortalAdapter {
     const reason = await this.guardAction({ kind: "click", target, why, ...flags });
     if (reason) throw new ReplayGuardRefusal(reason);
     await this.locationForwardCheck(target, why);
+    await this.pairedSelectForwardCheck(target, why);
     // THE APPROVED FINAL SUBMIT (and its confirm dialog) is the one click whose FILING request
     // the backstop lets through — a named person approved this run and finalSubmitRefusalsNow()
     // passed. A payment endpoint stays blocked even then.
@@ -10700,6 +10814,36 @@ export class RecipeAdapter extends BasePortalAdapter {
     const fieldName = g.label.slice(0, 60);
     if (!this.fieldsUnverified.includes(fieldName)) this.fieldsUnverified.push(fieldName);
     const msg = `Stopped for a person: "${g.label}" — ${refusal}. Select the location (or correct the project's address) and run again.`;
+    this.typeaheadStop = msg;
+    throw new TypeaheadStop(msg);
+  }
+
+  /** #385 — remember (or replace) the hidden select a type-ahead step touched, for the forward question. */
+  private notePairedSelect(touch: PairedSelectTouch, label: string, fieldName: string): void {
+    this.pairedSelectGuards.set(`${touch.how}\u0000${touch.key}`, { ...touch, label, fieldName });
+  }
+
+  /** #385 — THE FORWARD QUESTION FOR PAIRED SELECTS. While a type-ahead step's hidden select is
+   *  remembered, a forward control ("Next", "Continue") is clicked only if every such select, read now,
+   *  holds nothing or exactly the record the run accepted (typeaheadFill.pairedSelectRefusal). Asked
+   *  at the first forward click; a refusal is a sticky, named stop — never retried or clicked through. */
+  private async pairedSelectForwardCheck(target: unknown, why: string): Promise<void> {
+    if (!this.pairedSelectGuards.size) return;
+    const label = await this.controlLabelOf(target);
+    if (!LOCATION_FORWARD_WORDS.test(label)) return;
+    const guards = [...this.pairedSelectGuards.values()];
+    this.pairedSelectGuards.clear();
+    const read = await readPairedSelects(this.page, guards);
+    const refusal = pairedSelectRefusal(read.map((r, i) => ({ ...r, label: guards[i].label })));
+    if (!refusal) return;
+    const line = `REFUSED click (${why}): "${label.slice(0, 60)}" — ${refusal}`;
+    this.guardRefusals.push(line);
+    this.driftWarnings.push(line);
+    const bad = read.find((r) => r.found && r.value && r.value !== r.accepted);
+    const box = bad ? guards[read.indexOf(bad)].fieldName : guards[0].fieldName;
+    for (let i = this.fieldsVerified.length - 1; i >= 0; i--) if (this.fieldsVerified[i] === box) this.fieldsVerified.splice(i, 1);
+    if (!this.fieldsUnverified.includes(box)) this.fieldsUnverified.push(box);
+    const msg = `Stopped for a person: ${refusal.replace(/ — the forward control is not clicked$/, "")}. Select this job's own record by hand (or correct the project's address) and run again.`;
     this.typeaheadStop = msg;
     throw new TypeaheadStop(msg);
   }
