@@ -7,6 +7,9 @@
 // cause until it is fixed and goes back to "Ready to stage" the moment it is. Pure: the caller reads
 // the project and client rows (one query for a whole board).
 
+import { stagingNeedsNamedContractorLicence } from "./clients";
+import type { ClientRecord } from "../../shared/src/types";
+
 export interface ClientStagingRefusal {
   code: "needs_client" | "needs_ccb";
   /** The staging door's own sentence (the 409 message). */
@@ -25,8 +28,9 @@ export function clientStagingRefusal(
     };
   }
   // The CCB is Oregon's contractor board: required for an Oregon filing only. Elsewhere the licence a
-  // state requires is on its own form, and the gate reports it (never a CCB demand).
-  if (["OR", ""].includes(String(project.state ?? "").trim().toUpperCase()) && !String(client.ccbLicenseNumber ?? "").trim()) {
+  // state requires is on its own form, and the gate reports it (never a CCB demand). The question is
+  // clients.stagingNeedsNamedContractorLicence's (#738), asked here so every caller gets one answer.
+  if (stagingNeedsNamedContractorLicence(client as Partial<ClientRecord>, project.state)) {
     return {
       code: "needs_ccb",
       sentence: `Submitting client "${client.companyName || client.legalBusinessName || clientId}" has no CCB license number on file. Add it in the Clients tab before staging.`,

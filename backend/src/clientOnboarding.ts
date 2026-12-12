@@ -48,7 +48,7 @@ import { canonicalLicenceKind, LICENCE_KINDS } from "../../shared/src/licenceKin
 import type { AppDb } from "./db";
 import { DEFAULT_ORG_ID } from "./db";
 import { addAuditLog } from "./audit";
-import { getClient, parseStateLicenses, updateClient } from "./clients";
+import { getClient, namedLicenceColumn, parseStateLicenses, updateClient } from "./clients";
 import { createCredentialRequest } from "./credentialRequests";
 import { deadLinkHostReason, publicBaseUrlProblem } from "./clientLinkGuard";
 import { HttpError } from "./httpError";
@@ -97,6 +97,7 @@ export const ONBOARDING_FIELDS: readonly OnboardingField[] = [
   { key: "intakeSenders", label: "Who may email us jobs", group: "contacts", type: "senders", hint: "Email addresses, or @yourdomain.com for everyone at your company, separated by commas" },
   { key: "billingContactEmail", label: "Billing contact email", group: "contacts", type: "email" },
   { key: "stateLicenses", label: "Licences", group: "licences", type: "licences" },
+  { key: "electricalSupervisorName", label: "Supervising electrician name", group: "licences", type: "text", hint: "The person whose supervising / master electrician licence is on your electrical permits" },
   { key: "insuranceCarrier", label: "Insurance carrier", group: "insurance", type: "text" },
   { key: "insuranceExpiry", label: "Insurance expires", group: "insurance", type: "date" },
   { key: "bondCarrier", label: "Bond carrier (surety)", group: "insurance", type: "text" },
@@ -108,6 +109,18 @@ export const ONBOARDING_FIELDS: readonly OnboardingField[] = [
   { key: "serviceArea", label: "Where you work", group: "area", type: "serviceArea" },
 ];
 const FIELD_BY_KEY = new Map(ONBOARDING_FIELDS.map((f) => [String(f.key), f]));
+
+/** NOT questions on the page: the named licence columns an accepted licence fills (#730). When the
+ *  column already holds a different value, the accept writes a pending proposal for it instead, and a
+ *  person decides it here like any other answer. */
+const LICENCE_COLUMN_FIELDS: readonly OnboardingField[] = [
+  { key: "ccbLicenseNumber", label: "Contractor licence number (named column)", group: "licences", type: "text" },
+  { key: "ccbExpiration", label: "Contractor licence expires (named column)", group: "licences", type: "date" },
+  { key: "electricalLicenseNumber", label: "Electrical contractor licence number (named column)", group: "licences", type: "text" },
+  { key: "electricianLicenseNumber", label: "Supervising electrician licence number (named column)", group: "licences", type: "text" },
+];
+/** Every field a person may decide: the page's questions plus the named licence columns. */
+const DECIDE_FIELD_BY_KEY = new Map([...ONBOARDING_FIELDS, ...LICENCE_COLUMN_FIELDS].map((f) => [String(f.key), f]));
 
 // ---------------------------------------------------------------------------
 // Rule 2: no secret ever rides in this page's data.
@@ -738,10 +751,10 @@ export function listOnboardingProposals(db: AppDb, clientId: string, opts: { all
     `SELECT * FROM client_onboarding_proposals WHERE client_id = ?${opts.all ? "" : " AND status = 'pending'"} ORDER BY created_at DESC, rowid`,
     [clientId],
   );
-  const order = new Map(ONBOARDING_FIELDS.map((f, i) => [String(f.key), i]));
+  const order = new Map([...ONBOARDING_FIELDS, ...LICENCE_COLUMN_FIELDS].map((f, i) => [String(f.key), i]));
   const proposals = rows
     .map((r) => ({
-      id: r.id, field: r.field, label: FIELD_BY_KEY.get(r.field)?.label ?? r.field, type: FIELD_BY_KEY.get(r.field)?.type ?? "text",
+      id: r.id, field: r.field, label: DECIDE_FIELD_BY_KEY.get(r.field)?.label ?? r.field, type: DECIDE_FIELD_BY_KEY.get(r.field)?.type ?? "text",
       source: r.source, status: r.status, proposed: parseJson(r.proposed_json), current: parseJson(r.current_json),
       createdAt: r.created_at, decidedBy: r.decided_by, decidedAt: r.decided_at,
     }))
@@ -783,7 +796,7 @@ export function decideOnboardingProposals(
   const problems: string[] = [];
   for (const pid of acceptIds) {
     const r = rows.get(pid)!;
-    const f = FIELD_BY_KEY.get(r.field);
+    const f = DECIDE_FIELD_BY_KEY.get(r.field);
     if (!f) { problems.push(`${r.field} is not a field this page writes.`); continue; }
     const edited = Object.prototype.hasOwnProperty.call(edits, pid);
     if (edited && (f.type === "licences" || f.type === "serviceArea")) { problems.push(`${f.label}: accept or reject the list; change it afterwards in the editor.`); continue; }
@@ -797,8 +810,23 @@ export function decideOnboardingProposals(
   }
   if (problems.length) throw new HttpError(400, problems.slice(0, 5).join(" "), { problems });
 
+  // AN ACCEPTED LICENCE FILLS ITS NAMED COLUMN (#730): blank → filled; the same number → its expiry
+  // filled if blank; a different number → a pending proposal for a person, never overwritten.
+  const accepted = [...applied].filter(([pid]) => DECIDE_FIELD_BY_KEY.get(rows.get(pid)!.field)?.type === "licences");
+  const linkId = accepted.length ? rows.get(accepted[0][0])!.link_id : "";
+  const columnConflicts = licenceColumnFills(client, accepted.flatMap(([, a]) => a.value as ClientStateLicense[]), payload);
+
   const now = nowIso();
   const out = db.transaction(() => {
+    for (const c of columnConflicts) {
+      db.run("UPDATE client_onboarding_proposals SET status = 'superseded', decided_at = ? WHERE client_id = ? AND field = ? AND status = 'pending'", [now, clientId, c.field]);
+      db.run(
+        `INSERT INTO client_onboarding_proposals (id, client_id, link_id, field, proposed_json, current_json, source, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'client-supplied', 'pending', ?)`,
+        [id(), clientId, linkId, c.field, JSON.stringify(c.proposed), JSON.stringify(c.current), now],
+      );
+      addAuditLog(db, null, "system", "client-onboarding", "client.onboarding_licence_column_conflict", { clientId, field: c.field });
+    }
     const saved = Object.keys(payload).length ? updateClient(db, clientId, payload) : getClient(db, clientId);
     for (const [pid, a] of applied) {
       db.run("UPDATE client_onboarding_proposals SET status = ?, decided_by = ?, decided_at = ?, applied_json = ? WHERE id = ?",
@@ -812,6 +840,43 @@ export function decideOnboardingProposals(
     return saved;
   });
   return { accepted: applied.size, rejected: rejectIds.size, client: out };
+}
+
+const licenceNumberKey = (n: string): string => String(n ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+/**
+ * Which named licence columns the accepted licences fill (written into `payload`), and which differ
+ * from what is on file (returned, for a person). A column a decision in this same batch already sets
+ * is left to that decision; two different numbers of one column in one accept fill nothing (the
+ * licences stay in State licences and the licence reader names the ambiguity).
+ */
+function licenceColumnFills(client: ClientRecord, licences: ClientStateLicense[], payload: Record<string, unknown>): Array<{ field: string; proposed: string; current: string }> {
+  const conflicts: Array<{ field: string; proposed: string; current: string }> = [];
+  const byColumn = new Map<string, { col: NonNullable<ReturnType<typeof namedLicenceColumn>>; items: ClientStateLicense[] }>();
+  for (const l of licences) {
+    const col = namedLicenceColumn(l.state, l.kind);
+    if (!col || !licenceNumberKey(l.number)) continue;
+    const g = byColumn.get(col.numberKey) ?? { col, items: [] };
+    g.items.push(l);
+    byColumn.set(col.numberKey, g);
+  }
+  const stored = (k: string): string => String((client as unknown as Record<string, unknown>)[k] ?? "").trim();
+  for (const { col, items } of byColumn.values()) {
+    if (new Set(items.map((l) => licenceNumberKey(l.number))).size > 1) continue;
+    if (col.numberKey in payload) continue;
+    const lic = items.find((l) => l.expires) ?? items[0];
+    const current = stored(col.numberKey);
+    const sameNumber = licenceNumberKey(current) === licenceNumberKey(lic.number);
+    if (!current) payload[col.numberKey] = lic.number;
+    else if (!sameNumber) conflicts.push({ field: col.numberKey, proposed: lic.number, current });
+    if (col.expiryKey && lic.expires && !(col.expiryKey in payload)) {
+      const curExp = stored(col.expiryKey);
+      // A blank expiry is filled only beside the number it belongs to (never under a differing one).
+      if (!curExp && (!current || sameNumber)) payload[col.expiryKey] = lic.expires;
+      else if (curExp && curExp !== lic.expires) conflicts.push({ field: col.expiryKey, proposed: lic.expires, current: curExp });
+    }
+  }
+  return conflicts;
 }
 
 /** Every pending proposal of the client — what "accept all" sends. */

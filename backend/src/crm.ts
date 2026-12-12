@@ -205,11 +205,14 @@ export function undeliveredCommunications(db: AppDb, orgId?: string | null): Com
  * NOT in undeliveredCommunications: that list is what the backlog re-sends, and a held message is
  * never sent by itself. Counted on their own so "nothing stranded" never reads as "the client was
  * told" while messages sit held.
+ *
+ * orgFilter is REQUIRED (tenancy convention): an org id reads that org's rows only; null reads every
+ * org (system/superadmin, e.g. scripts/undelivered.ts). Never an optional trailing filter.
  */
-export function heldCommunications(db: AppDb, orgId?: string | null): CommunicationRecord[] {
+export function heldCommunications(db: AppDb, orgFilter: string | null): CommunicationRecord[] {
   const where = ["direction = 'outbound'", "channel = 'email'", "delivery_status = 'held'"];
   const params: string[] = [];
-  if (orgId !== null && orgId !== undefined) { where.push("org_id = ?"); params.push(orgId); }
+  if (orgFilter !== null) { where.push("org_id = ?"); params.push(orgFilter); }
   return db
     .query<Row>(`SELECT * FROM communications WHERE ${where.join(" AND ")} ORDER BY occurred_at ASC`, params)
     .map(mapComm);

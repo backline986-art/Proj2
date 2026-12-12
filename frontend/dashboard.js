@@ -527,6 +527,7 @@ async function loadProjects(opts) {
   await loadAhjForms();
   await loadSignatures();
   await loadEmailTracker();
+  loadPortalWindows();
   const selectedStillExists = state.projects.some((project) => project.id === state.selectedProjectId);
   // Don't auto-open a project on load — the landing page is the Dashboard board.
   // Only refresh the open project's detail when the operator is actually on its
@@ -555,6 +556,27 @@ async function refreshProjectListOnly() {
   await fetchProjectPage(false);
   await loadKnowledgeBase();
   await loadEmailTracker();
+  loadPortalWindows();
+}
+
+// OPEN PORTAL WINDOWS (owner process review 2026-12-01): the windows this server holds open for a
+// person and the runs waiting at a security code right now. Its own request: a failure says so in
+// the strip (never "nothing open") and leaves the board standing. Re-read every 30 s while shown.
+let portalWindowsTimer = null;
+async function loadPortalWindows() {
+  const slot = $("portalWindowsStrip");
+  if (!slot || !window.PortalWindows) return;
+  let payload = null;
+  let error = "";
+  try { payload = await api("/api/portal-windows"); } catch (err) { error = err.message || "request failed"; }
+  const view = window.PortalWindows.renderPortalWindows(payload, Date.now(), error);
+  slot.innerHTML = view.html;
+  slot.hidden = view.hidden;
+  slot.onclick = (event) => {
+    const button = event.target instanceof Element ? event.target.closest("button[data-portal-window-open]") : null;
+    if (button) selectProject(button.dataset.portalWindowOpen);
+  };
+  if (!portalWindowsTimer) portalWindowsTimer = setInterval(() => { if (!document.hidden) loadPortalWindows(); }, 30000);
 }
 
 async function loadOpsReport() {
@@ -11304,8 +11326,8 @@ function pausedRunBannerHtml(run) {
   if (!run || (run.status !== "paused_for_human" && run.pauseReason !== "mfa_captcha")) return "";
   const label = run.pauseLabel || "Paused - needs a person";
   const next = run.runType === "correction_reopen"
-    ? "Finish it in the open browser window, then check the portal before pressing Reopen correction form in portal again."
-    : "Finish it in the open browser window. Check the portal for a draft before pressing Stage in portal on the track card again.";
+    ? "Finish it in the open browser window (Open portal windows, on the Dashboard), then check the portal before pressing Reopen correction form in portal again."
+    : "Finish it in the open browser window (Open portal windows, on the Dashboard). Check the portal for a draft before pressing Stage in portal on the track card again.";
   return `<p class="submit-gate-check warning" style="margin-top:6px">Portal paused: ${esc(label)}. ${esc(next)}</p>`;
 }
 
@@ -11553,14 +11575,18 @@ function renderClientRecord() {
 }
 
 async function loadClientComms() {
-  state.clientComms = null;
-  if (!state.selectedProjectId) return;
+  // The project this read is FOR: a late answer for a project the person has since left is dropped,
+  // never written over the open project's list (loadProjectResource's rule).
+  const id = state.selectedProjectId;
+  if (!id) { state.clientComms = null; return; }
+  let comms = null;
   try {
-    const comms = await api(`/api/projects/${state.selectedProjectId}/communications`);
-    state.clientComms = Array.isArray(comms) ? comms : null;
+    const answer = await api(`/api/projects/${id}/communications`);
+    comms = Array.isArray(answer) ? answer : null;
   } catch {
-    state.clientComms = null;
+    comms = null;
   }
+  if (state.selectedProjectId === id) state.clientComms = comms;
 }
 
 // `explicitValue`: a value the card itself holds rather than a typed box — the inverter item's
