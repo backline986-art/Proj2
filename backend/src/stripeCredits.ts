@@ -13,8 +13,10 @@
 //   checkout.session.async_payment_succeeded (bank debit cleared)     -> credits added
 //   checkout.session.async_payment_failed / checkout.session.expired  -> failed / cancelled
 //   charge.refunded            -> credits taken back at the purchase's price per credit
-//   charge.dispute.created     -> the purchase is taken back (used credits become owed; the gate holds)
-//   charge.dispute.closed won  -> given back
+//   charge.dispute.created / charge.dispute.funds_withdrawn -> the purchase is taken back (used credits
+//       become owed; the gate holds). An INQUIRY (status warning_*) moves no money, so nothing is taken
+//       back until it escalates and the funds are withdrawn.
+//   charge.dispute.closed won or warning_closed / charge.dispute.funds_reinstated -> given back
 // Every event id is handled once (stripe_events), every ledger row has its own idempotency key, the
 // session must be the one this purchase created, and the amount must be the package price.
 // ---------------------------------------------------------------------------
@@ -47,11 +49,21 @@ function apiBase(): string {
   return (process.env.STRIPE_API_BASE || "https://api.stripe.com").replace(/\/+$/, "");
 }
 
-/** Which ways to pay Checkout offers. Bank debit (us_bank_account) first: 0.8% capped at $5 against
- *  2.9% + 30c on a card. STRIPE_PAYMENT_METHODS overrides (comma list). */
-function paymentMethods(): string[] {
-  const raw = String(process.env.STRIPE_PAYMENT_METHODS || "us_bank_account,card");
-  return raw.split(",").map((m) => m.trim()).filter((m) => /^[a-z_]+$/.test(m));
+/** The Stripe API version every request is made on, so an account-wide upgrade in the dashboard never
+ *  changes the shape Keelix reads. Set the webhook endpoint to the same version in the dashboard. */
+export const STRIPE_API_VERSION = "2026-07-29.dahlia";
+function apiVersion(): string {
+  const v = String(process.env.STRIPE_API_VERSION || "").trim();
+  return /^\d{4}-\d{2}-\d{2}(\.[a-z]+)?$/.test(v) ? v : STRIPE_API_VERSION;
+}
+
+/** WHICH WAYS TO PAY are set in the Stripe dashboard, not here. Stripe says never to send
+ *  payment_method_types: dynamic payment methods show each payer what they are eligible for. Bank debit
+ *  first (0.8% capped at $5, against 2.9% + 30c on a card) is a dashboard payment method configuration.
+ *  STRIPE_PAYMENT_METHOD_CONFIGURATION names one (pmc_...) when the account's default is not the one to use. */
+function paymentMethodConfiguration(): string {
+  const v = String(process.env.STRIPE_PAYMENT_METHOD_CONFIGURATION || "").trim();
+  return /^pmc_[A-Za-z0-9]+$/.test(v) ? v : "";
 }
 
 function form(params: Array<[string, string]>): string {
@@ -83,7 +95,8 @@ export async function startCreditCheckout(
     ["success_url", `${opts.returnUrl}${sep}credits=success`],
     ["cancel_url", `${opts.returnUrl}${sep}credits=cancelled`],
   ];
-  paymentMethods().forEach((m, i) => params.push([`payment_method_types[${i}]`, m]));
+  const pmc = paymentMethodConfiguration();
+  if (pmc) params.push(["payment_method_configuration", pmc]);
   const email = text(client?.billing_contact_email).trim();
   if (email) params.push(["customer_email", email]);
   let session: Row;
@@ -93,6 +106,7 @@ export async function startCreditCheckout(
       headers: {
         Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`,
         "Content-Type": "application/x-www-form-urlencoded",
+        "Stripe-Version": apiVersion(),
         // One session per purchase, whatever retries happen.
         "Idempotency-Key": `credit-purchase-${purchase.id}`,
       },
@@ -188,12 +202,20 @@ export function handleStripeEvent(db: AppDb, event: Row): string {
         outcome = recordCreditRefund(db, p.id, Number(obj.amount_refunded) / 100, "stripe", eventId) ? "refund recorded" : "no change";
         addAuditLog(db, null, "system", "stripe", "credits.stripe_event", { eventId, type, purchaseId: p.id, clientId: p.clientId, outcome });
       }
-    } else if (type === "charge.dispute.created" || type === "charge.dispute.closed") {
+    } else if (type.startsWith("charge.dispute.")) {
       const pi = text(obj.payment_intent);
       const p = purchaseForCharge(db, { payment_intent: pi, metadata: {} });
+      const status = text(obj.status);
+      // An inquiry (warning_needs_response / warning_under_review) withdraws no money from the account.
+      const inquiry = status.startsWith("warning_");
+      const takeBack = type === "charge.dispute.funds_withdrawn" || (type === "charge.dispute.created" && !inquiry);
+      const giveBack = type === "charge.dispute.funds_reinstated"
+        || (type === "charge.dispute.closed" && (status === "won" || status === "warning_closed"));
       if (!p) outcome = "no matching purchase";
-      else if (type === "charge.dispute.created") outcome = recordCreditDispute(db, p.id, text(obj.id), "stripe") ? "dispute recorded" : "no change";
-      else outcome = text(obj.status) === "won" && recordCreditDisputeWon(db, p.id, text(obj.id), "stripe") ? "dispute won" : "no change";
+      else if (takeBack) outcome = recordCreditDispute(db, p.id, text(obj.id), "stripe") ? "dispute recorded" : "no change";
+      else if (giveBack) outcome = recordCreditDisputeWon(db, p.id, text(obj.id), "stripe") ? "dispute won" : "no change";
+      else if (type === "charge.dispute.created") outcome = "inquiry noted";
+      else outcome = "no change";
       if (p) addAuditLog(db, null, "system", "stripe", "credits.stripe_event", { eventId, type, purchaseId: p.id, clientId: p.clientId, outcome });
     }
     db.run("INSERT INTO stripe_events (event_id, type, outcome, received_at) VALUES (?, ?, ?, ?)", [eventId, type, outcome.slice(0, 200), nowIso()]);

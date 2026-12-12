@@ -80,6 +80,7 @@ import { readsAsGeneratorPresenceQuestion } from "../../../shared/src/generatorS
 import { SLD_SLOT_LABEL } from "../../../shared/src/sldSlotLabel";
 import { requiredMarkNearInPage, sweepEmptyRequiredControls } from "../requiredControlSweep";
 import { decomposeMakeModel, equipmentKeyFor, equipmentMakeModelFields, equipmentPartOf, readCombinedEquipmentKey } from "../../../shared/src/equipmentParts";
+import { SYSTEM_NEWNESS_KEY, answerableOptions, perJobAnswerKeyFor, perJobControlOfField, perJobPortalQuestionOfField, systemNewnessOptionFor } from "../../../shared/src/perJobQuestions";
 import { installFilingBackstop, withAutomationInput, withBackstopWindow, withOwnWriteWindow, describeBackstopAbort, backstopSentLine, backstopFor, isStoppingAbort, drainOwnWrites, unsavedAtReviewWarning, portalOwnCallsBlockedAtReview, reviewBlockedCallsLine } from "../filingBackstop";
 // Types only (erased): the information-page door is reached duck-typed on the installed backstop.
 import type { FilingBackstop, InfoPageAfterClickOutcome, InfoPageAutoOptions, InfoPageCandidateTake, InfoPagePassOpen } from "../filingBackstop";
@@ -3166,6 +3167,32 @@ export function manualAddressPart(label: string | null | undefined): "street" | 
  *
  *  Every in-walk failure passes its real count now; the paths that genuinely have not started
  *  a walk keep the 0 default. */
+/** #379 — a choice whose options are people, companies or accounts: its options are never recorded. */
+const NAMES_A_PARTY = /\b(?:contacts?|company|companies|applicant|agent|representative|accounts?|names?|licen[cs]es?|contractors?|installers?|preparer|submitter|request[eo]r|customer)\b/i;
+
+/** The key a radio's group is known by on a page: its name attribute, else its group's question. */
+function radioGroupKey(f: { group?: string; groupPrompt?: string; fingerprint?: { section?: string }; section?: string }): string {
+  return f.group ? `name:${f.group}` : `q:${String(f.groupPrompt || f.fingerprint?.section || f.section || "").replace(/\s+/g, " ").trim()}`;
+}
+
+/** Every radio group on a page with its options (its radios' labels, in page order). */
+function radioOptionsByGroup(fields: Array<{ fieldType?: string; label?: string; group?: string; groupPrompt?: string; fingerprint?: { section?: string }; section?: string }>): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const f of fields) {
+    if (f.fieldType !== "radio") continue;
+    const key = radioGroupKey(f);
+    if (key === "q:") continue;
+    const list = out.get(key) ?? [];
+    list.push(String(f.label ?? ""));
+    out.set(key, list);
+  }
+  return out;
+}
+
+function radioGroupOptions(groups: Map<string, string[]> | null, f: { fieldType?: string; group?: string; groupPrompt?: string; fingerprint?: { section?: string }; section?: string }): string[] {
+  return groups?.get(radioGroupKey(f)) ?? [];
+}
+
 function fail(
   steps: RecipeStep[],
   portalName: string,
@@ -3385,6 +3412,72 @@ export class AutoLearnAdapter extends BasePortalAdapter {
    *  revealed it. The walk then stops, named (stopReason record_type_closed_group): an advance pressed
    *  with nothing selected only re-asks for a record type, and did so four times on Meridian. */
   private recordTypeClosedGroup: { type: string; group: string } | null = null;
+  /** #379 — the current page's radio groups with their options (radioOptionsByGroup), so a recorded
+   *  radio step carries the options its group offered. */
+  private pageRadioOptions: Map<string, string[]> | null = null;
+
+  /**
+   * #379 — NEW VS EXISTING SYSTEM, ANSWERED BY THE ONE MAPPING. Every select (or option-carrying custom
+   * control) and every radio group on the page that the one predicate (shared perJobAnswerKeyFor) names
+   * as the new-vs-existing question: the planner's fills on it are dropped, and THIS job's answer
+   * (options.systemNewness) mapped onto its options (systemNewnessOptionFor) is filled instead, bound to
+   * the key — a select by its option text, a radio group by ticking the option whose label it is, never
+   * by position. A radio group's question is its legend / group prompt / section. A control the job's
+   * answer does not map onto keeps NO fill (the planner's pick is dropped). Returns null when every such
+   * control was answered; otherwise the first unanswerable one, as the question for a person. Run on
+   * every planner reply (askPlanner — the rescan and gap doors too), and again on the walk's own plan,
+   * where a non-null answer ends the page unfilled.
+   */
+  private systemNewnessPass(fields: ExtractedField[], plan: LearnPlanResponse): { message: string; question: unknown } | null {
+    const answer = String(this.options.systemNewness ?? "").trim();
+    const stopFor = (label: string, fieldType: string, options: string[]): { message: string; question: unknown } => {
+      const offered = answerableOptions(options);
+      const question = perJobPortalQuestionOfField({ label, fieldType, options: offered });
+      const shown = offered.slice(0, 6).map((o) => `"${o.slice(0, 50)}"`).join(", ");
+      const why = answer
+        ? `this job's answer "${answer.slice(0, 40)}" matches ${offered.some((o) => systemNewnessOptionFor(answer, [o])) ? "more than one" : "none"} of its options`
+        : "this job has no answer yet (a person answers it in the project's portal questions or the intake link)";
+      return { message: `"${label.replace(/\s+/g, " ").trim().slice(0, 120)}" asks whether this is a new system or a change to an existing one (options: ${shown}) — ${why}.`, question };
+    };
+    const fills = plan.fills ?? (plan.fills = []);
+    const replaceFills = (indices: number[], fill: { selectorIndex: number; value: string; field: string } | null): void => {
+      const drop = new Set(indices);
+      const kept = fills.filter((f) => !drop.has(f.selectorIndex));
+      fills.length = 0;
+      fills.push(...kept, ...(fill ? [fill] : []));
+    };
+    let stop: { message: string; question: unknown } | null = null;
+    for (let i = 0; i < fields.length; i++) {
+      const f = fields[i];
+      const options = Array.isArray(f.options) ? f.options : [];
+      if (!(f.fieldType === "select" || (f.fieldType === "other" && options.length))) continue;
+      if (isSensitiveLabel(f.label)) continue;
+      if (perJobAnswerKeyFor(String(f.label ?? ""), { control: perJobControlOfField({ fieldType: f.fieldType, options }), options }) !== SYSTEM_NEWNESS_KEY) continue;
+      const pick = systemNewnessOptionFor(answer, options);
+      replaceFills([i], pick ? { selectorIndex: i, value: pick, field: SYSTEM_NEWNESS_KEY } : null);
+      if (!pick) { stop = stop ?? stopFor(String(f.label ?? ""), "select", options); continue; }
+      this.debug?.event({ type: "system_newness_answered", label: String(f.label ?? "").slice(0, 60), answer: pick });
+    }
+    const groups = new Map<string, number[]>();
+    fields.forEach((f, i) => {
+      if (f.fieldType !== "radio") return;
+      const key = radioGroupKey(f);
+      if (key === "q:") return;
+      groups.set(key, [...(groups.get(key) ?? []), i]);
+    });
+    for (const indices of groups.values()) {
+      const head = fields[indices[0]];
+      const question = String(head.groupPrompt || head.fingerprint?.section || head.section || "").replace(/\s+/g, " ").trim();
+      const labels = indices.map((i) => String(fields[i].label ?? "").replace(/\s+/g, " ").trim());
+      if (!question || perJobAnswerKeyFor(question, { control: "choice", options: labels }) !== SYSTEM_NEWNESS_KEY) continue;
+      const pick = systemNewnessOptionFor(answer, labels);
+      const at = pick ? indices[labels.indexOf(pick)] : -1;
+      replaceFills(indices, at >= 0 ? { selectorIndex: at, value: String(fields[at].label ?? ""), field: SYSTEM_NEWNESS_KEY } : null);
+      if (at < 0) { stop = stop ?? stopFor(question, "radio", labels); continue; }
+      this.debug?.event({ type: "system_newness_answered", label: question.slice(0, 60), answer: pick });
+    }
+    return stop;
+  }
   /** #176: NO OFFERED RECORD TYPE CAN BE TAKEN FOR THIS JOB'S CLASS — set by accelaRecordTypePass when,
    *  with no person-verified type, the labels a preference tier matched all name the OTHER class
    *  ("Commercial Electrical Solar Array" on a residential job) or do not settle which is ours, and
@@ -3628,6 +3721,10 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       allowFinalSubmit?: boolean;
       /** Whether the PROJECT says a battery exists. false = guard against declaring one. */
       hasBattery?: boolean;
+      /** #379 — THIS job's answer to "a new system or a change to an existing one" (the replay map's
+       *  newOrExistingSystem: a person's answer, "Existing system" from evidence, or "" = unknown). The
+       *  learner maps it onto the control's options (systemNewnessPass); unknown stops the page, named. */
+      systemNewness?: string;
       /** Whether the JOB says a back-up generator is on the premises (shared generatorStatus).
        *  undefined = it does not say: a generator question is then left for a person, never guessed. */
       hasGenerator?: boolean;
@@ -10839,6 +10936,19 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         }
       } catch { /* best-effort — a block without a picker is the common case */ }
 
+      // c9) #379 — NEW VS EXISTING SYSTEM IS THIS JOB'S ANSWER, NEVER THE PLANNER'S PICK: a select or a
+      // radio group the one predicate names is answered by the one mapping (the planner's fills on it
+      // are replaced), recorded BOUND with the options seen; with no mapping nothing on this page is
+      // filled, no Next is pressed, and the learn stops naming the question and its options.
+      {
+        const newness = this.systemNewnessPass(fields, plan);
+        if (newness) {
+          this.debug?.event({ type: "per_job_question_left", page: pageCount, key: SYSTEM_NEWNESS_KEY, question: newness.question });
+          return { ...fail(steps, this.portalName, `Stopped for a person on page ${pageCount}: ${newness.message} Nothing on this page was filled and Next was not pressed; the steps before this page were recorded.`, null, pageCount, portalNotices), stopReason: "per_job_question", pageTrace: pageTrace.slice(0, 40) };
+        }
+      }
+      this.pageRadioOptions = radioOptionsByGroup(fields);
+
       // d) Apply the fills and record each as a RecipeStep.
       let pageFillCount = pageFillCountPre;
       this.typeaheadListPicks.length = 0; // a new page visit: its list picks are made (or made again) below
@@ -13182,7 +13292,12 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     this.plannerCalls++;
     const settled = (): void => { this.plannerCalls--; this.noteActivity("planner replied"); };
     try {
-      return this.planner(this.scrubPlanRequest(req)).finally(settled);
+      // #379: every reply — the walk's, a rescan's, a gap pass's — answers new vs existing from THIS job
+      // (systemNewnessPass, in the reply's own index space); a control it cannot map keeps no fill.
+      return this.planner(this.scrubPlanRequest(req)).then((plan) => {
+        if (plan && Array.isArray(req.fields)) this.systemNewnessPass(req.fields, plan);
+        return plan;
+      }).finally(settled);
     } catch (e) {
       settled();
       throw e;
@@ -14296,6 +14411,14 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       // Heal tie-break metadata (attribute names only — never values).
       ...(field.fingerprint ? { fingerprint: field.fingerprint } : {}),
     };
+    // #379 — THE OPTIONS A CHOICE OFFERED, so a job-dependent answer maps onto them at replay: a select's
+    // own list, a radio's group (its siblings' labels). The portal's option text only, placeholders
+    // removed, at most 25; never on a sensitive control, and never on a list of people or companies
+    // (a contact / account / company picker lists other clients' names in a shared recipe).
+    if (!sensitive && (action === "select" || field.fieldType === "radio") && !NAMES_A_PARTY.test(String(field.label ?? ""))) {
+      const offered = answerableOptions(action === "select" ? field.options : radioGroupOptions(this.pageRadioOptions, field)).slice(0, 25);
+      if (offered.length >= 2) step.options = offered;
+    }
     // A SECRET IS FREE TEXT, NEVER A CHOICE FROM A FIXED LIST.
     //
     // SENSITIVE_LABEL makes the identifier suffix optional ("meter\s*(number|no|#)?"), so a

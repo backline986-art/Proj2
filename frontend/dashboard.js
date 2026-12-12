@@ -1524,6 +1524,8 @@ if ($("takeJobBtn")) $("takeJobBtn").addEventListener("click", () => { if (state
 const NEXT_STEP_CHIP = {
   operator_blocked: { pill: "to_fix", tone: "danger", label: "Blocked" },
   class_held: { pill: "to_fix", tone: "warning", label: "Held: class" },
+  // A person's "do not stage again" hold on every track still to file (track_holds, v107).
+  track_held: { pill: "to_fix", tone: "warning", label: "Held: do not re-stage" },
   correction_overdue: { pill: "corrections", tone: "danger", label: "Correction overdue" },
   portal_paused: { pill: "to_fix", tone: "warning", label: "Portal paused" },
   payment_needed: { pill: "to_fix", tone: "warning", label: "Payment needed" },
@@ -1801,6 +1803,20 @@ function sortRowsForView(rows, sort, now) {
 }
 
 // Stage board: five columns; each project as a compact card in its current stage.
+// WHAT IS FILED AND WHAT IS HELD, on the board card (process review 2026-12-01: a filed permit read
+// "Ready to stage · Next: You", exactly like a brand-new job). The server's answer only
+// (nextStep.filedTracks: a filing a PERSON recorded, with its number; heldTracks: a person's "do not
+// stage again"); a tracking card's number alone is never shown as Filed. Lifted by trackHoldBoard.test.
+const BOARD_TRACK_WORD = { nem: "Interconnection", combo: "Permit", permit: "Permit", building: "Building", electrical: "Electrical", mpu: "Service upgrade" };
+function boardFiledHeldChips(p) {
+  const step = p && p.nextStep;
+  if (!step) return "";
+  const filed = Array.isArray(step.filedTracks) ? step.filedTracks : [];
+  const held = Array.isArray(step.heldTracks) ? step.heldTracks : [];
+  return filed.map((f) => `<span class="chip neutral" data-board-filed="${esc(f.track)}" title="Recorded as filed by a person${f.number ? `: ${esc(f.number)}` : " (no number captured)"} — never staged again.">${esc(BOARD_TRACK_WORD[f.track] || f.track)}: Filed${f.number ? ` ${esc(f.number)}` : ""}</span>`).join("")
+    + held.map((t) => `<span class="chip warning" data-board-held="${esc(t)}" title="A person put this track on hold: do not stage it again until they clear it.">${esc(BOARD_TRACK_WORD[t] || t)}: Held</span>`).join("");
+}
+
 function boardCardHtml(p, userMap) {
   const assignee = p.assignedUserId ? userMap[p.assignedUserId] : null;
   // "Take this job" (#432): signed in, on any card that is not already mine. Inline (not myUserId())
@@ -1824,6 +1840,7 @@ function boardCardHtml(p, userMap) {
       ${permit ? `<span class="chip"${permitAsOf}>Permit: ${esc(permit)}</span>` : ""}
       ${nem ? `<span class="chip"${nemAsOf}>Interconnection: ${esc(nem)}</span>` : ""}
       ${attn && attn.alsoSubmit ? `<span class="chip" title="A staged application waits on a person's review and submit; the chip above comes first.">Draft staged</span>` : ""}
+      ${boardFiledHeldChips(p)}
       ${boardReviewCountChip(p, attn)}
     </span>
     ${assignee ? `<span class="board-card-assignee" title="${esc(`Assigned to ${assignee.name || "a team member"}`)}"><span class="dot" style="background:${esc(assignee.color)}"></span><span class="board-card-assignee-label">Assigned:</span> ${esc(assignee.name || "—")}</span>` : ""}
@@ -6528,6 +6545,41 @@ async function withdrawFilingEmail(type, body, btn) {
   }
 }
 
+// FILED IS A STATE, AND A HOLD IS DATA (process review 2026-12-01). The server's own answers, rendered:
+// t.filed (a filing a person recorded — or an automation click nobody confirmed, said as such; a number
+// on the tracking card alone is never this) and t.hold (a named person's "do not stage again"). Either
+// one turns this card's Stage and Approve off, with the server's sentence (t.stageBlocked). Untrusted
+// text: esc() everything.
+function trackFiledHoldHtml(t) {
+  const out = [];
+  if (t.filed) {
+    const f = t.filed;
+    const when = f.at ? ` on ${esc(fmtDate(f.at))}` : "";
+    out.push(f.confirmed
+      ? `<p class="track-filed" data-track-filed="${esc(t.type)}" style="margin:0 0 6px"><span class="chip neutral">Filed</span> ${f.number ? `as <strong>${esc(f.number)}</strong>` : "(no number captured)"}${when}. Stage and Approve are off for this filing.</p>`
+      : `<p class="track-filed" data-track-filed="${esc(t.type)}" style="margin:0 0 6px"><span class="chip warning">Submit clicked — not confirmed</span> automation clicked the final submit${when} and the portal did not confirm it: verify on the portal and record the number. Stage and Approve are off for this filing.</p>`);
+  }
+  if (t.hold) {
+    const h = t.hold;
+    out.push(`<div class="submit-gate-check warning" data-track-hold="${esc(t.type)}" style="margin:0 0 6px">
+      <strong>On hold — do not stage again.</strong> Held by ${esc(h.setBy)} on ${esc(fmtDate(h.setAt))}: ${esc(h.reason)}
+      <div style="margin-top:4px"><button type="button" class="ghost" data-track-hold-clear="${esc(t.type)}" title="A named person clears the hold; staging this track is possible again. Recorded under your name."><i data-lucide="unlock"></i><span>Clear hold</span></button></div>
+    </div>`);
+  }
+  return out.join("");
+}
+/** The collapsed "hold this track" control (absent while a hold stands, or once the track is issued). */
+function trackHoldControlHtml(t) {
+  if (t.hold || t.status === "issued") return "";
+  return `<details class="track-hold-set" data-track-hold-set-wrap="${esc(t.type)}">
+      <summary>Hold this track (do not stage again)</summary>
+      <div style="margin:4px 0">
+        <label class="track-field"><span>Why (recorded with your name)</span><input data-track-hold-reason="${esc(t.type)}" placeholder="e.g. filed by hand on the portal; a re-stage would duplicate it" /></label>
+        <button type="button" class="secondary" data-track-hold-set="${esc(t.type)}" title="Every staging door refuses this track until a named person clears the hold: Stage, Approve &amp; auto-submit, autopilot, learn and replay."><i data-lucide="lock"></i><span>Hold track</span></button>
+      </div>
+    </details>`;
+}
+
 function trackCardHtml(t) {
   const cls = TRACK_STATUS_CLASS[t.status] || "info";
   // Captured numbers — only the fields this track actually uses (NEM has no permit #).
@@ -6597,7 +6649,11 @@ function trackCardHtml(t) {
   // A confirmed second stage with no application on record yet: this portal's submit is the
   // application, which a person submits (the server's gate refuses an approved run the same way).
   const secondStageOwed = Boolean(t.secondStage && t.secondStage.basis === "verified" && t.secondStage.state === "before_application" && !submitted);
-  const approveHeld = secondStagePending
+  // A held or filed track (the server's one predicate, t.stageBlocked) is never approved either:
+  // Approve & auto-submit starts its own run from the start of the application.
+  const approveHeld = t.stageBlocked && (t.hold || t.filed)
+    ? String(t.stageBlocked)
+    : secondStagePending
     ? "This application is made; its plans are uploaded by hand in the second system, then marked done below. There is nothing for a run to submit."
     : secondStageOwed
     ? "This agency takes the plans in a second system by hand, so this portal's submit is not the whole filing. Stage it to review, submit the application yourself and record it; the plan upload's mark files the track."
@@ -6638,6 +6694,7 @@ function trackCardHtml(t) {
     ${trackFilingRulesHtml(t)}
     ${trackEssStepHtml(t)}
     <p style="margin:0 0 6px;font-size:12px">→ ${linkifyText(trackNextActionText(t))}</p>
+    ${trackFiledHoldHtml(t)}
     ${trackPaymentHtml(t)}
     ${trackFeeDueHtml(t)}
     ${trackSecondStageHtml(t)}
@@ -6658,20 +6715,21 @@ function trackCardHtml(t) {
         ? `<button type="button" class="secondary" data-track-approve="${esc(t.type)}" disabled aria-disabled="true" title="${esc(approveHeld)}"><i data-lucide="check-check"></i><span>Approve &amp; auto-submit</span></button>
       <span class="muted" style="font-size:11px" data-track-approve-held>${esc(approveHeld)}</span>`
         : `<button type="button" class="secondary" data-track-approve="${esc(t.type)}" title="Starts its own run from the start of the application. Your approval of THIS run lets the bot click the portal's application submit (needs the server switch PORTAL_ALLOW_FINAL_SUBMIT=1 and a recipe recorded through submit; otherwise it stops at review for you). Never pays fees; stops for CAPTCHA/MFA."><i data-lucide="check-check"></i><span>Approve &amp; auto-submit</span></button>`}
-      ${t.signatureRequest && t.signatureRequest.state === "awaiting_signature_request"
+      ${!t.hold && t.signatureRequest && t.signatureRequest.state === "awaiting_signature_request"
         ? `<button type="button" class="secondary" data-track-request-signatures="${esc(t.type)}" title="The last run stopped in front of the utility portal's Request Signatures. Your approval of THIS run lets the bot click it once: the utility emails the homeowner a DocuSign request. It files nothing; the application is submitted only after the homeowner signs."><i data-lucide="pen-line"></i><span>Approve &amp; request signatures</span></button>`
         : ""}
       ${t.signatureRequest && (t.signatureRequest.state === "awaiting_signature_request" || t.signatureRequest.state === "signature_request_unconfirmed")
         ? `<button type="button" class="ghost" data-track-signature-sent="${esc(t.type)}" title="You clicked Request Signatures on the utility portal yourself. Recorded under your name; the track then waits on the homeowner's signature. Clicks nothing, files nothing."><i data-lucide="mail-check"></i><span>I sent the signature request</span></button>`
         : ""}
-      ${t.signatureRequest && (t.signatureRequest.state === "awaiting_customer_signature" || t.signatureRequest.state === "ready_to_submit")
+      ${!t.hold && t.signatureRequest && (t.signatureRequest.state === "awaiting_customer_signature" || t.signatureRequest.state === "ready_to_submit")
         ? `<button type="button" class="secondary" data-track-check-signature="${esc(t.type)}" title="The bot reopens the draft on the utility portal and reads the homeowner's signature status. Signed: it stages step 5 up to its Submit and stops there for you. Not signed, or unreadable: it stops on the record page and says why. It never re-sends the request and never submits."><i data-lucide="refresh-cw"></i><span>Check signature now</span></button>`
         : ""}
     </div>
     ${stagedReviewBlock}
-    ${t.signatureRequest && t.signatureRequest.state ? `<p class="muted" style="font-size:12px;margin:4px 0" data-track-signature-state="${esc(t.signatureRequest.state)}">Signature step: ${esc(signatureStateText(t.signatureRequest))}</p>` : ""}
+    ${!t.hold && t.signatureRequest && t.signatureRequest.state ? `<p class="muted" style="font-size:12px;margin:4px 0" data-track-signature-state="${esc(t.signatureRequest.state)}">Signature step: ${esc(signatureStateText(t.signatureRequest))}</p>` : ""}
     ${recipeBlock}
     ${trackIssuerEditHtml(t)}
+    ${trackHoldControlHtml(t)}
     <details class="track-filing-email" data-filing-email="${esc(t.type)}">
       <summary>Filing by email</summary>
       <div data-filing-email-body="${esc(t.type)}"><p class="muted" style="font-size:12px">Loading…</p></div>
@@ -6837,6 +6895,16 @@ function renderSubmittalTracks() {
   });
   wrap.querySelectorAll("button[data-track-approve]").forEach((btn) => {
     btn.addEventListener("click", () => approveAndAutoSubmitTrack(btn.dataset.trackApprove, btn));
+  });
+  wrap.querySelectorAll("button[data-track-hold-set]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const type = btn.dataset.trackHoldSet;
+      const input = Array.from(wrap.querySelectorAll("input[data-track-hold-reason]")).find((el) => el.dataset.trackHoldReason === type);
+      saveTrackHold(type, "set", String(input?.value || "").trim(), btn);
+    });
+  });
+  wrap.querySelectorAll("button[data-track-hold-clear]").forEach((btn) => {
+    btn.addEventListener("click", () => saveTrackHold(btn.dataset.trackHoldClear, "clear", "", btn));
   });
   wrap.querySelectorAll("button[data-track-request-signatures]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -7096,11 +7164,40 @@ async function confirmApprovalSheet(type, recordedAs = "", out = null) {
   });
 }
 
+/** A NAMED PERSON sets or clears a track's "do not stage again" hold (POST / DELETE
+ *  …/submittal-tracks/:type/hold). The server names the person (signed in) or takes the name typed here
+ *  (sign-in off; a placeholder is refused there) and audits both acts. */
+async function saveTrackHold(type, action, reason, btn) {
+  if (!state.selectedProjectId || !type) return;
+  if (action === "set" && reason.length < 3) { showMessage("Say why this track must not be staged again — it is recorded with your name.", "warning"); return; }
+  const auth = await authForDecision();
+  const by = action === "set"
+    ? namedPersonConsent(auth, `Hold the ${humanize(type)} track? Nothing stages, approves, learns or replays it until a named person clears the hold.`, "set the hold", "a hold is set by a named person")
+    : namedPersonConsent(auth, `Clear the hold on the ${humanize(type)} track? It can be staged again after this.`, "cleared the hold", "a hold is cleared by a named person");
+  if (by == null) return;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api(`/api/projects/${state.selectedProjectId}/submittal-tracks/${encodeURIComponent(type)}/hold`, {
+      method: action === "set" ? "POST" : "DELETE",
+      body: JSON.stringify({ ...(action === "set" ? { reason } : {}), ...(by ? { decidedBy: by } : {}) }),
+    });
+    state.submittalTracks = res.tracks || state.submittalTracks;
+    state.detail = await api(`/api/projects/${state.selectedProjectId}`);
+    renderDetail();
+    showMessage(action === "set" ? "Held: this track will not be staged again until the hold is cleared." : "Hold cleared: this track can be staged again.", "info");
+  } catch (err) {
+    showMessage(err.message || "Could not save the hold.", "error");
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function approveAndAutoSubmitTrack(type, btn) {
   if (!state.selectedProjectId || !type) return;
   // The card holds the button while a NEM draft is staged (#435); a click from a card drawn before
   // the Stage finished is held here too, never a second run on the account.
   const track = (state.submittalTracks || []).find((t) => t.type === type);
+  // A held or filed track is never approved (the server's own sentence; it refuses the same request).
+  if (track && track.stageBlocked && (track.hold || track.filed)) { showMessage(String(track.stageBlocked), "warning"); return; }
   if (track && track.type === "nem" && track.status === "staged") { showMessage(APPROVE_HELD_BY_STAGED_DRAFT, "warning"); return; }
   const auth = await authForDecision();
   // What the approver ticked on the sheet (review-audit draft 01) rides with the approval; nothing
@@ -9144,12 +9241,15 @@ function parseReviewPanelHtml(review, snapshot) {
   const unread = list(review.pagesNotRead);
   const missing = list(review.missing);
   const flags = list(review.flags);
+  // What the door itself did with the files (#414): a document only partly read, no plan set among
+  // the files, a second plan set left unread, a file re-typed on the reader's word.
+  const doorNotes = list(review.doorNotes);
   // Values the image read gave this job (picture pages, no text layer to check them against). The
   // sentence is the backend's own (parseReview.ts visionReadLine); parseReviewIntake.test pins the two equal.
   const vision = list(review.visionFields);
   const visionPages = list(review.visionPages);
   const visionLine = !vision.length ? "" : vision.length === 1 ? "1 field was read from picture pages: check it against the sheet" : vision.length + " fields were read from picture pages: check them against the sheet";
-  const total = withheld.length + kept.length + conflicts.length + unread.length + missing.length + vision.length;
+  const total = withheld.length + kept.length + conflicts.length + unread.length + missing.length + vision.length + doorNotes.length;
   if (!total && !flags.length) return "";
   const door = { parser_page: "the Parser page", email_intake: "email intake", bulk_drop: "a bulk drop", client_portal: "the client's portal page" }[review.door] || "intake";
   const valueLine = (u) => `<li><strong>${esc(u.field)}</strong>${u.value ? `: ${esc(u.value)}` : ""} <span class="muted">${esc([u.kind, u.sheet, u.printedOn ? "printed on " + u.printedOn : "", u.reason].filter(Boolean).join(" · "))}</span></li>`;
@@ -9157,6 +9257,7 @@ function parseReviewPanelHtml(review, snapshot) {
   const byReason = {};
   for (const p of unread) { const why = String((p && p.reason) || "not read"); (byReason[why] = byReason[why] || []).push(p.page); }
   const summary = [
+    doorNotes.length ? plural(doorNotes.length, "note") + " on how the files were typed and read" : "",
     withheld.length ? plural(withheld.length, "value") + " read but not saved" : "",
     kept.length ? plural(kept.length, "saved value") + " not confirmed" : "",
     conflicts.length ? plural(conflicts.length, "conflict") : "",
@@ -9164,8 +9265,9 @@ function parseReviewPanelHtml(review, snapshot) {
     missing.length ? plural(missing.length, "field") + " no document states" : "",
     visionLine,
   ].filter(Boolean).join(" · ") || plural(flags.length, "review note");
-  return `<details class="item" data-parse-review style="margin-bottom:.6rem"${withheld.length || unread.length ? " open" : ""}>
+  return `<details class="item" data-parse-review style="margin-bottom:.6rem"${withheld.length || unread.length || doorNotes.length ? " open" : ""}>
     <summary style="cursor:pointer"><strong>What the parser did not settle</strong> <span class="muted">(${esc(door)}) ${esc(summary)}</span></summary>
+    ${section("How the files were typed and read", doorNotes.map((n) => `<li>${esc(n)}</li>`))}
     ${section("Read but NOT saved: accept each short value on its own card, or check it against the documents and enter it", withheld.map(valueLine))}
     ${section("Plan-set pages nobody read", Object.keys(byReason).map((why) => `<li>Page${byReason[why].length === 1 ? "" : "s"} ${esc(byReason[why].join(", "))} <span class="muted">${esc(why)}</span></li>`))}
     ${section("The documents disagree", conflicts.map((c) => `<li><strong>${esc(c.field)}</strong>: ${esc(list(c.readings).map((r) => [r.value, r.sheet || r.source].filter(Boolean).join(" on ")).join(" vs "))} <span class="muted">${esc(c.note || "")}</span></li>`))}

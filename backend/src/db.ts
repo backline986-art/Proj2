@@ -4546,6 +4546,30 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
       addColumnIfMissing(db, "submission_payments", "account_credit_applied_usd", "REAL NOT NULL DEFAULT 0");
     },
   },
+  {
+    // v107 (process review 2026-12-01, "do not re-stage" holds; was v96, then v104, before main took
+    // v96-v106). Helm renumbers at merge if the queue changes — nothing here depends on the number.
+    version: 107,
+    name: "track_holds",
+    up: (db) => {
+      // A PERSON'S "DO NOT STAGE THIS TRACK AGAIN" (trackHold.ts): one row per project + track, set and
+      // cleared only by a named person from the project page (both audited). While a row exists every
+      // staging door refuses the track through the one predicate (submittalTracks.trackStagingRefusal),
+      // matched by track family (combo/permit, building/structural). Clearing deletes the row; the audit
+      // trail keeps who set and cleared it. Child row of a project: it reaches an org through it.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS track_holds (
+          project_id TEXT NOT NULL,
+          track TEXT NOT NULL,
+          reason TEXT NOT NULL,
+          set_by TEXT NOT NULL,
+          set_at TEXT NOT NULL,
+          PRIMARY KEY (project_id, track),
+          FOREIGN KEY (project_id) REFERENCES projects(id)
+        );
+      `);
+    },
+  },
 ];
 
 /** v47 was edited in place while #218 was open (Helm's review at 0116f98a): a DB that ran an earlier

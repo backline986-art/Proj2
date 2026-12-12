@@ -161,6 +161,8 @@ interface Row {
   /** The builder takes no caller text at all (page images and page numbers only): nothing to redact,
    *  so the row proves only that its requests are labelled, scanned and clean. */
   textFree?: boolean;
+  /** File names the builder's caller held: none may appear in any request it sent. */
+  names?: string[];
   run: () => Promise<unknown>;
 }
 const ROWS: Row[] = [
@@ -175,6 +177,24 @@ const ROWS: Row[] = [
   },
   { method: "classifyPlanPages", tasks: ["classifyPlanPages"], textFree: true, run: () => provider.classifyPlanPages({ pageImages: [{ page: 1, ...IMG }] }) },
   { method: "orientPlanPages", tasks: ["classifyPlanPages"], textFree: true, run: () => provider.orientPlanPages({ pages: [{ page: 1, versions: [{ rotate: 0, ...IMG }, { rotate: 90, ...IMG }] }] }) },
+  // The drop door's content look (#412): images and "FILE n:" labels only, kinds back. NOT an intake row:
+  // it carries no document text, so it is not (and must not be) treated as the exempt intake read.
+  {
+    // Through the door's own look (emailIntake.sortAttachments → intakeLook.modelIntakeLook), with file
+    // names that carry the account and meter: the request holds images and "FILE n:" labels only (#412).
+    method: "typeIntakeDocuments", tasks: ["typeIntakeDocuments"], textFree: true,
+    // The payload scan would scrub the digits of a name that reached a request; "Oakhaven" it would not.
+    names: [`IMG_${ACCOUNT}`, `PXL_${METER}`, "Oakhaven-front"],
+    run: async () => {
+      const { sortAttachments } = await import("../src/emailIntake");
+      const { modelIntakeLook } = await import("../src/intakeLook");
+      const content = Buffer.from(PNG, "base64");
+      const sorted = await sortAttachments([
+        { filename: `IMG_${ACCOUNT}.png`, content }, { filename: `PXL_${METER}.png`, content }, { filename: "Oakhaven-front.png", content },
+      ], modelIntakeLook(provider));
+      assert.ok(sorted.files.every((f) => f.looked), "every file went to the look");
+    },
+  },
   { method: "classifyCorrection", tasks: ["classifyCorrection"], run: () => provider.classifyCorrection({ correctionText: S("Please correct"), project }) },
   { method: "draftResponse", tasks: ["draftResponse"], run: () => provider.draftResponse({ correctionText: S("Please correct"), project }) },
   { method: "visionExtract", tasks: ["visionExtract"], run: () => provider.visionExtract({ imageBase64: PNG, mimeType: "image/png", prompt: S("Read the label") }) },
@@ -289,6 +309,7 @@ for (const row of [...ROWS, ...EXTERNAL_ROWS]) {
       if (c.path.includes("count_tokens")) continue;
     }
     if (!row.textFree) assert.ok(captured.some((c) => bodyText(c.body).includes(REDACTED)), "nothing was redacted — the fixture's secrets never reached the scan");
+    for (const name of row.names ?? []) assert.ok(!captured.some((c) => bodyText(c.body).includes(name)), `a request carried the file name "${name}"`);
   });
   if (row.intake) {
     await check(`${row.method}: THE INTAKE READ still sees the bill's account and meter (the one allowed read)`, () => {

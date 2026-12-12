@@ -123,6 +123,7 @@ import { equipmentPartOf, joinMakeModel, literalIsJobsPart, mayBlankUnmatchedEqu
 import { ampsKeyInPowerBox } from "../../../shared/src/outputAmps";
 import { completionEvidence, labelWords } from "../../../shared/src/portalSafety";
 import { bareAnswerPolarity, batteryControlKind, batteryControlOfStep, batteryDeclarationAnswer, batteryQuestionTextOfStep, parseHasBattery } from "../../../shared/src/batteryControls";
+import { SYSTEM_NEWNESS_KEY, asksAPersonForThisJob, isPerJobAnswerKey, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence, samePerJobAnswer, systemNewnessOptionFor } from "../../../shared/src/perJobQuestions";
 import { parseHasGenerator, readsAsGeneratorPresenceQuestion } from "../../../shared/src/generatorStatus";
 import { imageToPdfBytes, shouldConvertToPdf } from "../imageToPdf";
 import { removeUploadStaging, uploadPayloadFor, type PreparedUpload } from "./uploadPayload";
@@ -765,6 +766,19 @@ export class FinalSubmitStop extends Error {
   constructor(message: string, public readonly pauseReason: "mfa_captcha" | "fee_payment" | null) {
     super(message);
     this.name = "FinalSubmitStop";
+  }
+}
+
+/** #379 — A PER-JOB QUESTION THIS RUN CANNOT ANSWER FROM THIS JOB (new vs existing system, or any
+ *  person-answered key read off a radio group): the job's answer maps onto none, or several, of the
+ *  live options, or an old recipe's recorded option is not this job's answer. Typed so the step loop
+ *  returns AT ONCE with the question named — nothing is selected or ticked, nothing after it is
+ *  clicked; never retried (the same options give the same answer), never healed, never swapped for a
+ *  sibling by position. */
+export class PerJobAnswerStop extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PerJobAnswerStop";
   }
 }
 
@@ -2392,6 +2406,7 @@ export class RecipeAdapter extends BasePortalAdapter {
         // "page closed" error it caused.
         if (this.replayStop) return fail(this.replayStop.message, this.replayStopData());
         if (err instanceof FilerIdentityStop) return fail(err.message, { driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals });
+        if (err instanceof PerJobAnswerStop) return fail(err.message, { driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals });
         if (err instanceof TypeaheadStop) return fail(err.message, { driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, fieldsVerified: this.fieldsVerified, fieldsUnverified: this.fieldsUnverified });
         if (err instanceof InfoPageAutoStop) return fail(err.message, { driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals });
         throw err;
@@ -2552,6 +2567,9 @@ export class RecipeAdapter extends BasePortalAdapter {
    *  refuses, so a caller that swallows the stop (a gap-fill write, an array re-run) cannot carry the
    *  run on to Next under the portal's default company. */
   private filerIdentityStop = "";
+  /** #379 — set once a per-job question stopped the run (PerJobAnswerStop); every later step, click
+   *  and key press throws it again, so nothing after the question is touched. */
+  private perJobAnswerStopMsg = "";
   /** #575 — a search-as-you-type box whose suggestions need a person (a near-miss address, several
    *  equal suggestions): nothing was picked. Sticky for the run like filerIdentityStop — every later
    *  step, click and key press refuses — so a caller that swallows the stop (the re-assert pass)
@@ -4669,7 +4687,7 @@ export class RecipeAdapter extends BasePortalAdapter {
           // A TYPEAHEAD QUESTION (#575) likewise: the same list would give the same near miss.
           // AN ADDRESS LIST WITH NO ROW THIS RUN MAY CLICK likewise (AddressRowStop): a heal would
           // reach for the recorded "Select" fallback — the first row, another property.
-          if (err instanceof FilerIdentityStop || err instanceof TypeaheadStop || err instanceof AddressRowStop || err instanceof InfoPageAutoStop) {
+          if (err instanceof FilerIdentityStop || err instanceof TypeaheadStop || err instanceof AddressRowStop || err instanceof InfoPageAutoStop || err instanceof PerJobAnswerStop) {
             closePrevStepTiming();
             trace.push({ i: stepIdx, action: step.action, note: String(step.note ?? "").slice(0, 52), outcome: "FAILED", page: await currentPageLabel() });
             return fail(err.message, { executed, skipped, healedSteps: this.healedSteps, driftWarnings: this.driftWarnings, agingNotes: this.agingNotes, guardRefusals: this.guardRefusals, failedStepIndex: stepIdx, trace, slowSteps, fieldsVerified: this.fieldsVerified, fieldsUnverified: this.fieldsUnverified, pageShotDir: this.pageShotDir, outcomeShotPath: this.outcomeShotPath });
@@ -8119,6 +8137,7 @@ export class RecipeAdapter extends BasePortalAdapter {
   private async executeStep(step: RecipeStep, pastReview: boolean): Promise<boolean> {
     if (this.inputsClosed) throw new ReplayGuardRefusal(`${INPUT_CLOSED} (step ${String(step.note || step.action)})`);
     if (this.filerIdentityStop) throw new FilerIdentityStop(this.filerIdentityStop, String(step.field ?? ""));
+    if (this.perJobAnswerStopMsg) throw new PerJobAnswerStop(this.perJobAnswerStopMsg);
     if (this.typeaheadStop) throw new TypeaheadStop(this.typeaheadStop);
     if (this.addressRowStop) throw new AddressRowStop(this.addressRowStop);
     if (this.infoAutoStop) throw new InfoPageAutoStop(this.infoAutoStop);
@@ -8684,6 +8703,20 @@ export class RecipeAdapter extends BasePortalAdapter {
       if (!this.reviewHandoffNotes.includes(radioConflict)) this.reviewHandoffNotes.push(radioConflict);
       return true; // not a step failure: the question is the reviewer's, and the warning says so
     }
+    // #379 — DEFENCE IN DEPTH: a recorded answer to a per-job question (new vs existing system,
+    // ownership, configuration, disconnect distance) that reached this adapter unbound skipped the
+    // replay binder (R10 binds every one). It is the learn job's answer, so it is never replayed: the
+    // run stops here, named. A "policy default:" answer is the operator's standing one and stays.
+    if ((step.action === "select" || step.action === "check") && !step.field && !step.sensitive
+        && !/^\s*policy default\s*:/i.test(String(step.note ?? ""))) {
+      const unboundKey = perJobAnswerKeyFor(perJobQuestionText(step), perJobStepEvidence(step));
+      // Only a key a PERSON answers: a key the operator's standing answer settles (the disconnect distance)
+      // replays its recorded answer, as the binder leaves it.
+      if (unboundKey && asksAPersonForThisJob(unboundKey)) {
+        const recorded = String(perJobStepEvidence(step).answer ?? "").trim();
+        this.stopOnPerJobAnswer(step, `the recorded answer "${recorded.slice(0, 50)}" is another job's answer to a per-job question (${unboundKey}) and was not bound to this job, so it is not replayed`);
+      }
+    }
     // F1 — A kVA TIER BOX IS DECIDED FROM THE PAGE'S OWN LABELS, not from the recorded selector:
     // the recorded label is the DONOR agency's spelling and the recorded box is the DONOR job's
     // tier. See fillFeeTierFromPage.
@@ -9078,6 +9111,21 @@ export class RecipeAdapter extends BasePortalAdapter {
             step = { ...step, value: pol.value };
           }
         }
+        // #379 — NEW VS EXISTING SYSTEM: THIS job's answer mapped onto the LIVE control's options (an old
+        // step recorded none; a learned one's recorded options stand in only when the live list cannot be
+        // read). No unique option stops the run here, named: nothing is selected, nothing after it clicked.
+        if (step.field === SYSTEM_NEWNESS_KEY) {
+          const live = await readNativeSelect(scoped).catch(() => null);
+          const offered = live?.options?.length ? live.options.map((o) => o.label) : (Array.isArray(step.options) ? step.options : []);
+          const answer = String(this.fieldValues[SYSTEM_NEWNESS_KEY] ?? "").trim();
+          const pick = systemNewnessOptionFor(answer, offered, step.recordedAnswer);
+          if (!pick) {
+            this.stopOnPerJobAnswer(step, !answer
+              ? "this job has no answer to whether it is a new system or a change to an existing one"
+              : `this job's answer "${answer.slice(0, 40)}" matches ${offered.length ? "no single option" : "nothing"} the control offers${offered.length ? ` (${offered.slice(0, 5).map((o) => `"${o.slice(0, 40)}"`).join(", ")})` : " (its options could not be read)"}`);
+          }
+          step = { ...step, field: undefined, value: pick, recordedAnswer: undefined };
+        }
         const v = this.resolveValue(step);
         const filerIdentity = isFilerIdentityField(step.field);
         if (!v && filerIdentity) {
@@ -9459,6 +9507,12 @@ export class RecipeAdapter extends BasePortalAdapter {
         let force = !usable;
         // A RECORDED POLICY ANSWER YIELDS TO THE JOB'S OWN (#355): the export-capacity radio the
         // learner recorded as the standing "No" is THIS job's exportLimiting when the job carries it.
+        // #379 — A RADIO OPTION BOUND TO A PER-JOB KEY ticks THIS job's option (perJobRadioPick): the
+        // recorded one when it is this job's answer, a learned sibling found by its label, or a stop.
+        if (isPerJobAnswerKey(step.field)) {
+          const jobPick = await this.perJobRadioPick(step, target);
+          if (jobPick) { target = jobPick.loc; force = !jobPick.visible; }
+        }
         const policyPick = await this.recordedPolicyRadio(step, target);
         if (policyPick === "unanswered") return false;
         if (policyPick) { target = policyPick.loc; force = !policyPick.visible; }
@@ -10804,6 +10858,7 @@ export class RecipeAdapter extends BasePortalAdapter {
   private async guardedClick(target: unknown, why: string, opts?: { timeout?: number; force?: boolean }, flags: { passThrough?: boolean; finalSubmitApproved?: boolean; draftCreatingApproved?: boolean; infoPageAuto?: InfoPagePassOpen | null } = {}): Promise<void> {
     if (this.inputsClosed) throw new ReplayGuardRefusal(`${INPUT_CLOSED} (${why})`);
     if (this.filerIdentityStop) throw new FilerIdentityStop(this.filerIdentityStop, "");
+    if (this.perJobAnswerStopMsg) throw new PerJobAnswerStop(this.perJobAnswerStopMsg);
     if (this.typeaheadStop) throw new TypeaheadStop(this.typeaheadStop);
     if (this.infoAutoStop) throw new InfoPageAutoStop(this.infoAutoStop);
     // #279: the page an automatically passed information page led to may be left only after it took
@@ -10892,6 +10947,7 @@ export class RecipeAdapter extends BasePortalAdapter {
   private async guardedPress(target: unknown, key: string, why: string): Promise<void> {
     if (this.inputsClosed) throw new ReplayGuardRefusal(`${INPUT_CLOSED} (${why})`);
     if (this.filerIdentityStop) throw new FilerIdentityStop(this.filerIdentityStop, "");
+    if (this.perJobAnswerStopMsg) throw new PerJobAnswerStop(this.perJobAnswerStopMsg);
     if (this.typeaheadStop) throw new TypeaheadStop(this.typeaheadStop);
     if (this.infoAutoStop) throw new InfoPageAutoStop(this.infoAutoStop);
     await this.proveInfoAutoPage();
@@ -15633,6 +15689,75 @@ export class RecipeAdapter extends BasePortalAdapter {
    *                   checked (never the recorded standing answer in its place); named for a person,
    *                   and the required sweep sees the group blank. */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  /** #379 — the run stops at a per-job question it cannot answer from this job, named. Never returns. */
+  private stopOnPerJobAnswer(step: RecipeStep, why: string): never {
+    const question = (perJobQuestionText(step) || this.stepLabel(step) || String(step.note ?? "a per-job question")).replace(/\s+/g, " ").trim().slice(0, 90);
+    const msg = `Stopped at "${question}": ${why}. Nothing was selected and nothing after it was clicked — a person answers it (the project's portal questions, or the intake link), then the stage is run again.`;
+    this.perJobAnswerStopMsg = msg;
+    if (!this.driftWarnings.includes(`STOPPED: ${msg}`)) this.driftWarnings.push(`STOPPED: ${msg}`);
+    if (!this.reviewHandoffNotes.includes(msg)) this.reviewHandoffNotes.push(msg);
+    const name = String(step.note ?? step.field ?? step.action).slice(0, 60);
+    if (!this.fieldsUnverified.includes(name)) this.fieldsUnverified.push(name);
+    throw new PerJobAnswerStop(msg);
+  }
+
+  /** #379 — A RADIO OPTION BOUND TO A PER-JOB KEY. Its group (same name attribute, else the recorded
+   *  option's container) is read on the live page by label, never by position:
+   *    - the recorded option IS this job's answer (it speaks the job's side / equals its words) → null:
+   *      tick it as recorded;
+   *    - the step was recorded BOUND by a learn (it carries the options it saw) → the sibling whose label
+   *      is this job's answer (the one mapping for new vs existing; the same words for the others);
+   *    - otherwise (an old recipe's literal, rebound by the binder; an unknown answer; no unique option)
+   *      → the run stops at this step, named. An old literal is never swapped for a sibling. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async perJobRadioPick(step: RecipeStep, target: any): Promise<{ loc: any; visible: boolean } | null> {
+    const key = String(step.field);
+    const answer = String(this.fieldValues[key] ?? "").trim();
+    const recorded = String(step.selector?.label || step.note || "").trim();
+    if (!answer) this.stopOnPerJobAnswer(step, `this job has no answer for ${key}`);
+    const recordedIsAnswer = !!recorded && samePerJobAnswer(key, recorded, answer);
+    const learnedBound = Array.isArray(step.options) && step.options.length > 0;
+    if (!recordedIsAnswer && !learnedBound) {
+      this.stopOnPerJobAnswer(step, `the recorded option "${recorded.slice(0, 50)}" was another job's answer and this job's is "${answer.slice(0, 40)}" — an old recording is never swapped for another option`);
+    }
+    const first = typeof target?.first === "function" ? target.first() : target;
+    const GROUP = "fieldset, [role='radiogroup'], .form-group, [class*='form-group'], [class*='field'], .row, [class*='row']";
+    const readPeers = (el: Element, args: { group: string }) => {
+      const norm = (t: string | null | undefined) => (t || "").replace(/\s+/g, " ").trim();
+      const labelOf = (r: Element): string => {
+        const id = r.getAttribute("id");
+        if (id) { const l = document.querySelector(`label[for="${CSS.escape(id)}"]`); if (l?.textContent?.trim()) return norm(l.textContent); }
+        const w = r.closest("label"); if (w?.textContent?.trim()) return norm(w.textContent);
+        return norm(r.getAttribute("aria-label") || r.getAttribute("value") || "");
+      };
+      const name = el.getAttribute("name") || "";
+      const grp = el.closest(args.group);
+      const isRadio = (r: Element) => (r as HTMLInputElement).type === "radio";
+      const peers = (name ? Array.from(document.getElementsByName(name)) : grp ? Array.from(grp.querySelectorAll("input[type=radio]")) : [el]).filter(isRadio);
+      return peers.map((p, i) => {
+        const tok = `pj${Date.now().toString(36)}${i}`;
+        p.setAttribute("data-al-perjob-option", tok);
+        return { label: labelOf(p), token: tok };
+      });
+    };
+    const peers = await first?.evaluate?.(readPeers, { group: GROUP }).catch(() => null) as Array<{ label: string; token: string }> | null | undefined;
+    const labels = (peers ?? []).map((p) => p.label);
+    // The recorded option when it IS this job's answer (found again by its label, so a recorded label
+    // that a question's own wording also contains cannot send the tick elsewhere); else the mapping.
+    const want = recordedIsAnswer ? recorded : key === SYSTEM_NEWNESS_KEY
+      ? systemNewnessOptionFor(answer, labels)
+      : (labels.filter((l) => samePerJobAnswer(key, l, answer)).length === 1 ? labels.find((l) => samePerJobAnswer(key, l, answer)) ?? null : null);
+    const hit = want ? (peers ?? []).find((p) => p.label === want) : undefined;
+    if (!hit && recordedIsAnswer) return null; // tick the recorded option, as recorded
+    if (!hit) {
+      this.stopOnPerJobAnswer(step, `this job's answer "${answer.slice(0, 40)}" matches ${labels.length ? "no single option" : "nothing"} in the group${labels.length ? ` (${labels.slice(0, 5).map((l) => `"${l.slice(0, 40)}"`).join(", ")})` : ""}`);
+    }
+    const loc = this.locator({ ...(step.selector?.frame ? { frame: step.selector.frame } : {}), css: `[data-al-perjob-option="${hit!.token}"]` })?.first();
+    if (!loc) this.stopOnPerJobAnswer(step, `the "${want}" option could not be located again`);
+    this.agingNotes.push(`"${(perJobQuestionText(step) || recorded).slice(0, 60)}" answered "${want}" from this job's ${key}`);
+    return { loc, visible: await this.isTrulyVisible(loc) };
+  }
+
   private async recordedPolicyRadio(step: RecipeStep, target: any): Promise<null | "unanswered" | { loc: any; visible: boolean }> {
     if (!parsePolicyDefaultNote(step.note)) return null;
     const first = typeof target?.first === "function" ? target.first() : target;
