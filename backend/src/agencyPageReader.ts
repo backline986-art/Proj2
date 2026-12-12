@@ -250,6 +250,8 @@ export function createPageReader(opts: { fetch?: RawFetch; maxReads?: number; mi
         const plain = await cache.get(plainKey)!;
         if (plain.ok) return plain;
       }
+      // A plain read after a climbing one asks nothing new: the climbing read is at least as good.
+      if (!climbs && !cache.has(key) && cache.has(`${plainKey}climb`)) return cache.get(`${plainKey}climb`)!;
       if (!cache.has(key)) cache.set(key, readOnce(url, o).then((p) => { log.push({ url, ok: p.ok, reason: p.reason, kind: p.kind, ...(p.browserMode ? { browserMode: p.browserMode } : {}) }); return p; }));
       return cache.get(key)!;
     },

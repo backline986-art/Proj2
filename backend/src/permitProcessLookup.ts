@@ -1302,7 +1302,7 @@ export async function readAgencyEvidence(reader: PageReader, input: {
   // never picks it). Same polite reader, same budget rules.
   const guideReads: ReadPage[] = [];
   const guide = submittalGuideLinks(okPages, names, input.state)
-    .find((l) => onAgency(l.href) && !pages.some((p) => pageKey(p.url) === pageKey(l.href)) && !followUps.some((p) => pageKey(p.url) === pageKey(l.href)) && !docPages.some((d) => pageKey(d.page.url) === pageKey(l.href)));
+    .find((l) => onAgency(l.href) && !pages.some((p) => pageKey(p.url) === pageKey(l.href)) && !docPages.some((d) => pageKey(d.page.url) === pageKey(l.href)));
   if (guide) guideReads.push(await reader.read(guide.href));
   // Ranked across every page before the cap (selectFilingRules): the guide first, then the checklist,
   // then the agency's general pages.
