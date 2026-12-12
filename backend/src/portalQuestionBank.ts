@@ -30,7 +30,8 @@
 import type { PortalRecipe, ProjectRecord, RecipeStep } from "../../shared/src/types";
 import type { AppDb } from "./db";
 import { findCompleteRecipeForProject, getPortalRecipe, resolveRecipeFieldValues } from "./portalRecipes";
-import { PER_JOB_ANSWER_KEYS, PER_JOB_QUESTION_RULES, SYSTEM_NEWNESS_KEY, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence } from "../../shared/src/perJobQuestions";
+import { PER_JOB_ANSWER_KEYS, PER_JOB_QUESTION_RULES, SYSTEM_NEWNESS_KEY, isPerJobAnswerKey, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence } from "../../shared/src/perJobQuestions";
+import { planLookupHintFor } from "../../shared/src/planLookupQuestions";
 import { nowIso } from "./time";
 
 type Row = Record<string, unknown>;
@@ -145,14 +146,30 @@ export interface QuestionClassification {
   binding: string | null;
 }
 
-/** First matching rule wins; per-job rules are listed first on purpose (see table). */
+/** First matching rule wins; per-job rules are listed first on purpose (see table).
+ *
+ *  A PLAN QUESTION (#661): a question whose answer the job's own plans show carries a look-up hint
+ *  (shared/src/planLookupQuestions.ts — data, one entry per question). Per-job questions only: when
+ *  the winning per-job rule's question is a hint's, the binding is the hint's key (the job's plan
+ *  answer), and a question no per-job rule knows but a hint does is per-job under the hint — checked
+ *  BEFORE the portal-constant rules, in the safety direction the table keeps. A portal-constant
+ *  winner never takes a hint, so a constant question is never looked up. */
 export function classifyPortalQuestion(text: string): QuestionClassification {
   const t = String(text || "");
+  const hint = planLookupHintFor(t);
+  let hintChecked = false;
   for (const rule of QUESTION_CLASSIFIER_RULES) {
+    if (rule.classification === "portal-constant" && !hintChecked) {
+      hintChecked = true;
+      if (hint) return { classification: "per-job", ruleId: `plan-lookup:${hint.key}`, why: hint.why, binding: hint.key };
+    }
     if (rule.re.test(t)) {
-      return { classification: rule.classification, ruleId: rule.id, why: rule.why, binding: rule.binding ?? null };
+      // A key only a person answers (ownership, configuration, disconnect distance) keeps its own.
+      const binding = rule.classification === "per-job" && hint && !isPerJobAnswerKey(rule.binding) ? hint.key : (rule.binding ?? null);
+      return { classification: rule.classification, ruleId: rule.id, why: rule.why, binding };
     }
   }
+  if (hint) return { classification: "per-job", ruleId: `plan-lookup:${hint.key}`, why: hint.why, binding: hint.key };
   return { classification: "unknown", ruleId: null, why: "no rigid rule matches — a human classifies this once and it is remembered", binding: null };
 }
 

@@ -23,6 +23,7 @@ import { recipeSequenceProblems, recipeSequenceSentence, type RecipeSequenceProb
 import { certifiedModelFor } from "./cecEquipment";
 import { nowIso } from "./time";
 import { batteryStatus } from "./batteryServiceFeeder";
+import { generatorFieldValue, generatorStatus } from "../../shared/src/generatorStatus";
 import { projectForTrack, sameRecordType } from "./permitProcess";
 import { readArrayAreaSqFt } from "./fireAccess";
 import { packageReadSources } from "./designCriteria";
@@ -46,8 +47,9 @@ import { isFormDataStep, labelWords, type FormDataStep } from "../../shared/src/
 // A cycle (portalDraft imports this module); safe because it is only called inside a function.
 import { disarmDraftCreatingSubmit, stepsEndOnHealedDraftSubmit } from "./portalDraft";
 import { firstEmail, looksLikeEmail } from "../../shared/src/emailAddress";
-import { contactKeyRole } from "../../shared/src/contactRoles";
+import { CONTRACTOR_BLOCK_KEYS, contactKeyRole } from "../../shared/src/contactRoles";
 import { mountAdjective, mountKindForProject } from "./codeReviewRules";
+import { fileablePlanAnswer, planAnswerFieldValues, storedPlanAnswers } from "./planAnswers";
 import { DISCONNECT_DISTANCE_QUESTION, SYSTEM_NEWNESS_CONFLICT_KEY, asksAPersonForThisJob, SYSTEM_NEWNESS_KEY, jobSystemNewness, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence, systemNewnessOfAnswer } from "../../shared/src/perJobQuestions";
 import { EXPORT_LIMITING_NO_EVIDENCE_KEY, exportLimitingFor } from "../../shared/src/exportLimiting";
 
@@ -1775,6 +1777,7 @@ export const RECIPE_FIELD_DESCRIPTIONS: Record<string, string> = {
   moduleWattage: "Per-module DC wattage (W)",
   mainServiceRating: "Main service panel/entrance rating in amps",
   hasBattery: "Whether the system includes battery storage (Yes/No)",
+  hasGenerator: "Whether a back-up / standby generator is on the premises (Yes/No; empty when the job does not say — never guess)",
   batteryManufacturer: "Battery/storage manufacturer/make",
   batteryModel: "Battery/storage model number",
   batteryQuantity: "Number of battery units",
@@ -2427,6 +2430,14 @@ export function resolveRecipeFieldValues(
     // a placeholder model ("N/A") is not a battery, and a real model or a quantity outranks a bare
     // hasBattery "No" — the design evidence is the plan set (operator ruling on #256).
     energySource: batteryStatus(snapshotFlat as Record<string, unknown>) === "yes" ? "Solar PV and Battery" : "Solar PV",
+    // IS THERE A BACK-UP GENERATOR? (shared generatorStatus - the learner's answer to a portal's
+    // "Is there a back-up generator?" and replay's, from the one reading). "Yes" / "No" only from the
+    // job's STRUCTURED facts (an explicit hasGenerator-style flag, or a generator make / model / size
+    // on file); free text - plan-set notes included - never answers, so "" whenever the job does not
+    // say, and a person answers then, never a guessed No. No intake writes those keys yet, so in
+    // practice this is "" today. ALWAYS emitted, so a step bound to it is never a dead binding. Read
+    // from the WHOLE snapshot, as generatorStatus is written for.
+    hasGenerator: generatorFieldValue(generatorStatus(snapshot as Record<string, unknown>)),
     // PER-JOB PORTAL ANSWERS, resolved above. ALWAYS emitted — even empty — so
     // deadFieldBindings sees the keys as resolvable (an empty value for THIS project is
     // fine; a key that cannot exist at all is dead) and the post-learn binder can offer
@@ -2595,6 +2606,15 @@ export function resolveRecipeFieldValues(
   // an unbound literal is visible in a way a computed 0 is not.
   const feeBrackets = feeBracketQuantityFields(db, project);
   const merged: Record<string, string> = { ...snapshotFlat, ...equipment, ...existingSys, ...projectFields, ...overlay, ...licenceKeys, ...installerSplit, ...certifiedModels, ...feeBrackets };
+  // THE CONTRACTOR BLOCK'S KEYS ARE DEFINED FOR A JOB WITH A CLIENT, "" WHERE ITS RECORD LACKS THE
+  // VALUE (#687). The overlay drops empty values, so a client with no business address left
+  // installerStreet / installerCityStateZip UNDEFINED: the replay then typed a silent blank and the
+  // stage gate (recipeStageGaps), which names only keys the dictionary defines, never said why. A
+  // defined "" is an answer — blank — that the gate names as a client-record gap. Never overrides a
+  // value any layer above holds.
+  if (project.clientId) {
+    for (const key of CONTRACTOR_BLOCK_KEYS) if (!Object.prototype.hasOwnProperty.call(merged, key)) merged[key] = "";
+  }
   // A WHOLE-PHONE VALUE IS TYPED INTO A MASKED BOX VERBATIM. A number stored E.164
   // ("+15550100060") fed to a "(###) ###-####" mask keeps its first ten digits —
   // "(154) 140-4224" — and drops the last one: a valid-looking phone belonging to nobody,
@@ -2684,6 +2704,20 @@ export function resolveRecipeFieldValues(
   // an identity is not the equipment, and a blank is a visible stop. Unlike disconnectMakeModel, which
   // joins whatever part is present, on purpose. A battery whose "model" says there is none is none.
   Object.assign(merged, equipmentMakeModelFields(equipmentPartsOf(merged), isPlaceholderBatteryModel));
+  // THE PLAN QUESTIONS (#661), every key present ("" when the job has no answer), so a step bound to
+  // one never falls back to the learn job's recorded "No". A named staff member's answer first; else
+  // an answer the job already carries under the key (an intake answer in the snapshot); else the plan
+  // reading — only one that carries its page, sheet and verbatim line (planAnswers.fileablePlanAnswer).
+  // Reads only: the look-up itself runs on the staging path (planQuestionLookup.ts).
+  // An unreadable table loses only these answers (each key stays present, blank: the gate asks).
+  let planStored: ReturnType<typeof storedPlanAnswers> = [];
+  try { planStored = storedPlanAnswers(db, project.id); } catch { planStored = []; }
+  for (const a of planStored) {
+    if (a.source === "person" && fileablePlanAnswer(a)) merged[a.key] = a.answer;
+  }
+  for (const [key, value] of Object.entries(planAnswerFieldValues(planStored))) {
+    if (!String(merged[key] ?? "").trim()) merged[key] = value;
+  }
   return merged;
 }
 

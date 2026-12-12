@@ -32,6 +32,7 @@ import { INFO_PAGE_PASS_EXPIRED, infoPageJobValues } from "../../shared/src/info
 import { dropSecretFields, isPlannerSecretKey, isSecretFieldLabel, projectSecretValues, projectSecretValuesById, redactFieldValues, redactPrintedSecretIds, statedNonSecretNumbers } from "./projectSecrets";
 import { SYSTEM_NEWNESS_CONFLICT_KEY, SYSTEM_NEWNESS_KEY, perJobAnswerKeyFor, perJobControlOfField, systemNewnessOptionFor } from "../../shared/src/perJobQuestions";
 import { parseHasBattery } from "../../shared/src/batteryControls";
+import { generatorFieldValue, generatorStatus, parseHasGenerator } from "../../shared/src/generatorStatus";
 import { recipeSequenceProblems, recipeSequenceSentence } from "../../shared/src/recipeSequence";
 import { learnPortal, browserLimiter } from "../../portal-bot/src/index";
 import { resolveHeadless } from "../../portal-bot/src/browser";
@@ -71,6 +72,7 @@ import { feeBracketFieldForLabel } from "./feeBracketFields";
 import { SERVICE_FEEDER_200A_FIELD, SERVICE_FEEDER_400A_FIELD } from "./batteryServiceFeeder";
 import { DESIGN_NOTE_SOURCES, EXPORT_LIMITING_NO_EVIDENCE_KEY } from "../../shared/src/exportLimiting";
 import { FILING_CONTACT_EMAIL_KEY, contactTrackOf, isOwnerEmailSlot, planFilingContactEmails } from "../../shared/src/filingContactEmail";
+import { applyContractorBlock } from "../../shared/src/contactRoles";
 import { pauseReasonLabel } from "../../shared/src/pauseReason";
 import { ADDRESS_COMPONENT_FIELD_KEYS } from "../../portal-bot/src/addressParse";
 
@@ -793,6 +795,8 @@ export function buildPortalPlanner(
   // (c) EMBEDDED filter — the last pass over everything the planner will send: a secret
   //     inside ANY field's text (the design digest above all; a description or note that
   //     quotes the meter) is redacted in place. The digest redacts at its source too.
+  // (#423: allSecrets carries the readings the documents disagreed on — projectSecretValuesById
+  //  reads them into the one known-values list.)
   Object.assign(projectFields, redactFieldValues(projectFields, allSecrets));
 
   let jurisdictionContext = "";
@@ -886,6 +890,9 @@ export function buildPortalPlanner(
       if (at >= 0) fills[at] = { selectorIndex: i, value, field: key };
       else fills.push({ selectorIndex: i, value, field: key });
     }
+    // THE CONTRACTOR BLOCK (#687): the filing client's own values, bound by key; a missing one stays
+    // empty and is named.
+    const contractorEmpty = applyContractorBlock(req.fields, fills, projectFields);
     // THE FILING SERVICE'S OWN EMAIL (#520): only into a separate applicant / agent / additional-contact
     // slot the one predicate names; the homeowner's and the contractor's own boxes are never it.
     applyFilingContactEmail(req.fields, fills, { track, value: projectFields[FILING_CONTACT_EMAIL_KEY] ?? "", projectFields });
@@ -895,7 +902,7 @@ export function buildPortalPlanner(
       navigateSelectorIndex: plan.navigateIndex,
       finalSubmitSelectorIndex: plan.finalSubmitIndex,
       atReview: plan.atReview,
-      notes: plan.notes,
+      notes: [plan.notes, ...contractorEmpty].filter(Boolean).join(" | ") || undefined,
     };
   };
   return { planner, projectFields };
@@ -1369,6 +1376,15 @@ async function autoLearnPortalInner(
   // that throws later still has it on record. A learn with no project row (a benchmark), an unreadable
   // table or a start that could not be recorded gets no pass, never a failed learn.
   const infoPageProjectRow = (() => { try { return !!db.get<{ id: string }>("SELECT id FROM projects WHERE id = ?", [projectId]); } catch { return false; } })();
+  // #682: the admission refuses while a staging run of this project is IN FLIGHT (reserveInfoPagePassUse).
+  // A 'running' row whose process is gone is not in flight: recover it here, as the Stage door does
+  // (recoverInterruptedPortalRuns — a live row, this staging's own self-seed included, is untouched),
+  // so one crashed staging never locks the project's learns out. A failure leaves the row: it refuses
+  // (fail closed).
+  if (infoPageProjectRow) {
+    try { const { recoverInterruptedPortalRuns } = await import("./repository"); recoverInterruptedPortalRuns(db, { projectId }); }
+    catch { /* the row stays 'running': the admission refuses, never passes */ }
+  }
   const infoPageCall = {
     admitted: [] as Array<{ passId: string; where: string }>,
     /** The CURRENT attempt's admissions the callback reported (settle adds any it did not). */
@@ -1473,7 +1489,7 @@ async function autoLearnPortalInner(
     if (!infoPageProjectRow) why = ["the use could not be reserved (no project row)"];
     else {
       // B2: the page's switch key, as the backstop read it at the admission, rides on the use row.
-      try { why = reserveInfoPagePassUse(db, projectId, "", scopeType, { ...use, switchKey: String(p?.switchKey ?? "") }); }
+      try { why = reserveInfoPagePassUse(db, projectId, "", scopeType, { ...use, switchKey: String(p?.switchKey ?? "") }, { ownRunId: String(input.runId ?? "") }); }
       catch (err) { why = [`the use could not be reserved (${err instanceof Error ? err.message.slice(0, 80) : String(err).slice(0, 80)})`]; }
     }
     if (why.length) infoPageCall.reserveRefused.push(...why.slice(0, 3));
@@ -1746,6 +1762,9 @@ async function autoLearnPortalInner(
       // #379: THIS job's new-vs-existing answer ("" = unknown), the replay map's own value — the learner
       // maps it onto the control's options and stops the page, named, when it cannot.
       systemNewness: resolveRecipeFieldValues(db, project, portalType, learnTrack, issuerTrack)[SYSTEM_NEWNESS_KEY] ?? "",
+      // A back-up generator on the premises (shared generatorStatus): true / false when the job says
+      // so, undefined when it does not — the learner then leaves the question for a person, named.
+      hasGenerator: parseHasGenerator(generatorFieldValue(generatorStatus(project.parserSnapshot as Record<string, unknown> | undefined))),
       siteIdentity: {
         city: project.city,
         zip: project.zip,
@@ -1946,7 +1965,7 @@ async function autoLearnPortalInner(
       }
     }
     if (Array.isArray(learn.infoPageHeldVerified) && learn.infoPageHeldVerified.length) {
-      infoPageLine += " Held at a verified information page because this project already made progress on this portal; a person who has checked the application can allow it once more (project → Portal runs).";
+      infoPageLine += " Held at a verified information page because this project's track on this portal is already filed (a recorded submit, a confirmation or record number, or an application waiting on payment): a filed track is never passed or staged again.";
     }
     // ROUND 5: held at a verified page's click because its use could not be RESERVED at the admission
     // (the verification expired while the run was in flight, it was withdrawn, or the ledger failed).

@@ -55,7 +55,8 @@ import type { EvidenceTopic } from "./projectEvidence";
 import { createClient, deleteClient, getClient, listClients, updateClient } from "./clients";
 import { enqueueJob, getJob, inFlightJobCount, jobWorkerRunning, listJobs, processNextJob, startJobWorker } from "./jobQueue";
 import { isPublicJobType } from "./publicJobTypes";
-import { createUser, getUserWorkload, listUsers, updateUser } from "./users";
+import { assigneeFilterKnown, createUser, getUserWorkload, listUsers, updateUser } from "./users";
+import { UNASSIGNED_FILTER } from "./openJob";
 import { assignJobs, assignDroppedJob, resolveDropAssignee } from "./jobAssignee";
 import { listBackups, runBackup, startBackupScheduler } from "./backup";
 import { startArtifactRetention } from "./artifactRetention";
@@ -118,6 +119,7 @@ import { buildAuthUrl, exchangeCodeForTokens, gmailStatus, pollGmail } from "./g
 import { imapStatus, pollImap, upsertImapSource } from "./emailPoller";
 import { projectFieldHistory } from "./fieldHistory";
 import { answerPortalQuestions, createIntakeRequest, getIntakeRequestPublic, submitIntakeRequest, portalQuestionStatus } from "./intakeRequests";
+import { billFieldReadingsForStaff } from "./billFieldReadings";
 import { createCredentialRequest, getCredentialRequestPublic, listCredentialRequests, submitCredentialRequest } from "./credentialRequests";
 import {
   addOnboardingFile, decideOnboardingProposals, getOnboardingFile, getOnboardingPublic, listOnboardingProposals, mintOnboardingLink,
@@ -358,6 +360,19 @@ app.use(requestLogger);
 // Global JSON cap kept modest — an 80MB parser mounted before the auth gate let an
 // unauthenticated request burn memory/CPU on this box. The one legitimately large
 // JSON body (the pasted-mbox import) gets its own per-route parser below.
+// STRIPE'S SIGNED EVENTS for prepaid credits (stripeCredits.ts). Registered BEFORE the JSON parser: the
+// signature is over the exact bytes Stripe sent. No session (Stripe has none): the signature IS the
+// authorization, checked against STRIPE_WEBHOOK_SECRET; unset = 404, nothing read. Rate-limited.
+app.post(
+  "/api/public/billing/stripe/webhook",
+  publicRateLimit({ windowMs: 60_000, max: 300, maxMisses: 60 }),
+  express.raw({ type: "application/json", limit: "1mb" }),
+  asyncHandler(async (req, res) => {
+    const { receiveStripeWebhook } = await import("./stripeCredits");
+    const outcome = receiveStripeWebhook(db, req.body, req.headers["stripe-signature"]);
+    res.json({ received: true, outcome });
+  }),
+);
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: false, limit: "1mb" }));
 
@@ -637,6 +652,13 @@ app.get("/api/projects", (req, res) => {
   const search = req.query.search ? String(req.query.search) : undefined;
   const status = req.query.status ? String(req.query.status) : undefined;
   const userId = req.query.userId ? String(req.query.userId) : undefined;
+  // #434: "unassigned" or a person of this org. Anything else is refused, never answered with an
+  // empty list that reads as "nobody has jobs". The lookup is the caller's own org, so a person of
+  // another org reads exactly like an unknown value.
+  if (userId && userId !== UNASSIGNED_FILTER && !assigneeFilterKnown(db, userId, reqOrgFilter(db, req))) {
+    res.status(400).json({ error: "Unknown assignee filter: pick a person on the team or Unassigned." });
+    return;
+  }
   const clientId = req.query.clientId ? String(req.query.clientId) : undefined;
   const sort = (req.query.sort as string | undefined);
   const validSorts = ["updated_desc", "created_desc", "name_asc", "status_asc"] as const;
@@ -843,6 +865,63 @@ app.put("/api/billing/prices", asyncHandler(async (req, res) => {
   const { list, changed } = setServicePrices(db, orgId, input, by);
   if (changed.length) addAuditLog(db, null, "human", by, "billing.prices_set", { orgId, changed });
   res.json({ prices: list });
+}));
+// --- Prepaid account credits (accountCredits.ts, stripeCredits.ts) ---
+// The package list is per org (requestScope(db, req).orgId, never the body); setting it is admin-gated,
+// named and audited. 1 credit = $1 off Keelix's own fees only.
+app.get("/api/billing/credit-packages", asyncHandler(async (req, res) => {
+  const { listCreditPackages, bonusExpiryDays, dailyPurchaseCapUsd } = await import("./accountCredits");
+  const { stripeCheckoutEnabled } = await import("./stripeCredits");
+  res.json({
+    packages: listCreditPackages(db, requestScope(db, req).orgId),
+    bonusExpiryDays: bonusExpiryDays(),
+    dailyCapUsd: dailyPurchaseCapUsd(),
+    paymentsEnabled: stripeCheckoutEnabled(),
+  });
+}));
+app.put("/api/billing/credit-packages", asyncHandler(async (req, res) => {
+  requireAdmin(req);
+  const { setCreditPackages } = await import("./accountCredits");
+  const by = await billingPerson(req, "set the credit packages");
+  const orgId = requestScope(db, req).orgId;
+  const packages = setCreditPackages(db, orgId, req.body?.packages, by);
+  addAuditLog(db, null, "human", by, "billing.credit_packages_set", { orgId, packages: packages.filter((p) => p.active).map((p) => ({ key: p.key, priceUsd: p.priceUsd, bonusCredits: p.bonusCredits })) });
+  res.json({ packages });
+}));
+// Finance view: purchases, credits used, deferred revenue, breakage, per client of this org.
+app.get("/api/billing/credits/report", asyncHandler(async (req, res) => {
+  requireAdmin(req);
+  const { creditsReport } = await import("./accountCredits");
+  res.json(creditsReport(db, requestScope(db, req).orgId));
+}));
+app.get("/api/clients/:id/credits", asyncHandler(async (req, res) => {
+  const { creditBalance, listCreditPurchases, listCreditPackages } = await import("./accountCredits");
+  const { stripeCheckoutEnabled } = await import("./stripeCredits");
+  const client = getClient(db, String(req.params.id));
+  res.json({
+    balance: creditBalance(db, client.id),
+    purchases: listCreditPurchases(db, client.id),
+    packages: listCreditPackages(db, requestScope(db, req).orgId, { activeOnly: true }),
+    paymentsEnabled: stripeCheckoutEnabled(),
+  });
+}));
+// A payment received OUTSIDE Stripe (Mercury invoice, wire, check): a named admin records it with the
+// bank's reference, and the package's credits are added once.
+app.post("/api/clients/:id/credits/payments", asyncHandler(async (req, res) => {
+  requireAdmin(req);
+  const { recordManualCreditPayment } = await import("./accountCredits");
+  const by = await billingPerson(req, "record a credit payment");
+  const purchase = recordManualCreditPayment(db, String(req.params.id), req.body?.packageKey, req.body?.reference, by);
+  addAuditLog(db, null, "human", by, "credits.payment_recorded", { clientId: purchase.clientId, purchaseId: purchase.id, packageKey: purchase.packageKey, priceUsd: purchase.priceUsd, reference: purchase.reference });
+  res.json({ purchase });
+}));
+app.post("/api/clients/:id/credits/adjust", asyncHandler(async (req, res) => {
+  requireAdmin(req);
+  const { adjustCredits, creditBalance } = await import("./accountCredits");
+  const by = await billingPerson(req, "adjust credits");
+  adjustCredits(db, String(req.params.id), req.body?.credits, req.body?.reason, by);
+  addAuditLog(db, null, "human", by, "credits.adjusted", { clientId: String(req.params.id), credits: Number(req.body?.credits), reason: String(req.body?.reason || "").slice(0, 300) });
+  res.json({ balance: creditBalance(db, String(req.params.id)) });
 }));
 // Under /api/clients/:id, so the client scope guard covers both. A charge is read only through its
 // own client's projects (another client's charge is a 404).
@@ -1215,6 +1294,16 @@ app.get("/api/projects/:id/portal-questions", asyncHandler(async (req, res) => {
   res.json(await portalQuestionStatus(db, String(req.params.id)));
 }));
 
+// THE ACCOUNT / METER READINGS THE DOCUMENTS DISAGREE ON, FOR STAFF (#423, billFieldReadings.ts). The
+// Human Review card on the field fetches them so a person sees both numbers, each with where it was
+// read, and picks one (the pick is the ordinary /human-verify edit). Only open disagreements (the
+// field still blank). Under /api/projects/:id, so the project scope guard applies (another org's
+// project is a 404). Values are in the body only: never logged, never cached by the browser.
+app.get("/api/projects/:id/bill-field-readings", asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json({ conflicts: billFieldReadingsForStaff(db, String(req.params.id)) });
+}));
+
 // The parser page is the intake surface: answers posted here get the SAME rigid validation
 // as the public token path (only open questions, only the portal's own options), written
 // through answerPortalQuestions so the snapshot and the v17 columns stay in step.
@@ -1226,6 +1315,33 @@ app.post("/api/projects/:id/portal-questions", asyncHandler(async (req, res) => 
     try { enqueueStageSteps(db, String(req.params.id)); } catch { /* convenience, never the answers */ }
   }
   res.json(out);
+}));
+
+// A PORTAL QUESTION THE JOB'S PLANS ANSWER (#661, planQuestionLookup.ts). GET: what the look-up found
+// per question (the answer with its page, sheet and verbatim plan line, or what was found when nothing
+// settled it). POST: a named staff member's one-click Yes / No for a question the plans did not settle;
+// a reading never replaces it. Under /api/projects/:id, so the project scope guard applies (another
+// org's project is a 404). Nothing here builds a prompt.
+app.get("/api/projects/:id/plan-answers", asyncHandler(async (req, res) => {
+  const { storedPlanAnswers } = await import("./planAnswers");
+  res.json({ answers: storedPlanAnswers(db, String(req.params.id)) });
+}));
+app.post("/api/projects/:id/plan-answers", asyncHandler(async (req, res) => {
+  const { isConfirmingPerson } = await import("./feeConfirm");
+  const by = namedPersonDecider(req, "decidedBy", "Sign in to answer a plan question.",
+    "Name the person answering: a plan question is answered by a named person.", isConfirmingPerson);
+  const { answerPlanQuestion } = await import("./planQuestionLookup");
+  const body = (req.body ?? {}) as { key?: unknown; answer?: unknown };
+  let saved;
+  try {
+    saved = answerPlanQuestion(db, String(req.params.id), String(body.key ?? ""), body.answer, by);
+  } catch (err) {
+    const status = (err as { status?: number }).status;
+    if (status === 400) throw new HttpError(400, (err as Error).message);
+    throw err;
+  }
+  try { enqueueStageSteps(db, String(req.params.id)); } catch { /* convenience, never the answer */ }
+  res.json({ answer: saved });
 }));
 
 // THE ONE-TIME SECURE CREDENTIAL LINK (onboarding guide §4). The operator mints a link for a
@@ -1881,6 +1997,49 @@ app.post(
     res.json(page);
   }),
 );
+
+// Public (no auth): the company's own Account credits page on its tracking link. The token resolves to
+// ONE client; everything read or started is that client's. Buying opens Stripe's own page (no card or
+// bank number reaches Keelix); with payments off it is a preview and nothing is charged.
+const creditsPublic = [publicRateLimit({ windowMs: 10 * 60_000, max: 60, maxMisses: 20 }), (_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  next();
+}];
+app.get("/api/public/portal/:token/credits", ...creditsPublic, asyncHandler(async (req, res) => {
+  const { clientForPortalToken } = await import("./clientPortalUpload");
+  const { creditBalance, listCreditPackages, listCreditPurchases } = await import("./accountCredits");
+  const { stripeCheckoutEnabled } = await import("./stripeCredits");
+  const { getServicePriceList } = await import("./servicePrices");
+  const client = clientForPortalToken(db, String(req.params.token || ""));
+  if (!client) throw new HttpError(404, "Unknown tracking link.");
+  const clientId = String(client.id);
+  const orgId = String((client as unknown as { org_id?: string }).org_id || "");
+  const balance = creditBalance(db, clientId);
+  const tier = String(db.get<Record<string, unknown>>("SELECT pricing_tier FROM clients WHERE id = ?", [clientId])?.pricing_tier || "") === "founding" ? "founding" : "standard";
+  res.json({
+    companyName: String(client.company_name || ""),
+    packages: listCreditPackages(db, orgId, { activeOnly: true }).map((p) => ({ key: p.key, name: p.name, priceUsd: p.priceUsd, bonusCredits: p.bonusCredits, totalCredits: p.totalCredits })),
+    prices: (() => { const t = getServicePriceList(db, orgId).tiers[tier]; return { permitUsd: t.permit.priceUsd, nemUsd: t.nem.priceUsd, capUsd: t.project_cap.priceUsd }; })(),
+    balance: { availableCredits: balance.availableCredits, paidCredits: balance.paidCredits, bonusCredits: balance.bonusCredits, owedCredits: balance.owedCredits, nextBonusExpiry: balance.nextBonusExpiry, hasLedger: balance.hasLedger },
+    activity: balance.activity.slice(0, 30).map((a) => ({ at: a.at, credits: a.credits, description: a.description })),
+    purchases: listCreditPurchases(db, clientId).slice(0, 20).map((p) => ({ at: p.createdAt, name: p.packageName, priceUsd: p.priceUsd, credits: p.baseCredits + p.bonusCredits, status: p.status })),
+    paymentsEnabled: stripeCheckoutEnabled(),
+  });
+}));
+app.post("/api/public/portal/:token/credits/checkout", ...creditsPublic, asyncHandler(async (req, res) => {
+  const { clientForPortalToken } = await import("./clientPortalUpload");
+  const { startCreditCheckout } = await import("./stripeCredits");
+  const token = String(req.params.token || "");
+  const client = clientForPortalToken(db, token);
+  if (!client) throw new HttpError(404, "Unknown tracking link.");
+  const { url, purchase } = await startCreditCheckout(db, String(client.id), req.body?.packageKey, {
+    returnUrl: clientPortalUrl(token).replace("/portal?", "/portal?view=credits&"),
+    requestedBy: "client (tracking link)",
+  });
+  addAuditLog(db, null, "system", "client portal", "credits.checkout_started", { clientId: String(client.id), purchaseId: purchase.id, packageKey: purchase.packageKey, priceUsd: purchase.priceUsd });
+  res.json({ url });
+}));
 
 // Mint (or re-read) a company's stable tracking link. Operator-only; the link itself is public.
 app.post("/api/clients/:id/portal-link", (req, res) => {

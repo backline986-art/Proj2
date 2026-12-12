@@ -5,6 +5,7 @@
 import type { ProjectRecord } from "../../shared/src/types";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import type { AppDb } from "./db";
+import { storedBillFieldReadingsByKind } from "./billFieldReadings";
 import { llmCallStoreDb } from "./llmAccounting";
 
 // Which parser/field keys hold a secret. ONE predicate for the planner's key filter and for
@@ -27,8 +28,9 @@ export function projectSecretValues(project: SecretSource | null | undefined, op
 }
 
 /** The same values read straight off the project row and the project's own stored text (its
- *  documents' text, its corrections and the portal records they were read from), for a caller that
- *  holds only the id. null when any of it cannot be read — the caller fails closed. */
+ *  documents' text, its corrections and the portal records they were read from) and every account /
+ *  meter reading the documents disagreed on (billFieldReadings, #423), for a caller that holds only
+ *  the id. null when any of it cannot be read — the caller fails closed. */
 export function projectSecretValuesById(db: AppDb, projectId: string): string[] | null {
   const known = projectKnownSecretsById(db, projectId);
   return known === null ? null : [...new Set(known.map((s) => s.value))];
@@ -42,8 +44,8 @@ export function projectKnownSecretsById(db: AppDb, projectId: string): KnownSecr
     if (!row) return null;
     const parserSnapshot = row.parser_json ? JSON.parse(row.parser_json) : {};
     return projectKnownSecrets(
-      { accountNumber: row.account_number, meterNumber: row.meter_number, parserSnapshot, projectAddress: row.project_address, zip: row.zip },
-      { texts: projectStoredTexts(db, projectId), stored: false },
+      { id: projectId, accountNumber: row.account_number, meterNumber: row.meter_number, parserSnapshot, projectAddress: row.project_address, zip: row.zip },
+      { texts: projectStoredTexts(db, projectId), stored: false, db, strict: true },
     );
   } catch {
     return null;
@@ -122,7 +124,31 @@ export function savedKnownSecrets(project: SecretSource | null | undefined): Kno
  *  filter, the digest, the emails, the model door's context) finds it. */
 /** `texts`: more texts the caller read for the project. `stored: false`: the caller already passed the
  *  project's stored texts (projectKnownSecretsById, the model door) — do not read them again. */
-export type KnownSecretOpts = { texts?: readonly unknown[]; stored?: boolean };
+/** `db`: the database the record's stored texts and readings are read from (default the process's own,
+ *  llmCallStoreDb). `strict`: a failed read of the readings throws instead of adding none, for a caller
+ *  that fails closed on a throw (projectKnownSecretsById). Never at the model door's context read
+ *  (modelPayloadScan.contextKnownSecrets): its catch keeps what it holds, so a throw there would drop
+ *  the project's other values too (#641 re-review). */
+export type KnownSecretOpts = { texts?: readonly unknown[]; stored?: boolean; db?: AppDb | null; strict?: boolean };
+
+/** THE ACCOUNT / METER READINGS THE DOCUMENTS DISAGREED ON (billFieldReadings, #423), as known values
+ *  with their kinds. The parse saved neither reading, so nothing on the row or in the snapshot names
+ *  them; they live in their own table, keyed by the project id, and join the ONE known-values list
+ *  here so every value-keyed door (the image mask, the planner's filter, the digest, the emails, a
+ *  shared rule row, the model door's context) knows both. Read even when `stored: false` (that flag
+ *  is about the stored texts only). A record with no id or no db has none. */
+function storedReadingsFor(project: SecretSource, opts: KnownSecretOpts): KnownSecret[] {
+  const id = typeof project.id === "string" ? project.id : "";
+  const db = id ? (opts.db ?? llmCallStoreDb()) : null;
+  if (!db) return [];
+  try {
+    return storedBillFieldReadingsByKind(db, id);
+  } catch (err) {
+    if (opts.strict) throw err;
+    console.warn(`[project-secrets] bill-field readings unreadable for project ${id} (rule 2): ${err instanceof Error ? err.message : String(err)}`);
+    return [];
+  }
+}
 
 /** THE PROJECT'S STORED TEXTS, read through the process's own database (#622). A builder that holds only
  *  the project RECORD (the reviewer evidence, the emails, the approval sheet, a spread copy of the
@@ -130,9 +156,9 @@ export type KnownSecretOpts = { texts?: readonly unknown[]; stored?: boolean };
  *  quoted bare in a narrative. Keyed by the record's id, so a copy keeps it; a record with no id or no
  *  row (a preview never saved) has none. A read that fails adds nothing (the record's own values and
  *  the model door's context read still apply) and says so in the log. */
-function storedTextsFor(project: SecretSource): string[] {
+function storedTextsFor(project: SecretSource, opts: KnownSecretOpts = {}): string[] {
   const id = typeof project.id === "string" ? project.id : "";
-  const db = id ? llmCallStoreDb() : null;
+  const db = id ? (opts.db ?? llmCallStoreDb()) : null;
   if (!db) return [];
   try {
     return projectStoredTexts(db, id);
@@ -147,8 +173,8 @@ export function projectKnownSecrets(project: SecretSource | null | undefined, op
   const out = savedKnownSecrets(project);
   const seen = new Set(out.map((s) => `${s.kind}|${s.value}`));
   const snap = (project.parserSnapshot || {}) as Record<string, unknown>;
-  const texts = [...Object.values(snap).filter((v) => typeof v === "string" && v.length >= 8), ...(opts.texts ?? []), ...(opts.stored === false ? [] : storedTextsFor(project))];
-  for (const s of printedSecretValues(texts, statedNonSecretNumbers(project))) {
+  const texts = [...Object.values(snap).filter((v) => typeof v === "string" && v.length >= 8), ...(opts.texts ?? []), ...(opts.stored === false ? [] : storedTextsFor(project, opts))];
+  for (const s of [...printedSecretValues(texts, statedNonSecretNumbers(project)), ...storedReadingsFor(project, opts)]) {
     const key = `${s.kind}|${s.value}`;
     if (!seen.has(key)) { seen.add(key); out.push(s); }
   }

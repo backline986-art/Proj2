@@ -289,7 +289,7 @@ await check("(c) every environment read in the server-side source is on a line o
     for (const re of patterns) for (const m of src.matchAll(re)) names.add(m[1]);
   }
   // Read for the process's own plumbing, not a deployment setting.
-  for (const n of ["NODE_ENV", "DISPLAY", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATH", "TEMP", "TMP", "TMPDIR", "CI", "https_proxy", "HTTP_PROXY", "NO_PROXY"]) names.delete(n);
+  for (const n of ["NODE_ENV", "DISPLAY", "WAYLAND_DISPLAY", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATH", "TEMP", "TMP", "TMPDIR", "CI", "https_proxy", "HTTP_PROXY", "NO_PROXY"]) names.delete(n);
   const known = G.goLiveKnownSettings();
   const missing = [...names].filter((n) => !known.has(n)).sort();
   assert.deepEqual(missing, [], `settings the code reads that the go-live check does not list: ${missing.join(", ")}`);

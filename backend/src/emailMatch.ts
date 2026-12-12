@@ -143,6 +143,35 @@ export function labelledRecordNumbers(raw: string): string[] {
   return out;
 }
 
+/** A value shaped like a phone number or a date is never a record number (#480). */
+const PHONE_OR_DATE = /^(?:\d{3}-\d{4}|\d{3}-\d{3}-\d{4}|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}-\d{2,4})$/;
+
+/**
+ * THE NUMBER AN EMAIL LABELS AS ITS APPLICATION OR PERMIT NUMBER (#480), for the status row. The
+ * value sits directly after its own label ("Permit #B24-001234", "Application ID: 2025-000789",
+ * "Record SOL-25-0007"), holds a digit and is 5 or more characters: the tail of an ordinary word
+ * ("your permit application. Application reviewed") is never one. A number an invoice, receipt,
+ * inspection, payment, transaction, fee, request or licence word labels is not a record number, nor
+ * is a phone number or a date. Nothing qualifies: "".
+ */
+export function labelledTrackingNumber(raw: string, kind: "application" | "permit"): string {
+  const text = String(raw ?? "");
+  const label = kind === "permit" ? /^permit$/i : /^(?:application|app|record)$/i;
+  for (const m of text.matchAll(RECORD_LABELLED)) {
+    if (!label.test(m[1])) continue;
+    const at = m.index ?? 0;
+    // The label is a whole word ("permits", "apply" are not labels).
+    if (/[A-Za-z0-9]/.test(text.charAt(at + m[1].length))) continue;
+    const value = m[2].replace(/-+$/, "");
+    const c = compactAlnum(value);
+    if (c.length < 5 || !/\d/.test(c) || PHONE_OR_DATE.test(value)) continue;
+    const before = text.slice(Math.max(0, at - 30), at);
+    if (/\b(?:invoice|inspection|receipt|payment|transaction|fee|request|licen[cs]e)\s*$/i.test(before)) continue;
+    return value.slice(0, 80);
+  }
+  return "";
+}
+
 /** A street-address-shaped line ("200 Other Rd", "9 N Third Ave"): a house number, up to four words,
  *  a street type. What #477's keep reads to see whether an email names another site. */
 const STREET_LINE_SHAPE = new RegExp(`(?<![A-Za-z0-9])\\d{1,6}[A-Za-z]?(?:\\s+[A-Za-z][A-Za-z.']*){1,4}?\\s+(?:${Object.keys(SUFFIXES).join("|")})\\b\\.?`, "gi");

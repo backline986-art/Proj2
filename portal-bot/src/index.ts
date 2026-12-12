@@ -1,3 +1,4 @@
+import type { UploadNameRules } from "../../shared/src/uploadNaming";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -241,6 +242,9 @@ function resolveStorageStatePath(encryptedStatePath: string | null | undefined):
 
 interface StageOptions {
   beforeUpload?: (docType: string, file: string) => void;
+  /** The issuing agency's own file-name rules (shared/src/uploadNaming.ts); recipe replays only. */
+  uploadNameRules?: UploadNameRules | null;
+  onUploadRenamed?: (r: { docType: string; from: string; to: string; sources: Array<{ sourceUrl: string; quote: string }> }) => void;
   encryptedStorageStatePath?: string;
   headless?: boolean;
   reviewerReport?: ReviewerReport;
@@ -318,7 +322,7 @@ interface StageOptions {
   // login screen for three minutes; the dashboard needs this to say why. Recipe replays only.
   onProgress?: (p: import("./adapters/recipeAdapter").RecipeProgress) => void;
   /** The project's site, for the replay's existing-draft check (#302, RecipeAdapter siteDraft). */
-  siteDraft?: { street?: string; city?: string; zip?: string; siblingAtSameStreet?: boolean };
+  siteDraft?: { street?: string; city?: string; zip?: string; siblingAtSameStreet?: boolean; excludeNumbers?: string[] };
   /** The replay may click a recipe step healed as a KNOWN draft-creating submit itself (#330,
    *  RecipeAdapter draftSubmitStamp; draftSubmitGate decides). The backend's server-owned stamp,
    *  passed for the NEM track's own recipe only and only when the replayed steps are exactly the
@@ -877,6 +881,9 @@ async function runAdapter(
       capturedRecordLink: captured?.recordLink || "",
       ...(draftReference && draftReference.link ? { draftReference } : {}),
       ...(existingDraft ? { existingDraft } : {}),
+      // #682 review: the replay stopped because this project's own draft reads FILED on the portal —
+      // the same named stop as the learner's (existing_draft_filed).
+      ...(existingDraft && (existingDraft as { filed?: unknown }).filed === true ? { stopReason: "existing_draft_filed" } : {}),
       ...(draftCreatedByReplay ? { draftCreatedByReplay } : {}),
       ...(draftSubmitUnexpected ? { draftSubmitUnexpected } : {}),
       ...(stagedReview && typeof stagedReview === "object" ? { stagedReview } : {}),
@@ -964,6 +971,8 @@ export async function stageWithRecipe(
     stallTimeoutMs: options.stallTimeoutMs,
     onHumanFixStep: options.onHumanFixStep,
     infoPageAuto: options.infoPageAuto ?? null,
+    uploadNameRules: options.uploadNameRules ?? null,
+    onUploadRenamed: options.onUploadRenamed,
   }), project, files, options));
 }
 
@@ -1150,6 +1159,8 @@ export async function learnPortal(input: {
   hasBattery?: boolean;
   /** #379: this job's new-vs-existing answer for the learner's mapping pass ("" = unknown). */
   systemNewness?: string;
+  /** Whether the job says a back-up generator is on the premises; undefined = the job does not say. */
+  hasGenerator?: boolean;
   /** Accept a cookie banner offering nothing but an acceptance; decline is always tried first. */
   allowConsentAccept?: boolean;
   /** The stored credential for a HOST, for a login form met mid-run (bound by name; see
@@ -1176,7 +1187,7 @@ export async function learnPortal(input: {
       input.onProgress?.({ phase: "page", pageCount: 0, maxPages: input.maxPages ?? 18, message: `Paused for a person: ${String(info.reason ?? "").slice(0, 200)}` });
     } catch { /* a notifier must never change the outcome */ }
   };
-  const adapter = new AutoLearnAdapter(input.portalName, input.planner, { parkMs: input.parkMs, credentialForUrl: input.credentialForUrl, noProgressBudgetMs: input.noProgressBudgetMs, maxPages: input.maxPages, budgetMs: input.budgetMs, docsByType: input.docsByType, beforeUpload: input.beforeUpload, uploadMode: input.uploadMode, policyProfile: input.policyProfile, bindableFields: input.bindableFields, onProgress: input.onProgress, onPark, equipment: input.equipment, certifiedAliases: input.certifiedAliases, contactIdentity: input.contactIdentity, siteContactIdentity: input.siteContactIdentity, siteIdentity: input.siteIdentity, targetRecordType: input.targetRecordType ?? null, allowFinalSubmit: input.allowFinalSubmit, hasBattery: input.hasBattery, systemNewness: input.systemNewness, allowConsentAccept: input.allowConsentAccept, continueDraft: input.continueDraft, signatureRequestApproval: input.signatureRequestApproval ?? null, runId: input.runId, infoPagePasses: input.infoPagePasses, infoPagePriorProgress: input.infoPagePriorProgress, infoPagePassUnavailable: input.infoPagePassUnavailable, reserveInfoPagePass: input.reserveInfoPagePass, onInfoPagePassed: input.onInfoPagePassed, infoPageProofValues: input.infoPageProofValues, infoPageAuto: input.infoPageAuto ?? null });
+  const adapter = new AutoLearnAdapter(input.portalName, input.planner, { parkMs: input.parkMs, credentialForUrl: input.credentialForUrl, noProgressBudgetMs: input.noProgressBudgetMs, maxPages: input.maxPages, budgetMs: input.budgetMs, docsByType: input.docsByType, beforeUpload: input.beforeUpload, uploadMode: input.uploadMode, policyProfile: input.policyProfile, bindableFields: input.bindableFields, onProgress: input.onProgress, onPark, equipment: input.equipment, certifiedAliases: input.certifiedAliases, contactIdentity: input.contactIdentity, siteContactIdentity: input.siteContactIdentity, siteIdentity: input.siteIdentity, targetRecordType: input.targetRecordType ?? null, allowFinalSubmit: input.allowFinalSubmit, hasBattery: input.hasBattery, hasGenerator: input.hasGenerator, systemNewness: input.systemNewness, allowConsentAccept: input.allowConsentAccept, continueDraft: input.continueDraft, signatureRequestApproval: input.signatureRequestApproval ?? null, runId: input.runId, infoPagePasses: input.infoPagePasses, infoPagePriorProgress: input.infoPagePriorProgress, infoPagePassUnavailable: input.infoPagePassUnavailable, reserveInfoPagePass: input.reserveInfoPagePass, onInfoPagePassed: input.onInfoPagePassed, infoPageProofValues: input.infoPageProofValues, infoPageAuto: input.infoPageAuto ?? null });
   let tmpStatePath: string | undefined;
   let leaveOpen = false;
   // Hold the login (#281: the second sign-in of 2026-11-23 was a LEARN on another utility's tenant),

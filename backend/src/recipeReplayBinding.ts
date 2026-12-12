@@ -107,6 +107,7 @@ import { mountKindForProject } from "./codeReviewRules";
 import { licenceKeyForLabel, licenceKindWords } from "../../shared/src/licenceKinds";
 import { ampsKeyInPowerBox } from "../../shared/src/outputAmps";
 import { SYSTEM_NEWNESS_CONFLICT_KEY, SYSTEM_NEWNESS_KEY, asksAPersonForThisJob, isPerJobAnswerKey, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence, samePerJobAnswer } from "../../shared/src/perJobQuestions";
+import { planAnswerKeyForControl } from "../../shared/src/planLookupQuestions";
 import {
   contactFieldKind, contactKeyFor, contactKeyForRole, contactRoleOfStep, isContactOpener, type ContactRole, type ContactTrack,
 } from "../../shared/src/contactRoles";
@@ -486,6 +487,25 @@ export function bindRecipeForReplay(input: {
         // is unknown) — the stamp is withheld at staging.
         if (was && !samePerJobAnswer(perJobKey, was, input.fieldValues[perJobKey])) perJobAnswerChanged = true;
         record("rebound", `a per-job question ("${(perJobQuestionText(original) || label).slice(0, 50)}") answered from this job's ${perJobKey}${was ? `, not the recorded "${was.slice(0, 30)}" (the learn job's answer)` : ""}`);
+      }
+    }
+
+    // R10b — A PLAN QUESTION (#661) frozen as a literal in an existing recipe ("Will there be a Meter
+    // Mounted Device (MMD)?" = "No", recorded on the learn job) answers from THIS job's plan answer
+    // (shared/src/planLookupQuestions — the hint is data, per question). Only a dropdown or text box
+    // whose recorded answer and captured options speak yes/no. An unanswered key replays blank, and
+    // the stage gate asks staff before any browser opens. The operator's standing "policy default:"
+    // answers stay as recorded.
+    if ((step.action === "fill" || step.action === "select") && !step.field && !step.sensitive
+        && !/^\s*policy default\s*:/i.test(note)) {
+      const planKey = planAnswerKeyForControl(perJobQuestionText(step), {
+        action: step.action, answer: String(step.value ?? ""), options: (step as { options?: unknown[] }).options ?? null,
+      });
+      if (planKey) {
+        const was = String(step.value ?? "").trim();
+        step = { ...step, field: planKey };
+        delete step.value;
+        record("rebound", `a plan question ("${label.slice(0, 50)}") answered from this job's plans (${planKey})${was ? `, not the recorded "${was.slice(0, 30)}" (the learn job's answer)` : ""}`);
       }
     }
 

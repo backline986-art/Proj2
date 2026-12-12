@@ -4,7 +4,7 @@ import { looksLikeEmail } from "../../shared/src/emailAddress";
 import { evaluateDesignCodeFindings, mountKindForProject, isMlpeDesignForProject, SPEC_SHEET_SOURCE } from "./codeReviewRules";
 import { pvWorksheetFindings, serviceRatingConsistencyFindings, type PvWorksheetGateInput } from "./pvWorksheetGate";
 import { extractRoofPlanDimensions, type DesignTextSource } from "./designCriteria";
-import { findAhjProcessProfile } from "./processProfiles";
+import { findAhjProcessProfile, nearAhjProcessProfiles } from "./processProfiles";
 import { findApplicationProfile } from "./applicationDocs";
 import { permitProcessFor } from "./permitProcess";
 import { evidenceForTopic, evidenceLines, fieldValue, requirementsForTopic, type EvidenceTopic, type ProjectEvidence } from "./projectEvidence";
@@ -34,6 +34,7 @@ import { planSetConsistencyFindings } from "./planSetConsistencyChecks";
 import { sealCoverageFinding } from "./sealCoverage";
 import type { SealPageValue } from "./planSetImageReads";
 import { billFieldReadOnPlan, billFieldStanding, waitingOnBillMessage, waitingOnBillTitle, type BillFieldName } from "./billFields";
+import { conflictingReadingsAsk, conflictingReadingsMessage, conflictingReadingsTitle } from "./billFieldReadings";
 
 function payload(project: ProjectRecord, key: string): string {
   return fieldValue(project, key);
@@ -168,6 +169,11 @@ export function buildReviewerReport(
      *  filing (a note), not a blocker. undefined = not read here: an unknown is not reassurance, so a
      *  missing one stays today's blocker (held on the utility filing only, gateScope). */
     billOnFile?: boolean;
+    /** The bill fields whose readings the documents DISAGREE on and that are still blank, each with the
+     *  documents' names (billFieldReadings.openBillFieldConflicts, #423). Presence only, never a value.
+     *  The finding then says "two different meter numbers" instead of "missing"; its severity and hold
+     *  are unchanged. undefined = not read here: today's words. */
+    billFieldConflicts?: Partial<Record<BillFieldName, string[]>>;
     /** What the image read of THIS job's stored plan set saw in each page's seal block
      *  (planSetImageReads.sealPageReads, #488). undefined / {} = no such read: nothing is said. */
     sealPageReads?: Record<string, SealPageValue>;
@@ -193,7 +199,7 @@ export function buildReviewerReport(
   const newArray = scopeHasNewPv(scope);
 
   const standalone = isStandaloneReviewSubject(project);
-  addCoreProjectFindings(project, findings, scope, opts.billOnFile);
+  addCoreProjectFindings(project, findings, scope, opts.billOnFile, opts.billFieldConflicts);
   // Valuation, homeowner email/phone and company assignment feed the portal APPLICATION; the
   // standalone gate files nothing and its form has none of those fields.
   if (!standalone) addSubmittalDataFindings(project, findings);
@@ -358,7 +364,7 @@ export function buildReviewerReport(
       ? lookedMessage(looked)
       : statewide
         ? `The packet used the ${statewide.label} (${statewide.permits}); verify any local application, stamp or signature requirement.`
-        : "Use generic AHJ docs and verify local application/stamp/signature requirements manually before submittal."} ${codeRecord}`,
+        : "Use generic AHJ docs and verify local application/stamp/signature requirements manually before submittal."}${didYouMean(project)} ${codeRecord}`,
     true,
     {
       cityFeedback: "The project jurisdiction/process requirements could not be matched to the seeded AHJ profile table. Provide confirmation of the AHJ, portal path, required applications, signature/stamp requirements, and utility sequencing before submission.",
@@ -411,6 +417,15 @@ const FINAL_SUBMIT_REQUIREMENTS = [
  *  repository's chokepoint (buildReviewerReportFor) answers with it before reading anything else. */
 export function noPlanSetReviewerReport(project: ProjectRecord): ReviewerReport {
   return notReviewedReport(project.id, findAhjProcessProfile(project));
+}
+
+/** A profile whose name only contains this AHJ's, or sits inside it ("Exampleton" for "North
+ *  Exampleton"), is a DIFFERENT agency: named here as a question for a person, never applied (#490). */
+function didYouMean(project: ProjectRecord): string {
+  let near: Array<{ ahj: string; state: string }> = [];
+  try { near = nearAhjProcessProfiles(project).slice(0, 3); } catch { near = []; }
+  if (!near.length) return "";
+  return ` A similarly named agency has a profile on file (${near.map((n) => `${n.ahj}, ${n.state}`).join("; ")}); it is a different agency and was not applied — if it is this job's agency, correct the project's AHJ.`;
 }
 
 function notReviewedReport(projectId: string, profile: AhjProcessProfile | null): ReviewerReport {
@@ -954,11 +969,28 @@ function addStandaloneCoreFindings(project: ProjectRecord, findings: ReviewerFin
 // critical.meter rows and the gate's single-project-record check take, through the one predicate
 // (billFields.billFieldStanding). With a bill on file and the value still missing, the blocker stands,
 // held on the utility filing only (gateScope.criticalFieldHoldScope). No value is read or moved here.
-function billFieldFinding(project: ProjectRecord, id: "account" | "meter", field: BillFieldName, value: string | null, message: string, billOnFile: boolean | undefined): ReviewerFinding | null {
+//
+// TWO DIFFERENT NUMBERS IS NOT "MISSING" (#423). When the documents print two different values for the
+// field (`conflictSources`, presence only), the finding keeps its id, severity and hold but says what
+// happened — "Two different meter numbers", naming the documents — and where a person picks one. The
+// readings themselves are only in the staff store (billFieldReadings); none is ever in a finding.
+function billFieldFinding(project: ProjectRecord, id: "account" | "meter", field: BillFieldName, value: string | null, message: string, billOnFile: boolean | undefined, conflictSources?: string[]): ReviewerFinding | null {
   const readOnPlan = billFieldReadOnPlan(project.parserSnapshot as Record<string, unknown> | undefined, field);
   const standing = billFieldStanding({ value, billOnFile, readOnPlan });
   if (standing.state === "present") return null;
-  if (standing.state === "missing") return finding(`reviewer.core.${id}`, "blocker", "project_data", "Critical project field missing", message, true);
+  const conflict = conflictSources && conflictSources.length ? conflictingReadingsMessage(field, conflictSources, standing.state === "waiting_on_bill") : "";
+  const conflictDetail = conflict ? {
+    // What the installer is asked (the correction comment and its checklist line): no value and no
+    // pointer into the staff screens — staff pick on the item; the installer confirms from the bill.
+    cityFeedback: conflictingReadingsAsk(field, conflictSources!),
+    designTeamAction: conflictingReadingsAsk(field, conflictSources!),
+    evidenceNeeded: [field === "accountNumber" ? "Customer's current utility bill" : "Customer's current utility bill or a meter photo"],
+    evidenceStatus: "weak" as const,
+  } : {};
+  if (standing.state === "missing") {
+    return finding(`reviewer.core.${id}`, "blocker", "project_data", conflict ? conflictingReadingsTitle(field) : "Critical project field missing", conflict || message, true, conflictDetail);
+  }
+  if (conflict) return finding(`reviewer.core.${id}`, "callout", "utility_nem", conflictingReadingsTitle(field), conflict, true, conflictDetail);
   const label = field === "accountNumber" ? "Utility account" : "Meter number";
   return finding(`reviewer.core.${id}`, "callout", "utility_nem", waitingOnBillTitle(field, standing.readOnPlan), waitingOnBillMessage(field, standing.readOnPlan), true, {
     designTeamAction: "Nothing on the plan set. Upload the customer's utility bill (or a meter photo), or send the customer an intake request.",
@@ -980,7 +1012,7 @@ function billFieldFinding(project: ProjectRecord, id: "account" | "meter", field
   });
 }
 
-function addCoreProjectFindings(project: ProjectRecord, findings: ReviewerFinding[], scope: JobScope = "pv", billOnFile?: boolean): void {
+function addCoreProjectFindings(project: ProjectRecord, findings: ReviewerFinding[], scope: JobScope = "pv", billOnFile?: boolean, billFieldConflicts?: Partial<Record<BillFieldName, string[]>>): void {
   if (isStandaloneReviewSubject(project)) { addStandaloneCoreFindings(project, findings); return; }
   const newArray = scopeHasNewPv(scope);
   const batteryKw = Number.parseFloat(payload(project, "batteryOutputKw").replace(/[^0-9.-]/g, ""));
@@ -999,7 +1031,8 @@ function addCoreProjectFindings(project: ProjectRecord, findings: ReviewerFindin
   ];
   for (const [id, value, message] of required) {
     if (id === "account" || id === "meter") {
-      const bill = billFieldFinding(project, id, id === "account" ? "accountNumber" : "meterNumber", value == null ? null : String(value), message, billOnFile);
+      const field: BillFieldName = id === "account" ? "accountNumber" : "meterNumber";
+      const bill = billFieldFinding(project, id, field, value == null ? null : String(value), message, billOnFile, billFieldConflicts?.[field]);
       if (bill) findings.push(bill);
       continue;
     }

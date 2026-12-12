@@ -403,6 +403,8 @@ export interface SubmissionPaymentRecord {
   /** How much of the client's paid onboarding fee this gate row took off its service fee (#208).
    *  serviceFeeUsd is what is left to collect; counted as used only once the row is paid. */
   creditAppliedUsd: number;
+  /** Prepaid account credits this row spends once paid (accountCredits.ts). */
+  accountCreditAppliedUsd: number;
   updatedAt: string;
 }
 
@@ -682,6 +684,10 @@ export interface SubmissionPaymentQuote {
   serviceFeeSource?: string;
   /** The onboarding credit taken off serviceFeeUsd on this quote (#208); 0 when none. */
   onboardingCreditUsd?: number;
+  /** Prepaid account credits taken off our fee (1 credit = $1); gateAmountUsd is net of them. */
+  accountCreditUsd?: number;
+  /** Credits owed back after a disputed credit purchase: the gate holds until settled. */
+  accountCreditsOwed?: number;
   /** What this filing costs in all: the jurisdiction fee plus our service fee. A fact about the
    *  submission, NOT what the client hands us at the gate — see gateAmountUsd. */
   totalUsd: number | null;
@@ -3337,8 +3343,8 @@ export interface ReviewerFinding {
   evidenceFound?: ReviewerFindingEvidence[];
   /** Optional Claude-vision confirmation of this finding against the rendered sheet. */
   visionVerification?: ReviewerVisionVerdict;
-  /** The text severity a vision verdict relaxed to a callout (reviewerVision.applyVerdict); absent
-   *  when vision relaxed nothing. "blocker" = staging and Approve proceed past it on a vision read. */
+  /** The text severity a vision verdict relaxed (reviewerVision.applyVerdict): to "pass" when the
+   *  verdict cites its page (#516), else to a callout; absent when vision relaxed nothing. "blocker" = staging and Approve proceed past it on a vision read. */
   visionRelaxedFrom?: "warning" | "blocker";
   /** Set when a NAMED PERSON's override released this blocker on this project (#640;
    *  reviewerOverrides.applyReviewerBlockerOverrides): the finding reads as a callout, stays visible,
@@ -6252,6 +6258,42 @@ export interface SiteVouch {
   /** When Keelix read the vouching page (ISO). */
   fetchedAt: string;
 }
+/** How an authority takes a permit submission, as its own page states it:
+ *  portal — applied for / uploaded online; email_then_portal — email the inbox first, staff open the
+ *  record in the online system and send access, then upload there; email — sent to the inbox;
+ *  counter_mail — at the counter or by mail. */
+export type SubmissionChannelKind = "portal" | "email_then_portal" | "email" | "counter_mail";
+/** One fact of the submission steps: its value, the official page it was read on, the page's own
+ *  words (confirmed in the bytes Keelix retrieved, never model memory) and when it was read. */
+export interface SubmissionStepFact {
+  value: string;
+  sourceUrl: string;
+  quote: string;
+  fetchedAt: string;
+}
+export interface PermitSubmissionChannel {
+  /** null: nothing Keelix could read states the channel (see `unread`). */
+  kind: SubmissionChannelKind | null;
+  /** The words that state the kind. */
+  basis?: SubmissionStepFact;
+  /** The inbox the page says to email (email / email_then_portal). */
+  inbox?: SubmissionStepFact;
+  /** The online system's host, as the page links or prints it. */
+  portalHost?: SubmissionStepFact;
+  /** Whether an account is needed and how it is obtained. */
+  account?: SubmissionStepFact & { how: "self_register" | "access_code_from_staff" | "stated" };
+  /** File rules the page states (one PDF per document, flattened, unlocked, a naming rule). */
+  fileRules?: SubmissionStepFact[];
+  /** Who issues the electrical permit, when the page says (the city, the county, a state agency). */
+  electricalIssuer?: SubmissionStepFact & { by: "city" | "county" | "state" };
+  /** A counter / mail channel another page lists, which a page describing online or digital
+   *  submittal outranks — kept so a person can compare. */
+  outranked?: SubmissionStepFact & { kind: "counter_mail" };
+  /** Official pages Keelix was refused: "site refused automated read: <url> — a person must check it". */
+  unread?: Array<{ url: string; reason: string }>;
+  /** Always false: found from the source, never a person's verification. */
+  personVerified: false;
+}
 export interface PermitProcessLookup {
   profileKey: string;
   state: string;
@@ -6279,7 +6321,7 @@ export interface PermitProcessLookup {
   codes?: CitedFact<string[]>;
   /** Pages the lookup READ ITSELF (agency pages, the portal's public catalog, fee schedules), each
    *  with what came of the read — the audit trail for every value cited to one of them. */
-  pagesRead?: Array<{ url: string; ok: boolean; reason: string }>;
+  pagesRead?: Array<{ url: string; ok: boolean; reason: string; /** The window that read it, when the browser rung ran. */ browserMode?: "headed" | "headless" }>;
   /** Government pages that link this AHJ's own non-government site (SiteVouch). */
   siteVouches?: SiteVouch[];
   /** HOW A BATTERY (ESS) JOB IS PERMITTED here (lookup-battery-and-fees, 2026-11-10), each cited:
@@ -6289,6 +6331,17 @@ export interface PermitProcessLookup {
   batteryPermitting?: Array<CitedFact<BatteryPermittingAnswer>>;
   /** The review time a page states ("Allow 10 business days for review"), cited. Display only. */
   reviewTime?: CitedFact<string>;
+  /** HOW THIS AUTHORITY TAKES SUBMISSIONS, STEP BY STEP, as its own official pages say it
+   *  (2026-11-29; backend/src/submissionChannel.ts). Absent on older rows. Never person-verified and
+   *  never a filing door: where a filing goes stays a person's verification (rules 1 and 3). */
+  submission?: PermitSubmissionChannel;
+  /** HOW THE AGENCY WANTS THE FILES (city how-to pages, 2026-12-07): rules its own pages state about
+   *  the upload itself — file names, file format (unlocked, no digital signatures), the window to
+   *  upload after the invite, an authorization form when the applicant is not the contractor, review
+   *  not starting until a fee is paid, how a resubmittal is named, when an issued permit lapses. Each
+   *  is the page's own sentence, cited (value = the sentence, so a quote names it and an official
+   *  page lands it "official"). Display only: never a filing door, never a blocker by itself. */
+  filingRules?: PermitFilingRule[];
   /** Pages the lookup was REFUSED (a challenge, 401/403/429, a host backed off after a refusal): a
    *  person reads them (lookup-door-fixes, 2026-11-10). Never retried in another style. */
   needsPersonRead?: Array<{ url: string; reason: string }>;
@@ -6303,6 +6356,10 @@ export interface PermitProcessLookup {
   verifiedAt?: string | null;
   verifiedBy?: string | null;
 }
+
+/** What a filing rule is about (permitPlatformCatalog.extractFilingRules). */
+export type PermitFilingRuleKind = "file_naming" | "file_format" | "upload_deadline" | "applicant_authorization" | "fee_before_review" | "resubmittal" | "permit_expiry";
+export type PermitFilingRule = CitedFact<string> & { kind: PermitFilingRuleKind };
 
 /** What LLMProvider.webLookup returns: the model's text and the search evidence around it. */
 export interface WebLookupResult {

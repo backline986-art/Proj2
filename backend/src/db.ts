@@ -900,6 +900,12 @@ function migrate(db: AppDb): void {
   // only by runTriage from the run's own page plan; the dashboard asks it in place and the answer
   // goes through /api/projects/:id/portal-questions (intakeRequests), which closes the item.
   addColumnIfMissing(db, "human_review_items", "portal_question_json", "TEXT NOT NULL DEFAULT ''");
+  // WHO ANSWERED A REVIEW ITEM, AND WITH WHAT (#438): a second answer to an item that is no longer
+  // pending is refused with the first one (humanVerify), so it is kept on the item. answered_by is the
+  // person's name ('' for an unnamed click or an automatic close); answered_value is the value the
+  // answer wrote ('' for a dismissal). Written only by humanVerify.
+  addColumnIfMissing(db, "human_review_items", "answered_by", "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing(db, "human_review_items", "answered_value", "TEXT NOT NULL DEFAULT ''");
 
   // Per-permit submittal tracks — a project can need NEM (utility), plus either a
   // combined building+electrical permit or SEPARATE building (BLD) and electrical
@@ -4393,6 +4399,151 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
       // write never touches it (rule 3). '' = none: the platform vocabulary reads the stage.
       // addColumnIfMissing runs AFTER the table's CREATE block (v37).
       addColumnIfMissing(db, "utility_filing_lookups", "stage_meanings_json", "TEXT NOT NULL DEFAULT ''");
+    },
+  },
+  {
+    // v104 (#423; main holds v103, #430). Nothing here depends on the number.
+    version: 104,
+    name: "bill_field_readings",
+    up: (db) => {
+      // THE READINGS OF AN ACCOUNT / METER NUMBER THE DOCUMENTS DISAGREE ON, KEPT FOR STAFF (#423,
+      // billFieldReadings.ts). When the plan set and the bill print two different meter numbers the
+      // parse saves neither, and its review record blanks both (rule 2). They live HERE instead, one
+      // row per distinct reading, with the document and sheet it was read on: shown to staff on the
+      // field's review item so a person picks one, and fed to the secret scrubbers so neither reaches
+      // a model. Nothing that builds a prompt, a log line or the project detail reads this table.
+      // A child of the project (reaches an org through projects.org_id, no org_id here). Created here,
+      // never lazily: QC and the reviewer read it, and reads write nothing.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS bill_field_readings (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          field TEXT NOT NULL,
+          value TEXT NOT NULL,
+          value_key TEXT NOT NULL,
+          source TEXT NOT NULL DEFAULT '',
+          sheet TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          UNIQUE (project_id, field, value_key),
+          FOREIGN KEY (project_id) REFERENCES projects(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_bill_field_readings_project ON bill_field_readings(project_id, field);
+      `);
+    },
+  },
+  {
+    // v105 (#661 part 1; main holds v104). Helm renumbers at merge if the queue changes — nothing here
+    // depends on the number.
+    version: 105,
+    name: "plan_question_answers",
+    up: (db) => {
+      // A PORTAL QUESTION'S ANSWER FROM THE JOB'S OWN PLANS (planQuestionLookup.ts / planAnswers.ts).
+      // One row per job and question key (shared/src/planLookupQuestions.ts): source 'plan' is a
+      // reading — the answer only with the page, sheet kind and verbatim plan line it was read from
+      // (the 10-18 line), else '' with what was found in evidence_json for the staff card; source
+      // 'person' is a named staff member's one-click answer, never replaced by a reading. A child of
+      // the project (org through projects.org_id; no org_id here). Created here, never lazily: the
+      // recipe resolver and the stage gate read it, and reads write nothing. Never a prompt input.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS plan_question_answers (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          question_key TEXT NOT NULL,
+          answer TEXT NOT NULL DEFAULT '',
+          source TEXT NOT NULL DEFAULT 'plan',
+          status TEXT NOT NULL DEFAULT '',
+          page INTEGER,
+          sheet TEXT NOT NULL DEFAULT '',
+          sheet_kind TEXT NOT NULL DEFAULT '',
+          quote TEXT NOT NULL DEFAULT '',
+          document_id TEXT NOT NULL DEFAULT '',
+          answered_by TEXT NOT NULL DEFAULT '',
+          evidence_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE (project_id, question_key),
+          FOREIGN KEY (project_id) REFERENCES projects(id)
+        );
+      `);
+    },
+  },
+  {
+    // v106 (prepaid account credits; accountCredits.ts), after #661's v105. Nothing here depends on the
+    // number. 1 credit = $1 off KEELIX'S OWN service fees, never an agency or utility fee.
+    version: 106,
+    name: "account_credits",
+    up: (db) => {
+      // (a) credit_packages: the org's package list (price + bonus credits), DATA a named admin sets.
+      // (b) credit_purchases: one row per package bought (pending until a payment is confirmed: a signed
+      //     Stripe event, or a named person recording a payment received by invoice / wire / check).
+      //     provider_ref (the Checkout Session id) is UNIQUE when set, so a retried event cannot credit twice.
+      // (c) credit_ledger: APPEND-ONLY grants and reversals (grant, bonus, refund, dispute, dispute_won,
+      //     adjust). Spends are NOT stored here: like the onboarding credit they are derived from the
+      //     paid gate rows (submission_payments.account_credit_applied_usd) and the credit lines on live
+      //     invoices, so a void or an un-paid row moves the balance with no hook and nothing spends twice.
+      //     idempotency_key is UNIQUE: every writer names the one event it records.
+      // (d) stripe_events: every Stripe event id handled once.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS credit_packages (
+          org_id TEXT NOT NULL,
+          package_key TEXT NOT NULL,
+          name TEXT NOT NULL,
+          price_usd REAL NOT NULL,
+          bonus_credits REAL NOT NULL DEFAULT 0,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          active INTEGER NOT NULL DEFAULT 1,
+          set_by TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (org_id, package_key)
+        );
+        CREATE TABLE IF NOT EXISTS credit_purchases (
+          id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          client_id TEXT NOT NULL,
+          package_key TEXT NOT NULL,
+          package_name TEXT NOT NULL DEFAULT '',
+          price_usd REAL NOT NULL,
+          base_credits REAL NOT NULL,
+          bonus_credits REAL NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'pending',
+          provider TEXT NOT NULL,
+          provider_ref TEXT NOT NULL DEFAULT '',
+          payment_intent TEXT NOT NULL DEFAULT '',
+          reference TEXT NOT NULL DEFAULT '',
+          requested_by TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          paid_at TEXT,
+          bonus_expires_at TEXT,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY (client_id) REFERENCES clients(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_credit_purchases_client ON credit_purchases(client_id, created_at);
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_credit_purchases_provider_ref
+          ON credit_purchases(provider, provider_ref) WHERE provider_ref <> '';
+        CREATE TABLE IF NOT EXISTS credit_ledger (
+          id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          client_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          lot TEXT NOT NULL,
+          credits REAL NOT NULL,
+          purchase_id TEXT NOT NULL DEFAULT '',
+          expires_at TEXT,
+          idempotency_key TEXT NOT NULL UNIQUE,
+          actor TEXT NOT NULL DEFAULT '',
+          note TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (client_id) REFERENCES clients(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_credit_ledger_client ON credit_ledger(client_id, created_at);
+        CREATE TABLE IF NOT EXISTS stripe_events (
+          event_id TEXT PRIMARY KEY,
+          type TEXT NOT NULL,
+          outcome TEXT NOT NULL DEFAULT '',
+          received_at TEXT NOT NULL
+        );
+      `);
+      addColumnIfMissing(db, "submission_payments", "account_credit_applied_usd", "REAL NOT NULL DEFAULT 0");
     },
   },
 ];

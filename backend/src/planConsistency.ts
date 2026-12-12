@@ -192,13 +192,15 @@ export function readNecEditionCitations(sheets: PlanSheet[]): EditionCitations[]
 }
 
 // ---------------------------------------------------------------------------------------------
-// (4) RAPID SHUTDOWN: CLAIMED AND DENIED. A sheet that says "SHUTDOWN – NO" / "RSD: N/A" / "NO RAPID
-// SHUTDOWN" while another carries the RSD note or the 690.56(C) placard; and whether any sheet names
-// the initiation device (690.12(C), 2017+).
+// (4) RAPID SHUTDOWN: CLAIMED AND DENIED. A sheet that says "RAPID SHUTDOWN – NO" / "RSD: N/A" / "NO
+// RAPID SHUTDOWN" while another carries the RSD note or the 690.56(C) placard; and whether any sheet
+// names the initiation device (690.12(C), 2017+). Only the words "rapid shutdown" or "RSD" deny it
+// (#515): a bare "SHUTDOWN - NO" is the installer's site-survey box ("ATTIC RUN - YES / ATTIC FAN - NO /
+// SHUTDOWN - NO", YES mostly on panel-upgrade jobs, i.e. a utility shutdown) and says nothing either way.
 // ---------------------------------------------------------------------------------------------
 
 const RSD_CLAIM = /\bRAPID\s+SHUTDOWN\b|\bRSD\b|\b690\.12\b|\b690\.56\s*\(\s*C\s*\)/;
-const RSD_DENIAL = /\b(?:RAPID\s+)?SHUTDOWN\s*[:=–—-]\s*(?:NO(?!\.\s*\d)|NONE|N\/A|NOT\s+(?:REQUIRED|PROVIDED|USED|APPLICABLE))(?![A-Z0-9])|\bRSD\s*[:=–—-]\s*(?:NO(?!\.\s*\d)|NONE|N\/A|NOT\s+(?:REQUIRED|PROVIDED|USED|APPLICABLE))(?![A-Z0-9])|\bRAPID\s+SHUTDOWN\s+(?:IS\s+)?NOT\s+(?:REQUIRED|PROVIDED|USED|APPLICABLE)\b/;
+const RSD_DENIAL = /\bRAPID\s+SHUTDOWN\s*[:=–—-]\s*(?:NO(?!\.\s*\d)|NONE|N\/A|NOT\s+(?:REQUIRED|PROVIDED|USED|APPLICABLE))(?![A-Z0-9])|\bRSD\s*[:=–—-]\s*(?:NO(?!\.\s*\d)|NONE|N\/A|NOT\s+(?:REQUIRED|PROVIDED|USED|APPLICABLE))(?![A-Z0-9])|\bRAPID\s+SHUTDOWN\s+(?:IS\s+)?NOT\s+(?:REQUIRED|PROVIDED|USED|APPLICABLE)\b/;
 const NO_RAPID_SHUTDOWN = /\bNO\s+RAPID\s+SHUTDOWN\b/;
 
 export interface RapidShutdownReading { claimed: SheetQuote[]; denied: SheetQuote[]; initiation: SheetQuote[] }

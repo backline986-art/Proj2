@@ -44,6 +44,7 @@ import { text } from "./json";
 import { nowIso } from "./time";
 import { BRAND } from "./brand";
 import { creditSentence, onboardingCredit, onboardingFeeDue } from "./onboardingCredit";
+import { creditBalance, creditSentence as accountCreditSentence } from "./accountCredits";
 
 type Row = Record<string, unknown>;
 
@@ -506,6 +507,33 @@ export function buildClientStatement(db: AppDb, clientId: string, period: { peri
   if (credit.paidUsd > 0) {
     const left = round2(credit.remainingUsd - creditUsd);
     notesAbove.push(`Onboarding credit: $${credit.paidUsd.toFixed(2)} paid, $${creditUsd.toFixed(2)} applied here, $${left.toFixed(2)} left for the next filings.`);
+  }
+
+  // ── PREPAID ACCOUNT CREDITS (accountCredits.ts) ───────────────────────────────────────────────
+  // What the onboarding credit left of our filing service lines comes off the client's prepaid credits
+  // (1 credit = $1). Never off a fee we paid on the client's behalf (closed-loop: credits buy only our
+  // own service). One negative line keyed on the first filing line it offsets, so it is billed once; the
+  // line on a live invoice is what spends the credits (a void gives them back).
+  const account = creditBalance(db, clientId);
+  if (account.hasLedger) {
+    const owedHere = round2(offsettable.reduce((t, l) => t + l.amountUsd, 0) - creditUsd);
+    const useCredits = round2(Math.min(account.availableCredits, Math.max(0, owedHere)));
+    if (useCredits > 0) {
+      const first = [...offsettable].sort((a, b) => a.lineKey.localeCompare(b.lineKey))[0];
+      lines.push({
+        lineKey: `account-credit:${first.lineKey}`,
+        projectId: "", paymentId: "", projectLabel: clientName, track: "" as InvoiceTrack,
+        kind: "service", role: "adjustment", basis: "account_credit", provisional: false, alreadyPaid: false,
+        amountUsd: -useCredits,
+        description: `Prepaid credits applied to the filing fees above (${useCredits.toFixed(2)} credits)`,
+        paymentReference: "", eventAt: today, carriedForward: false, composition: [],
+        reconciliation: accountCreditSentence(account), adjusts: null,
+      });
+    }
+    const left = round2(account.availableCredits - useCredits);
+    notesAbove.push(account.owedCredits > 0
+      ? accountCreditSentence(account)
+      : `Prepaid credits: ${useCredits.toFixed(2)} applied here, ${left.toFixed(2)} left.`);
   }
 
   lines.sort((a, b) => (a.eventAt || "").localeCompare(b.eventAt || "") || a.projectLabel.localeCompare(b.projectLabel) || a.lineKey.localeCompare(b.lineKey));

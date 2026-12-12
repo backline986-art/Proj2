@@ -26,6 +26,7 @@
 import type { RecipeStageGap, RecipeStep } from "../../shared/src/types";
 import { REPLAY_BLANK_FIELD, openPerJobQuestions, perJobStepQuestionLabel } from "./recipeReplayBinding";
 import { isPerJobAnswerKey } from "../../shared/src/perJobQuestions";
+import { isPlanAnswerKey, planLookupHintByKey, planLookupHintFor, planYesNo } from "../../shared/src/planLookupQuestions";
 import { licenceKeyForLabel } from "../../shared/src/licenceKinds";
 import { batteryControlKind, batteryControlOfStep, parseHasBattery } from "../../shared/src/batteryControls";
 import { isESignatureStep, isSignatureNameLabel } from "../../shared/src/portalSafety";
@@ -189,6 +190,36 @@ export function recipeStageKeys(
     seen.add(`field:${key}`);
     out.push({ kind: "question", key, label: one(perJobStepQuestionLabel(s, fieldValues)).slice(0, 140), fieldName: gapFieldName(key), where: "portal_questions", secret: false, filled: true });
   }
+  // THE PLAN QUESTIONS (#661): a fill/select bound to a plan answer key (R10b, or bound at learn),
+  // and a radio choice whose question is one (recorded as a click on ONE option, which the replay
+  // cannot turn into the other). Held as a question when the job has no answer — the look-up did not
+  // settle it from the plans, so staff answer the card first — and a radio is held too when the job's
+  // answer is not the option the recipe clicks. Never a guess, never the learn job's click.
+  for (const s of steps) {
+    if (s.optional || s.phase === "correct" || s.isFinalSubmit) continue;
+    let key = "";
+    let mismatch = "";
+    if ((s.action === "fill" || s.action === "select") && isPlanAnswerKey(s.field)) {
+      key = String(s.field);
+    } else if (s.action === "check" && !s.field) {
+      const section = one(s.fingerprint?.section);
+      const hint = section ? planLookupHintFor(section) : null;
+      const clicks = planYesNo(s.selector?.label || s.note || "");
+      if (hint && clicks) {
+        key = hint.key;
+        const answer = planYesNo(fieldValues[key]);
+        if (answer && answer !== clicks) mismatch = ` (the recipe clicks "${clicks}"; this job's answer is "${answer}" — file this one by hand or re-learn the page)`;
+      }
+    }
+    if (!key || seen.has(`field:${key}`)) continue;
+    seen.add(`field:${key}`);
+    const hint = planLookupHintByKey(key)!;
+    const label = (s.action === "check" ? one(s.fingerprint?.section) : one(s.selector?.label || s.note || hint.label)).slice(0, 140);
+    out.push({
+      kind: "question", key, label: `${label}${mismatch}`, fieldName: hint.label, where: "portal_questions", secret: false,
+      filled: !mismatch && Boolean(planYesNo(fieldValues[key])),
+    });
+  }
   for (const s of steps) {
     if (s.optional || s.phase === "correct") continue;
     if (s.action === "upload") {
@@ -205,7 +236,7 @@ export function recipeStageKeys(
       continue;
     }
     if (s.action !== "fill" && s.action !== "select") continue;
-    if (isPerJobAnswerKey(s.field)) continue;
+    if (isPerJobAnswerKey(s.field) || isPlanAnswerKey(s.field)) continue;
     const key = gateKeyFor(s, fieldValues);
     if (!key || seen.has(`field:${key}`)) continue;
     seen.add(`field:${key}`);
@@ -229,6 +260,7 @@ const WHERE_WORDS: Record<RecipeStageGapWhere, string> = {
 /** One plain line per gap: the portal's box, and what to fill where. */
 export function describeStageGap(g: RecipeStageGap): string {
   if (g.kind === "document") return `"${g.label || g.fieldName}" needs a ${g.fieldName} document (upload it to ${WHERE_WORDS.documents})`;
+  if (g.kind === "question" && isPlanAnswerKey(g.key)) return `"${g.label}" (the job's plans did not settle it: answer the "${g.fieldName}" plan question in Human Review)`;
   if (g.kind === "question") return `"${g.label}" (answer it under ${WHERE_WORDS.portal_questions}, or send the intake link)`;
   return `"${g.label}" needs ${g.fieldName} (fill it on ${WHERE_WORDS[g.where]})`;
 }
@@ -236,13 +268,17 @@ export function describeStageGap(g: RecipeStageGap): string {
 /** The 409's sentence. Names every gap; carries no value (rule 2). */
 export function stageGapsRefusal(gaps: RecipeStageGap[], portalLabel: string): string {
   const fields = gaps.filter((g) => g.kind !== "question");
-  const questions = gaps.filter((g) => g.kind === "question");
+  const questions = gaps.filter((g) => g.kind === "question" && !isPlanAnswerKey(g.key));
+  const planQuestions = gaps.filter((g) => g.kind === "question" && isPlanAnswerKey(g.key));
   const parts: string[] = [];
   if (fields.length) {
     parts.push(`the recipe for ${portalLabel} fills ${fields.length === 1 ? "a box" : `${fields.length} boxes`} this job has no value for — ${fields.map(describeStageGap).join("; ")}`);
   }
   if (questions.length) {
     parts.push(`${portalLabel} asks ${questions.length === 1 ? "a question" : `${questions.length} questions`} only a person can answer for this job — ${questions.map(describeStageGap).join("; ")}. The recorded answer belonged to another job, so it is never replayed`);
+  }
+  if (planQuestions.length) {
+    parts.push(`${portalLabel} asks ${planQuestions.length === 1 ? "a question" : `${planQuestions.length} questions`} the job's plans did not answer with a line Keelix could quote — ${planQuestions.map(describeStageGap).join("; ")}. The recorded answer belonged to another job, so it is never replayed`);
   }
   return `Staging paused before opening the portal: ${parts.join(". Also, ")}. Fill ${gaps.length === 1 ? "it" : "them"}, then stage again. Nothing was opened.`;
 }

@@ -20,13 +20,16 @@
 //
 // RULE 2. An account / meter reading is never in the record (parseReview blanks it), so it is never
 // offered here either: the item says which sheet it was read on and to read it from the bill or the
-// meter photo. Nothing in this file reaches a model.
+// meter photo — or, when the documents print two different numbers, that both are shown on the item
+// (kept for staff in billFieldReadings, #423; the card fetches them, no value is written here).
+// Nothing in this file reaches a model.
 import type { ParserPayload, ParseReviewRecord, ParseReviewValue } from "../../shared/src/types";
 import type { AppDb } from "./db";
 import { id } from "./ids";
 import { fieldAliases } from "./normalize";
 import { PARSE_REVIEW_KEY, PARSE_WITHHELD_ISSUE_TYPE } from "./parseReview";
 import { isPlannerSecretKey } from "./projectSecrets";
+import { billFieldOfKey, openBillFieldConflicts } from "./billFieldReadings";
 import { nowIso } from "./time";
 
 const text = (v: unknown): string => (v == null ? "" : String(v).replace(/\s+/g, " ").trim());
@@ -97,40 +100,49 @@ export interface WithheldOffer {
   source: string;
   /** One plain sentence for an item of its own. */
   notes: string;
+  /** The source line says the documents disagree and both readings are on the item (#423): it
+   *  replaces an older line on the field's item, which said the reading was not kept. */
+  supersedesSource?: boolean;
 }
 
-/** The offer one withheld reading makes. */
-function offerOf(snapshot: ParserPayload | null | undefined, u: ParseReviewValue): WithheldOffer {
+/** The offer one withheld reading makes. `disagreeing`: the bill fields whose readings the documents
+ *  disagree on and that are still blank (billFieldReadings.openBillFieldConflicts, #423) — both
+ *  readings are kept for staff and shown on the field's item, so the line says so (never a value). */
+function offerOf(snapshot: ParserPayload | null | undefined, u: ParseReviewValue, disagreeing: ReadonlySet<string> = new Set()): WithheldOffer {
   const secret = isPlannerSecretKey(u.field);
   const value = secret ? "" : text(u.value);
   const where = text(u.sheet) ? `on ${text(u.sheet)}` : "in the documents";
   const kind = KIND_WORDS[text(u.kind)] ?? "low confidence";
   const conflict = (recordOf(snapshot)?.conflicts ?? []).find((c) => c && c.field === u.field);
   const readings = !secret && conflict ? (conflict.readings ?? []).map((r) => [text(r.value), text(r.sheet) || text(r.source)].filter(Boolean).join(" on ")).filter(Boolean) : [];
+  const billField = secret ? billFieldOfKey(u.field) : null;
+  const keptForStaff = billField !== null && disagreeing.has(billField);
   const parts = [
-    secret
+    keptForStaff
+      ? `Read ${where} and not saved: the documents print two different ${billField === "accountNumber" ? "account" : "meter"} numbers. Both readings are shown on this item, each with where it was read.`
+      : secret
       ? `Read ${where} and not saved. The reading is not kept here: read it from the bill or the meter photo.`
       : `Read ${where} and not saved (${kind})${text(u.excerpt) ? `: "${text(u.excerpt)}"` : ""}.`,
     secret ? "" : text(u.reason),
     !secret && text(u.printedOn) ? `The same value is printed on ${text(u.printedOn)}.` : "",
-    readings.length >= 2 ? `The documents disagree: ${readings.slice(0, 4).join(" vs ")}.` : conflict && secret ? "The documents disagree on it." : "",
+    readings.length >= 2 ? `The documents disagree: ${readings.slice(0, 4).join(" vs ")}.` : conflict && secret && !keptForStaff ? "The documents disagree on it." : "",
   ].filter(Boolean);
   const source = parts.join(" ").slice(0, 600);
   const shown = offerable(value) ? value : "";
   const notes = shown
     ? `The parser read "${shown}" ${where} and did not save it (${kind}). Accept it if the documents say so, correct it, or dismiss it to leave the field blank.`
     : `The parser read a value ${where} and did not save it (${kind}). Enter it from the documents, or dismiss this to leave the field blank.`;
-  return { parserKey: u.field, value: shown, source, notes };
+  return { parserKey: u.field, value: shown, source, notes, ...(keptForStaff ? { supersedesSource: true } : {}) };
 }
 
 /** The offer a review item on `fieldName` carries: the first still-withheld reading among the
  *  field's keys. null when none of them was withheld (or every one has a value by now). */
-export function withheldOffer(snapshot: ParserPayload | null | undefined, fieldName: string): WithheldOffer | null {
+export function withheldOffer(snapshot: ParserPayload | null | undefined, fieldName: string, disagreeing: ReadonlySet<string> = new Set()): WithheldOffer | null {
   const open = stillWithheld(snapshot);
   if (!open.length) return null;
   for (const key of [...new Set([...keysOf(fieldName), fieldName])]) {
     const hit = open.find((u) => u.field === key);
-    if (hit) return offerOf(snapshot, hit);
+    if (hit) return offerOf(snapshot, hit, disagreeing);
   }
   return null;
 }
@@ -150,6 +162,9 @@ export function syncWithheldReadingItems(db: AppDb, projectId: string, snapshot:
   let closed = 0;
   const open = stillWithheld(snapshot);
   const openFields = new Set(open.map((u) => reviewFieldFor(u.field)));
+  // The bill fields the documents print two different numbers for (#423): presence only.
+  let disagreeing: ReadonlySet<string> = new Set();
+  try { disagreeing = new Set(Object.keys(openBillFieldConflicts(db, projectId))); } catch { disagreeing = new Set(); }
   // The offer is over: the field holds a value now (a person's accept, an edit, a later read).
   const mine = db.query<{ id: string; field_name: string }>(
     "SELECT id, field_name FROM human_review_items WHERE project_id = ? AND issue_type = ? AND status = 'pending'", [projectId, PARSE_WITHHELD_ISSUE_TYPE]);
@@ -161,14 +176,14 @@ export function syncWithheldReadingItems(db: AppDb, projectId: string, snapshot:
     closed++;
   }
   for (const fieldName of openFields) {
-    const offer = withheldOffer(snapshot, fieldName);
+    const offer = withheldOffer(snapshot, fieldName, disagreeing);
     if (!offer) continue;
     const existing = db.get<{ id: string; status: string; llm_suggested_value: string | null; source_excerpt: string | null }>(
       "SELECT id, status, llm_suggested_value, source_excerpt FROM human_review_items WHERE project_id = ? AND field_name = ? LIMIT 1", [projectId, fieldName]);
     if (existing) {
       if (existing.status !== "pending") continue;
       if (!text(existing.llm_suggested_value) && offer.value) db.run("UPDATE human_review_items SET llm_suggested_value = ?, updated_at = ? WHERE id = ?", [offer.value, ts, existing.id]);
-      if (!text(existing.source_excerpt)) db.run("UPDATE human_review_items SET source_excerpt = ?, updated_at = ? WHERE id = ?", [offer.source, ts, existing.id]);
+      if (!text(existing.source_excerpt) || (offer.supersedesSource && text(existing.source_excerpt) !== offer.source)) db.run("UPDATE human_review_items SET source_excerpt = ?, updated_at = ? WHERE id = ?", [offer.source, ts, existing.id]);
       continue;
     }
     // An item of its own only when there is a value to accept: a reading that cannot be offered (an

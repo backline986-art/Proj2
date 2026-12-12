@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isPlanAnswerKey } from "../../shared/src/planLookupQuestions";
 import type { AppDb } from "./db";
 import type { ProjectRecord } from "../../shared/src/types";
 import { firstEmail, looksLikeEmail } from "../../shared/src/emailAddress";
@@ -284,6 +285,9 @@ function normalizeQuestions(raw: unknown): PortalIntakeQuestion[] {
     if (options.length < 2 && CANONICAL_BINDING_OPTIONS[key]) options = CANONICAL_BINDING_OPTIONS[key];
     if (!key || !label || options.length < 2) continue; // not rigidly answerable
     if (!publicSafeQuestionKey(key)) continue;
+    // A PLAN QUESTION (#661) is answered from the job's own plans, and what they do not settle goes to
+    // STAFF as a one-click card (planQuestionLookup.ts) — never to the client's intake form.
+    if (isPlanAnswerKey(key)) continue;
     // DEFENCE IN DEPTH. questionsForProject already keeps only per-job questions,
     // but an injected source, a future bank shape or a stored legacy row could
     // hand us a portal-constant — a question with a FIXED answer, which asking a
