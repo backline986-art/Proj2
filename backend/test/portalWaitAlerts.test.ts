@@ -37,7 +37,7 @@ const fx = await setupStageFixture("portal-wait-alerts");
 const { db, repo } = fx;
 const sa = await import("../src/staffAlerts");
 const autopilot = await import("../src/autopilot");
-const { portalWindowsForOrg } = await import("../src/portalWindows");
+const { portalWindowsForOrg, windowWhyWords } = await import("../src/portalWindows");
 
 const hooks: Array<{ path: string; title: string; body: string }> = [];
 const hook = http.createServer((req, res) => {
@@ -222,6 +222,14 @@ await check("R3 the run card points at the Open portal windows list, after main'
     assert.match(html, /check the portal/i, `${runType}: the draft check stays`);
     assert.doesNotMatch(html, /nothing was staged/i);
   }
+});
+
+await check("R4 the open-windows list: a window paused at a security code says a draft may exist, never 'nothing was staged' (Helm 12-02 item 3)", () => {
+  const words = windowWhyWords({ why: "paused", pauseReason: "mfa_captcha" });
+  assert.match(words, /security code or CAPTCHA/);
+  assert.match(words, /draft may already exist/);
+  assert.match(words, /check the portal before staging again/);
+  assert.doesNotMatch(words, /nothing was staged/i, "mfa_captcha is also raised after a draft exists");
 });
 
 hook.close();

@@ -40,7 +40,9 @@ export interface PortalWindowRow {
 }
 
 const PAUSE_WORDS: Record<string, string> = {
-  mfa_captcha: "Stopped at a security code or CAPTCHA: nothing was staged past it",
+  // mfa_captcha is raised at login AND mid-run, even on the review page (89dade7 / #409): a draft may
+  // already exist, so never "nothing was staged".
+  mfa_captcha: "Stopped at a security code or CAPTCHA: a draft may already exist, so check the portal before staging again",
   fee_payment: "Stopped at a fee page: pay there, then mark it paid",
 };
 
