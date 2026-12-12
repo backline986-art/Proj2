@@ -146,4 +146,41 @@ await check("EMAIL kill: the same words without the fee-request bucket stay a re
   assert.equal(combo(pid4).feeDue, undefined);
 });
 
+// ── FRONTED (owner 2026-12-12): a fee WE paid carries its receipt onto the client's bill ─────────
+await check("FRONTED: with the client set to 'Keelix fronts', Paid needs the receipt; it is kept and printed on the pass-through line", async () => {
+  const { invoiceLinesForPayment } = await import("../src/invoices");
+  const { getClient } = await import("../src/clients");
+  const p3 = project(pid3);
+  db.run("UPDATE clients SET agency_fee_payer = 'keelix-fronts' WHERE id = ?", [p3.clientId]);
+  try {
+    const before = db.get<Row>("SELECT COUNT(*) AS n FROM track_fee_payments WHERE project_id = ?", [pid3])!.n;
+    const err = attempt(() => markTrackPaid(db, p3, "combo", { recordNumber: "BLD-26-08002", amountPaidUsd: "275" }));
+    assert.equal(status(err), 400, String(err));
+    assert.match(String((err as Error).message), /enter the receipt/);
+    assert.equal(db.get<Row>("SELECT COUNT(*) AS n FROM track_fee_payments WHERE project_id = ?", [pid3])!.n, before, "nothing written");
+    const r = markTrackPaid(db, p3, "combo", { recordNumber: "BLD-26-08002", amountPaidUsd: "275", paidBy: "Pat Payer", receiptRef: "DIVVY-8841" });
+    assert.equal(r.paid.receiptRef, "DIVVY-8841");
+    assert.equal(combo(pid3).paid?.[0]?.receiptRef, "DIVVY-8841");
+    const row = getSubmissionPayment(db, pid3, "permit")!;
+    assert.equal(row.feeResponsibility, "keelix-pays", "the client's choice is stamped as the agreement");
+    const out = invoiceLinesForPayment(db, project(pid3), getClient(db, p3.clientId!), row);
+    const line = out.lines.find((l) => l.kind === "reimbursement")!;
+    assert.ok(line, JSON.stringify(out.excluded));
+    assert.equal(line.amountUsd, 275, "exact cost");
+    assert.match(line.description, /re-billed at cost \(receipt DIVVY-8841\)/);
+    assert.match(line.reconciliation, /^Paid by us: \$275\.00 on \d{4}-\d{2}-\d{2}, receipt DIVVY-8841 \(Pat Payer\)\./);
+    // ...and in the closeout (installer handoff) packet.
+    const { agencyFeeReceiptLines, installerHandoffEmail } = await import("../src/installerHandoff");
+    const fees = agencyFeeReceiptLines(db, pid3);
+    assert.deepEqual(fees.length, 1);
+    assert.match(fees[0], /^Permit fee \(BLD-26-08002\): \$275\.00 paid by us on \d{4}-\d{2}-\d{2}, receipt DIVVY-8841\. Billed to you at cost\.$/);
+    const mail = installerHandoffEmail({ project: project(pid3), company: "Co", address: "1 Sample St", link: "https://app.example.test/s", approved: [], attachmentLabels: [],
+      secrets: [], agencyFees: fees, update: { subject: "Ready for install", headline: "Ready.", meaning: "", action: "Schedule the install." } });
+    assert.match(mail.body, /Agency fees we paid for you[\s\S]*receipt DIVVY-8841/);
+    assert.equal(agencyFeeReceiptLines(db, pid).length, 0, "a fee the client paid has no receipt line");
+  } finally {
+    db.run("UPDATE clients SET agency_fee_payer = '' WHERE id = ?", [p3.clientId]);
+  }
+});
+
 finish("track paid");

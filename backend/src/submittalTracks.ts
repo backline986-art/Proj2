@@ -136,7 +136,7 @@ export interface SubmittalTrackView extends SubmittalTrack {
    *  track, so a person may still record a fee they paid on it (trackPaidAfterFiling). Absent otherwise. */
   paidAfterFiling?: boolean;
   /** Every Paid a person recorded on this track, newest first (track_fee_payments). */
-  paid?: Array<{ kind: string; amountUsd: number; recordNumber: string; paidBy: string; paidAt: string; confirmationUrl?: string }>;
+  paid?: Array<{ kind: string; amountUsd: number; recordNumber: string; paidBy: string; paidAt: string; receiptRef?: string; confirmationUrl?: string }>;
   /** #436 PR1 — NEM only, while the track is staged: the newest staged review the server holds (the
    *  masked picture of the review page, and what the draft's pages show). Shown beside Approve,
    *  which stays held exactly as #449 holds it. null = none recorded. */
@@ -1562,12 +1562,12 @@ export function getSubmittalTracks(db: AppDb, project: ProjectRecord): Submittal
     // question markTrackPaid asks (trackPaidAfterFiling), so the form shows only where the press works.
     const paidAfterFiling = !payment && !feeDue && trackPaidAfterFiling(db, project.id, type);
     const paid = db.query<Row>(
-      "SELECT kind, amount_usd, record_number, paid_by, paid_at, confirmation_shot_path FROM track_fee_payments WHERE project_id = ? AND track = ? ORDER BY paid_at DESC, rowid DESC",
+      "SELECT kind, amount_usd, record_number, paid_by, paid_at, confirmation_shot_path, receipt_ref FROM track_fee_payments WHERE project_id = ? AND track = ? ORDER BY paid_at DESC, rowid DESC",
       [project.id, type],
     ).map((r) => {
       // #665: the filing's masked confirmation route, re-checked to be this project's own (never a path).
       const confirmationUrl = paidConfirmationUrl(project.id, r.confirmation_shot_path);
-      return { kind: s(r.kind), amountUsd: Number(r.amount_usd), recordNumber: s(r.record_number), paidBy: s(r.paid_by), paidAt: s(r.paid_at), ...(confirmationUrl ? { confirmationUrl } : {}) };
+      return { kind: s(r.kind), amountUsd: Number(r.amount_usd), recordNumber: s(r.record_number), paidBy: s(r.paid_by), paidAt: s(r.paid_at), ...(s(r.receipt_ref) ? { receiptRef: s(r.receipt_ref) } : {}), ...(confirmationUrl ? { confirmationUrl } : {}) };
     });
 
     return {

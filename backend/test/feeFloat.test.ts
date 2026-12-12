@@ -8,7 +8,14 @@
 //   - the limit counts fees we paid not yet paid back (unbilled, draft or sent); a paid invoice drops out;
 //   - at or over the limit, a filing whose fee WE would pay is refused at the staging door (402), and one
 //     whose fee the client pays is not; the limit is data (the client's own, else FEE_FLOAT_LIMIT_USD,
-//     else $2,500).
+//     else $1,500 since the owner's 2026-12-12 card);
+//   - (2026-12-12) the fee about to be paid counts: owed + this filing's quoted fee (with the cushion)
+//     over the limit waits; a first fee bigger than the limit with nothing owed still goes;
+//   - (2026-12-12) the CLIENT's choice (Keelix fronts / client card) answers when no login states one,
+//     and a login stating one for the door the track filed through wins;
+//   - (2026-12-12) credits never pay a pass-through line: a statement with only fronted fees uses none,
+//     and the tripwire refuses a statement whose credits exceed our own fees;
+//   - (2026-12-12) a Paid on a fronted track needs its receipt, which prints on the client's line.
 //
 //   npx tsx backend/test/feeFloat.test.ts
 import "./_isolate";
@@ -42,7 +49,7 @@ const check = async (label: string, fn: () => unknown | Promise<unknown>): Promi
 };
 
 const PORTAL = "https://permits.sample.test/";
-const client = createClient(db, { companyName: "Carry Sample Solar", billingMode: "monthly", businessEmail: "ap@carry.test" });
+const client = createClient(db, { companyName: "Carry Sample Solar", billingMode: "monthly", businessEmail: "ap@carry.test", feeLimitUsd: "2500" });
 const cred = createPortalCredential(db, client.id, { portalUrl: PORTAL, username: "u", password: "p", feeResponsibility: "keelix-pays" });
 let n = 0;
 const mk = () => createProject(db, {
@@ -80,7 +87,24 @@ const j2 = mk();
 const j3 = mk();
 await check("2a. the limit counts fees we paid not yet paid back; under it, filings go ahead", () => {
   assert.deepEqual(F.feeFloat(db, client.id), { owedUsd: 1500, limitUsd: 2500, over: false });
-  F.assertUnderFeeLimit(db, j3, "permit");
+  // j3's fee is not recorded: its quote is learned from j1's $1,300, plus the 10% cushion.
+  assert.equal(F.upcomingFeeUsd(db, j3, "permit"), 1430);
+  updateClient(db, client.id, { feeLimitUsd: "3000" });
+  try { F.assertUnderFeeLimit(db, j3, "permit"); } // 1500 + 1430 = 2930, under 3000
+  finally { updateClient(db, client.id, { feeLimitUsd: "2500" }); }
+});
+await check("2a'. under the limit, but THIS filing's fee would carry it past: the filing waits (owner 2026-12-12)", () => {
+  assert.throws(() => F.assertUnderFeeLimit(db, j3, "permit"), (e: unknown) =>
+    (e as { status?: number }).status === 402 && /This filing's fee \(about \$1430\.00\) would take it to \$2930\.00/.test(String((e as Error).message)));
+  process.env.FEE_FLOAT_ESTIMATE_CUSHION_PCT = "0";
+  try { assert.equal(F.upcomingFeeUsd(db, j3, "permit"), 1300); }
+  finally { delete process.env.FEE_FLOAT_ESTIMATE_CUSHION_PCT; }
+  // pure rule: nothing owed, a first fee bigger than the whole limit still goes; at the limit always waits
+  assert.equal(F.wouldPassLimit({ owedUsd: 0, limitUsd: 1500, over: false }, 2000), false);
+  assert.equal(F.wouldPassLimit({ owedUsd: 1000, limitUsd: 1500, over: false }, 600), true);
+  assert.equal(F.wouldPassLimit({ owedUsd: 1000, limitUsd: 1500, over: false }, 500), false);
+  assert.equal(F.wouldPassLimit({ owedUsd: 1000, limitUsd: 1500, over: false }, null), false);
+  assert.equal(F.wouldPassLimit({ owedUsd: 1500, limitUsd: 1500, over: true }, null), true);
 });
 await check("2b. at the limit, a filing whose fee we would pay is refused at the staging door", async () => {
   recordActualPermitFee(db, j2, "permit", 1100); // not invoiced yet: still counts
@@ -102,7 +126,8 @@ await check("2d. the limit is data: the client's own, else FEE_FLOAT_LIMIT_USD",
   process.env.FEE_FLOAT_LIMIT_USD = "3000";
   try { assert.equal(F.feeFloat(db, client.id).over, false); }
   finally { delete process.env.FEE_FLOAT_LIMIT_USD; }
-  assert.equal(F.feeFloat(db, client.id).limitUsd, 2500);
+  assert.equal(F.feeFloat(db, client.id).limitUsd, 1500, "the owner's $1,500 default (2026-12-12)");
+  updateClient(db, client.id, { feeLimitUsd: "2500" });
 });
 await check("2e. a paid invoice drops out: back under the limit", () => {
   L.markClientInvoicePaid(db, client.id, jobInv, "ach-1");

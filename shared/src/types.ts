@@ -199,6 +199,10 @@ export interface ClientPortalIdentity {
   createdAt: string;
 }
 
+/** Who pays a client's city and utility fees by default (ClientRecord.agencyFeePayer). */
+export type AgencyFeePayer = "" | "keelix-fronts" | "client-card";
+export const AGENCY_FEE_PAYERS: readonly AgencyFeePayer[] = ["keelix-fronts", "client-card"];
+
 export interface ClientRecord {
   id: string;
   companyName: string;
@@ -286,8 +290,18 @@ export interface ClientRecord {
   /** "founding" = billed at the founding prices and cap on the price list (#187); "" = standard. */
   pricingTier: string;
   /** The most we carry in fees we paid for this client and are not yet paid back for; null = the
-   *  default (FEE_FLOAT_LIMIT_USD, else $2,500). Over it, a filing whose fee we would pay waits. */
+   *  default (FEE_FLOAT_LIMIT_USD, else $1,500). Over it, a filing whose fee we would pay waits. */
   feeLimitUsd: number | null;
+  /** WHO PAYS THIS CLIENT'S CITY AND UTILITY FEES (owner 2026-12-12), for a filing whose portal login
+   *  says nothing (or that runs on Keelix's own account): "keelix-fronts" = Keelix pays on its card and
+   *  bills the exact amount back; "client-card" = the client's own card at the portal; "" = not set.
+   *  A portal login's own fee agreement, where it names one for the filing, wins. */
+  agencyFeePayer: AgencyFeePayer;
+  /** A FEE DEPOSIT UP FRONT (owner 2026-12-12): "on" = a filing whose fee we pay first bills the fee
+   *  estimate + feeDepositCushionPct and waits until it is paid; the real fee settles it. "" = off. */
+  feeDeposit: string;
+  /** The cushion over the estimate, percent; null = 10. */
+  feeDepositCushionPct: number | null;
   portalIdentities: ClientPortalIdentity[];
   /** Contractor licences beyond the named columns, one per issuing state/kind (Iowa "EL"
    *  electrical, Florida EC/CVC, Texas TECL, Utah DOPL...). clientMatch matches them like a CCB. */

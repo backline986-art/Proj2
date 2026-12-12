@@ -6336,6 +6336,7 @@ function trackPaidFormHtml(t) {
   return `<div class="track-paid-form" style="display:flex;flex-wrap:wrap;gap:6px;align-items:flex-end;margin:6px 0 2px" data-track-paid-form="${type}">
     <label class="track-field"><span>${esc(numberLabel)}</span><input data-track-paid-field="recordNumber" data-track="${type}" placeholder="as the portal shows it" /></label>
     <label class="track-field"><span>Amount paid ($)</span><input data-track-paid-field="amountPaidUsd" data-track="${type}" inputmode="decimal" placeholder="0.00" /></label>
+    <label class="track-field" title="Needed when we paid the fee on our card: it is billed back to the client at cost and printed on their bill and closeout packet."><span>Receipt (when we paid)</span><input data-track-paid-field="receiptRef" data-track="${type}" placeholder="card charge or portal receipt no." /></label>
     <button type="button" class="primary" data-track-paid="${type}" title="Record that a person paid this fee on the portal. Automation never pays."><i data-lucide="badge-dollar-sign"></i><span>We paid the portal</span></button>
   </div>`;
 }
@@ -6357,7 +6358,7 @@ function trackFeeDueHtml(t) {
       </details>`
     : "";
   const paid = Array.isArray(t && t.paid) && t.paid.length
-    ? `<p class="muted" style="margin:0 0 4px;font-size:11px" data-track-paid-list="${esc(t.type)}">Paid: ${t.paid.map((p) => `${esc(money(p.amountUsd))} (${esc(p.kind === "filing" ? "filing fee" : "fee")}, ${esc(p.recordNumber)}, ${esc(String(p.paidAt || "").slice(0, 10))}${p.paidBy ? `, ${esc(p.paidBy)}` : ""})${
+    ? `<p class="muted" style="margin:0 0 4px;font-size:11px" data-track-paid-list="${esc(t.type)}">Paid: ${t.paid.map((p) => `${esc(money(p.amountUsd))} (${esc(p.kind === "filing" ? "filing fee" : "fee")}, ${esc(p.recordNumber)}, ${esc(String(p.paidAt || "").slice(0, 10))}${p.paidBy ? `, ${esc(p.paidBy)}` : ""}${p.receiptRef ? `, receipt ${esc(p.receiptRef)}` : ""})${
       // #665: the filing's MASKED confirmation screenshot, one click from the fee record. Only the
       // server's own project route — never a file path or a run's unmasked outcome shot.
       /^\/api\/projects\/[^/]+\/submissions\/[^/]+\/confirmation-screenshot$/.test(String(p.confirmationUrl || ""))
@@ -7720,7 +7721,7 @@ async function markTrackPaid(type, btn) {
     const el = document.querySelector(`[data-track-paid-field="${name}"][data-track="${type}"]`);
     return (el?.value || "").trim();
   };
-  const body = { recordNumber: field("recordNumber"), amountPaidUsd: field("amountPaidUsd") };
+  const body = { recordNumber: field("recordNumber"), amountPaidUsd: field("amountPaidUsd"), receiptRef: field("receiptRef") };
   if (!body.recordNumber || !body.amountPaidUsd) {
     showMessage("Enter the record number and the amount paid on the portal, then press We paid the portal.", "warning");
     return;
@@ -13138,7 +13139,7 @@ async function loadJobDrops() {
 
 // ----- Clients & contractor licensing -----
 const CLIENT_TEXT_FIELDS = [
-  "companyName", "legalBusinessName", "dba", "contactName", "contactEmail", "phone", "billingStatus", "billingMode", "serviceFeeUsd", "serviceFeePermitUsd", "serviceFeeNemUsd", "pricingTier", "feeLimitUsd",
+  "companyName", "legalBusinessName", "dba", "contactName", "contactEmail", "phone", "billingStatus", "billingMode", "serviceFeeUsd", "serviceFeePermitUsd", "serviceFeeNemUsd", "pricingTier", "feeLimitUsd", "agencyFeePayer", "feeDeposit", "feeDepositCushionPct",
   "requestLinksAutoSend", "handoffAutoSend", "agencyFollowups", "intakeTag", "intakeSenders",
   "ccbLicenseNumber", "ccbExpiration", "electricalLicenseNumber", "metroCityLicenseNumber",
   "electricalSupervisorName", "electricianLicenseNumber", "installerCertifications",
@@ -13581,6 +13582,24 @@ async function loadOverdueInvoices() {
   renderOverdueInvoices();
 }
 
+/* PASS-THROUGH APART FROM REVENUE (owner 2026-12-12): fees we fronted on our card and bill back at cost
+   are not income; our own fees are. One row per client for this month. Every server string esc(). */
+async function loadPassThroughReport() {
+  const box = $("passThroughBlock");
+  if (!box) return;
+  let data;
+  try { data = await api("/api/billing/pass-through"); }
+  catch (err) { box.innerHTML = `<p class="muted clients-creds-hint">${esc(err.message || "Could not read the report.")}</p>`; return; }
+  const rows = data.clients || [];
+  const t = data.totals || {};
+  const cell = (n) => `<td style="text-align:right">${billingMoney(n || 0)}</td>`;
+  box.innerHTML = `<p class="muted clients-creds-hint" style="margin:0 0 4px">${esc(data.note || "")} ${esc(data.from)} to ${esc(data.to)}.</p>`
+    + (rows.length ? `<table class="data-table" style="font-size:12px;width:100%"><thead><tr><th>Client</th><th>Fronted on our card</th><th>Pass-through billed</th><th>Pass-through collected</th><th>Still owed back (limit)</th><th>Our fees billed</th><th>Our fees collected</th></tr></thead><tbody>`
+      + rows.map((r) => `<tr><td>${esc(r.clientName)}</td>${cell(r.frontedOnCardUsd)}${cell(r.passThroughBilledUsd)}${cell(r.passThroughCollectedUsd)}<td style="text-align:right">${billingMoney(r.stillOwedBackUsd || 0)} <span class="muted">(${billingMoney(r.limitUsd || 0)})</span></td>${cell(r.revenueBilledUsd)}${cell(r.revenueCollectedUsd)}</tr>`).join("")
+      + `<tr><td><strong>Total</strong></td>${cell(t.frontedOnCardUsd)}${cell(t.passThroughBilledUsd)}${cell(t.passThroughCollectedUsd)}${cell(t.stillOwedBackUsd)}${cell(t.revenueBilledUsd)}${cell(t.revenueCollectedUsd)}</tr></tbody></table>`
+      : '<p class="muted clients-creds-hint">Nothing fronted or billed this month.</p>');
+}
+
 const REMINDER_LABEL = { due: "Send due-date reminder", late: "Send late reminder" };
 
 function renderOverdueInvoices() {
@@ -13972,6 +13991,7 @@ async function loadClientBilling(clientId) {
     await loadCreditPackages();
     await loadClientCredits(clientId);
     await loadOverdueInvoices();
+    await loadPassThroughReport();
     const data = await api(`/api/clients/${encodeURIComponent(clientId)}/invoices`);
     if (state.editingClientId === clientId) renderBillingInvoices(data.invoices || []);
   } catch (err) {

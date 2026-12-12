@@ -8,7 +8,8 @@
 // The day counts are SETTINGS (INVOICE_REMINDER_LATE_DAYS, INVOICE_HOLD_DAYS), defaulting to the owner's
 // 7 and 30; nothing here knows a price.
 //
-// WHAT HOLDS. Only an invoice with status 'sent' and a due date: a draft has not gone to the client, a
+// WHAT HOLDS. Only an invoice with status 'sent', a due date and something owed (a credit back after a
+// fee deposit, feeDeposits.ts, owes the client, not us): a draft has not gone to the client, a
 // paid or void one is settled. "Days late" counts whole days after the due date, in UTC.
 //
 // THE HOLD ADDS A STOP ONLY. assertNoBillingHold sits at the staging door beside the per-submission
@@ -129,7 +130,7 @@ export function listOverdueInvoices(db: AppDb, orgId: string | null, now = new D
   const rows = db.query<Row>(
     `SELECT i.id, i.number, i.client_id, i.bill_to, i.due_at, i.due_total_usd, i.qb_status, c.company_name, c.legal_business_name
        FROM client_invoices i JOIN clients c ON c.id = i.client_id
-      WHERE i.status = 'sent' AND i.due_at != '' AND i.due_at <= ? ${orgId == null ? "" : "AND c.org_id = ?"}
+      WHERE i.status = 'sent' AND i.due_at != '' AND i.due_at <= ? AND i.due_total_usd > 0 ${orgId == null ? "" : "AND c.org_id = ?"}
       ORDER BY i.due_at, i.number`,
     orgId == null ? [today(now)] : [today(now), orgId],
   );

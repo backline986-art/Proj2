@@ -1295,6 +1295,13 @@ function computePaymentQuote(
  *  which one this track filed through returns "" — unrecorded — and the invoice says so. An
  *  invented agreement is worse than a missing one: it puts a number in front of a customer that
  *  nobody consented to, which is the whole failure this column exists to prevent. */
+/** The client's agency-fee choice as a fee agreement: 'keelix-fronts' is 'keelix-pays' (we advance it
+ *  and re-bill at cost), 'client-card' is 'card-on-file'; not set is "". */
+export function clientAgencyFeeResponsibility(db: AppDb, clientId: string): string {
+  const v = text(db.get<Row>("SELECT agency_fee_payer FROM clients WHERE id = ?", [clientId])?.agency_fee_payer).trim().toLowerCase();
+  return v === "keelix-fronts" ? "keelix-pays" : v === "client-card" ? "card-on-file" : "";
+}
+
 export function feeResponsibilityNow(db: AppDb, project: ProjectRecord, track: "permit" | "nem"): string {
   const clientId = text(project.clientId);
   if (!clientId) return "";
@@ -1306,7 +1313,13 @@ export function feeResponsibilityNow(db: AppDb, project: ProjectRecord, track: "
   // cycle to avoid.
   try {
     const rows = listPortalCredentials(db, clientId);
-    if (!rows.length) return "";
+    // THE CLIENT'S OWN CHOICE (owner 2026-12-12: Keelix fronts agency fees for speed and bills them back
+    // at cost). A recorded agreement on the CLIENT, not a guess: it answers when the filing's login says
+    // nothing, when there is no login (Keelix files NEM on its own accounts), and when several logins
+    // leave the track ambiguous. A login that states an agreement for the door the track filed through
+    // still wins: it is narrower.
+    const clientChoice = clientAgencyFeeResponsibility(db, clientId);
+    if (!rows.length) return clientChoice;
 
     // The portal this track actually filed through, when the submission recorded one. That is
     // better evidence than any prediction made today: it is the door the money went through.
@@ -1345,8 +1358,10 @@ export function feeResponsibilityNow(db: AppDb, project: ProjectRecord, track: "
       }
     }
 
-    // No recorded portal. One credential is unambiguous; several are not, and a permit track
-    // must never inherit a utility portal's agreement (safety rule 5).
+    // No recorded portal answered. The client's own choice comes before any guess between logins.
+    if (clientChoice) return clientChoice;
+    // One credential is unambiguous; several are not, and a permit track must never inherit a utility
+    // portal's agreement (safety rule 5).
     const stated = rows.filter((r) => text(r.feeResponsibility));
     if (stated.length === 1) return text(stated[0].feeResponsibility);
     return "";

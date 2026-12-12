@@ -34,7 +34,7 @@
 import type { AppDb } from "./db";
 import type { ClientRecord, ProjectRecord, SubmissionPaymentRecord } from "../../shared/src/types";
 import { invoiceLinesForPayment, type InvoiceExclusion, type InvoiceLine, type InvoiceTrack } from "./invoices";
-import { getSubmissionPayment } from "./submissionFees";
+import { clientAgencyFeeResponsibility, getSubmissionPayment } from "./submissionFees";
 import { gateCoveredChargeIds, listFilingCharges, projectChargedUsd, resolveProjectCap, resolveServicePrice, TIER_NAMES, TRACK_NAMES, underCap } from "./servicePrices";
 import { getClient } from "./clients";
 import { mapProject } from "./repository";
@@ -45,6 +45,7 @@ import { nowIso } from "./time";
 import { BRAND } from "./brand";
 import { creditSentence, onboardingCredit, onboardingFeeDue } from "./onboardingCredit";
 import { creditBalance, creditSentence as accountCreditSentence } from "./accountCredits";
+import { depositLedgerLines } from "./feeDeposits";
 
 type Row = Record<string, unknown>;
 
@@ -471,6 +472,21 @@ export function buildClientStatement(db: AppDb, clientId: string, period: { peri
     });
   }
 
+  // ── FEE DEPOSITS (feeDeposits.ts, owner 2026-12-12) ───────────────────────────────────────
+  // A deposit asked up front for a fee we will pay, and, once its invoice is paid and the real fee is
+  // recorded, the deposit taken off that fee. Pass-through ('reimbursement') both ways: never revenue,
+  // never offset by credits.
+  for (const d of depositLedgerLines(db, clientId, periodEnd)) {
+    const p = db.get<Row>("SELECT homeowner_name, project_address FROM projects WHERE id = ?", [d.projectId]);
+    lines.push({
+      lineKey: d.lineKey, projectId: d.projectId, paymentId: "",
+      projectLabel: [text(p?.homeowner_name), text(p?.project_address)].filter(Boolean).join(", ") || d.projectId,
+      track: d.track as InvoiceTrack, kind: "reimbursement", role: d.role, basis: d.basis, provisional: false, alreadyPaid: false,
+      amountUsd: d.amountUsd, description: d.description, paymentReference: "", eventAt: d.eventAt,
+      carriedForward: carried(d.eventAt), composition: [], reconciliation: d.reconciliation, adjusts: null,
+    });
+  }
+
   // ── THE ONBOARDING FEE AND ITS CREDIT (#208) ──────────────────────────────────────────────
   // (a) A NEW client's first statement carries the onboarding fee at the price list's amount for its
   //     tier (onboardingCredit.onboardingFeeDue). One live line per client: voiding its invoice
@@ -544,11 +560,14 @@ export function buildClientStatement(db: AppDb, clientId: string, period: { peri
       : `Prepaid credits: ${useCredits.toFixed(2)} applied here, ${left.toFixed(2)} left.`);
   }
 
+  assertCreditsPayOnlyOurFees(lines);
+
   // A credit applied "to the filing fees above" prints after those fees (#737), whatever its date.
   const creditLast = (l: LedgerLine): number => (l.basis === "account_credit" || l.basis === "onboarding_credit" ? 1 : 0);
   lines.sort((a, b) => creditLast(a) - creditLast(b) || (a.eventAt || "").localeCompare(b.eventAt || "") || a.projectLabel.localeCompare(b.projectLabel) || a.lineKey.localeCompare(b.lineKey));
 
-  const logins = db.query<Row>(
+  // A login with no agreement of its own is covered by the client's choice (Keelix fronts / client card).
+  const logins = clientAgencyFeeResponsibility(db, clientId) ? [] : db.query<Row>(
     "SELECT portal_type, portal_url FROM portal_credentials WHERE client_id = ? AND TRIM(COALESCE(fee_responsibility, '')) = '' ORDER BY created_at",
     [clientId],
   ).map((r) => text(r.portal_type) || text(r.portal_url));
@@ -730,6 +749,26 @@ function insertLines(db: AppDb, invoiceId: string, lines: LedgerLine[], ts: stri
  * job's open DRAFT fee invoice, or a new one. A draft only: sending it is still a person's click. A
  * job with nothing to re-bill gets nothing. Never throws for "nothing to bill" (returns null).
  */
+/** CREDITS ARE CLOSED-LOOP (owner 2026-12-12, accountCredits.ts): the onboarding credit and prepaid
+ *  credits pay only KEELIX'S OWN service fees, never a fee we fronted for the client. The statement
+ *  above already offsets only service lines; this is the tripwire that keeps any later change from
+ *  quietly letting a credit cover a pass-through line. Fails closed: no statement rather than one that
+ *  spends credits on a city or utility fee. */
+export function assertCreditsPayOnlyOurFees(lines: Array<Pick<LedgerLine, "kind" | "role" | "basis" | "amountUsd" | "alreadyPaid">>): void {
+  const creditUsd = lines
+    .filter((l) => l.role === "adjustment" && (l.basis === "account_credit" || l.basis === "onboarding_credit"))
+    .reduce((t, l) => t + Math.max(0, -l.amountUsd), 0);
+  const ourFeesUsd = lines
+    .filter((l) => l.kind === "service" && l.role === "charge" && !l.alreadyPaid && l.amountUsd > 0)
+    .reduce((t, l) => t + l.amountUsd, 0);
+  const passThroughCredited = lines.some((l) => l.kind === "reimbursement" && (l.basis === "account_credit" || l.basis === "onboarding_credit"));
+  if (passThroughCredited || Math.round(creditUsd * 100) > Math.round(ourFeesUsd * 100)) {
+    throw new HttpError(500,
+      `Credits would cover more than our own fees on this statement ($${creditUsd.toFixed(2)} of credits against $${ourFeesUsd.toFixed(2)} of service fees). `
+      + "Credits never pay a city or utility fee we fronted; nothing was billed.");
+  }
+}
+
 export function draftJobFeeInvoice(db: AppDb, clientId: string, projectId: string, by: string): ClientInvoice | null {
   const made = db.transaction(() => {
     const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);

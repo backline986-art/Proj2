@@ -800,6 +800,12 @@ app.get("/api/billing/overdue", asyncHandler(async (req, res) => {
   const { listOverdueInvoices, holdDays, reminderLateDays } = await import("./invoiceCollections");
   res.json({ overdue: listOverdueInvoices(db, reqOrgFilter(db, req)), holdDays: holdDays(), reminderLateDays: reminderLateDays() });
 }));
+// PASS-THROUGH APART FROM REVENUE (owner 2026-12-12): per client, fees we fronted on our card, billed
+// and collected back, beside our own fees. The org's own clients (reqOrgFilter, rule 6); a read.
+app.get("/api/billing/pass-through", asyncHandler(async (req, res) => {
+  const { buildPassThroughReport } = await import("./passThroughReport");
+  res.json(buildPassThroughReport(db, reqOrgFilter(db, req), { from: req.query.from, to: req.query.to }));
+}));
 app.post("/api/clients/:id/invoices/:invoiceId/remind", asyncHandler(async (req, res) => {
   const { sendInvoiceReminder } = await import("./invoiceCollections");
   // AN OUTWARD EMAIL IS A NAMED PERSON'S CLICK: never the "operator" fallback.
@@ -5536,9 +5542,11 @@ app.post("/api/projects/:id/submittal-tracks/:type/paid", asyncHandler(async (re
     recordNumber: req.body?.recordNumber,
     amountPaidUsd: req.body?.amountPaidUsd,
     paidBy,
+    receiptRef: req.body?.receiptRef,
   });
   addAuditLog(db, detail.project.id, "human", paidBy || "operator", "track.fee_paid", {
     track: type, kind: result.paid.kind, amountUsd: result.paid.amountUsd, actualFeeUsd: result.actualFeeUsd,
+    receiptRef: result.paid.receiptRef,
   });
   // A fee we paid goes on the job's own invoice now, due on receipt (owner 2026-11-13), as a draft.
   const jobInvoice = (await import("./feeFloat")).afterFeeRecorded(db, detail.project, paidBy || "operator");
