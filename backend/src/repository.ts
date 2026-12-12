@@ -119,7 +119,7 @@ import { STAGE_COUNT, stageForStatus, isBlockedProject } from "./projectStage";
 import { compactNextStep, decideNextStep, loadNextStepFacts, withoutCodeResearch } from "./nextStep";
 import { correctionHoldScope, criticalFieldHoldScope, findingHoldScope, GATE_TRACKS, scopeHoldsTrack, tracksHeld, type GateHoldScope } from "./gateScope";
 import { addAuditLog } from "./audit";
-import { clientLicenceRow, clientStagingOverlay, contractorLicenceForState, getClient, stagingIdentityDisagreement, stagingIdentityPortal } from "./clients";
+import { clientLicenceRow, clientStagingOverlay, contractorLicenceForState, getClient, stagingIdentityDisagreement, stagingIdentityPortal, stagingNeedsNamedContractorLicence } from "./clients";
 import { planSetLicenceWarning } from "./clientMatch";
 import { assertSubmissionPaid } from "./submissionFees";
 import { snapshotFilingQuote } from "./feeAccuracy";
@@ -11526,7 +11526,7 @@ export async function prepareSubmission(
   const submittingClient = getClient(db, detail.project.clientId);
   // The CCB is Oregon's contractor board: required for an Oregon filing only. Elsewhere the
   // licence a state requires is on its own form, and the gate reports it (never a CCB demand).
-  if (["OR", ""].includes(String(detail.project.state || "").trim().toUpperCase()) && !submittingClient.ccbLicenseNumber?.trim()) {
+  if (stagingNeedsNamedContractorLicence(submittingClient, detail.project.state)) {
     throw new HttpError(409, `Submitting client "${submittingClient.companyName || submittingClient.legalBusinessName || detail.project.clientId}" has no CCB license number on file. Add it in the Clients tab before staging.`, { needsCcb: true, clientId: detail.project.clientId });
   }
 
