@@ -297,6 +297,11 @@ export interface ClientRecord {
    *  bills the exact amount back; "client-card" = the client's own card at the portal; "" = not set.
    *  A portal login's own fee agreement, where it names one for the filing, wins. */
   agencyFeePayer: AgencyFeePayer;
+  /** A FEE DEPOSIT UP FRONT (owner 2026-12-12): "on" = a filing whose fee we pay first bills the fee
+   *  estimate + feeDepositCushionPct and waits until it is paid; the real fee settles it. "" = off. */
+  feeDeposit: string;
+  /** The cushion over the estimate, percent; null = 10. */
+  feeDepositCushionPct: number | null;
   portalIdentities: ClientPortalIdentity[];
   /** Contractor licences beyond the named columns, one per issuing state/kind (Iowa "EL"
    *  electrical, Florida EC/CVC, Texas TECL, Utah DOPL...). clientMatch matches them like a CCB. */

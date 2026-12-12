@@ -11075,6 +11075,10 @@ export async function prepareSubmission(
   // THE FEE LIMIT (owner 2026-11-13): a filing whose portal fee WE would pay waits while the client
   // already owes us its limit in fees we paid. A stop only, 402 like the two above. Dynamic: feeFloat
   // reaches clientInvoices, which imports this module.
+  // THE FEE DEPOSIT (owner 2026-12-12): a client on deposits pays its fee estimate + cushion before a
+  // filing whose fee we pay starts. The first time it drafts the deposit invoice. Before any run, never
+  // at the portal's payment step. Dynamic for the same reason as feeFloat.
+  await (await import("./feeDeposits")).assertFeeDepositPaid(db, detail.project, track);
   (await import("./feeFloat")).assertUnderFeeLimit(db, detail.project, track);
 
   // A TRACK THAT IS ALREADY FILED MUST NOT BE FILED AGAIN.

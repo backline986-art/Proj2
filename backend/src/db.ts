@@ -1155,6 +1155,24 @@ function migrate(db: AppDb): void {
   if (db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'track_fee_payments'")) {
     addColumnIfMissing(db, "track_fee_payments", "receipt_ref", "TEXT NOT NULL DEFAULT ''");
   }
+  // FEE DEPOSITS (feeDeposits.ts, owner 2026-12-12): one per (project, billing track), fixed when the
+  // staging door first asks it. The invoice lines carry the money; this row carries the estimate and
+  // cushion it was set from. The legacy idempotent idiom, for the same merge-order reason as above.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS fee_deposits (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      track TEXT NOT NULL,
+      amount_usd REAL NOT NULL,
+      estimate_usd REAL NOT NULL,
+      cushion_pct REAL NOT NULL,
+      basis TEXT NOT NULL DEFAULT '',
+      requested_by TEXT NOT NULL DEFAULT '',
+      requested_at TEXT NOT NULL,
+      UNIQUE (project_id, track),
+      FOREIGN KEY (project_id) REFERENCES projects(id)
+    );
+  `);
 
   // WHO VERIFIED A SHARED FEE ROW IS A TENANT'S FACT (skeptic MF3, 2026-09-27). fee_schedules is
   // shared ON PURPOSE, and so is its "verified" grade — but verified_by is a person's name or
@@ -4773,6 +4791,10 @@ const CLIENT_LICENSING_COLUMNS: [string, string][] = [
   // files on Keelix's own account (owner 2026-12-12): 'keelix-fronts' | 'client-card' | '' (not set).
   // submissionFees.feeResponsibilityNow reads it after the login's own agreement.
   ["agency_fee_payer", "TEXT NOT NULL DEFAULT ''"],
+  // A fee deposit up front for fees we pay (feeDeposits.ts, owner 2026-12-12): 'on' | '' (off, the
+  // default), and the cushion over the estimate in percent (null = 10).
+  ["fee_deposit", "TEXT NOT NULL DEFAULT ''"],
+  ["fee_deposit_cushion_pct", "REAL"],
 ];
 
 const CORRECTION_SLA_COLUMNS: [string, string][] = [

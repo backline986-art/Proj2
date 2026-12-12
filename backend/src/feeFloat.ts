@@ -27,6 +27,7 @@ import type { AppDb } from "./db";
 import type { ProjectRecord } from "../../shared/src/types";
 import { buildClientStatement, draftJobFeeInvoice, type ClientInvoice } from "./clientInvoices";
 import { billingTrack, feeResponsibilityNow, readPaymentQuote } from "./submissionFees";
+import { depositApplies } from "./feeDeposits";
 import { HttpError } from "./httpError";
 import { text } from "./json";
 import { logger } from "./logger";
@@ -49,12 +50,13 @@ export interface FeeFloat { owedUsd: number; limitUsd: number; over: boolean }
 export function feeFloat(db: AppDb, clientId: string): FeeFloat {
   const onInvoices = Number(db.get<Row>(
     `SELECT COALESCE(SUM(l.amount_usd), 0) AS n FROM client_invoice_lines l JOIN client_invoices i ON i.id = l.invoice_id
-      WHERE i.client_id = ? AND i.status IN ('draft', 'sent') AND l.kind = 'reimbursement' AND l.already_paid = 0 AND l.released_at IS NULL`,
+      WHERE i.client_id = ? AND i.status IN ('draft', 'sent') AND l.kind = 'reimbursement' AND l.basis <> 'fee_deposit' AND l.already_paid = 0 AND l.released_at IS NULL`,
     [clientId],
   )?.n ?? 0);
   const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
   const unbilled = buildClientStatement(db, clientId, { periodStart: "2000-01-01", periodEnd: tomorrow }).lines
-    .filter((l) => l.kind === "reimbursement" && !l.alreadyPaid)
+    // A deposit asked up front is money the client owes us BEFORE we pay anything: not a fee we carry.
+    .filter((l) => l.kind === "reimbursement" && l.basis !== "fee_deposit" && !l.alreadyPaid)
     .reduce((t, l) => t + l.amountUsd, 0);
   const owedUsd = round2(onInvoices + unbilled);
   const limitUsd = feeLimitUsd(db, clientId);
@@ -106,7 +108,8 @@ export function assertUnderFeeLimit(db: AppDb, project: ProjectRecord, trackInpu
   const track = billingTrack(trackInput);
   if (feeResponsibilityNow(db, project, track) !== "keelix-pays") return;
   const f = feeFloat(db, clientId);
-  const upcoming = f.over ? null : upcomingFeeUsd(db, project, track);
+  // On deposits (feeDeposits.ts) the client pays this fee up front: only what it already owes counts.
+  const upcoming = f.over || depositApplies(db, project, track) ? null : upcomingFeeUsd(db, project, track);
   if (!wouldPassLimit(f, upcoming)) return;
   const why = f.over
     ? feeFloatSentence(f)

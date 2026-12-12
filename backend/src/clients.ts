@@ -88,6 +88,8 @@ function mapClient(row: Row, identities: ClientPortalIdentity[]): ClientRecord {
     pricingTier: s(row.pricing_tier) === "founding" ? "founding" : "",
     feeLimitUsd: row.fee_limit_usd == null || row.fee_limit_usd === "" ? null : Number(row.fee_limit_usd),
     agencyFeePayer: normalizeAgencyFeePayer(row.agency_fee_payer),
+    feeDeposit: s(row.fee_deposit) === "on" ? "on" : "",
+    feeDepositCushionPct: row.fee_deposit_cushion_pct == null || row.fee_deposit_cushion_pct === "" ? null : Number(row.fee_deposit_cushion_pct),
     portalIdentities: identities,
     stateLicenses: parseStateLicenses(row.state_licenses_json),
     partnerContacts: parsePartnerContacts(row.partner_contacts_json),
@@ -521,6 +523,8 @@ const FIELD_COLUMNS: [keyof ClientRecord, string][] = [
   ["pricingTier", "pricing_tier"],
   ["feeLimitUsd", "fee_limit_usd"],
   ["agencyFeePayer", "agency_fee_payer"],
+  ["feeDeposit", "fee_deposit"],
+  ["feeDepositCushionPct", "fee_deposit_cushion_pct"],
 ];
 
 /** Only the two named choices mean anything; anything else is "not set". */
@@ -529,7 +533,7 @@ export function normalizeAgencyFeePayer(raw: unknown): AgencyFeePayer {
   return (AGENCY_FEE_PAYERS as readonly string[]).includes(v) ? (v as AgencyFeePayer) : "";
 }
 
-const MONEY_FIELDS = new Set<keyof ClientRecord>(["serviceFeeUsd", "serviceFeePermitUsd", "serviceFeeNemUsd", "feeLimitUsd"]);
+const MONEY_FIELDS = new Set<keyof ClientRecord>(["serviceFeeUsd", "serviceFeePermitUsd", "serviceFeeNemUsd", "feeLimitUsd", "feeDepositCushionPct"]);
 
 // The service fees are REAL; the intake tag is normalised (#489); everything else is coerced to string.
 function fieldValue(key: keyof ClientRecord, raw: unknown): string | number | null {
@@ -537,6 +541,12 @@ function fieldValue(key: keyof ClientRecord, raw: unknown): string | number | nu
   // Only "founding" means anything (the founding prices and cap); anything else is the standard tier.
   if (key === "pricingTier") return s(raw).trim().toLowerCase() === "founding" ? "founding" : "";
   if (key === "agencyFeePayer") return normalizeAgencyFeePayer(raw);
+  if (key === "feeDeposit") return s(raw).trim().toLowerCase() === "on" ? "on" : "";
+  if (key === "feeDepositCushionPct") {
+    const pct = moneyOrNull(raw);
+    if (pct != null && pct > 100) throw new HttpError(400, "The deposit cushion is a percent from 0 to 100.", { field: "feeDepositCushionPct" });
+    return pct;
+  }
   return MONEY_FIELDS.has(key) ? moneyOrNull(raw) : s(raw);
 }
 

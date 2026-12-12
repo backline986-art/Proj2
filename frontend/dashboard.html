@@ -1411,6 +1411,13 @@
                 <option value="client-card">Their own card at the portal</option>
               </select>
             </label>
+            <label>Fee deposit up front
+              <select id="c_feeDeposit" title="When we pay their fees: bill the fee estimate plus the cushion before the filing starts, and settle the difference against the real fee. Off by default.">
+                <option value="">Off: we pay and bill after</option>
+                <option value="on">On: they pay the estimate first</option>
+              </select>
+            </label>
+            <label>Deposit cushion (%)<input id="c_feeDepositCushionPct" type="number" min="0" max="100" step="1" placeholder="blank = 10" /></label>
           </div>
           <label>Intake &amp; portal-login links
             <select id="c_requestLinksAutoSend">

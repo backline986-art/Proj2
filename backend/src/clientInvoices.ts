@@ -45,6 +45,7 @@ import { nowIso } from "./time";
 import { BRAND } from "./brand";
 import { creditSentence, onboardingCredit, onboardingFeeDue } from "./onboardingCredit";
 import { creditBalance, creditSentence as accountCreditSentence } from "./accountCredits";
+import { depositLedgerLines } from "./feeDeposits";
 
 type Row = Record<string, unknown>;
 
@@ -463,6 +464,21 @@ export function buildClientStatement(db: AppDb, clientId: string, period: { peri
       composition: [],
       reconciliation: basis,
       adjusts: null,
+    });
+  }
+
+  // ── FEE DEPOSITS (feeDeposits.ts, owner 2026-12-12) ───────────────────────────────────────
+  // A deposit asked up front for a fee we will pay, and, once its invoice is paid and the real fee is
+  // recorded, the deposit taken off that fee. Pass-through ('reimbursement') both ways: never revenue,
+  // never offset by credits.
+  for (const d of depositLedgerLines(db, clientId, periodEnd)) {
+    const p = db.get<Row>("SELECT homeowner_name, project_address FROM projects WHERE id = ?", [d.projectId]);
+    lines.push({
+      lineKey: d.lineKey, projectId: d.projectId, paymentId: "",
+      projectLabel: [text(p?.homeowner_name), text(p?.project_address)].filter(Boolean).join(", ") || d.projectId,
+      track: d.track as InvoiceTrack, kind: "reimbursement", role: d.role, basis: d.basis, provisional: false, alreadyPaid: false,
+      amountUsd: d.amountUsd, description: d.description, paymentReference: "", eventAt: d.eventAt,
+      carriedForward: carried(d.eventAt), composition: [], reconciliation: d.reconciliation, adjusts: null,
     });
   }
 
