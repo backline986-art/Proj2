@@ -1,5 +1,7 @@
 // ===========================================================================
-// portal-windows.js — the Dashboard's "Open portal windows" strip, no DOM.
+// open-windows.js — the Dashboard's "Open portal windows" strip, no DOM.
+// Named open-windows.js, never /portal…: "/portal" (the client tracker) is on the public Access bypass
+// list (backend/src/accessBypass.ts), and a bypass path with no wildcard covers its prefix.
 //
 // GET /api/portal-windows lists the portal windows this server holds open for a person (a staged
 // review page, a failed step's fix, a paused run, a reopened correction form, a learn's review) and
