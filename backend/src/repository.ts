@@ -6847,11 +6847,15 @@ export async function getReviewerReportWithVision(db: AppDb, projectId: string):
   // already been applied. Cached verdicts are read back inside the pass, so nothing is re-bought.
   const report = buildReviewerReportFor(db, getProjectDetail(db, projectId).project);
   const { createLLMProvider } = await import("./llm");
-  const { applyVisionToReviewerReport } = await import("./reviewerVision");
+  const { applyVisionToReviewerReport, planSetIdentity } = await import("./reviewerVision");
   const llm = createLLMProvider();
   const enriched = await applyVisionToReviewerReport(db, llm, report);
   const upgraded = enriched.findings.filter((f) => f.visionVerification?.checked).length;
+  // NO PLAN SET IS SAID, never papered over with another PDF (#414): the pass looked at nothing, and
+  // the row says why. (The gate's own plan-set-absent row holds Stage; this is the vision pass's word.)
+  const noPlanSet = planSetIdentity(db, projectId) === "none";
   addAuditLog(db, projectId, "system", "ahj reviewer gate", "reviewer_report.vision_pass", {
+    ...(noPlanSet ? { planSet: "none", note: "No plan set on this project: the vision pass inspected nothing." } : {}),
     visionChecks: upgraded,
     blockerCount: enriched.findings.filter((item) => item.severity === "blocker").length,
     warningCount: enriched.findings.filter((item) => item.severity === "warning").length,
@@ -12410,7 +12414,10 @@ export async function prepareSubmission(
       // And only on this entity's OWN recipe: a borrowed recipe's stamp is another entity's evidence.
       // The stamped step must also be the LAST step the binding kept. portal-bot's draftSubmitGate
       // decides each click; this is never an approval to file.
-      const ownStamp = track === "nem" && !borrowed ? draftSubmitStampForReplay(db, recipe.id, recipe.steps ?? []) : null;
+      // #379 (P8) — TIGHTENING ONLY: when the binder rebound a recorded job-dependent literal (a per-job
+      // question, new vs existing system among them) to a DIFFERENT answer for this job, the stamp was
+      // seen with the recorded answer, not this one: no stamp is passed, and a person clicks that submit.
+      const ownStamp = track === "nem" && !borrowed && !replayBinding.perJobAnswerChanged ? draftSubmitStampForReplay(db, recipe.id, recipe.steps ?? []) : null;
       const boundStampIdx = ownStamp ? replayBinding.originalIndex.indexOf(ownStamp.stepIndex) : -1;
       const draftSubmitStamp = ownStamp && boundStampIdx >= 0 && boundStampIdx === replayBinding.steps.length - 1
         ? { ...ownStamp, stepIndex: boundStampIdx }
