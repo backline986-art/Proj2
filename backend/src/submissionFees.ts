@@ -60,6 +60,7 @@ import { officialFeeWords, officialSourceOfFeeResolution } from "./feeOfficial";
 import type { ProjectFeeResolution } from "./feeSchedules";
 import { resolveProjectCap, resolveServicePrice, underCap, type PriceBasis } from "./servicePrices";
 import { onboardingCredit } from "./onboardingCredit";
+import { creditBalance } from "./accountCredits";
 import { isQuoteSampleSource, mailFeeObservationFor } from "./mailFeeObservations";
 import { addAuditLog } from "./audit";
 
@@ -102,6 +103,7 @@ function mapPayment(row: Row): SubmissionPaymentRecord {
     paidAt: row.paid_at ? text(row.paid_at) : null,
     gateCollectedUsd: num(row.gate_collected_usd),
     creditAppliedUsd: num(row.credit_applied_usd) ?? 0,
+    accountCreditAppliedUsd: num(row.account_credit_applied_usd) ?? 0,
     updatedAt: text(row.updated_at),
   };
 }
@@ -122,6 +124,10 @@ interface ClientBilling {
   serviceFeeLabel: string;
   /** The onboarding credit taken off the fee (#208); serviceFeeUsd is already net of it. */
   creditUsd: number;
+  /** Prepaid account credits taken off the fee (accountCredits.ts), after the onboarding credit. */
+  accountCreditUsd: number;
+  /** Credits owed back after a disputed purchase: holds the gate. */
+  owedCredits: number;
 }
 
 /** The client's billing mode and OUR price for this track (#187): the client's own price per track,
@@ -135,8 +141,9 @@ function clientBilling(db: AppDb, project: ProjectRecord, track: "permit" | "nem
   const { capUsd } = resolveProjectCap(db, project.clientId, project.id);
   // The other track's PRICE counts toward the cap, credit or not: a credit pays a fee, it does not
   // lower it.
-  const other = db.get<Row>("SELECT service_fee_usd, credit_applied_usd FROM submission_payments WHERE project_id = ? AND track = ?", [project.id, track === "nem" ? "permit" : "nem"]);
-  const otherUsd = (Number(other?.service_fee_usd ?? 0) || 0) + (Number(other?.credit_applied_usd ?? 0) || 0);
+  const other = db.get<Row>("SELECT service_fee_usd, credit_applied_usd, account_credit_applied_usd FROM submission_payments WHERE project_id = ? AND track = ?", [project.id, track === "nem" ? "permit" : "nem"]);
+  const otherUsd = (Number(other?.service_fee_usd ?? 0) || 0) + (Number(other?.credit_applied_usd ?? 0) || 0)
+    + (Number(other?.account_credit_applied_usd ?? 0) || 0);
   const fee = price.priceUsd == null ? 0 : underCap(price.priceUsd, capUsd, otherUsd);
   const capLabel = price.priceUsd != null && fee < price.priceUsd
     ? `${price.label}, cut to $${fee.toFixed(2)} by the $${Number(capUsd).toFixed(2)} project cap`
@@ -147,14 +154,24 @@ function clientBilling(db: AppDb, project: ProjectRecord, track: "permit" | "nem
   const mine = db.get<Row>("SELECT id FROM submission_payments WHERE project_id = ? AND track = ?", [project.id, track]);
   const credit = fee > 0 ? Math.min(fee, onboardingCredit(db, project.clientId, text(mine?.id)).remainingUsd) : 0;
   const creditUsd = Math.round(credit * 100) / 100;
+  // PREPAID ACCOUNT CREDITS (accountCredits.ts): 1 credit = $1 off what is left of OUR fee, after the
+  // onboarding credit. Same rule as the onboarding credit: this row's own earlier claim is left out
+  // (it is being re-quoted), and only a PAID row spends credits.
+  const balance = creditBalance(db, project.clientId, text(mine?.id));
+  const afterOnboarding = Math.round((fee - creditUsd) * 100) / 100;
+  const accountCreditUsd = afterOnboarding > 0 ? Math.round(Math.min(afterOnboarding, balance.availableCredits) * 100) / 100 : 0;
+  const due = Math.round((afterOnboarding - accountCreditUsd) * 100) / 100;
+  const notes: string[] = [];
+  if (creditUsd > 0) notes.push(`$${creditUsd.toFixed(2)} taken from the onboarding credit`);
+  if (accountCreditUsd > 0) notes.push(`${accountCreditUsd.toFixed(2)} prepaid credits used`);
   return {
     billingMode: text(row?.billing_mode).toLowerCase(),
-    serviceFeeUsd: Math.round((fee - creditUsd) * 100) / 100,
+    serviceFeeUsd: due,
     serviceFeeBasis: price.basis,
-    serviceFeeLabel: creditUsd > 0
-      ? `${capLabel}; $${creditUsd.toFixed(2)} taken from the onboarding credit${fee - creditUsd <= 0 ? ", so nothing is due" : ""}`
-      : capLabel,
+    serviceFeeLabel: notes.length ? `${capLabel}; ${notes.join("; ")}${due <= 0 ? ", so nothing is due" : ""}` : capLabel,
     creditUsd,
+    accountCreditUsd,
+    owedCredits: balance.owedCredits,
   };
 }
 
@@ -1182,19 +1199,19 @@ function computePaymentQuote(
   if (persist && !existing) {
     db.run(
       `INSERT INTO submission_payments
-         (id, project_id, track, status, permit_fee_estimate_usd, permit_fee_actual_usd, service_fee_usd, credit_applied_usd, total_usd, fee_basis, quoted_at, updated_at)
-       VALUES (?, ?, ?, 'quoted', ?, NULL, ?, ?, ?, ?, ?, ?)`,
+         (id, project_id, track, status, permit_fee_estimate_usd, permit_fee_actual_usd, service_fee_usd, credit_applied_usd, account_credit_applied_usd, total_usd, fee_basis, quoted_at, updated_at)
+       VALUES (?, ?, ?, 'quoted', ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
       // The ESTIMATE column holds what research says; a portal read is not an estimate, so beside
       // one it keeps the researched figure (and permit_fee_actual_usd — a person's column — is
       // never written from a machine read).
-      [id(), project.id, track, permitFeeSource === "actual" ? null : permitFeeSource === "portal_record" ? researched.usd : permitFeeUsd, serviceFeeUsd, billing.creditUsd, totalUsd ?? 0, permitFeeBasis, ts, ts],
+      [id(), project.id, track, permitFeeSource === "actual" ? null : permitFeeSource === "portal_record" ? researched.usd : permitFeeUsd, serviceFeeUsd, billing.creditUsd, billing.accountCreditUsd, totalUsd ?? 0, permitFeeBasis, ts, ts],
     );
   } else if (persist && existing?.status === "quoted") {
     db.run(
       `UPDATE submission_payments
-         SET permit_fee_estimate_usd = ?, service_fee_usd = ?, credit_applied_usd = ?, total_usd = ?, fee_basis = ?, updated_at = ?
+         SET permit_fee_estimate_usd = ?, service_fee_usd = ?, credit_applied_usd = ?, account_credit_applied_usd = ?, total_usd = ?, fee_basis = ?, updated_at = ?
        WHERE id = ?`,
-      [permitFeeSource === "actual" ? existing.permitFeeEstimateUsd : permitFeeSource === "portal_record" ? researched.usd : permitFeeUsd, serviceFeeUsd, billing.creditUsd, totalUsd ?? 0, permitFeeBasis, ts, existing.id],
+      [permitFeeSource === "actual" ? existing.permitFeeEstimateUsd : permitFeeSource === "portal_record" ? researched.usd : permitFeeUsd, serviceFeeUsd, billing.creditUsd, billing.accountCreditUsd, totalUsd ?? 0, permitFeeBasis, ts, existing.id],
     );
   }
 
@@ -1241,6 +1258,8 @@ function computePaymentQuote(
     serviceFeeUsd,
     serviceFeeSource: billing.serviceFeeLabel,
     ...(billing.creditUsd > 0 ? { onboardingCreditUsd: billing.creditUsd } : {}),
+    ...(billing.accountCreditUsd > 0 ? { accountCreditUsd: billing.accountCreditUsd } : {}),
+    ...(billing.owedCredits > 0 ? { accountCreditsOwed: billing.owedCredits } : {}),
     totalUsd,
     // The gate takes our own fee and nothing else (#699), whoever the jurisdiction fee belongs
     // to. A 'card-on-file' or 'customer-pays' fee is never ours to collect; a 'keelix-pays' fee is
@@ -1705,6 +1724,22 @@ export function assertSubmissionPaid(db: AppDb, project: ProjectRecord, trackInp
   if (!quote.required) return;
   const status = quote.payment?.status;
   if (status === "paid" || status === "waived") return;
+  // A DISPUTED CREDIT PURCHASE whose credits were already used leaves credits owed: new filings wait
+  // until a person settles it (a new purchase pays it back first, or a named adjustment).
+  if ((quote.accountCreditsOwed ?? 0) > 0) {
+    throw new HttpError(402, `Payment required before staging: this client owes ${Number(quote.accountCreditsOwed).toFixed(2)} credits after a disputed credit purchase. Settle it on the client's Credits first.`, {
+      paymentRequired: true,
+      quote,
+    });
+  }
+  // FULLY COVERED BY PREPAID ACCOUNT CREDITS (accountCredits.ts), alone or with the onboarding credit:
+  // nothing is left to collect, so the credits ARE the payment. Recorded as paid (which is what spends
+  // them), with the reference saying so, and audited.
+  if (status === "quoted" && quote.gateAmountUsd <= 0 && (quote.accountCreditUsd ?? 0) > 0) {
+    markSubmissionPaid(db, project, trackInput, { paymentReference: "Prepaid credits" });
+    addAuditLog(db, project.id, "system", "account credits", "billing.gate_paid_by_account_credits", { track: quote.track, credits: quote.accountCreditUsd, onboardingCreditUsd: quote.onboardingCreditUsd ?? 0 });
+    return;
+  }
   // FULLY COVERED BY THE ONBOARDING CREDIT (#208): nothing is left to collect, so the credit IS the
   // payment. Recorded as paid (which is what spends the credit: a quoted row never does), with the
   // reference saying so, and audited. A $0 fee with no credit behind it still waits for a person.
