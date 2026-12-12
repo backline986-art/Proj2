@@ -163,6 +163,23 @@ await check("(3) a token-shaped, key-shaped, SSN-shaped or labelled secret VALUE
   assert.equal(ob.looksSecretShaped("https://permits.example.gov/portal/applications/0123456789abcdef"), false);
 });
 
+await check("(#735) ordinary certificate file names pass; token-, key-, SSN-shaped names are still refused", () => {
+  for (const n of ["Certificate-of-Insurance-2026.pdf", "COI_JuniperRidge_2026-2027.pdf", "ACORD25-JuniperRidgeSolar.pdf", "CCB-License-Certificate-2027.pdf", "Workers Comp Certificate 2026.pdf"]) {
+    assert.equal(ob.looksSecretFileName(n), false, `refused ${n}`);
+  }
+  for (const n of ["sk_live_51Habcdefghijklmnop.pdf", "ghp_0123456789abcdefABCDEF.pdf", "123-45-6789.pdf", "SSN 123-45-6789 card.png", "password: Fernhollow1.pdf", "a8F3kq9Zx2Lm7Pq4Wd6Rt1Yvb5Nc0Hs3Je8Gu2Ko7.pdf", "cert-a8F3kq9Zx2Lm7Pq4Wd6Rt1Yv.pdf"]) {
+    assert.equal(ob.looksSecretFileName(n), true, `accepted ${n.slice(0, 8)}…`);
+  }
+  const c = createClient(db, { companyName: "Cert Names (TEST)" });
+  const m = ob.mintOnboardingLink(db, c.id, { createdBy: "Pat Operator" });
+  const pdf = Buffer.from("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n");
+  const kind = ob.ONBOARDING_FILE_KINDS[0];
+  for (const n of ["Certificate-of-Insurance-2026.pdf", "COI_JuniperRidge_2026-2027.pdf", "ACORD25-JuniperRidgeSolar.pdf", "CCB-License-Certificate-2027.pdf"]) {
+    assert.equal(status(() => ob.addOnboardingFile(db, m.token, { kind, fileName: n, bytes: pdf })), 200, `upload refused ${n}`);
+  }
+  assert.equal(status(() => ob.addOnboardingFile(db, m.token, { kind, fileName: "sk_live_51Habcdefghijklmnop.pdf", bytes: pdf })), 400);
+});
+
 await check("(3) every question the page asks passes the key check (\"legalBusinessName\" is not \"ssn\"); secret words in any case style do not", () => {
   for (const f of ob.ONBOARDING_FIELDS) assert.equal(status(() => ob.assertNoSecretShapes({ [String(f.key)]: "" })), 200, String(f.key));
   for (const k of ["password", "portalPassword", "security_answer", "securityAnswers", "apiToken", "api_key", "mfaCode", "ssn", "userLogin"]) {

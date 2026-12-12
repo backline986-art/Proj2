@@ -1449,7 +1449,7 @@ function renderProjectTable() {
       <td class="project-cell"><input type="checkbox" class="bulk-pick" data-bulk-pid="${esc(project.id)}" aria-label="Select this job"${bulkPicked.has(project.id) ? " checked" : ""} /><strong>${esc(project.homeownerName || "Unnamed")}</strong><br><span class="muted">${esc(project.projectAddress || "No address")}</span>${project.clientName ? `<br><span class="muted" style="font-size:11px">🏢 ${esc(project.clientName)}</span>` : ""}</td>
       <td data-label="Assignee">${assigneeHtml}</td>
       <td data-label="Stage">${stagePillHtml(project)}${stepAgeHtml(boardStepFor(project))}</td>
-      <td data-label="Permit" class="lane-cell">${projectLaneStatusCell(project.latestPermitLabel, project.latestPermitOutcome, project.latestPermitCheckedAt, project.readyForIssue, "ready for issue")}</td>
+      <td data-label="Permit" class="lane-cell">${projectLaneStatusCell(project.latestPermitLabel, project.latestPermitOutcome, project.latestPermitCheckedAt, project.readyForIssue, project.latestPermitOutcome === "issued" || project.status === "issued" ? "issued" : "ready for issue")}</td>
       <td data-label="NEM" class="lane-cell">${projectLaneStatusCell(project.latestNemLabel, project.latestNemOutcome, project.latestNemCheckedAt, project.nemApproved, "NEM approved")}</td>
       <td data-label="QC" class="qc-cell">${project.qcFailCount ? `<strong class="danger">${project.qcFailCount} fail</strong>` : "0 fail"}<br><span class="muted">${project.qcWarningCount ?? 0} warn</span></td>
       <td data-label="Review">${project.pendingReviewCount ?? 0}</td>
@@ -1851,7 +1851,9 @@ function boardCardHtml(p, userMap) {
   // "Take this job" (#432): signed in, on any card that is not already mine. Inline (not myUserId())
   // so this function stays self-contained for the tests that lift it out of the file.
   const me = state.authMe && state.authMe.enabled && state.authMe.user ? state.authMe.user.id : "";
-  const permit = p.readyForIssue ? "ready for issue" : (p.latestPermitLabel || (p.latestPermitOutcome ? p.latestPermitOutcome.replaceAll("_", " ") : ""));
+  // readyForIssue is also true for an issued permit (#737): say "issued" when that is the latest reading.
+  const permitIssued = p.latestPermitOutcome === "issued" || p.status === "issued";
+  const permit = p.readyForIssue ? (permitIssued ? "issued" : "ready for issue") : (p.latestPermitLabel || (p.latestPermitOutcome ? p.latestPermitOutcome.replaceAll("_", " ") : ""));
   const nem = p.nemApproved ? "NEM approved" : (p.latestNemLabel || (p.latestNemOutcome ? p.latestNemOutcome.replaceAll("_", " ") : ""));
   const active = p.id === state.selectedProjectId ? " active" : "";
   const attn = boardAttention(p);
@@ -2936,6 +2938,8 @@ async function handlePaymentAction(action, track, btn) {
     const res = await api(`/api/projects/${id}/payment/${path}`, { method: "POST", body: JSON.stringify(body) });
     state.paymentQuotes = { ...(state.paymentQuotes || {}), [res.quote.track]: res.quote };
     renderPaymentPanel();
+    // The banner's "Who acts: The customer · BLOCKED" was the payment hold: re-read it now, not on reload (#737).
+    if (state.selectedProjectId === id) { await loadNextStep(id); renderNextStep(); }
     if (action === "mark-paid") showMessage(`Client payment recorded — ${res.quote.track} staging unlocked.`);
   } catch (err) {
     showMessage(`Payment update failed: ${err.message}`, "error");
@@ -7828,6 +7832,12 @@ async function generateIntakeLink() {
   try {
     const res = await api(`/api/projects/${state.selectedProjectId}/intake-request`, { method: "POST", body: "{}" });
     const url = res.url || (location.origin + res.path);
+    if (res.linkProblem) {
+      // The same warning every other client link carries (#737): never copied, never "paste it into an email".
+      if (out) out.innerHTML = `<span class="error">${esc(`Do not send this yet: ${res.linkProblem}. Fix PUBLIC_BASE_URL, then create the link again.`)}</span> <code>${esc(url)}</code>`;
+      showMessage(`Do not send this intake link yet: ${res.linkProblem}.`);
+      return;
+    }
     let copied = false;
     try { await navigator.clipboard.writeText(url); copied = true; } catch (_) { /* clipboard may be blocked */ }
     if (out) out.innerHTML = `${copied ? "✅ Copied to clipboard. " : ""}<a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a>`;
@@ -13780,7 +13790,7 @@ async function loadClientCredits(clientId) {
       <strong>${esc(p.packageName)}</strong> <span class="badge ${esc(CREDIT_PURCHASE_BADGE[p.status] || "")}">${esc(p.status)}</span>
       <span class="muted">${billingMoney(p.priceUsd)} · ${n(p.baseCredits + p.bonusCredits)} credits · ${esc(String(p.createdAt).slice(0, 10))} · ${esc(p.provider === "stripe" ? "Stripe" : "recorded by hand")}${p.reference ? ` (${esc(p.reference)})` : ""}</span></div></div>`).join("");
   box.innerHTML = `<p class="clients-creds-hint" style="margin:0 0 4px">
-      ${b.owedCredits > 0 ? `<span class="badge badge-danger">${n(b.owedCredits)} credits owed</span> after a disputed payment: new filings wait until it is settled.` : `<strong>${n(b.availableCredits)}</strong> credits available <span class="muted">(${n(b.paidCredits)} paid, ${n(b.bonusCredits)} bonus${b.nextBonusExpiry ? `, bonus expires ${esc(String(b.nextBonusExpiry).slice(0, 10))}` : ""})</span>`}
+      ${b.owedCredits > 0 ? `<span class="badge badge-danger">${n(b.owedCredits)} credits owed</span> after ${esc(b.owedAfter || "a disputed payment")}: new filings wait until it is settled.` : `<strong>${n(b.availableCredits)}</strong> credits available <span class="muted">(${n(b.paidCredits)} paid, ${n(b.bonusCredits)} bonus${b.nextBonusExpiry ? `, bonus expires ${esc(String(b.nextBonusExpiry).slice(0, 10))}` : ""})</span>`}
       <span class="muted"> · bought ${billingMoney(b.purchasedUsd)}, used ${billingMoney(b.usedValueUsd)}, still owed as service ${billingMoney(b.deferredUsd)}</span></p>
     <p class="muted clients-creds-hint" style="margin:0 0 4px">Credits pay this client's up-front filing fee and come off our fee lines on statements, after the onboarding credit. Never an agency fee.</p>
     ${purchases || '<p class="muted clients-creds-hint">No purchases yet.</p>'}
@@ -13837,7 +13847,7 @@ function renderBillingInvoices(invoices) {
         <button type="button" class="secondary" data-inv-action="print" data-inv-id="${esc(inv.id)}"><span style="white-space:nowrap">View / print</span></button>
         ${open ? `<button type="button" class="secondary" data-inv-action="send" data-inv-id="${esc(inv.id)}"><span style="white-space:nowrap">Email</span></button>` : ""}
         ${inv.status === "draft" ? `<button type="button" class="secondary" data-inv-action="mark-sent" data-inv-id="${esc(inv.id)}"><span style="white-space:nowrap">Mark sent</span></button>` : ""}
-        ${inv.status === "draft" && !inv.externalRef ? `<button type="button" class="secondary" data-inv-action="add-line" data-inv-id="${esc(inv.id)}"><span style="white-space:nowrap">Add onboarding line</span></button>` : ""}
+        ${inv.status === "draft" && !inv.externalRef && !inv.projectId ? `<button type="button" class="secondary" data-inv-action="add-line" data-inv-id="${esc(inv.id)}"><span style="white-space:nowrap">Add onboarding line</span></button>` : ""}
         ${open && !inv.externalRef && state.quickbooks && state.quickbooks.connected && state.quickbooks.syncOn ? `<button type="button" class="secondary" data-inv-action="quickbooks" data-inv-id="${esc(inv.id)}"><span style="white-space:nowrap">Send to QuickBooks</span></button>` : ""}
         ${open ? `<button type="button" class="secondary" data-inv-action="mark-paid" data-inv-id="${esc(inv.id)}"><span style="white-space:nowrap">Mark paid</span></button>` : ""}
         ${open ? `<button type="button" class="danger-button" data-inv-action="void" data-inv-id="${esc(inv.id)}"><span style="white-space:nowrap">Void</span></button>` : ""}

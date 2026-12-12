@@ -47,7 +47,7 @@ export const LICENCE_KIND_SET: ReadonlySet<string> = new Set(LICENCE_KINDS.map((
 export const LICENCE_BOARD_LABELS: Readonly<Record<string, string>> = {
   OR: "CCB", WA: "L&I contractor registration", CA: "CSLB", AZ: "ROC", TX: "TDLR/TECL", MA: "HIC", PA: "HIC",
   NV: "NSCB", FL: "DBPR/CVC", UT: "DOPL", NJ: "HIC", CT: "HIC", NM: "CID", HI: "DCCA", MD: "MHIC", VA: "DPOR",
-  NC: "NCLBGC", SC: "LLR", MN: "DLI", ID: "PWC registration", MT: "contractor registration",
+  NC: "NCLBGC", SC: "LLR", MN: "DLI", ID: "ID contractor registration", MT: "contractor registration",
 };
 
 /** A state's CONTRACTOR licence label: the state's board ("CCB" for Oregon, "DOPL" for Utah); a known

@@ -252,6 +252,9 @@ export function buildClientStatement(db: AppDb, clientId: string, period: { peri
   const excluded: StatementExclusion[] = [];
   const inPeriod = (at: string): boolean => !at || at.slice(0, 10) < periodEnd;
   const carried = (at: string): boolean => Boolean(at) && at.slice(0, 10) < periodStart;
+  // A gate payment that collected $0 (the filing went through on prepaid credits) is not a payment
+  // line: one "$0.00 Service fee paid…" per filing told the client nothing (#737). Folded into one note.
+  let zeroGatePayments = 0;
 
   for (const { project, row } of rows) {
     const label = projectLabel(project);
@@ -353,6 +356,8 @@ export function buildClientStatement(db: AppDb, clientId: string, period: { peri
       const key = `${row.id}:received`;
       const at = text(r.receivedAt) || rowDate;
       if (priorKeys.has(key) || !inPeriod(at)) continue;
+      // A null amount (an old gate that did not record it) stays a line: it is a question for a person.
+      if (r.amountUsd === 0) { zeroGatePayments++; continue; }
       lines.push({
         lineKey: key, projectId: project.id, paymentId: row.id, projectLabel: label,
         track: r.track, kind: "received", role: "received", basis: "received",
@@ -476,6 +481,9 @@ export function buildClientStatement(db: AppDb, clientId: string, period: { peri
   const clientName = text(client.companyName) || text(client.legalBusinessName);
   const today = nowIso().slice(0, 10);
   const notesAbove: string[] = [];
+  if (zeroGatePayments > 0) {
+    notesAbove.push(`${zeroGatePayments} filing${zeroGatePayments === 1 ? " was" : "s were"} let through at the gate with nothing to collect there (paid from prepaid credits or credited), so no payment line is shown for ${zeroGatePayments === 1 ? "it" : "them"}.`);
+  }
   const feeDue = onboardingFeeDue(db, clientId);
   if (feeDue) {
     lines.push({
@@ -536,7 +544,9 @@ export function buildClientStatement(db: AppDb, clientId: string, period: { peri
       : `Prepaid credits: ${useCredits.toFixed(2)} applied here, ${left.toFixed(2)} left.`);
   }
 
-  lines.sort((a, b) => (a.eventAt || "").localeCompare(b.eventAt || "") || a.projectLabel.localeCompare(b.projectLabel) || a.lineKey.localeCompare(b.lineKey));
+  // A credit applied "to the filing fees above" prints after those fees (#737), whatever its date.
+  const creditLast = (l: LedgerLine): number => (l.basis === "account_credit" || l.basis === "onboarding_credit" ? 1 : 0);
+  lines.sort((a, b) => creditLast(a) - creditLast(b) || (a.eventAt || "").localeCompare(b.eventAt || "") || a.projectLabel.localeCompare(b.projectLabel) || a.lineKey.localeCompare(b.lineKey));
 
   const logins = db.query<Row>(
     "SELECT portal_type, portal_url FROM portal_credentials WHERE client_id = ? AND TRIM(COALESCE(fee_responsibility, '')) = '' ORDER BY created_at",
@@ -782,6 +792,8 @@ export function addManualInvoiceLine(
   if (inv.externalRef) throw new HttpError(409, `Invoice ${inv.number} is already in QuickBooks; it cannot be changed here.`);
   const kind = text(input.kind) || "onboarding";
   if (kind !== "onboarding") throw new HttpError(400, "Only an onboarding fee or credit line can be added by hand.");
+  // A job-fee invoice (one job's fees we paid, due on receipt) is not where the onboarding fee goes (#737).
+  if (inv.projectId) throw new HttpError(400, `Invoice ${inv.number} is one job's fee invoice; add the onboarding line to the client's statement instead.`);
   const amount = Number(input.amountUsd);
   if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 1_000_000) {
     throw new HttpError(400, "Enter the amount: positive for a fee, negative for a credit back.");
