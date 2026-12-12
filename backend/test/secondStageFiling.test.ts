@@ -355,7 +355,8 @@ await check("INVITE + UPLOAD WINDOW: the agency's saved rule gives the due time 
   assert.equal(Date.parse(due!.by) - Date.parse(received), 48 * 3600_000);
   assert.equal(due!.overdue, false);
   assert.equal(due!.sourceUrl, PAGE);
-  assert.match(t.secondStage!.sentence, /upload within 48 hours: due by/);
+  assert.match(t.secondStage!.sentence, /upload within 48 hours: the job card shows the due time/);
+  assert.doesNotMatch(t.secondStage!.sentence, /UTC/, "no bare UTC clock time in the sentence: the card shows it in the reader's time");
   db.run("UPDATE track_second_stages SET invite_received_at = ? WHERE project_id = ? AND track = 'building'", [new Date(Date.now() - 3 * 24 * 3600_000).toISOString(), j2]);
   t = track(j2, "building");
   assert.equal(t.secondStage?.uploadDue?.overdue, true);

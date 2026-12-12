@@ -50,7 +50,7 @@ import { permitProcessFor, projectForTrack } from "./permitProcess";
 import { hostFitsTrackAndEntity, portalHostOf, recipeDisciplineForTrack } from "./portalChannel";
 import { portalEntityEvidence } from "./portalRecipes";
 import { sniffFileKind } from "./fileTypes";
-import { uploadDueBy, uploadWindowFrom } from "./uploadWindow";
+import { uploadDueFrom, uploadWindowFrom } from "./uploadWindow";
 import { DOCS_DIR } from "./projectDocuments";
 
 type Row = Record<string, unknown>;
@@ -629,13 +629,13 @@ export function secondStageView(db: AppDb, project: ProjectRecord, track: Submit
     };
   }
   // THE AGENCY'S OWN UPLOAD WINDOW (its saved filing rules), counted from the invite's arrival.
-  const w = (() => { try { return uploadWindowFrom(permitProcessFor(view)?.filingRules); } catch { return null; } })();
-  const by = w && invite.receivedAt ? uploadDueBy(invite.receivedAt, w) : null;
-  const uploadDue = w && by ? { by, overdue: Date.parse(by) < Date.now(), phrase: w.phrase, sourceUrl: w.sourceUrl, quote: w.quote } : undefined;
+  const due = invite.receivedAt ? (() => { try { return uploadDueFrom(permitProcessFor(view)?.filingRules, invite.receivedAt!); } catch { return null; } })() : null;
+  const uploadDue = due ? { by: due.by, overdue: Date.parse(due.by) < Date.now(), phrase: due.window.phrase, sourceUrl: due.window.sourceUrl, quote: due.window.quote } : undefined;
+  // The clock time is left to the card, which shows it in the reader's own time (never a bare UTC here).
   const dueWords = uploadDue
     ? uploadDue.overdue
-      ? ` The agency's page says to upload ${uploadDue.phrase}: that time passed ${uploadDue.by.slice(0, 16).replace("T", " ")} UTC. Upload now and check with ${agency || "the agency"} that the application is still open.`
-      : ` The agency's page says to upload ${uploadDue.phrase}: due by ${uploadDue.by.slice(0, 16).replace("T", " ")} UTC.`
+      ? ` The agency's page says to upload ${uploadDue.phrase}: that window has passed (the job card shows when, in your own time). Upload now and check with ${agency || "the agency"} that the application is still open.`
+      : ` The agency's page says to upload ${uploadDue.phrase}: the job card shows the due time in your own time.`
     : "";
   return {
     ...base, state: "upload", pending: true,
