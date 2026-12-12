@@ -306,7 +306,9 @@ export function intakeEmail(
     sections: [{ items: lines }],
     ...(link ? { action: { label: "Answer securely", textLabel: "Answer here (secure link, no login needed)", url: link } } : {}),
     note: needs.bill.length
-      ? [`Please send the bill to your ${BRAND} coordinator the way you send plan sets. We read the account and meter numbers from the bill itself, so please do not type them into an email.`]
+      ? [link
+        ? `Upload a photo or PDF of the bill on the secure page above; it is attached to this job. We read the account and meter numbers from the bill itself, so please do not type them into an email.`
+        : `Please send the bill to your ${BRAND} coordinator the way you send plan sets. We read the account and meter numbers from the bill itself, so please do not type them into an email.`]
       : [],
     signoff: ["Thank you,", BRAND],
   };
@@ -459,6 +461,35 @@ export interface AutoSendOutcome {
  * End of the automatic chain: close asks whose need went away, then make and email any new ask.
  * Never throws — a mail problem must never fail the chain that called it.
  */
+/**
+ * THE LINK EXISTS WHEREVER THE JOB IS HELD ON THE CLIENT (#731), sent or not. The client's tracker
+ * shows "We need: utility bill" with this link (intakeRequests.openIntakeAsk), and the tracker never
+ * mints one (a read writes nothing), so the chain does, here, before the email side runs: with auto-send
+ * off, a client opted out or no inbox on file, the tracker still has a link to show. createIntakeRequest
+ * reuses a pending link and refreshes what it asks, so this never makes a second one. Only at the
+ * chain's client-facing stops, only for a job with a client. Returns the request id, or "" when none.
+ */
+export async function openClientIntakeLink(db: AppDb, projectId: string): Promise<string> {
+  try {
+    const row = db.get<{ status?: string; archived_at?: string; client_id?: string }>(
+      "SELECT status, archived_at, client_id FROM projects WHERE id = ?", [projectId],
+    );
+    if (!row || String(row.archived_at ?? "").trim() || !HELD_STATUSES.has(String(row.status ?? "")) || !String(row.client_id ?? "")) return "";
+    const project = getProjectDetail(db, projectId).project;
+    const needs = await intakeNeedsFor(db, project);
+    if (!intakeHeld(needs)) return "";
+    const req = await createIntakeRequest(db, projectId, {
+      ...(needs.fields.length ? { fields: needs.fields } : {}),
+      createdBy: ACTOR,
+      expiresInDays: INTAKE_LINK_DAYS,
+    });
+    return req.id;
+  } catch (err) {
+    logger.warn("client-requests", `intake link not opened for project ${projectId}: ${err instanceof Error ? err.message : String(err)}`);
+    return "";
+  }
+}
+
 export async function autoSendClientRequests(db: AppDb, projectId: string, opts: ClientRequestOptions = {}): Promise<AutoSendOutcome> {
   const out: AutoSendOutcome = { sent: [], closed: 0 };
   try {
@@ -497,7 +528,8 @@ export async function autoSendClientRequests(db: AppDb, projectId: string, opts:
     if (intakeNeeds && intakeHeld(intakeNeeds) && openAsks(db, "project_id = ? AND kind = 'intake'", [projectId]).length === 0) {
       let link = "";
       let requestId = "";
-      if (intakeNeeds.fields.length || intakeNeeds.questions.length) {
+      // The bill too (#731): the link now has a box for it, attached to this job.
+      if (intakeNeeds.fields.length || intakeNeeds.questions.length || intakeNeeds.bill.length) {
         const req = await createIntakeRequest(db, projectId, {
           ...(intakeNeeds.fields.length ? { fields: intakeNeeds.fields } : {}),
           createdBy: ACTOR,

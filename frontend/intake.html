@@ -97,6 +97,14 @@
     .intake-loading { padding: 12px 0 4px; color: var(--muted); font-weight: 600; }
     .intake-again { display: inline-flex; margin-top: 4px; }
     .intake-again[hidden] { display: none; }
+    /* Documents the job is missing (#731): one box per document, sent the moment a file is chosen. */
+    .doc-box { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); }
+    .doc-box label { margin-top: 0; }
+    .doc-box input[type="file"] { min-height: 0; padding: 8px; background: var(--surface); }
+    .doc-state { display: block; margin-top: 8px; font-size: var(--text-xs); font-weight: 600; line-height: 1.5; }
+    .doc-state.ok { color: oklch(32% .08 160); }
+    .doc-state.error { color: oklch(45% .18 27); }
+    .doc-state:empty { display: none; }
     .intake-foot { margin: 22px 0 0; font-size: var(--text-xs); color: var(--muted); text-align: left; line-height: 1.6; }
   </style>
 </head>
@@ -127,6 +135,7 @@
         </div>
         <div class="intake-body">
           <div id="fields"><p class="intake-loading" role="status">Loading the questions…</p></div>
+          <div id="docs"></div>
           <button type="submit" class="primary" id="submitBtn" disabled hidden>Submit details</button>
           <div id="intakeMsg" role="alert"></div>
         </div>
@@ -304,11 +313,85 @@
           fieldsEl.appendChild(label);
           fieldsEl.appendChild(select);
         }
+        renderDocuments(data.documents || [], data.maxMb);
         submitBtn.hidden = false;
         submitBtn.disabled = false;
       } catch (e) {
         deadLink("We couldn't load this form.", "Reload this page. If it keeps happening, ask your Keelix contact for a new link.");
       }
+    }
+
+    // DOCUMENTS THE JOB IS MISSING (#731). Each box sends its file the moment one is chosen, to
+    // /api/intake/:token/documents under the box's name; the file is attached to THIS job. These boxes
+    // are outside #fields, so the Submit below never waits on them (the price goes without the bill).
+    const docsEl = document.getElementById("docs");
+    const DOC_HINT = {
+      utility_bill: "The customer’s latest electric bill, every page, as a photo or PDF. Keelix reads the account and meter numbers from it, so there is nothing to type.",
+      meter_photo: "Optional. A clear photo of the electric meter, if the bill does not show the meter number.",
+      structural_letter: "The engineer’s sealed structural letter or calculations, as a PDF.",
+    };
+    const DOC_STATE = { on_file: "Received. It is on this job.", reading: "Received. Keelix is reading it now." };
+    function renderDocuments(docs, maxMb) {
+      docsEl.innerHTML = "";
+      if (!docs.length) return;
+      const head = document.createElement("div");
+      head.className = "portal-q-head";
+      head.textContent = "Documents for this job";
+      const sub = document.createElement("div");
+      sub.className = "portal-q-sub";
+      sub.textContent = "Choose a file and it is sent at once, attached to this job" + (maxMb ? ` (up to ${maxMb} MB).` : ".");
+      docsEl.append(head, sub);
+      for (const d of docs) {
+        const box = document.createElement("div");
+        box.className = "doc-box";
+        const id = "doc_" + d.key;
+        const label = labelFor(d.label, d.required && d.state === "open");
+        label.setAttribute("for", id);
+        const hint = document.createElement("span");
+        hint.className = "field-hint";
+        hint.textContent = DOC_HINT[d.key] || "";
+        const input = document.createElement("input");
+        input.type = "file";
+        input.id = id;
+        input.dataset.doc = d.key;
+        if (d.accept) input.accept = d.accept;
+        const state = document.createElement("span");
+        state.className = "doc-state" + (DOC_STATE[d.state] ? " ok" : "");
+        state.setAttribute("role", "status");
+        state.textContent = DOC_STATE[d.state] || "";
+        input.addEventListener("change", () => sendDocument(d.key, input, state, label));
+        box.append(label, hint, input, state);
+        docsEl.appendChild(box);
+      }
+    }
+    async function sendDocument(key, input, state, label) {
+      if (!input.files || !input.files.length) return;
+      const body = new FormData();
+      for (const f of input.files) body.append(key, f, f.name);
+      state.className = "doc-state";
+      state.textContent = "Sending…";
+      input.disabled = true;
+      try {
+        const res = await fetch("/api/intake/" + encodeURIComponent(token) + "/documents", { method: "POST", body });
+        const data = await res.json().catch(() => ({}));
+        const refused = (data.files || []).filter((f) => f.refused);
+        if (res.ok && refused.length < (data.files || []).length) {
+          state.className = "doc-state ok";
+          state.textContent = data.message || "Received.";
+          const tag = label.querySelector(".req-tag");
+          if (tag) tag.remove();
+        } else {
+          state.className = "doc-state error";
+          state.textContent = res.ok
+            ? (refused.map((f) => `${f.name}: ${f.refused}`).join(" ") || data.message || "That file could not be used.")
+            : (res.status >= 500 ? "Something went wrong on our side. Try again in a minute." : (data.error || "That file was not accepted."));
+        }
+      } catch (e) {
+        state.className = "doc-state error";
+        state.textContent = "Could not reach the server. Try again.";
+      }
+      input.disabled = false;
+      input.value = "";
     }
 
     // After a send the page says so in its headline, and the form folds away behind "Edit".

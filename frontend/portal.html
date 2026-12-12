@@ -178,6 +178,12 @@
     .step.current .when { color: var(--primary); font-weight: 700; }
     .timeline { border-top: 1px solid var(--line); padding: 4px 18px 8px; }
     .timeline .head { font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); padding: 13px 0 2px; }
+    /* What we need from the client before the job can be filed (#731), with the job's own intake link. */
+    .ask { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding: 12px 18px; border-top: 1px solid var(--line); background: color-mix(in oklab, var(--primary) 8%, var(--surface)); }
+    .ask-what { font-size: 14px; font-weight: 600; line-height: 1.45; }
+    .ask-head { font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--primary); margin-right: 6px; }
+    .ask-go { display: inline-flex; padding: 7px 14px; border-radius: var(--radius-md); background: var(--primary); color: oklch(98.4% .003 247.858); font-size: 13px; font-weight: 700; text-decoration: none; }
+    .ask-go:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px color-mix(in srgb, var(--primary) 55%, transparent); }
     .updates { background: var(--surface-2); border-top: 1px solid var(--line); padding: 4px 18px 14px; }
     .updates .head { font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); padding: 13px 0 2px; }
     .upd { padding: 9px 0 0; font-size: 13px; line-height: 1.55; }
@@ -375,7 +381,8 @@
     // (or approved / issued) when ONE track finishes, and the whole card went green while the permit
     // was still in review. The server answers allTracksDone from the tracks panel's own verdict
     // (clientPortal.ts); anything but an explicit true — missing, false — is not green.
-    const projectCls = (p) => DONE.has(p.statusKey) ? (p.allTracksDone === true ? "good" : "") : cls(p.statusKey);
+    // A job waiting on the client's answers (#731) is theirs to move, whatever its stage.
+    const projectCls = (p) => p.ask ? "you" : DONE.has(p.statusKey) ? (p.allTracksDone === true ? "good" : "") : cls(p.statusKey);
 
     // THE TIMELINE (#497). Every value is escaped, the numbers included: the payload is built from
     // fixed templates server-side (backend/src/clientTimeline.ts), and this page still trusts none
@@ -421,8 +428,8 @@
         const d = await res.json();
         // The jobs that need something from the client come first.
         const projects = (d.projects || []).map((p, i) => [p, i])
-          .sort((a, b) => (NEEDS_YOU.has(b[0].statusKey) - NEEDS_YOU.has(a[0].statusKey)) || a[1] - b[1]).map((x) => x[0]);
-        const yours = projects.filter((p) => NEEDS_YOU.has(p.statusKey)).length;
+          .sort((a, b) => ((NEEDS_YOU.has(b[0].statusKey) || !!b[0].ask) - (NEEDS_YOU.has(a[0].statusKey) || !!a[0].ask)) || a[1] - b[1]).map((x) => x[0]);
+        const yours = projects.filter((p) => NEEDS_YOU.has(p.statusKey) || p.ask).length;
         // JOBS SENT FROM THIS PAGE THAT ARE NOT A PROJECT YET (backend/src/portalUploadRows.ts): the
         // plan set is still being read, or a person at Keelix is placing it. State, time and the
         // client's own file names only; every value escaped.
@@ -517,6 +524,7 @@
                 </div>
                 <span class="badge ${projectCls(p)}">${esc(p.status)}</span>
               </div>
+              ${p.ask && (p.ask.needs || []).length ? `<div class="ask"><div class="ask-what"><span class="ask-head">We need</span> ${esc(p.ask.needs.join(", "))}</div><a class="ask-go" href="${esc(p.ask.link)}">Send it now</a></div>` : ""}
               <div class="card-body">${tracks}</div>
               ${timeline ? `<details class="timeline"><summary class="head">Timeline${nowLabel(p.timeline) ? `<span class="now">Now: ${esc(nowLabel(p.timeline))}</span>` : ""}</summary>${timeline}</details>` : ""}
               ${updates ? `<div class="updates"><div class="head">Latest updates</div>${updates}</div>` : ""}

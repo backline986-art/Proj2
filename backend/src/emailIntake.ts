@@ -121,7 +121,7 @@ import { runQcForProject } from "./qc";
 import { billFieldConflictReadings, recordBillFieldReadings } from "./billFieldReadings";
 import { INTAKE_FIELD_LABELS, createIntakeRequest, missingIntakeFields } from "./intakeRequests";
 import { alertStaffOnUnsortedIntake } from "./staffAlerts";
-import { PORTAL_UPLOAD_KEY_PREFIX, PORTAL_UPLOAD_SENDER } from "./portalUploadRows";
+import { INTAKE_LINK_UPLOAD_KEY_PREFIX, PORTAL_UPLOAD_KEY_PREFIX, PORTAL_UPLOAD_SENDER } from "./portalUploadRows";
 import { backendDataDir } from "./statePaths";
 import { nowIso } from "./time";
 
@@ -1060,9 +1060,18 @@ export async function placeIntakeJob(db: AppDb, input: {
   answersProjectIds?: string[];
   /** The content look for files no name types (#412). Default: the model's (intakeLook.modelIntakeLook). */
   look?: IntakeLook;
+  /** THE JOB THESE FILES ARE FOR, KNOWN BEFORE THE READ (#731): a document the job's own intake link
+   *  asked for. Held to THIS client and org and not archived (answeredProject), or the drop throws and
+   *  its row goes to a person. The files attach to that job whatever address they read (a bill's
+   *  mailing address is not the job's), and never to another one; the same-files checks only stop a
+   *  read when the files are already on THIS job. The read fills blanks only, as any attach does. */
+  intoProjectId?: string;
 }): Promise<IntakeJobPlacement> {
   const { client } = input;
   const orgId = client.org_id || DEFAULT_ORG_ID;
+  const into = input.intoProjectId ? answeredProject(db, orgId, client.id, [input.intoProjectId]) : null;
+  if (input.intoProjectId && !into) throw new Error("The job these files were sent for is not this client's, or is archived.");
+  const sameJobCounts = (jobId: string | null): jobId is string => Boolean(jobId) && (!into || jobId === into.id);
   const working = workingFilesOf(input.files);
   const since = new Date(Date.now() - dedupeDays() * 86_400_000).toISOString();
   // THE SAME FILES AGAIN, ASKED BEFORE ANY MODEL IS (#483 with #412 and #414). A file nobody boxed is
@@ -1075,7 +1084,7 @@ export async function placeIntakeJob(db: AppDb, input: {
     try { before = sameFilesOnJob(db, { orgId, clientId: client.id, since, files: unread.map((f) => ({ ...f, anySlot: !f.boxed })) }); } catch (err) {
       logger.warn("email-intake", `same-files check before the look failed; the drop is sorted: ${err instanceof Error ? err.message : String(err)}`);
     }
-    if (before) return sameFilesPlacement(db, before, working);
+    if (sameJobCounts(before)) return sameFilesPlacement(db, before, working);
   }
   const { files, notes: doorNotes } = await sortWorkingFiles(working, input.look ?? modelIntakeLook());
   const usable = files.filter((f) => !f.refused);
@@ -1104,7 +1113,7 @@ export async function placeIntakeJob(db: AppDb, input: {
   // nothing there. The model is not called, and nothing on that job changes. Checked BEFORE the first
   // read, on the slots the door gave the files.
   const dropRead = beginDropRead(db, { orgId, clientId: client.id, since, files: usable });
-  if (dropRead.sameJob) return sameFilesPlacement(db, dropRead.sameJob, files);
+  if (sameJobCounts(dropRead.sameJob)) return sameFilesPlacement(db, dropRead.sameJob, files);
   let { layout: planLayout, texts, read: extraction } = await readJob();
   // The reader's own word that a bill or letter slot holds a plan set re-types the file and reads the
   // job again, ONCE: the second read's word is not asked, so this cannot loop. The drop's recorded
@@ -1146,10 +1155,10 @@ export async function placeIntakeJob(db: AppDb, input: {
   const answered = answeredProject(db, orgId, client.id, input.answersProjectIds ?? []);
   const replyTarget = answered && (!streetKey(probe.projectAddress) || sameAddress(answered, probe)) ? answered.id : null;
   const viaReply = replyTarget !== null;
-  if (!viaReply && !probe.projectAddress.trim()) return { outcome: "unsorted", reason: "address_unreadable", files };
+  if (!into && !viaReply && !probe.projectAddress.trim()) return { outcome: "unsorted", reason: "address_unreadable", files };
 
-  // CREATE, or ATTACH to the same job sent again.
-  const existingId = replyTarget ?? recentProjectAtAddress(db, orgId, client.id, probe);
+  // CREATE, or ATTACH to the same job sent again (or to the job the intake link named, #731).
+  const existingId = into?.id ?? replyTarget ?? recentProjectAtAddress(db, orgId, client.id, probe);
   let projectId: string;
   let keptReadings = 0;
   if (existingId) {
@@ -1405,19 +1414,28 @@ export { PORTAL_UPLOAD_SENDER };
  *  refusal intakeFileRefusal already gave file i (the send answers it at once); it is written onto
  *  the kept file so staff see it, and a job with no usable file at all is settled by the caller
  *  (settlePortalUpload, reason no_usable_attachments) with no read queued. */
-export function receivePortalUpload(db: AppDb, input: { client: IntakeClient; files: IntakeJobFile[]; refused?: Array<string | undefined> }): EmailIntakeView {
+export function receivePortalUpload(db: AppDb, input: {
+  client: IntakeClient; files: IntakeJobFile[]; refused?: Array<string | undefined>;
+  /** A document a job's own intake link asked for (#731): the row names that job from the start, and
+   *  its key says it came from the link (INTAKE_LINK_UPLOAD_KEY_PREFIX), so the tracker never lists
+   *  it as a new job. Everything else (the cap, the background read, the sweep) is the portal's. */
+  forProject?: { id: string; label: string };
+}): EmailIntakeView {
   const { client } = input;
   const rowId = id();
   const orgId = client.org_id || DEFAULT_ORG_ID;
   const receivedAt = nowIso();
-  const subject = `Sent from the portal page of ${client.company_name || "a client"}`;
+  const subject = input.forProject
+    ? `Sent from the intake link for ${input.forProject.label || "a job"}`
+    : `Sent from the portal page of ${client.company_name || "a client"}`;
   try {
     const files = keepFiles(rowId, input.files, null).map((f, i) => {
       const refused = input.refused?.[i];
       return refused ? { ...f, refused } : f;
     });
     return insertRow(db, {
-      id: rowId, key: `${PORTAL_UPLOAD_KEY_PREFIX}${rowId}`, orgId, clientId: client.id, projectId: null, status: "reading", reason: "",
+      id: rowId, key: `${input.forProject ? INTAKE_LINK_UPLOAD_KEY_PREFIX : PORTAL_UPLOAD_KEY_PREFIX}${rowId}`, orgId, clientId: client.id,
+      projectId: input.forProject?.id ?? null, status: "reading", reason: "",
       sender: PORTAL_UPLOAD_SENDER, tag: "", subject, replyStatus: "", receivedAt, files,
     });
   } catch (err) {
