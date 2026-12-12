@@ -158,6 +158,7 @@ import { earliestSubmittedAt, recordTimelineSample, trackForTarget } from "./tim
 import { agencyStatedReviewTime, turnaroundForProfiles, turnaroundStaffLine } from "./agencyEstimate";
 import { buildApplicationDocumentPackage, findApplicationProfile } from "./applicationDocs";
 import { ensurePlanSetSplit } from "./docSplitter";
+import { lookUpPlanQuestionsForProject, planKeysAskedBySteps } from "./planQuestionLookup";
 import { classifyCorrection, humanizeBucket, humanizeEnum } from "./corrections";
 import { rejectionReasonById, sideForTrack, suggestRejectionReason } from "./rejectionReasons";
 import { extractCorrectionFromPage } from "./correctionExtract";
@@ -1990,6 +1991,8 @@ export function deleteProject(db: AppDb, projectId: string, deletedBy = "dashboa
     db.run("DELETE FROM human_review_items WHERE project_id = ?", [projectId]);
     // The account / meter readings the documents disagreed on (migration v103, #423) carry the same FK.
     db.run("DELETE FROM bill_field_readings WHERE project_id = ?", [projectId]);
+    // The plan answers to portal questions (migration v105, #661) carry the same FK.
+    db.run("DELETE FROM plan_question_answers WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM corrections WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM qc_results WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM extracted_fields WHERE project_id = ?", [projectId]);
@@ -2076,7 +2079,9 @@ export function deleteProject(db: AppDb, projectId: string, deletedBy = "dashboa
 // One withheld reading on its own item (parseReview.PARSE_WITHHELD_ISSUE_TYPE, #413) is the same kind
 // of thing, per field: an offer to accept what the reader read. It never holds a gate; a field QC
 // fails on has QC's own item, which does.
-const ADVISORY_REVIEW_ISSUE_TYPES = new Set(["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look", "Read but not saved"]);
+// A plan question the job's plans did not settle (#661, planQuestionLookup.ts) holds only the track whose
+// recipe asks it — the recipe stage gate names it there — never the project's other tracks.
+const ADVISORY_REVIEW_ISSUE_TYPES = new Set(["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look", "Read but not saved", "Plan question"]);
 export const NON_QC_REVIEW_FIELDS: ReadonlySet<string> = new Set(["correction", "permit_status", "prepare_submission", "autopilot"]);
 export function isCriticalReviewItem(item: { status: string; fieldName: string; issueType?: string }): boolean {
   // The bill wait (qc.ts) is advisory: read at call time, not in the Set, so no import-order cycle
@@ -12201,6 +12206,15 @@ export async function prepareSubmission(
   if (recipe && runActorLabel === "RecipeAdapter" && !channelDecision.blocked
       && !recipeTrackConflict && !recipeEntityMisfit && !recipeDisciplineConflict) {
     let gaps: RecipeStageGap[] = [];
+    // THE PLAN QUESTIONS THIS RECIPE ASKS, LOOKED UP IN THE JOB'S OWN PLANS FIRST (#661). A plain text
+    // search of the stored plan text on the hinted sheet (no model); an answer is kept only with the
+    // page, sheet and verbatim line it was read from, and anything the plans do not settle opens one
+    // staff card — so the gate below either has a quotable answer or holds the stage, naming it.
+    try {
+      lookUpPlanQuestionsForProject(db, projectId, planKeysAskedBySteps(recipe.steps ?? []));
+    } catch (err) {
+      logger.warn("prepare-submission", `plan question look-up failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
     try {
       const gateValues = resolveRecipeFieldValues(db, stagedProject, identityPortal, track ?? null);
       const gateBinding = bindRecipeForReplay({
