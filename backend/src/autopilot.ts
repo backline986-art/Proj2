@@ -408,6 +408,12 @@ function autopilotStateOnce(db: AppDb, projectId: string): AutopilotState {
           ? personHolds.map((r) => r.refusal.sentence).join(" ")
         : stillToStage.length === 0
           ? "Every required track is already staged or filed — re-staging would open a duplicate draft. Submit the staged application(s) in the portal."
+          // #732: the staging door's client gate and late-invoice hold, read live — an enabled Stage
+          // beside them only runs into the same refusal again.
+          : facts.clientRefusal
+            ? facts.clientRefusal.sentence
+          : facts.billingHold?.length
+            ? billingHoldSentence(facts.billingHold as Parameters<typeof billingHoldSentence>[0])
           : stageGateBlockers.length
             ? `The submit gate holds back the ${stillToStage.filter((t) => heldTracks.has(t)).join(", ")} filing(s): ${stageGateBlockers.map((b) => b.nextAction.replace(/[.\s]+$/, "")).join("; ")}.`
               + (freeTracks.length ? ` The ${freeTracks.join(", ")} track(s) can be staged on their own from the track card.` : "")
@@ -575,6 +581,8 @@ function autopilotStateOnce(db: AppDb, projectId: string): AutopilotState {
     ...(stillToStage.length ? [] : personHolds.map(refusedTrackBlocker)),
     ...stagingFailed.map((t) => ({ code: "stage_failed", detail: `${t.track}: ${t.latestRun?.errorMessage || "the staging run failed before the review screen — see the run's debug bundle"}` })),
     ...(unpaid.length ? [{ code: "payment_required", detail: `Payment required before staging ${unpaid.map((t) => t.track).join(", ")}: this client bills per submission — collect it on the Payment screen, then mark it paid.` }] : []),
+    // The staging door's client gate (#732), live: the same predicate prepareSubmission refuses on.
+    ...(stillToStage.length && facts.clientRefusal && !facts.gate?.blockers.some((b) => b.id === "submitting-client") ? [{ code: facts.clientRefusal.code, detail: facts.clientRefusal.sentence }] : []),
     // A late invoice holding this client's new filings (#199): the staging door's own 402, live.
     ...(stillToStage.length && billingHold.length ? [{ code: "payment_required", detail: billingHoldSentence(billingHold) }] : []),
     // Only the gate blockers that hold a filing still to be made, each worded for the tracks it

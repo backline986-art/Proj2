@@ -1,4 +1,5 @@
 import { uploadNameRulesFrom } from "../../shared/src/uploadNaming";
+import { clientStagingRefusal } from "./clientStagingRefusal";
 import type {
   ApplicationDocumentPackage,
   ApprovalAcknowledgements,
@@ -11520,14 +11521,14 @@ export async function prepareSubmission(
   // ROCK-SOLID CLIENT GATE: never stage a submittal without an explicitly assigned
   // client whose CCB/license will be on the filing. This is the guardrail against
   // submitting with the wrong (or default/blank) contractor's info.
+  // One predicate (clientStagingRefusal), which the next step and the autopilot panel read live (#732).
   if (!detail.project.clientId) {
-    throw new HttpError(409, "No submitting client assigned. Assign the client whose CCB/contractor license belongs on this permit before staging — we never submit with default or another client's info.", { needsClient: true });
+    throw new HttpError(409, clientStagingRefusal(detail.project, null)!.sentence, { needsClient: true });
   }
   const submittingClient = getClient(db, detail.project.clientId);
-  // The CCB is Oregon's contractor board: required for an Oregon filing only. Elsewhere the
-  // licence a state requires is on its own form, and the gate reports it (never a CCB demand).
-  if (["OR", ""].includes(String(detail.project.state || "").trim().toUpperCase()) && !submittingClient.ccbLicenseNumber?.trim()) {
-    throw new HttpError(409, `Submitting client "${submittingClient.companyName || submittingClient.legalBusinessName || detail.project.clientId}" has no CCB license number on file. Add it in the Clients tab before staging.`, { needsCcb: true, clientId: detail.project.clientId });
+  const clientRefusal = clientStagingRefusal(detail.project, submittingClient);
+  if (clientRefusal) {
+    throw new HttpError(409, clientRefusal.sentence, clientRefusal.code === "needs_ccb" ? { needsCcb: true, clientId: detail.project.clientId } : { needsClient: true });
   }
 
   // THE EMAIL DOOR (#667). A track whose authority a person has recorded as taking applications by
