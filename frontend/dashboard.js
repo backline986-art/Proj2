@@ -13240,6 +13240,143 @@ async function saveServicePrices() {
   } catch (err) { billingStatus(err.message || "Could not save the prices.", "error"); }
 }
 
+/* ===========================================================================
+   PREPAID CREDITS (accountCredits.ts). Packages are the org's data, set by a
+   named admin; 1 credit = $1 off our own fees only. Every server string goes
+   through esc(). Nothing here charges a card: card and bank payments happen on
+   Stripe's own page from the client's tracking link.
+   =========================================================================== */
+// The proposal reviewed 2026-12-11 (six packages, 0 to 25% bonus). Filled into the form only when a
+// person presses the button; nothing is saved until "Save packages".
+const PROPOSED_CREDIT_PACKAGES = [
+  { name: "Pay As You Go", priceUsd: 250, bonusCredits: 0 },
+  { name: "Starter", priceUsd: 500, bonusCredits: 50 },
+  { name: "Growth", priceUsd: 1000, bonusCredits: 125 },
+  { name: "Professional", priceUsd: 2000, bonusCredits: 300 },
+  { name: "Scale", priceUsd: 4000, bonusCredits: 800 },
+  { name: "Enterprise", priceUsd: 10000, bonusCredits: 2500 },
+];
+
+async function loadCreditPackages() {
+  const box = $("creditPackagesBlock");
+  if (!box) return;
+  try {
+    state.creditPackages = await api("/api/billing/credit-packages");
+  } catch (err) {
+    box.innerHTML = `<p class="muted clients-creds-hint">${esc(err.message || "Could not read the credit packages.")}</p>`;
+    return;
+  }
+  renderCreditPackages((state.creditPackages.packages || []).filter((p) => p.active));
+}
+
+function creditPackageRow(p, i) {
+  const total = (Number(p.priceUsd) || 0) + (Number(p.bonusCredits) || 0);
+  return `<div class="form-row" data-credit-pkg-row="${i}">
+    <label>Name<input data-pkg-field="name" type="text" maxlength="60" value="${esc(p.name || "")}" /></label>
+    <label>Price ($)<input data-pkg-field="priceUsd" type="number" min="1" step="1" value="${esc(p.priceUsd != null ? String(p.priceUsd) : "")}" /></label>
+    <label>Bonus credits<input data-pkg-field="bonusCredits" type="number" min="0" step="1" value="${esc(p.bonusCredits != null ? String(p.bonusCredits) : "0")}" /></label>
+    <span class="muted clients-creds-hint" style="align-self:end">${total ? `${esc(total.toLocaleString())} credits` : ""}</span>
+    <button type="button" class="secondary" data-pkg-remove="${i}" style="align-self:end"><span>Remove</span></button>
+  </div>`;
+}
+
+function renderCreditPackages(pkgs) {
+  const box = $("creditPackagesBlock");
+  const meta = state.creditPackages || {};
+  if (!box) return;
+  state.creditPackageDraft = pkgs.map((p) => ({ name: p.name, priceUsd: p.priceUsd, bonusCredits: p.bonusCredits }));
+  box.innerHTML = `<p class="muted clients-creds-hint" style="margin:0 0 4px">What clients can buy on their tracking page. 1 credit = $1 off our filing fees (never an agency or utility fee). Bonus credits are used first and ${meta.bonusExpiryDays ? `expire ${esc(String(meta.bonusExpiryDays))} days after purchase` : "never expire"}; paid credits never expire. At most ${billingMoney(meta.dailyCapUsd || 10000)} per client in 24 hours. Card and bank payments: ${meta.paymentsEnabled ? '<span class="badge badge-pass">on (Stripe)</span>' : '<span class="badge badge-warning">off</span> (clients see a preview; record invoice, wire or check payments on the client)'}.</p>
+    <div id="creditPkgRows">${pkgs.length ? pkgs.map(creditPackageRow).join("") : '<p class="muted clients-creds-hint">No packages yet.</p>'}</div>
+    <div class="actions" style="margin:0">
+      <button type="button" class="secondary" id="creditPkgAddBtn"><span>Add package</span></button>
+      <button type="button" class="secondary" id="creditPkgProposedBtn"><span style="white-space:nowrap">Fill in the proposed six</span></button>
+      <button type="button" class="secondary" id="creditPkgSaveBtn"><span style="white-space:nowrap">Save packages</span></button>
+    </div>`;
+  const readRows = () => [...box.querySelectorAll("[data-credit-pkg-row]")].map((row) => ({
+    name: row.querySelector('[data-pkg-field="name"]').value,
+    priceUsd: row.querySelector('[data-pkg-field="priceUsd"]').value,
+    bonusCredits: row.querySelector('[data-pkg-field="bonusCredits"]').value,
+  }));
+  $("creditPkgAddBtn")?.addEventListener("click", () => renderCreditPackages([...readRows(), { name: "", priceUsd: "", bonusCredits: 0 }]));
+  $("creditPkgProposedBtn")?.addEventListener("click", () => renderCreditPackages(PROPOSED_CREDIT_PACKAGES.map((p) => ({ ...p }))));
+  box.querySelectorAll("[data-pkg-remove]").forEach((btn) => btn.addEventListener("click", () => {
+    const rows = readRows();
+    rows.splice(Number(btn.getAttribute("data-pkg-remove")), 1);
+    renderCreditPackages(rows);
+  }));
+  $("creditPkgSaveBtn")?.addEventListener("click", () => saveCreditPackages(readRows()));
+}
+
+async function saveCreditPackages(rows) {
+  const decidedBy = namedPersonConsent(await authForDecision(), "Save these credit packages? Clients see them on their tracking page from now on; purchases already made keep their terms.", "set the credit packages", "packages are set by a named person");
+  if (decidedBy == null) return;
+  try {
+    const { packages } = await api("/api/billing/credit-packages", { method: "PUT", body: JSON.stringify({ packages: rows, decidedBy }) });
+    state.creditPackages = { ...(state.creditPackages || {}), packages };
+    renderCreditPackages(packages.filter((p) => p.active));
+    billingStatus("Credit packages saved.");
+  } catch (err) { billingStatus(err.message || "Could not save the credit packages.", "error"); }
+}
+
+const CREDIT_PURCHASE_BADGE = { paid: "badge-pass", pending: "badge-warning", processing: "badge-info", failed: "badge-danger", cancelled: "", refunded: "", disputed: "badge-danger" };
+
+async function loadClientCredits(clientId) {
+  const box = $("clientCreditsBlock");
+  if (!box) return;
+  let data;
+  try {
+    data = await api(`/api/clients/${encodeURIComponent(clientId)}/credits`);
+  } catch (err) {
+    box.innerHTML = `<p class="muted clients-creds-hint">${esc(err.message || "Could not read credits.")}</p>`;
+    return;
+  }
+  if (state.editingClientId !== clientId) return;
+  const b = data.balance || {};
+  const n = (v) => esc((Number(v) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 }));
+  const pkgOptions = (data.packages || []).map((p) => `<option value="${esc(p.key)}">${esc(p.name)}: ${billingMoney(p.priceUsd)} for ${n(p.totalCredits)} credits</option>`).join("");
+  const purchases = (data.purchases || []).slice(0, 10).map((p) => `<div class="cred-row"><div class="cred-row-text">
+      <strong>${esc(p.packageName)}</strong> <span class="badge ${esc(CREDIT_PURCHASE_BADGE[p.status] || "")}">${esc(p.status)}</span>
+      <span class="muted">${billingMoney(p.priceUsd)} · ${n(p.baseCredits + p.bonusCredits)} credits · ${esc(String(p.createdAt).slice(0, 10))} · ${esc(p.provider === "stripe" ? "Stripe" : "recorded by hand")}${p.reference ? ` (${esc(p.reference)})` : ""}</span></div></div>`).join("");
+  box.innerHTML = `<p class="clients-creds-hint" style="margin:0 0 4px">
+      ${b.owedCredits > 0 ? `<span class="badge badge-danger">${n(b.owedCredits)} credits owed</span> after a disputed payment: new filings wait until it is settled.` : `<strong>${n(b.availableCredits)}</strong> credits available <span class="muted">(${n(b.paidCredits)} paid, ${n(b.bonusCredits)} bonus${b.nextBonusExpiry ? `, bonus expires ${esc(String(b.nextBonusExpiry).slice(0, 10))}` : ""})</span>`}
+      <span class="muted"> · bought ${billingMoney(b.purchasedUsd)}, used ${billingMoney(b.usedValueUsd)}, still owed as service ${billingMoney(b.deferredUsd)}</span></p>
+    <p class="muted clients-creds-hint" style="margin:0 0 4px">Credits pay this client's up-front filing fee and come off our fee lines on statements, after the onboarding credit. Never an agency fee.</p>
+    ${purchases || '<p class="muted clients-creds-hint">No purchases yet.</p>'}
+    ${pkgOptions ? `<div class="form-row">
+      <label>Package<select id="creditPayPkg">${pkgOptions}</select></label>
+      <label>Payment reference<input id="creditPayRef" type="text" maxlength="200" placeholder="Mercury transaction, invoice or check no." /></label>
+    </div>
+    <div class="actions" style="margin:0"><button type="button" class="secondary" id="creditPayBtn"><span style="white-space:nowrap">Record payment received</span></button></div>` : '<p class="muted clients-creds-hint">Set the credit packages below first.</p>'}
+    <div class="form-row">
+      <label>Adjust credits<input id="creditAdjustN" type="number" step="1" placeholder="e.g. 50 or -20" /></label>
+      <label>Reason<input id="creditAdjustWhy" type="text" maxlength="300" placeholder="recorded with your name" /></label>
+    </div>
+    <div class="actions" style="margin:0"><button type="button" class="secondary" id="creditAdjustBtn"><span>Adjust</span></button></div>`;
+  $("creditPayBtn")?.addEventListener("click", async () => {
+    const reference = $("creditPayRef")?.value || "";
+    if (!reference.trim()) { billingStatus("Give the payment's reference.", "error"); return; }
+    const decidedBy = namedPersonConsent(await authForDecision(), "Record this payment as received? The package's credits are added to this client.", "recorded the payment", "payments are recorded by a named person");
+    if (decidedBy == null) return;
+    try {
+      await api(`/api/clients/${encodeURIComponent(clientId)}/credits/payments`, { method: "POST", body: JSON.stringify({ packageKey: $("creditPayPkg")?.value, reference, decidedBy }) });
+      billingStatus("Payment recorded and credits added.");
+      await loadClientCredits(clientId);
+    } catch (err) { billingStatus(err.message || "Could not record the payment.", "error"); }
+  });
+  $("creditAdjustBtn")?.addEventListener("click", async () => {
+    const credits = $("creditAdjustN")?.value || "";
+    const reason = $("creditAdjustWhy")?.value || "";
+    if (!reason.trim()) { billingStatus("Say why the credits are adjusted.", "error"); return; }
+    const decidedBy = namedPersonConsent(await authForDecision(), `Adjust this client's credits by ${credits}?`, "adjusted the credits", "adjustments are made by a named person");
+    if (decidedBy == null) return;
+    try {
+      await api(`/api/clients/${encodeURIComponent(clientId)}/credits/adjust`, { method: "POST", body: JSON.stringify({ credits, reason, decidedBy }) });
+      billingStatus("Credits adjusted.");
+      await loadClientCredits(clientId);
+    } catch (err) { billingStatus(err.message || "Could not adjust the credits.", "error"); }
+  });
+}
+
 const INVOICE_STATUS_BADGE = { draft: "badge-warning", sent: "badge-info", paid: "badge-pass", void: "" };
 
 function renderBillingInvoices(invoices) {
@@ -13380,6 +13517,8 @@ async function loadClientBilling(clientId) {
     // The QuickBooks status first: the invoice rows offer "Send to QuickBooks" only when connected.
     await loadQuickBooksStatus();
     await loadServicePrices();
+    await loadCreditPackages();
+    await loadClientCredits(clientId);
     await loadOverdueInvoices();
     const data = await api(`/api/clients/${encodeURIComponent(clientId)}/invoices`);
     if (state.editingClientId === clientId) renderBillingInvoices(data.invoices || []);

@@ -403,6 +403,8 @@ export interface SubmissionPaymentRecord {
   /** How much of the client's paid onboarding fee this gate row took off its service fee (#208).
    *  serviceFeeUsd is what is left to collect; counted as used only once the row is paid. */
   creditAppliedUsd: number;
+  /** Prepaid account credits this row spends once paid (accountCredits.ts). */
+  accountCreditAppliedUsd: number;
   updatedAt: string;
 }
 
@@ -682,6 +684,10 @@ export interface SubmissionPaymentQuote {
   serviceFeeSource?: string;
   /** The onboarding credit taken off serviceFeeUsd on this quote (#208); 0 when none. */
   onboardingCreditUsd?: number;
+  /** Prepaid account credits taken off our fee (1 credit = $1); gateAmountUsd is net of them. */
+  accountCreditUsd?: number;
+  /** Credits owed back after a disputed credit purchase: the gate holds until settled. */
+  accountCreditsOwed?: number;
   /** What this filing costs in all: the jurisdiction fee plus our service fee. A fact about the
    *  submission, NOT what the client hands us at the gate — see gateAmountUsd. */
   totalUsd: number | null;
