@@ -58,6 +58,10 @@ export interface PlanLookupHint {
 // Lines that only say what to do IF something applies ("IF A METER COLLAR IS USED …", "WHERE
 // REQUIRED …") are about no job in particular: found, shown to staff, never an answer.
 export const CONDITIONAL_PLAN_LINE = /\b(?:if|unless|where\s+(?:required|applicable|used|provided)|when\s+(?:required|applicable|used)|as\s+required|may\s+be|shall\s+be\s+(?:provided|installed)\s+if)\b/i;
+// A line that states a RULE is a code or general note, not a fact about this job (Helm's review of
+// #691): "ARRAY AREA SHALL NOT EXCEED 1,000 SQ FT …", "ROOF SLOPE GREATER THAN 2:12 REQUIRES …",
+// "METER COLLAR ADAPTERS SHALL BE APPROVED …". Found, shown to staff, never an answer.
+export const RULE_PLAN_LINE = /\b(?:shall|must|required|requires?|(?:not\s+)?exceed(?:s|ing)?|greater\s+than|less\s+than|or\s+less|or\s+more|maximum|minimum|max\.|min\.|at\s+least|no\s+more\s+than)\b|\b(?:IFC|IRC|IBC|NEC|OSSC|OSISC|R324)\b|\b1205(?:\.\d+)*\b|\b(?:690|705)\.\d/i;
 // A presence line that denies the topic. "WITHOUT" is deliberately not here: "ADJACENT ROOF WITHOUT
 // PV" is the topic's own wording.
 export const NEGATED_PLAN_LINE = /\b(?:no|not|none|never|n\/a|na)\b|n't\b/i;

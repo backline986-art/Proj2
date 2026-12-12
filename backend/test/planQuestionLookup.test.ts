@@ -255,6 +255,40 @@ check("P4: a conditional note alone is unclear; Yes and No both found is a confl
   assert.equal(conflict.evidence.length, 2);
 });
 
+check("P4: a code or rule note on the hinted sheet is never this job's answer (Helm's review of #691)", () => {
+  const notes: Array<[string, string, string]> = [
+    ["arrayArea1000SqFtOrLess", "roof_plan", "ARRAY AREA SHALL NOT EXCEED 1,000 SQ FT WITHOUT A 3 FT PATHWAY"],
+    ["roofSlopeOver2In12", "roof_plan", "ROOF SLOPE GREATER THAN 2:12 REQUIRES 36\" SETBACK FROM RIDGE"],
+    ["roofSlopeOver2In12", "roof_plan", "ON ROOFS WITH A SLOPE OF 2:12 OR LESS, SETBACKS DO NOT APPLY"],
+    ["arrayIntersectsRoofWithoutPv", "roof_plan", "A 36\" PATHWAY SHALL BE PROVIDED WHERE THE ARRAY INTERSECTS AN ADJACENT ROOF"],
+    ["meterMountedDevice", "sld", "METER COLLAR ADAPTERS SHALL BE APPROVED BY THE UTILITY PRIOR TO INSTALLATION"],
+    ["roofSlopeOver2In12", "roof_plan", "ROOF SLOPE: 2:12"],
+    ["arrayLength150FtOrLess", "roof_plan", "ARRAY LENGTH 150 FT PER IFC 1205"],
+  ];
+  for (const [key, docType, line] of notes) {
+    const title = docType === "sld" ? "ONE-LINE DIAGRAM" : "ROOF PLAN";
+    const r = lookUpPlanQuestion(planLookupHintByKey(key)!, classifyPlanPages("d", docType, `--- PAGE 1 ---\n${title}\n${line}\n`));
+    assert.equal(r.answer, "", `${key}: "${line}" answered ${r.answer}`);
+    assert.equal(r.status, "unclear", `${key}: "${line}" -> ${r.status}`);
+  }
+});
+
+check("P4: the keepers still answer — one line per hint", () => {
+  const keepers: Array<[string, string, string, string]> = [
+    ["roofSlopeOver2In12", "roof_plan", "ROOF PITCH: 6/12", "Yes"],
+    ["arrayArea1000SqFtOrLess", "roof_plan", "ARRAY AREA: 412 SQ FT", "Yes"],
+    ["arrayLength150FtOrLess", "roof_plan", "ARRAY DIMENSIONS: 32'-6\" X 18'-0\"", "Yes"],
+    ["arrayIntersectsRoofWithoutPv", "roof_plan", "ARRAY DOES NOT INTERSECT ADJACENT ROOF WITHOUT PV", "No"],
+    ["meterInsideBuilding", "site_plan", "(E) UTILITY METER ON EXTERIOR WALL", "No"],
+    ["meterMountedDevice", "sld", "(N) METER COLLAR ADAPTER", "Yes"],
+  ];
+  for (const [key, docType, line, want] of keepers) {
+    const title = docType === "sld" ? "ONE-LINE DIAGRAM" : docType === "site_plan" ? "SITE PLAN" : "ROOF PLAN";
+    const r = lookUpPlanQuestion(planLookupHintByKey(key)!, classifyPlanPages("d", docType, `--- PAGE 1 ---\n${title}\n${line}\n`));
+    assert.equal(r.answer, want, `${key}: "${line}" -> ${r.status} ${r.answer} (${r.why})`);
+  }
+});
+
 check("P4: a plan set with no page-marked text is 'no plan text', never an answer", () => {
   const bare = mkProject("Plan Answers Bare");
   const [r] = lookUpPlanQuestionsForProject(db, bare, ["meterInsideBuilding"]);

@@ -31,7 +31,7 @@ import { indexSpecSheets, pageSheetNumber, scorePage } from "./docSplitter";
 import { DOC_TYPE_ALIASES, readingOrderTextOfRow } from "./projectDocuments";
 import { storedPlanAnswers, fileablePlanAnswer, type StoredPlanAnswer } from "./planAnswers";
 import {
-  CONDITIONAL_PLAN_LINE, NEGATED_PLAN_LINE, planLookupHintByKey, planLookupHintFor, planYesNo,
+  CONDITIONAL_PLAN_LINE, NEGATED_PLAN_LINE, RULE_PLAN_LINE, planLookupHintByKey, planLookupHintFor, planYesNo,
   type PlanLookupHint, type PlanLookupSheet,
 } from "../../shared/src/planLookupQuestions";
 
@@ -151,7 +151,7 @@ export function measuresOnLine(line: string, unit: "rise-in-12" | "sq-ft" | "fee
 /** What one topic line says for the hint, or null when the line is not about it. */
 function lineSays(hint: PlanLookupHint, line: string): PlanEvidenceLine["says"] | null {
   if (!hint.topic.test(line)) return null;
-  if (CONDITIONAL_PLAN_LINE.test(line)) return "unclear";
+  if (CONDITIONAL_PLAN_LINE.test(line) || RULE_PLAN_LINE.test(line)) return "unclear";
   const r = hint.reading;
   if (r.kind === "presence") return NEGATED_PLAN_LINE.test(line) ? "No" : "Yes";
   if (r.kind === "choice") {
@@ -162,8 +162,12 @@ function lineSays(hint: PlanLookupHint, line: string): PlanEvidenceLine["says"] 
     if (no) return "No";
     return null; // about the topic, but says nothing either way ("(E) UTILITY METER") — not evidence
   }
-  const values = measuresOnLine(line, r.unit);
-  if (!values.length) return null;
+  const read = measuresOnLine(line, r.unit);
+  if (!read.length) return null;
+  // A value EQUAL to the hint's own limit is the rule's threshold printed on the sheet ("2:12",
+  // "1,000 SQ FT", "150 FT"), not a reading of this job: unclear unless the line carries another value.
+  const values = read.filter((v) => v !== r.limit);
+  if (!values.length) return "unclear";
   const passes = values.map((v) => (r.yesWhen === "over" ? v > r.limit : v <= r.limit));
   if (passes.every(Boolean)) return "Yes";
   if (passes.every((p) => !p)) return "No";
