@@ -612,6 +612,7 @@ Invoke-RestMethod -Method Post -ContentType "application/json" -Body $body `
 | `STAFF_ALERT_TO` / `STAFF_ALERT_WEBHOOK_URL` / `STAFF_DIGEST_HOUR` | – | the team's alerts when a run stops or a job changes state, and the morning digest (#487; no effect before it is deployed). Preflight `staff alerts` |
 | `FILING_CONTACT_EMAIL` | – | your tracking address, filled ONLY into a form's separate applicant / agent / additional-contact email box (#520). The contractor's own email box keeps the client's address; the homeowner's box (PowerClerk's NEM Applicant) is never touched |
 | `MONITOR_INTERVAL_MINUTES` | 15 | portal status checks and the tracking inbox; `0` turns both off (a test copy only) |
+| `EMAIL_POLL_MINUTES` | 5 | how often the live tracking inboxes (IMAP / Gmail) are read for agency emails; never slower than the monitor sweep, `0` reads them on it. Portal status reads stay at most once a day per open filing |
 | `BACKUP_DIR` | `backend/data/backups` | where snapshots are written first (production: `E:/SOLAR-Proj-Backups`) |
 | `BACKUP_INTERVAL_HOURS` / `BACKUP_KEEP` | 24 / 14 | snapshot cadence and how many to keep |
 | `BACKUP_SECOND_DIR` / `BACKUP_SECOND_KEEP` | off / `BACKUP_KEEP` | the off-box copy |

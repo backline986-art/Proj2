@@ -1,6 +1,6 @@
 // A FILED OR HELD TRACK IS NEVER STAGED AGAIN (process review 2026-12-01, "quick wins").
 //
-// A person's "do not re-stage" hold is data (track_holds, migration v104), set and cleared by a named
+// A person's "do not re-stage" hold is data (track_holds, migration v107), set and cleared by a named
 // person (both audited), and EVERY staging door refuses a held track — and a filed one — through ONE
 // predicate, submittalTracks.trackStagingRefusal. Pinned on the REAL code paths with the browser stubbed
 // (repository.setRecipeStageRunnerForTests) and PORTAL_AUTOMATION=off besides, so even a door this test

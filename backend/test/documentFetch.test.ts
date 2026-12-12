@@ -248,14 +248,41 @@ await check("the window is closed even when the in-page retrieval throws", async
   assert.match(res.reason, /in-page retrieval failed/i);
 });
 
+/** Pin the window mode for one check (documentBrowserMode reads DOCUMENT_FETCH_HEADLESS first), so the
+ *  check asserts the same thing on CI, in the cloud and on a desktop. */
+async function withHeadless<T>(value: "0" | "1", fn: () => Promise<T>): Promise<T> {
+  const before = process.env.DOCUMENT_FETCH_HEADLESS;
+  process.env.DOCUMENT_FETCH_HEADLESS = value;
+  try { return await fn(); } finally {
+    if (before === undefined) delete process.env.DOCUMENT_FETCH_HEADLESS; else process.env.DOCUMENT_FETCH_HEADLESS = before;
+  }
+}
+
 await check("a browser that cannot start is reported as such, not as the site blocking us", async () => {
-  const { launcher, state } = makeLauncher({ onLaunch: () => { throw new Error("Missing X server or $DISPLAY"); } });
-  const res = await fetchPublicDocument(`${base}/no-display.pdf`, { launcher });
-  assert.equal(res.ok, false);
-  assert.equal(state.launches, 1);
-  assert.equal(state.closes, 0, "there was no session to close");
-  assert.match(res.reason, /could not start/i);
-  assert.match(res.reason, /DISPLAY/);
+  await withHeadless("0", async () => {
+    const { launcher, state } = makeLauncher({ onLaunch: () => { throw new Error("Missing X server or $DISPLAY"); } });
+    const res = await fetchPublicDocument(`${base}/no-display.pdf`, { launcher });
+    assert.equal(res.ok, false);
+    // A display error is retried ONCE headless (PR #308 review); this launcher refuses that too.
+    assert.equal(state.launches, 2, "the headed launch, then one headless retry — no more");
+    assert.equal(state.closes, 0, "there was no session to close");
+    assert.match(res.reason, /could not start/i);
+    assert.match(res.reason, /DISPLAY/);
+    assert.match(res.reason, /headless retry could not start either/);
+  });
+});
+
+await check("headless first (no display): a launch that cannot start is not retried", async () => {
+  await withHeadless("1", async () => {
+    _resetHostPoliteness(); // the headed check above spent this host's window for the hour
+    const { launcher, state } = makeLauncher({ onLaunch: () => { throw new Error("Missing X server or $DISPLAY"); } });
+    const res = await fetchPublicDocument(`${base}/no-display.pdf`, { launcher });
+    assert.equal(res.ok, false);
+    assert.equal(state.launches, 1, "headless was the first window: there is nothing to retry from");
+    assert.equal(state.closes, 0);
+    assert.match(res.reason, /headless-browser fallback could not start/);
+    assert.doesNotMatch(res.reason, /headless retry/);
+  });
 });
 
 await check("a wall that survives the window ends the ladder — there is no rung above a real browser", async () => {

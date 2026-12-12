@@ -210,7 +210,7 @@
     .cta svg { flex: none; }
     .back { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-muted); font-size: 13px; font-weight: 600; text-decoration: none; margin-bottom: 18px; }
     .back:hover { color: var(--ink-text); }
-    /* Only the four upload boxes need the wider column; the brand bar and the hero keep one width
+    /* Only the upload boxes need the wider column; the brand bar and the hero keep one width
        on both views, so the mark does not jump between the tracker and the upload page. */
     .band .inner.wide { max-width: 960px; }
     .slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
@@ -533,7 +533,7 @@
                 : uploads.length ? "Keelix has your files. The job will appear here as soon as it is set up."
                 : "Every job you send us is tracked here, from filing to permission to operate."}</p>
               ${yours ? `<div class="needs-you">${yours} need${yours === 1 ? "s" : ""} something from you</div>` : ""}
-              ${projects.length || uploadCards ? `<div><a class="cta" href="${esc(uploadHref(token))}">${PLUS_ICON} Send a new job</a></div>` : ""}
+              ${projects.length || uploadCards ? `<div><a class="cta" href="${esc(uploadHref(token))}">${PLUS_ICON} Send a new job</a> <span id="creditsLinkSlot"></span></div>` : `<span id="creditsLinkSlot"></span>`}
             </div>
           </div>
           <div class="band band-paper">
@@ -556,11 +556,18 @@
         // (Timers only touched when one is needed: the page's test harnesses run this without them.)
         if (load.again) clearTimeout(load.again);
         load.again = stillReading ? setTimeout(load, 15000) : null;
+        // Account credits: the link shows only once Keelix offers packages.
+        fetch(`/api/public/portal/${encodeURIComponent(token)}/credits`).then((r) => r.ok ? r.json() : null).then((c) => {
+          const slot = document.getElementById("creditsLinkSlot");
+          if (!slot || !c || !((c.packages || []).length || (c.balance && c.balance.hasLedger))) return;
+          const bal = c.balance && c.balance.hasLedger ? ` · ${fmtCredits(c.balance.availableCredits)} credits` : "";
+          slot.innerHTML = `<a class="cta" style="background:transparent;border:1px solid var(--ink-primary);color:var(--ink-primary)" href="${esc(creditsHref(token))}">Account credits${esc(bal)}</a>`;
+        }).catch(() => {});
       } catch {
         showDead(app, res, token);
       }
     }
-    // ---- SEND A NEW JOB (?view=upload). Four labelled boxes, one multipart POST to
+    // ---- SEND A NEW JOB (?view=upload). Five labelled boxes (the last, Other, sorted as email is), one multipart POST to
     // /api/public/portal/<token>/jobs (backend/src/clientPortalUpload.ts), which runs the files
     // through the same per-job pipeline as an emailed job. The form field name of each file IS its
     // box; the server checks the kind (a plan set must be a PDF) and refuses past the per-link cap.
@@ -579,6 +586,8 @@
         hint: "A recent bill showing the homeowner's name, service address and account." },
       { key: "meter_photo", title: "Meter photo", tag: "Recommended", multi: true, kinds: "PDF or photo",
         hint: "A clear, close photo of the electric meter with its number readable." },
+      { key: "other", title: "Other documents", tag: "Optional", multi: true, kinds: "PDF or photo",
+        hint: "Anything else for this job: spec sheets, an HOA letter, site photos. Not sure which box? Put it here and we'll sort it." },
     ];
     const fmtSize = (n) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
     const isPdf = (f) => /\.pdf$/i.test(f.name) || f.type === "application/pdf";
@@ -665,7 +674,7 @@
         }
         const n = SLOTS.filter((s) => picked[s.key].length).length;
         const hasPlan = picked.plan_set.length > 0;
-        app.querySelector("#sendCount").innerHTML = `${n} of 4 boxes filled<span class="muted">${hasPlan ? "Ready to send. You can add the rest later by sending them again." : "Add the plan set to send the job."}</span>`;
+        app.querySelector("#sendCount").innerHTML = `${n} of ${SLOTS.length} boxes filled<span class="muted">${hasPlan ? "Ready to send. You can add the rest later by sending them again." : "Add the plan set to send the job."}</span>`;
         sendBtn.disabled = !hasPlan;
       };
       const add = (slot, list) => {
@@ -782,9 +791,107 @@
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
 
+    // ---- ACCOUNT CREDITS (?view=credits; backend/src/accountCredits.ts, stripeCredits.ts). Packages the
+    // company can buy, its balance and history. Buying opens Stripe's own page: no card or bank number
+    // is typed here. With payments off the page is a preview and nothing is charged.
+    const creditsHref = (token) => `/portal?token=${encodeURIComponent(token)}&view=credits`;
+    const fmtCredits = (n) => (Number(n) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 });
+    const fmtUsd = (n) => `$${(Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    async function renderCredits(app, token) {
+      let d;
+      try {
+        const res = await fetch(`/api/public/portal/${encodeURIComponent(token)}/credits`);
+        if (!res.ok) throw new Error("not found");
+        d = await res.json();
+      } catch {
+        app.innerHTML = deadHtml("Link not valid", "This link isn't valid.", "It may have been copied only in part, or replaced by a newer link. Ask your Keelix contact for a new one.", false);
+        return;
+      }
+      document.title = "Account credits · Keelix Automation";
+      document.getElementById("kicker").textContent = "Account credits";
+      const params = new URLSearchParams(location.search);
+      const back = params.get("credits");
+      const pkgs = d.packages || [];
+      const b = d.balance || {};
+      let picked = pkgs.length ? pkgs[Math.min(2, pkgs.length - 1)].key : "";
+      const prices = d.prices || {};
+      const services = [
+        ["NEM application only", prices.nemUsd],
+        ["One permit", prices.permitUsd],
+        ["Permit + NEM", prices.permitUsd != null && prices.nemUsd != null ? Math.min(prices.permitUsd + prices.nemUsd, prices.capUsd ?? Infinity) : null],
+        ["Split permits (building + electrical)", prices.permitUsd != null ? Math.min(prices.permitUsd * 2, prices.capUsd ?? Infinity) : null],
+        ["Split permits + NEM", prices.permitUsd != null && prices.nemUsd != null ? Math.min(prices.permitUsd * 2 + prices.nemUsd, prices.capUsd ?? Infinity) : null],
+      ].filter(([, c]) => c != null && Number.isFinite(c));
+      const paint = () => {
+        const sel = pkgs.find((p) => p.key === picked);
+        const rate = sel && sel.totalCredits ? sel.priceUsd / sel.totalCredits : 1;
+        app.innerHTML = `
+          <div class="band band-ink">
+            <div class="inner">
+              <a class="back" href="${esc(trackerHref(token))}">&larr; ${esc(d.companyName || "Your projects")}</a>
+              <p class="eyebrow">A little more for your next project</p>
+              <h1>Add credits. Keep projects moving.</h1>
+              <p class="lede">${b.owedCredits > 0
+                ? `Your account owes ${esc(fmtCredits(b.owedCredits))} credits after a disputed payment. New filings wait until it is settled: contact your Keelix contact.`
+                : `Credit balance: <strong>${esc(fmtCredits(b.availableCredits))}</strong> credits${b.bonusCredits ? ` (${esc(fmtCredits(b.bonusCredits))} bonus${b.nextBonusExpiry ? `, used first, good until ${esc(when(b.nextBonusExpiry))}` : ""})` : ""}. Credits pay our filing fees automatically before each job is filed.`}</p>
+            </div>
+          </div>
+          <div class="band band-paper">
+            <div class="inner wide">
+              ${back === "success" ? `<div class="card" style="padding:14px 18px"><strong>Thank you.</strong> Card payments add credits within a minute; bank payments add them once the bank confirms, usually 2 to 4 business days. Reload to see your balance.</div>` : ""}
+              ${back === "cancelled" ? `<div class="card" style="padding:14px 18px">Payment cancelled. Nothing was charged.</div>` : ""}
+              ${!d.paymentsEnabled ? `<div class="card" style="padding:12px 18px;color:var(--muted)">Purchase preview. Online payment is not switched on yet, so no card will be charged. To buy now, ask your Keelix contact for an invoice.</div>` : ""}
+              ${pkgs.length ? `<p class="eyebrow">Packages</p><h2>Choose a package for your workload.</h2>
+              <div class="slots">${pkgs.map((p) => `
+                <label class="slot${p.key === picked ? " filled" : ""}" style="cursor:pointer">
+                  <div class="slot-head"><div class="slot-title">${esc(p.name)}</div>
+                    <input type="radio" name="pkg" value="${esc(p.key)}" ${p.key === picked ? "checked" : ""} style="margin-left:auto"></div>
+                  <div style="font-size:26px;font-weight:800">${esc(fmtUsd(p.priceUsd))}</div>
+                  <div><strong>${esc(fmtCredits(p.totalCredits))}</strong> <span class="muted">credits</span></div>
+                  <span class="slot-tag${p.bonusCredits ? " req" : ""}" style="margin-left:0;align-self:flex-start">${p.bonusCredits ? `+${esc(fmtCredits(p.bonusCredits))} bonus credits · ${esc(Math.round(p.bonusCredits / p.priceUsd * 1000) / 10)}% extra` : "Flexible start · no bonus"}</span>
+                </label>`).join("")}</div>
+              ${sel ? `<div class="card" style="padding:16px 18px;margin-top:18px">
+                <p class="eyebrow" style="margin-bottom:6px">Your selection</p>
+                <h3 style="margin:0 0 8px">${esc(sel.name)}</h3>
+                <div class="muted">Purchase amount ${esc(fmtUsd(sel.priceUsd))} · base credits ${esc(fmtCredits(sel.priceUsd))} · bonus +${esc(fmtCredits(sel.bonusCredits))} · <strong>total ${esc(fmtCredits(sel.totalCredits))} credits</strong></div>
+                <div style="margin-top:12px"><button class="btn" id="buyBtn" ${d.paymentsEnabled ? "" : "disabled"}>${d.paymentsEnabled ? "Continue to payment" : "Payments not switched on yet"}</button></div>
+                <p class="muted" style="font-size:12.5px;margin:10px 0 0">You pay on Stripe's secure page, by bank transfer (ACH) or card. Keelix never sees your card or bank number. Paid credits do not expire and unused paid credits can be refunded; bonus credits are used first${sel.bonusCredits ? " and expire" : ""}.</p>
+                <p class="muted" id="buyErr" style="font-size:13px;margin:8px 0 0;color:var(--danger)"></p>
+              </div>` : ""}
+              ${services.length ? `<div class="card" style="padding:16px 18px">
+                <h3 style="margin:0 0 4px">What your credits cover</h3>
+                <p class="muted" style="margin:0 0 10px;font-size:13px">1 credit = $1 toward Keelix service fees. Agency and utility fees are separate.</p>
+                <table style="width:100%;border-collapse:collapse;font-size:14px">
+                  <tr class="muted"><td>Service</td><td>Credits</td><td>Effective cost${sel ? ` with ${esc(sel.name)}` : ""}</td></tr>
+                  ${services.map(([n, c]) => `<tr style="border-top:1px solid var(--line)"><td style="padding:6px 0">${esc(n)}</td><td>${esc(fmtCredits(c))}</td><td>${esc(fmtUsd(c * rate))}</td></tr>`).join("")}
+                </table></div>` : ""}` : `<div class="card empty-state"><h3>No packages offered yet</h3><p>Ask your Keelix contact about prepaid credits.</p></div>`}
+              ${(d.activity || []).length ? `<div class="card" style="padding:16px 18px"><h3 style="margin:0 0 8px">Transaction history</h3>
+                ${(d.activity || []).map((a) => `<div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);padding:6px 0;font-size:14px"><span>${esc(when(a.at))} · ${esc(a.description)}</span><strong>${a.credits > 0 ? "+" : ""}${esc(fmtCredits(a.credits))}</strong></div>`).join("")}</div>` : ""}
+              <footer>Credits pay Keelix's own service fees only. Permit, portal and utility fees are paid to the agency as before.</footer>
+            </div>
+          </div>`;
+        app.querySelectorAll('input[name="pkg"]').forEach((r) => r.addEventListener("change", () => { picked = r.value; paint(); }));
+        document.getElementById("buyBtn")?.addEventListener("click", async (e) => {
+          const btn = e.currentTarget;
+          btn.disabled = true;
+          try {
+            const res = await fetch(`/api/public/portal/${encodeURIComponent(token)}/credits/checkout`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ packageKey: picked }) });
+            const out = await res.json().catch(() => ({}));
+            if (!res.ok || !out.url) throw new Error(out.error || "The payment page could not be opened. Nothing was charged.");
+            location.href = out.url;
+          } catch (err) {
+            document.getElementById("buyErr").textContent = err.message;
+            btn.disabled = false;
+          }
+        });
+      };
+      paint();
+    }
+
     {
       const params = new URLSearchParams(location.search);
       if (params.get("view") === "upload") renderUpload(document.getElementById("app"), params.get("token") || "");
+      else if (params.get("view") === "credits") renderCredits(document.getElementById("app"), params.get("token") || "");
       else load();
     }
   </script>

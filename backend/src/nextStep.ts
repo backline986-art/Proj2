@@ -24,7 +24,7 @@
 //   3  portal_paused           a live browser is waiting on a human at MFA/CAPTCHA
 //   4  automation_running      a staging/autopilot job is in flight — wait for it
 //   4b track_held              every track still to file is on a person's "do not stage again" hold
-//                              (track_holds, v104): who held it and why, never "stage it again"
+//                              (track_holds, v107): who held it and why, never "stage it again"
 //   5  staging_failed          a track's newest staging run failed; nothing staged for it
 //   6  qc_not_run / qc_failed / qc_review_pending   QC work (QC items only — S6)
 //   7  gate_blocked            submit-gate / reviewer blockers (detail tier only)
@@ -275,6 +275,9 @@ export interface TrackFacts {
    *  portal_runs.submit_capture_candidates of the staged run) — offered for one-click
    *  confirmation, never treated as a filing. Absent when there are none. */
   recordCandidates?: Array<{ recordNumber: string; recordLink: string; source: "completion_page" | "account_list" }>;
+  /** #282: the run the candidates were held on — the staged run, or the track's newest run when it
+   *  paused short of review or failed at a step and left its window open for a person. */
+  candidateRunId?: string;
   /** #28: the track's application is made on a two-stage agency and its plans are NOT uploaded in the
    *  second system yet (track_second_stages, no upload mark). The track is not filed and is never
    *  "to stage". inviteAt: when the filings inbox matched the agency's plan-upload invite, else null. */
@@ -477,7 +480,7 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
   } catch { secondStageRows = []; }
   const secondStages = groupBy(secondStageRows, (r) => s(r.project_id));
 
-  // A person's "do not stage again" holds (v104) — one query; each track's hold chosen by the same
+  // A person's "do not stage again" holds (v107) — one query; each track's hold chosen by the same
   // selection the staging doors use (pickTrackHold). (An older schema has no such table: none held.)
   let holdRows: Row[] = [];
   try {
@@ -491,6 +494,7 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
   }
 
   const stagedRunIds: string[] = [];
+  const candidateRunIds: string[] = [];
   for (const project of projects) {
     const pid = project.id;
     const tracksRequired = requiredTracks(project);
@@ -502,6 +506,10 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
       const filedRow = projectFiled.find((r) => family.includes(s(r.permit_type)));
       const staged = familyRuns.find((r) => r.status === "awaiting_human_submit") ?? null;
       if (staged) stagedRunIds.push(staged.id);
+      // #282 — A PERSON'S SUBMIT IS HELD WHATEVER THE RUN'S STOP REASON: with no staged run, the newest
+      // run that paused or failed (its window left open) may hold unsure numbers read after it.
+      const candidateRun = staged ?? (familyRuns[0] && (familyRuns[0].status === "paused_for_human" || familyRuns[0].status === "failed") ? familyRuns[0] : null);
+      if (candidateRun && candidateRun !== staged) candidateRunIds.push(candidateRun.id);
       const kind = track === "nem" ? "nem" : "permit";
       // A numbered tracking target is evidence of a filing: its own tag, or (like isTrackDone's
       // pool) an untagged target of this kind that no required track claims.
@@ -523,6 +531,7 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
         // An application made by hand on a two-stage agency (#28) is on the portal with no run of ours.
         onPortal: familyRuns.some((r) => ON_PORTAL.has(r.status)) || Boolean(second),
         stagedRun: staged,
+        ...(candidateRun ? { candidateRunId: candidateRun.id } : {}),
         gapFillMissing: [],
         // THIS track's filing reads ready-for-issue — not "some permit filing does". Matched by kind
         // alone, one permit's fee made every permit track "approved", and the banner told the
@@ -612,6 +621,20 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
           ...(confirmations.get(facts.projectId) ?? []).map((r) => ({ kind: "confirmed" as const, by: s(parseJson<Row>(s(r.details) || "{}", {}).confirmedBy), at: s(r.created_at) })),
         ], null);
         if (view) t.signatureState = view.state;
+      }
+    }
+  }
+  // #282 — the unsure numbers held on a track's newest run that paused or failed with its window left
+  // open (no staged run): only the candidates column is read, never result_json.
+  if (candidateRunIds.length) {
+    const cph = candidateRunIds.map(() => "?").join(",");
+    const held = new Map(db.query<Row>(`SELECT id, submit_capture_candidates FROM portal_runs WHERE id IN (${cph})`, candidateRunIds)
+      .map((r) => [s(r.id), recordCandidatesOf(r.submit_capture_candidates)] as const));
+    for (const facts of out.values()) {
+      for (const t of facts.tracks) {
+        if (t.stagedRun || !t.candidateRunId) continue;
+        const list = held.get(t.candidateRunId) ?? [];
+        if (list.length) t.recordCandidates = list;
       }
     }
   }
@@ -749,7 +772,7 @@ export function decideNextStep(facts: NextStepFacts): NextStep {
   // A track that rides in the permit application (#664) is unfinished only THROUGH the permit: it is
   // never staged, held or failed on its own.
   const unfinished = facts.tracks.filter((t) => !t.filed && !t.done && !t.followsPermit);
-  // A PERSON'S HOLD (v104): a held track is still unfinished (never "all filed"), but it is never one
+  // A PERSON'S HOLD (v107): a held track is still unfinished (never "all filed"), but it is never one
   // to stage, re-stage or approve — every staging rule below reads `stageable`, never the held ones.
   const heldTracks = unfinished.filter((t) => t.held);
   const stageable = unfinished.filter((t) => !t.held);
@@ -762,8 +785,8 @@ export function decideNextStep(facts: NextStepFacts): NextStep {
   const hasStagedDraft = !facts.archived && (stageable.some((t) => t.stagedRun) || facts.status === "awaiting_human_resubmit");
   // WHAT A PERSON MAY CONFIRM WITH ONE CLICK (#400), whatever the answer's key: numbers read after
   // their submit that were not sure enough to write. Carried on every answer of an unarchived job.
-  const recordCandidates: SubmitCaptureCandidate[] = facts.archived ? [] : unfinished.flatMap((t) => (t.stagedRun && t.recordCandidates?.length
-    ? t.recordCandidates.map((c) => ({ runId: t.stagedRun!.id, track: t.track, ...c }))
+  const recordCandidates: SubmitCaptureCandidate[] = facts.archived ? [] : unfinished.flatMap((t) => (t.candidateRunId && t.recordCandidates?.length
+    ? t.recordCandidates.map((c) => ({ runId: t.candidateRunId!, track: t.track, ...c }))
     : []));
   // Set once evaluation passes rule 7 (the submit gate). An answer produced after it, on a list
   // tier that never ran the gate, with something still to file, is one rule 7 could have pre-empted.
@@ -864,7 +887,7 @@ export function decideNextStep(facts: NextStepFacts): NextStep {
       step ? [why(`${step.label} (${startedAtLabel(step.since)})`)] : [], null, facts.jobInFlight.since);
   }
 
-  // 4b. EVERY TRACK STILL TO FILE IS ON A PERSON'S HOLD ("do not stage again", v104): nothing below is
+  // 4b. EVERY TRACK STILL TO FILE IS ON A PERSON'S HOLD ("do not stage again", v107): nothing below is
   //     automation's or a Stage's to do. Said with who held it and why; never "stage it again".
   if (heldTracks.length && !stageable.length) {
     const first = heldTracks[0];

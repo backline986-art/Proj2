@@ -803,14 +803,16 @@ await check("deleting the project a page was verified on deletes its candidates 
 });
 
 // ── PRIOR PROGRESS ───────────────────────────────────────────────────────────────────────────────
-await check("prior progress: a portal run on the same side that recorded a number or was submitted refuses; the other side does not", () => {
+await check("prior progress (#682: only a filing): a portal run on the same side that recorded a number or was submitted refuses; the other side does not; a staged draft awaiting a person's submit does not", () => {
   const P = fx.newProject();
   const url = `${ORIGIN}/permits/sfjsp`;
   db.run("INSERT INTO portal_runs (id, project_id, run_type, status, started_at, permit_type, confirmation_number) VALUES (?, ?, 'stage', 'failed', '2026-10-15', 'nem', 'NEM-1234')", [`r1-${P}`, P]);
   assert.equal(IP.infoPagePriorProgress(db, P, url, "ahj"), false);
   assert.equal(IP.infoPagePriorProgress(db, P, url, "utility"), true);
   db.run("INSERT INTO portal_runs (id, project_id, run_type, status, started_at, permit_type) VALUES (?, ?, 'stage', 'awaiting_human_submit', '2026-10-15', 'permit')", [`r2-${P}`, P]);
-  assert.equal(IP.infoPagePriorProgress(db, P, url, "ahj"), true);
+  assert.equal(IP.infoPagePriorProgress(db, P, url, "ahj"), false, "#682: a staged draft is not a filing");
+  db.run("INSERT INTO portal_runs (id, project_id, run_type, status, started_at, permit_type) VALUES (?, ?, 'stage', 'submitted', '2026-10-15', 'permit')", [`r3-${P}`, P]);
+  assert.equal(IP.infoPagePriorProgress(db, P, url, "ahj"), true, "a submitted run is a filing");
 });
 await check("prior progress (round 2, P5): a tracking number of this project refuses WHATEVER its portal URL — another host, a blank one or this one; unknown refuses", () => {
   const url = `${ORIGIN}/permits/sfjsp?interviewID=Home`;
@@ -1069,7 +1071,7 @@ await check("THE DISCRIMINATOR FLOW (positive control): capture → a person ver
   assert.deepEqual(handedOf(handed as LearnInput), { passes: IP.liveInfoPagePasses(db).length, priorProgress: false });
   assert.ok((handed as LearnInput).infoPagePasses!.some((e) => e.id === passId));
 });
-await check("B1a / P1 / 'twice': a learn PASSED the verified page, filled fields and failed mid-wizard → the next learn of that project is handed priorProgress TRUE (at most once per project)", async () => {
+await check("B1a / P1 / 'twice' (#682): a learn PASSED the verified page, filled fields and failed mid-wizard → the next learn of that project is handed priorProgress FALSE (nothing was filed: an unfinished run never locks the job out)", async () => {
   const { P, passId } = await verifiedPage("B1a Page");
   scripted = [(input) => { input.onInfoPagePassed?.({ passId, where: sfjsp }); return passedResult({ infoPagePassed: [{ passId, where: sfjsp }] }); }];
   await runLearn(P);
@@ -1077,13 +1079,12 @@ await check("B1a / P1 / 'twice': a learn PASSED the verified page, filled fields
   assert.equal(fx.audits("portal.info_page_passed").filter((a) => a.project_id === P).length, 1, "the use is on record ONCE (the callback; settle wrote no duplicate)");
   assert.equal(JSON.parse(fx.audits("portal.info_page_passed").filter((a) => a.project_id === P)[0].details).scope, "ahj");
   await runLearn(P);
-  assert.equal(handedOf(handed as LearnInput).priorProgress, true, "the SAME project's next learn is refused");
-  const why = IP.infoPagePriorProgressReasons(db, P, "ahj", [sfjsp]);
-  assert.ok(why.learn.some((w) => /passed a verified information page/.test(w)), JSON.stringify(why));
-  assert.ok(why.learn.some((w) => /may have entered data/.test(w)), JSON.stringify(why));
+  assert.equal(handedOf(handed as LearnInput).priorProgress, false, "the SAME project's next learn passes again (#682)");
+  assert.ok((handed as LearnInput).infoPagePasses!.some((e) => e.id === passId), "…and is handed the verified page");
+  assert.deepEqual(IP.infoPagePriorProgressReasons(db, P, "ahj", [sfjsp]), { hard: [], learn: [] });
   assert.equal(IP.infoPagePriorProgress(db, P, sfjsp, "utility"), false, "the other side is untouched");
 });
-await check("B1b / P2: a learn PASSED the page and REACHED REVIEW (the real outcome path) → the next learn is handed priorProgress TRUE", async () => {
+await check("B1b / P2 (#682): a learn PASSED the page and REACHED REVIEW (the real outcome path), nothing filed → the next learn is handed priorProgress FALSE", async () => {
   const { P, passId } = await verifiedPage("B1b Page");
   scripted = [(input) => { input.onInfoPagePassed?.({ passId, where: sfjsp }); return passedResult({
     ok: true, reachedReview: true, filledSomething: true, stopReason: undefined, message: "Human review required. Auto-learn reached the review screen after 4 page(s).",
@@ -1092,15 +1093,15 @@ await check("B1b / P2: a learn PASSED the page and REACHED REVIEW (the real outc
   await runLearn(P);
   const outcomes = db.query<{ action: string }>("SELECT action FROM audit_logs WHERE project_id = ? AND action LIKE 'portal.auto_learn%'", [P]).map((r) => r.action);
   await runLearn(P);
-  assert.equal(handedOf(handed as LearnInput).priorProgress, true, JSON.stringify(outcomes));
+  assert.equal(handedOf(handed as LearnInput).priorProgress, false, JSON.stringify(outcomes));
 });
-await check("a learn that never passed a page but did NOT end clean (it entered data, then failed) is progress too", async () => {
+await check("#682: a learn that never passed a page and did NOT end clean (it entered data, then failed) does not lock the next learn out", async () => {
   const { P } = await verifiedPage("Unclean Page");
   scripted = [() => passedResult()];
   await runLearn(P);
   assert.equal(handedOf(handedAll[0]).priorProgress, false);
   await runLearn(P);
-  assert.equal(handedOf(handed as LearnInput).priorProgress, true);
+  assert.equal(handedOf(handed as LearnInput).priorProgress, false);
 });
 await check("P3 / B2 — THE HEADED RETRY IS ASKED AFRESH: attempt 1 passed the page (reported through the callback) and hit a bot wall → attempt 2 is handed NO pass and priorProgress TRUE, and attempt 1's use is on record", async () => {
   const { P, passId } = await verifiedPage("B2 Page");
@@ -1127,14 +1128,14 @@ await check("P3 / B2 — the same when attempt 1's use reaches the backend only 
   assert.deepEqual(handedOf(handedAll[1]), { passes: 0, priorProgress: true });
   assert.equal(fx.audits("portal.info_page_passed").filter((a) => a.project_id === P && JSON.parse(a.details).passId === passId).length, 1);
 });
-await check("P3 — a bot-blocked attempt 1 that passed NOTHING still leaves attempt 2 refused (fail closed: it did not end held, untouched, at an information page)", async () => {
+await check("P3 (#682) — a bot-blocked attempt 1 that passed NOTHING leaves attempt 2 free to pass (only a filing, or an admission in THIS learn, refuses)", async () => {
   const { P } = await verifiedPage("B2 Nothing Page");
   scripted = [() => passedResult({ message: "403 Forbidden — access denied", pageCount: 0, steps: [] }), () => passedResult({ message: "headed: still nothing", pageCount: 0 })];
   await runLearn(P);
   assert.equal(handedAll.length, 2);
   assert.equal(handedOf(handedAll[0]).priorProgress, false);
-  assert.equal(handedOf(handedAll[1]).priorProgress, true);
-  assert.ok(handedOf(handedAll[1]).passes > 0, "the pass is still handed (only prior progress refuses)");
+  assert.equal(handedOf(handedAll[1]).priorProgress, false);
+  assert.ok(handedOf(handedAll[1]).passes > 0, "the pass is still handed");
 });
 await check("a learn that THROWS after the pass was used: the use is on record, the pass is WITHDRAWN as an after-click incident (the page after it was never judged)", async () => {
   const { P, passId } = await verifiedPage("Throw Page");
@@ -1145,42 +1146,70 @@ await check("a learn that THROWS after the pass was used: the use is on record, 
   const inc = fx.audits("portal.info_page_pass_incident").filter((a) => JSON.parse(a.details).passId === passId);
   assert.equal(inc.length, 1);
   assert.equal(JSON.parse(inc[0].details).phase, "after");
-  assert.equal(IP.infoPagePriorProgress(db, P, sfjsp, "ahj"), true);
+  assert.equal(IP.infoPagePriorProgress(db, P, sfjsp, "ahj"), false, "#682: the withdrawal holds the page for everyone; the project itself filed nothing");
 });
-await check("P4: a stage run INTERRUPTED (recoverInterruptedPortalRuns: 'the portal may already hold a draft or a filing') refuses on its side", async () => {
+await check("P4 (#682): a stage run INTERRUPTED (recoverInterruptedPortalRuns) filed nothing on record, so it no longer locks the job out", async () => {
   const { recoverInterruptedPortalRuns } = await import("../src/repository");
   const P = fx.newProject();
   db.run("INSERT INTO portal_runs (id, project_id, run_type, status, started_at, permit_type, runner) VALUES (?, ?, 'prepare_submit', 'running', '2026-10-15', 'structural', 'gone-runner')", [`ri-${P}`, P]);
   assert.equal(IP.infoPagePriorProgress(db, P, sfjsp, "ahj"), false, "a RUNNING row is this stage's own: not progress");
   recoverInterruptedPortalRuns(db, { projectId: P, isAlive: () => false });
   assert.equal(String(db.get<{ status: string }>("SELECT status FROM portal_runs WHERE id = ?", [`ri-${P}`])!.status), "interrupted");
-  assert.equal(IP.infoPagePriorProgress(db, P, sfjsp, "ahj"), true);
+  assert.equal(IP.infoPagePriorProgress(db, P, sfjsp, "ahj"), false);
   assert.equal(IP.infoPagePriorProgress(db, P, sfjsp, "utility"), false);
 });
-await check("P6: a submission and a portal run PAUSED FOR A PERSON refuse on their side; a FAILED stage (a held self-seed) does not", async () => {
+await check("#682 IN FLIGHT: a staging run left 'running' by a DEAD process does not lock a learn out (the learn door recovers it, the admission reserves); a LIVE one of the same project refuses; the staging's OWN self-seed learn (its run id) reserves beside its own live row", async () => {
+  const os = await import("node:os");
+  const live = `${os.hostname()}|${process.ppid}|live`; // the parent process: alive
+  const dead = `${os.hostname()}|999999|dead`;         // no such process
+  const runRow = (id: string, P: string, runner: string) => db.run("INSERT INTO portal_runs (id, project_id, run_type, status, started_at, permit_type, runner) VALUES (?, ?, 'prepare_submit', 'running', ?, 'structural', ?)", [id, P, new Date().toISOString(), runner]);
+  const reserving = (passId: string, out: { why?: ReadonlyArray<string> }) => { scripted = [async (input) => { out.why = await input.reserveInfoPagePass!({ passId, where: sfjsp }); return passedResult(); }]; };
+  const { P, passId } = await verifiedPage("In Flight Page");
+  runRow(`dead-${P}`, P, dead);
+  const a: { why?: ReadonlyArray<string> } = {};
+  reserving(passId, a);
+  await runLearn(P);
+  assert.deepEqual(a.why, [], `a dead staging run must not refuse: ${JSON.stringify(a.why)}`);
+  assert.equal(String(db.get<{ status: string }>("SELECT status FROM portal_runs WHERE id = ?", [`dead-${P}`])!.status), "interrupted", "the learn door recovered it");
+  runRow(`live-${P}`, P, live);
+  const b: { why?: ReadonlyArray<string> } = {};
+  reserving(passId, b);
+  await runLearn(P);
+  assert.deepEqual(b.why, [IP.INFO_PAGE_CONCURRENT_RUN_REFUSAL], JSON.stringify(b.why));
+  const c: { why?: ReadonlyArray<string> } = {};
+  reserving(passId, c);
+  handed = null; handedAll = [];
+  await autoLearn.autoLearnPortal(db, P, { scope: "ahj", portalUrl: `${ORIGIN}/permits/sfjsp?interviewID=Home`, createdBy: "auto-seed (staging)", permitType: "structural", runId: `live-${P}` });
+  assert.deepEqual(c.why, [], `the staging's own self-seed learn reserves: ${JSON.stringify(c.why)}`);
+  db.run("UPDATE portal_runs SET status = 'failed' WHERE id = ?", [`live-${P}`]);
+});
+await check("P6 (#682): a submission and a portal run PAUSED FOR A PERSON, a failed stage and a status not known here do not lock the job out; a SUBMITTED submission on the side does", async () => {
   const P = fx.newProject();
   db.run("INSERT INTO portal_runs (id, project_id, run_type, status, started_at, permit_type) VALUES (?, ?, 'prepare_submit', 'failed', '2026-10-15', 'structural')", [`rf-${P}`, P]);
   db.run("INSERT INTO submissions (id, project_id, submission_type, permit_type, status, created_at) VALUES (?, ?, 'portal', 'structural', 'failed', '2026-10-15')", [`sf-${P}`, P]);
   assert.equal(IP.infoPagePriorProgress(db, P, sfjsp, "ahj"), false, "a failed stage is not progress (the capture's stage fails)");
   db.run("INSERT INTO submissions (id, project_id, submission_type, permit_type, status, created_at) VALUES (?, ?, 'portal', 'structural', 'paused_for_human', '2026-10-15')", [`sp-${P}`, P]);
-  assert.equal(IP.infoPagePriorProgress(db, P, sfjsp, "ahj"), true, "submission paused_for_human");
+  assert.equal(IP.infoPagePriorProgress(db, P, sfjsp, "ahj"), false, "submission paused_for_human");
   const Q = fx.newProject();
   db.run("INSERT INTO portal_runs (id, project_id, run_type, status, started_at, permit_type) VALUES (?, ?, 'prepare_submit', 'paused_for_human', '2026-10-15', 'structural')", [`rp-${Q}`, Q]);
-  assert.equal(IP.infoPagePriorProgress(db, Q, sfjsp, "ahj"), true, "portal run paused_for_human");
+  assert.equal(IP.infoPagePriorProgress(db, Q, sfjsp, "ahj"), false, "portal run paused_for_human");
   const R = fx.newProject();
   db.run("INSERT INTO portal_runs (id, project_id, run_type, status, started_at, permit_type) VALUES (?, ?, 'prepare_submit', 'some_future_status', '2026-10-15', 'structural')", [`ru-${R}`, R]);
-  assert.equal(IP.infoPagePriorProgress(db, R, sfjsp, "ahj"), true, "a status not known here refuses");
+  assert.equal(IP.infoPagePriorProgress(db, R, sfjsp, "ahj"), false, "a status not known here is not a filing");
+  db.run("INSERT INTO submissions (id, project_id, submission_type, permit_type, status, created_at, submitted_at) VALUES (?, ?, 'portal', 'structural', 'submitted', '2026-10-15', '2026-10-15')", [`ss-${R}`, R]);
+  assert.equal(IP.infoPagePriorProgress(db, R, sfjsp, "ahj"), true, "a submitted submission is a filing");
+  assert.equal(IP.infoPagePriorProgress(db, R, sfjsp, "utility"), false, "on its own side only");
 });
-await check("an interrupted staging JOB of this project refuses (side unknown: both sides)", async () => {
+await check("#682: an interrupted staging JOB of this project filed nothing on record and no longer locks either side out", async () => {
   const P = fx.newProject();
   db.run("INSERT INTO job_queue (id, job_type, payload, status, project_id, created_at, error) VALUES (?, 'prepare_submission', '{}', 'failed', ?, '2026-10-15', ?)",
     [`jq-${P}`, P, "portal run was interrupted — not auto-rerun (staging is not idempotent portal-side); a human must check the portal and re-stage"]);
-  assert.equal(IP.infoPagePriorProgress(db, P, sfjsp, "ahj"), true);
-  assert.equal(IP.infoPagePriorProgress(db, P, sfjsp, "utility"), true);
+  assert.equal(IP.infoPagePriorProgress(db, P, sfjsp, "ahj"), false);
+  assert.equal(IP.infoPagePriorProgress(db, P, sfjsp, "utility"), false);
 });
 
 // ── ALLOW ONCE MORE (round 2) ─────────────────────────────────────────────────────────────────────
-await check("ALLOW ONCE MORE: after a use the card shows it (canAllow); a named person's allowance lets the NEXT learn pass once; after that use it stops again", async () => {
+await check("ALLOW ONCE MORE (#682: inert): after a use the card shows it, but nothing stands in the way (canAllow false, the allowance is refused, nothing written); the next learns pass again with no allowance", async () => {
   const { P, passId } = await verifiedPage("Allow Page");
   const use = () => { scripted = [(input) => { input.onInfoPagePassed?.({ passId, where: sfjsp }); return passedResult({ infoPagePassed: [{ passId, where: sfjsp }] }); }]; };
   use();
@@ -1189,45 +1218,42 @@ await check("ALLOW ONCE MORE: after a use the card shows it (canAllow); a named 
   assert.equal(st.length, 1);
   assert.equal(st[0].scope, "ahj");
   assert.equal(st[0].passed.length, 1);
-  assert.equal(st[0].canAllow, true, JSON.stringify(st[0]));
-  IP.allowInfoPagePassOnceMore(db, P, "ahj", { by: "Pat Allower", userId: "" });
-  assert.deepEqual(IP.infoPagePriorProgressReasons(db, P, "ahj", [sfjsp]), { hard: [], learn: [] });
-  assert.equal(IP.listInfoPageProjectState(db, P).length, 0, "nothing since the allowance");
+  assert.equal(st[0].canAllow, false, JSON.stringify(st[0]));
+  assert.deepEqual([st[0].hard, st[0].learn], [[], []], JSON.stringify(st[0]));
+  expect409(() => IP.allowInfoPagePassOnceMore(db, P, "ahj", { by: "Pat Allower", userId: "" }), /Nothing stands in the way/);
   use();
   await runLearn(P);
-  assert.equal(handedOf(handedAll[0]).priorProgress, false, "allowed once more");
+  assert.equal(handedOf(handedAll[0]).priorProgress, false, "the next learn passes");
   await runLearn(P);
-  assert.equal(handedOf(handed as LearnInput).priorProgress, true, "…and only once");
-  const a = fx.audits("portal.info_page_pass_allowed_again").filter((x) => x.project_id === P);
-  assert.equal(a.length, 1);
-  assert.equal(a[0].actor_name, "Pat Allower");
+  assert.equal(handedOf(handed as LearnInput).priorProgress, false, "…and the one after");
+  assert.equal(fx.audits("portal.info_page_pass_allowed_again").filter((x) => x.project_id === P).length, 0);
 });
-await check("ALLOW ONCE MORE is refused (409, nothing written) with a HARD reason (a paused submission), with nothing to allow, or a bad side (400)", async () => {
+await check("ALLOW ONCE MORE is refused (409, nothing written) with a HARD reason (a filed track), with nothing to allow, or a bad side (400)", async () => {
   const { P, passId } = await verifiedPage("Allow Hard Page");
   scripted = [(input) => { input.onInfoPagePassed?.({ passId, where: sfjsp }); return passedResult({ infoPagePassed: [{ passId, where: sfjsp }] }); }];
   await runLearn(P);
-  db.run("INSERT INTO submissions (id, project_id, submission_type, permit_type, status, created_at) VALUES (?, ?, 'portal', 'structural', 'paused_for_human', '2026-10-15')", [`sh-${P}`, P]);
+  db.run("INSERT INTO submissions (id, project_id, submission_type, permit_type, status, created_at, submitted_at) VALUES (?, ?, 'portal', 'structural', 'submitted', '2026-10-15', '2026-10-15')", [`sh-${P}`, P]);
   assert.equal(IP.listInfoPageProjectState(db, P)[0].canAllow, false);
   expect409(() => IP.allowInfoPagePassOnceMore(db, P, "ahj", { by: "Pat Allower", userId: "" }), /cannot be allowed again here/);
   expect409(() => IP.allowInfoPagePassOnceMore(db, fx.newProject(), "ahj", { by: "Pat Allower", userId: "" }), /No verified information page was passed or held/);
   assert.throws(() => IP.allowInfoPagePassOnceMore(db, P, "nem", { by: "Pat Allower", userId: "" }), (e: { status?: number }) => e.status === 400);
   assert.equal(fx.audits("portal.info_page_pass_allowed_again").filter((x) => x.project_id === P).length, 0);
 });
-await check("HELD AT A VERIFIED PAGE by prior progress: the learn reports it, the backend records it, and the card offers the allowance", async () => {
+await check("HELD AT A VERIFIED PAGE because the track is FILED (#682): the learn is handed priorProgress TRUE, reports the hold, the backend records it, and the card offers no allowance", async () => {
   const { P, passId } = await verifiedPage("Held Verified Page");
-  scripted = [() => passedResult()];
-  await runLearn(P);
-  scripted = [() => passedResult({ stopReason: "backstop_abort", message: "HELD AT A VERIFIED INFORMATION PAGE: …", infoPageHeldVerified: [{ passId, where: sfjsp, why: ["this project already made progress on this portal"] }] })];
+  db.run("INSERT INTO submissions (id, project_id, submission_type, permit_type, status, created_at, submitted_at) VALUES (?, ?, 'portal', 'structural', 'submitted', '2026-10-15', '2026-10-15')", [`hv-${P}`, P]);
+  scripted = [() => passedResult({ stopReason: "backstop_abort", message: "HELD AT A VERIFIED INFORMATION PAGE: …", infoPageHeldVerified: [{ passId, where: sfjsp, why: ["this project's track on this portal is already filed"] }] })];
   const r = await runLearn(P);
   assert.equal(handedOf(handed as LearnInput).priorProgress, true);
-  assert.match(String(r.message), /allow it once more/);
+  assert.match(String(r.message), /already filed/);
   const st = IP.listInfoPageProjectState(db, P);
   assert.equal(st.length, 1);
   assert.equal(st[0].held.length, 1);
   assert.equal(st[0].passed.length, 0);
-  assert.equal(st[0].canAllow, true);
+  assert.equal(st[0].canAllow, false);
+  assert.ok(st[0].hard.some((h) => /already filed/.test(h)), JSON.stringify(st[0].hard));
 });
-await check("#365 + #366, THE LIVE PORTLAND SHAPE end to end: NEM filed first + an earlier learn → the card is still recorded → verified → the next learn is held at the verified page → nothing HARD stands in the way → allowed once more → the learn after passes once", async () => {
+await check("#365 + #366 + #682, THE LIVE PORTLAND SHAPE end to end: NEM filed first on its platform + an earlier unfinished learn → the card is recorded → verified → the next learn is handed the verified page and may pass it, and so may the one after (no allowance needed: the permit track is not filed)", async () => {
   const { getProjectDetail } = await import("../src/repository");
   const { ensureCheckTarget } = await import("../src/submittalTracks");
   const P = fx.newProject();
@@ -1236,33 +1262,21 @@ await check("#365 + #366, THE LIVE PORTLAND SHAPE end to end: NEM filed first + 
     portalName: "Pacific Power NEM portal (PowerClerk)", portalUrl: "https://pacificorpnetmetering.powerclerk.com/MvcAccount/Login",
   });
   scripted = [() => passedResult()];
-  await runLearn(P); // an earlier learn that filled a field and failed: learn history on this side
-  const before = IP.infoPagePriorProgressReasons(db, P, "ahj", [sfjsp]);
-  assert.deepEqual(before.hard, [], JSON.stringify(before));
-  assert.ok(before.learn.length > 0, "the earlier learn is history");
-  // The capture learn. The learner is STUBBED here, so the backstop's half of #366 (opening the watch
-  // despite the history) is simulated; it is pinned in real Chromium by infoPagePass.dom.smoke [A2] /
-  // [A2b]. What this pins is the backend half: the card is recorded, verified, held, allowed, passed.
+  await runLearn(P); // an earlier learn that filled a field and failed
+  assert.deepEqual(IP.infoPagePriorProgressReasons(db, P, "ahj", [sfjsp]), { hard: [], learn: [] }, "the NEM filing on its platform and the earlier learn are no reason on the permit side");
+  assert.equal(IP.infoPagePriorProgress(db, P, sfjsp, "utility"), true, "…while the NEM side itself is filed");
   const c = capture(material((m) => { m.title = "Live Portland Shape Page"; }));
   await runLearn(P, c);
-  assert.equal(handedOf(handed as LearnInput).priorProgress, true, "the capture learn was handed the history");
+  assert.equal(handedOf(handed as LearnInput).priorProgress, false, "the capture learn is not held by the history");
   const open = cand(P).filter((r) => r.status === "open" && r.identity_sha256 === c.identitySha256);
-  assert.equal(open.length, 1, "the card was recorded on a project with history");
+  assert.equal(open.length, 1, "the card was recorded");
   const passId = verifyFn(P, String(open[0].id), c.identitySha256).passId;
-  scripted = [() => passedResult({ stopReason: "backstop_abort", message: "HELD AT A VERIFIED INFORMATION PAGE: …", infoPageHeldVerified: [{ passId, where: sfjsp, why: ["this project already made progress on this portal"] }] })];
-  await runLearn(P);
-  const st = IP.listInfoPageProjectState(db, P);
-  assert.equal(st.length, 1);
-  assert.equal(st[0].held.length, 1);
-  assert.deepEqual(st[0].hard, [], "the NEM filing must not make the allowance impossible");
-  assert.equal(st[0].canAllow, true, JSON.stringify(st[0]));
-  IP.allowInfoPagePassOnceMore(db, P, "ahj", { by: "Pat Allower", userId: "" });
   scripted = [(input) => { input.onInfoPagePassed?.({ passId, where: sfjsp }); return passedResult({ infoPagePassed: [{ passId, where: sfjsp }] }); }];
   await runLearn(P);
-  assert.equal(handedOf(handedAll[0]).priorProgress, false, "allowed once more: the next learn may pass");
+  assert.equal(handedOf(handedAll[0]).priorProgress, false, "the next learn may pass");
   assert.ok((handedAll[0] as LearnInput).infoPagePasses!.some((e) => e.id === passId), "…and is handed the verified page");
   await runLearn(P);
-  assert.equal(handedOf(handed as LearnInput).priorProgress, true, "…once");
+  assert.equal(handedOf(handed as LearnInput).priorProgress, false, "…and so may the one after");
 });
 await check("#365, ASKED AGAIN AT THE ADMISSION: the use is judged on the page the verified request leaves from — a carve-out utility's NEM number refuses the reservation there; a platform-only utility's does not", async () => {
   const { getProjectDetail } = await import("../src/repository");
@@ -1543,13 +1557,11 @@ await check("#365, HELM'S RE-CHECK OF #369 (round 3): no Salesforce site is ever
   try {
     assert.throws(() => IP.infoPagePriorProgress(db, T, sfjsp, "ahj"), /could not be read/);
   } finally { db.run("ALTER TABLE r3_submissions_away RENAME TO submissions"); }
-  db.run("ALTER TABLE job_queue RENAME TO r3_job_queue_away");
+  db.run("ALTER TABLE portal_runs RENAME TO r3_portal_runs_away");
   try {
-    scripted = [() => passedResult()];
-    await runLearn(fx.newProject()).catch(() => null);
-    assert.ok(handedAll.length >= 1, "the learner was reached with job_queue unreadable");
-    assert.equal(handedAll[0]?.infoPagePassUnavailable, true, "a progress read that throws hands the stand-in");
-  } finally { db.run("ALTER TABLE r3_job_queue_away RENAME TO job_queue"); }
+    assert.throws(() => IP.infoPagePriorProgress(db, T, sfjsp, "ahj"), /could not be read/, "#682: a portal-runs read that fails throws too");
+    assert.ok(IP.infoPageAutoPassPriorProgress(db, T, sfjsp, "ahj").some((x) => /could not be read/.test(x)), "…and refuses the automatic pass");
+  } finally { db.run("ALTER TABLE r3_portal_runs_away RENAME TO portal_runs"); }
 });
 await check("#365, THE ROUND-3 SKEPTICS ON #369 (round 4): Portland's pass survives a Pacific Power lookup that names its portal its own way with no tenant URL kept (the known tenant keeps it alone; the 10-18 re-check: a KB row's own portal name, a quote naming the platform and a dropped platform URL no longer do — each counts); a URL the door dropped is stored and read by host; a KB row's words (portal name / platform / submission method) naming a permit vendor, or a verified row naming another portal, count; every URL in a portal_url is read; a lookup naming a permit vendor beside a platform counts; the own-host guard sees a utility's information page — at the hand-out AND at the admission", async () => {
   const { getProjectDetail } = await import("../src/repository");
@@ -2169,14 +2181,15 @@ await check("#365, HELM'S 10-18 RE-CHECK OF #369: a lookup that names no platfor
   assert.ok(ms < 5000, `a hand-out plus an admission took ${ms} ms beside a 120k-character value on another utility's row`);
   db.run("DELETE FROM permit_utility_knowledge WHERE id = 'kb-r5-huge'");
 });
-await check("prior progress: a staged submission on the same side refuses; one on the other side does not", () => {
+await check("prior progress (#682): a staged submission (a draft awaiting a person) refuses on neither side; a submitted one refuses on its own side", () => {
   const P = fx.newProject();
   const url = `${ORIGIN}/permits/sfjsp`;
   db.run("INSERT INTO submissions (id, project_id, submission_type, permit_type, status, created_at) VALUES (?, ?, 'portal', 'nem', 'awaiting_human_submit', '2026-10-15')", [`s1-${P}`, P]);
   assert.equal(IP.infoPagePriorProgress(db, P, url, "ahj"), false);
-  assert.equal(IP.infoPagePriorProgress(db, P, url, "utility"), true);
+  assert.equal(IP.infoPagePriorProgress(db, P, url, "utility"), false, "#682: a draft is not a filing");
   db.run("INSERT INTO submissions (id, project_id, submission_type, permit_type, status, created_at) VALUES (?, ?, 'portal', 'structural', 'submitted', '2026-10-15')", [`s2-${P}`, P]);
   assert.equal(IP.infoPagePriorProgress(db, P, url, "ahj"), true);
+  assert.equal(IP.infoPagePriorProgress(db, P, url, "utility"), false);
 });
 
 // ── ROUND 3: PROOF OF PROGRESS, MAY HAVE FILED, V9 ──────────────────────────────────────────────
@@ -2204,7 +2217,7 @@ await check("round 3/4: the learn is handed THIS JOB'S OWN VALUES (key → value
   assert.deepEqual(leaked, [], `a value of the client record is handed as this job's own: ${JSON.stringify(leaked)}`);
   assert.ok(!Object.values(vals!).some((v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)), "an id is never this job's own value");
 });
-await check("round 3 (V9): a held result that RECORDED a fill is never a clean hold; neither is one whose steps are unknown — the next learn is handed priorProgress TRUE", async () => {
+await check("round 3 (V9): a held result that RECORDED a fill is never a clean hold; neither is one whose steps are unknown — and since #682 the next learn is still handed priorProgress FALSE (nothing was filed)", async () => {
   const clean = { stopReason: "backstop_abort", infoPageCandidate: { observed: { method: "POST" } }, steps: [{ action: "goto" }, { action: "click", note: "application entry: Apply" }, { action: "click", note: "advance: Next" }] };
   assert.equal(IP.isCleanInfoPageHold(clean), true, "the positive control: a held, untouched learn is clean");
   for (const action of ["fill", "select", "check", "uncheck", "upload", "press"]) {
@@ -2216,7 +2229,7 @@ await check("round 3 (V9): a held result that RECORDED a fill is never a clean h
   scripted = [() => ({ ...stubLearn(), ...clean, infoPageCandidate: capture(material((m) => { m.title = "V9 Page"; })), steps: [{ action: "goto", value: sfjsp }, { action: "fill", note: "Site Address", value: "x" }] })];
   await runLearn(P);
   await runLearn(P);
-  assert.equal(handedOf(handed as LearnInput).priorProgress, true);
+  assert.equal(handedOf(handed as LearnInput).priorProgress, false);
 });
 await check("round 3: an AFTER-CLICK incident (the run entered none of the job's data on the page the verified click led to) WITHDRAWS the pass after ONE project, and EVERY project that used it is warned 'may have filed'", async () => {
   const { P: verifiedOn, passId } = await verifiedPage("May Have Filed Page");
@@ -2568,24 +2581,27 @@ await check("round 5 (clock skew): a verification whose time reads 10 minutes in
     assert.ok(IP.liveInfoPagePasses(db).some((p) => p.id === passId), "4 minutes ahead: within the tolerance");
   } finally { Date.now = realNow; }
 });
-await check("Helm's review of #349: the reservation enforces AT MOST ONCE PER PROJECT — two runs of ONE project in flight, each handed the pass: the first reserves, the second is HELD; the other side and another project are not; a person's allowance lifts it once", async () => {
+await check("Helm's review of #349, as #682 has it: an EARLIER use of the project no longer refuses the reservation, but a run of the SAME project on the same side IN FLIGHT does (not the caller's own run, not the other side); a filed track refuses", async () => {
   const { passId } = await verifiedPage("Once Per Project Page");
   const Q = fx.newProject();
-  const first = IP.reserveInfoPagePassUse(db, Q, "", "ahj", { passId, where: sfjsp });
-  assert.deepEqual(first, [], "the first run of the project reserves");
-  const second = IP.reserveInfoPagePassUse(db, Q, "", "ahj", { passId, where: sfjsp });
-  assert.deepEqual(second, [IP.INFO_PAGE_ALREADY_USED_REFUSAL], JSON.stringify(second));
-  assert.equal(usesOf(passId).filter((a) => a.project_id === Q).length, 1, "the held run wrote no second use");
-  // The other side of the same project, and another project, are not this project's earlier use.
+  assert.deepEqual(IP.reserveInfoPagePassUse(db, Q, "", "ahj", { passId, where: sfjsp }), [], "the first run of the project reserves");
+  assert.deepEqual(IP.reserveInfoPagePassUse(db, Q, "", "ahj", { passId, where: sfjsp }), [], "#682: a later run of the project reserves too");
+  assert.equal(usesOf(passId).filter((a) => a.project_id === Q).length, 2);
+  // A staging run of Q on the permit side is in flight.
+  db.run("INSERT INTO portal_runs (id, project_id, run_type, status, started_at, permit_type) VALUES (?, ?, 'prepare_submit', 'running', ?, 'structural')", [`live-${Q}`, Q, new Date().toISOString()]);
+  assert.deepEqual(IP.reserveInfoPagePassUse(db, Q, "", "ahj", { passId, where: sfjsp }), [IP.INFO_PAGE_CONCURRENT_RUN_REFUSAL], "a run of the project in flight refuses");
+  assert.deepEqual(IP.reserveInfoPagePassUse(db, Q, "", "ahj", { passId, where: sfjsp }, { ownRunId: `live-${Q}` }), [], "the in-flight run is the caller's own (a staging self-seed learn)");
   assert.deepEqual(IP.reserveInfoPagePassUse(db, Q, "", "utility", { passId, where: sfjsp }), [], "the utility side is its own");
   assert.deepEqual(IP.reserveInfoPagePassUse(db, fx.newProject(), "", "ahj", { passId, where: sfjsp }), [], "another project reserves");
+  db.run("UPDATE portal_runs SET status = 'failed' WHERE id = ?", [`live-${Q}`]);
   // A use the learner reported without a reservation (admitted: the request already went) is still written.
+  const before = usesOf(passId).filter((a) => a.project_id === Q && JSON.parse(a.details).scope === "ahj").length;
   IP.recordInfoPagePassUses(db, Q, "", "ahj", [{ passId, where: sfjsp }]);
-  assert.equal(usesOf(passId).filter((a) => a.project_id === Q && JSON.parse(a.details).scope === "ahj").length, 2, "an admitted report is never dropped");
-  // A named person's "allow once more" lifts it for ONE more use.
-  IP.allowInfoPagePassOnceMore(db, Q, "ahj", { by: "Pat Allower", userId: "" });
-  assert.deepEqual(IP.reserveInfoPagePassUse(db, Q, "", "ahj", { passId, where: sfjsp }), [], "allowed once more: reserves");
-  assert.deepEqual(IP.reserveInfoPagePassUse(db, Q, "", "ahj", { passId, where: sfjsp }), [IP.INFO_PAGE_ALREADY_USED_REFUSAL], "and only once");
+  assert.equal(usesOf(passId).filter((a) => a.project_id === Q && JSON.parse(a.details).scope === "ahj").length, before + 1, "an admitted report is never dropped");
+  // A FILED track refuses at the admission.
+  db.run("INSERT INTO submissions (id, project_id, submission_type, permit_type, status, created_at, submitted_at) VALUES (?, ?, 'portal', 'structural', 'submitted', '2026-10-15', '2026-10-15')", [`sf-${Q}`, Q]);
+  const filed = IP.reserveInfoPagePassUse(db, Q, "", "ahj", { passId, where: sfjsp });
+  assert.ok(filed.length === 1 && /already filed/.test(filed[0]), JSON.stringify(filed));
 });
 await check("Helm's review of #349: a decision's name is a PERSON's — three letters or more, never an agent's or the product's own name; a real name that merely contains one passes", () => {
   for (const n of ["Pat Synthetic", "Joe", "Claude Dupont", "Al Smith", "María José", "jo@solar.example", "Botha Nkosi"]) assert.ok(IP.isInfoPageDeciderName(n), `refused a person: ${n}`);
@@ -2604,12 +2620,13 @@ const authP = fx.newProject();
 await runLearn(authP, capture(material((m) => { m.title = "Auth Info Page"; })));
 const authCid = String(cand(authP)[0].id);
 const authIdentity = String(cand(authP)[0].identity_sha256);
-// Round 2: two projects that PASSED a verified page once (so the card offers "Allow once more").
+// Round 2: two projects that PASSED a verified page once. Since #682 the card offers no "Allow once
+// more" for them (nothing stands in the way: the next run passes again); the routes stay guarded.
 const usedOnce = async (title: string): Promise<string> => {
   const { P, passId } = await verifiedPage(title);
   scripted = [(input) => { input.onInfoPagePassed?.({ passId, where: sfjsp }); return passedResult({ infoPagePassed: [{ passId, where: sfjsp }] }); }];
   await runLearn(P);
-  assert.equal(IP.listInfoPageProjectState(db, P)[0]?.canAllow, true);
+  assert.equal(IP.listInfoPageProjectState(db, P)[0]?.canAllow, false);
   return P;
 };
 const allowRouteP = await usedOnce("Allow Route Page");
@@ -2759,15 +2776,15 @@ const readDb = async <T>(fn: (d: typeof db) => T): Promise<T> => {
       assert.equal(ok.status, 200, ok.text);
       assert.ok(JSON.parse(ok.text).passes.every((p: { id: string; status: string }) => p.id !== routePass));
     });
-    await check("auth off (round 2): GET candidates carries the project's state — the page it passed once, and canAllow", async () => {
+    await check("auth off (round 2, #682): GET candidates carries the project's state — the page it passed once, and canAllow FALSE (nothing to lift)", async () => {
       const r = await call(PORT, "GET", `/api/projects/${allowRouteP}/info-page-candidates`);
       assert.equal(r.status, 200, r.text.slice(0, 200));
       const st = JSON.parse(r.text).projectState;
       assert.equal(st.length, 1);
       assert.equal(st[0].scope, "ahj");
-      assert.equal(st[0].canAllow, true);
+      assert.equal(st[0].canAllow, false);
     });
-    await check("auth off (round 2): ALLOW ONCE MORE is guarded like verify — cross-origin 403, form-encoded 415, a rebinding Host 403, no name / 'operator' 400 — and writes nothing until a named person's same-origin JSON", async () => {
+    await check("auth off (round 2): ALLOW ONCE MORE is guarded like verify — cross-origin 403, form-encoded 415, a rebinding Host 403, no name / 'operator' 400 — and since #682 a named person's same-origin JSON is 409 (nothing stands in the way) and writes nothing", async () => {
       const u = `/api/projects/${allowRouteP}/info-page-allow-once-more`;
       const allowed = () => readDb((d) => d.query("SELECT id FROM audit_logs WHERE project_id = ? AND action = 'portal.info_page_pass_allowed_again'", [allowRouteP]).length);
       assert.equal((await call(PORT, "POST", u, { body: { scope: "ahj", allowedBy: "Pat Synthetic" }, headers: { origin: "http://evil.example", "sec-fetch-site": "cross-site" } })).status, 403);
@@ -2775,12 +2792,10 @@ const readDb = async <T>(fn: (d: typeof db) => T): Promise<T> => {
       assert.equal((await call(PORT, "POST", u, { body: { scope: "ahj", allowedBy: "Pat Synthetic" }, headers: { host: `rebind.example:${PORT}`, origin: `http://rebind.example:${PORT}`, "sec-fetch-site": "same-origin" } })).status, 403);
       for (const n of [undefined, "operator"]) assert.equal((await call(PORT, "POST", u, { body: { scope: "ahj", allowedBy: n }, headers: same })).status, 400, String(n));
       assert.equal(await allowed(), 0);
-      const ok = await call(PORT, "POST", u, { body: { scope: "ahj", allowedBy: "Pat Synthetic" }, headers: same });
-      assert.equal(ok.status, 200, ok.text);
-      assert.equal(await allowed(), 1);
-      assert.equal(JSON.parse(ok.text).projectState.length, 0, "nothing since the allowance");
-      const again = await call(PORT, "POST", u, { body: { scope: "ahj", allowedBy: "Pat Synthetic" }, headers: same });
-      assert.equal(again.status, 409, again.text);
+      const named = await call(PORT, "POST", u, { body: { scope: "ahj", allowedBy: "Pat Synthetic" }, headers: same });
+      assert.equal(named.status, 409, named.text);
+      assert.match(named.text, /Nothing stands in the way/);
+      assert.equal(await allowed(), 0);
     });
   } finally { stop(server); }
 }
@@ -2858,7 +2873,7 @@ const readDb = async <T>(fn: (d: typeof db) => T): Promise<T> => {
       assert.equal(row?.verified_by, "Sam Superadmin");
       assert.equal(row?.verified_by_user_id, "u-super");
     });
-    await check("auth on (round 2): ALLOW ONCE MORE — signed out 401, an ORG ADMIN 403, ANOTHER ORG's admin 404 (rule 6); the SUPERADMIN allows, recorded under the session's name", async () => {
+    await check("auth on (round 2): ALLOW ONCE MORE — signed out 401, an ORG ADMIN 403, ANOTHER ORG's admin 404 (rule 6); the SUPERADMIN reaches the door, which since #682 answers 409 (nothing to lift) and writes nothing", async () => {
       const u = `/api/projects/${allowAuthP}/info-page-allow-once-more`;
       assert.equal((await call(PORT, "POST", u, { body: { scope: "ahj", allowedBy: "Forged Name" }, headers: same })).status, 401);
       const admin = await login("admin@info.test");
@@ -2869,9 +2884,9 @@ const readDb = async <T>(fn: (d: typeof db) => T): Promise<T> => {
       assert.equal(zero, 0);
       const sup = await login("super@info.test");
       const ok = await call(PORT, "POST", u, { body: { scope: "ahj", allowedBy: "Forged Name" }, headers: { ...same, cookie: sup } });
-      assert.equal(ok.status, 200, ok.text);
-      const row = await readDb((d) => d.get<{ actor_name: string }>("SELECT actor_name FROM audit_logs WHERE project_id = ? AND action = 'portal.info_page_pass_allowed_again'", [allowAuthP]));
-      assert.equal(row?.actor_name, "Sam Superadmin");
+      assert.equal(ok.status, 409, ok.text);
+      const none = await readDb((d) => d.query("SELECT id FROM audit_logs WHERE project_id = ? AND action = 'portal.info_page_pass_allowed_again'", [allowAuthP]).length);
+      assert.equal(none, 0);
     });
   } finally { stop(server); }
 }

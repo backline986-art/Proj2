@@ -170,7 +170,7 @@ await check("(d1) board chip and card line: Filed with its number, Held, 'not co
 // The SHIPPED track card, lifted with every helper it calls (approveAutoSubmitName.test's list).
 const CARD_NAMES = [
   "esc", "humanize", "fmtDate", "statusBadge", "httpUrl", "portalHostname",
-  "TRACK_STATUS_CLASS", "TRACK_CHANNEL_BASIS", "linkifyText", "trackChannelHtml", "OFF_TOOL_CHANNEL", "offToolChannelHtml", "trackPrerequisitesHtml", "ESS_STEP_BASIS", "trackEssStepHtml", "trackNextActionText",
+  "TRACK_STATUS_CLASS", "TRACK_CHANNEL_BASIS", "linkifyText", "trackChannelHtml", "OFF_TOOL_CHANNEL", "offToolChannelHtml", "trackPrerequisitesHtml", "SUBMISSION_KIND_WORDS", "trackSubmissionHtml", "FILING_RULE_LABEL", "trackFilingRulesHtml", "ESS_STEP_BASIS", "trackEssStepHtml", "trackNextActionText",
   "TRACK_ISSUER_KEY", "TRACK_ISSUER_SOURCE", "trackIssuerHtml", "trackIssuerEditHtml", "FEE_RESPONSIBILITY_TEXT", "trackPaymentHtml", "trackPaidFormHtml", "trackFeeDueHtml", "trackSecondStageHtml", "STAGE_GAP_LINK", "trackStageGapsHtml", "trackFiledHoldHtml", "trackHoldControlHtml", "signatureStateText", "trackCardHtml",
 ];
 const liftAny = (name: string): string => (/^[A-Z_]+$/.test(name) ? cutConst(name) : cut("function", name));

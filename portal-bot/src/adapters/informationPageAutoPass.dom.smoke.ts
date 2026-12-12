@@ -617,8 +617,8 @@ for (const s of [{ scenario: "getjs", what: "a same-page script GET (location.hr
 // ------------------------------------------------------------------------------------------
 {
   const w = await walk({ site: "a", host: HOST_A, scenario: "chain", auto: { verified: [] }, priorProgress: true });
-  check("the backend says this project already made progress on this portal (a draft, a filing, an earlier learn): NO automatic pass — held exactly as before, nothing posted, the page goes to a person naming condition 5",
-    w.posts.length === 0 && w.autoPassed.length === 0 && w.reserved.length === 0 && !!w.candidate && (w.candidate.autoRefusals ?? []).some((x) => /^condition 5: .*already made progress/.test(x)), brief(w));
+  check("the backend says this project's track on this portal is already FILED (#682): NO automatic pass — held exactly as before, nothing posted, the page goes to a person naming condition 5",
+    w.posts.length === 0 && w.autoPassed.length === 0 && w.reserved.length === 0 && !!w.candidate && (w.candidate.autoRefusals ?? []).some((x) => /^condition 5: .*already filed/.test(x)), brief(w));
   const capped = await walk({ site: "a", host: HOST_A, scenario: "chain", auto: { verified: [], priorInARow: 5 } });
   check("a headed retry of a job whose earlier attempt already passed five pages: the count is CARRIED — the first page is held (condition 8), nothing posted",
     capped.posts.length === 0 && capped.autoPassed.length === 0 && !!capped.candidate && (capped.candidate.autoRefusals ?? []).some((x) => /^condition 8:/.test(x)), brief(capped));
@@ -633,9 +633,9 @@ for (const s of [{ scenario: "getjs", what: "a same-page script GET (location.hr
   const shared = await walk({ site: "a", host: HOST_A, scenario: "chain", auto: { verified: [], priorProgress: ["another project of the same client ran a learn on permits.zzfixture.gov in the last 24 hours that did not end held, untouched, at an information page — the portal session it left is shared with this one"] } });
   check("B: another project of the same client got past the entry on this portal host in the last 24 hours (the shared session): NO automatic pass — held, nothing posted, naming condition 5",
     shared.posts.length === 0 && shared.autoPassed.length === 0 && shared.reserved.length === 0 && !!shared.candidate && (shared.candidate.autoRefusals ?? []).some((x) => /^condition 5: another project of the same client/.test(x)), brief(shared));
-  const allowed = await walk({ site: "a", host: HOST_A, scenario: "chain", auto: { verified: [], priorProgress: ["this project already made progress on this portal: an earlier learn of this project did not end held, untouched, at an information page — it may have entered data"] } });
-  check("D: a person allowed the pass once more for this project (the person path reads no history) — the automatic pass still reads the learn history: held, nothing posted, naming condition 5",
-    allowed.posts.length === 0 && allowed.autoPassed.length === 0 && allowed.reserved.length === 0 && (allowed.candidate?.autoRefusals ?? []).some((x) => /^condition 5: this project already made progress/.test(x)), brief(allowed));
+  const allowed = await walk({ site: "a", host: HOST_A, scenario: "chain", auto: { verified: [], priorProgress: ["this project's track on this portal is already filed: The combo track is already filed as 26-######-RS on 2026-10-15."] } });
+  check("D (#682): the backend's automatic-pass reading names a FILED track (the person path's reading false) — held, nothing posted, naming condition 5",
+    allowed.posts.length === 0 && allowed.autoPassed.length === 0 && allowed.reserved.length === 0 && (allowed.candidate?.autoRefusals ?? []).some((x) => /^condition 5: this project's track on this portal is already filed/.test(x)), brief(allowed));
   lines.push(`  note - [prior] ${w.secs}s / ${capped.secs}s / ${first.secs}s / ${again.secs}s / ${shared.secs}s / ${allowed.secs}s`);
 }
 

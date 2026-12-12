@@ -2,7 +2,7 @@
 // "DO NOT STAGE THIS TRACK AGAIN" — a person's hold on one filing (process review 2026-12-01).
 //
 // These holds used to live only in an operator's notes; Keelix did not know about them, and on one
-// such job the screen suggested "stage it again". A hold is now data (track_holds, migration v104):
+// such job the screen suggested "stage it again". A hold is now data (track_holds, migration v107):
 // one row per project + track with the reason, who set it and when. A NAMED person sets and clears it
 // from the project page (the route names them: signed in, or the name the dashboard sends — a
 // placeholder or automation name is refused), and both acts are audited (track.hold_set /

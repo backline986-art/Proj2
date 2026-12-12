@@ -95,6 +95,8 @@ await check("(s1) MUST-PASS a sign-in wall + the client's stored login for that 
   assert.equal(linkCalls[0].atRecordUrl, "(none)", "a login was matched to the record URL's path instead of the sign-in page");
   assert.equal(linkCalls[0].otherTenant, "(none)", "another tenant's sign-in page on the same host got this login");
   assert.ok(/status-read/i.test(String(linkCalls[0].userDataDir)), `not a profile of its own (a staging window's profile would be waited on or closed): ${linkCalls[0].userDataDir}`);
+  // #375: the one function, with the status read's own scope.
+  assert.equal(String(linkCalls[0].userDataDir), (await import("../src/portalProfileDir")).portalProfileDir(String(process.env.PORTAL_PROFILES_DIR), fx.client.id, "status-read", LINK));
   const rows = checksOf(t);
   assert.equal(rows.length, 1, "the read status was not recorded");
   assert.equal(rows[0].source, "portal");

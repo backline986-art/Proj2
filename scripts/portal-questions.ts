@@ -24,6 +24,7 @@ const {
   setPortalQuestionOverride,
 } = await import("../backend/src/portalQuestionBank");
 const { listPortalRecipes, RECIPE_FIELD_DESCRIPTIONS } = await import("../backend/src/portalRecipes");
+const { isPlanAnswerKey } = await import("../shared/src/planLookupQuestions");
 import type { PortalQuestion } from "../backend/src/portalQuestionBank";
 import type { PortalRecipe } from "../shared/src/types";
 
@@ -50,6 +51,7 @@ const DERIVED_RESOLVER_KEYS = new Set(["exportLimiting", "energySource"]);
 const answerSource = (q: PortalQuestion): string => {
   if (!q.suggestedBinding) return "intake — no binding known yet (set one: --classify \"<label>\" --as per-job --bind <fieldKey>)";
   if (DERIVED_RESOLVER_KEYS.has(q.suggestedBinding)) return `derived at replay from the parser snapshot (${q.suggestedBinding})`;
+  if (isPlanAnswerKey(q.suggestedBinding)) return `looked up in the job's plans (${q.suggestedBinding}); a quoted plan line answers it, else staff answer it on the card`;
   return RECIPE_FIELD_DESCRIPTIONS[q.suggestedBinding]
     ? `project field ${q.suggestedBinding} (falls back to intake while the project record is empty)`
     : `intake -> snapshot key "${q.suggestedBinding}" (no first-class project column yet)`;

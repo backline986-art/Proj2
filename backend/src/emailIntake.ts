@@ -112,8 +112,10 @@ import { logger } from "./logger";
 import { fieldAliases, normalizeProject, normalizeTokens } from "./normalize";
 import { saveProjectDocument } from "./projectDocuments";
 import { askAboutPlanSet, personNamedPlanSetFiles, withReadSourceFlag } from "./planSetChoice";
-import { isPlannerSecretKey, projectSecretValuesById } from "./projectSecrets";
+import { isPlannerSecretKey, projectSecretValuesById, statedNonSecretNumbers } from "./projectSecrets";
 import { createProject, getProjectDetail, updateProject } from "./repository";
+import { runQcForProject } from "./qc";
+import { billFieldConflictReadings, recordBillFieldReadings } from "./billFieldReadings";
 import { INTAKE_FIELD_LABELS, createIntakeRequest, missingIntakeFields } from "./intakeRequests";
 import { alertStaffOnUnsortedIntake } from "./staffAlerts";
 import { PORTAL_UPLOAD_KEY_PREFIX, PORTAL_UPLOAD_SENDER } from "./portalUploadRows";
@@ -292,8 +294,11 @@ export interface IntakeJobFile { filename?: string; content: Buffer | Uint8Array
 
 /** THE BOXES A CLIENT FILLS ON THEIR PORTAL PAGE, each the document type it lands as. A file in a box
  *  goes to that slot (when its kind fits) instead of being guessed from its name; the guess is still
- *  what places every file that came without a box. */
-export const INTAKE_SLOTS = ["plan_set", "structural_letter", "utility_bill", "meter_photo"] as const;
+ *  what places every file that came without a box. "other" (owner 2026-12-07) is the box for
+ *  anything else the job has (spec sheets, HOA letter, site photos): it names NO slot, so a file in
+ *  it is sorted exactly as an emailed attachment is (it can still be found to be the bill, or the
+ *  plan set when the plan set box is empty). */
+export const INTAKE_SLOTS = ["plan_set", "structural_letter", "utility_bill", "meter_photo", "other"] as const;
 export type IntakeSlot = typeof INTAKE_SLOTS[number];
 export function isIntakeSlot(v: unknown): v is IntakeSlot {
   return typeof v === "string" && (INTAKE_SLOTS as readonly string[]).includes(v);
@@ -383,7 +388,8 @@ async function sortAttachments(attachments: IntakeJobFile[]): Promise<WorkingFil
     if (refused) f.refused = refused;
     else if (kind === "pdf") f.pdfText = await pdfTextOf(content);
     // The box the client put it in IS its slot: no guess from the name overrides a person's choice.
-    if (!f.refused && a.slot) f.docType = a.slot;
+    // The Other box is not a choice of slot: its files are sorted below as if they came by email.
+    if (!f.refused && a.slot && a.slot !== "other") f.docType = a.slot;
     files.push(f);
   }
   const usable = files.filter((f) => !f.refused);
@@ -883,6 +889,34 @@ export type IntakeJobPlacement =
  * The org is the client's (rule 6) and nothing the files say changes it. Throws only on a failure
  * the caller records as `failed`.
  */
+/** The values this read gave under a secret key (account, meter, utility ids) — confident or
+ *  withheld alike. Held in memory only; never saved by themselves. */
+export function readSecretValues(extraction: Pick<ParserExtractionResponse, "fields"> | null | undefined): string[] {
+  return Object.entries(extraction?.fields ?? {})
+    .filter(([k, f]) => isPlannerSecretKey(k) && (typeof f?.value === "string" || typeof f?.value === "number"))
+    .map(([, f]) => String(f.value).trim())
+    .filter((v) => v.length >= 4);
+}
+
+/**
+ * RULE 2 AT THE SAVE (#622). Every TEXT the intake payload will store under a non-secret key — the
+ * narratives the read wrote (sitePlanNotesText, electricalCalcText, projectDescriptionText…) and any
+ * other prose — is scrubbed of the read's own secret values in place. The secret keys themselves (a
+ * confident account or meter the job saves) are never touched. A read value that is a number the job
+ * states under a non-secret field (its zip, its house number, a phone: a misread) is not used, so a
+ * zip is never scrubbed out of the address line of a narrative.
+ */
+export function scrubSavedTextWithReadSecrets(payload: ParserPayload, readSecrets: readonly string[]): void {
+  const stated = statedNonSecretNumbers({ projectAddress: payload.projectAddress ?? payload.street, zip: payload.zip, parserSnapshot: payload });
+  const secrets = readSecrets.filter((v) => !stated.has(v.normalize("NFKC").replace(/\D/g, "")));
+  if (!secrets.length) return;
+  for (const [key, value] of Object.entries(payload)) {
+    if (typeof value !== "string" || !value || isPlannerSecretKey(key)) continue;
+    const scrubbed = redactSecretValues(value, secrets);
+    if (scrubbed !== value) payload[key] = scrubbed;
+  }
+}
+
 export async function placeIntakeJob(db: AppDb, input: {
   client: IntakeClient;
   files: IntakeJobFile[];
@@ -929,6 +963,10 @@ export async function placeIntakeJob(db: AppDb, input: {
     return { outcome: "unsorted", reason: "plan_set_names_another_client", files };
   }
   const { payload, unsure, uncertain } = extraction ? payloadFromExtraction(extraction, texts) : { payload: {} as ParserPayload, unsure: [], uncertain: [] };
+  // RULE 2 (#622): the narratives this read wrote are saved as project data and every later builder
+  // reads them; the read's OWN secret values (a withheld meter included, which is known only here,
+  // in memory) are scrubbed out of them before anything is saved, as the intake reply already does.
+  scrubSavedTextWithReadSecrets(payload, readSecretValues(extraction));
   // WHAT THIS PARSE DID NOT SETTLE, saved with the project it creates: the withheld readings, the
   // conflicts, and the plan-set pages nobody read (over the image-page cap, outlined text, over the
   // text bound). The door is the caller's own source ("email_intake", "bulk_drop").
@@ -954,6 +992,7 @@ export async function placeIntakeJob(db: AppDb, input: {
   // CREATE, or ATTACH to the same job sent again.
   const existingId = replyTarget ?? recentProjectAtAddress(db, orgId, client.id, probe);
   let projectId: string;
+  let keptReadings = 0;
   if (existingId) {
     projectId = existingId;
   } else {
@@ -961,6 +1000,11 @@ export async function placeIntakeJob(db: AppDb, input: {
     // One advisory review-queue item names what was withheld and what was not read (it never holds a
     // gate). An attach that brings a new plan set raises its own (attachedReading.saveAttachedReading).
     try { raiseParseReviewItem(db, projectId, parseReview); } catch (err) { logger.warn("email-intake", `parse review item not raised for project ${projectId}: ${err instanceof Error ? err.message : String(err)}`); }
+    // THE ACCOUNT / METER READINGS THE DOCUMENTS DISAGREE ON (#423) are kept for staff in their own
+    // store (billFieldReadings.ts), taken from the read itself: the parse-review record blanks them
+    // (rule 2) and the field holds neither. Only on CREATE, like the item above. The log line names
+    // the project only, never a reading.
+    try { keptReadings = recordBillFieldReadings(db, projectId, billFieldConflictReadings(extraction?.conflicts)); } catch { logger.warn("email-intake", `the disagreeing account / meter readings were not kept for project ${projectId}`); }
   }
   const existingDocs = new Set(
     db.query<Row>("SELECT doc_type, original_filename, size_bytes FROM project_documents WHERE project_id = ?", [projectId])
@@ -987,6 +1031,9 @@ export async function placeIntakeJob(db: AppDb, input: {
     identity: (key) => IDENTITY_AND_ROUTING_FIELDS.has(key),
     save: (edit, opts) => { updateProject(db, projectId, edit, opts); },
   });
+  // QC ran at create, before the readings above were kept and before the bill was on file: judged
+  // again so the field's item says "two different numbers" from the start, not "missing" (#423).
+  if (keptReadings) { try { runQcForProject(db, projectId); } catch { /* the chain's own QC step judges it again */ } }
   // The chain is queued after the files are on the project, so its first step sees the plan set.
   try { enqueueStageSteps(db, projectId); } catch { /* the chain is a convenience, not the intake */ }
 
@@ -1100,9 +1147,7 @@ async function processOne(db: AppDb, raw: Buffer, opts: IntakeOptions, result: E
   if (projectSecrets === null) {
     logger.warn("email-intake", `reply withheld for project ${projectId}: its secret values could not be read to scrub it`);
   } else {
-    const readSecrets = Object.entries(extraction?.fields ?? {})
-      .filter(([k, f]) => isPlannerSecretKey(k) && (typeof f?.value === "string" || typeof f?.value === "number"))
-      .map(([, f]) => String(f.value));
+    const readSecrets = readSecretValues(extraction);
     const form = await firstReplyForm(db, projectId);
     const email = intakeReplyEmail({
       project, attached: Boolean(existingId), link: statusShareUrl(ensureStatusShareToken(db, projectId)),

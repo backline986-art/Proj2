@@ -1,3 +1,4 @@
+import { uploadNameRulesFrom } from "../../shared/src/uploadNaming";
 import type {
   ApplicationDocumentPackage,
   ApprovalAcknowledgements,
@@ -81,6 +82,7 @@ import { isCheckRecord } from "./checkRecords";
 import { correctionFilingStamp, correctionOverdueSql, touchProjectMetrics, type CorrectionFilingInput } from "./kpi";
 import fs from "node:fs";
 import path from "node:path";
+import { legacyPortalProfileDir, openPortalProfileDir, portalProfileDir, portalProfileKey, stageProfileScope, PROFILE_REKEYED_NOTE, type PortalProfileScope } from "./portalProfileDir";
 import { portalProfilesDir } from "./statePaths";
 import { closeStageCancel, openStageCancel, stageCancelOpen } from "./stageCancel";
 import { pauseReasonLabel } from "../../shared/src/pauseReason";
@@ -103,7 +105,7 @@ import { planDocumentUploaded, shippedPlanSet, planSetTextForProject, planSetUnr
 import { activeStructuralLetterConfirmation, structuralLetterState } from "./structuralLetter";
 import { statePermitRulesFor } from "./stateRules";
 import type { DesignTextSource } from "./designCriteria";
-import { citedNonPortalChannelFor, describeCited, filingChannelStopSentence, lookedUpRecordType, issuingAgencyFor, permitAnswerForTrack, stateRulesFor, isStatewidePortalUrl, permitProcessKey, projectForTrack, refuseTrackIssuerValue, trackIssuer } from "./permitProcess";
+import { citedNonPortalChannelFor, isVerifiedPermitProcess, permitProcessFor, describeCited, filingChannelStopSentence, lookedUpRecordType, issuingAgencyFor, permitAnswerForTrack, stateRulesFor, isStatewidePortalUrl, permitProcessKey, projectForTrack, refuseTrackIssuerValue, trackIssuer } from "./permitProcess";
 import { statewideDecisionFor, statewideUrlRefusal } from "./statewideEvidence";
 import { RESEARCH_UNCONFIRMED_REASON, researchNamedPlatform, researchSaysPortalUnconfirmed, researchWithFittedUrl } from "./researchedPortalUrl";
 import { bindRecipeForReplay, describeReplayBinding } from "./recipeReplayBinding";
@@ -130,11 +132,12 @@ import { feeStopOf, paymentNeededForRun, AWAITING_PAYMENT } from "./feePause";
 import { annotateDraft, buildDraftTouch, recordDraftTouch } from "./draftLedger";
 import { logger } from "./logger";
 import { listNoticeSystemItems, listNoticeSystems } from "./noticeSystems";
-import { disarmDraftCreatingSubmit, draftContinuationGaps, draftSubmitStampForReplay, openPortalDraftFor, recordPortalDraft, DRAFT_SUBMIT_UNEXPECTED_ACTION, type ObservedDraft } from "./portalDraft";
+import { disarmDraftCreatingSubmit, draftContinuationGaps, draftSubmitStampForReplay, nemDraftActorDecision, nemStageDraftDecision, openPortalDraftFor, recordPortalDraft, supersedePortalDraft, supersededDraftNumbers, DRAFT_SUBMIT_UNEXPECTED_ACTION, type ObservedDraft } from "./portalDraft";
 import { claimSignatureRequestApproval, runningJobSignatureRequestApprovalId } from "./signatureRequestApproval";
 import { deleteProjectInfoPages, infoPageAutoPassPriorProgress, infoPageAutoPassHeldKeys, infoPageProofValuesFor, recordInfoPagePassIncidents, reserveInfoPageAutoPass, switchInfoPageAutoPassOffInProcess } from "./infoPages";
 import { infoPageAutoPassIdentityOf, isInfoPageAutoPassId } from "../../shared/src/infoPageAutoPass";
-import { personVerifiedAuthorityHosts } from "./officialAuthorityHosts";
+import { officialAuthorityHosts, personVerifiedAuthorityHosts } from "./officialAuthorityHosts";
+import { withHonouredFactTiers } from "./lookupFactTiers";
 import type { ReplayInfoPageAuto } from "../../portal-bot/src/adapters/recipeAdapter";
 import { nemSignatureState, nemStageIsResume } from "./signatureTrack";
 import { siteKey } from "../../portal-bot/src/draftCreated";
@@ -155,13 +158,15 @@ import { earliestSubmittedAt, recordTimelineSample, trackForTarget } from "./tim
 import { agencyStatedReviewTime, turnaroundForProfiles, turnaroundStaffLine } from "./agencyEstimate";
 import { buildApplicationDocumentPackage, findApplicationProfile } from "./applicationDocs";
 import { ensurePlanSetSplit } from "./docSplitter";
+import { lookUpPlanQuestionsForProject, planKeysAskedBySteps } from "./planQuestionLookup";
 import { classifyCorrection, humanizeBucket, humanizeEnum } from "./corrections";
 import { rejectionReasonById, sideForTrack, suggestRejectionReason } from "./rejectionReasons";
 import { extractCorrectionFromPage } from "./correctionExtract";
 import { parseCorrectionProposals, attachJurisdictionProposals } from "./correctionAgent";
 import type { AppDb } from "./db";
-import { carriesRecordNumber, isDistinctiveNumber, isOfficeStreetLine, labelledRecordNumbers, mayKeepNumbersFrom, readStreetLine, senderTrack, streetLinesIn } from "./emailMatch";
+import { carriesRecordNumber, isDistinctiveNumber, isOfficeStreetLine, labelledRecordNumbers, labelledTrackingNumber, mayKeepNumbersFrom, readStreetLine, senderTrack, streetLinesIn } from "./emailMatch";
 import { DEFAULT_ORG_ID } from "./db";
+import { OPEN_JOB_SQL, UNASSIGNED_FILTER } from "./openJob";
 import { memoRead, withReadMemo } from "./readMemo";
 import { HttpError } from "./httpError";
 import { buildHistoricalFailureReport } from "./historicalFailures";
@@ -184,7 +189,9 @@ import {
   importMboxKnowledge,
   importMboxKnowledgeFromFile,
   type MboxImportOptions,
+  asUnsortedJobNotice,
   classifyMboxMessages,
+  mboxIsAccountHousekeeping,
   knowledgePortalHosts,
   emailAsksForInformation,
   emailOwesOrWarns,
@@ -192,6 +199,8 @@ import {
   redactEmailText,
   isVerifiedKnowledge,
   type ClassifiedMboxMessage,
+  utilityNoticeRecordOf,
+  tradeOnlyRecordOf,
 } from "./knowledgeBase";
 import { canonicalAliasForVerifiedField, canonicalizeSnapshot, compactAlnum, divergedAliases, existingSystemFromSnapshot, fieldAliases, mergeEditOverSnapshot, MICRO_SUPERSEDED_KEY, normalizeProject, recordMicroSupersession, normalizeTokens, TRACK_ISSUER_SNAPSHOT_KEYS, withTrackIssuers } from "./normalize";
 import {
@@ -207,6 +216,7 @@ import { planSetImageDisconnectRead as planSetImageDisconnectReadOf, sealPageRea
 import { jobInverterUl1741Sb } from "./cecEquipment";
 import { AHJ_NEAR_MISS_ISSUE_TYPE, checksForScope, customerBillOnFile, isDataGapReviewField, runQcForProject, WAITING_ON_BILL_ISSUE_TYPE, type QcRunOptions } from "./qc";
 import { billFieldStanding } from "./billFields";
+import { openBillFieldConflicts } from "./billFieldReadings";
 import { resolveJobScope } from "./jobScope";
 import { loadStoredTemplates, formAllowedForPath } from "./ahjForms";
 import { acknowledgementItems, acknowledgementProblems, learnedCauseItem, missingTodoProblem, planSetBinding, readAcknowledgements, todoItems, todoProblems, unverifiedFormMappings } from "./approvalReviewItems";
@@ -348,11 +358,15 @@ export function buildReviewerReportFor(db: AppDb, project: ProjectRecord): Revie
   // with none on file is a wait for the utility filing, not a blocker — the one reader QC and the gate use.
   let billOnFile: boolean | undefined;
   try { billOnFile = customerBillOnFile(db, project.id); } catch { billOnFile = undefined; }
+  // The account / meter readings the documents DISAGREE on, still unpicked (#423): presence and the
+  // documents' names only. A failed read is no answer, which words the finding as before.
+  let billFieldConflicts: ReturnType<typeof openBillFieldConflicts> | undefined;
+  try { billFieldConflicts = openBillFieldConflicts(db, project.id, project); } catch { billFieldConflicts = undefined; }
   // What the image read of the job's stored plan set saw in each page's seal block (#488). A failed
   // read is no read, which says nothing.
   let sealPageReads: ReturnType<typeof sealPageReadsOf> = {};
   try { sealPageReads = sealPageReadsOf(db, project.id); } catch { sealPageReads = {}; }
-  const report = buildReviewerReport(project, { sealPageReads, billOnFile, planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), layoutDocumentTexts: readingOrderTextsForReview(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction, filedAt });
+  const report = buildReviewerReport(project, { sealPageReads, billOnFile, billFieldConflicts, planSetImageDisconnectRead, inverterUl1741Sb, codeContext, codeProfileRow, uploadedDocTypes, documentTexts: designDocumentTexts(db, project.id), layoutDocumentTexts: readingOrderTextsForReview(db, project.id), pvWorksheet: filedPvWorksheetInput(db, project), structuralCertification, stateRules, jobScope, utilityRequirements, parcelJurisdiction, filedAt });
   // THE PLAN SET THIS REVIEW WAS MADE FROM (#483): a revised set on the same job gets its own review,
   // and the earlier one stays in the history under its own file.
   report.planSet = reviewedPlanSet(db, project.id);
@@ -423,7 +437,7 @@ export function reviewerReportHistory(db: AppDb, projectId: string, limit = 50):
 //
 // The vision rules are unchanged (reviewerVision.applyVerdict): it only relaxes, only on a
 // high/medium-confidence "present" verdict, never a measured finding, and the finding stays visible
-// as a callout. Rule 1 is untouched: this decides which reviewer findings are blockers, before a named
+// (as a pass carrying the verdict when it cites its page, #516; else as a callout). Rule 1 is untouched: this decides which reviewer findings are blockers, before a named
 // person approves a run.
 //
 // buildReviewerReportFor stays exported for two readers only: the full vision pass, which must start
@@ -1148,13 +1162,33 @@ function mapAudit(row: Row): AuditLog {
 // and must log in again. That is deliberate — copying the old shared profile forward would
 // carry the very cookies this separates. A portal with MFA will pause for a human on that
 // first run, which is the designed behaviour, not a failure.
-function portalProfileDir(profileBase: string, clientId: string | null, portalType: string, portalUrl?: string): string {
-  let host = "";
-  try { host = portalUrl ? new URL(portalUrl).hostname.toLowerCase().replace(/[^a-z0-9.-]+/g, "_") : ""; }
-  catch { host = ""; }
-  const parts = clientId ? [profileBase, clientId, portalType] : [profileBase, portalType];
-  if (host) parts.push(host);
-  return path.join(...parts);
+// The directory itself now comes from ONE function, portalProfileDir.ts (#375): host, or host + tenant on a
+// shared vendor instance, under <client>/<AHJ|utility|status-read>/ — the stage uses it too.
+//
+// ENTERING A DOOR'S PROFILE (#375): created empty when new; when an older directory this door used
+// still exists, the portal signs in again once — recorded (host and door only, never a user name),
+// never copied. Returns true when that happened, so the caller can say it in the run's message.
+function enterPortalProfile(
+  db: AppDb,
+  projectId: string | null,
+  userDataDir: string,
+  predecessors: Array<string | null | undefined>,
+  ctx: { door: "stage" | "correction_reopen" | "status_read"; scope: PortalProfileScope; portalUrl: string; track?: string | null },
+): boolean {
+  let opened: { created: boolean; predecessor: string | null };
+  try { opened = openPortalProfileDir(userDataDir, predecessors); }
+  catch (err) {
+    logger.warn("portal", `browser profile directory not prepared: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+  if (!opened.created || !opened.predecessor) return false;
+  try {
+    addAuditLog(db, projectId, "system", ctx.door.replace("_", " "), "portal.profile_rekeyed", {
+      host: portalHostOf(ctx.portalUrl), scope: ctx.scope, door: ctx.door, ...(ctx.track !== undefined ? { track: ctx.track ?? "permit" } : {}),
+      note: "this portal now has its own browser profile; nothing was copied, so it signs in again once",
+    });
+  } catch { /* the audit row is best-effort; never fail a run over it */ }
+  return true;
 }
 
 export function createProject(
@@ -1728,7 +1762,7 @@ export function getProjectList(
      *  single-operator default tenant, which is what every pre-tenancy row is. */
     orgId?: string | null;
   } = {},
-): { projects: ProjectListItem[]; total: number } {
+): { projects: ProjectListItem[]; total: number; unassignedOpen: number } {
   const limit = Math.min(options.limit ?? 200, 500);
   const offset = options.offset ?? 0;
 
@@ -1749,7 +1783,12 @@ export function getProjectList(
     filterParams.push(q, q, q, q);
   }
   if (options.status) { conditions.push("p.status = ?"); filterParams.push(options.status); }
-  if (options.userId) { conditions.push("p.assigned_user_id = ?"); filterParams.push(options.userId); }
+  // "unassigned" (#434) is the OPEN jobs with no person: the same rule as the unassignedOpen count
+  // below (OPEN_JOB_SQL), so "Unassigned (3)" opens 3 cards, never 3 plus the handed-off or archived
+  // ones. Any other value is a person's id (the route refuses one that names nobody in this org, so
+  // an empty list never stands in for "no such filter").
+  if (options.userId === UNASSIGNED_FILTER) conditions.push(`COALESCE(p.assigned_user_id, '') = '' AND ${OPEN_JOB_SQL("p")}`);
+  else if (options.userId) { conditions.push("p.assigned_user_id = ?"); filterParams.push(options.userId); }
   if (options.clientId) { conditions.push("p.client_id = ?"); filterParams.push(options.clientId); }
 
   const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
@@ -1837,7 +1876,14 @@ export function getProjectList(
     };
   });
 
-  return { projects, total };
+  // OPEN WORK WITH NO PERSON (#434), for the whole tenant whatever the filters: the board's and the
+  // Team panel's "Unassigned: N". Same open-job rule as each person's workload (OPEN_JOB_SQL), so the
+  // people's open counts plus this one add up to the open jobs.
+  const unassignedOpen = Number(db.get<Row>(
+    `SELECT COUNT(*) as cnt FROM projects p WHERE COALESCE(p.assigned_user_id, '') = '' AND ${OPEN_JOB_SQL("p")}${scopeOrgId ? " AND p.org_id = ?" : ""}`,
+    scopeOrgId ? [scopeOrgId] : [],
+  )?.cnt ?? 0);
+  return { projects, total, unassignedOpen };
 }
 
 export function getProjectDetail(db: AppDb, projectId: string): ProjectDetail {
@@ -1945,6 +1991,10 @@ export function deleteProject(db: AppDb, projectId: string, deletedBy = "dashboa
     deleteProjectInfoPages(db, projectId);
     db.run("DELETE FROM submissions WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM human_review_items WHERE project_id = ?", [projectId]);
+    // The account / meter readings the documents disagreed on (migration v103, #423) carry the same FK.
+    db.run("DELETE FROM bill_field_readings WHERE project_id = ?", [projectId]);
+    // The plan answers to portal questions (migration v105, #661) carry the same FK.
+    db.run("DELETE FROM plan_question_answers WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM corrections WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM qc_results WHERE project_id = ?", [projectId]);
     db.run("DELETE FROM extracted_fields WHERE project_id = ?", [projectId]);
@@ -2033,7 +2083,9 @@ export function deleteProject(db: AppDb, projectId: string, deletedBy = "dashboa
 // One withheld reading on its own item (parseReview.PARSE_WITHHELD_ISSUE_TYPE, #413) is the same kind
 // of thing, per field: an offer to accept what the reader read. It never holds a gate; a field QC
 // fails on has QC's own item, which does.
-const ADVISORY_REVIEW_ISSUE_TYPES = new Set(["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look", "Read but not saved"]);
+// A plan question the job's plans did not settle (#661, planQuestionLookup.ts) holds only the track whose
+// recipe asks it — the recipe stage gate names it there — never the project's other tracks.
+const ADVISORY_REVIEW_ISSUE_TYPES = new Set(["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look", "Read but not saved", "Plan question"]);
 export const NON_QC_REVIEW_FIELDS: ReadonlySet<string> = new Set(["correction", "permit_status", "prepare_submission", "autopilot"]);
 export function isCriticalReviewItem(item: { status: string; fieldName: string; issueType?: string }): boolean {
   // The bill wait (qc.ts) is advisory: read at call time, not in the Set, so no import-order cycle
@@ -5318,14 +5370,6 @@ export function emailTrackTargetId(db: AppDb, projectId: string, workflow: strin
   return { targetId: own ? text(own.id) : null, track };
 }
 
-function extractTrackingNumber(raw: string, labels: RegExp[]): string {
-  for (const label of labels) {
-    const match = raw.match(label);
-    if (match?.[1]) return match[1].trim().slice(0, 80);
-  }
-  return "";
-}
-
 /** A placed email: the job, how sure, why — and what the track and the #477 keep read from it. */
 interface EmailProjectPlacement {
   project: ProjectRecord;
@@ -5335,6 +5379,9 @@ interface EmailProjectPlacement {
   numberTrack: TrackKind | null;
   /** The job's street line plus a second detail, and no tie (#477: only then is a number kept). */
   solid: boolean;
+  /** Placed by something only this job holds (#473): its record number, street line, account or
+   *  meter, or the thread of our filing email. Not by owner, agency, utility and city alone. */
+  identifier: boolean;
 }
 
 /** The bar a placement must reach. A street line alone (55) reaches it; so does a distinctive record
@@ -5456,7 +5503,7 @@ function matchProjectForEmail(
       score,
       street: street.hit,
       strongNumber: distinctive,
-      placement: { project, confidence: Math.min(0.99, score / 100), reason: reasons.join(", "), numberTrack: number?.track ?? null, solid },
+      placement: { project, confidence: Math.min(0.99, score / 100), reason: reasons.join(", "), numberTrack: number?.track ?? null, solid, identifier: street.hit || Boolean(number) || account || meter },
     });
   }
 
@@ -5474,6 +5521,20 @@ function matchProjectForEmail(
     return null;
   }
   return winner.placement;
+}
+
+/**
+ * IS MAIL THE WORDS CALLED "NOT RELEVANT" JOB MAIL ANYWAY (#473)? Yes when it is a reply to our filing
+ * email, when the scoped match places it by something only a job holds (identifier), when two jobs
+ * tie on the record number or street line it names, or when its sender is a known notice sender.
+ * A homeowner's name with the city, agency or utility is not enough: a newsletter can carry those.
+ */
+function mayBeJobMail(db: AppDb, message: ClassifiedMboxMessage, scope: { orgId: string; clientId?: string }, replyToOurFiling: boolean): boolean {
+  if (message.knownSender || replyToOurFiling) return true;
+  const tie: { candidates: ProjectRecord[] } = { candidates: [] };
+  const placed = matchProjectForEmail(db, message, scope, tie);
+  if (placed) return placed.identifier;
+  return tie.candidates.length > 1 && (labelledRecordNumbers(message.rawSearchText).length > 0 || streetLinesIn(message.rawSearchText).length > 0);
 }
 
 /** The job's active filings' portal hosts with their tracks — the sender reading's data (#478). */
@@ -5636,6 +5697,67 @@ export function emailStatusText(message: ClassifiedMboxMessage): string {
 }
 
 /**
+ * THE UTILITY'S OWN NOTICE, AS READ (#504). When the email is filed on the utility's track and its
+ * sender speaks for the job's utility (emailMatch.senderTrack: the host of the job's NEM filing, a
+ * utility platform, the utility's own domain or name), its stage comes from the SUBJECT alone
+ * (knowledgeBase.utilityNoticeRecordOf): the body restates the process and reads as an approval
+ * whatever the stage. The returned message is the one the reading, the match row and the fee flag
+ * take; its text is the subject only, so no restated "permission to operate" is ever read.
+ * Anything else comes back unchanged.
+ */
+export function utilityNoticeAsRead(db: AppDb, project: ProjectRecord, message: ClassifiedMboxMessage, workflow: string): ClassifiedMboxMessage {
+  if (workflow !== "nem") return message;
+  if (senderTrack(message.from, project, emailFilingHosts(db, project.id)) !== "nem") return message;
+  const stage = utilityNoticeRecordOf(message.subject, message.record);
+  const subject = String(message.subject || "");
+  return {
+    ...message,
+    record: { ...message.record, type: stage.type, statusLabel: stage.statusLabel, workflow: "nem" },
+    redactedText: `Subject: ${redactEmailSubject(message)}`,
+    newestText: subject,
+    rawSearchText: subject,
+  };
+}
+
+/**
+ * ANOTHER AGENCY'S TRADE RECORD IS NOT THE JOB'S PLAN APPROVAL (#615). Some jobs have two agencies: a
+ * city reviews the building plans and a county (or the state) issues only the electrical permit over
+ * the counter. That trade record's "issued" mail often comes first, and filed as the job's approval
+ * it showed the job approved while the city's review was still open.
+ *
+ * An approval email that names ONLY a trade record (tradeOnlyRecordOf) is that record's news, not the
+ * job's plan approval, when the job's plan review is another record: the job files building and
+ * electrical apart (requiredTracks), or an active building / combination target carries a record
+ * number this email does not name. Its reading goes on that trade's own target when the job has one,
+ * else on no target (worded as the permit filing it is about), and its match row is kept as a status
+ * update, so the lane summary, the reviewer follow-ups and the review clock never read it as approval.
+ *
+ * A single-agency job is untouched: a job filed as one combination permit with no other record on
+ * file, or whose one record IS the trade record this email names, still reads the email as approval.
+ */
+export function tradeRecordFiling(db: AppDb, project: ProjectRecord, message: Pick<ClassifiedMboxMessage, "subject" | "newestText" | "record">): { trade: "electrical" | "plumbing" | "mechanical"; targetId: string | null } | null {
+  if (message.record.type !== "permit_approval") return null;
+  const trade = tradeOnlyRecordOf(`${message.subject}\n${message.newestText || ""}`);
+  if (!trade) return null;
+  const targets = db.query<Row>(
+    "SELECT id, target_type, permit_type, application_number, permit_number FROM permit_check_targets WHERE project_id = ? AND active = 1 ORDER BY created_at DESC",
+    [project.id],
+  );
+  const said = `${message.subject}\n${message.newestText || ""}`.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const planTarget = targets.some((row) => {
+    if (trackKind(text(row.target_type), text(row.permit_type)) !== "permit") return false;
+    if (!["building", "structural", "combo", "permit", ""].includes(text(row.permit_type))) return false;
+    const numbers = [text(row.application_number), text(row.permit_number)].map((n) => n.toUpperCase().replace(/[^A-Z0-9]/g, "")).filter((n) => n.length >= 4);
+    return numbers.length > 0 && !numbers.some((n) => said.includes(n));
+  });
+  let separate = false;
+  try { separate = requiredTracks(project).includes("building"); } catch { separate = false; }
+  if (!separate && !planTarget) return null;
+  const own = targets.find((row) => text(row.permit_type) === trade && trackKind(text(row.target_type), text(row.permit_type)) === "permit");
+  return { trade, targetId: own ? text(own.id) : null };
+}
+
+/**
  * FILE ONE PLACED EMAIL ON ITS JOB — the one path every placing takes (the tracker's own match, a
  * threaded reply, a retry of waiting unmatched mail, a person's "attach to this job" (#474)): the
  * second-stage invite check, the track from who is speaking (#478), the status reading, the match
@@ -5681,19 +5803,25 @@ async function fileEmailOnProject(
   const spoken = ctx.threaded
     ? { workflow: ctx.threaded.track === "nem" ? "nem" : "permit", basis: "thread" as const }
     : emailTrackFor(db, match, message);
-  const filing = emailTrackTargetId(db, match.project.id, spoken.workflow);
-  const applicationNumber = extractTrackingNumber(message.rawSearchText, [/\b(?:application|app|record)\s*(?:number|#|no\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})/i]);
-  const permitNumber = extractTrackingNumber(message.rawSearchText, [/\bpermit\s*(?:number|#|no\.?)?\s*[:#-]?\s*([A-Z0-9-]{4,})/i]);
+  // Another agency's trade record (#615): filed on that trade's own target, never the plan review's.
+  const tradeRecord = ctx.threaded ? null : tradeRecordFiling(db, match.project, message);
+  // The utility's own notice is read from its subject (#504); everything below reads `asRead`.
+  // A mail naming only a trade permit record is a permit agency's news, never the utility's notice.
+  const asRead = ctx.threaded || tradeRecord ? message : utilityNoticeAsRead(db, match.project, message, spoken.workflow);
+  const filing = tradeRecord ? { targetId: tradeRecord.targetId, track: "permit" as TrackKind } : emailTrackTargetId(db, match.project.id, spoken.workflow);
+  // Only a value sitting right after its own label, with a digit (#480): never a word's tail.
+  const applicationNumber = labelledTrackingNumber(message.rawSearchText, "application");
+  const permitNumber = labelledTrackingNumber(message.rawSearchText, "permit");
   const updated = secondStageInvite ? before : await recordPermitStatusCheck(db, match.project.id, {
     targetId: filing.targetId,
     track: filing.track,
     source: "email",
-    rawStatusText: emailStatusText(message),
+    rawStatusText: emailStatusText(asRead),
     applicationNumber,
     permitNumber,
     noticedAt: message.record.occurredAt || null,
     // The agency's fee request reads as the track's fee due (#576), not a generic review.
-    feeRequested: message.record.type === "fee_request",
+    feeRequested: asRead.record.type === "fee_request",
   });
   const statusCheck = secondStageInvite ? null : updated.permitStatusChecks[0] || null;
   const beforeCorrectionIds = new Set(before.corrections.map((item) => item.id));
@@ -5711,8 +5839,8 @@ async function fileEmailOnProject(
       ctx.sourceId,
       message.sourceSignature,
       ctx.sourceLabel,
-      message.record.type,
-      message.record.workflow,
+      tradeRecord ? "status_update" : asRead.record.type,
+      asRead.record.workflow,
       match.confidence,
       match.reason,
       statusCheck?.id || null,
@@ -5744,8 +5872,10 @@ async function fileEmailOnProject(
   );
   addAuditLog(db, match.project.id, "system", "email tracker", "email.project_matched", {
     sourceLabel: ctx.sourceLabel,
-    bucket: message.record.type,
-    workflow: message.record.workflow,
+    bucket: asRead.record.type,
+    workflow: asRead.record.workflow,
+    // The utility's own notice, read from its subject (#504): what the words alone had said.
+    ...(asRead !== message ? { readFromSubject: true, bodyBucket: message.record.type } : {}),
     // Where the reading was filed: the email's own track's target, or none (no target of
     // that kind on this project, or a workflow naming no single track).
     targetId: filing.targetId,
@@ -5956,7 +6086,7 @@ export async function attachUnmatchedEmail(db: AppDb, rowId: string, projectId: 
   try { message = JSON.parse(text(row.message_json)) as ClassifiedMboxMessage; } catch { throw new HttpError(422, "The stored message could not be read."); }
   const { projectsAwaitingInvite } = await import("./secondStage");
   const who = String(actor || "operator").slice(0, 120);
-  const filed = await fileEmailOnProject(db, message, { project: mapProject(projectRow), confidence: 1, reason: `attached by ${who}`, numberTrack: null, solid: false }, {
+  const filed = await fileEmailOnProject(db, message, { project: mapProject(projectRow), confidence: 1, reason: `attached by ${who}`, numberTrack: null, solid: false, identifier: true }, {
     sourceId: text(row.source_id) || null, sourceLabel: text(row.source_label), orgId: text(row.org_id), threaded: null,
     awaitingInvite: projectsAwaitingInvite(db), resolvedBy: who,
   });
@@ -6070,7 +6200,8 @@ export async function runEmailTracker(
       // an unbucketed email costs nothing more than it did.
       const { noteSecondStageInvite, projectsAwaitingInvite } = await import("./secondStage");
       const awaitingInvite = projectsAwaitingInvite(db);
-      for (const message of classified.messages) {
+      for (const read of classified.messages) {
+        let message = read;
         if (message.record.type === "spam_irrelevant") {
           // A PLAN-UPLOAD INVITE READS AS NOTHING TO THE CLASSIFIER ("you are invited to upload your
           // plans" is no status, correction or fee). While a job waits on one, such an email is still
@@ -6086,9 +6217,20 @@ export async function runEmailTracker(
                 subject: message.subject, from: message.from, text: message.rawSearchText,
                 occurredAt: message.record.occurredAt || message.date, signature: message.sourceSignature,
               }, replyRow ? reply!.track : null);
+              continue;
             }
           }
-          continue;
+          // TRY THE MATCH BEFORE DROPPING (#473). Words decided "not relevant" before any job was
+          // tried, so a notice naming a job's own record number or street ("Application 24-000123
+          // status changed") was dropped with no row. It is job mail when it names something only a
+          // job holds, or is a reply to our filing email; a known notice sender's mail is never
+          // dropped (at worst it waits unmatched). Either way it is read as an unsorted notice, for a
+          // person. Only account housekeeping, and unknown senders' mail naming no job, still drop.
+          if (mboxIsAccountHousekeeping(message)) continue;
+          const { filingEmailReplyProject } = await import("./filingEmail");
+          const replyToOurFiling = Boolean(filingEmailReplyProject(db, message, { orgId: sourceOrgId, clientId: sourceClientId }));
+          if (!mayBeJobMail(db, message, { orgId: sourceOrgId, clientId: sourceClientId }, replyToOurFiling)) continue;
+          message = asUnsortedJobNotice(message);
         }
         if (db.get<Row>("SELECT id FROM email_project_matches WHERE source_signature IN (?, ?)", [message.sourceSignature, message.legacySourceSignature])
           || unmatchedMarkedNotAJob(db, message)) {
@@ -6105,7 +6247,7 @@ export async function runEmailTracker(
         const match: EmailProjectPlacement | null = threadedRow
           // A thread places by itself; it is never "solid" for #477 (no street line was read), so a
           // threaded reply keeps no number.
-          ? { project: mapProject(threadedRow), confidence: 0.99, reason: `reply to our filing email (${threaded!.via === "message_id" ? "thread" : "Ref tag"})`, numberTrack: null, solid: false }
+          ? { project: mapProject(threadedRow), confidence: 0.99, reason: `reply to our filing email (${threaded!.via === "message_id" ? "thread" : "Ref tag"})`, numberTrack: null, solid: false, identifier: true }
           : matchProjectForEmail(db, message, { orgId: sourceOrgId, clientId: sourceClientId }, tie);
         if (!match) {
           result.unmatchedMessages += 1;
@@ -7619,7 +7761,13 @@ export async function reopenCorrectionOnPortal(
   const clientId = detail.project.clientId ?? "";
   const profileBase = portalProfilesDir();
   const portalType = scopeType === "utility" ? "utility" : "AHJ";
+  // THE SAME DOOR AS THE STAGE (#375): one directory per portal (host, or host + tenant), under the
+  // track's scope — so a stage window and a reopen window on one portal are one profile, and the
+  // prior-window rule (portal-bot beginPortalSession) keeps either from taking the other over.
   const userDataDir = portalProfileDir(profileBase, clientId || null, portalType, portalUrl);
+  const reopenProfileRekeyed = enterPortalProfile(db, projectId, userDataDir,
+    [legacyPortalProfileDir(profileBase, clientId || null, portalType, portalUrl)],
+    { door: "correction_reopen", scope: portalType, portalUrl, track: reopenFiling ?? null });
   const credential = clientId
     ? (getDecryptedCredential(db, clientId, portalType)
         ?? getDecryptedCredentialByUrl(db, clientId, portalUrl)
@@ -7662,7 +7810,8 @@ export async function reopenCorrectionOnPortal(
   const pauseReason = typeof result.pauseReason === "string" && result.pauseReason ? result.pauseReason : null;
   const ok = result.ok === true;
   const needsHuman = result.needsHuman === true;
-  const message = String(result.message ?? "");
+  // A portal that got a fresh profile on this run (#375) says it signs in again once.
+  const message = String(result.message ?? "") + (reopenProfileRekeyed ? PROFILE_REKEYED_NOTE : "");
   const offeredForms = Array.isArray(result.offeredForms) ? (result.offeredForms as unknown[]).map((f) => String(f)) : [];
   const driftWarnings = Array.isArray(result.driftWarnings) ? (result.driftWarnings as unknown[]).map((w) => String(w)).slice(0, 20) : [];
   const runId = id();
@@ -7676,7 +7825,7 @@ export async function reopenCorrectionOnPortal(
        human_action_required, screenshots_path, logs_path, result_json, pause_reason, permit_type)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [runId, projectId, null, "correction_reopen", runStatus, ts, nowIso(), ok ? "" : message.slice(0, 500), 1, "", "",
-      asJson({ ...result, correctionId, targetId: text(target.id), actor: "RecipeAdapter (correction reopen)" }),
+      asJson({ ...result, ...(reopenProfileRekeyed ? { message, profileRekeyed: true } : {}), correctionId, targetId: text(target.id), actor: "RecipeAdapter (correction reopen)" }),
       pauseReason, text(target.permit_type) || (targetType === "nem" ? "nem" : "permit")],
   );
   addAuditLog(db, projectId, "portal_bot", "correction reopen", ok ? "correction.reopened_on_portal" : pauseReason ? "correction.reopen_paused" : "correction.reopen_stopped", {
@@ -9315,6 +9464,8 @@ async function checkPermitTargets(
         // verify and submit in. A status read never shares a profile with a window a person uses.
         const recipePortalType = scopeType === "utility" ? "utility" : "AHJ";
         const userDataDir = portalProfileDir(profileBase, clientId ?? null, "status-read", recipe.portalUrl);
+        enterPortalProfile(db, projectId, userDataDir, [legacyPortalProfileDir(profileBase, clientId ?? null, "status-read", recipe.portalUrl)],
+          { door: "status_read", scope: "status-read", portalUrl: recipe.portalUrl });
         const credential = clientId
           ? (getDecryptedCredential(db, clientId, recipePortalType)
               ?? getDecryptedCredentialByUrl(db, clientId, recipe.portalUrl)
@@ -9372,6 +9523,10 @@ async function checkPermitTargets(
       // A profile of its own (#517): with no portal URL this was <client>/<type> — staging's own
       // profile (prepareSubmission), whose left-open review window checkStatusWithAdapter closes.
       const userDataDir = portalProfileDir(profileBase, clientId ?? null, "status-read", safeTargetPortalUrl);
+      if (safeTargetPortalUrl) {
+        enterPortalProfile(db, projectId, userDataDir, [legacyPortalProfileDir(profileBase, clientId ?? null, "status-read", safeTargetPortalUrl)],
+          { door: "status_read", scope: "status-read", portalUrl: safeTargetPortalUrl });
+      }
       const credential = clientId
         ? (getDecryptedCredential(db, clientId, portalType)
             ?? (safeTargetPortalUrl ? getDecryptedCredentialByUrl(db, clientId, safeTargetPortalUrl) : null)
@@ -9489,6 +9644,9 @@ async function checkPermitTargets(
         portalRead = true;
         signedInRan = true;
         const linkHost = portalHostOf(linkUrl);
+        const linkReadDir = portalProfileDir(profileBase, clientId, "status-read", linkUrl);
+        enterPortalProfile(db, projectId, linkReadDir, [legacyPortalProfileDir(profileBase, clientId, "status-read", linkUrl)],
+          { door: "status_read", scope: "status-read", portalUrl: linkUrl });
         let signInPage = "";
         let withheld = "";
         let held: "login_refused" | "login_sends_code" | null = null;
@@ -9514,7 +9672,7 @@ async function checkPermitTargets(
             return getDecryptedCredentialByUrl(db, clientId, signInPageUrl);
           },
           headless: true,
-          userDataDir: portalProfileDir(profileBase, clientId, "status-read", linkUrl),
+          userDataDir: linkReadDir,
         })).catch((err) => ({ text: null, reason: err instanceof HostPausedError ? err.message : `the signed-in record read failed: ${err instanceof Error ? err.message.slice(0, 160) : String(err)}`, signedIn: false, loginRefused: false }));
         // LOGIN HEALTH, the learn's own bookkeeping (recordLoginOutcome): a login the portal accepted
         // clears a stale mark, one it refused sets it — so neither the next check nor the next stage
@@ -11596,7 +11754,10 @@ export async function prepareSubmission(
       ?? undefined
     : undefined;
 
-  // Per-client browser profile so sessions never bleed across clients.
+  // Per-client browser profile so sessions never bleed across clients. This is the directory a run
+  // keeps only when it has no portal to key on (the mock adapter; a run with no http(s) portal URL):
+  // once the actor and the portal are known (below, beside auditPortalType) a real run takes its
+  // portal's own directory (#375) — this one stays as the older directory a migration notices.
   const profileBase = portalProfilesDir();
   const userDataDir = clientId
     ? path.join(profileBase, clientId, portalType)
@@ -11613,18 +11774,43 @@ export async function prepareSubmission(
   // The hand-coded adapters' delegated submit (allowFinalSubmit) answers to the same function, so
   // with no recipe it is refused: the ruling requires a valid recipe shape for any click.
   const runApproval = claimedApproval ? { approver: claimedApproval.approver, runId } : null;
-  // THIS PROJECT HAS A DRAFT ON THE PORTAL ALREADY (#302): a two-part portal's Part 1 Submit made
-  // it, and replaying the recipe would start the application again — a second number for the same
-  // house. The learner opens that draft's next form instead (AutoLearnAdapter continueDraft), or the
-  // run stops before a browser opens (below). Either way THE RECIPE ON FILE DOES NOT DRIVE THIS RUN.
-  const nemDraft = track === "nem" ? openPortalDraftFor(db, projectId, "nem") : null;
+  // THIS PROJECT HAS A DRAFT ON THE PORTAL ALREADY (#302): a two-part portal's Part 1 Submit made it.
+  // EVERY RUN STARTS A NEW APPLICATION (#682 "drafts don't matter"; #683, owner ruling 2026-12-08,
+  // "Always new"): the run does not look for, reopen or continue an earlier draft; the old one is left
+  // untouched on the portal (never deleted, withdrawn or edited), the run's notes say so, and once the
+  // run has reached the portal the record goes to the new application (supersedePortalDraft, after
+  // the run). ONE EXCEPTION (owner, 2026-12-08 01:50Z, "Keep that draft"): a draft whose customer
+  // signature was REQUESTED, or that is SIGNED and waiting on its next part, is RESUMED as before (the
+  // learner opens it, AutoLearnAdapter continueDraft) — a new application there would send the
+  // customer a second signature request. "Requested" includes an approved click the status did not
+  // confirm (signature_request_unconfirmed): the request may have gone out. A SECOND EXCEPTION (owner
+  // ruling 2026-12-08, "Yeah, stuff like PSE we can keep it working"): a draft a TWO-PART portal's
+  // stamped Part 1 submit made — the record written when it was made says the recipe's server-owned
+  // draft-creating stamp made it (portalDraft stampedSubmitMadeDraft), never a portal's name — is
+  // RESUMED into its next part the same way. Then THE RECIPE ON FILE DOES NOT DRIVE THIS RUN, and the
+  // final-submit gate is still asked with no recipe (gateAsksRecipe).
+  const recordedNemDraft = track === "nem" ? openPortalDraftFor(db, projectId, "nem") : null;
+  const recordedSignature = recordedNemDraft ? nemSignatureState(db, projectId) : null;
+  const signatureKept = nemStageIsResume(recordedSignature) || recordedSignature?.state === "signature_request_unconfirmed";
+  const draftDecision = nemStageDraftDecision(recordedNemDraft, signatureKept, recordedNemDraft?.madeByStampedSubmit === true);
+  const draftFallback: { applicationNumber: string; why: string } | null = draftDecision.fallback;
+  const nemDraft = draftDecision.continue;
+  // The project's own replaced drafts, and the one this run sets aside: never found again by the
+  // replay's pre-check or the learner's look, but each one's row is READ first (findSiteDraft
+  // excludeNumbers): one that POSITIVELY reads filed stops the run — a person submitted it by hand.
+  const draftExclusions: string[] = track === "nem" ? supersededDraftNumbers(db, projectId, "nem") : [];
+  if (draftFallback?.applicationNumber) draftExclusions.push(draftFallback.applicationNumber);
   // THE GATE JUDGES THE RECIPE THAT RUNS (#310). A run that continues a draft replays no recipe:
   // the click it could reach is Part 2's own Submit, which no recipe recorded. The NEM recipe on
   // file was recorded through Part 1, and its flagged terminal click is Part 1's Submit (the one
   // that only made the draft, #302) — counting that as "the recipe's single terminal isFinalSubmit"
   // would let an approval reach a Submit the recipe never named. So the gate is asked with no
   // recipe, unchanged, and refuses: the resumed run stops in front of step 5's Submit for a person.
-  const gateRecipeId = nemDraft ? null : (recipe?.id ?? null);
+  // (#682, #683: a recorded draft this run does NOT continue — the new application every run now
+  // starts — is judged exactly as the draft run it replaced: the gate is asked on the RECORDED draft,
+  // never on the fallback, so that run is refused an automatic submit, never granted one; a person
+  // submits. Never recomputed upward.)
+  const gateRecipeId = draftDecision.gateAsksRecipe ? (recipe?.id ?? null) : null;
   // WHERE THIS TRACK FILES, AS A NAMED PERSON VERIFIED IT (the card's "verified by a person"), read
   // for the track's own view — the issuer for a permit track; a trackless stage files as a permit.
   const filingDoor = wantsFinalSubmit ? personVerifiedFilingDoor(db, track ?? "permit", portalProject) : null;
@@ -11646,6 +11832,7 @@ export async function prepareSubmission(
     addAuditLog(db, projectId, "system", "submit gate", "portal.auto_submit_declined", {
       track: track ?? "permit", runId, approvedBy: runApproval?.approver ?? null, reasons: submitRefusals,
       ...(nemDraft ? { continuesDraft: nemDraft.applicationNumber || "(number not recorded)", recipeOnFile: recipe?.id ?? null } : {}),
+      ...(!nemDraft && recordedNemDraft ? { draftNotContinued: recordedNemDraft.applicationNumber || "(number not recorded)", recipeOnFile: recipe?.id ?? null } : {}),
     });
   } else if (resolvedAutoSubmit) {
     addAuditLog(db, projectId, "system", "submit gate", "portal.auto_submit_allowed", {
@@ -11733,7 +11920,7 @@ export async function prepareSubmission(
     "SELECT project_address FROM projects WHERE client_id = ? AND id != ?", [portalProject.clientId ?? "", projectId],
   ).some((r) => streetLineKey(text(r.project_address)) === ownStreetLine);
   const siteDraftParts = track === "nem"
-    ? { street: portalProject.projectAddress, city: portalProject.city, zip: portalProject.zip, siblingAtSameStreet }
+    ? { street: portalProject.projectAddress, city: portalProject.city, zip: portalProject.zip, siblingAtSameStreet, excludeNumbers: draftExclusions }
     : undefined;
 
   // #333 — A PERSON CAN FILE FROM THE REVIEW WINDOW BEFORE THIS RUN IS RECORDED. The replay hands
@@ -11745,14 +11932,19 @@ export async function prepareSubmission(
   // that arrives first waits here, and is recorded right after the outcome, through the same door.
   type SubmitCapture = { recordNumber: string; confidence: string; source?: string; reason: string; recordLink: string; candidates?: Array<{ recordNumber: string; recordLink: string; source: string }>; draftCreated?: ObservedDraft; completionConfirmed?: boolean; confirmationShotPath?: string };
   let runOutcomeRecorded = false;
+  // #282 — the run left its window open at a FAILED step (portal-bot browserLeftOpenForFix): a person's
+  // submit there is read and recorded too, but the page they submitted on is one the replay never
+  // reached, so a draft it made is never click authority for the recipe (no #330 heal off it).
+  let windowLeftForFix = false;
   const capturesBeforeOutcome: SubmitCapture[] = [];
   const recordSubmitCapture = (capture: SubmitCapture): void => {
     try {
       // THE CLICK ONLY MADE A DRAFT (#302: PSE's Part 1 Submit). Nothing was filed: no submission,
       // no record number. The draft is written down for the next stage to continue, and the
-      // replayed recipe's final-submit flag comes off the step that made it (portalDraft.ts).
+      // replayed recipe's final-submit flag comes off the step that made it (portalDraft.ts) — never
+      // from a fix window's click (#282).
       if (capture.draftCreated) {
-        const healed = recordPortalDraft(db, { projectId, track: track ?? "permit", draft: capture.draftCreated, runId, recipeId: recipe?.id ?? null, source: "replay" });
+        const healed = recordPortalDraft(db, { projectId, track: track ?? "permit", draft: capture.draftCreated, runId, recipeId: windowLeftForFix ? null : recipe?.id ?? null, source: "replay" });
         logger.info("submit-capture", "the submit created a draft, not a filing — recorded for the next stage", {
           project: projectId, track, healed: healed.healed, why: healed.why,
         });
@@ -11821,6 +12013,30 @@ export async function prepareSubmission(
     // THE DOCUMENTS THIS FILING OWES beyond the plan set (docs plan D7) - permit tracks only.
     // A trackless (legacy) stage still gets the list (skeptic eb36a8f MF2) - only the NEM track owes none.
     owedAttachments: track === "nem" ? [] : owedAttachmentsFor(db, detail.project, docsByType),
+    // THE ISSUING AGENCY'S OWN FILE-NAME RULES (city how-to pages, follow-up to #677): read from the
+    // file-naming sentences its saved lookup row quotes (this track's issuer: a county issuing the
+    // electrical permit has its own). Permit tracks only; none saved = names unchanged.
+    // SAFETY-CRITICAL (#679): only a sentence that landed OFFICIAL (re-checked against today's hosts,
+    // withHonouredFactTiers) or one on a PERSON-VERIFIED row renames anything; a seeded one changes nothing.
+    uploadNameRules: track === "nem" ? null : (() => {
+      try {
+        const issuer = projectForTrack(detail.project, track ?? undefined);
+        const row = permitProcessFor(issuer);
+        if (!row) return null;
+        const honoured = withHonouredFactTiers(row, officialAuthorityHosts(db, String(issuer.state ?? ""), String(issuer.ahj ?? "")));
+        return uploadNameRulesFrom(honoured?.filingRules, { rowVerified: isVerifiedPermitProcess(row) });
+      } catch { return null; }
+    })(),
+    // Every file the agency's rules renamed is on the job's record: old name, new name, and the agency
+    // sentence and page it came from — so the person at review sees why the portal shows that name.
+    onUploadRenamed: (r: { docType: string; from: string; to: string; sources: Array<{ sourceUrl: string; quote: string }> }) => {
+      try {
+        addAuditLog(db, projectId, "portal_bot", "upload naming", "portal.upload_renamed", {
+          track: track ?? "permit", runId, docType: r.docType, from: r.from.slice(0, 200), to: r.to.slice(0, 200),
+          rules: r.sources.slice(0, 4).map((x) => ({ sourceUrl: x.sourceUrl, quote: x.quote.slice(0, 300) })),
+        });
+      } catch { /* the record never stops the run */ }
+    },
     // Operator-delegated submit for the HAND-CODED adapters: the same decision. With no recipe
     // (the hand-coded and self-seed paths) the decision refuses, so this is false there.
     allowFinalSubmit: allowFinalSubmit === true && resolvedAutoSubmit,
@@ -11916,6 +12132,22 @@ export async function prepareSubmission(
   });
   // THE DRAFT ON RECORD (nemDraft, above) is continued by the learner, only where the replay would
   // otherwise run; every other decision stands as it was.
+  // A KEPT DRAFT CAN ONLY BE RESUMED BY THE LEARNER (#302, #310). With PORTAL_AUTOSEED off, or a
+  // hand-coded adapter picked for this portal, this run cannot resume it — and a new application
+  // would send the customer a second signature request (#683, "Keep that draft"), or, for a two-part
+  // portal's Part 1 draft, click Part 1 again and make a second draft that never reaches Part 2 — so
+  // it stops before a browser opens, as before #682. Every other recorded draft is set aside above,
+  // for every actor: the run starts a new application (#683, "Always new").
+  let draftStop: { actor: string; why: string } | null = null;
+  if (nemDraft) {
+    const d = nemDraftActorDecision(channelDecision.adapterLabel, autoSeedEnabled);
+    if (d.kind === "stop") draftStop = { actor: d.actor, why: d.why };
+  }
+  if (draftFallback) {
+    addAuditLog(db, projectId, "system", "submit gate", "portal.draft_not_continued", {
+      track: "nem", runId, applicationNumber: draftFallback.applicationNumber, why: draftFallback.why, newApplication: true,
+    });
+  }
   const runActorLabel = nemDraft && autoSeedEnabled && channelDecision.adapterLabel === "RecipeAdapter"
     ? "AutoLearnAdapter"
     : channelDecision.adapterLabel;
@@ -11929,16 +12161,34 @@ export async function prepareSubmission(
   // WHAT THE AUDIT TRAIL CALLS THIS RUN'S PORTAL (dry run 2026-09-28, B12: 45 of 45 real staging runs
   // were audited portalType "mock"). `portalType` above is the portal_profiles row's type, "mock" when
   // there is none — and nothing writes portal_profiles, so every real run fell back to it. That
-  // variable stays exactly as it is: it keys the credential lookup, the per-client browser profile
-  // directory, the staging overlay and the field resolver, and renaming it would log every client out
-  // of every portal. The AUDIT value is its own, from the dispatch decision: "mock" only when the mock
+  // variable stays exactly as it is: it keys the credential lookup, the staging overlay and the field
+  // resolver. The AUDIT value is its own, from the dispatch decision: "mock" only when the mock
   // adapter is the one that ran; a stored profile's type when there is one; else the host the run
   // was pointed at; else the track's kind of portal.
+  // THE PORTAL THIS RUN IS POINTED AT — one value, read by the audit AND the browser profile below,
+  // so the profile's host is the audited host by construction: the recipe's portal, else the entry
+  // URL, else the credential's.
+  const runPortalUrl = String(recipe?.portalUrl ?? "") || portalEntryUrl || credentialUrl;
   const auditPortalType = runActorLabel === "MockPortalAdapter"
     ? "mock"
     : isRealPortal
       ? portalType
-      : (portalHostOf(String(recipe?.portalUrl ?? "") || portalEntryUrl || credentialUrl) || (track === "nem" ? "utility_portal" : "permit_portal"));
+      : (portalHostOf(runPortalUrl) || (track === "nem" ? "utility_portal" : "permit_portal"));
+  // ONE BROWSER PROFILE PER PORTAL DOOR (#375). The profile was <client>/<portalType> — "mock" for
+  // every real run — so a window a person had open on one portal made a run on an unrelated portal,
+  // for the same client, wait 15 minutes and fail ("a window is still open on this portal"). A real
+  // run now takes <client>/<AHJ|utility>/<portal key> (portalProfileDir.ts: the host, or host + tenant
+  // on a shared vendor instance, from portalChannel's predicates only) — the same directory a
+  // correction reopen of that portal takes, so the two are one door and the prior-window rule keeps
+  // either from taking the other's window. Never from a portal_profiles row. The mock adapter, and a
+  // run with no http(s) portal URL, keep the old directory exactly. The lease's loginUrl is untouched.
+  const stageScope = stageProfileScope(track, recipe?.scopeType ?? null);
+  const perPortalDir = runActorLabel !== "MockPortalAdapter" && portalProfileKey(runPortalUrl)
+    ? portalProfileDir(profileBase, clientId || null, stageScope, runPortalUrl)
+    : "";
+  if (perPortalDir) stageOptions.userDataDir = perPortalDir;
+  // Said once, in this run's message, when the portal got a fresh profile (set at the first launch).
+  let profileRekeyedNote = "";
   // DISCIPLINE GATE input (see portalChannel.recipeDisciplineFromSteps): the ACA
   // learner bakes the learn project's permit discipline into the recorded jurisdiction
   // row + record-type steps. Recipes ARE keyed per discipline (migration v14,
@@ -12016,6 +12266,15 @@ export async function prepareSubmission(
   if (recipe && runActorLabel === "RecipeAdapter" && !channelDecision.blocked
       && !recipeTrackConflict && !recipeEntityMisfit && !recipeDisciplineConflict) {
     let gaps: RecipeStageGap[] = [];
+    // THE PLAN QUESTIONS THIS RECIPE ASKS, LOOKED UP IN THE JOB'S OWN PLANS FIRST (#661). A plain text
+    // search of the stored plan text on the hinted sheet (no model); an answer is kept only with the
+    // page, sheet and verbatim line it was read from, and anything the plans do not settle opens one
+    // staff card — so the gate below either has a quotable answer or holds the stage, naming it.
+    try {
+      lookUpPlanQuestionsForProject(db, projectId, planKeysAskedBySteps(recipe.steps ?? []));
+    } catch (err) {
+      logger.warn("prepare-submission", `plan question look-up failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
     try {
       const gateValues = resolveRecipeFieldValues(db, stagedProject, identityPortal, track ?? null);
       const gateBinding = bindRecipeForReplay({
@@ -12083,7 +12342,18 @@ export async function prepareSubmission(
   // handed for cleanup never showed. Written at each launch below — not at the run row, since several
   // branches after it open nothing (kill-switch, host/entity/discipline conflicts) — and a headed
   // retry is a second browser, so a second row. The learn path writes its own (autoLearnPortal).
+  let stageProfileEntered = false;
   const ledgerStagingLaunch = (purpose: string, url: string): void => {
+    // The browser opens on this run's per-portal profile: created empty when new, never copied into;
+    // an older directory that still exists means the portal signs in again once (#375). Once a run.
+    if (perPortalDir && !stageProfileEntered) {
+      stageProfileEntered = true;
+      if (enterPortalProfile(db, projectId, perPortalDir,
+        [userDataDir, legacyPortalProfileDir(profileBase, clientId || null, stageScope, runPortalUrl)],
+        { door: "stage", scope: stageScope, portalUrl: runPortalUrl, track: track ?? null })) {
+        profileRekeyedNote = PROFILE_REKEYED_NOTE;
+      }
+    }
     try {
       recordDraftTouch(buildDraftTouch({
         portalUrl: url, projectId, purpose,
@@ -12101,13 +12371,13 @@ export async function prepareSubmission(
       // Kill-switch tripped: surface a manual handoff and drive NO automation.
       const msg = `${portalLabel} is paused (legal kill-switch). ${channelDecision.reason} Submit this application by hand and resume the portal once it's cleared.`;
       result = { ok: false, finalSubmitClicked: false, pauseReason: "portal_paused", message: msg, steps: [{ ok: false, message: msg }] };
-    } else if (nemDraft && (runActorLabel === "RecipeAdapter" || runActorLabel === "PowerClerkAdapter" || runActorLabel === "OregonEPermittingAdapter")) {
-      // THE DRAFT CAN ONLY BE CONTINUED BY THE LEARNER (#302). With PORTAL_AUTOSEED off, or a hand-coded
-      // adapter picked for this portal, this run would start the application again — a second number
-      // for the same house — so it stops before a browser opens, and says what unblocks it.
-      const why = autoSeedEnabled ? `${runActorLabel} is the actor for this portal` : "PORTAL_AUTOSEED is off on this server";
-      const msg = `Staging stopped before opening the portal: this project already has a draft on the utility portal${nemDraft.applicationNumber ? ` (${nemDraft.applicationNumber})` : ""}, and continuing it needs the learner, which this run cannot use (${why}). Starting the application again would create a second one. Turn the learner on and stage again, or complete the draft in the portal by hand and record the filing.`;
-      addAuditLog(db, projectId, "system", "submit gate", "portal.draft_continuation_unavailable", { track: "nem", actor: runActorLabel, autoSeedEnabled, applicationNumber: nemDraft.applicationNumber });
+    } else if (draftStop && nemDraft) {
+      // A KEPT DRAFT THIS ACTOR CANNOT RESUME (#302, #310, #683 "Keep that draft"; two-part, 2026-12-08).
+      const no = nemDraft.applicationNumber;
+      const msg = draftDecision.keptFor === "two_part"
+        ? `Staging stopped before opening the portal: this project's draft on the utility portal${no ? ` (${no})` : ""} was made by the portal's first part, and the application is completed in its next part${nemDraft.nextForm ? ` ("${nemDraft.nextForm}")` : ""}. Resuming it needs the learner, which this run cannot use (${draftStop.why}). Starting a new application would only make a second draft. Turn the learner on and stage again, or complete the draft in the portal by hand and record the filing.`
+        : `Staging stopped before opening the portal: this project's draft on the utility portal${no ? ` (${no})` : ""} waits on the customer's signature, and resuming it needs the learner, which this run cannot use (${draftStop.why}). Starting a new application would send the customer a second signature request. Turn the learner on and stage again, or complete the draft in the portal by hand and record the filing.`;
+      addAuditLog(db, projectId, "system", "submit gate", "portal.draft_continuation_unavailable", { track: "nem", runId, actor: draftStop.actor, autoSeedEnabled, applicationNumber: no, keptFor: draftDecision.keptFor });
       result = { ok: false, finalSubmitClicked: false, pauseReason: null, message: msg, steps: [{ ok: false, message: msg }] };
     } else if (recipe && runActorLabel === "RecipeAdapter" && recipeTrackConflict) {
       // TRACK/HOST GATE for the REPLAY path, BOTH WAYS: a pre-fix learn mis-keyed by the KB
@@ -12203,7 +12473,7 @@ export async function prepareSubmission(
       // STAGED_REVIEW_WALK=0 turns the walk off (the Stage then runs exactly as before #436): it is a
       // second tab GETting each step page of a live draft, so an operator can stop it without a deploy.
       const stagedReview = track === "nem" && !resolvedAutoSubmit && process.env.STAGED_REVIEW_WALK !== "0"
-        ? { secrets: projectSecretValues(stagedProject) }
+        ? { secrets: projectSecretValues(stagedProject, { db }) }
         : null;
       if (stagedReview) stagedReviewFor = { recipeId: recipe.id, stepsSignature: replayStepsSig };
       // #340 — THIS REPLAY CAN BE STOPPED: a person's cancel (POST /api/portal-runs/:id/cancel) aborts
@@ -12218,8 +12488,8 @@ export async function prepareSubmission(
         ? openRunFixCapture(db, {
             runId, projectId, recipeId: recipe.id, recipeVersion: Number(recipe.version ?? 0), stepsSignature: replayStepsSig,
             originalIndex: replayBinding.originalIndex,
-            fields: secretFreeFields(boundValues, projectSecretValues(stagedProject)),
-            secretValues: projectSecretValues(stagedProject),
+            fields: secretFreeFields(boundValues, projectSecretValues(stagedProject, { db })),
+            secretValues: projectSecretValues(stagedProject, { db }),
             accountNumber: stagedProject.accountNumber, meterNumber: stagedProject.meterNumber,
             clientId: portalProject.clientId ?? null,
             permitPath: track === "nem" ? null : resolvePermitPath(portalProject).path,
@@ -12255,19 +12525,9 @@ export async function prepareSubmission(
           if (!entryUrl) return null;
           const side = recipe.scopeType === "utility" || track === "nem" ? "utility" : "ahj";
           const verifiedAuthorityHosts = side === "ahj" && stagedProject.state && stagedProject.ahj ? personVerifiedAuthorityHosts(db, stagedProject.state, stagedProject.ahj) : [];
-          // A RE-STAGE (replay only — it only restricts): the project-wide reading skips this project's
-          // FAILED portal runs, but an earlier staging / replay run of this project on this side that
-          // recorded no filing may have left the portal session past the entry (an automatic pass it
-          // made included). Every one refuses, whatever its age; this run's own row does not count.
-          const ownEarlierRuns = ((): string[] => {
-            try {
-              const nem = side === "utility";
-              const n = db.query<{ permit_type: string | null; status: string | null; confirmation_number: string | null }>(
-                "SELECT permit_type, status, confirmation_number FROM portal_runs WHERE project_id = ? AND id != ?", [projectId, runId])
-                .filter((r) => (String(r.permit_type ?? "") === "nem") === nem && !String(r.confirmation_number ?? "").trim() && String(r.status ?? "") !== "submitted").length;
-              return n ? [`an earlier staging or replay run of this project on this side recorded no filing (${n}) — the portal session it left may already be past the entry`] : [];
-            } catch { return ["this project's earlier staging runs could not be read"]; }
-          })();
+          // #682 (owner ruling 2026-12-07): an earlier staging or replay run of this project that filed
+          // nothing no longer refuses — only a filing locks the job out (infoPageAutoPassPriorProgress,
+          // the one reading). A run in flight beside this one is refused at the Stage door already.
           return {
             verifiedAuthorityHosts,
             entryUrls: [entryUrl],
@@ -12276,7 +12536,7 @@ export async function prepareSubmission(
             // gets no automatic pass at all (below).
             priorInARow: 0,
             priorPassed: [],
-            priorProgress: [...infoPageAutoPassPriorProgress(db, projectId, entryUrl, side), ...ownEarlierRuns],
+            priorProgress: infoPageAutoPassPriorProgress(db, projectId, entryUrl, side),
             proofValues: infoPageProofValuesFor(db, projectId, stagedProject, (p) => resolveRecipeFieldValues(db, p, identityPortal, track ?? null)),
             reserve: (rec) => {
               let why: string[];
@@ -12398,6 +12658,7 @@ export async function prepareSubmission(
       }
       // THE WINDOW STAYED OPEN AT THE STUCK STEP FOR THE PERSON (portal-bot browserLeftOpenForFix): the
       // capture is anchored there, and the run's message says what to do.
+      windowLeftForFix = (result as { browserLeftOpenForFix?: unknown }).browserLeftOpenForFix === true;
       if (fixCapture && (result as { browserLeftOpenForFix?: unknown }).browserLeftOpenForFix === true) {
         const at = (result as { fixAnchorStepIndex?: unknown }).fixAnchorStepIndex;
         fixCapture.anchor(typeof at === "number" ? at : null, (result as { fixAnchorAtEnd?: unknown }).fixAnchorAtEnd === true);
@@ -12445,8 +12706,16 @@ export async function prepareSubmission(
       // THE ADDRESS ALREADY HAD A DRAFT ON THE PORTAL (#302): the replay stopped before its first
       // step, so nothing was started and nothing in the recipe failed. One found draft is written
       // down — the next stage opens it (openPortalDraftFor) instead of replaying the start again.
-      const existingDraft = (result as { existingDraft?: { applicationNumber?: string; why?: string; ambiguous?: boolean } }).existingDraft ?? null;
-      if (existingDraft && track === "nem" && existingDraft.applicationNumber && !existingDraft.ambiguous) {
+      const existingDraft = (result as { existingDraft?: { applicationNumber?: string; why?: string; ambiguous?: boolean; filed?: boolean } }).existingDraft ?? null;
+      // THIS PROJECT'S OWN DRAFT READS FILED ON THE PORTAL (#682 review): a person submitted it by hand
+      // outside Keelix. The replay stopped before its first step; nothing is recorded as a draft and
+      // nothing is superseded (the supersession below skips any run that reported an existingDraft).
+      if (existingDraft?.filed === true) {
+        addAuditLog(db, projectId, "portal_bot", "portal staging", "portal.existing_draft_filed", {
+          track: track ?? "nem", runId, applicationNumber: String(existingDraft.applicationNumber ?? "").slice(0, 40), why: String(existingDraft.why ?? "").slice(0, 300),
+        });
+      }
+      if (existingDraft && track === "nem" && existingDraft.applicationNumber && !existingDraft.ambiguous && existingDraft.filed !== true) {
         recordPortalDraft(db, {
           projectId, track: "nem", runId, recipeId: null, source: "replay",
           draft: { applicationNumber: existingDraft.applicationNumber, nextForm: "", evidence: String(existingDraft.why ?? ""), strength: "status" },
@@ -12460,7 +12729,9 @@ export async function prepareSubmission(
       // submission; no record number is taken from it).
       const draftByReplay = (result as { draftCreatedByReplay?: ObservedDraft }).draftCreatedByReplay ?? null;
       if (draftByReplay) {
-        recordPortalDraft(db, { projectId, track: track ?? "permit", draft: draftByReplay, runId, recipeId: null, source: "replay" });
+        // The run was handed this recipe's stamp and clicked under it: the record says the draft came
+        // from the stamped submit (stampRecipeId reads only; the heal stays off this path).
+        recordPortalDraft(db, { projectId, track: track ?? "permit", draft: draftByReplay, runId, recipeId: null, stampRecipeId: draftSubmitStamp ? recipe.id : null, source: "replay" });
         addAuditLog(db, projectId, "portal_bot", "portal staging", "portal.draft_submit_clicked", {
           track: track ?? "permit", runId, recipeId: recipe.id, label: String(draftByReplay.clickedLabel ?? "").slice(0, 80),
           applicationNumber: String(draftByReplay.applicationNumber ?? "").slice(0, 40), tenant: String(draftByReplay.tenantKey ?? "").slice(0, 200),
@@ -12605,9 +12876,10 @@ export async function prepareSubmission(
         addAuditLog(db, projectId, "system", "submit gate", trackHostConflict ? "portal.track_host_conflict" : "portal.entity_host_conflict", { track: track ?? "permit", url: credentialUrl, code: learnFit.code });
         result = { ok: false, finalSubmitClicked: false, pauseReason: null, message: msg, steps: [{ ok: false, message: msg }] };
       } else if (nemDraft && draftContinuationGaps(stagedProject).length) {
-        // PART 2 STEP 1 ASKS FOR THE ACCOUNT, THE METER, THE NAME ON THE BILL AND THE SERVICE
-        // ADDRESS (#302) — the "Validated Information" PSE checks against its records. Stopped here,
-        // named, before a browser opens: a draft continued without them cannot be submitted.
+        // A SIGNATURE-HELD DRAFT IS RESUMED AS BEFORE (#683 "Keep that draft"), and its next part asks
+        // for the account, the meter, the name on the bill and the service address (#302) — the
+        // "Validated Information" PSE checks against its records. Stopped here, named, before a
+        // browser opens: a draft continued without them cannot be submitted.
         const gaps = draftContinuationGaps(stagedProject);
         const msg = `Staging stopped before opening the portal: this project's draft${nemDraft.applicationNumber ? ` ${nemDraft.applicationNumber}` : ""} continues with the customer information the utility validates, and the project is missing ${gaps.join(", ")}. Add ${gaps.length > 1 ? "them" : "it"} to the project (from the customer's bill), then stage again. Nothing was opened.`;
         addAuditLog(db, projectId, "system", "submit gate", "portal.draft_continuation_missing", { track: "nem", missing: gaps });
@@ -12647,6 +12919,7 @@ export async function prepareSubmission(
             continueDraft: siteDraftParts
               ? {
                 ...siteDraftParts, applicationNumber: nemDraft?.applicationNumber || undefined, nextForm: nemDraft?.nextForm || undefined, required: Boolean(nemDraft),
+                ...(nemDraft && draftDecision.keptFor ? { keptFor: draftDecision.keptFor } : {}),
                 ...(nemDraft && nemStageIsResume(nemSignatureState(db, projectId)) ? { awaitingSignature: true } : {}),
               }
               : undefined,
@@ -12724,6 +12997,20 @@ export async function prepareSubmission(
     // #340 — the adapter has returned: this run can no longer be cancelled (a no-op for a run that
     // never opened a replay).
     closeStageCancel(runId);
+  }
+  // A RECORDED DRAFT THIS RUN DID NOT CONTINUE (#682): once the run reached the portal and took the
+  // new-application path, the track's draft goes to the new application — the old record is kept as
+  // history, never deleted. A run that stopped before the portal, or whose replay stopped on another
+  // draft it found filed, leaves the record where it was. THE RUN'S NOTES SAY THE EARLIER DRAFT WAS LEFT
+  // (#683), so a person can tidy the portal: nothing deleted, withdrew or edited it.
+  if (draftFallback) {
+    const r = result as { ok?: unknown; browserLeftOpen?: unknown; existingDraft?: unknown; steps?: unknown; message?: unknown };
+    const reached = r.ok === true || r.browserLeftOpen === true || (Array.isArray(r.steps) && r.steps.some((st) => (st as { ok?: unknown } | null)?.ok === true));
+    if (reached && !r.existingDraft) {
+      supersedePortalDraft(db, { projectId, track: "nem", applicationNumber: draftFallback.applicationNumber, why: draftFallback.why, runId, source: "stage" });
+      const left = `A NEW APPLICATION WAS STARTED: this project's earlier draft${draftFallback.applicationNumber ? ` ${draftFallback.applicationNumber}` : ""} was left on the portal untouched (every run starts a new application); a person may tidy it on the portal.`;
+      (result as { message?: unknown }).message = typeof r.message === "string" && r.message ? `${r.message} ${left}` : left;
+    }
   }
 
   // THE RUN'S OUTCOME COMES FROM ONE FUNCTION (derivePortalRunOutcome), and it answers from what
@@ -12854,7 +13141,7 @@ export async function prepareSubmission(
       if (stagedCapture && stagedReviewFor && track === "nem" && runStatus === "awaiting_human_submit" && !clicked) {
         recordStagedReview(db, {
           runId, projectId, track: "nem", recipeId: stagedReviewFor.recipeId, stepsSignature: stagedReviewFor.stepsSignature,
-          capture: stagedCapture, secrets: projectSecretValues(stagedProject),
+          capture: stagedCapture, secrets: projectSecretValues(stagedProject, { db }),
         });
       }
 
@@ -12882,7 +13169,7 @@ export async function prepareSubmission(
               : `automation (final submit approved by ${runApproval?.approver || "no recorded approver"})`)
             : "",
           evidenceDir,
-          awaitingPayment
+          (awaitingPayment
             // A FEE STOP (#576): the payment sentence, and whether the approved click happened.
             ? `${trackLabelText}${portalLabel}: ${paymentSentence}`
               + (clicked
@@ -12907,7 +13194,9 @@ export async function prepareSubmission(
                 ? `${trackLabelText}${portalLabel} run CANCELLED — nothing was submitted. ${cancelMessage}`
               : adapterFailed
                 ? `${trackLabelText}${portalLabel} run FAILED before review — nothing was staged on the portal. ${failureMessage}`
-                : `${trackLabelText}${portalLabel} staged to final review only. Automation did not click final submit.${borrowedNote}`,
+                : `${trackLabelText}${portalLabel} staged to final review only. Automation did not click final submit.${borrowedNote}`)
+            // A FRESH PROFILE FOR THIS PORTAL (#375), whatever the outcome — a pause for a code is that case.
+            + profileRekeyedNote,
           ts,
         ],
       );
@@ -12918,7 +13207,7 @@ export async function prepareSubmission(
         // to 'submitted' on a filing the portal did not confirm (the submissions row and the
         // duplicate guard carry the click).
         acceptedFiling ? "submitted" : (pauseReason || adapterFailed || runCancelled || clicked) ? detail.project.status : "awaiting_human_submit",
-        awaitingPayment
+        (awaitingPayment
           ? `${trackLabelText}${portalLabel}: ${paymentSentence}`
           : clicked
           ? (acceptedFiling
@@ -12930,7 +13219,7 @@ export async function prepareSubmission(
               ? `${trackLabelText}${portalLabel} run cancelled — not staged. ${cancelMessage}`
             : adapterFailed
               ? `${trackLabelText}${portalLabel} run failed — not staged. ${failureMessage}`
-              : `${trackLabelText}${portalLabel} staged. Human must verify and submit manually.${borrowedNote}`,
+              : `${trackLabelText}${portalLabel} staged. Human must verify and submit manually.${borrowedNote}`) + profileRekeyedNote,
         // THE THREE OUTCOMES A PROSE LINE COULD NEVER BE FILTERED ON. A paused run and a failed
         // run BOTH leave the status untouched at its pre-run value, so status alone cannot tell
         // an operator that anything happened — before this column, the only difference between
@@ -13080,6 +13369,9 @@ function filesFromProject(payload: ParserPayload): string[] {
     .slice(0, 20);
 }
 
+/** The statuses an answer (humanVerify) or a close (QC, intake, corrections) writes on a review item (#438). */
+const REVIEW_ANSWERED_STATUSES = new Set(["approved", "edited", "rejected", "resolved"]);
+
 export function humanVerify(
   db: AppDb,
   projectId: string,
@@ -13096,6 +13388,33 @@ export function humanVerify(
   const value =
     input.fieldValue?.trim() ||
     (input.action === "approve" ? text(item.llm_suggested_value) || text(item.parser_value) : text(item.parser_value));
+  const answeredValue = input.action === "reject" ? "" : value;
+  const person = text(input.verifiedBy).trim();
+  // AN ITEM THAT IS NO LONGER PENDING WAS ALREADY ANSWERED (#438). Two people with the same item open
+  // both got "saved" and the later answer silently replaced the first. Now: the same answer again (a
+  // double click, a retry) changes nothing and succeeds; the same NAMED person may change their own
+  // answer; anything else is a 409 that carries the answer on file and writes nothing. The check and
+  // the write below run in one synchronous call, so a second request cannot land between them.
+  // Background QC re-opening an item sets it back to pending, which this never refuses; only the
+  // statuses an answer or a close writes count as answered.
+  if (REVIEW_ANSWERED_STATUSES.has(text(item.status))) {
+    const priorStatus = text(item.status);
+    const priorBy = text(item.answered_by).trim();
+    const priorValue = text(item.answered_value);
+    const sameAnswer = priorStatus === status && priorValue === answeredValue;
+    const ownAnswer = !!person && priorBy === person && isNamedPersonWrite({ human_verified: 1, changed_by: person });
+    if (sameAnswer && !ownAnswer) return getProjectDetail(db, projectId);
+    if (!ownAnswer) {
+      const answer = { status: priorStatus, value: priorValue, by: priorBy };
+      // Rows answered before #438, or closed by QC and intake, carry no name or value: said plainly.
+      const said = !priorBy ? "It was closed earlier."
+        : priorStatus === "rejected" ? `${priorBy} dismissed it.`
+        : priorValue ? `${priorBy} answered "${priorValue}".` : `${priorBy} closed it.`;
+      throw new HttpError(409,
+        `Not saved: this item was already answered. ${said} Reload the project to see it, and edit the field there if it needs changing.`,
+        { reviewConflict: true, answer });
+    }
+  }
   // A WITHHELD READING'S OWN ITEM (#413) IS ANSWERED THROUGH THE ORDINARY EDIT DOOR. Its field can be
   // any parser key (a city, a conductor size, the micro's model), and applyVerifiedField keeps only
   // ten columns in step with the snapshot; updateProject re-derives every column, records the change
@@ -13111,7 +13430,6 @@ export function humanVerify(
   // The value is written FIRST, so a write that fails leaves the card open (never closed on a field
   // that is still blank). Its QC run closes the card as answered; the person's verdict follows below.
   if (withheldItem) {
-    const person = text(input.verifiedBy).trim();
     updateProject(db, projectId, { [withheldAnswerKey(oldPayload, fieldName)]: value } as ParserPayload, {
       // Only a NAMED person's answer is a person's (fieldHistory, #421); an unnamed click is recorded by its source.
       ...(isNamedPersonWrite({ human_verified: 1, changed_by: person }) ? { editedBy: person } : {}),
@@ -13120,9 +13438,11 @@ export function humanVerify(
   }
 
   db.transaction(() => {
-    db.run("UPDATE human_review_items SET status = ?, notes = ?, updated_at = ? WHERE id = ?", [
+    db.run("UPDATE human_review_items SET status = ?, notes = ?, answered_by = ?, answered_value = ?, updated_at = ? WHERE id = ?", [
       status,
       input.notes || text(item.notes),
+      person,
+      answeredValue,
       nowIso(),
       input.reviewItemId,
     ]);
@@ -13258,9 +13578,13 @@ function storableRecordLink(raw: unknown): string {
  * a low-confidence completion-page read or an ambiguous account-list diff is NOT a filing's number:
  * it is written to the run's own submit_capture_candidates (never result_json, never a submission
  * row) and the next-step panel offers each one to confirm in one click, through captureConfirmation.
- * Only while the run is still awaiting the person's submit — a run already confirmed is answered.
+ * Only while a person may still be filing from a window the run left open (CANDIDATE_RUN_STATUSES, #282) — a run already confirmed is answered.
  * Returns how many were held.
  */
+/** The run states a person's submit may still be waiting to be recorded on (#282): the run left a
+ *  window open for a person — staged at review, paused short of it, or failed at a step. */
+export const CANDIDATE_RUN_STATUSES: ReadonlySet<string> = new Set(["awaiting_human_submit", "paused_for_human", "failed"]);
+
 export function recordSubmitCaptureCandidates(
   db: AppDb,
   portalRunId: string,
@@ -13276,8 +13600,12 @@ export function recordSubmitCaptureCandidates(
     .filter((c) => c.recordNumber)
     .slice(0, 5);
   if (!held.length) return 0;
-  const run = db.get<Row>("SELECT status FROM portal_runs WHERE id = ?", [portalRunId]);
-  if (!run || text(run.status) !== "awaiting_human_submit") return 0;
+  const run = db.get<Row>("SELECT status, run_type FROM portal_runs WHERE id = ?", [portalRunId]);
+  // #282 — WHATEVER THE RUN'S STOP REASON: a window is left open for a person on a run that paused (it
+  // stopped before review) or failed at a step (the fix window), and their submit there is held for
+  // confirmation exactly as at review. Never on a run already answered (submitted) or a correction
+  // reopen (captureConfirmation refuses that run type).
+  if (!run || !CANDIDATE_RUN_STATUSES.has(text(run.status)) || text(run.run_type) === "correction_reopen") return 0;
   db.run(
     "UPDATE portal_runs SET submit_capture_candidates = ? WHERE id = ?",
     [JSON.stringify({ at: nowIso(), reason: String(reason || "").slice(0, 300), candidates: held }), portalRunId],
