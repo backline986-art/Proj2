@@ -900,6 +900,12 @@ function migrate(db: AppDb): void {
   // only by runTriage from the run's own page plan; the dashboard asks it in place and the answer
   // goes through /api/projects/:id/portal-questions (intakeRequests), which closes the item.
   addColumnIfMissing(db, "human_review_items", "portal_question_json", "TEXT NOT NULL DEFAULT ''");
+  // WHO ANSWERED A REVIEW ITEM, AND WITH WHAT (#438): a second answer to an item that is no longer
+  // pending is refused with the first one (humanVerify), so it is kept on the item. answered_by is the
+  // person's name ('' for an unnamed click or an automatic close); answered_value is the value the
+  // answer wrote ('' for a dismissal). Written only by humanVerify.
+  addColumnIfMissing(db, "human_review_items", "answered_by", "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing(db, "human_review_items", "answered_value", "TEXT NOT NULL DEFAULT ''");
 
   // Per-permit submittal tracks — a project can need NEM (utility), plus either a
   // combined building+electrical permit or SEPARATE building (BLD) and electrical

@@ -55,7 +55,8 @@ import type { EvidenceTopic } from "./projectEvidence";
 import { createClient, deleteClient, getClient, listClients, updateClient } from "./clients";
 import { enqueueJob, getJob, inFlightJobCount, jobWorkerRunning, listJobs, processNextJob, startJobWorker } from "./jobQueue";
 import { isPublicJobType } from "./publicJobTypes";
-import { createUser, getUserWorkload, listUsers, updateUser } from "./users";
+import { assigneeFilterKnown, createUser, getUserWorkload, listUsers, updateUser } from "./users";
+import { UNASSIGNED_FILTER } from "./openJob";
 import { assignJobs, assignDroppedJob, resolveDropAssignee } from "./jobAssignee";
 import { listBackups, runBackup, startBackupScheduler } from "./backup";
 import { startArtifactRetention } from "./artifactRetention";
@@ -638,6 +639,13 @@ app.get("/api/projects", (req, res) => {
   const search = req.query.search ? String(req.query.search) : undefined;
   const status = req.query.status ? String(req.query.status) : undefined;
   const userId = req.query.userId ? String(req.query.userId) : undefined;
+  // #434: "unassigned" or a person of this org. Anything else is refused, never answered with an
+  // empty list that reads as "nobody has jobs". The lookup is the caller's own org, so a person of
+  // another org reads exactly like an unknown value.
+  if (userId && userId !== UNASSIGNED_FILTER && !assigneeFilterKnown(db, userId, reqOrgFilter(db, req))) {
+    res.status(400).json({ error: "Unknown assignee filter: pick a person on the team or Unassigned." });
+    return;
+  }
   const clientId = req.query.clientId ? String(req.query.clientId) : undefined;
   const sort = (req.query.sort as string | undefined);
   const validSorts = ["updated_desc", "created_desc", "name_asc", "status_asc"] as const;
