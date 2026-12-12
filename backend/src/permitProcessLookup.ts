@@ -2196,6 +2196,10 @@ export async function ensurePermitProcessLookedUp(
   for (const plan of plans) {
     if (plan === "pending") queued = true;
     if (!plan || plan === "pending" || !jobQueue) continue;
+    // TWO TRIGGERS THAT OVERLAP (#708): a Find pass and a Stage pass fire this without awaiting each
+    // other, and both can pass the dedupe above before either enqueues (the gates await). Asked again
+    // here, synchronously, with no await before enqueueJob, only the first of them queues.
+    if (lookupRecentlyQueued(db, plan.payload.lookupKey)) { queued = true; continue; }
     try {
       jobQueue.enqueueJob(db, "permit_process_lookup", plan.payload, { priority: 3, maxRetries: 2, projectId: plan.projectId });
       logger.info("permit-process", `per-job permit-process lookup queued for ${plan.payload.ahj} (${plan.payload.state})`);
@@ -2269,6 +2273,16 @@ function stateIssuersToLookUp(project: { state: string; ahj: string; parserSnaps
   return out;
 }
 
+/** The trigger's 24 h dedupe: a lookup for this key is pending / running, or one RAN (done) in the
+ *  last 24 h. A job that FAILED (every call errored — close-2 item 6) is re-queued on the next trigger.
+ *  Synchronous on purpose: the enqueue pass re-asks it with no await in between (#708). */
+function lookupRecentlyQueued(db: AppDb, key: string): boolean {
+  return Boolean(db.get<{ id: string }>(
+    "SELECT id FROM job_queue WHERE job_type = 'permit_process_lookup' AND payload LIKE ? AND (status IN ('pending','running') OR (status = 'done' AND created_at > ?)) LIMIT 1",
+    [`%"lookupKey":${JSON.stringify(key)}%`, new Date(Date.now() - 24 * 3600 * 1000).toISOString()],
+  ));
+}
+
 /** One agency's lookup through the trigger's gates — enqueues NOTHING: a plan to enqueue, "pending"
  *  when one is already pending / ran within 24 h, null when a gate refuses. */
 async function planProcessLookup(
@@ -2292,11 +2306,7 @@ async function planProcessLookup(
     const key = `${str(project.state).toLowerCase()}|${normalizeAhjName(ahj)}`;
     // The 24 h dedupe applies to a lookup that is pending / running or one that RAN (done); a job
     // that FAILED (every call errored — close-2 item 6) is re-queued on the next trigger.
-    const recent = db.get<{ id: string }>(
-      "SELECT id FROM job_queue WHERE job_type = 'permit_process_lookup' AND payload LIKE ? AND (status IN ('pending','running') OR (status = 'done' AND created_at > ?)) LIMIT 1",
-      [`%"lookupKey":${JSON.stringify(key)}%`, new Date(Date.now() - 24 * 3600 * 1000).toISOString()],
-    );
-    if (recent) return "pending";
+    if (lookupRecentlyQueued(db, key)) return "pending";
     const snap = project.parserSnapshot ?? {};
     return {
       projectId: project.id,

@@ -220,7 +220,8 @@ check("the track groups render each row (utility filing, permit process) and bin
   assert.match(fn, /group\("AHJ — Permit\(s\)", permits, "permit-process"\)/);
   assert.match(fn, /\$\{trackLookupHtml\(lookupKind\)\}/);
   assert.match(fn, /button\[data-lookup-verify\][\s\S]{0,160}verifyTrackLookup\(btn\.dataset\.lookupVerify, btn\)/);
-  assert.match(cut("loadSubmittalTracks"), /await loadTrackLookups\(\)/);
+  // Awaited with the tracks and milestones (one Promise.all, asked together): still read on every track load.
+  assert.match(cut("loadSubmittalTracks"), /await Promise\.all\(\[[^\]]*\bloadTrackLookups\(\)/);
   const load = cut("loadTrackLookups");
   assert.match(load, /\/api\/projects\/\$\{projectId\}\/\$\{kind\}/);
   assert.ok(!/method:/.test(load), "the row read is not a plain GET");
