@@ -31,8 +31,8 @@ import { visionSheetGate, type VisionSheetGate } from "./visionSheetGate";
 // SLD whose text didn't OCR cleanly gets flagged "weak/missing" (false positive).
 // This opt-in pass renders the actual plan-set sheet behind such a finding and
 // asks Claude vision whether the required items are present, then upgrades the
-// finding's evidence status (and downgrades a confirmed warning OR blocker to a
-// non-blocking callout) when vision confirms it. Verdicts are cached per plan-set
+// finding's evidence status (and clears a finding it confirms on a cited page,
+// #516) when vision confirms it. Verdicts are cached per plan-set
 // version to control cost. The pass NEVER turns a non-issue into a blocker — it
 // only ADDS evidence and can relax a text-derived finding it confirms on the
 // sheet; a human still does the final review at the final-submit preview gate.
@@ -599,13 +599,14 @@ async function readRoofPlanOne(llm: LLMProvider, pdfPath: string, pages: string[
 }
 
 // Apply a verdict to a finding: vision confirmation upgrades the evidence status
-// and relaxes a text-derived WARNING or BLOCKER to a non-blocking callout when the
-// required items are confirmed present on the sheet (never the reverse — vision
+// and clears the finding (severity "pass", #516) when the required items are
+// confirmed present on a cited page — or, with no page cited, relaxes a
+// text-derived WARNING or BLOCKER to a non-blocking callout (never the reverse — vision
 // only ADDS evidence/relaxes, it can't escalate). The text-only finding fired
 // because the parser couldn't confirm the item; once vision sees it on the plan,
 // keeping it as a hard blocker traps the submit gate even though the design is fine.
 // A human still does the final review at the always-on final-submit preview gate.
-function applyVerdict(finding: ReviewerFinding, verdict: ReviewerVisionVerdict): ReviewerFinding {
+export function applyVerdict(finding: ReviewerFinding, verdict: ReviewerVisionVerdict): ReviewerFinding {
   // The verdict is rendered once as the finding's "Vision-verified" banner
   // (visionVerification). Do NOT also push it into evidenceFound — that printed
   // the same observation twice in each finding.
@@ -615,16 +616,29 @@ function applyVerdict(finding: ReviewerFinding, verdict: ReviewerVisionVerdict):
   if (!visionMayRelax(finding)) return out;
   if (verdict.checked && verdict.present && (verdict.confidence === "high" || verdict.confidence === "medium")) {
     out.evidenceStatus = "verified";
-    // Relax a purely text-derived warning OR blocker — the data IS on the sheet.
-    // Keep it as a visible callout so the human still sees it, but it no longer
-    // blocks staging/submission.
-    if (finding.severity === "warning" || finding.severity === "blocker") {
-      out.severity = "callout";
-      out.visionRelaxedFrom = finding.severity;
+    if (finding.severity === "warning" || finding.severity === "blocker") out.visionRelaxedFrom = finding.severity;
+    // #516: A CONFIRMATION THAT CITES ITS PAGE CLEARS THE FINDING. The finding asked "is it on the
+    // sheet?" and vision answered yes, on page N: there is nothing left to correct, so it leaves the
+    // blocker, warning AND callout lists (severity "pass") and the verdict stays on it as the evidence
+    // (visionVerification, rendered as the "Vision-verified" banner). Left as a callout, a confirmed
+    // item was listed beside the few real findings on every job (equipment specs found 9 of 9).
+    if (visionCitesPage(verdict)) {
+      out.severity = "pass";
+      out.designTeamAction = `Vision-verified on the plan set (page ${verdict.page}): nothing to correct.`;
+      return out;
     }
+    // No page cited: the data is on the sheet somewhere, but not where. Relax a purely text-derived
+    // warning OR blocker to a visible callout so the human still sees it; it no longer blocks
+    // staging/submission. (A low-confidence or negative verdict changes nothing at all.)
+    if (out.visionRelaxedFrom) out.severity = "callout";
     out.designTeamAction = `Vision-verified on the plan set (page ${verdict.page}). ${finding.designTeamAction}`;
   }
   return out;
+}
+
+/** The verdict names the plan-set page it read (1-based). Without one a "present" cannot clear. */
+export function visionCitesPage(verdict: Pick<ReviewerVisionVerdict, "page">): boolean {
+  return Number.isInteger(verdict.page) && verdict.page >= 1;
 }
 
 // Synchronous, cache-only application of vision verdicts to an already-built

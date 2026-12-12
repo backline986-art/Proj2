@@ -436,7 +436,7 @@ export function reviewerReportHistory(db: AppDb, projectId: string, limit = 50):
 //
 // The vision rules are unchanged (reviewerVision.applyVerdict): it only relaxes, only on a
 // high/medium-confidence "present" verdict, never a measured finding, and the finding stays visible
-// as a callout. Rule 1 is untouched: this decides which reviewer findings are blockers, before a named
+// (as a pass carrying the verdict when it cites its page, #516; else as a callout). Rule 1 is untouched: this decides which reviewer findings are blockers, before a named
 // person approves a run.
 //
 // buildReviewerReportFor stays exported for two readers only: the full vision pass, which must start

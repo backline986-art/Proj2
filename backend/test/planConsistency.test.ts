@@ -2,7 +2,7 @@
 //
 // A line-side-tap set (live job, 2026-10-14) contradicted itself across sheets and the gate stayed
 // generic: POI interior on one sheet and exterior on the next; load-side (705.12) boilerplate and the
-// "DO NOT RELOCATE THIS OVERCURRENT DEVICE" label on a supply-side tap; "SHUTDOWN – NO" beside an RSD
+// "DO NOT RELOCATE THIS OVERCURRENT DEVICE" label on a supply-side tap; "RAPID SHUTDOWN – NO" beside an RSD
 // note and placard; labels citing NEC 2020 on a 2023-NEC job; the supply-side disconnect never called
 // suitable for use as service equipment. The consistency pass names both places in one callout each.
 //
@@ -34,8 +34,8 @@ const page = (id: string, body: string): string => `${TITLE} SHEET: ${id} ${body
 const CONTRADICTORY = [
   page("PV 0.0", "COVER SHEET. APPLICABLE CODES: 2021 IRC, 2023 NEC. ROOF MOUNTED PV SYSTEM"),
   page("PV 1.0", "SITE PLAN. (E) EXISTING INTERIOR MAIN SERVICE PANEL & POINT OF INTERCONNECTION. 36 IN FIRE ACCESS PATHWAY"),
-  page("PV 1.1", "ROOF PLAN. EXISTING EXTERIOR MAIN SERVICE DISCONNECT & POINT OF INTERCONNECTION. ATTIC RUN NOTES: CONDUIT IN ATTIC, SHUTDOWN – NO"),
-  page("E 1.1", "ONE-LINE DIAGRAM. LINE SIDE TAP PER NEC 705.11. 60A FUSED AC DISCONNECT. RAPID SHUTDOWN PER 690.12. ATTIC RUN: SHUTDOWN – NO"),
+  page("PV 1.1", "ROOF PLAN. EXISTING EXTERIOR MAIN SERVICE DISCONNECT & POINT OF INTERCONNECTION. ATTIC RUN NOTES: CONDUIT IN ATTIC. RAPID SHUTDOWN – NO"),
+  page("E 1.1", "ONE-LINE DIAGRAM. LINE SIDE TAP PER NEC 705.11. 60A FUSED AC DISCONNECT. RAPID SHUTDOWN PER 690.12. RSD: NONE"),
   page("E 1.2", "INTERCONNECTION NOTES. BUS RATING X 120% RULE: 200A X 1.2 = 240A"),
   page("E 1.3", "LABELS. LABEL 1: POWER SOURCE OUTPUT CONNECTION. DO NOT RELOCATE THIS OVERCURRENT DEVICE. NEC: 2020 705.12(B)(3)(2). LABEL 2: PV SOLAR BREAKER. NEC: 2020. LABEL 3: SOLAR PV SYSTEM EQUIPPED WITH RAPID SHUTDOWN. NEC: 2020 690.56(C)"),
 ].join("\n");
@@ -101,7 +101,7 @@ check("NEC 2020 on the labels against the adopted NEC 2023: ONE callout (not one
   assert.match(fs[0].message, /NEC 2020 on E 1\.3 \(3 citations/);
   assert.match(fs[0].title, /adopted NEC 2023/);
 });
-check("SHUTDOWN – NO (PV 1.1, E 1.1) against the RSD note and placard", () => {
+check("RAPID SHUTDOWN – NO / RSD: NONE (PV 1.1, E 1.1) against the RSD note and placard", () => {
   const f = get(bad, RSD);
   assert.ok(f, "no RSD callout");
   assert.equal(f.severity, "callout");
@@ -200,6 +200,31 @@ check("readRapidShutdownStatements: 'NO.' as a number sign is not a denial", () 
   const s = planSheets({ parserSnapshot: { planSetExtractedText: page("E 1.1", "RAPID SHUTDOWN SWITCH. SHUTDOWN - NO. 2 BOX") } } as unknown as ProjectRecord);
   assert.deepEqual(readRapidShutdownStatements(s, []).denied, []);
   assert.equal(readRapidShutdownStatements(sheets, []).denied.length, 2);
+});
+
+// #515: the installer's site-survey box is not a rapid-shutdown statement.
+const SURVEY_BOX = [
+  page("PV 1.0", "SITE PLAN. NOTE: ATTIC RUN - YES  ATTIC FAN - NO  SHUTDOWN - NO  MID CLAMPS 16"),
+  page("E 1.1", "ONE-LINE DIAGRAM. (16) MICROINVERTERS, ONE PER MODULE. RAPID SHUTDOWN PER 690.12. RAPID SHUTDOWN SWITCH AT EXTERIOR NEXT TO METER"),
+  page("E 1.3", "LABELS. SOLAR PV SYSTEM EQUIPPED WITH RAPID SHUTDOWN. NEC: 2023 690.56(C)"),
+].join("\n");
+check("#515 must-exclude: 'SHUTDOWN - NO' beside 'ATTIC RUN' is not a denial; no RSD contradiction", () => {
+  const s = planSheets({ parserSnapshot: { planSetExtractedText: SURVEY_BOX } } as unknown as ProjectRecord);
+  assert.deepEqual(readRapidShutdownStatements(s, []).denied, []);
+  const fs = run(SURVEY_BOX, { interco: "Load side breaker", edition: "2023" });
+  assert.equal(get(fs, RSD), undefined, JSON.stringify(get(fs, RSD)?.message));
+});
+check("#515 must-pass: 'RAPID SHUTDOWN: NONE' with a string inverter against the 690.56(C) placard raises it", () => {
+  const text = [
+    page("PV 1.0", "SITE PLAN. ELECTRICAL NOTES: RAPID SHUTDOWN: NONE"),
+    page("E 1.1", "ONE-LINE DIAGRAM. TEST 7600 STRING INVERTER. RAPID SHUTDOWN SWITCH AT EXTERIOR NEXT TO METER"),
+    page("E 1.3", "LABELS. SOLAR PV SYSTEM EQUIPPED WITH RAPID SHUTDOWN. NEC: 2023 690.56(C)"),
+  ].join("\n");
+  const s = planSheets({ parserSnapshot: { planSetExtractedText: text } } as unknown as ProjectRecord);
+  assert.equal(readRapidShutdownStatements(s, []).denied.length, 1);
+  const f = get(run(text, { interco: "Load side breaker", edition: "2023" }), RSD);
+  assert.ok(f, "no RSD contradiction");
+  assert.match(f.message, /denied on PV 1\.0/);
 });
 
 if (failures) {
