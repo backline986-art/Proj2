@@ -103,7 +103,7 @@ import { BRAND } from "./clientUpdates";
 import { clientEmailsOffFor, ensureStatusShareToken, formatProjectAddress, sendEmail, smtpConfigured, statusShareUrl } from "./clientNotifier";
 import { mapEmailText, renderEmail, type EmailContent, type EmailSection } from "./emailLayout";
 import { addCommunication } from "./crm";
-import { beginDropRead, finishDropRead, type AttachedReading } from "./attachedReading";
+import { beginDropRead, finishDropRead, sameFilesOnJob, type AttachedReading } from "./attachedReading";
 import { clientLinkRefusal } from "./clientLinkGuard";
 import { describeKind, isImageKind, looksLikeCad, sniffFileKind } from "./fileTypes";
 import { HttpError } from "./httpError";
@@ -399,24 +399,31 @@ export interface SortedFiles { files: WorkingFile[]; notes: string[] }
  *  `look` is the content look for the files no name types (#412); without one nothing looks inside,
  *  and those files are marked NOT CHECKED rather than left to read as "no bill here". */
 export async function sortAttachments(attachments: IntakeJobFile[], look?: IntakeLook): Promise<SortedFiles> {
-  const files: WorkingFile[] = [];
-  const notes: string[] = [];
-  for (const [i, a] of attachments.entries()) {
+  return sortWorkingFiles(workingFilesOf(attachments), look);
+}
+
+/** Sniff and refuse each file and take its box: nothing is read and no model is asked. */
+function workingFilesOf(attachments: IntakeJobFile[]): WorkingFile[] {
+  return attachments.map((a, i) => {
     const name = (a.filename || `attachment-${i + 1}`).trim().slice(0, 200);
     const content = Buffer.isBuffer(a.content) ? a.content : Buffer.from(a.content ?? []);
-    const kind = sniffFileKind(content);
-    const f: WorkingFile = { name, size: content.length, content, kind, pdfText: "" };
+    const f: WorkingFile = { name, size: content.length, content, kind: sniffFileKind(content), pdfText: "" };
     const refused = intakeFileRefusal(a, i);
     if (refused) f.refused = refused;
-    else if (kind === "pdf") {
-      const read = await pdfTextOf(content);
-      f.pdfText = read.text;
-      f.planEvidence = planSetEvidence(read.pages);
-    }
     // The box the client put it in IS its slot: no guess from the name overrides a person's choice.
     // The Other box is not a choice of slot: its files are sorted below as if they came by email.
     if (!f.refused && a.slot && a.slot !== "other") { f.docType = a.slot; f.boxed = true; }
-    files.push(f);
+    return f;
+  });
+}
+
+async function sortWorkingFiles(files: WorkingFile[], look?: IntakeLook): Promise<SortedFiles> {
+  const notes: string[] = [];
+  for (const f of files) {
+    if (f.refused || f.kind !== "pdf") continue;
+    const read = await pdfTextOf(f.content);
+    f.pdfText = read.text;
+    f.planEvidence = planSetEvidence(read.pages);
   }
   const usable = files.filter((f) => !f.refused);
   const base = (f: WorkingFile) => path.basename(f.name, path.extname(f.name));
@@ -1056,7 +1063,21 @@ export async function placeIntakeJob(db: AppDb, input: {
 }): Promise<IntakeJobPlacement> {
   const { client } = input;
   const orgId = client.org_id || DEFAULT_ORG_ID;
-  const { files, notes: doorNotes } = await sortAttachments(input.files, input.look ?? modelIntakeLook());
+  const working = workingFilesOf(input.files);
+  const since = new Date(Date.now() - dedupeDays() * 86_400_000).toISOString();
+  // THE SAME FILES AGAIN, ASKED BEFORE ANY MODEL IS (#483 with #412 and #414). A file nobody boxed is
+  // typed by the door's own guess, the content look and the reader's re-type, so the same name and
+  // bytes on ONE of this client's recent jobs, in whatever slot it was filed, is the same file: a
+  // drop of only such files spends no look and no read. A boxed file must match its box (below).
+  const unread = working.filter((f) => !f.refused);
+  if (unread.length) {
+    let before: string | null = null;
+    try { before = sameFilesOnJob(db, { orgId, clientId: client.id, since, files: unread.map((f) => ({ ...f, anySlot: !f.boxed })) }); } catch (err) {
+      logger.warn("email-intake", `same-files check before the look failed; the drop is sorted: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (before) return sameFilesPlacement(db, before, working);
+  }
+  const { files, notes: doorNotes } = await sortWorkingFiles(working, input.look ?? modelIntakeLook());
   const usable = files.filter((f) => !f.refused);
   if (!usable.length) return { outcome: "unsorted", reason: "no_usable_attachments", files };
 
@@ -1082,7 +1103,7 @@ export async function placeIntakeJob(db: AppDb, input: {
   // ONE of this client's recent jobs, byte for byte and in the same slot, means a read could change
   // nothing there. The model is not called, and nothing on that job changes. Checked BEFORE the first
   // read, on the slots the door gave the files.
-  const dropRead = beginDropRead(db, { orgId, clientId: client.id, since: new Date(Date.now() - dedupeDays() * 86_400_000).toISOString(), files: usable });
+  const dropRead = beginDropRead(db, { orgId, clientId: client.id, since, files: usable });
   if (dropRead.sameJob) return sameFilesPlacement(db, dropRead.sameJob, files);
   let { layout: planLayout, texts, read: extraction } = await readJob();
   // The reader's own word that a bill or letter slot holds a plan set re-types the file and reads the
@@ -1197,6 +1218,11 @@ function jobMissing(db: AppDb, project: ProjectRecord, notChecked = 0): string[]
  *  nothing changed: no document filed again, no field written, no chain queued. */
 function sameFilesPlacement(db: AppDb, projectId: string, files: WorkingFile[]): IntakeJobPlacement {
   const project = getProjectDetail(db, projectId).project;
+  // A file the door did not type (the check ran before it did) shows the slot it is filed under on the job.
+  for (const f of files) {
+    if (f.refused || f.docType) continue;
+    f.docType = text(db.get<Row>("SELECT doc_type FROM project_documents WHERE project_id = ? AND original_filename = ? AND size_bytes = ? ORDER BY uploaded_at DESC, rowid DESC LIMIT 1", [projectId, f.name, f.size])?.doc_type) || undefined;
+  }
   const refused = files.filter((f) => f.refused).map(({ name, size, refused: why }) => ({ name, size, refused: why }));
   return { outcome: "attached", projectId, project, files, extraction: null, unsure: [], missing: jobMissing(db, project), refused, viaReply: false, sameFiles: true };
 }
