@@ -1783,9 +1783,11 @@ export function getProjectList(
     filterParams.push(q, q, q, q);
   }
   if (options.status) { conditions.push("p.status = ?"); filterParams.push(options.status); }
-  // "unassigned" (#434) is the jobs with no person; any other value is a person's id (the route
-  // refuses one that names nobody in this org, so an empty list never stands in for "no such filter").
-  if (options.userId === UNASSIGNED_FILTER) conditions.push("COALESCE(p.assigned_user_id, '') = ''");
+  // "unassigned" (#434) is the OPEN jobs with no person: the same rule as the unassignedOpen count
+  // below (OPEN_JOB_SQL), so "Unassigned (3)" opens 3 cards, never 3 plus the handed-off or archived
+  // ones. Any other value is a person's id (the route refuses one that names nobody in this org, so
+  // an empty list never stands in for "no such filter").
+  if (options.userId === UNASSIGNED_FILTER) conditions.push(`COALESCE(p.assigned_user_id, '') = '' AND ${OPEN_JOB_SQL("p")}`);
   else if (options.userId) { conditions.push("p.assigned_user_id = ?"); filterParams.push(options.userId); }
   if (options.clientId) { conditions.push("p.client_id = ?"); filterParams.push(options.clientId); }
 

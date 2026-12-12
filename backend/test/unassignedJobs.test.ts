@@ -3,8 +3,10 @@
 // HTTP 200, and the Team panel counted only assigned jobs (8 of 9 seen on a 9-job cross-check).
 //
 // Pinned, on a temp sqlite with synthetic people and jobs, then on the real server (sign-in on):
-//   FILTER        `userId=unassigned` returns exactly the jobs with no person (archived hidden, as
-//                 the board hides them); a person's id still returns only theirs.
+//   FILTER        `userId=unassigned` returns exactly the OPEN jobs with no person, the same rule
+//                 as the count (handed-off and archived left out, even with archived shown), so
+//                 the pill's number is the number of cards it opens; a person's id still returns
+//                 only theirs.
 //   COUNT         `unassignedOpen` counts open jobs with no person, the whole org whatever the
 //                 filters; archived and handed-off jobs are left out; another org's never counts.
 //   ADDS UP       each person's open count (Team panel) plus `unassignedOpen` equals the open jobs.
@@ -14,7 +16,8 @@
 //                 person "No one assigned"; never a handed-off or archived one, never a held one,
 //                 and never on a board with no team (single operator).
 //
-// KILL: drop the "unassigned" branch in getProjectList → FILTER fails; drop the route's 400 → 400
+// KILL: drop the "unassigned" branch in getProjectList → FILTER fails; drop OPEN_JOB_SQL from it →
+// FILTER and MATCHES COUNT fail; drop the route's 400 → 400
 // fails; count handoff_ready as open in OPEN_JOB_SQL → COUNT and ADDS UP fail.
 //
 // Synthetic data only. Run: tsx backend/test/unassignedJobs.test.ts
@@ -96,11 +99,15 @@ let anna = "", ben = "", cara = "";
   const db = await openDatabase();
   const listIds = (opts: Record<string, unknown>) => repo.getProjectList(db, { includeArchived: false, ...opts } as never).projects.map((p) => p.id).sort();
 
-  await run("FILTER: unassigned returns exactly the jobs with no person (archived hidden)", () => {
-    assert.deepEqual(listIds({ userId: "unassigned" }), [ids.n1, ids.n2, ids.nHand].sort());
+  await run("FILTER: unassigned returns exactly the open jobs with no person (handed-off and archived left out)", () => {
+    assert.deepEqual(listIds({ userId: "unassigned" }), [ids.n1, ids.n2].sort());
   });
-  await run("FILTER: …and with archived shown, the archived one too; never another org's", () => {
-    assert.deepEqual(listIds({ userId: "unassigned", includeArchived: true }), [ids.n1, ids.n2, ids.nHand, ids.nArch].sort());
+  await run("FILTER: …and with archived shown, still only the open ones; never another org's", () => {
+    assert.deepEqual(listIds({ userId: "unassigned", includeArchived: true }), [ids.n1, ids.n2].sort());
+  });
+  await run("MATCHES COUNT: the filter's total is the unassignedOpen count it was opened from", () => {
+    const list = repo.getProjectList(db, { userId: "unassigned" });
+    assert.equal(list.total, list.unassignedOpen);
   });
   await run("FILTER: a person's id still returns only theirs", () => {
     assert.deepEqual(listIds({ userId: anna }), [ids.a1, ids.a2, ids.aHand].sort());
@@ -169,12 +176,12 @@ try {
   const cookie = String(login.headers.get("set-cookie") || "").split(";")[0];
   const get = (q: string) => fetch(`${BASE}/api/projects${q}`, { headers: { cookie } });
 
-  await run("ROUTE: userId=unassigned answers 200 with the 3 no-person jobs and unassignedOpen 2", async () => {
+  await run("ROUTE: userId=unassigned answers 200 with the 2 open no-person jobs and unassignedOpen 2", async () => {
     const res = await get("?userId=unassigned");
     const body = await res.json() as { projects: Array<{ id: string }>; total: number; unassignedOpen: number };
     assert.equal(res.status, 200);
-    assert.deepEqual(body.projects.map((p) => p.id).sort(), [ids.n1, ids.n2, ids.nHand].sort());
-    assert.equal(body.total, 3);
+    assert.deepEqual(body.projects.map((p) => p.id).sort(), [ids.n1, ids.n2].sort());
+    assert.equal(body.total, 2);
     assert.equal(body.unassignedOpen, 2);
   });
   await run("400: a made-up filter value is refused, never an empty list", async () => {
