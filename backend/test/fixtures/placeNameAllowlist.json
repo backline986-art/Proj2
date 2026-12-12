@@ -69,7 +69,7 @@
    "category": "rule",
    "reason": "staging routes OR jobs to the hand-coded accela_oregon adapter; key the adapter by portal recipe, not state",
    "names": {
-    "\"OR\"": 2,
+    "\"OR\"": 1,
     "Oregon": 11,
     "Pacific Power": 1,
     "PacifiCorp": 1
