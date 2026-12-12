@@ -442,6 +442,38 @@ await check("(xiv) a headed launch that fails for want of a display is retried O
   assert.deepEqual(asked2, [false], "no retry for a missing Chromium");
 });
 
+// ── (xv) a plain-only read never cancels the window (PR #308 full review, item 8) ───────────────
+await check("(xv) a plain-only read of a walled official page leaves the host unbacked-off and the later climbing read takes the window", async () => {
+  fresh();
+  const { launcher, state } = makeLauncher();
+  const reader = apr.createPageReader({ launcher, minGapMs: 0 });
+  const url = at(H.city, "/permit-services");
+  const plain = await reader.read(url);
+  assert.equal(plain.ok, false, "the plain read is walled");
+  assert.equal(state.launches, 0, "a plain-only read opens no window");
+  const climbed = await reader.read(url, { allowBrowserOn: official });
+  assert.ok(climbed.ok, `the climbing read is not answered from the plain read's cache, nor backed off: ${climbed.reason}`);
+  assert.equal(state.launches, 1, "one window");
+  assert.match(climbed.text, /submitted online/);
+  // A plain read that DID read the page answers a later climbing read (no second request).
+  fresh();
+  const r2 = apr.createPageReader({ launcher, minGapMs: 0 });
+  const open = at(H.valley, "/solar-packet");
+  const first = await r2.read(open);
+  assert.ok(first.ok);
+  const before = requests.length;
+  const again = await r2.read(open, { allowBrowserOn: official });
+  assert.ok(again.ok);
+  assert.equal(requests.length, before, "an ok plain read is reused");
+  // A challenge still backs the host off for everyone.
+  fresh();
+  const r3 = apr.createPageReader({ launcher, minGapMs: 0 });
+  const ch = await r3.read(at(H.town, "/permits"));
+  assert.equal(ch.ok, false);
+  const ch2 = await r3.read(at(H.town, "/other"), { allowBrowserOn: official });
+  assert.match(ch2.reason, /backed off/, ch2.reason);
+});
+
 server.close();
 console.log(failures ? `\n${failures} FAILED` : "\nagencyPageWalledAndDigital: all checks passed");
 if (failures) process.exitCode = 1;

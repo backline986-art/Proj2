@@ -1238,7 +1238,12 @@ export async function readAgencyEvidence(reader: PageReader, input: {
   // submittal / e-plan / online submittal / upload plans / online permit center / apply online is read
   // too (same reader, same politeness, at most 3), BEFORE the channel is named — a city's solar packet
   // can list only a counter address while its digital-submittal page describes the real steps.
-  const stepsOfficial = (u: string) => (ownOfficial ? ownOfficial(u) : official(u));
+  // ON THE AUTHORITY'S OWN SITE ONLY (PR #308 full review, item 7): official (the shared predicate)
+  // AND the agency's own registrable domain or a domain carrying its own name — never any .gov (another
+  // agency's page, a utility's interconnection page). Platform, utility-platform, sign-in and password
+  // pages are refused inside submissionChannel (isNotAStepsPage).
+  const stepsOfficial = (u: string) => (ownOfficial ? ownOfficial(u) : official(u))
+    && ((Boolean(agencyDomain) && domOf(u) === agencyDomain) || isAgencyOwnUrl(u, names, input.state));
   const followUpUrls = submittalFollowUps([...okPages, ...docPages.map((d) => d.page).filter((p) => p.ok && p.kind === "html")], stepsOfficial, [...pageUrls, ...docPages.map((d) => d.page.url)]);
   const followUps: ReadPage[] = [];
   for (const u of followUpUrls) followUps.push(await reader.read(u, climb));

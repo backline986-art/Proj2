@@ -73,6 +73,10 @@ export type RawFetch = (url: string, opts: { headers?: Record<string, string>; j
   browserMode?: BrowserMode;
   /** Every hop, first to last, when the transport saw them (else the reader records [url, finalUrl]). */
   redirects?: string[];
+  /** A bare wall on a read whose window THIS CALLER withheld (plain only, or not one of the pages it
+   *  opens a window on): not the host refusing everyone, so the reader does not back the host off —
+   *  a later read in the pass that may take the window still gets it (PR #308 full review, item 8). */
+  withheldWall?: boolean;
 }>;
 /** The hops of one read: the transport's own list, else [url] or [url, finalUrl]. */
 function hopsOf(url: string, finalUrl: string, reported?: string[]): string[] {
@@ -127,7 +131,11 @@ export function documentRawFetch(launcher?: DocumentBrowserLauncher): RawFetch {
         : { allowBrowser: false, timeoutMs: opts.timeoutMs, maxBytes: opts.maxBytes });
       const held = falseWallOverride(d, url);
       if (held) return held;
-      return { ok: d.ok, status: d.status, contentType: d.contentType, bytes: d.bytes, text: d.text, finalUrl: d.finalUrl || url, reason: d.reason, ...(d.browserMode ? { browserMode: d.browserMode } : {}) };
+      // Withheld by this caller, not by the process (DOCUMENT_FETCH_BROWSER=0: nobody climbs, so the
+      // refusal stands for everyone) and not a host-wide refusal (a challenge, a notice, a 429).
+      const withheldWall = !d.ok && !d.refusedHost && !d.browserMode && process.env.DOCUMENT_FETCH_BROWSER !== "0"
+        && /allowBrowser:false|this caller opens a window only/.test(d.reason);
+      return { ok: d.ok, status: d.status, contentType: d.contentType, bytes: d.bytes, text: d.text, finalUrl: d.finalUrl || url, reason: d.reason, ...(d.browserMode ? { browserMode: d.browserMode } : {}), ...(withheldWall ? { withheldWall: true } : {}) };
     }
     return plainJsonFetch(url, opts);
   };
@@ -218,7 +226,7 @@ export function createPageReader(opts: { fetch?: RawFetch; maxReads?: number; mi
     if (landed && landed !== host) hostLast.set(landed, Date.now());
     const mode = got.browserMode ? { browserMode: got.browserMode } : {};
     if (!got.ok) {
-      if (isRefusal(got.status, got.reason)) backedOff.set(host, { reason: got.reason.slice(0, 120), at: Date.now() });
+      if (isRefusal(got.status, got.reason) && !got.withheldWall) backedOff.set(host, { reason: got.reason.slice(0, 120), at: Date.now() });
       return { ...none(url, got.reason), status: got.status, finalUrl: got.finalUrl || url, redirects: hopsOf(url, got.finalUrl || url, got.redirects), ...mode };
     }
     const finalUrl = got.finalUrl || url;
@@ -233,7 +241,15 @@ export function createPageReader(opts: { fetch?: RawFetch; maxReads?: number; mi
     log,
     readsLeft: () => left,
     async read(url, o = {}) {
-      const key = `${url}\u0000${o.json ? "json" : ""}`;
+      // The climb is part of the key (item 8): a plain-only read of a page never answers a later read
+      // that may take the window — unless the plain read already read the page.
+      const climbs = Boolean(o.allowBrowserOn && !o.headers && !o.json);
+      const plainKey = `${url}\u0000${o.json ? "json" : ""}\u0000`;
+      const key = `${plainKey}${climbs ? "climb" : ""}`;
+      if (climbs && !cache.has(key) && cache.has(plainKey)) {
+        const plain = await cache.get(plainKey)!;
+        if (plain.ok) return plain;
+      }
       if (!cache.has(key)) cache.set(key, readOnce(url, o).then((p) => { log.push({ url, ok: p.ok, reason: p.reason, kind: p.kind, ...(p.browserMode ? { browserMode: p.browserMode } : {}) }); return p; }));
       return cache.get(key)!;
     },

@@ -18,6 +18,16 @@
 // goes or whether one is sent. It is shown on the card as found-from-source, for a person to confirm.
 import type { PermitSubmissionChannel, SubmissionStepFact } from "../../shared/src/types";
 import { quoteOnPage, isLoginUrl, type ReadPage } from "./agencyPageReader";
+import { isPermitPlatformUrl, isUtilityPlatformUrl } from "./portalChannel";
+
+/** NOT THE AUTHORITY'S OWN PAGE OF STEPS (PR #308 full review, item 7): a permit platform's or a
+ *  utility platform's page, a sign-in step, or a page that is a password form. Such a page is never
+ *  followed and never read for steps, whatever host it is on. */
+export function isNotAStepsPage(url: string, text?: string): boolean {
+  if (isPermitPlatformUrl(url) || isUtilityPlatformUrl(url) || isLoginUrl(url)) return true;
+  const t = String(text ?? "");
+  return /\bpassword\b/i.test(t) && /\b(?:sign|log) ?in\b/i.test(t) && t.length < 4000;
+}
 
 /** A link worth following before the channel is named: its words or its address say digital
  *  submittal / e-plan / electronic plan review / online submittal / upload plans / online permit
@@ -52,7 +62,7 @@ export function submittalFollowUps(pages: ReadonlyArray<Pick<ReadPage, "ok" | "l
     for (const l of pg.links ?? []) {
       if (out.length >= MAX_SUBMITTAL_FOLLOW_UPS) return out;
       const k = pageKey(l.href);
-      if (seen.has(k) || !/^https?:\/\//i.test(l.href) || isLoginUrl(l.href) || !isDigitalSubmittalLink(l) || !official(l.href)) continue;
+      if (seen.has(k) || !/^https?:\/\//i.test(l.href) || isNotAStepsPage(l.href) || !isDigitalSubmittalLink(l) || !official(l.href)) continue;
       seen.add(k);
       out.push(l.href);
     }
@@ -82,7 +92,16 @@ const UPLOAD_WORDS = /\bupload\w*/i;
 /** The online system the page names. */
 const SYSTEM_WORDS = /\b(?:permit (?:center|centre|portal)|online permit\w*|portal|citizen ?access|customer self[- ]service|e-?permit\w*|plan upload)\b/i;
 /** Staff open the record and send access: the email-then-portal shape. */
-const STAFF_OPENS = /\b(?:staff|we|the (?:city|county|town|department|division|office))\b[^.]{0,80}?\b(?:creat|set(?:s|ting)? up|open|establish)\w*\b[^.]{0,80}?\b(?:record|permit|project|application|account|case)\b/i;
+/** Staff open the RECORD (a verb with its object): "we are open Monday-Friday" is opening hours. */
+const STAFF_OPENS = /\b(?:staff|we|permit technicians?|the (?:city|county|town|department|division|office))\b[^.]{0,60}?\b(?:will |then |shall )?(?:creat(?:e|es|ed|ing)|set(?:s|ting)? up|open(?:s|ed|ing)?|establish(?:es|ed|ing)?)\s+(?:a|an|the|your)\s+(?:new\s+)?(?:[a-z-]+\s+)?(?:record|project|application|account|case|permit)\b/i;
+/** The sentence is about a permit / plans (a "digital" line must be; "pay utility bills online" is not). */
+const PERMIT_SUBJECT = /\bpermit\w*|\bplans?\b|\bplan review\b|\bbuilding\b|\bconstruction\b|\bsubmittals?\b|\bsolar\b|\bphotovoltaic\b/i;
+/** A fee / payment line: never names how the application is submitted. */
+const FEE_SENTENCE = /\bfees?\b|\bpay(?:ment|ments|ing|able)?\b|\$\s?\d/i;
+/** A help / questions inbox: not where the application goes. */
+const HELP_INBOX = /\bquestions?\b|\binquir\w*|\bhelp\b|\bassistance\b|\bcontact us\b|\bmore information\b|\bfeedback\b/i;
+/** The sentence sends the application (or the plans) to the inbox. */
+const INBOX_SUBMIT = /\b(?:submit\w*|send\w*|e-?mail\w*|forward\w*)\b[^.]{0,80}?\b(?:applications?|plans?|submittals?|documents?|permit requests?|requests? for (?:a )?permit|packets?)\b|\b(?:applications?|plans?|submittals?|documents?|packets?)\b[^.]{0,80}?\b(?:submitted|sent|e-?mailed|accepted)\b[^.]{0,20}?\b(?:to|by|via|at)\b/i;
 const ACCESS_CODE = /\b(?:access|activation|invitation|invite|registration) (?:code|key|link|e-?mail)\b|\binvit(?:e|ation)\b/i;
 const SELF_REGISTER = /\b(?:register|registration|create (?:an|your|a free) account|sign up|set up (?:an|your) account)\b/i;
 const ACCOUNT_WORDS = /\baccount\b|\baccess code\b/i;
@@ -90,6 +109,30 @@ const FILE_RULE = /\bflatten\w*|\bunlock\w*|\bnot (?:be )?(?:password[- ]protect
 const ELECTRICAL = /\belectrical (?:permits?|inspections?|work)\b/i;
 const ISSUED_WORDS = /\b(?:issu\w*|obtain\w*|purchas\w*|applied for|apply for|handled|administer\w*|sold|through|by)\b/i;
 const STATE_ISSUER = /\b(?:state|department of labor|labor (?:and|&) industries|l\s?&\s?i|state electrical (?:board|division))\b/i;
+/** THE AGENT of "issued by / through / from X" (or "X issues electrical permits"): the issuer is
+ *  whoever that names — never any "state" token elsewhere in the sentence ("issued by the City under
+ *  the State Electrical Code" names the city; PR #308 full review, item 5). */
+const ISSUED_AGENT = /\b(?:issu(?:ed|es)|sold|handled|administered|processed|obtained|purchased|applied for)\s+(?:only\s+|directly\s+)?(?:by|through|from|with|at)\s+(?:the\s+)?([^.;:()]{2,90})/i;
+const SUBJECT_ISSUES = /(?:^|[.;]\s*)(?:the\s+)?([A-Z][^.;:()]{1,80}?)\s+(?:issues|sells|handles|processes|administers)\s+(?:all\s+)?electrical (?:permits?|inspections?)/;
+/** Words that end the agent ("… in accordance with the State Electrical Code"). */
+const AGENT_END = /\s+(?:in accordance|according to|under|per|pursuant|following|using|consistent with|as required|as part|when|if|after|before|for (?:all|any|the|each|residential|solar)|and (?:must|are|is|will|inspections?))\b|,/i;
+function issuerOfAgent(agent: string): "state" | "county" | "city" | null {
+  const a = agent.split(AGENT_END)[0] ?? "";
+  // The FIRST issuing body the agent names wins.
+  const hits: Array<{ at: number; by: "state" | "county" | "city" }> = [];
+  const st = STATE_ISSUER.exec(a); if (st) hits.push({ at: st.index, by: "state" });
+  const co = /\bcounty\b/i.exec(a); if (co) hits.push({ at: co.index, by: "county" });
+  const ci = /\b(?:city|town|village)\b/i.exec(a); if (ci) hits.push({ at: ci.index, by: "city" });
+  return hits.sort((x, y) => x.at - y.at)[0]?.by ?? null;
+}
+/** Who the sentence says issues electrical permits, from its agent only; null when it names none. */
+export function electricalIssuerOf(sentence: string): "state" | "county" | "city" | null {
+  const m = ISSUED_AGENT.exec(sentence);
+  if (m?.[1]) { const by = issuerOfAgent(m[1]); if (by) return by; }
+  const subj = SUBJECT_ISSUES.exec(sentence);
+  if (subj?.[1]) return issuerOfAgent(subj[1]);
+  return null;
+}
 const NOT_ISSUED = /\b(?:does not|doesn't|do not|don't|no longer|cannot|can't)\s+(?:issue|sell|handle|process)\b|\bnot (?:issued|sold|handled|processed) by the (?:city|town|village|county)\b/i;
 const COUNTER =/\bin[- ]person\b|\bover[- ]the[- ]counter\b|\bat the (?:\w+ )?(?:counter|front desk|permit desk)\b|\bwalk[- ]ins?\b|\b(?:mail|deliver|drop(?:ped)? off|bring|brought|hand[- ]deliver)\w*\b[^.]{0,60}?\b(?:to|at)\b[^.]{0,40}?\b(?:city hall|street|st\.?|avenue|ave\.?|suite|floor|office|counter|building)\b/i;
 
@@ -111,7 +154,7 @@ type PageIn = Pick<ReadPage, "ok" | "url" | "finalUrl" | "text" | "links" | "rea
  */
 export function extractSubmissionChannel(pages: ReadonlyArray<PageIn>, official: (url: string) => boolean, opts: { now?: string; unread?: Array<{ url: string; reason: string }> } = {}): PermitSubmissionChannel | null {
   const fetchedAt = opts.now ?? new Date().toISOString();
-  const own = pages.filter((p) => p.ok && p.text && official(p.finalUrl || p.url));
+  const own = pages.filter((p) => p.ok && p.text && official(p.finalUrl || p.url) && !isNotAStepsPage(p.finalUrl || p.url, p.text) && !isNotAStepsPage(p.url));
   const unread = (opts.unread ?? []).slice(0, 6);
   if (!own.length) return unread.length ? { kind: null, unread, personVerified: false } : null;
 
@@ -131,27 +174,36 @@ export function extractSubmissionChannel(pages: ReadonlyArray<PageIn>, official:
     const fact = (value: string, quote: string): SubmissionStepFact => ({ value: value.slice(0, 200), sourceUrl: src, quote: quote.slice(0, SENTENCE_MAX), fetchedAt });
     const keep = (f: SubmissionStepFact, mustContainValue = false) => (acceptSubmissionFact(f, pg.text, { mustContainValue }) ? f : undefined);
     const all = sentencesOf(pg.text);
+    // A BARE LINK LABEL ("Apply Online" in the menu) is a link, not the page saying how it takes
+    // submissions: it never sets the kind (PR #308 full review, item 7).
+    const labels = new Set((pg.links ?? []).map((l) => String(l.text ?? "").replace(/\s+/g, " ").trim().toLowerCase()).filter(Boolean));
     for (let i = 0; i < all.length; i++) {
       const s = all[i];
-      const isDigital = DIGITAL_WORDS.test(s) && SUBMIT_WORDS.test(s);
+      const bareLabel = labels.has(s.toLowerCase()) || s.split(/\s+/).length < 5;
+      // Another subject (a business licence, a board, utility billing) or a fee line never names how
+      // a permit application is submitted (item 6).
+      const offSubject = NOT_PERMIT_SUBJECT.test(s) || FEE_SENTENCE.test(s);
+      const channelLine = !bareLabel && !offSubject;
+      const isDigital = channelLine && DIGITAL_WORDS.test(s) && SUBMIT_WORDS.test(s) && PERMIT_SUBJECT.test(s);
       const mail = EMAIL.exec(s)?.[0];
-      if (mail && !inbox && (isDigital || SUBMIT_WORDS.test(s))) inbox = keep(fact(mail, s), true);
+      if (mail && !inbox && channelLine && !HELP_INBOX.test(s) && INBOX_SUBMIT.test(s)) inbox = keep(fact(mail, s), true);
       if (isDigital && !digital) digital = keep(fact("digital / online submittal", s));
-      if (UPLOAD_WORDS.test(s) && SUBMIT_WORDS.test(s)) uploads = true;
-      if (STAFF_OPENS.test(s) || (ACCESS_CODE.test(s) && ACCOUNT_WORDS.test(s))) staffOpens = true;
+      if (channelLine && UPLOAD_WORDS.test(s) && SUBMIT_WORDS.test(s)) uploads = true;
+      if (channelLine && (STAFF_OPENS.test(s) || (ACCESS_CODE.test(s) && ACCOUNT_WORDS.test(s)))) staffOpens = true;
       if (!account && (ACCOUNT_WORDS.test(s) || ACCESS_CODE.test(s)) && (ACCESS_CODE.test(s) || SELF_REGISTER.test(s))) {
         const how = ACCESS_CODE.test(s) && !/\bself[- ]register/i.test(s) ? "access_code_from_staff" as const : SELF_REGISTER.test(s) ? "self_register" as const : "stated" as const;
         const f = keep(fact(how === "access_code_from_staff" ? "an access code / invitation from staff" : how === "self_register" ? "the applicant registers an account" : "an account", s));
         if (f) account = { ...f, how };
       }
-      if (!portalHost && SYSTEM_WORDS.test(s)) {
+      if (!portalHost && channelLine && SYSTEM_WORDS.test(s)) {
         // The system's host: a link on this page whose words are in the sentence, or an address the
         // sentence prints. A sentence that names a system with neither leaves the host unstated.
         const printed = /\bhttps?:\/\/[^\s"'<>)]+|\bwww\.[a-z0-9.-]+\.[a-z]{2,}[^\s"'<>)]*/i.exec(s)?.[0];
         const linked = (pg.links ?? []).find((l) => l.text && l.text.length >= 4 && s.toLowerCase().includes(l.text.toLowerCase()) && /^https?:\/\//i.test(l.href) && (SYSTEM_WORDS.test(l.text) || UPLOAD_WORDS.test(l.text) || DIGITAL_LINK.test(l.text)));
         let host = "";
         try { host = new URL(printed ? (/^https?:/i.test(printed) ? printed : `https://${printed}`) : linked?.href ?? "").hostname.toLowerCase(); } catch { host = ""; }
-        if (host) portalHost = keep(fact(host, s));
+        // A utility's interconnection platform is never this permit's online system (rule 5).
+        if (host && !isUtilityPlatformUrl(`https://${host}/`)) portalHost = keep(fact(host, s));
       }
       if (FILE_RULE.test(s) && fileRules.length < 6 && !fileRules.some((r) => r.quote === s)) {
         const f = keep(fact(s, s));
@@ -161,23 +213,28 @@ export function extractSubmissionChannel(pages: ReadonlyArray<PageIn>, official:
         // "The City does not issue electrical permits." names who does NOT; the issuer is a state
         // agency only when this sentence or the next one names one (first live read, 2026-11-29: the
         // negation alone read as "issued by the city"). A negation with no issuer named records none.
+        // The issuer is the AGENT the sentence names (electricalIssuerOf), never a stray token.
         const negated = NOT_ISSUED.test(s);
         const next = all[i + 1] ?? "";
-        const quote = negated && !STATE_ISSUER.test(s) && STATE_ISSUER.test(next) ? `${s} ${next}` : s;
-        const by = STATE_ISSUER.test(quote) ? "state" as const
-          : negated ? null
-          : /\bcounty\b/i.test(s) ? "county" as const : /\b(?:city|town|village)\b/i.test(s) ? "city" as const : null;
+        // "… are not issued by the City" names who does NOT issue them: that phrase is no agent.
+        const own = electricalIssuerOf(s.replace(/\bnot (?:issued|sold|handled|processed) by the (?:city|town|village|county)\b/gi, " "));
+        // "The City does not issue electrical permits. Contact the State Electrical Division." — the
+        // next sentence names the issuer when it says so, or sends the applicant to one body.
+        const nextBy = negated && !own ? electricalIssuerOf(next) ?? (/^(?:please\s+)?(?:contact|apply (?:with|to|through)|obtain\w* (?:them |it |permits? )?(?:from|through)|visit)\b/i.test(next) ? issuerOfAgent(next) : null) : null;
+        const quote = negated && !own && nextBy ? `${s} ${next}` : s;
+        const by = own ?? nextBy;
         const f = by ? keep(fact(by === "state" ? "a state agency" : `the ${by}`, quote)) : undefined;
         if (f && by) electricalIssuer = { ...f, by };
       }
-      if (!counter && COUNTER.test(s) && !EMAIL.test(s) && !DIGITAL_WORDS.test(s)) counter = keep(fact("at the counter / by mail", s));
+      if (!counter && channelLine && COUNTER.test(s) && !EMAIL.test(s) && !DIGITAL_WORDS.test(s)) counter = keep(fact("at the counter / by mail", s));
     }
   }
 
   const portalShape = Boolean(portalHost) || staffOpens || uploads;
   let kind: PermitSubmissionChannel["kind"] = null;
   let basis: SubmissionStepFact | undefined;
-  if (digital || (inbox && portalShape)) {
+  // An inbox the application is sent to is a channel by itself: "submit by email to X" is email.
+  if (digital || inbox) {
     if (inbox && portalShape) { kind = "email_then_portal"; basis = inbox; }
     else if (inbox) { kind = "email"; basis = inbox; }
     else { kind = "portal"; basis = digital; }
