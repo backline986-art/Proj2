@@ -995,7 +995,7 @@
   const LICENSE_LABELS = {
     OR: 'CCB', WA: 'L&I contractor registration', CA: 'CSLB', AZ: 'ROC', TX: 'TDLR/TECL', MA: 'HIC', PA: 'HIC',
     NV: 'NSCB', FL: 'DBPR/CVC', UT: 'DOPL', NJ: 'HIC', CT: 'HIC', NM: 'CID', HI: 'DCCA', MD: 'MHIC', VA: 'DPOR',
-    NC: 'NCLBGC', SC: 'LLR', MN: 'DLI', ID: 'PWC registration', MT: 'contractor registration',
+    NC: 'NCLBGC', SC: 'LLR', MN: 'DLI', ID: 'ID contractor registration', MT: 'contractor registration',
   };
   function licenseLabel(state) {
     return LICENSE_LABELS[String(state || '').trim().toUpperCase()] || 'contractor license';

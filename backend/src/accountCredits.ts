@@ -93,6 +93,9 @@ export interface CreditBalance {
   nextBonusExpiry: string | null;
   hasLedger: boolean;
   activity: CreditActivity[];
+  /** What took the credits back when some are owed, in words (#737): "a disputed payment", "a refund",
+   *  or "a refund and a disputed payment". Empty when nothing is owed. */
+  owedAfter: string;
 }
 
 // ── Settings ─────────────────────────────────────────────────────────────────────────────────────
@@ -464,7 +467,8 @@ function walk(db: AppDb, clientId: string, exceptPaymentId = ""): { state: WalkS
   }
   // Spends: paid gate rows, and account-credit lines on live invoices.
   const gate = db.query<Row>(
-    `SELECT sp.id, sp.account_credit_applied_usd AS c, COALESCE(sp.paid_at, sp.updated_at) AS at, sp.track, p.id AS pid
+    `SELECT sp.id, sp.account_credit_applied_usd AS c, COALESCE(sp.paid_at, sp.updated_at) AS at, sp.track, p.id AS pid,
+            p.homeowner_name AS homeowner, p.project_address AS address
        FROM submission_payments sp JOIN projects p ON p.id = sp.project_id
       WHERE p.client_id = ? AND sp.status = 'paid' AND sp.account_credit_applied_usd > 0 AND sp.id <> ?`,
     [clientId, exceptPaymentId],
@@ -472,7 +476,10 @@ function walk(db: AppDb, clientId: string, exceptPaymentId = ""): { state: WalkS
   for (const g of gate) {
     const c = Number(g.c) || 0;
     const at = text(g.at);
-    events.push({ at, order: 2, activity: { at, kind: "spend", credits: -c, description: `Filing fee (${text(g.track) || "filing"}) paid from credits` }, apply: (s) => spendFromLots(s, c, at) });
+    // Name the job (#737): a bare "Filing fee (permit)" does not tell the client which of their jobs it was.
+    const job = text(g.address) || text(g.homeowner);
+    const filing = text(g.track) === "nem" ? "Interconnection filing" : text(g.track) === "permit" ? "Permit filing" : "Filing";
+    events.push({ at, order: 2, activity: { at, kind: "spend", credits: -c, description: `${filing} fee${job ? ` for ${job}` : ""} paid from credits` }, apply: (s) => spendFromLots(s, c, at) });
   }
   const lines = db.query<Row>(
     `SELECT l.amount_usd AS a, i.created_at AS at, i.number AS num FROM client_invoice_lines l JOIN client_invoices i ON i.id = l.invoice_id
@@ -496,7 +503,7 @@ function walk(db: AppDb, clientId: string, exceptPaymentId = ""): { state: WalkS
 export function creditBalance(db: AppDb, clientId: string | null | undefined, exceptPaymentId = ""): CreditBalance {
   const empty: CreditBalance = {
     availableCredits: 0, paidCredits: 0, bonusCredits: 0, owedCredits: 0, purchasedUsd: 0, usedValueUsd: 0, refundedUsd: 0,
-    expiredBonusCredits: 0, expiredValueUsd: 0, deferredUsd: 0, nextBonusExpiry: null, hasLedger: false, activity: [],
+    expiredBonusCredits: 0, expiredValueUsd: 0, deferredUsd: 0, nextBonusExpiry: null, hasLedger: false, activity: [], owedAfter: "",
   };
   if (!clientId) return empty;
   const { state, events, hasLedger, purchasedUsd, refundedUsd } = walk(db, clientId, exceptPaymentId);
@@ -522,11 +529,25 @@ export function creditBalance(db: AppDb, clientId: string | null | undefined, ex
     nextBonusExpiry: expiries[0] ?? null,
     hasLedger,
     activity: events.filter((e) => e.activity).map((e) => e.activity!).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 100),
+    owedAfter: state.owed > 0 ? owedAfterWords(events) : "",
   };
 }
 
+/** "a refund and a disputed payment": what the ledger shows took credits back (#737). */
+function owedAfterWords(events: WalkEvent[]): string {
+  const kinds = new Set(events.map((e) => e.activity?.kind).filter(Boolean));
+  const parts = [kinds.has("refund") ? "a refund" : "", kinds.has("dispute") ? "a disputed payment" : ""].filter(Boolean);
+  return parts.length ? parts.join(" and ") : "a disputed payment";
+}
+
+/** A credits-history line as the CLIENT reads it (#737): the payment processor's event, refund and
+ *  dispute ids ("(evt_…)", "(dp_…)", "(re_…)") are ours to trace, not theirs to read. */
+export function clientActivityText(description: string): string {
+  return String(description ?? "").replace(/\s*\([^()]*\b(?:evt|dp|du|re|pi|ch|cs|py|in|pm|src)_[A-Za-z0-9]+[^()]*\)/g, "").trim();
+}
+
 export function creditSentence(b: CreditBalance): string {
-  if (b.owedCredits > 0) return `Account credits: ${b.owedCredits.toFixed(2)} credits owed back after a disputed payment. New filings wait until it is settled.`;
+  if (b.owedCredits > 0) return `Account credits: ${b.owedCredits.toFixed(2)} credits owed back after ${b.owedAfter || "a disputed payment"}. New filings wait until it is settled.`;
   return `Account credits: ${b.availableCredits.toFixed(2)} available (${b.paidCredits.toFixed(2)} paid, ${b.bonusCredits.toFixed(2)} bonus).`;
 }
 

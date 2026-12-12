@@ -149,6 +149,18 @@ export function looksSecretShaped(value: string): boolean {
   return false;
 }
 
+/** Is this uploaded FILE NAME a secret by its shape? (#735) Ordinary names join words with "-", "_"
+ *  and "." ("COI_JuniperRidge_2026-2027.pdf"), which the whole-string run test reads as one long token.
+ *  So the long-run test looks at each separator-free piece; the key-prefix, SSN and labelled-secret
+ *  tests still read the whole name, so "sk_live_…", "123-45-6789.pdf" and a 40-character random run
+ *  are refused as before. */
+export function looksSecretFileName(name: string): boolean {
+  const v = String(name ?? "").trim();
+  if (!v) return false;
+  if (TOKEN_PREFIX.test(v) || SSN_SHAPE.test(v) || LABELLED_SECRET.test(v)) return true;
+  return v.split(/[\s,;_\-.]+/).some((piece) => looksSecretShaped(piece));
+}
+
 /** Refuse a body that carries a password, security answer or token-shaped field — by key or by value
  *  shape, at any depth. The refusal names WHERE (a path of keys), never the value. */
 export function assertNoSecretShapes(body: unknown, where = "body", depth = 0): void {
@@ -702,7 +714,7 @@ export function addOnboardingFile(db: AppDb, token: string, input: { kind: unkno
   if (!mime) throw new HttpError(415, "Only a PDF, PNG or JPEG file can be uploaded here.");
   const count = Number(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM client_onboarding_files WHERE link_id = ?", [row.id])?.n ?? 0);
   if (count >= ONBOARDING_FILES_PER_LINK) throw new HttpError(400, `At most ${ONBOARDING_FILES_PER_LINK} certificates. Remove one first.`);
-  assertNoSecretShapes(str(input.fileName), "fileName");
+  if (looksSecretFileName(str(input.fileName))) throw new HttpError(400, SECRET_REFUSAL, { field: "fileName" });
   const fileId = id();
   const view = { id: fileId, kind, fileName: safeFileName(input.fileName, mime), sizeBytes: bytes.length, createdAt: nowIso() };
   db.run(
