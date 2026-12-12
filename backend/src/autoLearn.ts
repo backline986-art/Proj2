@@ -71,6 +71,7 @@ import { feeBracketFieldForLabel } from "./feeBracketFields";
 import { SERVICE_FEEDER_200A_FIELD, SERVICE_FEEDER_400A_FIELD } from "./batteryServiceFeeder";
 import { DESIGN_NOTE_SOURCES, EXPORT_LIMITING_NO_EVIDENCE_KEY } from "../../shared/src/exportLimiting";
 import { FILING_CONTACT_EMAIL_KEY, contactTrackOf, isOwnerEmailSlot, planFilingContactEmails } from "../../shared/src/filingContactEmail";
+import { applyContractorBlock } from "../../shared/src/contactRoles";
 import { pauseReasonLabel } from "../../shared/src/pauseReason";
 import { ADDRESS_COMPONENT_FIELD_KEYS } from "../../portal-bot/src/addressParse";
 
@@ -883,6 +884,9 @@ export function buildPortalPlanner(
       if (at >= 0) fills[at] = { selectorIndex: i, value, field: key };
       else fills.push({ selectorIndex: i, value, field: key });
     }
+    // THE CONTRACTOR BLOCK (#687): the filing client's own values, bound by key; a missing one stays
+    // empty and is named.
+    const contractorEmpty = applyContractorBlock(req.fields, fills, projectFields);
     // THE FILING SERVICE'S OWN EMAIL (#520): only into a separate applicant / agent / additional-contact
     // slot the one predicate names; the homeowner's and the contractor's own boxes are never it.
     applyFilingContactEmail(req.fields, fills, { track, value: projectFields[FILING_CONTACT_EMAIL_KEY] ?? "", projectFields });
@@ -892,7 +896,7 @@ export function buildPortalPlanner(
       navigateSelectorIndex: plan.navigateIndex,
       finalSubmitSelectorIndex: plan.finalSubmitIndex,
       atReview: plan.atReview,
-      notes: plan.notes,
+      notes: [plan.notes, ...contractorEmpty].filter(Boolean).join(" | ") || undefined,
     };
   };
   return { planner, projectFields };
