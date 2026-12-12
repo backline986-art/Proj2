@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isPlanAnswerKey } from "../../shared/src/planLookupQuestions";
-import type { AppDb } from "./db";
+import { DEFAULT_ORG_ID, type AppDb } from "./db";
 import type { ProjectRecord } from "../../shared/src/types";
 import { firstEmail, looksLikeEmail } from "../../shared/src/emailAddress";
 import { HttpError } from "./httpError";
@@ -51,6 +51,110 @@ export const INTAKE_FIELD_LABELS: Record<IntakeField, string> = {
 };
 
 const ALL_FIELDS: IntakeField[] = ["jobValue", "homeownerEmail", "homeownerPhone"];
+
+// ---------------------------------------------------------------------------
+// DOCUMENTS THE JOB IS MISSING (#731).
+//
+// A job sent with a plan set only stopped at "Interconnection (NEM) staging is waiting on the
+// customer's utility bill … upload the bill or send an intake request", and the intake request asked
+// only for the installed price: the client had no way to answer, and the tracker said "Ready to file".
+// The request now also asks for the documents only the client can send, each with its own box on the
+// link (the upload is clientPortalUpload.submitIntakeLinkDocuments, attached to THIS job):
+//   · utility_bill — the NEM application waits on it (QC's own named wait, a pending review item of
+//     WAITING_ON_BILL_ISSUE_TYPE, on a job whose NEM filing is still to be made) and none is on file.
+//   · meter_photo — offered beside the bill, not required, when the wait names the meter number.
+//   · structural_letter — the document inventory lists the sealed structural letter as a BLOCKING
+//     missing row, judged only once a plan set is on file (the letter is often bound into it).
+// A document is never a required answer to the form's Submit: the price can be sent without the bill.
+// ---------------------------------------------------------------------------
+
+export type IntakeDocument = "utility_bill" | "meter_photo" | "structural_letter";
+
+export const INTAKE_DOCUMENT_LABELS: Record<IntakeDocument, string> = {
+  utility_bill: "Utility bill",
+  meter_photo: "Meter photo",
+  structural_letter: "Structural calculations",
+};
+
+const ALL_DOCUMENTS: IntakeDocument[] = ["utility_bill", "meter_photo", "structural_letter"];
+
+/** The doc types on the job that answer an asked document (the engineer's letter goes by three names). */
+const DOCUMENT_ON_FILE_TYPES: Record<IntakeDocument, string[]> = {
+  utility_bill: ["utility_bill"],
+  meter_photo: ["meter_photo"],
+  structural_letter: ["structural_letter", "stamped_plans", "engineering_letter"],
+};
+
+export interface IntakeDocumentAsk { doc: IntakeDocument; required: boolean }
+
+function isIntakeDocument(v: unknown): v is IntakeDocument {
+  return typeof v === "string" && (ALL_DOCUMENTS as string[]).includes(v);
+}
+
+function documentOnFile(db: AppDb, projectId: string, doc: IntakeDocument): boolean {
+  const types = DOCUMENT_ON_FILE_TYPES[doc];
+  return Boolean(db.get(
+    `SELECT 1 AS x FROM project_documents WHERE project_id = ? AND doc_type IN (${types.map(() => "?").join(",")}) LIMIT 1`,
+    [projectId, ...types],
+  ));
+}
+
+/** A read of this document the client sent through the link is still running (a background read,
+ *  started under 30 minutes ago): the page says "received", the tracker stops asking. A read that
+ *  fails goes to a person (the row turns unsorted) and the ask comes back. */
+const LINK_READ_FRESH_MS = 30 * 60 * 1000;
+function documentBeingRead(db: AppDb, projectId: string, doc: IntakeDocument): boolean {
+  try {
+    const since = new Date(Date.now() - LINK_READ_FRESH_MS).toISOString();
+    const rows = db.query<{ files_json: string }>(
+      `SELECT files_json FROM email_intake_messages
+        WHERE project_id = ? AND status = 'reading' AND substr(message_key, 1, 21) = 'client-portal:intake:' AND created_at >= ?`,
+      [projectId, since],
+    );
+    return rows.some((r) => {
+      try { return (JSON.parse(r.files_json || "[]") as Array<{ slot?: string; refused?: string }>).some((f) => f.slot === doc && !f.refused); } catch { return false; }
+    });
+  } catch { return false; }
+}
+
+/** Where an asked document stands: on the job, being read, or still owed. */
+export function intakeDocumentState(db: AppDb, projectId: string, doc: IntakeDocument): "on_file" | "reading" | "open" {
+  if (documentOnFile(db, projectId, doc)) return "on_file";
+  return documentBeingRead(db, projectId, doc) ? "reading" : "open";
+}
+
+/** The documents this job is missing that only the client can send (see the block above). */
+export async function missingIntakeDocuments(db: AppDb, project: ProjectRecord): Promise<IntakeDocumentAsk[]> {
+  const out: IntakeDocumentAsk[] = [];
+  try {
+    const { WAITING_ON_BILL_ISSUE_TYPE } = await import("./qc");
+    const { requiredTracks, trackHasFiling } = await import("./submittalTracks");
+    const required = requiredTracks(project);
+    const nemOpen = required.includes("nem") && !trackHasFiling(db, project.id, "nem", required);
+    const waits = nemOpen
+      ? db.query<{ field_name: string }>(
+          "SELECT DISTINCT field_name FROM human_review_items WHERE project_id = ? AND status = 'pending' AND issue_type = ?",
+          [project.id, WAITING_ON_BILL_ISSUE_TYPE],
+        ).map((r) => String(r.field_name || ""))
+      : [];
+    if (waits.length && !documentOnFile(db, project.id, "utility_bill")) {
+      out.push({ doc: "utility_bill", required: true });
+      if (waits.includes("meterNumber") && !documentOnFile(db, project.id, "meter_photo")) out.push({ doc: "meter_photo", required: false });
+    }
+  } catch (err) {
+    logger.warn("intake", `could not tell whether the job waits on the bill: ${err instanceof Error ? err.message : String(err)}`, { projectId: project.id });
+  }
+  try {
+    const planOnFile = Boolean(db.get("SELECT 1 AS x FROM project_documents WHERE project_id = ? AND doc_type = 'plan_set' LIMIT 1", [project.id]));
+    if (planOnFile && !documentOnFile(db, project.id, "structural_letter")) {
+      const { documentInventory } = await import("./requiredDocuments");
+      if (documentInventory(db, project).missingBlocking.some((d) => d.docType === "structural_letter")) out.push({ doc: "structural_letter", required: true });
+    }
+  } catch (err) {
+    logger.warn("intake", `could not read the job's document inventory: ${err instanceof Error ? err.message : String(err)}`, { projectId: project.id });
+  }
+  return out;
+}
 
 // ---------------------------------------------------------------------------
 // Portal per-job questions (build on the shared question bank).
@@ -500,16 +604,24 @@ function intakeRequestExpired(row: Pick<IntakeRow, "expires_at">, now = Date.now
 // fields_json is a MIXED array: strings are the fixed submittal fields
 // (legacy rows are all-strings and keep working), objects are portal questions
 // snapshotted at request-creation time.
-function parseStored(row: IntakeRow): { fields: IntakeField[]; questions: PortalIntakeQuestion[] } {
+function parseStored(row: IntakeRow): { fields: IntakeField[]; questions: PortalIntakeQuestion[]; documents: IntakeDocumentAsk[] } {
   let parsed: unknown = [];
   try { parsed = JSON.parse(row.fields_json); } catch { parsed = []; }
   const arr = Array.isArray(parsed) ? parsed : [];
   const fields = arr.filter((f): f is IntakeField => typeof f === "string" && (ALL_FIELDS as string[]).includes(f));
-  const questions = normalizeQuestions(arr.filter((f) => f && typeof f === "object"));
-  return { fields, questions };
+  // A DOCUMENT ASK is an object with `doc` (#731). It carries no key/label/options, so
+  // normalizeQuestions drops it from the questions on its own; it is told apart here explicitly too.
+  const objects = arr.filter((f) => f && typeof f === "object") as Array<Record<string, unknown>>;
+  const documents: IntakeDocumentAsk[] = [];
+  for (const o of objects) {
+    if (!isIntakeDocument(o.doc) || documents.some((d) => d.doc === o.doc)) continue;
+    documents.push({ doc: o.doc, required: o.required === true });
+  }
+  const questions = normalizeQuestions(objects.filter((o) => !("doc" in o)));
+  return { fields, questions, documents };
 }
 
-function storedJson(fields: IntakeField[], questions: PortalIntakeQuestion[]): string {
+function storedJson(fields: IntakeField[], questions: PortalIntakeQuestion[], documents: IntakeDocumentAsk[] = []): string {
   const qs = questions.map((q) => ({
     key: q.key, label: q.label, options: q.options,
     ...(q.portalType ? { portalType: q.portalType } : {}),
@@ -518,7 +630,8 @@ function storedJson(fields: IntakeField[], questions: PortalIntakeQuestion[]): s
     ...(q.kind ? { kind: q.kind } : {}),
     ...(q.unsure ? { unsure: true } : {}),
   }));
-  return JSON.stringify([...fields, ...qs]);
+  const docs = documents.map((d) => ({ doc: d.doc, required: d.required }));
+  return JSON.stringify([...fields, ...qs, ...docs]);
 }
 
 /** Which submittal fields are still missing for a project (default request set). */
@@ -539,13 +652,15 @@ export async function createIntakeRequest(
   db: AppDb,
   projectId: string,
   opts: { fields?: IntakeField[]; createdBy?: string; expiresInDays?: number } = {},
-): Promise<{ id: string; token: string; path: string; fields: IntakeField[]; questions: PortalIntakeQuestion[] }> {
+): Promise<{ id: string; token: string; path: string; fields: IntakeField[]; questions: PortalIntakeQuestion[]; documents: IntakeDocumentAsk[] }> {
   const project = getProjectDetail(db, projectId).project; // throws 404 if missing
 
   const fields = (opts.fields && opts.fields.length ? opts.fields : missingIntakeFields(db, projectId))
     .filter((f): f is IntakeField => ALL_FIELDS.includes(f));
   const requestFields = fields.length ? fields : ALL_FIELDS;
   const questions = await unansweredPortalQuestions(db, project);
+  // The documents the job is missing that only the client can send (#731), fresh on every create/reuse.
+  const documents = await missingIntakeDocuments(db, project);
 
   // Reuse an existing pending request so re-clicking doesn't spawn duplicates — but never an
   // EXPIRED one. Its link already answers 410 "This intake link has expired"; handing it out again
@@ -559,10 +674,10 @@ export async function createIntakeRequest(
     // REPLACE the stored list (never merge): answered questions drop off and the
     // link always asks exactly what is still unanswered today.
     db.run("UPDATE project_intake_requests SET fields_json = ? WHERE id = ?", [
-      storedJson(requestFields, questions),
+      storedJson(requestFields, questions, documents),
       existing.id,
     ]);
-    return { id: existing.id, token: existing.token, path: `/intake?token=${existing.token}`, fields: requestFields, questions };
+    return { id: existing.id, token: existing.token, path: `/intake?token=${existing.token}`, fields: requestFields, questions, documents };
   }
 
   const id = randomUUID();
@@ -574,9 +689,9 @@ export async function createIntakeRequest(
   db.run(
     `INSERT INTO project_intake_requests (id, project_id, token, fields_json, status, created_by, created_at, expires_at)
      VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)`,
-    [id, projectId, token, storedJson(requestFields, questions), opts.createdBy ?? "", now, expiresAt],
+    [id, projectId, token, storedJson(requestFields, questions, documents), opts.createdBy ?? "", now, expiresAt],
   );
-  return { id, token, path: `/intake?token=${token}`, fields: requestFields, questions };
+  return { id, token, path: `/intake?token=${token}`, fields: requestFields, questions, documents };
 }
 
 /** Public view of an intake request (no sensitive data). Throws if invalid/expired. */
@@ -585,6 +700,8 @@ export function getIntakeRequestPublic(db: AppDb, token: string): {
   projectLabel: string;
   fields: Array<{ key: IntakeField; label: string; value: string; required: boolean }>;
   questions: Array<{ key: string; label: string; options: string[]; value: string; required: boolean }>;
+  /** The documents the link asks for (#731), each with where it stands. Never a file name or a reading. */
+  documents: Array<{ key: IntakeDocument; label: string; required: boolean; state: "on_file" | "reading" | "open" }>;
 } {
   const row = db.get<IntakeRow>("SELECT * FROM project_intake_requests WHERE token = ?", [token]);
   if (!row) throw new HttpError(404, "This link isn't recognised. Ask your permit coordinator for a new one.");
@@ -594,7 +711,7 @@ export function getIntakeRequestPublic(db: AppDb, token: string): {
 
   const project = getProjectDetail(db, row.project_id).project;
   const snap = project.parserSnapshot || {};
-  const { fields, questions } = parseStored(row);
+  const { fields, questions, documents } = parseStored(row);
 
   const columns = perJobColumnAnswers(db, project.id);
   return {
@@ -617,7 +734,79 @@ export function getIntakeRequestPublic(db: AppDb, token: string): {
       value: q.unsure ? INTAKE_UNSURE : "",
       required: true,
     })),
+    documents: documents.map((d) => ({ key: d.doc, label: INTAKE_DOCUMENT_LABELS[d.doc], required: d.required, state: intakeDocumentState(db, project.id, d.doc) })),
   };
+}
+
+/** The job an intake link's document upload attaches to (#731): its project, that project's client and
+ *  org, a label for the staff list, and the boxes the link asked for. The same 404 / 410 as the form. */
+export function intakeDocumentTarget(db: AppDb, token: string): { projectId: string; clientId: string; orgId: string; label: string; asked: IntakeDocument[] } {
+  const row = db.get<IntakeRow>("SELECT * FROM project_intake_requests WHERE token = ?", [String(token || "")]);
+  if (!row || !String(token || "").trim()) throw new HttpError(404, "This link isn't recognised. Ask your permit coordinator for a new one.");
+  if (intakeRequestExpired(row)) throw new HttpError(410, "This intake link has expired. Ask your permit coordinator for a new one.");
+  const p = db.get<{ client_id?: string; org_id?: string; project_address?: string; city?: string }>(
+    "SELECT client_id, org_id, project_address, city FROM projects WHERE id = ?", [row.project_id],
+  );
+  if (!p) throw new HttpError(404, "This link isn't recognised. Ask your permit coordinator for a new one.");
+  const { documents } = parseStored(row);
+  if (!documents.length) throw new HttpError(400, "This link does not ask for any documents.");
+  return {
+    projectId: row.project_id,
+    clientId: str(p.client_id),
+    orgId: str(p.org_id) || DEFAULT_ORG_ID,
+    label: [str(p.project_address), str(p.city)].filter(Boolean).join(", "),
+    asked: documents.map((d) => d.doc),
+  };
+}
+
+// The tracker's words for what is still owed (the reader is the installer, as on the link).
+const TRACKER_FIELD_WORDS: Record<IntakeField, string> = {
+  jobValue: "installed price",
+  homeownerEmail: "homeowner's email",
+  homeownerPhone: "homeowner's phone",
+};
+const TRACKER_DOCUMENT_WORDS: Record<IntakeDocument, string> = {
+  utility_bill: "utility bill",
+  meter_photo: "meter photo",
+  structural_letter: "structural calculations",
+};
+/** Before anything is filed: the only stages where the job can be held on the client's answers. */
+const ASK_STATUSES: ReadonlySet<string> = new Set(["pending", "parsed", "qc_failed", "qc_passed", "ready_to_stage", "blocked"]);
+
+/**
+ * WHAT THE CLIENT'S TRACKER SAYS WE NEED (#731): the job's latest unexpired intake link, and of what it
+ * asks only what is still open, read live (the same predicates the link itself renders with), so the
+ * line drops the moment the bill lands or the answer is in. Required documents not on file and not
+ * being read, required fields with nothing on file, questions still open and not marked "I'm not sure"
+ * (that one is ours to chase). Null when nothing is owed, the job is past filing, or there is no link.
+ * READ-ONLY: never mints a link (the chain does, clientRequestLinks.openClientIntakeLink).
+ */
+export function openIntakeAsk(db: AppDb, projectId: string, statusKey: string): { needs: string[]; path: string } | null {
+  if (!ASK_STATUSES.has(statusKey)) return null;
+  let row: IntakeRow | null | undefined;
+  try {
+    row = db.get<IntakeRow>(
+      "SELECT * FROM project_intake_requests WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+      [projectId],
+    );
+  } catch { return null; }
+  if (!row || intakeRequestExpired(row)) return null;
+  try {
+    const project = getProjectDetail(db, projectId).project;
+    const snap = (project.parserSnapshot || {}) as Record<string, unknown>;
+    const columns = perJobColumnAnswers(db, projectId);
+    const { fields, questions, documents } = parseStored(row);
+    const needs: string[] = [
+      ...documents.filter((d) => d.required && intakeDocumentState(db, projectId, d.doc) === "open").map((d) => TRACKER_DOCUMENT_WORDS[d.doc]),
+      ...fields.filter((f) => !onFile(snap, f)).map((f) => TRACKER_FIELD_WORDS[f]),
+    ];
+    const openQuestions = questions.filter((q) => !q.unsure && questionIsOpen(project, q, columns)).length;
+    if (openQuestions) needs.push(openQuestions === 1 ? "an answer to one question about the job" : `answers to ${openQuestions} questions about the job`);
+    return needs.length ? { needs, path: `/intake?token=${row.token}` } : null;
+  } catch (err) {
+    logger.warn("intake", `could not read the job's open intake ask: ${err instanceof Error ? err.message : String(err)}`, { projectId });
+    return null;
+  }
 }
 
 /** Submit answers to a public intake request — writes to the project snapshot.
@@ -640,7 +829,7 @@ export function submitIntakeRequest(
   const project = getProjectDetail(db, row.project_id).project;
   const snap = (project.parserSnapshot || {}) as Record<string, unknown>;
   const columns = perJobColumnAnswers(db, row.project_id);
-  const { fields, questions } = parseStored(row);
+  const { fields, questions, documents } = parseStored(row);
   const payload: Record<string, unknown> = {};
   for (const key of fields) {
     const raw = answers[key];
@@ -724,7 +913,7 @@ export function submitIntakeRequest(
     closeAnsweredPortalQuestionItems(db, row.project_id, "intake link", questions.filter((q) => payload[q.key] != null));
   }
   db.run("UPDATE project_intake_requests SET fields_json = ?, status = 'completed', completed_at = ? WHERE id = ?", [
-    storedJson(fields, questions),
+    storedJson(fields, questions, documents),
     nowIso(),
     row.id,
   ]);

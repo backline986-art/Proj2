@@ -48,6 +48,10 @@ import { PORTAL_BOX_LABEL, PORTAL_UPLOAD_ROW_SQL } from "./portalUploadRows";
 import { PDF_ACCEPT, PHOTO_OR_PDF_ACCEPT } from "./fileTypes";
 import { HttpError } from "./httpError";
 import { logger } from "./logger";
+import { intakeDocumentTarget } from "./intakeRequests";
+import { saveProjectDocument } from "./projectDocuments";
+import { sniffFileKind } from "./fileTypes";
+import { enqueueStageSteps } from "./autoStageSteps";
 
 /** The most files one job takes (emailIntake MAX_FILES refuses past it anyway). */
 export const PORTAL_UPLOAD_MAX_FILES = 20;
@@ -227,6 +231,81 @@ export function submitPortalJob(db: AppDb, token: string, files: IntakeJobFile[]
   return { page, intakeId: row.id };
 }
 
+// ---------------------------------------------------------------------------
+// A DOCUMENT THE JOB'S OWN INTAKE LINK ASKED FOR (#731).
+//
+// Staging held on the customer's bill used to say "upload the bill or send an intake request", and the
+// intake request had no file box: the client had no way to answer. The intake link now asks for the
+// documents the job is missing (intakeRequests.missingIntakeDocuments) and takes them here, attached
+// to THAT job: the same stored-then-read path as the portal page (receivePortalUpload, the background
+// client_portal_upload job, placeIntakeJob), with the job named up front (intoProjectId), so a bill
+// whose mailing address differs from the job's still lands on the job, and never starts another one.
+//
+// THE LINK'S JOB, NOTHING ELSE (rule 6): the token resolves to one request, the request to one project,
+// the client and org are that project's. Only a box the request asked for is taken. The client's day
+// cap of reads is the portal page's (each read is one model call). RULE 2: the bill is the customer's
+// own document, read at intake (the one allowed read); placeIntakeJob sends it to nothing else.
+// ---------------------------------------------------------------------------
+
+/** The link's answer after an upload: each file with its box, or why it was refused. */
+export interface IntakeDocumentsResult { files: PortalUploadFileResult[]; message: string }
+
+const INTAKE_READING_TEXT = "Thanks. Keelix has the file and is reading it now; it is attached to this job.";
+const INTAKE_SAVED_TEXT = "Thanks. The file is attached to this job.";
+const INTAKE_NONE_USABLE_TEXT = "None of these files is a PDF or a photo we can use. Send a PDF or a photo and try again.";
+
+/**
+ * Take the documents one intake link asked for. `files` carry the box each was put in. Throws 404/410
+ * for an unknown or expired link, 400 for a box the link did not ask for or an empty send, 429 past the
+ * client's day cap. Synchronous, like submitPortalJob: the read runs in the background job.
+ */
+export function submitIntakeLinkDocuments(db: AppDb, token: string, files: IntakeJobFile[]): IntakeDocumentsResult {
+  const target = intakeDocumentTarget(db, token);
+  if (!files.length) throw new HttpError(400, "Add the file first.");
+  if (files.length > PORTAL_UPLOAD_MAX_FILES) throw new HttpError(400, `At most ${PORTAL_UPLOAD_MAX_FILES} files at once.`);
+  const asked = new Set<string>(target.asked);
+  if (files.some((f) => !f.slot || !asked.has(f.slot))) throw new HttpError(400, "This link does not ask for that document.");
+  const refused = files.map((f, i) => intakeFileRefusal(f, i));
+  const fileResults: PortalUploadFileResult[] = files.map((f, i) => refused[i]
+    ? { name: String(f.filename || `file-${i + 1}`), slot: "", slotLabel: "", refused: refused[i] }
+    : { name: String(f.filename || `file-${i + 1}`), slot: f.slot ?? "", slotLabel: f.slot ? SLOT_LABEL[f.slot] : "" });
+  if (refused.every(Boolean)) return { files: fileResults, message: INTAKE_NONE_USABLE_TEXT };
+  const usable = files.filter((_, i) => !refused[i]);
+
+  const client = target.clientId ? intakeClientInOrg(db, target.clientId, target.orgId) : null;
+  if (!client) {
+    // A job with no client row (an old one): nothing to read it under, so the files are saved on the
+    // job as a staff upload is, and the chain (its bill reader for a photo) takes it from there.
+    for (const f of usable) {
+      saveProjectDocument(db, target.projectId, {
+        filename: String(f.filename || "document"), docType: String(f.slot), buffer: Buffer.from(f.content),
+        contentType: ((k) => (k === "pdf" ? "application/pdf" : k === "unknown" ? "application/octet-stream" : `image/${k}`))(sniffFileKind(Buffer.from(f.content))),
+        source: "client_portal", uploadedBy: "Client (intake link)",
+      });
+    }
+    try { enqueueStageSteps(db, target.projectId); } catch { /* the chain is a convenience, not the upload */ }
+    return { files: fileResults, message: INTAKE_SAVED_TEXT };
+  }
+  if (jobsToday(db, client.id) >= maxJobsPerDay()) throw new HttpError(429, "Too many files have been sent today. Try again tomorrow, or email the file to us.");
+  let row: ReturnType<typeof receivePortalUpload>;
+  try {
+    row = receivePortalUpload(db, { client, files: usable, forProject: { id: target.projectId, label: target.label } });
+  } catch (err) {
+    logger.warn("intake-link", `intake link upload not stored: ${err instanceof Error ? err.message : String(err)}`, { projectId: target.projectId });
+    throw new HttpError(500, "Your file could not be saved. Try again, or email it to us.");
+  }
+  try {
+    enqueueJob(db, "client_portal_upload", { intakeId: row.id, clientId: client.id, projectId: target.projectId }, {
+      priority: PORTAL_UPLOAD_JOB_PRIORITY, maxRetries: 2, orgId: client.org_id || DEFAULT_ORG_ID, projectId: target.projectId,
+    });
+  } catch (err) {
+    logger.warn("intake-link", `intake link read not queued: ${err instanceof Error ? err.message : String(err)}`, { projectId: target.projectId, intakeId: row.id });
+    settlePortalUpload(db, row.id, null);
+  }
+  logger.info("intake-link", "client sent a document the intake link asked for", { projectId: target.projectId, intakeId: row.id, files: usable.length });
+  return { files: fileResults, message: INTAKE_READING_TEXT };
+}
+
 export interface PortalUploadJobResult extends Record<string, unknown> {
   intakeId: string;
   /** The row's status after this run ("reading" never: a run always settles it, or found it settled). */
@@ -247,6 +326,8 @@ export interface PortalUploadJobResult extends Record<string, unknown> {
 export async function runPortalUploadJob(db: AppDb, job: Pick<JobRecord, "id" | "orgId" | "payload">, opts: { extract?: IntakeExtractor } = {}): Promise<PortalUploadJobResult> {
   const intakeId = text(job.payload.intakeId);
   const clientId = text(job.payload.clientId);
+  // A document an intake link asked for names its job (#731): the files attach there and nowhere else.
+  const intoProjectId = text(job.payload.projectId);
   const orgId = job.orgId || DEFAULT_ORG_ID;
   const row = db.get<{ status?: string; org_id?: string; client_id?: string; reason?: string; project_id?: string }>(
     `SELECT status, org_id, client_id, reason, project_id FROM email_intake_messages WHERE id = ? AND ${PORTAL_UPLOAD_ROW_SQL}`,
@@ -267,7 +348,8 @@ export async function runPortalUploadJob(db: AppDb, job: Pick<JobRecord, "id" | 
       index = kept.index;
       placement = await placeIntakeJob(db, {
         client, files: kept.files, extract: opts.extract ?? extractSeam ?? undefined,
-        uploadedBy: `${client.company_name || "Client"} (portal page)`, source: "client_portal",
+        uploadedBy: `${client.company_name || "Client"} (${intoProjectId ? "intake link" : "portal page"})`, source: "client_portal",
+        ...(intoProjectId ? { intoProjectId } : {}),
       });
     } catch (err) {
       logger.warn("client-portal", `portal upload read failed: ${err instanceof Error ? err.message : String(err)}`, { clientId, intakeId });
@@ -286,7 +368,7 @@ export async function runPortalUploadJob(db: AppDb, job: Pick<JobRecord, "id" | 
   const address = placed ? formatProjectAddress(placed.project).replace(/, ([A-Z]{2}), (\d{5}(?:-\d{4})?)$/, ", $1 $2") : "";
   void import("./events").then(({ sseBroadcast }) => {
     sseBroadcast({ type: "intake_submitted", ...(placed ? { projectId: placed.projectId } : {}), message: placed
-      ? `A client sent a new job from their portal page: ${address}.`
+      ? (intoProjectId ? `A client sent a document from the job's intake link: ${address}.` : `A client sent a new job from their portal page: ${address}.`)
       : "A client sent files from their portal page; they are in Email intake, Unsorted." });
   }).catch(() => null);
   return { intakeId, status: view.status, reason: view.reason, projectId: view.projectId, alreadySettled: false };

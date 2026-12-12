@@ -40,6 +40,7 @@ import { buildClientTimeline } from "./clientTimeline";
 import { trackProgress, type TrackProgress } from "./submittalTracks";
 import { clientPortalUploads, type ClientPortalUpload } from "./portalUploadRows";
 import { UNREADABLE_AUDIT_ACTION } from "./lastUnreadable";
+import { openIntakeAsk } from "./intakeRequests";
 import { decideNextStep, loadNextStepFacts } from "./nextStep";
 
 /**
@@ -672,6 +673,13 @@ export interface ClientPortalProject {
   pendingFilings: PublicPendingFiling[];
   /** Filed → issued/approved → installed → final → PTO, one row per step (#497). */
   timeline: ClientTimeline;
+  /**
+   * WHAT WE NEED FROM THE CLIENT before this job can be filed (#731): the open items of the job's
+   * intake link ("utility bill", "installed price"…), with that link, or null. Read live, so it drops
+   * the moment the bill lands or the answer is in (intakeRequests.openIntakeAsk). While it is open the
+   * status reads WAITING_ON_YOU_TEXT, never "Ready to file".
+   */
+  ask: { needs: string[]; link: string } | null;
   /** What we have told this client about this job, newest first. */
   updates: ClientPortalUpdate[];
   /**
@@ -680,6 +688,9 @@ export interface ClientPortalProject {
    */
   history: ClientPortalHistoryEntry[];
 }
+
+/** The card's status while the job waits on something only the client can send (#731). */
+export const WAITING_ON_YOU_TEXT = "Waiting on something from you";
 
 export interface ClientPortalPayload {
   company: string;
@@ -854,6 +865,7 @@ export function clientPortalPayload(db: AppDb, token: string): ClientPortalPaylo
       const projectRecord = (): ProjectRecord => (record ??= getProjectDetail(db, String(p.id)).project);
       const progress = filingProgress(db, projectRecord);
       const allTracksDone = progress !== null && progress.total > 0 && progress.done === progress.total;
+      const open = openIntakeAsk(db, String(p.id), statusKey);
       const timeline = timelineFor(db, projectRecord);
       return {
         id: String(p.id),
@@ -868,11 +880,14 @@ export function clientPortalPayload(db: AppDb, token: string): ClientPortalPaylo
         statusKey,
         // The MAP is exhaustive and the compiler enforces that; the LOOKUP still tolerates a
         // value the database holds that the union does not — "Being confirmed", never "In progress".
-        status: clientHeadline({
+        status: open ? WAITING_ON_YOU_TEXT : clientHeadline({
           base: withFilingProgress(publicStatusText(statusKey), statusKey, progress, allTracksDone),
           statusKey, timeline, progress, waitingOn: waitingOnClient(db, statusKey, projectRecord),
         }),
         allTracksDone,
+        // The link is the job's own intake link (this client's job, read above): relative, as every
+        // other link on the page.
+        ask: open ? { needs: open.needs, link: open.path } : null,
         updatedAt: String(p.updated_at || ""),
         tracks: byProject.get(String(p.id)) || [],
         pendingFilings: pendingFilingsFor(progress, (byProject.get(String(p.id)) || []).map((t) => t.label),

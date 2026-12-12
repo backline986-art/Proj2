@@ -31,6 +31,12 @@ export const PORTAL_UPLOAD_SENDER = "client portal";
 export const PORTAL_UPLOAD_KEY_PREFIX = "client-portal:";
 export const PORTAL_UPLOAD_ROW_SQL = "substr(message_key, 1, 14) = 'client-portal:'";
 
+/** A DOCUMENT A JOB'S INTAKE LINK ASKED FOR (#731): a portal upload in every other way (it wears the
+ *  portal prefix, so the cap, the background read and the sweep count it), but it belongs to a job
+ *  that already exists, so the tracker never lists it as a new job. Minted by the server only. */
+export const INTAKE_LINK_UPLOAD_KEY_PREFIX = "client-portal:intake:";
+export const INTAKE_LINK_UPLOAD_ROW_SQL = "substr(message_key, 1, 21) = 'client-portal:intake:'";
+
 /** Each box's name in words, as the page labels it. */
 export const PORTAL_BOX_LABEL: Record<string, string> = {
   plan_set: "Plan set",
@@ -104,7 +110,8 @@ export function clientPortalUploads(db: AppDb, clientId: string, now = Date.now(
   const since = new Date(now - SHOWN_DAYS * 24 * 60 * 60 * 1000).toISOString();
   const rows = db.query<Record<string, unknown>>(
     `SELECT id, status, reason, files_json, received_at, created_at FROM email_intake_messages
-      WHERE client_id = ? AND ${PORTAL_UPLOAD_ROW_SQL} AND status IN ('reading', 'unsorted') AND created_at >= ?
+      WHERE client_id = ? AND ${PORTAL_UPLOAD_ROW_SQL} AND NOT ${INTAKE_LINK_UPLOAD_ROW_SQL}
+        AND status IN ('reading', 'unsorted') AND created_at >= ?
       ORDER BY created_at DESC LIMIT 20`,
     [clientId, since],
   );

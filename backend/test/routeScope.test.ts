@@ -60,6 +60,10 @@ const UNSCOPED_BY_DESIGN: Record<string, string> = {
   // learns nothing. See backend/src/credentialRequests.ts and credentialRequest.test.ts.
   "/api/public/credential-request/:token": "one-time, expiring, write-only credential drop box - the token IS the authorization",
   "/api/intake/:token": "tokenized public client intake link",
+  // #731: a document the link asked for (the bill). The token resolves to ONE request and through it
+  // ONE project; the file attaches to that project under its own client and org, only in a box the
+  // request asked for, read through the portal page's capped background read (intakeMissingBill.test).
+  "/api/intake/:token/documents": "tokenized intake link upload - token resolves to one project; only the boxes that request asked for",
   // The per-CLIENT tracker. Unscoped by session for the same reason as its siblings — the solar
   // company has no login here (onboarding guide S8) — but the token resolves to exactly one
   // clients.id and every query below it filters on that id, so the token IS the tenancy

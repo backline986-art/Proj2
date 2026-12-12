@@ -100,7 +100,9 @@ export async function processStageStep(db: AppDb, projectId: string, opts: Stage
   // way. Off with AUTO_STAGE_STEPS too, since the chain did not run.
   if (autoStageStepsEnabled()) {
     try {
-      const { autoSendClientRequests } = await import("./clientRequestLinks");
+      const { autoSendClientRequests, openClientIntakeLink } = await import("./clientRequestLinks");
+      // The link first, sent or not (#731): the client's tracker shows it whatever the email side does.
+      await openClientIntakeLink(db, projectId);
       const asked = await autoSendClientRequests(db, projectId);
       for (const a of asked.sent) outcome.ran.push(`ask_client(${a.kind}:${a.status})`);
     } catch (err) {

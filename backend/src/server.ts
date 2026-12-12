@@ -1470,7 +1470,15 @@ app.delete("/api/public/onboarding/:token/files/:fileId", ...onboardingPublic, (
 
 // Public (no auth): read an intake request by token.
 app.get("/api/intake/:token", asyncHandler(async (req, res) => {
-  res.json(getIntakeRequestPublic(db, String(req.params.token)));
+  const view = getIntakeRequestPublic(db, String(req.params.token));
+  // The documents' boxes (#731) take what the portal page's boxes take, from the same lists.
+  const { portalUploadMaxBytes } = await import("./clientPortalUpload");
+  const { PDF_ACCEPT, PHOTO_OR_PDF_ACCEPT } = await import("./fileTypes");
+  res.json({
+    ...view,
+    documents: view.documents.map((d) => ({ ...d, accept: d.key === "structural_letter" ? PDF_ACCEPT : PHOTO_OR_PDF_ACCEPT })),
+    maxMb: Math.round(portalUploadMaxBytes() / 1024 / 1024),
+  });
 }));
 
 // ---------------------------------------------------------------------------
@@ -1999,6 +2007,43 @@ app.post(
     // when it places the job) runs in the background job (clientPortalUpload.runPortalUploadJob).
     const { page } = submitPortalJob(db, token, files);
     res.json(page);
+  }),
+);
+
+// Public (no auth): a document the job's own intake link asked for (#731, clientPortalUpload.
+// submitIntakeLinkDocuments). The token resolves to ONE request and through it ONE project; the file
+// attaches to that project under its own client and org (rule 6). Each file's form field name is the
+// box it was put in, and only a box the request asked for is taken. Rate-limited like the portal page.
+app.post(
+  "/api/intake/:token/documents",
+  ...portalUploadPublic,
+  (req, res, next) => {
+    void import("./clientPortalUpload").then(({ portalUploadMaxBytes }) =>
+      express.raw({ type: "multipart/form-data", limit: portalUploadMaxBytes() + 64 * 1024 })(req, res, next)).catch(next);
+  },
+  asyncHandler(async (req, res) => {
+    const { submitIntakeLinkDocuments } = await import("./clientPortalUpload");
+    const { intakeDocumentTarget } = await import("./intakeRequests");
+    const { isIntakeSlot } = await import("./emailIntake");
+    const token = String(req.params.token || "");
+    // The token first: an unknown or expired link learns nothing about the body it sent.
+    intakeDocumentTarget(db, token);
+    if (!Buffer.isBuffer(req.body) || !req.body.length) throw new HttpError(400, "Send the file as a multipart form.");
+    let form: FormData;
+    try {
+      form = await new globalThis.Response(req.body as unknown as BodyInit, { headers: { "content-type": String(req.headers["content-type"] || "") } }).formData();
+    } catch {
+      throw new HttpError(400, "Could not read the uploaded file. Try again.");
+    } finally {
+      req.body = undefined;
+    }
+    const files: Array<{ filename: string; content: Buffer; slot: import("./emailIntake").IntakeSlot }> = [];
+    for (const [field, value] of form.entries()) {
+      if (typeof value === "string") continue;
+      if (!isIntakeSlot(field)) throw new HttpError(400, "This link does not ask for that document.");
+      files.push({ filename: String(value.name || "").slice(0, 200), content: Buffer.from(await value.arrayBuffer()), slot: field });
+    }
+    res.json(submitIntakeLinkDocuments(db, token, files));
   }),
 );
 
