@@ -1,20 +1,22 @@
 import type { AhjProcessProfile, CodeReference, NecEditionRequirements, ProjectRecord, ReviewerFinding, ReviewerFindingEvidence, StructureTypeFact } from "../../shared/src/types";
 import { batteryStatus, isPlaceholderBatteryModel } from "../../shared/src/batteryControls";
 import { acSizesDisagree, inverterAcFromPlan, inverterAcMissingInputs, threePhaseService } from "./sizesAgree";
-import { notCheckedRecord, passRecord } from "./checkRecords";
+import { notCheckedRecord, passRecord, withheldReading } from "./checkRecords";
 import type { EffectiveCodeContext } from "./codeProfiles";
 import { FIRE_PATHWAY_PATTERNS, packageShowsSld } from "./projectEvidence";
 import { evaluateElectricalSizingFindings } from "./electricalSizing";
+import { FEEDER_TAP_WORDS, SUPPLY_SIDE_WORDS } from "./pvOutputOcpd";
 import { evaluateEeroFindings, evaluatePolicyFindings, readFireAccessFacts } from "./fireAccess";
 import { evaluateWireTableFindings } from "./wireTableArithmetic";
 import { evaluateAmendmentFindings } from "./amendmentChecks";
 import { evaluateEssFindings } from "./essReview";
 import { evaluatePriorCorrectionFindings } from "./ahjReviewRules";
-import { pathWordingScope, resolvePermitPath, usStateCode } from "./permitPath";
+import { pathWordingScope, resolvePermitPath, stampedEngineeringInPackage, usStateCode } from "./permitPath";
 import { classifyRoofCovering, statedRoofDeadLoads, tileAttachmentFromText, tileAttachmentMethodOf, TILE_MIN_ROOF_DEAD_LOAD_PSF } from "./roofCovering";
 import {
   evaluateDesignCriteriaFindings,
   evaluateFirePathwayFindings,
+  classifyAttachmentSpacings,
   extractAttachmentSpacings,
   fieldRuleBasis,
   packageTextSources,
@@ -27,11 +29,15 @@ import { adoptedNecEdition, necEditionRequirements, NEC_EDITION_REQUIREMENTS } f
 import { moduleLevelElectronicsEquipment, type ModuleLevelElectronicsEvidence } from "./moduleLevelElectronics";
 import { designText, mountKind, type MountKind } from "./mountKind";
 import { readBallastedRacking } from "./ballastRacking";
+import { INTAKE_STRUCTURE_SOURCE, readStructureFields } from "./structureTypeField";
 import { microEvidenceSupersededIn } from "./normalize";
 import { engineerSealStates, stateName } from "./engineerSeal";
 import { readPlanFraming } from "./planFraming";
+import { roofPlanUnreadFinding } from "./roofPlanRead";
 import { describeQuotes, describeSnowLabelIssue, planSheets, readDeckMount, readSnowLabels, type PlanSheet, type SheetQuote } from "./planAttachmentRead";
+import { loadTableMathIssues, moduleWeightIssues, readDatasheetModuleWeight, readLoadTables, type LoadTableIssue } from "./planLoadTable";
 import { readNecEditionCitations, readOtherMethodItems, readRapidShutdownStatements, readServiceLocationConflicts, readSupplySideDisconnectRating } from "./planConsistency";
+import { BRANCH_COUNTS_FINDING_ID, branchCountIssues, type BranchCountIssue, type BranchLabel } from "./branchCounts";
 import type { JobScope } from "../../shared/src/types";
 import { scopeHasNewPv } from "./jobScope";
 export { designText, engineeredGroundMount, groundMountFromField, isGroundMount, mountAdjective, mountKind, mountKindForProject, type MountKind } from "./mountKind";
@@ -539,31 +545,17 @@ function notAboutThisStructure(text: string, index: number, matched: string): bo
   return false;
 }
 
-// THE STRUCTURE-TYPE FIELDS, in precedence order. The operator's intake answer
-// (structureTypeOverride, written only by the dashboard — the parser never emits it, so a
-// re-parse cannot clobber it) always wins; then the parser's own structureType; then the
-// other names a structure-type field has carried. A short value is the answer itself.
-const INTAKE_STRUCTURE_FIELD = "structureTypeOverride";
-const STRUCTURE_TYPE_FIELDS = [INTAKE_STRUCTURE_FIELD, "structureType", "buildingType", "dwellingType", "homeType"];
-const STRUCTURE_FIELD_MANUFACTURED = /^\s*(?:MH|HUD|manufactured|mobile|manufactured\s*[/-]?\s*mobile)(?:[-_\s]*(?:home|dwelling|housing))?\s*$/i;
-const STRUCTURE_FIELD_SITE_BUILT = /^\s*(?:site|stick)[-_\s]?built(?:\s+(?:home|house|dwelling))?\s*$/i;
-export const INTAKE_STRUCTURE_SOURCE = "Intake: structure type (operator)";
+// THE STRUCTURE-TYPE FIELDS (structureTypeField.ts): the operator's intake answer, then the parser's
+// structure-type fields. A field that states a manufactured or site-built house decides; the permit-path
+// resolver reads the same statement (#487), so the two can never disagree about it.
+export { INTAKE_STRUCTURE_SOURCE };
 
 /** The one predicate: which structure carries the array, and how that is known. Rules read
  *  this, nothing else. */
 export function structureType(project: ProjectRecord, extraTexts: DesignTextSource[] = []): StructureTypeFact {
-  const fields: DesignTextSource[] = [];
-  for (const key of STRUCTURE_TYPE_FIELDS) {
-    const value = str(project, key);
-    if (!value || /^\s*(?:unknown|not\s+sure|n\/a)\s*$/i.test(value)) continue;
-    const source = key === INTAKE_STRUCTURE_FIELD ? INTAKE_STRUCTURE_SOURCE : PARSED_FIELDS_SOURCE;
-    const excerpt = `${key}: ${value}`.slice(0, 80);
-    if (STRUCTURE_FIELD_MANUFACTURED.test(value)) return { kind: "manufactured_home", basis: "stated", source, excerpt };
-    // A STATED site-built answer is the answer: text inference does not override a human's (or
-    // the parser's explicit) statement about the house.
-    if (STRUCTURE_FIELD_SITE_BUILT.test(value)) return { kind: "site_built", basis: "stated", source, excerpt };
-    fields.push({ label: PARSED_FIELDS_SOURCE, text: value });
-  }
+  const fieldReading = readStructureFields(project);
+  if (fieldReading.stated) return fieldReading.stated;
+  const fields: DesignTextSource[] = fieldReading.otherValues.map((text) => ({ label: PARSED_FIELDS_SOURCE, text }));
   // Parser fields that carry the parser's own reading of the house.
   for (const key of ["description", "framingType", "roofRafterSize"]) {
     const value = str(project, key);
@@ -816,7 +808,10 @@ export const RSD_INITIATION_PATTERNS: RegExp[] = [
   /\b(?:rapid\s*shutdown|RSD)\s*(?:switch|initiator|button)\b/i,
   /690\.12\s*\(\s*C\s*\)/i,
 ];
-const SPEC_SHEET_SOURCE = /\bspec(?:ification)?s?\s*sheet|\bdata\s*sheet|\bcut\s*sheet/i;
+/** The plan's attachment spacing over a maximum the same package states (#493). */
+export const ANCHOR_SPACING_OVER_STATED_MAX_ID = "city.struct.anchor-spacing-over-stated-max";
+
+export const SPEC_SHEET_SOURCE = /\bspec(?:ification)?s?\s*sheet|\bdata\s*sheet|\bcut\s*sheet/i;
 const STAND_ALONE = /\boff.?grid\b|\bstand.?alone\s+(?:system|PV|solar)/i;
 
 /** The marker projectDocuments stores for a PDF with no text layer — nothing was read from it. */
@@ -959,14 +954,14 @@ function finding(input: {
   };
 }
 
-/**
- * Documents that ARE the stamped engineering. `structural` is deliberately absent: that is
+/*
+ * Documents that ARE the stamped engineering (permitPath.STAMPED_ENGINEERING_DOC_TYPES, read through
+ * stampedEngineeringInPackage, the one answer #419). `structural` is deliberately absent: that is
  * the framing sheet out of the plan set, which is what a design HAS while still owing the
  * jurisdiction a sealed calculation. Jane Example's Portland package carried `structural` and
  * a plan set naming a Vector Structural Engineering review block, and Portland still
  * demanded calculations — because none had been attached.
  */
-const STAMPED_ENGINEERING_DOC_TYPES = ["structural_letter", "stamped_plans", "engineering_letter"];
 
 export function evaluateDesignCodeFindings(
   project: ProjectRecord,
@@ -984,12 +979,23 @@ export function evaluateDesignCodeFindings(
    *  installs no array, so the roof / fire-pathway / framing / attachment / rapid-shutdown / module
    *  rules below do not run; the storage facts are required by the reviewer engine instead. */
   scope: JobScope = "pv",
+  /** When the job's permit was filed (the earliest sent permit submission): the code basis is judged
+   *  on that day (#512). Absent = not filed: today. */
+  filedAt?: string,
+  /** Each document's stored READING-ORDER text (#351, repository.designDocumentLayoutTexts). Read
+   *  ONLY by the electrical sizing and wire-table readers below; every other rule keeps reading
+   *  `documentTexts`, and no prompt builder ever sees it. */
+  layoutTexts: DesignTextSource[] = [],
 ): ReviewerFinding[] {
   const out: ReviewerFinding[] = [];
   const all = designText(project);
   const newArray = scopeHasNewPv(scope);
-  // A STAMP IS A DOCUMENT, NOT A SENTENCE ABOUT ONE.
-  const hasStampedEngineering = uploadedDocTypes.some((t) => STAMPED_ENGINEERING_DOC_TYPES.includes(String(t)));
+  // A STAMP IS A DOCUMENT, NOT A SENTENCE ABOUT ONE. One answer for every rule (#419): only an
+  // attached file credits it here; a person's confirmation turns the hold into "verify the seal"
+  // below, and the parser's reading of a seal in the plan set only changes the wording (it never
+  // releases the hold: owner ruling 2026-10-08, structuralLetter.ts).
+  const stamped = stampedEngineeringInPackage(project, { uploadedDocTypes, confirmation: structuralCertification });
+  const hasStampedEngineering = stamped.tier === "document";
   // No new array, no roof array and no PV rapid shutdown (NEC 690.12 governs PV): every rule gated on
   // these two is an array rule.
   const roofMounted = newArray && isRoofMounted(project, all);
@@ -1212,10 +1218,20 @@ export function evaluateDesignCodeFindings(
       // operator's own wording for a TPO job produced a warning where it owed a blocker.
       severity: pathWordingScope(str(project, "permitPath")) === "engineered" ? "blocker" : "warning",
       category: "structural",
-      title: "Engineered design with no stamped calculation attached",
-      message: "The design relies on structural engineering, but no stamped/sealed engineering document is in the package.",
+      // ONE ANSWER, TWO WORDINGS (#419). The plan set READS as carrying the sealed report (the
+      // parser's assessment): the hold stands — only a person's confirmation releases it (owner
+      // ruling 2026-10-08) — but the report no longer says "no stamped engineering in the package"
+      // beside a line that says one was detected. It names what is left: a person's look.
+      title: stamped.tier === "plan-set"
+        ? "Sealed engineering reads as bound in the plan set — a person confirms it"
+        : "Engineered design with no stamped calculation attached",
+      message: stamped.tier === "plan-set"
+        ? "The design relies on structural engineering. No sealed letter or stamped plans are attached as their own document, but the plan set reads as carrying them. That reading is text, not a seal: a person opens the structural pages and confirms the engineer's letter (Confirm structural letter), or attaches it as its own document."
+        : "The design relies on structural engineering, but no stamped/sealed engineering document is in the package.",
       cityFeedback: "Provide the wet- or digitally-stamped structural calculations or engineer's letter covering rafter size, spacing, clear span, and the PV attachment/point loads for this roof.",
-      designTeamAction: "Obtain the sealed calculation package from the engineer of record before submittal — a review-block reference on the plan set is not the stamp, and strict jurisdictions (Portland among them) will issue a correction for it.",
+      designTeamAction: stamped.tier === "plan-set"
+        ? "Open the plan set's structural pages: if the engineer's sealed letter / calculation is there, confirm it (or attach it as its own document); if it is not, obtain it from the engineer of record before submittal."
+        : "Obtain the sealed calculation package from the engineer of record before submittal — a review-block reference on the plan set is not the stamp, and strict jurisdictions (Portland among them) will issue a correction for it.",
       evidenceNeeded: ["Stamped/sealed structural calculation or engineer's letter", "Rafter size, spacing and clear span used in the calculation", "PV dead load and attachment point loads"],
       codeReferences: [...oregonWorksheetRefs, roofLoadsRef],
     }));
@@ -1364,6 +1380,11 @@ export function evaluateDesignCodeFindings(
     }));
   }
 
+  // THE ROOF PLAN DRAWING (#493): obstructions under the modules and attachment points against the
+  // framing are drawn facts the text cannot answer. One callout, for the vision pass to read the sheet
+  // (reviewerVision, roofPlanRead.applyRoofPlanRead); unread, it stays a callout that says so.
+  if (roofMounted) out.push(roofPlanUnreadFinding());
+
   // A DETAIL THAT EXISTS IS NOT A DETAIL THAT WAS READ (#336). The prescriptive screen passed a real
   // set on "attachment/racking details included" while its only attachment detail fastened into the
   // DECKING, its roof-plane schedules said TRUSS where the parse said rafter, and one sheet called the
@@ -1385,10 +1406,10 @@ export function evaluateDesignCodeFindings(
         severity: "warning",
         category: "structural",
         title: "Attachment detail fastens into the roof decking, with no deck-mount basis",
-        message: `The attachment detail fastens into the decking / sheathing, not the framing (${describeQuotes(deck.deckMount)}), and the set does not state ${half}.${contradiction} The prescriptive attachment method assumes attachment to the roof framing; a deck mount needs its own basis, or check it with an engineer.`,
-        cityFeedback: "Provide the basis for the deck-mounted attachment: the roof sheathing type and thickness, and the listed capacity of the deck mount in that sheathing (manufacturer listing or evaluation report). Otherwise attach to the roof framing members.",
+        message: `The attachment detail fastens into the decking / sheathing, not the framing (${describeQuotes(deck.deckMount)}), and the set does not state ${half}.${contradiction} The prescriptive attachment method assumes attachment to the roof framing; a deck mount needs its own basis, or check it with an engineer. If the deck mount is what gets built and its basis cannot be stated, the design is not prescriptive: the engineered/structural application and the engineer's sealed letter replace the prescriptive checklist (set it on Manual entry → Permit path).`,
+        cityFeedback: "Provide the basis for the deck-mounted attachment: the roof sheathing type and thickness, and the listed capacity of the deck mount in that sheathing (manufacturer listing or evaluation report). Otherwise attach to the roof framing members, or provide a non-prescriptive design sealed by an engineer.",
         designTeamAction: "Either revise the attachment detail to fasten into the framing members (and match the framing note), or add the sheathing type/thickness and the deck mount's listed capacity to the attachment sheet; if neither can be stated, route the structure to an engineer.",
-        evidenceNeeded: ["Attachment detail showing the fastener target (framing member or decking)", "Roof sheathing type and thickness", "Deck-mount listed capacity (manufacturer listing / evaluation report)"],
+        evidenceNeeded: ["Attachment detail showing the fastener target (framing member or decking)", "Roof sheathing type and thickness", "Deck-mount listed capacity (manufacturer listing / evaluation report)", "Otherwise: sealed engineering for the deck-mounted attachment (non-prescriptive design)"],
         codeReferences: [...oregonWorksheetRefs, roofLoadsRef],
       }));
     }
@@ -1482,7 +1503,10 @@ export function evaluateDesignCodeFindings(
         codeReferences: [roofLoadsRef],
       }));
     }
-    const needsStamp = resolvePermitPath(project).needsEngineeredDocs;
+    // A path engineered ONLY by a design fact (#487: a stated manufactured home) asks for the sealed
+    // letter as an advisory (resolveStampRequirement); this outside-row hold never comes from it.
+    const tilePath = resolvePermitPath(project);
+    const needsStamp = tilePath.needsEngineeredDocs && tilePath.engineeredByDesignOnly !== true;
     if (needsStamp && !hasStampedEngineering && !out.some((f) => f.id === "city.struct.stamped-engineering-missing")) {
       out.push(finding({
         id: "city.struct.tile-stamped-engineering-missing",
@@ -1494,7 +1518,9 @@ export function evaluateDesignCodeFindings(
           : "Tile roof on the engineered path with no stamped engineering",
         message: `The roof is ${roofLabel}; ${project.state.toUpperCase() === "OR" ? "Oregon's prescriptive roofing row does not admit tile, so" : "the resolved permit path is engineered, so"} the job files the engineered/structural application and needs a stamped structural calculation — ${structuralCertification
           ? `the engineer's structural letter is on file, confirmed by ${structuralCertification.confirmedBy} ${structuralCertification.confirmedAt.slice(0, 10)}; the text layer cannot see a seal, so a person verifies it.`
-          : "none is in the package."}`,
+          : stamped.tier === "plan-set"
+            ? "none is attached as its own document. The plan set reads as carrying one; that reading is text, not a seal, so a person confirms it (Confirm structural letter) or attaches it."
+            : "none is in the package."}`,
         cityFeedback: "Provide the stamped/sealed structural calculation or engineer's letter covering the tile roof's dead load, the framing, and the tile attachment point loads.",
         designTeamAction: structuralCertification
           ? "Verify the seal on the structural pages: confirm the engineer's seal and signature are on the letter, and that it covers the tile roof's dead load and attachment point loads."
@@ -1502,6 +1528,78 @@ export function evaluateDesignCodeFindings(
         evidenceNeeded: [structuralCertification ? "PE seal and signature on the engineer's structural letter" : "Stamped/sealed structural calculation or letter", "Roof dead load including tile", "Tile attachment point loads"],
         codeReferences: [...oregonWorksheetRefs, roofLoadsRef],
       }));
+    }
+  }
+
+  // THE PLAN'S WEIGHT TABLE, CHECKED AGAINST ITSELF AND THE BOUND DATA SHEET (#448; planLoadTable.ts).
+  // The dead load and point loads the screen and the engineer's letter lean on are the table's bottom
+  // lines, and the parse saves them as printed. Each finding is arithmetic on the sheet's own numbers
+  // (every input read cleanly on one sheet), so each is a WARNING naming the numbers; a table the text
+  // layer printed apart, or a value read two ways, is unread and raises nothing. Any jurisdiction.
+  if (roofMounted) {
+    const sheets = planSheets(project, documentTexts);
+    const tables = readLoadTables(sheets);
+    if (tables.length) {
+      const evidence = (issues: LoadTableIssue[], label: string): ReviewerFindingEvidence[] => issues.flatMap((i) => i.excerpts.slice(0, 3).map((excerpt) => ({
+        kind: "source_excerpt" as const, label, source: i.sheet, excerpt, confidence: "high" as const,
+        pageHint: i.sheet, screenshotPath: "", verifier: "rule_engine" as const, note: i.detail,
+      })));
+      const weightIssues = moduleWeightIssues(tables, readDatasheetModuleWeight(sheets));
+      if (weightIssues.length) {
+        const kgAsLb = weightIssues.some((i) => i.kind === "module-weight-kg-as-lb");
+        out.push({
+          ...finding({
+            id: "city.struct.module-weight-mismatch",
+            severity: "warning",
+            category: "structural",
+            title: kgAsLb ? "Weight table uses the module's kilogram weight as pounds" : "Module weight on the weight table does not match the module",
+            message: `${weightIssues.map((i) => i.detail).join(" ")} The PV dead load (psf) and the point load at each attachment are computed from this weight, so they are off by the same ratio.`,
+            cityFeedback: "Correct the module weight in the array weight / loading calculation to the listed module's weight (per its data sheet), and update the dead load (psf) and point loads that follow from it, including in the structural letter if one relies on them.",
+            designTeamAction: "Take the module weight from the module data sheet (in pounds), recompute the module total, total weight, dead load psf and point load per attachment, and correct the weight table (and the engineer's letter where it quotes them).",
+            evidenceNeeded: ["Module weight in pounds from the module data sheet", "Recomputed dead load (psf) and point load per attachment"],
+            codeReferences: [roofLoadsRef],
+          }),
+          evidenceStatus: "verified",
+          evidenceFound: evidence(weightIssues, "Module weight stated"),
+        });
+      }
+      const mathIssues = loadTableMathIssues(tables, { ballasted: Boolean(ballast) });
+      const ballastMissing = mathIssues.filter((i) => i.kind === "ballast-line-missing");
+      const arithmetic = mathIssues.filter((i) => i.kind !== "ballast-line-missing");
+      if (arithmetic.length) {
+        out.push({
+          ...finding({
+            id: "city.struct.load-table-math",
+            severity: "warning",
+            category: "structural",
+            title: "The weight table's numbers do not add up",
+            message: `${arithmetic.slice(0, 4).map((i) => i.detail).join(" ")} The dead load (psf) and the point load per attachment the design relies on come from these lines.`,
+            cityFeedback: "Correct the array weight / loading calculation so its lines agree: module count x module weight, modules + racking (+ ballast) = total weight on the roof, total weight / number of attachments = point load, total weight / array area = distributed load (psf).",
+            designTeamAction: "Recompute the weight table from the module count, the module and racking weights and the attachment count on the plans, and correct the totals, point load and psf (and the engineer's letter where it quotes them).",
+            evidenceNeeded: ["Weight table with module count, module weight, racking (and ballast) weight, total weight, attachment count, point load and psf that agree"],
+            codeReferences: [roofLoadsRef],
+          }),
+          evidenceStatus: "verified",
+          evidenceFound: evidence(arithmetic.slice(0, 4), "Weight table line"),
+        });
+      }
+      if (ballastMissing.length) {
+        out.push({
+          ...finding({
+            id: "city.struct.load-table-ballast-missing",
+            severity: "warning",
+            category: "structural",
+            title: "Ballasted array: the weight table leaves out the ballast",
+            message: `${ballastMissing[0].detail} The racking is ballasted (${ballast}), so the dead load on the roof and the loads the framing must carry include the ballast blocks; the stated dead load is not settled until they are added.`,
+            cityFeedback: "Add the ballast (block count and weight) to the array weight / loading calculation and show the total dead load on the roof including ballast, with the roof structure's capacity for it.",
+            designTeamAction: "Add a ballast line (count x block weight, from the ballast layout / racking manufacturer's calculation) to the weight table, recompute the total weight and dead load psf, and have the roof capacity checked for that load.",
+            evidenceNeeded: ["Ballast block count and weight in the weight table", "Total dead load including ballast", "Roof capacity for the ballasted dead load"],
+            codeReferences: [roofLoadsRef],
+          }),
+          evidenceStatus: "verified",
+          evidenceFound: evidence(ballastMissing, "Weight table without ballast"),
+        });
+      }
     }
   }
 
@@ -1529,7 +1627,7 @@ export function evaluateDesignCodeFindings(
   // The permit path picks the state minimum ground snow load (prescriptive vs engineered). The
   // operator override decides first, as it does for the path itself (permitPath.resolvePermitPath).
   const designPath = pathWordingScope(str(project, "permitPathOverride")) || pathWordingScope(str(project, "permitPath"));
-  if (ctx) out.push(...evaluateDesignCriteriaFindings(project, ctx, { roofMounted, extraTexts: documentTexts, permitPath: designPath }));
+  if (ctx) out.push(...evaluateDesignCriteriaFindings(project, ctx, { roofMounted, extraTexts: documentTexts, permitPath: designPath, ...(filedAt ? { filedAt } : {}) }));
   // The jurisdiction's LOCAL AMENDMENTS, compared with the plan where research classified them, and
   // listed for a person where it could not (amendmentChecks.ts, #145).
   if (ctx) out.push(...evaluateAmendmentFindings(project, ctx, { extraTexts: documentTexts }));
@@ -1574,6 +1672,15 @@ export function evaluateDesignCodeFindings(
       ? residentialCodeRef(ctx, "R301.1.3", "Engineered design", engineeredDesign.note)
       : engineeredDesign;
     const cityFeedback = "The proposed installation is being placed on a manufactured home. Prescriptive code does not allow this, as these structures are not conventionally designed to support additional loads. Revise the structural design to show how the new loads will be adequately transferred through the existing roof framing and walls to the foundation / ground below (continuous load path).";
+    // ONE ANSWER WITH THE PATH (#487). A STATED manufactured home is one of the resolver's settled design
+    // facts (permitPath.designOffPrescriptiveReasons): the resolved path is already engineered, the
+    // checklist is off the document list and the sealed letter is on it. When the plan set still files
+    // it as prescriptive, the finding below says the path has moved and why; a manufactured home the TEXT
+    // only suggests does not route the path, so its finding says what follows once a person confirms it.
+    const pathDesignReasons = resolvePermitPath(project).designReasons ?? [];
+    const ifConfirmed = pathDesignReasons.length
+      ? " The resolved permit path is engineered because of it: the engineered/structural application with the engineer's sealed letter replaces the prescriptive checklist."
+      : stated ? "" : " If confirmed (intake: Structure type = manufactured), the permit path becomes engineered: the engineered/structural application with the engineer's sealed letter replaces the prescriptive checklist.";
     if (prescriptive) {
       out.push({
         ...finding({
@@ -1581,7 +1688,7 @@ export function evaluateDesignCodeFindings(
           severity,
           category: "structural",
           title: "Manufactured home on the prescriptive path",
-          message: `${identified}, and the permit path is prescriptive. The prescriptive rooftop-PV provisions assume conventional light-frame construction; a manufactured home needs an engineered design.`,
+          message: `${identified}, and the plan set files it as prescriptive. The prescriptive rooftop-PV provisions assume conventional light-frame construction; a manufactured home needs an engineered design.${ifConfirmed}`,
           cityFeedback,
           designTeamAction: `Route the design to a structural engineer: an engineered design (not the prescriptive checklist) that shows the continuous load path from the PV attachments through the roof framing and walls to the foundation/piers.${confirmStep}`,
           evidenceNeeded: ["Stamped engineered design for the manufactured home", "Continuous load path: attachments -> roof framing -> walls -> foundation/piers", "Framing members as built (manufactured trusses, size and spacing)"],
@@ -1599,7 +1706,7 @@ export function evaluateDesignCodeFindings(
             severity,
             category: "structural",
             title: "Manufactured home — engineering does not show a load path to the foundation",
-            message: `${identified}, and no engineering text in the package shows how the new PV load reaches the foundation (a continuous load path through the walls). An attachment/rafter check alone does not answer it.`,
+            message: `${identified}, and no engineering text in the package shows how the new PV load reaches the foundation (a continuous load path through the walls). An attachment/rafter check alone does not answer it.${pathDesignReasons.length ? " The permit path is engineered because of it: the engineered/structural application and the engineer's sealed letter are owed, not the prescriptive checklist." : ""}`,
             cityFeedback,
             designTeamAction: `Have the engineer of record extend the design from the attachments through the roof framing, walls and floor system to the foundation/piers, and state the continuous load path in the sealed letter.${confirmStep}`,
             evidenceNeeded: ["Sealed engineering showing the continuous load path to the foundation/piers", "Wall and foundation/pier capacity for the added load"],
@@ -1772,6 +1879,51 @@ export function evaluateDesignCodeFindings(
           }),
           evidenceStatus: "verified",
           evidenceFound: over.slice(0, 6).map((s) => affirmedEvidence({ source: s.source, excerpt: s.excerpt }, `Attachment spacing ${s.inches}" o.c.`, `Compared against ${who}'s ${ahjMaxSpacing}" o.c. limit.`)),
+        });
+      }
+    }
+  }
+
+  // THE PACKAGE AGAINST ITS OWN LIMIT (#493). Agencies send back "revise PV 1.1's 48-inch attachment
+  // spacing to match the engineering letter's 17-39 inch limits" and "the notes still say 4' o.c.":
+  // the design states one spacing, and a sheet or letter in the SAME package sets a smaller maximum.
+  // No jurisdiction value is involved (that is anchor-spacing-exceeds-ahj, which runs only on a
+  // profile's limit), so this runs on every roof-mounted array. Only the documents' own words count
+  // (sheetTextSources: never the parser's commentary, never a parsed field that may echo the limit),
+  // and never a maker's cut sheet: its span tables list a maximum per wind and snow case. A limit or a
+  // spacing tied to a roof zone or an edge distance ("24 IN. O.C. WITHIN 3 FT OF A ROOF EDGE") is the
+  // ordinary edge-zone design and is compared with nothing. Measured, so vision never relaxes it
+  // (reviewerVision MEASURED_FINDING_IDS); "anchor" in the id and title keeps it off the
+  // rackingAttachment topic as a second guard. A warning: the agency, or the engineer, decides which
+  // number stands.
+  if (roofMounted) {
+    const readings = sheetTextSources(project, documentTexts)
+      .filter((s) => !SPEC_SHEET_SOURCE.test(s.label))
+      .flatMap((s) => classifyAttachmentSpacings(s.text).filter((r) => !r.zoned).map((r) => ({ ...r, source: s.label })));
+    const limits = readings.filter((r) => r.role === "limit");
+    const used = readings.filter((r) => r.role === "stated");
+    if (limits.length && used.length) {
+      const tightest = limits.reduce((a, b) => (b.inches < a.inches ? b : a));
+      const over = used.filter((u) => u.inches > tightest.inches);
+      if (over.length) {
+        const widest = over.reduce((a, b) => (b.inches > a.inches ? b : a));
+        out.push({
+          ...finding({
+            id: ANCHOR_SPACING_OVER_STATED_MAX_ID,
+            severity: "warning",
+            category: "structural",
+            title: "Roof anchor spacing exceeds the maximum the package itself states",
+            message: `The design states attachments at ${widest.inches}" o.c. (${widest.source}: "${widest.excerpt}"), but the package also sets a maximum of ${tightest.inches}" (${tightest.source}: "${tightest.excerpt}"). Neither is tied to a roof zone, so the two cannot both stand.`,
+            cityFeedback: `Make the attachment spacing on the roof plan, the attachment detail and the structural notes or engineering letter agree; the package states ${widest.inches}" o.c. and a ${tightest.inches}" maximum. Show the field and edge/corner zone spacings and where each zone applies.`,
+            designTeamAction: `Revise the attachment layout and notes to ${tightest.inches}" o.c. or less, or have the engineer confirm the ${widest.inches}" spacing and correct the stated maximum; then make every sheet say the same.`,
+            evidenceNeeded: [`Attachment spacing (field and edge/corner zones) agreeing across the roof plan, attachment detail and engineering letter`, `${widest.inches}" o.c. stated (${widest.source})`, `${tightest.inches}" maximum stated (${tightest.source})`],
+            codeReferences: [ctx ? residentialCodeRef(ctx, roofLoads.section, roofLoads.title, roofLoads.note) : roofLoads],
+          }),
+          evidenceStatus: "verified",
+          evidenceFound: [
+            affirmedEvidence({ source: widest.source, excerpt: widest.excerpt }, `Attachment spacing ${widest.inches}" o.c.`, "The spacing the design states."),
+            affirmedEvidence({ source: tightest.source, excerpt: tightest.excerpt }, `Maximum ${tightest.inches}"`, "A maximum stated in the same package, tied to no roof zone."),
+          ],
         });
       }
     }
@@ -1971,11 +2123,15 @@ export function evaluateDesignCodeFindings(
   // rule. So supply side gets its own callout naming 705.11, an interconnection naming BOTH
   // is reported as ambiguous rather than guessed, and only a genuine load-side design is
   // measured against 120%.
-  const saysSupplySide = /supply.?side|supply breaker|line.?side|705\.11|ahead of (?:the )?main|feed.?thr(?:u|ough) lug|service.entrance tap/i.test(intercoText);
+  const saysSupplySide = SUPPLY_SIDE_WORDS.test(intercoText);
   const saysLoadSide = /load.?side|back.?fed|back.?feed|705\.12/i.test(intercoText);
+  // A FEEDER TAP (#415) lands on feeder conductors, not on a busbar: it is a tap, never busbar
+  // backfeed, so it is not the load-side branch (no 120 % screen, no busbar calc demanded) even
+  // when it is worded "load-side feeder tap". It gets its own callout below.
+  const feederTap = !saysSupplySide && FEEDER_TAP_WORDS.test(intercoText);
   // The chain's third branch: reached only when nothing says supply side. Named once so the
   // electrical sizing recompute below asks the same question rather than a copy that can drift.
-  const loadSideBranch = !saysSupplySide && /load.side|breaker|back.?feed|bus/i.test(intercoText);
+  const loadSideBranch = !saysSupplySide && !feederTap && /load.side|breaker|back.?feed|bus/i.test(intercoText);
 
   // RECOMPUTE THE SIZING (#144): the busbar screen with the inverter's real output current, the
   // output circuit's OCPD and conductor, the cold-weather string voltage, and voltage drop. The
@@ -1985,6 +2141,7 @@ export function evaluateDesignCodeFindings(
   // unknown), and the citation is that edition's own busbar section (2014: 705.12(D)(2)(3)(b)).
   const sizingFindings = evaluateElectricalSizingFindings(project, {
     documentTexts,
+    layoutTexts,
     loadSide: loadSideBranch,
     adoptedNecEdition: necAdopted,
     busbarSection: busbarArt,
@@ -1995,6 +2152,7 @@ export function evaluateDesignCodeFindings(
   // load center spaces vs breaker poles — read from the sheets, an unclear row read as nothing.
   const wireTableFindings = evaluateWireTableFindings(project, {
     documentTexts,
+    layoutTexts,
     supplySide: saysSupplySide && !saysLoadSide,
     cite,
   });
@@ -2026,6 +2184,18 @@ export function evaluateDesignCodeFindings(
       // The whole content of this finding is that the design has not said WHICH of the two
       // governs, so both are cited — matching the message's own "705.11 versus 705.12".
       codeReferences: [supplySideRef, loadSideRef],
+    }));
+  } else if (feederTap) {
+    out.push(finding({
+      id: "city.elec.feeder-tap",
+      severity: "callout",
+      category: "electrical",
+      title: "Feeder tap interconnection — the 120% busbar screen does not apply",
+      message: `The interconnection is recorded as "${str(project, "interco") || project.interconnectionMethod}", a tap on feeder conductors. The NEC ${busbarArt} 120% busbar calculation governs a backfed breaker on a busbar and is not the applicable test here.`,
+      cityFeedback: "Show the feeder tap detail: the feeder conductor ampacity with the PV source added, the tap conductors and their overcurrent protection (the PV disconnect's fuses), and the labelling at the tap.",
+      designTeamAction: `Confirm the feeder and tap conductors and the PV output overcurrent device are sized per NEC ${loadArt} for a feeder connection, and that the busbar calculation is correctly omitted rather than missing.`,
+      evidenceNeeded: ["Feeder tap detail on the one-line", "Feeder conductor ampacity", "Tap conductor size and the PV disconnect's fuse rating"],
+      codeReferences: [loadSideRef],
     }));
   } else if (loadSideBranch) {
     // THE 120 % ARITHMETIC LIVES IN ONE RULE (#153): city.elec.sizing-busbar-120, evaluated above
@@ -2126,6 +2296,29 @@ export function evaluateDesignCodeFindings(
     cite,
   }));
 
+  // DO THE ONE-LINE'S COUNTS ADD UP? (#486) The branch labels against each other and against the
+  // equipment total. The total is the parser's, never a withheld reading, and counts only where a sheet
+  // prints the same number (branchCounts.ts). Cut sheets are not read, as above.
+  // A total and its mirror keys (moduleQty / moduleQuantity, pvMicroQty / inverterQuantity / invQty) are
+  // one reading: when ANY of them is withheld, the total is unread, never taken from a mirror.
+  const totalOf = (keys: string[]): number | null => {
+    if (keys.some((k) => withheldReading(project.parserSnapshot as Record<string, unknown> | undefined, k) != null)) return null;
+    const key = keys.find((k) => str(project, k));
+    if (!key) return null;
+    const value = num(project, [key]);
+    return value != null && Number.isInteger(value) && value > 0 ? value : null;
+  };
+  if (newArray) {
+    out.push(...branchCountFindings(
+      branchCountIssues({
+        sheets: planSheets(project, documentTexts.filter((d) => !SPEC_SHEET_SOURCE.test(d.label))),
+        moduleTotal: totalOf(["moduleQty", "moduleQuantity"]),
+        inverterTotal: totalOf(microEvidenceSuperseded(project) ? ["inverterQuantity", "invQty"] : ["pvMicroQty", "inverterQuantity", "invQty"]),
+      }),
+      electricalRef,
+    ));
+  }
+
   const moduleFields = [str(project, "moduleMake"), str(project, "moduleModel"), str(project, "moduleWattage"), str(project, "moduleQty")].filter(Boolean);
   const inverterFields = [str(project, "invModel"), str(project, "pvMicroModel"), str(project, "inverterModel"), str(project, "invQty"), str(project, "pvMicroQty")].filter(Boolean);
   const hasModuleSpec = hasAny(all, [/module spec/i, /module data/i, ...MODULE_LISTING_PATTERNS]);
@@ -2163,8 +2356,17 @@ export function evaluateDesignCodeFindings(
   // CHECK RECORDS (review-audit draft 07, checkRecords.ts): the DC and AC cross-checks say when they
   // ran and agreed, or what they lacked. Display only. A storage-only scope installs no array.
   const dcCheck = { ruleId: "city.elec.dc-size-mismatch", category: "electrical" as const, title: "DC size against the modules", codeReferences: [electricalRef] };
+  // A value the parse read and withheld for a person says so (#416), not "not on the plans".
+  const gapsOf = (gaps: Array<[missing: boolean, words: string, field: string]>) => {
+    const snapshot = project.parserSnapshot as Record<string, unknown> | undefined;
+    const missing = gaps.filter(([m, words]) => m && words);
+    return {
+      inputs: missing.filter(([, , field]) => withheldReading(snapshot, field) == null).map(([, words]) => words),
+      unconfirmed: missing.filter(([, , field]) => withheldReading(snapshot, field) != null).map(([, words]) => words),
+    };
+  };
   if (newArray && (dcKw == null || moduleQty == null || moduleWattage == null)) {
-    out.push(notCheckedRecord({ ...dcCheck, inputs: [dcKw == null ? "the DC system size" : "", moduleQty == null ? "the module count" : "", moduleWattage == null ? "the module wattage" : ""] }));
+    out.push(notCheckedRecord({ ...dcCheck, ...gapsOf([[dcKw == null, "the DC system size", "dcKw"], [moduleQty == null, "the module count", "moduleQty"], [moduleWattage == null, "the module wattage", "moduleWattage"]]) }));
   }
   if (dcKw != null && moduleQty != null && moduleWattage != null) {
     const calculatedDc = (moduleQty * moduleWattage) / 1000;
@@ -2204,7 +2406,10 @@ export function evaluateDesignCodeFindings(
   if (newArray && !acReading && batteryStatus(project.parserSnapshot as Record<string, unknown> | undefined) !== "yes"
       && !project.existingSystem?.hasExistingSystem && !threePhaseService(acRead)) {
     const missingAc = [acKw == null || !(acKw > 0) ? "the AC system size" : "", ...inverterAcMissingInputs(acRead)].filter(Boolean);
-    if (missingAc.length) out.push(notCheckedRecord({ ...acCheck, inputs: missingAc }));
+    if (missingAc.length) {
+      const acGaps = gapsOf([[acKw == null || !(acKw > 0), "the AC system size", "acKw"]]);
+      out.push(notCheckedRecord({ ...acCheck, inputs: [...acGaps.inputs, ...missingAc.filter((w) => w !== "the AC system size")], unconfirmed: acGaps.unconfirmed }));
+    }
   }
   if (acKw != null && acReading && !acSizesDisagree(acKw, acReading)) {
     out.push(passRecord({ ...acCheck, arithmetic: `The inverters add up to about ${acReading.kw.toFixed(2)} kW AC (${acReading.how}), matching the project's ${acKw.toFixed(2)} kW AC.` }));
@@ -2460,3 +2665,69 @@ function planConsistencyFindings(input: {
   return out;
 }
 type EditionCitationsLike = ReturnType<typeof readNecEditionCitations>[number];
+
+// ---------------------------------------------------------------------------------------------
+// THE ONE-LINE'S COUNTS (#486). The reader is branchCounts.ts; this is only the wording. ONE finding
+// (the reviewer keeps one finding per id) listing every disagreement on its own line, each naming the
+// sheet and the branch, addressed to the designer. A WARNING: the set states two different numbers for
+// the same thing, which a reviewer sends back, but a count is fixed on the sheet, never a filing hold
+// of its own (the #510 policy row decides; it never raises). It is a measured comparison, so vision
+// never relaxes it (reviewerVision MEASURED_FINDING_IDS): a picture of the one-line shows the labels
+// are there, never that they add up.
+// ---------------------------------------------------------------------------------------------
+
+const deviceWord = (device: "modules" | "inverters", n: number): string =>
+  device === "modules" ? `${n} module${n === 1 ? "" : "s"}` : `${n} inverter${n === 1 ? "" : "s"}`;
+const labelList = (labels: BranchLabel[], device: "modules" | "inverters"): string =>
+  labels.map((l) => `${l.kind.toLowerCase()} ${l.n}: ${device === "modules" ? l.modules : l.inverters}`).join(", ");
+
+function describeBranchIssue(issue: BranchCountIssue): string {
+  switch (issue.kind) {
+    case "more-inverters-than-modules":
+      return `${issue.label.sheet}: the ${issue.label.kind.toLowerCase()} ${issue.label.n} label says ${issue.label.modules} module${issue.label.modules === 1 ? "" : "s"} with ${issue.label.inverters} microinverters ("${issue.label.excerpt}"); every microinverter needs a module, so one of the two numbers is wrong.`;
+    case "sheets-disagree":
+      return `${issue.readings[0].kind.charAt(0)}${issue.readings[0].kind.slice(1).toLowerCase()} ${issue.n} carries different ${issue.device === "modules" ? "module" : "inverter"} counts on different sheets: ${issue.readings.map((r) => `${r.sheet} says ${deviceWord(issue.device, (issue.device === "modules" ? r.modules : r.inverters) ?? 0)} ("${r.excerpt}")`).join("; ")}.`;
+    case "sum-over-total":
+    case "sum-under-total":
+      return `${issue.sheet}: the branch labels add up to ${deviceWord(issue.device, issue.sum)} (${labelList(issue.labels, issue.device)}), but the equipment total is ${issue.total} ("${issue.totalQuote.excerpt}", ${issue.totalQuote.sheet}).`
+        + (issue.kind === "sum-under-total" ? ` The sheet's ${issue.device === "modules" ? "inverter" : "module"} counts add up to their own total, so every branch is shown and ${issue.total - issue.sum} ${issue.device === "modules" ? "module(s)" : "inverter(s)"} are on no branch.` : "");
+  }
+}
+
+function branchIssueEvidence(issue: BranchCountIssue): ReviewerFindingEvidence[] {
+  const ev = (sheet: string, excerpt: string, label: string, note: string): ReviewerFindingEvidence =>
+    ({ kind: "source_excerpt", label, source: sheet, excerpt, confidence: "high", pageHint: sheet, screenshotPath: "", verifier: "rule_engine", note });
+  switch (issue.kind) {
+    case "more-inverters-than-modules":
+      return [ev(issue.label.sheet, issue.label.excerpt, `${issue.label.kind} ${issue.label.n} label`, "More microinverters than modules on one branch label.")];
+    case "sheets-disagree":
+      return issue.readings.slice(0, 4).map((r) => ev(r.sheet, r.excerpt, `${r.kind} ${r.n} label`, `Read on ${r.sheet}.`));
+    default:
+      return [
+        ...issue.labels.slice(0, 6).map((l) => ev(l.sheet, l.excerpt, `${l.kind} ${l.n} label`, `Read on ${l.sheet}.`)),
+        ev(issue.totalQuote.sheet, issue.totalQuote.excerpt, "Equipment total", `The parser's total and this printed total agree: ${issue.total}.`),
+      ];
+  }
+}
+
+function branchCountFindings(issues: BranchCountIssue[], electricalRef: CodeReference): ReviewerFinding[] {
+  if (!issues.length) return [];
+  const lines = issues.map(describeBranchIssue);
+  const sheets = [...new Set(issues.flatMap((i) => i.kind === "more-inverters-than-modules" ? [i.label.sheet] : i.kind === "sheets-disagree" ? i.readings.map((r) => r.sheet) : [i.sheet, i.totalQuote.sheet]))];
+  return [{
+    ...finding({
+      id: BRANCH_COUNTS_FINDING_ID,
+      severity: "warning",
+      category: "electrical",
+      title: "The one-line's branch counts do not add up",
+      message: `${lines.length === 1 ? lines[0] : lines.map((l, i) => `(${i + 1}) ${l}`).join(" ")} A reviewer cannot tell how many modules and inverters are on each circuit until the labels, the other sheets and the equipment total agree.`,
+      cityFeedback: "Correct the branch / string labels so the module and inverter counts on each circuit match the drawing, the site plan and the equipment schedule, and so the branches add up to the system total.",
+      designTeamAction: `Count what is actually on each branch, then correct every label and total that disagrees (${sheets.join(", ")}) in one pass; the wire table's per-circuit device counts and the conductor sizing follow from the same numbers.`,
+      evidenceNeeded: ["Branch / string labels that match the drawing and the site plan", "Branch counts adding up to the equipment total"],
+      codeReferences: [electricalRef],
+    }),
+    evidenceStatus: "verified",
+    // NEVER EMPTY: reviewerEngine.attachEvidence would otherwise borrow a topic's evidence and status.
+    evidenceFound: issues.flatMap(branchIssueEvidence).slice(0, 12),
+  }];
+}

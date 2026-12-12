@@ -28,6 +28,10 @@ import { setupStageFixture, check, finish } from "./_stageFixture";
 
 const fx = await setupStageFixture("approval-gate-snapshot");
 const { db, repo } = fx;
+// #510 S2: the vehicle here is a text-rule blocker (rapid shutdown absent) that the live check policy
+// now reads as a warning (an absence holds only on text AND vision with every page read). This suite pins
+// the vision relax ON TOP of a blocker, so the policy is set aside (the strict direction: S2 only lowers).
+repo.setCheckPolicyLiveForTests(false);
 // The fixture AHJ's filing door, verified by a named person: the gate refuses a run on an unverified door
 // (automaticSubmitRefusals filingDoor; filingDoorGate.test pins that), and these runs are about other checks.
 fx.verifyDoor();
@@ -93,7 +97,10 @@ async function visionPass(projectId: string): Promise<string> {
   await applyVisionToReviewerReport(db, fakeVision, raw);
   const gate = repo.reviewerGateReportFor(db, repo.getProjectDetail(db, projectId).project);
   assert.deepEqual(gate.findings.filter((f) => f.severity === "blocker").map((f) => f.id), [], "setup: the vision verdicts left a blocker");
-  assert.equal(gate.findings.find((f) => f.id === RSD)?.severity, "callout", "setup: the vision verdict did not relax RSD");
+  // #516: a present/high verdict that cites its page clears the finding (pass), the relax still recorded.
+  const rsd = gate.findings.find((f) => f.id === RSD);
+  assert.equal(rsd?.severity, "pass", "setup: the vision verdict did not relax RSD");
+  assert.equal(rsd?.visionRelaxedFrom, "blocker", "setup: the relax from blocker is not recorded");
   return visionQuestionFor(raw.findings.find((f) => f.id === RSD)!);
 }
 

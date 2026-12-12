@@ -4,6 +4,7 @@ import { ADMIN_ROLES, ALL_ROLES, ROLE_OPERATOR, ROLE_SUPERADMIN, bumpSessionVers
 import { HttpError } from "./httpError";
 import { correctionOverdueSql } from "./kpi";
 import { nowIso } from "./time";
+import { OPEN_JOB_SQL } from "./openJob";
 
 export interface UserRecord {
   id: string;
@@ -165,7 +166,8 @@ export function getUserWorkload(db: AppDb, orgId: string | null = DEFAULT_ORG_ID
   return users.map((user) => {
     const openProjects = Number(
       db.get<Row>(
-        `SELECT COUNT(*) as cnt FROM projects WHERE assigned_user_id = ?${orgId ? " AND org_id = ?" : ""} AND status NOT IN ('pto_granted','cancelled','archived')`,
+        // Open = not archived, not handed off (#434): the same rule as the board's "Unassigned: N".
+        `SELECT COUNT(*) as cnt FROM projects p WHERE p.assigned_user_id = ?${orgId ? " AND p.org_id = ?" : ""} AND ${OPEN_JOB_SQL("p")}`,
         orgId ? [user.id, orgId] : [user.id],
       )?.cnt ?? 0,
     );
@@ -191,4 +193,10 @@ export function getUserWorkload(db: AppDb, orgId: string | null = DEFAULT_ORG_ID
     );
     return { user, openProjects, openCorrections, overdueCorrections, pendingReviews };
   });
+}
+
+/** Does the assignee filter name a person of this org (#434)? `orgId: null` (superadmin) reads
+ *  every org. Inactive people still count: their old jobs stay findable by name. */
+export function assigneeFilterKnown(db: AppDb, userId: string, orgId: string | null = DEFAULT_ORG_ID): boolean {
+  return Boolean(db.get<Row>(`SELECT id FROM users WHERE id = ?${orgId ? " AND org_id = ?" : ""}`, orgId ? [userId, orgId] : [userId]));
 }

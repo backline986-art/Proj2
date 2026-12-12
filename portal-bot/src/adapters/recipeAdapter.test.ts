@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { PortalRecipe, ProjectRecord, RecipeStep } from "../../../shared/src/types";
 import { RecipeAdapter, fingerprintBoost, healTargetOf, scoreHealCandidate, rankHealCandidates, decideHeal, sideVerdict, HEAL_MIN_SCORE, HEAL_TIE_MARGIN } from "./recipeAdapter";
+import { SWEPT_BLANK_ATTR } from "../requiredControlSweep";
 
 // Browser-free tests for the recipe replay loop. We inject a fake Playwright page
 // so we can assert the safety-critical behaviours (final-submit denylist, stop-at-
@@ -110,7 +111,13 @@ function makeFakePage(opts: {
     waitForFunction: async () => { page.readyCheckCount += 1; return true; },
   };
   if (opts.rawFields) page.$$eval = async () => opts.rawFields;
-  if (opts.bodyText !== undefined) page.evaluate = async () => null;
+  // #568: a readable page answers the required-box sweep (requiredControlSweep) as a real page with
+  // every required box filled does: nothing empty. Every other in-page question gets null. (A sweep
+  // answered with null reads as "unreadable", which refuses the approved final click.)
+  if (opts.bodyText !== undefined) {
+    page.evaluate = async (script: unknown) =>
+      (typeof script === "string" && script.includes(JSON.stringify(SWEPT_BLANK_ATTR)) ? { empty: [], requiredSeen: [] } : null);
+  }
   return page;
 }
 

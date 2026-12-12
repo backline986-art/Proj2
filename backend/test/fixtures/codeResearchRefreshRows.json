@@ -1,0 +1,738 @@
+{
+ "note": "Six state code-profile rows (public code-adoption facts, no customer data) from the 2026-12-04 accuracy re-score: `held` is the row before a code-research refresh (shipped reference entries), `research` is what the refresh returned (its research-origin entries and adoption model). Landing `research` on `held` made each row worse before #578.",
+ "rows": [
+  {
+   "state": "MA",
+   "held": {
+    "adoptedCodes": [
+     {
+      "family": "residential",
+      "code": "780 CMR",
+      "edition": "2021",
+      "title": "780 CMR 10th Edition, Residential volume (ch. 51 Massachusetts Residential Code)",
+      "basedOn": "2021 IRC with Massachusetts amendments",
+      "effectiveDate": "2024-10-11",
+      "mandatoryDate": "2025-06-30",
+      "sourceUrl": "https://www.mass.gov/handbook/tenth-edition-of-the-ma-state-building-code-780",
+      "quote": "The tenth edition building code became first effective on October 11, 2024 with a concurrency period, during which either the ninth or tenth edition building codes could be utilized. This concurrency period, which was thereafter extended, ends June 30, 2025, at which time the tenth edition will be t",
+      "origin": "reference"
+     },
+     {
+      "family": "building",
+      "code": "780 CMR",
+      "edition": "2021",
+      "title": "780 CMR 10th Edition, Base volume",
+      "basedOn": "2021 IBC with Massachusetts amendments",
+      "effectiveDate": "2024-10-11",
+      "mandatoryDate": "2025-06-30",
+      "sourceUrl": "https://www.mass.gov/handbook/tenth-edition-of-the-ma-state-building-code-780",
+      "quote": "The primary structure of the 10th Edition Building Code is based upon adoption of the 35 chapters and appendices of the 2021 International Building Code (IBC).",
+      "origin": "reference"
+     },
+     {
+      "family": "electrical",
+      "code": "527 CMR 12",
+      "edition": "2026",
+      "title": "Massachusetts Electrical Code (527 CMR 12.00)",
+      "basedOn": "2026 NFPA 70 (NEC) with Massachusetts amendments",
+      "effectiveDate": "2026-04-24",
+      "sourceUrl": "https://www.mass.gov/info-details/massachusetts-electrical-code",
+      "quote": "The Board of Fire Prevention Regulations voted to approve the Amendments to 527 CMR 12.00 Massachusetts Electrical Code based on the 2026 edition of NFPA 70 National Electrical Code.  The Electrical Code is effective as of April 24, 2026.",
+      "origin": "reference"
+     },
+     {
+      "family": "fire",
+      "code": "527 CMR 1",
+      "edition": "2021",
+      "title": "Massachusetts Comprehensive Fire Safety Code (527 CMR 1.00)",
+      "basedOn": "2021 NFPA 1 with Massachusetts amendments",
+      "effectiveDate": "2022-12-09",
+      "previousEdition": "2015",
+      "sourceUrl": "https://www.mass.gov/info-details/massachusetts-fire-code",
+      "quote": "The current Massachusetts Comprehensive Fire Safety Code is based on NFPA 1 - 2021 edition, with Massachusetts amendments. ... The current State Fire Code went into effect on December 9, 2022.",
+      "origin": "reference"
+     },
+     {
+      "family": "energy",
+      "code": "IECC",
+      "edition": "2021",
+      "title": "780 CMR 10th Edition base energy code (municipal opt-in: Stretch Code 225 CMR 22 or Specialized Opt-in Code 225 CMR 23)",
+      "basedOn": "2021 IECC with Massachusetts amendments (base)",
+      "effectiveDate": "2024-10-11",
+      "mandatoryDate": "2025-06-30",
+      "sourceUrl": "https://www.mass.gov/handbook/tenth-edition-of-the-ma-state-building-code-780",
+      "quote": "The tenth edition code is based on modified versions of the following 2021 International Codes (I-Codes) as published by the International Code Council (ICC): International Building Code (IBC) International Residential Code (IRC) International Existing Building Code (IEBC) International Mechanical C",
+      "origin": "reference"
+     },
+     {
+      "family": "mechanical",
+      "code": "IMC",
+      "edition": "2021",
+      "title": "780 CMR 10th Edition (IMC as modified)",
+      "basedOn": "2021 IMC with Massachusetts amendments",
+      "effectiveDate": "2024-10-11",
+      "mandatoryDate": "2025-06-30",
+      "sourceUrl": "https://www.mass.gov/handbook/tenth-edition-of-the-ma-state-building-code-780",
+      "quote": "The tenth edition code is based on modified versions of the following 2021 International Codes (I-Codes) as published by the International Code Council (ICC): ... International Mechanical Code (IMC)",
+      "origin": "reference"
+     }
+    ],
+    "adoptionModel": {
+     "model": "statewide_uniform",
+     "byFamily": {
+      "energy": "statewide_minimum_local_amend"
+     },
+     "sourceUrl": "https://malegislature.gov/Laws/GeneralLaws/PartI/TitleXX/Chapter143/Section98",
+     "quote": "The board of selectmen in a town or the mayor in a city may recommend to the board the adoption of rules and regulations imposing more restrictive standards than those established by the state building code for construction, alteration, repair, demolition, and removal in such a city or town.",
+     "note": "The Board of Building Regulations and Standards (BBRS) adopts the Massachusetts State Building Code (780 CMR) - a Base volume and a Residential volume (ch. 51, 1-2 family and townhouses <=3 stories) - uniformly statewide. A city/town cannot adopt a different edition; it may only ask the BBRS to adopt more restrictive rules for special local conditions (M.G.L. c.143 s.98), which the BBRS itself must approve. Electrical (527 CMR 12.00) and fire (527 CMR 1.00) are adopted statewide by the Board of Fire Prevention Regulations (Dept. of Fire Services). ENERGY is the one local option: every municipa"
+    }
+   },
+   "research": {
+    "adoptedCodes": [
+     {
+      "code": "780 CMR (Massachusetts S",
+      "edition": "10th",
+      "family": "building",
+      "basedOn": "2021 IBC",
+      "effectiveDate": "2024-10-11",
+      "mandatoryDate": "2025-07-01",
+      "previousEdition": "9th",
+      "sourceUrl": "https://www.sgh.com/insight/massachusetts-state-building-code-whats-changed-in-the-10th-edition/",
+      "quote": "The new, tenth edition of the Massachusetts State Building Code (MSBC, 780 CMR) takes effect on 11 October 2024, replacing the previous ninth edition"
+     },
+     {
+      "code": "780 CMR (Massachusetts S",
+      "edition": "10th",
+      "family": "residential",
+      "basedOn": "2021 IRC",
+      "effectiveDate": "2024-10-11",
+      "mandatoryDate": "2025-07-01",
+      "previousEdition": "9th",
+      "sourceUrl": "https://www.sgh.com/insight/massachusetts-state-building-code-whats-changed-in-the-10th-edition/",
+      "quote": "aligns commonwealth requirements with the 2021 series of International Code Council (ICC) model codes—including the International Building Code (IBC), International Existing Building Code, International Residential Co[de]"
+     },
+     {
+      "code": "527 CMR 12.00 (Massachus",
+      "edition": "2023",
+      "family": "electrical",
+      "basedOn": "2023 NEC (NFPA 70)",
+      "effectiveDate": "2023-02-17",
+      "sourceUrl": "https://www.mass.gov/doc/527-cmr-1200-massachusetts-electrical-code-effective-21723/download",
+      "quote": "The Massachusetts Electrical Code (527 CMR 12.00) of the Board of Fire Prevention Regulations (BFPR) shall be the 2023 National Electrical Code (NEC)"
+     },
+     {
+      "code": "527 CMR 1.00 (Massachuse",
+      "edition": "2021",
+      "family": "fire",
+      "basedOn": "2021 NFPA 1",
+      "effectiveDate": "2022-12-09",
+      "sourceUrl": "https://www.mass.gov/massachusetts-fire-code-and-electrical-code",
+      "quote": "Massachusetts Comprehensive Fire Safety Code (527 CMR 1.00) is based upon NFPA 1, 2021 edition, with Massachusetts amendments effective December 9, 2022."
+     }
+    ],
+    "adoptionModel": {
+     "model": "statewide_uniform",
+     "byFamily": {
+      "energy": "statewide_minimum_local_amend"
+     },
+     "sourceUrl": "https://malegislature.gov/Laws/GeneralLaws/PartI/TitleXX/Chapter143/Section98",
+     "quote": "The board of selectmen in a town or the mayor in a city may recommend to the board the adoption of rules and regulations imposing more restrictive standards than those established by the state building code for construction, alteration, repair, demolition, and removal in such a city or town.",
+     "note": "The Board of Building Regulations and Standards (BBRS) adopts the Massachusetts State Building Code (780 CMR) - a Base volume and a Residential volume (ch. 51, 1-2 family and townhouses <=3 stories) - uniformly statewide. A city/town cannot adopt a different edition; it may only ask the BBRS to adopt more restrictive rules for special local conditions (M.G.L. c.143 s.98), which the BBRS itself must approve. Electrical (527 CMR 12.00) and fire (527 CMR 1.00) are adopted statewide by the Board of Fire Prevention Regulations (Dept. of Fire Services). ENERGY is the one local option: every municipa"
+    }
+   }
+  },
+  {
+   "state": "MD",
+   "held": {
+    "adoptedCodes": [
+     {
+      "family": "residential",
+      "code": "IRC",
+      "edition": "2021",
+      "title": "Maryland Building Performance Standards (IRC as modified, COMAR 09.12.51)",
+      "basedOn": "2021 IRC",
+      "effectiveDate": "2023-05-29",
+      "mandatoryDate": "2024-05-29",
+      "sourceUrl": "https://www.dllr.state.md.us/labor/build/buildadmin.shtml",
+      "quote": "State (the Department) has adopted the 2021 edition of IBC, IRC, IECC, IgCC & IEBC for (I) COMAR 09.12.50 Model Performance Code & COMAR 09.12.51 Maryland Building Performance Standards ... The effective date is May 29, 2023. State law requires local jurisdiction to start implementing & enforcing th",
+      "origin": "reference"
+     },
+     {
+      "family": "building",
+      "code": "IBC",
+      "edition": "2021",
+      "title": "Maryland Building Performance Standards (IBC as modified, COMAR 09.12.51)",
+      "basedOn": "2021 IBC",
+      "effectiveDate": "2023-05-29",
+      "mandatoryDate": "2024-05-29",
+      "sourceUrl": "https://www.dllr.state.md.us/labor/build/buildadmin.shtml",
+      "quote": "The effective date is May 29, 2023. State law requires local jurisdiction to start implementing & enforcing the new requirements by May 29, 2024.",
+      "origin": "reference"
+     },
+     {
+      "family": "fire",
+      "code": "NFPA 1",
+      "edition": "2024",
+      "title": "Maryland State Fire Prevention Code (COMAR 29.06.01)",
+      "basedOn": "2024 NFPA 1 and 2024 NFPA 101",
+      "effectiveDate": "2025-06-23",
+      "sourceUrl": "https://regs.maryland.gov/us/md/exec/comar/29.06.01.08",
+      "quote": "The NFPA 1 Fire Code (2024 Edition) is incorporated by reference, except for the amendments in Regulation .09 of this chapter and the following amendments:",
+      "origin": "reference"
+     },
+     {
+      "family": "energy",
+      "code": "IECC",
+      "edition": "2021",
+      "title": "Maryland Building Performance Standards (IECC as modified)",
+      "basedOn": "2021 IECC",
+      "effectiveDate": "2023-05-29",
+      "mandatoryDate": "2024-05-29",
+      "sourceUrl": "https://energy.maryland.gov/pages/policy-energy-codes.aspx",
+      "quote": "On May 29, 2023, the State of Maryland adopted the 2021 IECC. All local jurisdictions were required to amend and adopt the new code for local code enforcement by May 29, 2024, 12 months after state adoption.",
+      "origin": "reference"
+     },
+     {
+      "family": "mechanical",
+      "code": "IMC",
+      "edition": "2021",
+      "title": "State HVACR Board mechanical code (local jurisdictions adopt their own)",
+      "basedOn": "2021 IMC & 2021 IRC w/ HVACR amendments",
+      "sourceUrl": "https://labor.maryland.gov/labor/build/buildcodematrix.pdf",
+      "quote": "Mechanical (2) LABOR (Maryland Board of Heating, Ventilation, Air Conditioning and Regfrigeration Contrcators 2021 IMC & 2021 IRC w/ HVACR amendments   n/a   n/a  Mechanical (3)   local jurisdiction   (locally adopted)",
+      "origin": "reference"
+     },
+     {
+      "family": "plumbing",
+      "code": "IPC",
+      "edition": "2021",
+      "title": "State Plumbing Code (COMAR 09.20.01; local jurisdictions also adopt)",
+      "basedOn": "2021 IPC",
+      "sourceUrl": "https://labor.maryland.gov/labor/build/buildcodematrix.pdf",
+      "quote": "Plumbing (2)   LABOR (Maryland Board of Plumbing)   2021 IPC   n/a   2021 IPC  Plumbing (3)   local jurisdiction   (locally adopted)",
+      "origin": "reference"
+     }
+    ],
+    "adoptionModel": {
+     "model": "mixed",
+     "byFamily": {
+      "residential": "statewide_minimum_local_amend",
+      "building": "statewide_minimum_local_amend",
+      "electrical": "local_adoption",
+      "fire": "statewide_uniform",
+      "energy": "statewide_minimum_local_amend",
+      "mechanical": "local_adoption",
+      "plumbing": "local_adoption"
+     },
+     "sourceUrl": "https://www.labor.maryland.gov/labor/build/buildcodes.shtml",
+     "quote": "Maryland's law related to building codes is called the Maryland Building Performance Standards (MBPS). It requires each jurisdiction in Maryland to use the same edition of the same building codes that are the International Building Code (IBC), the International Residential Code (IRC), and the International Energy Conservation Code (IECC). ... Each local jurisdiction in Maryland may modify these co",
+     "note": "Building/residential/energy: the Department of Labor (Building Codes Administration) adopts the IBC, IRC and IECC with state modifications as the Maryland Building Performance Standards (MBPS, COMAR 09.12.51); every jurisdiction must use the SAME edition, may make local amendments (but may not weaken the IECC/IBC Ch. 13, townhouse/1-2 family sprinkler, or wind provisions), and must implement a new state edition within 12 months of its effective date. So a city/county cannot choose a different edition, but local enforcement can lag up to 12 months (and in practice longer: City of Frederick move"
+    }
+   },
+   "research": {
+    "adoptedCodes": [
+     {
+      "code": "Maryland Building Perfor",
+      "edition": "2021",
+      "family": "building",
+      "basedOn": "2021 IBC",
+      "effectiveDate": "2023-05-29",
+      "mandatoryDate": "2024-05-29",
+      "sourceUrl": "https://labor.maryland.gov/labor/build/buildadmin.shtml",
+      "quote": "State (the Department) has adopted the 2021 edition of IBC, IRC, & IECC, with state amendments... The effective date is May 29, 2023."
+     },
+     {
+      "code": "Maryland Building Perfor",
+      "edition": "2021",
+      "family": "residential",
+      "basedOn": "2021 IRC",
+      "effectiveDate": "2023-05-29",
+      "mandatoryDate": "2024-05-29",
+      "sourceUrl": "https://labor.maryland.gov/labor/build/buildadmin.shtml",
+      "quote": "State (the Department) has adopted the 2021 edition of IBC, IRC, & IECC, with state amendments... The effective date is May 29, 2023."
+     },
+     {
+      "code": "Maryland Building Perfor",
+      "edition": "2021",
+      "family": "energy",
+      "basedOn": "2021 IECC",
+      "effectiveDate": "2023-05-29",
+      "mandatoryDate": "2024-05-29",
+      "sourceUrl": "https://labor.maryland.gov/labor/build/buildadmin.shtml",
+      "quote": "State (the Department) has adopted the 2021 edition of IBC, IRC, & IECC, with state amendments... The effective date is May 29, 2023."
+     },
+     {
+      "code": "Maryland State Fire Prev",
+      "edition": "2024",
+      "family": "fire",
+      "basedOn": "2024 NFPA 1 (with 2024 NFPA 101)",
+      "sourceUrl": "https://labor.maryland.gov/labor/build/buildcodematrix.pdf",
+      "quote": "2024 NFPA 1 and 2024 NFPA 101 (not applicable to one- and two-family dwellings and buildings located in Baltimore City)"
+     }
+    ],
+    "adoptionModel": {
+     "model": "mixed",
+     "byFamily": {
+      "residential": "statewide_minimum_local_amend",
+      "building": "statewide_minimum_local_amend",
+      "electrical": "local_adoption",
+      "fire": "statewide_uniform",
+      "energy": "statewide_minimum_local_amend",
+      "mechanical": "local_adoption",
+      "plumbing": "local_adoption"
+     },
+     "sourceUrl": "https://www.labor.maryland.gov/labor/build/buildcodes.shtml",
+     "quote": "Maryland's law related to building codes is called the Maryland Building Performance Standards (MBPS). It requires each jurisdiction in Maryland to use the same edition of the same building codes that are the International Building Code (IBC), the International Residential Code (IRC), and the International Energy Conservation Code (IECC). ... Each local jurisdiction in Maryland may modify these co",
+     "note": "Building/residential/energy: the Department of Labor (Building Codes Administration) adopts the IBC, IRC and IECC with state modifications as the Maryland Building Performance Standards (MBPS, COMAR 09.12.51); every jurisdiction must use the SAME edition, may make local amendments (but may not weaken the IECC/IBC Ch. 13, townhouse/1-2 family sprinkler, or wind provisions), and must implement a new state edition within 12 months of its effective date. So a city/county cannot choose a different edition, but local enforcement can lag up to 12 months (and in practice longer: City of Frederick move"
+    }
+   }
+  },
+  {
+   "state": "TX",
+   "held": {
+    "adoptedCodes": [
+     {
+      "family": "residential",
+      "code": "IRC",
+      "edition": "2012",
+      "title": "Municipal residential building code floor (Local Gov't Code 214.212)",
+      "basedOn": "2012 IRC (state minimum; each city adopts its own edition)",
+      "effectiveDate": "2022-01-01",
+      "sourceUrl": "https://statutes.capitol.texas.gov/Docs/LG/htm/LG.214.htm",
+      "quote": "To protect the public health, safety, and welfare, the International Residential Code, as it existed on May 1, 2012, is adopted as a municipal residential building code in this state.",
+      "origin": "reference"
+     },
+     {
+      "family": "building",
+      "code": "IBC",
+      "edition": "2012",
+      "title": "Municipal commercial building code floor (Local Gov't Code 214.216)",
+      "basedOn": "2012 IBC (state minimum; each city adopts its own edition)",
+      "effectiveDate": "2022-01-01",
+      "sourceUrl": "https://statutes.capitol.texas.gov/Docs/LG/htm/LG.214.htm",
+      "quote": "To protect the public health, safety, and welfare, the International Building Code, as it existed on May 1, 2012, is adopted as a municipal commercial building code in this state.",
+      "origin": "reference"
+     },
+     {
+      "family": "electrical",
+      "code": "NEC",
+      "edition": "2026",
+      "title": "National Electrical Code as adopted by the Texas Commission of Licensing and Regulation (16 TAC ch. 73)",
+      "basedOn": "2026 NEC (NFPA 70-2026), with a GFCI exception for certain outdoor outlets",
+      "effectiveDate": "2026-09-01",
+      "previousEdition": "2023",
+      "sourceUrl": "https://www.tdlr.texas.gov/news/rulemaking/2026/09/01/commission-adopts-rules-12/",
+      "quote": "The adopted amendments adopt the 2026 National Electrical Code as the state electrical code, with a limited exception pertaining to ground-fault circuit interrupter requirements for certain outdoor outlets.",
+      "origin": "reference"
+     },
+     {
+      "family": "energy",
+      "code": "IECC",
+      "edition": "2015",
+      "title": "State energy code (Health & Safety Code 388.003; SECO)",
+      "basedOn": "2015 IRC Chapter 11 (single-family) / 2015 IECC (all other)",
+      "effectiveDate": "2016-09-01",
+      "sourceUrl": "https://statutes.capitol.texas.gov/Docs/HS/htm/HS.388.htm",
+      "quote": "On September 1, 2016, the energy efficiency chapter of the International Residential Code, as it existed on May 1, 2015, is adopted as the energy code in this state for single-family residential construction.",
+      "origin": "reference"
+     }
+    ],
+    "adoptionModel": {
+     "model": "local_adoption",
+     "byFamily": {
+      "electrical": "statewide_minimum_local_amend"
+     },
+     "sourceUrl": "https://statutes.capitol.texas.gov/Docs/LG/htm/LG.214.htm",
+     "quote": "To protect the public health, safety, and welfare, the International Residential Code, as it existed on May 1, 2012, is adopted as a municipal residential building code in this state.",
+     "note": "Texas has no statewide enforced building code. State law sets a FLOOR for municipalities: the IRC 'as it existed on May 1, 2012' is the municipal residential code and the IBC 'as it existed on May 1, 2012' the municipal commercial code; each city may adopt later ICC editions and local amendments by ordinance after a public hearing — so the edition in force is whatever each city adopted (commonly with North Central Texas COG regional amendments in DFW). Electrical: TDLR must adopt each new NEC as 'the electrical code for the state' (2026 NEC effective 2026-09-01), while cities adopt/amend their"
+    }
+   },
+   "research": {
+    "adoptedCodes": [
+     {
+      "code": "IRC",
+      "edition": "2012",
+      "family": "residential",
+      "basedOn": "2012 IRC",
+      "sourceUrl": "https://capitol.texas.gov/tlodocs/87R/analysis/html/HB00738E.htm",
+      "quote": "the International Residential Code, as it existed on May 1, 2012 ... is adopted as a municipal residential building code in this state"
+     },
+     {
+      "code": "IBC",
+      "edition": "2012",
+      "family": "building",
+      "basedOn": "2012 IBC",
+      "sourceUrl": "https://capitol.texas.gov/tlodocs/87R/analysis/html/HB00738E.htm",
+      "quote": "H.B. 738 adopts the 2012 International Residential Code and International Building Code as the municipal residential building code and municipal commercial building codes"
+     },
+     {
+      "code": "NEC",
+      "edition": "2026",
+      "family": "electrical",
+      "basedOn": "2026 NEC (NFPA 70)",
+      "effectiveDate": "2026-09-01",
+      "sourceUrl": "https://www.sos.state.tx.us/texreg/archive/March202026/Proposed%20Rules/16.ECONOMIC%20REGULATION.html",
+      "quote": "effective September 1, 2026, the department adopts the 2026 National Electrical Code (NEC) as approved by the National Fire Protection Association, Inc."
+     },
+     {
+      "code": "NFPA 1",
+      "edition": "2021",
+      "family": "fire",
+      "basedOn": "NFPA 1 Fire Code, 2021 edition (with NFPA 101-2021)",
+      "effectiveDate": "2023-09-01",
+      "sourceUrl": "https://www.tdi.texas.gov/fire/fmfsinotices.html",
+      "quote": "uses the 2021 Editions of the National Fire Protection Association (NFPA) 101 Life Safety Code and NFPA 1 Fire Code"
+     },
+     {
+      "code": "IMC",
+      "edition": "2024",
+      "family": "mechanical",
+      "basedOn": "2024 IMC",
+      "effectiveDate": "2026-09-01",
+      "sourceUrl": "https://www.iccsafe.org/about/periodicals-and-newsroom/texas-strengthens-building-safety-and-resilience-by-adopting-2024-international-codes/",
+      "quote": "Texas has adopted the 2024 IMC, IFGC and IRC. The adoption will go into effect in Texas on September 1, 2026."
+     }
+    ],
+    "adoptionModel": {
+     "model": "local_adoption",
+     "byFamily": {
+      "electrical": "statewide_minimum_local_amend"
+     },
+     "sourceUrl": "https://statutes.capitol.texas.gov/Docs/LG/htm/LG.214.htm",
+     "quote": "To protect the public health, safety, and welfare, the International Residential Code, as it existed on May 1, 2012, is adopted as a municipal residential building code in this state.",
+     "note": "Texas has no statewide enforced building code. State law sets a FLOOR for municipalities: the IRC 'as it existed on May 1, 2012' is the municipal residential code and the IBC 'as it existed on May 1, 2012' the municipal commercial code; each city may adopt later ICC editions and local amendments by ordinance after a public hearing — so the edition in force is whatever each city adopted (commonly with North Central Texas COG regional amendments in DFW). Electrical: TDLR must adopt each new NEC as 'the electrical code for the state' (2026 NEC effective 2026-09-01), while cities adopt/amend their"
+    }
+   }
+  },
+  {
+   "state": "WA",
+   "held": {
+    "adoptedCodes": [
+     {
+      "family": "residential",
+      "code": "IRC",
+      "edition": "2021",
+      "title": "IRC as amended by WAC 51-51",
+      "basedOn": "2021 IRC",
+      "effectiveDate": "2024-03-15",
+      "sourceUrl": "https://app.leg.wa.gov/wac/default.aspx?cite=51-51-008",
+      "quote": "The International Residential Code adopted by chapter 51-51 WAC shall become effective in all counties and cities of this state on March 15, 2024.",
+      "origin": "reference"
+     },
+     {
+      "family": "building",
+      "code": "IBC",
+      "edition": "2021",
+      "title": "IBC as amended by WAC 51-50",
+      "basedOn": "2021 IBC",
+      "effectiveDate": "2024-03-15",
+      "sourceUrl": "https://app.leg.wa.gov/wac/default.aspx?cite=51-50-008",
+      "quote": "The International Building Code adopted under chapter 51-50 WAC shall become effective in all counties and cities of this state on March 15, 2024.",
+      "origin": "reference"
+     },
+     {
+      "family": "electrical",
+      "code": "NEC",
+      "edition": "2023",
+      "title": "NEC as amended by WAC 296-46B (L&I)",
+      "basedOn": "2023 NEC (NFPA 70-2023)",
+      "effectiveDate": "2024-04-01",
+      "sourceUrl": "https://app.leg.wa.gov/wac/default.aspx?cite=296-46B-010",
+      "quote": "The 2023 edition of the National Electrical Code (NFPA 70 - 2023) including Annex A, B, C and subsequent Errata",
+      "origin": "reference"
+     },
+     {
+      "family": "fire",
+      "code": "IFC",
+      "edition": "2021",
+      "title": "IFC as amended by WAC 51-54A",
+      "basedOn": "2021 IFC",
+      "effectiveDate": "2024-03-15",
+      "sourceUrl": "https://app.leg.wa.gov/wac/default.aspx?cite=51-54A-008",
+      "quote": "The International Fire Code adopted by chapter 51-54A WAC shall become effective in all counties and cities of this state on March 15, 2024.",
+      "origin": "reference"
+     },
+     {
+      "family": "energy",
+      "code": "WSEC",
+      "edition": "2021",
+      "title": "WSEC-R (WAC 51-11R) / WSEC-C (WAC 51-11C)",
+      "basedOn": "Washington State Energy Code, 2021 edition",
+      "effectiveDate": "2024-03-15",
+      "sourceUrl": "https://app.leg.wa.gov/wac/default.aspx?cite=51-11R-10100",
+      "quote": "The 2021 edition of the Washington State Energy Code is hereby adopted. The Washington State Energy Code adopted under chapter 51-11R WAC shall become effective in all counties and cities of this state on March 15, 2024.",
+      "origin": "reference"
+     },
+     {
+      "family": "mechanical",
+      "code": "IMC",
+      "edition": "2021",
+      "title": "IMC as amended by WAC 51-52",
+      "basedOn": "2021 IMC",
+      "effectiveDate": "2024-03-15",
+      "sourceUrl": "https://app.leg.wa.gov/wac/default.aspx?cite=51-52-008",
+      "quote": "The International Mechanical Code adopted by chapter 51-52 WAC shall become effective in all counties and cities of this state on March 15, 2024.",
+      "origin": "reference"
+     },
+     {
+      "family": "plumbing",
+      "code": "UPC",
+      "edition": "2021",
+      "title": "UPC as amended by WAC 51-56",
+      "basedOn": "2021 UPC",
+      "effectiveDate": "2024-03-15",
+      "sourceUrl": "https://app.leg.wa.gov/wac/default.aspx?cite=51-56-008",
+      "quote": "The Uniform Plumbing Code adopted by chapter 51-56 WAC shall become effective in all counties and cities of this state on March 15, 2024.",
+      "origin": "reference"
+     }
+    ],
+    "adoptionModel": {
+     "model": "statewide_minimum_local_amend",
+     "sourceUrl": "https://app.leg.wa.gov/rcw/default.aspx?cite=19.27.060",
+     "quote": "The governing bodies of counties and cities may amend the codes enumerated in RCW 19.27.031 as amended and adopted by the state building code council as they apply within their respective jurisdictions, but the amendments shall not result in a code that is less than the minimum performance standards and objectives contained in the state building code except as provided in subsection (2) of this se",
+     "note": "SBCC adopts the IBC/IRC/IMC/IFC/UPC and WA State Energy Code by WAC, effective in all counties and cities on one date; cities/counties may amend but not below the state minimum, and amendments affecting single-family or multifamily residential buildings need SBCC approval (RCW 19.27.060). Electrical is separate: L&I adopts the NEC in WAC 296-46B; listed cities issue their own electrical permits (L&I 'City Electrical Permits & Inspections' list), otherwise L&I."
+    }
+   },
+   "research": {
+    "adoptedCodes": [
+     {
+      "code": "IRC (Washington State Bu",
+      "edition": "2021",
+      "family": "residential",
+      "basedOn": "2021 IRC",
+      "effectiveDate": "2024-03-15",
+      "sourceUrl": "https://sbcc.wa.gov/sites/default/files/2024-03/2021IRC_InsertPagesSecondPrinting_02292024_0.pdf",
+      "quote": "The rules are effective throughout the state on March 15, 2024."
+     },
+     {
+      "code": "IBC (Washington State Bu",
+      "edition": "2021",
+      "family": "building",
+      "basedOn": "2021 IBC",
+      "effectiveDate": "2024-03-15",
+      "sourceUrl": "https://sbcc.wa.gov/sites/default/files/2024-02/2021%20IBC%20Insert%20Pages%202nd%20printing.pdf",
+      "quote": "The rules are effective throughout the state on March 15, 2024."
+     },
+     {
+      "code": "IFC (Washington State Bu",
+      "edition": "2021",
+      "family": "fire",
+      "basedOn": "2021 IFC",
+      "effectiveDate": "2024-03-15",
+      "sourceUrl": "https://sbcc.wa.gov/sites/default/files/2024-03/2021IFC_InsertPages2ndPrint_03012024.pdf",
+      "quote": "WASHINGTON STATE BUILDING CODE CHAPTER 51-54A 2021 Edition ... Effective March 15, 2024"
+     },
+     {
+      "code": "UPC (Washington State Bu",
+      "edition": "2021",
+      "family": "plumbing",
+      "basedOn": "2021 Uniform Plumbing Code",
+      "effectiveDate": "2024-03-15",
+      "sourceUrl": "https://sbcc.wa.gov/sites/default/files/2024-05/2021UPC_EPCA_NRG_050724.pdf",
+      "quote": "The Uniform Plumbing Code adopted by chapter 51-56 WAC shall become effective in all counties and cities of this state on March 15, 2024"
+     }
+    ],
+    "adoptionModel": {
+     "model": "statewide_minimum_local_amend",
+     "sourceUrl": "https://sbcc.wa.gov/sites/default/files/2024-05/2021UPC_EPCA_NRG_050724.pdf",
+     "quote": "shall become effective in all counties and cities of this state on March 15, 2024"
+    }
+   }
+  },
+  {
+   "state": "AZ",
+   "held": {
+    "adoptedCodes": [
+     {
+      "family": "fire",
+      "code": "IFC",
+      "edition": "2024",
+      "title": "Arizona State Fire Code (OSFM)",
+      "basedOn": "2024 IFC",
+      "effectiveDate": "2026-04-13",
+      "sourceUrl": "https://dffm.az.gov/fire-marshal/arizona-state-statute-and-fire-code",
+      "quote": "International Fire Code As of April 13, 2026, the Arizona Office of the State Fire Marshal will be operating using the 2024 International Fire Code or IFC.",
+      "origin": "reference"
+     }
+    ],
+    "adoptionModel": {
+     "model": "local_adoption",
+     "sourceUrl": "https://www.azleg.gov/ars/11/00861.htm",
+     "quote": "In any county that has adopted zoning pursuant to this chapter, the board of supervisors may adopt and enforce, for the unincorporated areas of the county so zoned, a building code and other related codes to regulate the quality, type of material and workmanship of all aspects of construction of buildings or structures",
+     "note": "No statewide building/residential/electrical/plumbing/mechanical/energy code. Cities/towns adopt codes by reference by ordinance (A.R.S. 9-802); counties that have adopted zoning may adopt a building code for unincorporated areas, limited to national model codes or the code of the largest city in the county (A.R.S. 11-861). FIRE: the State Fire Marshal's State Fire Code governs state/county buildings and schools and construction in areas without a locally adopted fire code (residential dwellings of fewer than five units excluded from OSFM review); a county-adopted fire code must be as stringen"
+    }
+   },
+   "research": {
+    "adoptedCodes": [
+     {
+      "code": "Arizona State Fire Code",
+      "edition": "2024",
+      "family": "fire",
+      "basedOn": "2024 IFC",
+      "effectiveDate": "2026-04-13",
+      "sourceUrl": "https://harth.build/resources/code-adoption/arizona-building-code-adoption/",
+      "quote": "Fire (state and county buildings, and areas without a local fire code) | 2024 IFC as the Arizona State Fire Code, from 13 April 2026"
+     }
+    ],
+    "adoptionModel": {
+     "model": "local_adoption",
+     "sourceUrl": "https://www.azleg.gov/ars/11/00861.htm",
+     "quote": "In any county that has adopted zoning pursuant to this chapter, the board of supervisors may adopt and enforce, for the unincorporated areas of the county so zoned, a building code and other related codes to regulate the quality, type of material and workmanship of all aspects of construction of buildings or structures",
+     "note": "No statewide building/residential/electrical/plumbing/mechanical/energy code. Cities/towns adopt codes by reference by ordinance (A.R.S. 9-802); counties that have adopted zoning may adopt a building code for unincorporated areas, limited to national model codes or the code of the largest city in the county (A.R.S. 11-861). FIRE: the State Fire Marshal's State Fire Code governs state/county buildings and schools and construction in areas without a locally adopted fire code (residential dwellings of fewer than five units excluded from OSFM review); a county-adopted fire code must be as stringen"
+    }
+   }
+  },
+  {
+   "state": "NM",
+   "held": {
+    "adoptedCodes": [
+     {
+      "family": "residential",
+      "code": "NMRBC",
+      "edition": "2021",
+      "title": "2021 New Mexico Residential Building Code (14.7.3 NMAC)",
+      "basedOn": "2021 IRC",
+      "effectiveDate": "2023-07-14",
+      "mandatoryDate": "2023-12-14",
+      "sourceUrl": "https://www.srca.nm.gov/parts/title14/14.007.0003.html",
+      "quote": "July 14, 2023, unless a later date is cited at the end of a section.",
+      "origin": "reference"
+     },
+     {
+      "family": "building",
+      "code": "NMCBC",
+      "edition": "2021",
+      "title": "2021 New Mexico Commercial Building Code (14.7.2 NMAC)",
+      "basedOn": "2021 IBC",
+      "effectiveDate": "2023-07-14",
+      "sourceUrl": "https://www.srca.nm.gov/parts/title14/14.007.0002.html",
+      "quote": "14.7.2.5 EFFECTIVE DATE: July, 14, 2023, unless a later date is cited at the end of a section.",
+      "origin": "reference"
+     },
+     {
+      "family": "electrical",
+      "code": "NMEC",
+      "edition": "2020",
+      "title": "2020 New Mexico Electrical Code (14.10.4 NMAC)",
+      "basedOn": "2020 NEC",
+      "effectiveDate": "2023-03-28",
+      "mandatoryDate": "2023-09-28",
+      "sourceUrl": "https://www.srca.nm.gov/parts/title14/14.010.0004.html",
+      "quote": "March 28, 2023, unless a later date is cited at the end of a section.",
+      "origin": "reference"
+     },
+     {
+      "family": "fire",
+      "code": "IFC",
+      "edition": "2021",
+      "title": "New Mexico Fire Code (10.25.5 NMAC, State Fire Marshal)",
+      "basedOn": "2021 IFC",
+      "effectiveDate": "2022-11-01",
+      "sourceUrl": "https://www.srca.nm.gov/parts/title10/10.025.0005.html",
+      "quote": "\"IFC\" means the New Mexico currently adopted international fire code, [2015] 2021 edition, published by the International Code Council",
+      "origin": "reference"
+     },
+     {
+      "family": "energy",
+      "code": "NMRECC",
+      "edition": "2021",
+      "title": "2021 New Mexico Residential Energy Conservation Code (14.7.6 NMAC)",
+      "basedOn": "2021 IECC",
+      "effectiveDate": "2024-01-30",
+      "mandatoryDate": "2024-07-30",
+      "sourceUrl": "https://www.srca.nm.gov/parts/title14/14.007.0006.html",
+      "quote": "January 30, 2024 unless a later date is cited at the end of a section. From the date of publication of this rule in the New Mexico register, until month July 30, 2024, permits may be issued under either the previously-adopted rule, or this rule. After month July 30, 2024, permits may be issued only ",
+      "origin": "reference"
+     },
+     {
+      "family": "mechanical",
+      "code": "NMMC",
+      "edition": "2021",
+      "title": "2021 New Mexico Mechanical Code (14.9.2 NMAC)",
+      "basedOn": "2021 UMC",
+      "mandatoryDate": "2022-09-10",
+      "sourceUrl": "https://www.srca.nm.gov/parts/title14/14.009.0002.html",
+      "quote": "May 15, 2018, unless a later date is cited at the end of a section. From the date of publication of this rule in the New Mexico register, until September 10, 2022, permits may be issued under either the previously adopted rule, or this rule. After September 10, 2022, permits may be issued only under",
+      "origin": "reference"
+     },
+     {
+      "family": "plumbing",
+      "code": "NMPC",
+      "edition": "2021",
+      "title": "2021 New Mexico Plumbing Code (14.8.2 NMAC)",
+      "basedOn": "2021 UPC",
+      "mandatoryDate": "2022-09-10",
+      "sourceUrl": "https://www.srca.nm.gov/parts/title14/14.008.0002.html",
+      "quote": "May 15, 2018 unless a later date is cited at the end of a section. From the date of",
+      "origin": "reference"
+     }
+    ],
+    "adoptionModel": {
+     "model": "statewide_minimum_local_amend",
+     "sourceUrl": "https://www.rld.nm.gov/wp-content/uploads/2021/07/Article-13-CILA-7.1.21.pdf",
+     "quote": "E. All political subdivisions of the state are subject to the provisions of codes adopted and approved under the Construction Industries Licensing Act. Such codes constitute a minimum requirement for the codes of political subdivisions.",
+     "note": "The Construction Industries Commission/CID adopts building, residential, electrical, plumbing, mechanical and energy codes statewide as NMAC Title 14 rules; they bind every political subdivision as a minimum (NMSA 60-13-44(E)). Local full-service departments (Albuquerque, Rio Rancho) permit under the state codes. FIRE: the State Fire Marshal's New Mexico Fire Code (10.25.5 NMAC) is a state minimum; locals may be stricter."
+    }
+   },
+   "research": {
+    "adoptedCodes": [
+     {
+      "code": "NMRBC (14.7.3 NMAC, New ",
+      "edition": "2021",
+      "family": "residential",
+      "basedOn": "2021 IRC",
+      "effectiveDate": "2023-07-14",
+      "previousEdition": "2015",
+      "sourceUrl": "https://www.srca.nm.gov/parts/title14/14.007.0003.html",
+      "quote": "This rule adopts by reference the 2021 International Residential Code, as amended by this rule."
+     },
+     {
+      "code": "NMEC (14.10.4 NMAC, New ",
+      "edition": "2020",
+      "family": "electrical",
+      "basedOn": "2020 NEC (NFPA 70)",
+      "effectiveDate": "2023-03-28",
+      "previousEdition": "2017",
+      "sourceUrl": "https://www.srca.nm.gov/parts/title14/14.010.0004.html",
+      "quote": "This rule adopts by reference the 2020 National Electrical Code (NEC), as amended by this rule."
+     },
+     {
+      "code": "NMRECC (14.7.6 NMAC, New",
+      "edition": "2021",
+      "family": "energy",
+      "basedOn": "2021 IECC",
+      "effectiveDate": "2024-01-30",
+      "previousEdition": "2018",
+      "sourceUrl": "https://www.srca.nm.gov/parts/title14/14.007.0006.html",
+      "quote": "This rule adopts by reference the 2021 international energy conservation code (IECC), as amended by this rule."
+     },
+     {
+      "code": "New Mexico Plumbing Code",
+      "edition": "2024",
+      "family": "plumbing",
+      "effectiveDate": "2026-08-01",
+      "mandatoryDate": "2027-01-01",
+      "previousEdition": "2021",
+      "sourceUrl": "https://www.rld.nm.gov/construction-industries/rules-laws-and-building-codes/",
+      "quote": "2024 New Mexico Plumbing Code NMAC 14.8.2 EFFECTIVE DATE: August 1, 2026. After January 1, 2027, permits may be issued only under this rule."
+     },
+     {
+      "code": "NMCBC (14.7.2 NMAC, New ",
+      "edition": "2021",
+      "family": "building",
+      "basedOn": "2021 IBC",
+      "previousEdition": "2015",
+      "sourceUrl": "https://www.srca.nm.gov/nmac/nmregister/xxxiv/RLD-CIDnotice_xxxiv07.html",
+      "quote": "repeal and replacement of NMAC 14.7.2, 14.7.3 and 14.7.7 adopting the 2021 International Code with amendments"
+     }
+    ],
+    "adoptionModel": {
+     "model": "statewide_minimum_local_amend",
+     "sourceUrl": "https://www.rld.nm.gov/wp-content/uploads/2021/07/Article-13-CILA-7.1.21.pdf",
+     "quote": "E. All political subdivisions of the state are subject to the provisions of codes adopted and approved under the Construction Industries Licensing Act. Such codes constitute a minimum requirement for the codes of political subdivisions.",
+     "note": "The Construction Industries Commission/CID adopts building, residential, electrical, plumbing, mechanical and energy codes statewide as NMAC Title 14 rules; they bind every political subdivision as a minimum (NMSA 60-13-44(E)). Local full-service departments (Albuquerque, Rio Rancho) permit under the state codes. FIRE: the State Fire Marshal's New Mexico Fire Code (10.25.5 NMAC) is a state minimum; locals may be stricter."
+    }
+   }
+  }
+ ]
+}

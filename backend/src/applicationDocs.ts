@@ -11,8 +11,8 @@ import { nowIso } from "./time";
 import { hasMpuScope } from "./serviceScope";
 import { findAhjProcessProfile, ahjProcessKnowledgeStatus, jurisdictionCore, registryTermMatches } from "./processProfiles";
 import { citedRowStructure, isStateAuthorityRow } from "./ahjRowCitations";
-import { describeCited, isStatewidePortalUrl, permitChannelLabel, permitProcessFor, statePermitStructure, stateRulesFor, stateTradeIssuerFor, unincorporatedZoningFor, ZONING_SIGNOFF } from "./permitProcess";
-import { resolvePermitPath, resolveStampRequirement, permitPathCallout, hasStampedStructuralEvidence, evaluatePrescriptiveCriteria, usStateCode, type PermitPathResolution } from "./permitPath";
+import { citedFilingMethodFor, describeCited, isUnknownFilingMethod, type CitedFilingMethod, isStatewidePortalUrl, permitChannelLabel, permitProcessFor, statePermitStructure, stateRulesFor, stateTradeIssuerFor, unincorporatedZoningFor, ZONING_SIGNOFF } from "./permitProcess";
+import { resolvePermitPath, resolveStampRequirement, permitPathCallout, stampedEngineeringInPackage, evaluatePrescriptiveCriteria, usStateCode, type PermitPathResolution } from "./permitPath";
 // Functions only, called at run time: this module sits inside the permitProcessLookup ->
 // feeSchedules -> knowledgeBase -> applicationDocs import cycle (see applicationDocsAgency's header).
 import { agencyListReplacesLine, issuingAgencyDocumentList, type AgencyDocumentList, type AgencyLineStatusOf } from "./applicationDocsAgency";
@@ -21,6 +21,7 @@ import { describeQuotes, planSheets, readDeckMount } from "./planAttachmentRead"
 // Functions only: the service voltage as a plan writes it ("277/480Y", "120/240V") -> line to line.
 import { serviceVoltageOf } from "./iowaPvWorksheet";
 import { serviceFieldText } from "./normalize";
+import { planTextShowsFirePathway } from "./baselineRules";
 import { mountAdjective, mountKindForProject } from "./mountKind";
 // Functions only (same cycle): the licences a document lists are licenceFor's (clients.ts).
 import { licenceJobState, stateLicenceLines } from "./clients";
@@ -882,7 +883,16 @@ export interface PermitTypeInfo {
 // callout surface so the operator always knows what kind of permitting an AHJ uses.
 export function describePermitType(
   profile: ApplicationRequirementProfile,
-  learned: { submissionMethod?: string; portalPlatform?: string; answer?: PermitStructureAnswer } = {},
+  learned: {
+    /** A PERSON-VERIFIED method (a verified knowledge-base row). Never an uncited research guess (#500). */
+    submissionMethod?: string;
+    portalPlatform?: string;
+    answer?: PermitStructureAnswer;
+    /** The one cited answer to how this agency takes filings (permitProcess.citedFilingMethodFor). */
+    cited?: CitedFilingMethod | null;
+    /** An uncited research pass's method, shown only as an unconfirmed lead beside "Unknown". */
+    lead?: string;
+  } = {},
 ): PermitTypeInfo {
   // Structure — permitStructureAnswer's, and nothing else. This function used to re-derive it
   // from the profile's flags and from whatever an uncited research pass said, which is how the
@@ -893,22 +903,29 @@ export function describePermitType(
   };
   const structure: PermitTypeInfo["structure"] = answer.structure;
 
-  // Submission method/platform.
-  const blob = `${profile.portalName} ${(profile.notes || []).join(" ")} ${learned.submissionMethod || ""} ${learned.portalPlatform || ""}`.toLowerCase();
-  let submissionMethod = profile.submissionMethod || "";
+  // Submission method/platform. ONE CITED ANSWER (#500): a person-verified method, else the per-job
+  // lookup's cited record, outranks a SEEDED (spreadsheet-synthesized, "process-") profile's words; a
+  // hand-written profile keeps its own. A stored "unknown" is no answer (isUnknownFilingMethod).
+  const verifiedMethod = isUnknownFilingMethod(learned.submissionMethod) ? "" : String(learned.submissionMethod).trim();
+  const citedMethod = learned.cited && !isUnknownFilingMethod(learned.cited.method) ? `${learned.cited.method} (cited: ${learned.cited.sourceUrl})` : "";
+  const blob = `${profile.portalName} ${(profile.notes || []).join(" ")} ${verifiedMethod} ${learned.portalPlatform || ""}`.toLowerCase();
+  const seededProfile = profile.id.startsWith("process-");
+  let submissionMethod = (seededProfile && (verifiedMethod || citedMethod)) ? "" : profile.submissionMethod || "";
+  if (!submissionMethod && verifiedMethod) submissionMethod = verifiedMethod;
+  if (!submissionMethod && citedMethod) submissionMethod = citedMethod;
   if (!submissionMethod) {
     // Email first: when an AHJ's portal name lists email as the channel (e.g.
     // "Email / ProjectDox when required"), email is the primary submittal and
     // ProjectDox is the conditional plan-review step — keep this consistent with
     // the email-draft card. Pure-portal AHJs don't mention email and fall through.
-    if (/email/.test(`${profile.portalName} ${learned.submissionMethod || ""}`.toLowerCase())) {
+    if (/email/.test(`${profile.portalName} ${verifiedMethod}`.toLowerCase())) {
       submissionMethod = /projectdox|avolve/.test(blob) ? "Email (ProjectDox when directed into review)" : "Email";
     } else if (/projectdox|avolve/.test(blob)) submissionMethod = "ProjectDox (online plan review)";
     else if (/portland.*(devhub|hub|portal)/.test(blob)) submissionMethod = "Portland DevHub portal";
     // A FALLBACK PROFILE KNOWS NOTHING ABOUT THIS AHJ'S CHANNEL (portal-truth D4): the generic
     // Oregon profile's "Oregon ePermitting" is what labelled Corvallis's card while the city files on
     // its own Accela tenant. Unknown until something about THIS AHJ says otherwise.
-    else if (FALLBACK_PROFILE_IDS.has(profile.id) && !learned.submissionMethod && !learned.portalPlatform) submissionMethod = "Unknown — verify on the AHJ site";
+    else if (FALLBACK_PROFILE_IDS.has(profile.id) && !verifiedMethod && !learned.portalPlatform) submissionMethod = "Unknown — verify on the AHJ site";
     // The statewide label only for a hand-written profile whose portal URL IS the statewide host
     // (permitChannelLabel); words never earn it — any other Accela / e-permitting platform is named
     // neutrally (a learned "Accela" in Florida, or Albany's own tenant, is that AHJ's own portal).
@@ -918,6 +935,10 @@ export function describePermitType(
     else if (/\be-?permitting\b/.test(blob)) submissionMethod = "Online e-permitting portal";
     else if (profile.requiresPortalEntryOnly) submissionMethod = "Online portal";
     else submissionMethod = "Unknown — verify on the AHJ site";
+  }
+  const lead = String(learned.lead ?? "").trim();
+  if (isUnknownFilingMethod(submissionMethod) && lead && !isUnknownFilingMethod(lead)) {
+    submissionMethod = `${submissionMethod} (the form search suggested "${lead.slice(0, 80)}" — uncited, not confirmed)`;
   }
 
   const { core, pre } = permitStructureParts(answer);
@@ -949,9 +970,10 @@ export function buildSubmittalEmailDraft(
   opts: { companyName?: string; toEmail?: string; learnedMethod?: string; learnedPlatform?: string } = {},
 ): SubmittalEmailDraft {
   const profile = findApplicationProfile(project);
-  const isEmail = isEmailSubmittalProfile(profile, opts.learnedMethod, opts.learnedPlatform);
+  const cited = citedFilingMethodFor(project);
+  const isEmail = isEmailSubmittalProfile(profile, opts.learnedMethod, opts.learnedPlatform) || cited?.kind === "email";
   const answer = permitStructureAnswer(project);
-  const permitType = describePermitType(profile, { submissionMethod: opts.learnedMethod, portalPlatform: opts.learnedPlatform, answer });
+  const permitType = describePermitType(profile, { submissionMethod: opts.learnedMethod, portalPlatform: opts.learnedPlatform, answer, cited });
   const company = (opts.companyName || "").trim() || "Our company";
   const customer = (project.homeownerName || "Customer").trim();
   const addr = [project.projectAddress, [project.city, project.state, project.zip].filter(Boolean).join(", ")].filter(Boolean).join(", ");
@@ -1031,7 +1053,19 @@ export function buildApplicationDocumentPackage(
   /** agencyStatus: each issuing-agency line's status from the inventory
    *  (requiredDocuments.agencyListStatusResolver — the packet door passes it). Without it a line
    *  names its document and claims nothing about it (agency-apps-close MF3). */
-  opts: { agencyStatus?: AgencyLineStatusOf | null } = {},
+  opts: {
+    agencyStatus?: AgencyLineStatusOf | null;
+    /** doc_type values attached to the project: a typed sealed letter / stamped plans counts as the
+     *  engineered documents being on file (stampedEngineeringInPackage, the one answer #419). */
+    uploadedDocTypes?: readonly string[];
+    /** A named person's standing confirmation of the engineer's letter (#198), read by the caller
+     *  (structuralLetter.activeStructuralLetterConfirmation). Absent = none. */
+    structuralConfirmation?: { confirmedBy: string; confirmedAt: string } | null;
+    /** The caller TRIED to read the two inputs above and the read failed. The engineered-documents
+     *  line then says UNREAD: a failed read is not an absence, so it never says "NOT detected in the
+     *  uploaded files" (Helm's review of #419). */
+    documentsUnread?: boolean;
+  } = {},
 ): ApplicationDocumentPackage {
   const matched = findApplicationProfile(project);
   // SAY IT ON THE PACKET WHEN THE JURISDICTION KNOWLEDGE WAS NEVER READ.
@@ -1093,10 +1127,10 @@ export function buildApplicationDocumentPackage(
   // prescriptive application or a "choose one of two" sheet the AHJ never published.
   if (!oregonSplit) {
     docs.push(buildStructuralWorksheet(project, profile, permitPath));
-    if (permitPath.path === "engineered" && permitPath.needsEngineeredDocs) docs.push(buildEngineeredDocCollection(project, permitPath));
+    if (permitPath.path === "engineered" && permitPath.needsEngineeredDocs) docs.push(buildEngineeredDocCollection(project, permitPath, opts.uploadedDocTypes ?? [], opts.structuralConfirmation ?? null, opts.documentsUnread === true));
   } else if (permitPath.path === "engineered") {
     docs.push(buildStructuralWorksheet(project, profile, permitPath));
-    docs.push(buildEngineeredDocCollection(project, permitPath));
+    docs.push(buildEngineeredDocCollection(project, permitPath, opts.uploadedDocTypes ?? [], opts.structuralConfirmation ?? null, opts.documentsUnread === true));
   } else if (permitPath.path === "prescriptive") {
     docs.push(buildPrescriptiveApplication(project, profile, permitPath));
   } else {
@@ -1123,7 +1157,7 @@ export function buildApplicationDocumentPackage(
     docs,
     missingFields,
     html: packageHtml(project, profile, docs, missingFields, client),
-    permitType: `${describePermitType(profile, { answer }).callout}${oregonSplit ? ` ${permitPathCallout(permitPath)}` : ""}`,
+    permitType: `${describePermitType(profile, { answer, cited: citedFilingMethodFor(project) }).callout}${oregonSplit ? ` ${permitPathCallout(permitPath)}` : ""}`,
     // THE RESOLVED PATH, STRUCTURALLY — not only folded into permitType's prose.
     // The prescriptive and structural applications are mutually exclusive, so this one
     // decision picks which application the AHJ receives; until now it was only legible
@@ -1513,7 +1547,7 @@ ${evaluatePrescriptiveCriteria(project).map((c) => `- ${c.label}: ${c.answer}${c
   : `Prescriptive code screen — NOT ESTABLISHED FOR THIS JURISDICTION:
 - The itemized screen this tool carries is Oregon's (ORSC / BCD 440-5952). ${project.ahj || project.state || "This jurisdiction"} has its own rules, and printing Oregon's numbers here would state them as this AHJ's requirement.
 - Confirm ${project.ahj || "the AHJ"}'s prescriptive criteria against its own published checklist before filing, or record them on the jurisdiction's code profile so this screen fills in automatically next time.`}
-- Firefighter access/pathways shown: ${/pathway|fire|access/i.test(`${payload(project, "sitePlanNotesText")} ${payload(project, "splitPagesText")}`) ? "Yes" : "[verify]"}
+- Firefighter access/pathways shown: ${/pathway|fire|access/i.test(`${payload(project, "sitePlanNotesText")} ${payload(project, "splitPagesText")}`) || planTextShowsFirePathway(payload(project, "planSetExtractedText")) ? "Yes" : "[verify]"}
 - Attachment/racking details included: ${attachmentDetailAnswer(project)}
 
 If ANY item above is No, the project is NON-prescriptive — switch to the structural
@@ -1526,11 +1560,24 @@ application, attach PE-stamped plans + a structural letter, and expect plan revi
 // MUST carry a PE-stamped plan set + structural engineering letter/calcs. The autopilot
 // does not produce a wet stamp — these come from the installer/engineer. We check whether
 // they already appear in the parsed evidence and flag what still needs to be collected.
-function buildEngineeredDocCollection(project: ProjectRecord, permitPath: PermitPathResolution): GeneratedApplicationDocument {
-  const haveStamp = hasStampedStructuralEvidence(project);
-  const status = haveStamp
-    ? "DETECTED in the uploaded plan set/evidence — confirm the stamp is current and on the structural sheets."
-    : "NOT detected in the uploaded files — REQUEST the stamped plans + structural letter from the installer/engineer of record before submitting.";
+function buildEngineeredDocCollection(project: ProjectRecord, permitPath: PermitPathResolution, uploadedDocTypes: readonly string[] = [], confirmation: { confirmedBy: string; confirmedAt: string } | null = null, documentsUnread = false): GeneratedApplicationDocument {
+  // ONE ANSWER (#419): a typed sealed file on the project is "attached", never "NOT detected in the
+  // uploaded files"; the parser's reading of the plan set is a reading a person confirms.
+  // A FAILED READ IS NOT AN ABSENCE: when the project's documents could not be read, no tier can be
+  // answered (a typed letter or a confirmation may well be on file), so the line says UNREAD before
+  // any tier, the plan-set reading included. The caller logs the error; it is not printed here.
+  const stamped = documentsUnread ? null : stampedEngineeringInPackage(project, { uploadedDocTypes, confirmation });
+  // Ticked only when a file or a person stands behind it; the plan-set reading is a reading.
+  const haveStamp = stamped?.onFile === true;
+  const status = !stamped
+    ? "UNREAD — the project's documents could not be read, so this packet cannot say whether the stamped plans + structural letter are attached. Reopen the packet once the documents read, before requesting them or submitting."
+    : stamped.tier === "document"
+    ? `ATTACHED (${String(stamped.docType ?? "").replace(/_/g, " ")}) — confirm the stamp is current and on the structural sheets.`
+    : stamped.tier === "confirmed"
+      ? `CONFIRMED by ${confirmation!.confirmedBy} ${confirmation!.confirmedAt.slice(0, 10)} (the engineer's letter in the plan set) — verify the seal is current and on the structural sheets.`
+      : stamped.tier === "plan-set"
+        ? "READ in the plan set, not yet confirmed — open the structural pages and confirm the engineer's letter (Confirm structural letter), or attach it as its own document."
+        : "NOT detected in the uploaded files — REQUEST the stamped plans + structural letter from the installer/engineer of record before submitting.";
   const items = permitPath.requiredEngineeredDocs.map((d) => `- [${haveStamp ? "x" : " "}] ${d}`).join("\n");
   return doc(
     "engineered-docs",

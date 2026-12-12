@@ -18,6 +18,7 @@ import type { AppDb } from "./db";
 import type {
   LastUnreadableCheck,
   PermitCheckOutcome,
+  PermitSubmissionChannel,
   ProjectRecord,
   StageDetail,
   StagedReviewView,
@@ -35,7 +36,8 @@ import { detectPlatform } from "./publicPermitStatus";
 import { NEM_APPROVAL_OUTCOME, isNemApprovalOutcome, trackKind } from "./permitMonitor";
 import { HttpError } from "./httpError";
 import { isInformationalPageUrl, isUtilityPlatformUrl, portalHostOf, recipeDisciplineForTrack, trackSafeUrl } from "./portalChannel";
-import { classifyChannelWords, normalizeAhjName, permitAnswerForTrackFrom, permitChannelLabel, permitProcessFor, projectForTrack, trackIssuer } from "./permitProcess";
+import { ahjNameCore, classifyChannelWords, normalizeAhjName, permitAnswerForTrackFrom, permitChannelLabel, permitProcessFor, projectForTrack, trackIssuer } from "./permitProcess";
+import { agencyNameKey, JURISDICTION_TYPE_WORDS, sameAgencyName } from "./agencyName";
 import { statewideDecisionFor, statewideUrlRefusal } from "./statewideEvidence";
 import { getUtilityFilingLookup, nemFiledWithPermit, utilityFeesAndReviewSentence, utilityTrackPresentation, type NemFiledWithPermit } from "./utilityFilingLookup";
 import { shippedRecordFor } from "./utilityRequirements";
@@ -108,6 +110,10 @@ export interface SubmittalTrackView extends SubmittalTrack {
   structureBasis?: string;
   /** Permit tracks: steps at another office BEFORE this filing (fire review, zoning), each cited. */
   prerequisites?: PermitPrerequisiteStep[];
+  /** Permit tracks: how the issuing agency wants the files (file names, format, upload window,
+   *  authorization form…), each its own page's sentence, cited (city how-to pages, 2026-12-07).
+   *  Display only: never a door, never a blocker. */
+  filingRules?: Array<{ kind: string; rule: string; sourceUrl: string; official: boolean }>;
   /** How the channel is known: "cited" (per-job lookup), "verified", "profile", "researched", "unknown". */
   channelBasis?: string;
   /** The page and its verbatim words a NOT-YET-VERIFIED channel came from (Helm nit on the filing-
@@ -116,6 +122,10 @@ export interface SubmittalTrackView extends SubmittalTrack {
   channelCitation?: { sourceUrl: string; quote: string; fetchedAt?: string };
   /** Battery jobs only (#246): the fire review / separate ESS permit as the records on file say it. */
   essStep?: EssPermitStep;
+  /** Permit tracks: how the authority takes submissions, step by step, as its own pages say it (the
+   *  per-AHJ lookup's `submission`, submissionChannel.ts). Display only — found from the source,
+   *  never person-verified, never a door: it decides no channel, kind or URL. */
+  submission?: PermitSubmissionChannel;
   /** The track's newest staging run stopped on a fee (#576): what to pay, where, with whose card,
    *  and the way back to the application. Absent unless the track waits on payment. */
   payment?: TrackPaymentView;
@@ -267,25 +277,77 @@ function kbAhjRow(db: AppDb | null, project: ProjectRecord): Row | null {
   }
 }
 
-/** A PERSON'S VERIFIED PORTAL for this AHJ (same state, the AHJ's exact normalized name, ANY utility
- *  column — the verified Corvallis row is keyed "or|city of corvallis|pacificorp", and a utility filter
- *  hid it from the card while the stage's own KB read found it), when it fits this track and is not
- *  an information page. "" otherwise. */
+/** IS A VERIFIED ROW SAVED UNDER `rowAhj` THE JOB'S AGENCY `jobAhj` BY ANOTHER SPELLING (#646)?
+ *  A person verified the door under "Portland"; the job's AHJ reads "City of Portland". The KB's
+ *  one agency-name predicate (agencyName.sameAgencyName) says so, held to three further bounds,
+ *  because this answer is the final-submit gate's door (personVerifiedFilingDoor):
+ *   - the distinctive core is the same (permitProcess.ahjNameCore): agencyNameKey drops trailing
+ *     department words, so "Liberty Center" keys as "liberty" — a different place from Liberty;
+ *   - a county / township / parish never bridges by dropping its type word: a bare "Marion" is
+ *     not Marion County, nor the reverse. Only the keys being EQUAL ("County of Marin" / "Marin
+ *     County") match such a name; a bare name bridges only to a municipal one (city / town /
+ *     village / borough);
+ *   - two names that BOTH carry a government-type word carry the SAME one. sameAgencyName lets
+ *     city / town / village / borough stand for each other (a spelling slip in a cited source), but
+ *     in New York, Vermont, Wisconsin and others the Town of X and the Village (or City) of X are
+ *     two governments with two doors. Only a bare name bridges to its own typed form ("Portland" ->
+ *     "City of Portland"); "City of X" never bridges to "Town of X";
+ *   - the state is the caller's (verifiedAhjPortalUrl): both states present and equal. */
+function verifiedRowNamesJobAgency(rowAhj: string, jobAhj: string): boolean {
+  if (!sameAgencyName(rowAhj, jobAhj)) return false;
+  const coreA = ahjNameCore(rowAhj);
+  if (!coreA || coreA !== ahjNameCore(jobAhj)) return false;
+  const ka = agencyNameKey(rowAhj);
+  const kb = agencyNameKey(jobAhj);
+  const nonMunicipal = (k: string) => /\b(?:county|township|parish)$/.test(k);
+  if ((nonMunicipal(ka) || nonMunicipal(kb)) && ka !== kb) return false;
+  const typeWord = (k: string): string => new RegExp(`\\b(${JURISDICTION_TYPE_WORDS})$`).exec(k)?.[1] ?? "";
+  const ta = typeWord(ka);
+  const tb = typeWord(kb);
+  if (ta && tb && ta !== tb) return false;
+  return true;
+}
+
+/** A PERSON'S VERIFIED PORTAL for this AHJ (same state, the AHJ's name, ANY utility column — the
+ *  verified Corvallis row is keyed "or|city of corvallis|pacificorp", and a utility filter hid it
+ *  from the card while the stage's own KB read found it), when it fits this track and is not an
+ *  information page. "" otherwise.
+ *  THE NAME, TWO WAYS, IN ORDER (#646 — a door verified under "Portland" counted for no job at
+ *  "City of Portland"): the AHJ's exact normalized name first, exactly as before (a blank-state row
+ *  still answers that); only when no exact row gives a usable door, a row naming the same agency by
+ *  another spelling (verifiedRowNamesJobAgency) — and that wider match is held to the job's state
+ *  strictly (a row and a job that both carry it, equal: a blank-state row and a stateless job never
+ *  bridge; Portland, ME is never an Oregon job's door), and to one door: wider rows that name
+ *  different URLs answer nothing (a person settles it). Only rows a person verified are read, so no seeded,
+ *  researched or learned row gains authority from the wider match. Every candidate still passes the
+ *  track's host predicate (trackSafeUrl, hard rule 5) and the information-page test. */
 function verifiedAhjPortalUrl(db: AppDb | null, project: ProjectRecord, track: SubmittalTrackType): string {
   if (!db || !(project.ahj || "").trim()) return "";
   try {
     const key = normalizeAhjName(project.ahj);
+    const jobState = (project.state || "").trim().toUpperCase();
     const rows = db.query<Row>(
-      `SELECT ahj, portal_url, portal_name FROM permit_utility_knowledge
+      `SELECT ahj, state, portal_url, portal_name FROM permit_utility_knowledge
         WHERE ahj IS NOT NULL AND ahj != '' AND verified_at IS NOT NULL AND verified_at != ''
           AND (state = '' OR UPPER(state) = UPPER(?)) ORDER BY updated_at DESC`,
       [project.state || ""],
-    ).filter((r) => normalizeAhjName(s(r.ahj)) === key);
-    for (const r of rows) {
+    );
+    const usable = (r: Row): string => {
       for (const u of [s(r.portal_url).trim(), s(r.portal_name).trim()]) {
         if (/^https?:\/\/\S+$/i.test(u) && trackSafeUrl(track, u) && !isInformationalPageUrl(u)) return u;
       }
+      return "";
+    };
+    for (const r of rows.filter((r) => normalizeAhjName(s(r.ahj)) === key)) {
+      const u = usable(r);
+      if (u) return u;
     }
+    if (!jobState) return "";
+    const wider = rows
+      .filter((r) => s(r.state).trim().toUpperCase() === jobState && normalizeAhjName(s(r.ahj)) !== key && verifiedRowNamesJobAgency(s(r.ahj), project.ahj))
+      .map(usable)
+      .filter(Boolean);
+    if (wider.length && new Set(wider).size === 1) return wider[0];
   } catch { /* table missing on an old schema */ }
   return "";
 }
@@ -653,7 +715,10 @@ export function trackFeeDue(db: AppDb, projectId: string, track: SubmittalTrackT
  * A FILING ON RECORD FOR THIS TRACK — the duplicate guard's three readings (A3), moved here from
  * prepareSubmission so the route, the job and the card ask one question: a person captured it
  * (submissions 'submitted'), automation clicked the final submit whatever the run row ended up
- * saying (a 'submitted_unconfirmed' submission, a run whose result reports the click), or a
+ * saying (a 'submitted_unconfirmed' submission, a run whose result reports the click), a person's
+ * submit the run SAW from its driven review window (#378's "filed" verdict: the review step reports
+ * humanSubmittedInReviewWindow / humanClick.verdict "filed" while the run itself ends
+ * awaiting_human_submit, its number saved only when read confidently — #682 review), or a
  * portal.auto_submitted audit row for the track. By track family (trackPermitTypes). A read.
  */
 export function trackFilingOnRecord(db: AppDb, projectId: string, track: SubmittalTrackType | string): Record<string, unknown> | null {
@@ -678,6 +743,13 @@ export function trackFilingOnRecord(db: AppDb, projectId: string, track: Submitt
       ORDER BY started_at DESC LIMIT 1`,
     [projectId, ...family],
   ) ?? db.get<Row>(
+    // A PERSON'S SUBMIT THE RUN SAW (#378 "filed"): read off the run's own report, in any step's data or
+    // at the top. Unparseable JSON reads as no report here (json_valid), never as a read error.
+    `SELECT '' AS permit_number, '' AS application_number, started_at AS submitted_at, '${HUMAN_REVIEW_WINDOW_VIA}' AS via FROM portal_runs
+      WHERE project_id = ? AND permit_type IN (${ph}) AND ${HUMAN_REVIEW_WINDOW_FILED_SQL}
+      ORDER BY started_at DESC LIMIT 1`,
+    [projectId, ...family],
+  ) ?? db.get<Row>(
     `SELECT '' AS permit_number, '' AS application_number, created_at AS submitted_at, 'automation_click' AS via FROM audit_logs
       WHERE project_id = ? AND action = 'portal.auto_submitted'
         AND COALESCE(json_extract(details, '$.track'), 'permit') IN (${ph})
@@ -686,12 +758,23 @@ export function trackFilingOnRecord(db: AppDb, projectId: string, track: Submitt
   );
 }
 
+/** The via of a person's submit the run saw from its driven review window (#378 "filed", #682 review). */
+export const HUMAN_REVIEW_WINDOW_VIA = "person_in_review_window";
+/** A portal_runs row whose own report says a person's submit from the review window FILED (#378): in any
+ *  step's data or at the top. Unparseable JSON reads as no report (json_valid), never as a read error. */
+const HUMAN_REVIEW_WINDOW_FILED_SQL = `(json_valid(result_json)
+        AND (json_extract(result_json, '$.humanSubmittedInReviewWindow') = 1
+          OR json_extract(result_json, '$.humanClick.verdict') = 'filed'
+          OR EXISTS (SELECT 1 FROM json_each(result_json, '$.steps') st
+                      WHERE json_extract(st.value, '$.data.humanSubmittedInReviewWindow') = 1
+                         OR json_extract(st.value, '$.data.humanClick.verdict') = 'filed')))`;
+
 /** #436 ruling 5 — the filing on record that refuses a Stage of the track, by name. */
 export interface TrackSubmittedEvidence {
   track: SubmittalTrackType;
   /** How the filing is on record (trackFilingOnRecord): a person captured it ('submitted'), or
    *  automation clicked the final submit ('submitted_unconfirmed' / 'automation_click'). */
-  via: "submitted" | "submitted_unconfirmed" | "automation_click" | "awaiting_second_stage";
+  via: "submitted" | "submitted_unconfirmed" | "automation_click" | "awaiting_second_stage" | typeof HUMAN_REVIEW_WINDOW_VIA;
   /** The filing's number ("" when automation clicked and nothing was captured). */
   number: string;
   at: string | null;
@@ -725,7 +808,7 @@ export function trackSubmittedAndTracked(db: AppDb, projectId: string, track: Su
   const { own, pool, poolDemand } = trackTargets(db, projectId, track, Array.from(new Set([...required, track])));
   return {
     track,
-    via: via === "submitted" || via === "submitted_unconfirmed" || via === AWAITING_SECOND_STAGE ? via : "automation_click",
+    via: via === "submitted" || via === "submitted_unconfirmed" || via === AWAITING_SECOND_STAGE || via === HUMAN_REVIEW_WINDOW_VIA ? via : "automation_click",
     number: s(filed.permit_number) || s(filed.application_number),
     at: s(filed.submitted_at) || null,
     tracked: Boolean(own) || (poolDemand <= 1 && pool.length > 0),
@@ -742,12 +825,86 @@ export function trackSubmittedSentence(e: TrackSubmittedEvidence): string {
   }
   const when = e.at ? ` on ${e.at.slice(0, 10)}` : "";
   const num = e.number
-    || (e.via !== "submitted"
+    || (e.via === HUMAN_REVIEW_WINDOW_VIA
+      ? "(no number captured — a person submitted from the review window while the run was finishing; verify on the portal and enter its number with the capture form)"
+      : e.via !== "submitted"
       ? "(no number captured — automation clicked the final submit and the portal did not confirm it; verify on the portal)"
       : "(no number captured)");
   return `The ${e.track} track is already filed as ${num}${when}. `
     + "Staging it again would open a duplicate application with the jurisdiction. "
     + "Withdraw the existing filing first if it needs to be replaced.";
+}
+
+/**
+ * #682 (owner ruling 2026-12-07: "We should only have this issue if it's submitted so it doesn't do it
+ * again"; "drafts don't matter") — IS A TRACK OF THIS SIDE FILED ON ITS PORTAL? The ONE track answer
+ * the information-page passes ask before a run of this project goes through a verified page (backend
+ * infoPages.infoPageFiledOnPortalReasons: the learn's hand-out, the automatic pass of a learn AND of a
+ * replay, and the admission). Each sentence is one filing on record; empty = nothing filed. An earlier
+ * UNFINISHED run (a stopped learn, a passed information page, an open or staged draft, a paused or
+ * interrupted stage) is never a reason here.
+ *
+ *   - a filing on record for a track of this side (trackSubmittedAndTracked, the Stage door's own
+ *     predicate: a person's recorded submit, automation's final-submit click, a two-stage filing's
+ *     application, a fee stop after the approved click). Side "utility" = the NEM track; side "ahj" =
+ *     every other track, plus every permit type this project's submissions or runs carry that no
+ *     track names (an unknown tag still counts: a filing is never missed because its tag is new);
+ *   - HELD: an application of this side waiting on payment (a submission or a run at
+ *     awaiting_payment; the Stage door refuses it too, it sits on the portal at its pay step).
+ *     #410's person-set "do not stage again" hold is not on main; when it lands, its
+ *     trackStagingRefusal belongs here, in this one place.
+ * A read error THROWS (the caller refuses: an unknown never reassures). A read: writes nothing.
+ */
+export function sideFiledOnPortal(db: AppDb, projectId: string, side: "ahj" | "utility"): string[] {
+  const out = new Set<string>();
+  const nem = side === "utility";
+  const onSide = (permitType: unknown): boolean => (s(permitType) === "nem") === nem;
+  const tracks = new Set<string>(SUBMITTAL_TRACK_TYPES.filter((t) => (t === "nem") === nem));
+  const known = new Set(Array.from(tracks).flatMap((t) => trackPermitTypes(t as SubmittalTrackType)));
+  for (const r of db.query<Row>(
+    "SELECT permit_type FROM submissions WHERE project_id = ? UNION SELECT permit_type FROM portal_runs WHERE project_id = ?",
+    [projectId, projectId])) {
+    if (s(r.permit_type) && onSide(r.permit_type) && !known.has(s(r.permit_type))) tracks.add(s(r.permit_type));
+  }
+  for (const t of tracks) {
+    const e = trackSubmittedAndTracked(db, projectId, t as SubmittalTrackType);
+    if (e) out.add(trackSubmittedSentence(e));
+  }
+  for (const r of db.query<Row>(
+    "SELECT permit_type FROM submissions WHERE project_id = ? AND status = 'awaiting_payment' UNION ALL SELECT permit_type FROM portal_runs WHERE project_id = ? AND status = 'awaiting_payment'",
+    [projectId, projectId])) {
+    if (onSide(r.permit_type)) { out.add(`The ${s(r.permit_type) || "permit"} track's application is waiting on payment on the portal; it is never staged again.`); break; }
+  }
+  // HELD: AN APPROVED RUN THAT WAS INTERRUPTED (#682 review). The submit gate cleared this run to click
+  // the final submit (portal.auto_submit_allowed names its runId) and its process died before an
+  // outcome was written ('interrupted'): it may have filed, and nothing above can tell. Unknown is never
+  // free. ('running' is not read here: a live run is the admission's in-flight refusal, and the
+  // staging self-seed learn runs under its own approved row.)
+  for (const r of db.query<Row>(
+    `SELECT r.permit_type FROM portal_runs r
+      WHERE r.project_id = ? AND r.status = 'interrupted'
+        AND EXISTS (SELECT 1 FROM audit_logs a WHERE a.project_id = r.project_id AND a.action = 'portal.auto_submit_allowed'
+                     AND json_valid(a.details) AND json_extract(a.details, '$.runId') = r.id)`,
+    [projectId])) {
+    if (onSide(r.permit_type)) { out.add(`A run of the ${s(r.permit_type) || "permit"} track cleared to click the final submit was interrupted before its outcome was recorded; it may have filed. Check the portal before another run passes this portal's pages.`); break; }
+  }
+  // AN UNTAGGED ROW (permit_type NULL or blank — a legacy row) is on the permit side; trackFilingOnRecord's
+  // IN (...) never matches NULL, so its filing readings are asked here, the same ones.
+  if (!nem) {
+    const untagged = db.get<Row>(
+      `SELECT 1 AS hit FROM submissions WHERE project_id = ? AND COALESCE(permit_type, '') = ''
+          AND (status IN ('submitted', 'submitted_unconfirmed', 'awaiting_second_stage') OR (status = 'awaiting_payment' AND submitted_at IS NOT NULL))
+       UNION ALL
+       SELECT 1 AS hit FROM portal_runs WHERE project_id = ? AND COALESCE(permit_type, '') = ''
+          AND (status IN ('submitted', 'submitted_unconfirmed')
+            OR json_extract(result_json, '$.finalSubmitClicked') = 1
+            OR json_extract(result_json, '$.finalSubmitClickedByAutomation') = 1
+            OR ${HUMAN_REVIEW_WINDOW_FILED_SQL})
+       LIMIT 1`,
+      [projectId, projectId]);
+    if (untagged) out.add("An untagged filing of this project is on record on the permit side; it is never staged again.");
+  }
+  return Array.from(out);
 }
 
 /** Does this track have a TRACKED filing — its own tagged target, or pool targets it draws on?
@@ -1009,9 +1166,12 @@ function categoryFor(type: SubmittalTrackType): "utility" | "permit" {
   return type === "nem" ? "utility" : "permit";
 }
 
-// Status wording differs by category — a utility NEM filing is "approved (PTO)",
+// Status wording differs by category — a utility NEM filing is "interconnection approved",
 // an AHJ permit is "issued". Keeps the operator's mental model correct.
-function statusLabelFor(status: SubmittalTrackStatus, category: "utility" | "permit"): string {
+// A done NEM track means the utility APPROVED the interconnection (permitMonitor.NEM_APPROVAL_OUTCOME,
+// nem_approved). Permission to operate is a later, separate fact a person records as a closeout
+// milestone (#497, pto_granted), so the track never says "PTO granted" (process review 2026-12-01).
+export function statusLabelFor(status: SubmittalTrackStatus, category: "utility" | "permit"): string {
   if (category === "utility") {
     const utilityLabels: Record<SubmittalTrackStatus, string> = {
       not_started: "Not started",
@@ -1020,7 +1180,7 @@ function statusLabelFor(status: SubmittalTrackStatus, category: "utility" | "per
       in_review: "Under utility review",
       correction: "Utility correction requested",
       ready_for_issue: "Approved — fee due",
-      issued: "Approved — PTO granted",
+      issued: "Interconnection approved",
     };
     return utilityLabels[status];
   }
@@ -1296,6 +1456,20 @@ export function getSubmittalTracks(db: AppDb, project: ProjectRecord): Submittal
       })(),
       channelKind: channelKindOf(resolved),
       ...(category === "permit" ? { structureBasis: answer.basis, prerequisites } : {}),
+      ...((): { submission?: PermitSubmissionChannel } => {
+        const s = category === "permit" ? permitProcessFor(issuerProject)?.submission : undefined;
+        return s && (s.kind || s.unread?.length) ? { submission: s } : {};
+      })(),
+      // How THIS track's issuing agency wants the files (its own lookup row: a county issuing the
+      // electrical permit has its own rules).
+      ...(() => {
+        if (category !== "permit") return {};
+        const rules = (permitProcessFor(issuerProject)?.filingRules ?? [])
+          .filter((r) => r && typeof r.value === "string" && r.value.trim() && /^https?:\/\//i.test(String(r.sourceUrl || "")))
+          .slice(0, 12)
+          .map((r) => ({ kind: String(r.kind), rule: String(r.value).trim().slice(0, 300), sourceUrl: String(r.sourceUrl), official: (r as { tier?: string }).tier === "official" }));
+        return rules.length ? { filingRules: rules } : {};
+      })(),
       // On the card the prerequisites ride (the building-side filing, or the one permit).
       ...(essStep && category === "permit" && type !== "electrical" && type !== "mpu" ? { essStep } : {}),
       status,

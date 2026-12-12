@@ -44,6 +44,7 @@ delete process.env.ANTHROPIC_API_KEY;
 const { openDatabase } = await import("../src/db");
 const { createClient } = await import("../src/clients");
 const { createProject } = await import("../src/repository");
+const repo = await import("../src/repository");
 const { saveProjectDocument, deleteProjectDocument } = await import("../src/projectDocuments");
 const { processStageStep } = await import("../src/autoStageSteps");
 const { PDFDocument, StandardFonts } = await import("pdf-lib");
@@ -150,8 +151,10 @@ const billRows = db.query<{ rule_id: string; qc_status: string }>(
 // Conservative until the operator rules (converge 2026-09-28): the document-triggered re-judge
 // refreshes the rows (the account row is a FAIL now — a bill IS on file) but the only NEW fails are
 // the account / meter number, so the project stays where it was.
-check("2d. THE POINT: the chain re-judged QC, the account row is refreshed to FAIL, and the project STAYS ready_to_stage",
-  billOut.ran.includes("qc") && billRows.some((r) => r.rule_id === "critical.account" && r.qc_status === "fail")
+// #510 S1: with a bill on file the missing account is a data gap — a QC WARNING and a missing to-do (the
+// NEM Stage refuses it), no longer a QC fail; the re-judge still refreshes the row.
+check("2d. THE POINT: the chain re-judged QC, the account row is refreshed (a data-gap warning), and the project STAYS ready_to_stage",
+  billOut.ran.includes("qc") && billRows.some((r) => r.rule_id === "critical.account" && r.qc_status === "warning")
     && status(q.id) === "ready_to_stage" && billOut.stoppedAt !== "qc_failed",
   `ran=${JSON.stringify(billOut.ran)} rows=${JSON.stringify(billRows)} stoppedAt=${billOut.stoppedAt} status=${status(q.id)}`);
 
@@ -165,8 +168,12 @@ db.run("UPDATE projects SET parser_json = json_set(parser_json, '$.moduleWattage
 await tick();
 saveProjectDocument(db, f.id, { filename: "module-spec.pdf", docType: "module_spec", contentType: "application/pdf", buffer: await mkPdf(["MODULE DATASHEET"]), source: "upload" });
 const fOut = await processStageStep(db, f.id);
-check("2f. MUST-EXCLUDE: a document re-judge that finds a NEW non-bill FAIL (module wattage) still demotes to qc_failed and stops",
-  fOut.ran.includes("qc") && fOut.stoppedAt === "qc_failed" && status(f.id) === "qc_failed",
+// #510 S1 (supersedes "demotes to qc_failed", deliberately): a lost module wattage is one of Keelix's
+// own data gaps — it no longer fails QC; it is a MISSING to-do every filing's form needs, so every Stage
+// refuses until it is entered. It is still real news: the re-judge sees it.
+check("2f. MUST-EXCLUDE: a document re-judge that finds a NEW missing field (module wattage) makes it a missing to-do",
+  fOut.ran.includes("qc") && (repo.reviewerGateReportFor(db, repo.getProjectDetail(db, f.id).project).todos ?? [])
+    .some((t) => t.field === "moduleWattage" && t.state === "missing" && t.neededBy === "all"),
   `ran=${JSON.stringify(fOut.ran)} stoppedAt=${fOut.stoppedAt} status=${status(f.id)}`);
 
 // saveProjectDocument fires a void text extraction; let it land before db.close().

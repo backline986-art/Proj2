@@ -12,7 +12,9 @@
   a password-protected network share would not (the watchdog does not need one).
 
   -Interactive instead runs only while the operator is logged on (a console window flashes every
-  run). Use it only if you cannot run elevated.
+  run). Use it only if you cannot run elevated. Add -Headless to stop the flash: the task then runs
+  `conhost.exe --headless node ...`, a console host with no window (Windows 10 1809 or later).
+  -Headless applies only with -Interactive (the S4U default already has no window).
 
   Before relying on it:  npx tsx scripts/ops/watchdog.ts --test-alert   (must reach your phone)
   Safe to re-run; -WhatIf prints the plan and registers nothing.
@@ -24,7 +26,8 @@
 param(
   [string]$TaskName = "SolarAutopilot-Watchdog",
   [ValidateRange(1, 60)][int]$EveryMinutes = 5,
-  [switch]$Interactive
+  [switch]$Interactive,
+  [switch]$Headless
 )
 $ErrorActionPreference = "Stop"
 # Import-Module has no -WhatIf; clear the preference so auto-loading under -WhatIf prints no "New Alias" noise.
@@ -40,8 +43,19 @@ $tsx = Join-Path $repo "node_modules\tsx\dist\cli.mjs"
 $script = Join-Path $PSScriptRoot "watchdog.ts"
 if (-not (Test-Path $tsx)) { throw "tsx not found at $tsx - run npm install in $repo first." }
 
+if ($Headless -and -not $Interactive) { throw "-Headless applies only with -Interactive: the default (S4U) task already runs with no window." }
+
 $user = Get-OpsUser
-$action = New-ScheduledTaskAction -Execute $node -Argument "`"$tsx`" `"$script`" --once" -WorkingDirectory $repo
+$nodeArgs = "`"$tsx`" `"$script`" --once"
+if ($Headless) {
+  # #558: an -Interactive task otherwise pops a console window every run. conhost --headless hosts
+  # the console without showing it; node's output still goes to data\ops\watchdog.log.
+  $conhost = Join-Path $env:SystemRoot "System32\conhost.exe"
+  if (-not (Test-Path $conhost)) { throw "conhost.exe not found at $conhost - install without -Headless." }
+  $action = New-ScheduledTaskAction -Execute $conhost -Argument "--headless `"$node`" $nodeArgs" -WorkingDirectory $repo
+} else {
+  $action = New-ScheduledTaskAction -Execute $node -Argument $nodeArgs -WorkingDirectory $repo
+}
 $repeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes $EveryMinutes)
 if ($Interactive) {
   $first = New-ScheduledTaskTrigger -AtLogOn -User $user

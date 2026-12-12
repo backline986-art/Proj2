@@ -458,6 +458,9 @@ export interface OnboardingPublicView {
   filingAuthorities?: OnboardingFilingAuthority[];
   /** The filing rows as typed (the draft). Absent once submitted. */
   filing?: Array<Record<string, string>>;
+  /** What the saved draft still has wrong, in the same "Label: why" words a save returns — so a
+   *  reopened page marks a refused answer instead of showing it as fine. Absent once submitted. */
+  problems?: string[];
 }
 
 /** What the page renders. Scoped to the token's client; carries nothing from any other client and
@@ -466,7 +469,7 @@ export function getOnboardingPublic(db: AppDb, token: string, ctx?: OnboardingCo
   const row = linkFor(db, token, "read");
   const client = getClient(db, row.client_id);
   const saved = splitFiling(parseDraft(row.draft_json));
-  const draft = normalizeOnboardingFields(saved.rest).values;
+  const { values: draft, problems: draftProblems } = normalizeOnboardingFields(saved.rest);
   const base = {
     companyName: client.companyName || client.legalBusinessName,
     expiresAt: row.expires_at,
@@ -475,7 +478,10 @@ export function getOnboardingPublic(db: AppDb, token: string, ctx?: OnboardingCo
     fields: ONBOARDING_FIELDS.map((f) => ({ key: String(f.key), label: f.label, group: f.group, type: f.type, ...(f.hint ? { hint: f.hint } : {}) })),
     licenceKinds: ONBOARDING_LICENCE_KINDS,
     fileKinds: ONBOARDING_FILE_KINDS,
-    checklist: checklistFor(db, client, row.status === "submitted" ? {} : draft),
+    // A submitted link's draft_json IS what was sent (submitOnboarding writes it), so the checklist
+    // reads those answers: the same list the page showed right after Send. Reading the client record
+    // alone listed every sent answer as "still missing" until staff accepted the proposals.
+    checklist: checklistFor(db, client, draft),
     portalRequestsLeft: Math.max(0, ONBOARDING_PORTAL_REQUESTS_PER_LINK - Number(row.portal_requests || 0)),
   };
   if (row.status === "submitted") return { status: "submitted", ...base };
@@ -493,9 +499,11 @@ export function getOnboardingPublic(db: AppDb, token: string, ctx?: OnboardingCo
     else values[k] = draft[k];
   }
   const authorities = filingAuthoritiesFor(ctx, client.id, draft.serviceArea);
+  const filing = normalizeFilingAnswers(saved.filing, authorities);
   return {
     status: "open", ...base, values, files: filesFor(db, client.id, row.id),
-    filingAuthorities: publicAuthorities(authorities), filing: normalizeFilingAnswers(saved.filing, authorities).typed,
+    filingAuthorities: publicAuthorities(authorities), filing: filing.typed,
+    problems: [...draftProblems, ...filing.problems],
   };
 }
 

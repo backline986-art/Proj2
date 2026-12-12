@@ -45,6 +45,7 @@ import { listOpenPortalWindows, type OpenPortalWindow } from "../../portal-bot/s
 import { SECURITY_CODE_EXPIRY_MINUTES, personWaitLine, personWaitWords } from "../../shared/src/personWait";
 import { projectClassHoldReason } from "./projectClassHold";
 import { billingHoldSentence, clientBillingHold } from "./invoiceCollections";
+import { pauseReasonLabel } from "../../shared/src/pauseReason";
 // STATIC, and the synchrony is load-bearing (see maybeResumeAutopilot). No load-time cycle:
 // jobQueue reaches this module only through the worker's dynamic import() in processNextJob,
 // exactly as it reaches autoStageSteps.ts, which imports enqueueJob the same way.
@@ -445,8 +446,9 @@ function autopilotStateOnce(db: AppDb, projectId: string): AutopilotState {
   if (pausedRun) {
     return {
       projectId, phase: "paused_for_human", stage: "Portal paused for human",
-      // Its OWN reason (owner process review 2026-12-01): every pause used to read as MFA/CAPTCHA.
-      message: pausedRunMessage(pausedRun),
+      // The run's OWN reason, never a blanket "MFA/CAPTCHA" (shared/src/pauseReason.ts), then its own
+      // words (owner process review 2026-12-01): every pause used to read as MFA/CAPTCHA.
+      message: `Portal run paused: ${pauseReasonLabel(pausedRun.pauseReason)}. ${pausedRunMessage(pausedRun)}`,
       blockers: [], canApprove: false, approveDisabledReason: "A portal run is paused for a person.",
       pauseReason: pausedRun.pauseReason ?? "human input required", portalRunId: pausedRun.id, updatedAt: ts,
       ...noReview, ...stageInfo,

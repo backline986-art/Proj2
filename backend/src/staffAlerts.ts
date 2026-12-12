@@ -65,7 +65,8 @@ import { renderEmail, type EmailContent, type EmailSection } from "./emailLayout
 import { projectSecretValuesById } from "./projectSecrets";
 import { redactSecretValues } from "../../shared/src/portalSafety";
 import { usd } from "./feePause";
-import { configuredStaffOrgs, staffAlertChannels, staffDigestHour, type StaffAlertChannels } from "./staffAlertConfig";
+import { configuredStaffOrgs, smtpConfiguredFor, staffAlertChannels, staffDigestHour, type StaffAlertChannels } from "./staffAlertConfig";
+import { addressIsClientSide, jobAlertAssignee, staffUserLabel } from "./jobAssignee";
 import { SECURITY_CODE_EXPIRY_MINUTES, clockTime, personWaitWords, type PersonWaitKind } from "../../shared/src/personWait";
 
 export type StaffAlertKind = "run" | "correction" | "status" | "digest" | "unmatched_email" | "unsorted_intake" | "stage_held" | "client_onboarding" | "portal_wait";
@@ -164,11 +165,14 @@ function errorCode(err: unknown): string {
   return String(e?.code || (e?.responseCode ? `SMTP_${e.responseCode}` : e?.name === "AbortError" ? "TIMEOUT" : "ERROR"));
 }
 
-async function deliverToChannels(channels: StaffAlertChannels, subject: string, body: string, html?: string): Promise<{ status: string; detail: string }> {
+/** Where one message's email goes: To, and the shared list copied when To is the assignee. */
+interface EmailRoute { to: string[]; cc: string[] }
+
+async function deliverToChannels(channels: StaffAlertChannels, route: EmailRoute, subject: string, body: string, html?: string): Promise<{ status: string; detail: string }> {
   const results: Array<{ channel: string; ok: boolean; detail: string }> = [];
-  if (channels.emails.length) {
+  if (route.to.length) {
     try {
-      await sendEmail(channels.emails.join(", "), subject, body, [], { html });
+      await sendEmail(route.to.join(", "), subject, body, [], { html, ...(route.cc.length ? { cc: route.cc.join(", ") } : {}) });
       results.push({ channel: "email", ok: true, detail: "sent" });
     } catch (err) {
       results.push({ channel: "email", ok: false, detail: errorCode(err) });
@@ -199,6 +203,9 @@ interface StaffMessage {
   body: string;
   /** The layout HTML part (email only; the webhook and the row carry `body`, the text twin). */
   html?: string;
+  /** A person's own digest (#437): email to this one staff address only, no shared list, no
+   *  webhook. Only ever set by sendStaffDigestsIfDue, from personalDigests (a checked login). */
+  personalTo?: string;
 }
 
 /**
@@ -224,18 +231,46 @@ function claim(db: AppDb, msg: StaffMessage, recipient: string, offStatus: strin
   return rowId;
 }
 
+/**
+ * THE JOB'S PERSON FIRST (#437, owner 2026-12-03: "alerts go to the person that owns them"). An
+ * alert about a job with an assignee is addressed to the assignee, with the org's shared list
+ * (STAFF_ALERT_TO) copied; a job with nobody assigned, and every alert with no job (unmatched
+ * email, unsorted intake, a client's Company setup), goes to the shared list as before.
+ * OFF STAYS OFF: the assignee is added only when this org's alerts are on and the product's SMTP is
+ * configured — a job with an assignee never turns alerts on by itself. The address is a staff
+ * login of the job's own org only (jobAlertAssignee: never a client-side address, rule 6).
+ */
+function emailRoute(db: AppDb, msg: StaffMessage, channels: StaffAlertChannels, on: boolean): EmailRoute {
+  const shared = channels.emails;
+  if (!on || !msg.projectId || !smtpConfiguredFor()) return { to: shared, cc: [] };
+  const assignee = jobAlertAssignee(db, msg.projectId, msg.orgId);
+  if (!assignee) return { to: shared, cc: [] };
+  const lower = assignee.email.toLowerCase();
+  return { to: [assignee.email], cc: shared.filter((e) => e.toLowerCase() !== lower) };
+}
+
 /** Record, then send. Never throws: a delivery problem must never reach the writer that called. */
 async function recordAndSend(db: AppDb, msg: StaffMessage): Promise<void> {
   try {
-    const channels = staffAlertChannels(msg.orgId);
-    const recipient = [...channels.emails, ...(channels.webhooks.length ? ["webhook"] : [])].join(", ");
-    const on = channels.emails.length > 0 || channels.webhooks.length > 0;
+    const orgChannels = staffAlertChannels(msg.orgId);
+    const on = orgChannels.emails.length > 0 || orgChannels.webhooks.length > 0;
+    // A person's digest rides on email alone, to that person: the org's shared list and webhook get
+    // the lead digest instead. Still only while this org's alerts are on (OFF STAYS OFF).
+    const channels: StaffAlertChannels = msg.personalTo ? { ...orgChannels, emails: [], webhooks: [] } : orgChannels;
+    const route: EmailRoute = msg.personalTo
+      ? { to: on && smtpConfiguredFor() ? [msg.personalTo] : [], cc: [] }
+      : emailRoute(db, msg, channels, on);
+    const recipient = [
+      ...(route.cc.length ? [`${route.to.join(", ")} (cc ${route.cc.join(", ")})`] : route.to),
+      ...(channels.webhooks.length ? ["webhook"] : []),
+    ].join(", ");
     // OFF IS RECORDED TOO, once per transition: the table then answers "what would the team have
     // been told" for the weeks before somebody configured it, and turning alerts on later does not
     // replay a backlog of stale transitions.
-    const rowId = claim(db, msg, recipient, on ? null : "off");
-    if (!rowId || !on) return;
-    const { status, detail } = await deliverToChannels(channels, msg.subject, msg.body, msg.html);
+    const live = on && (route.to.length > 0 || channels.webhooks.length > 0);
+    const rowId = claim(db, msg, recipient, live ? null : "off");
+    if (!rowId || !live) return;
+    const { status, detail } = await deliverToChannels(channels, route, msg.subject, msg.body, msg.html);
     db.run(
       "UPDATE staff_notifications SET delivery_status = ?, delivery_detail = ?, sent_at = ? WHERE id = ?",
       [status, detail, status === "failed" ? null : new Date().toISOString(), rowId],
@@ -701,9 +736,9 @@ export function localDateKey(now: Date): string {
  * loadNextStepFacts + decideNextStep per row — the same rule table the dashboard shows), scoped
  * by org at the query, so another org's job cannot appear.
  */
-export async function buildStaffDigest(db: AppDb, orgId: string, now: Date = new Date()): Promise<StaffEmail & { count: number }> {
+export async function buildStaffDigest(db: AppDb, orgId: string, now: Date = new Date()): Promise<StaffEmail & { count: number; items: StaffDigestItem[] }> {
   // Dynamic: repository imports this module (the jobQueue/repository circular-import guard).
-  const { getProjectList } = await import("./repository");
+  const { getProjectList, unmatchedWaitingCount } = await import("./repository");
   const items: StaffDigestItem[] = [];
   for (let offset = 0; ; offset += 500) {
     const page = getProjectList(db, { orgId, includeArchived: false, limit: 500, offset, sort: "created_desc" });
@@ -711,40 +746,92 @@ export async function buildStaffDigest(db: AppDb, orgId: string, now: Date = new
       const step = p.nextStep;
       if (!step || step.who !== "me" || step.urgency === "done") continue;
       const secrets = projectSecretValuesById(db, p.id);
+      const holder = p.assignedUserId ? String(p.assignedUserId) : "";
       items.push({
         id: p.id,
         address: formatProjectAddress(p) || p.id,
         urgency: step.urgency,
         headline: secrets ? scrubStaffText(step.headline, secrets) : "",
+        ...(holder ? { assigneeUserId: holder, assignee: staffUserLabel(db, holder) || "a team member" } : {}),
       });
     }
     if (page.projects.length < 500) break;
   }
-  return { ...staffDigestEmail(items, now), count: items.length };
+  // #474: mail that matched no job, waiting on a person — this org's own count only (rule 6).
+  return { ...staffDigestEmail(items, now, { unmatchedMail: unmatchedWaitingCount(db, orgId) }), count: items.length, items };
 }
 
-/** One job on the digest: its address, urgency and the next step's headline (already scrubbed). */
-export interface StaffDigestItem { id: string; address: string; urgency: string; headline: string }
+/** One job on the digest: its address, urgency and the next step's headline (already scrubbed),
+ *  and who holds it (#437) — the holder's display name, never an address. */
+export interface StaffDigestItem { id: string; address: string; urgency: string; headline: string; assignee?: string; assigneeUserId?: string }
+
+/** A person's own digest (#437): the address it goes to and the message. */
+export interface PersonalDigest { userId: string; email: string; count: number; subject: string; body: string; html: string }
+
+/**
+ * "YOUR JOBS" (#437, owner 2026-12-03: "alerts go to the person that owns them"): from the lead
+ * digest's items, one digest per person who holds at least one of them, listing ONLY that person's
+ * jobs. Addressed to the holder's login only when jobAlertAssignee accepts it for every one of those
+ * jobs (an active staff login of this org, one plain address, not the job's client-side address)
+ * AND the address is no client-side address anywhere in the org (addressIsClientSide). A person
+ * who fails either check gets no personal digest; their jobs are still on the lead digest.
+ */
+export function personalDigests(db: AppDb, orgId: string, items: StaffDigestItem[], now: Date): PersonalDigest[] {
+  const byUser = new Map<string, { email: string; items: StaffDigestItem[]; ok: boolean }>();
+  for (const it of items) {
+    if (!it.assigneeUserId) continue;
+    const who = jobAlertAssignee(db, it.id, orgId);
+    const entry = byUser.get(it.assigneeUserId) ?? { email: who?.email ?? "", items: [], ok: true };
+    if (!who || who.userId !== it.assigneeUserId || (entry.email && entry.email !== who.email)) entry.ok = false;
+    entry.items.push(it);
+    byUser.set(it.assigneeUserId, entry);
+  }
+  const out: PersonalDigest[] = [];
+  for (const [userId, e] of byUser) {
+    if (!e.ok || !e.email || addressIsClientSide(db, orgId, e.email)) continue;
+    // The person's own list: no holder names on it (they are all theirs).
+    const mine = e.items.map(({ assignee: _a, assigneeUserId: _u, ...rest }) => rest);
+    out.push({ userId, email: e.email, count: mine.length, ...staffDigestEmail(mine, now, { personal: true }) });
+  }
+  return out;
+}
 
 /** The digest message for a list of jobs (pure): most urgent first, grouped, a link per job. */
-export function staffDigestEmail(jobs: StaffDigestItem[], now: Date): StaffEmail {
-  const items = [...jobs].sort((a, b) => (URGENCY_ORDER[a.urgency] ?? 9) - (URGENCY_ORDER[b.urgency] ?? 9) || a.address.localeCompare(b.address));
+//
+// THE LEAD DIGEST (the org's shared list, #437): when any listed job has a holder, the jobs nobody
+// holds come FIRST under their own heading ("Nobody holds these yet"), and every held job names its
+// holder. With no holder on any job it reads exactly as before. A PERSONAL digest (opts.personal)
+// lists only that person's jobs and says "your"; the unmatched-mail count (#474) is the lead's only.
+export function staffDigestEmail(jobs: StaffDigestItem[], now: Date, opts: { personal?: boolean; unmatchedMail?: number } = {}): StaffEmail {
+  const anyHeld = !opts.personal && jobs.some((j) => j.assignee);
+  const unheldFirst = (j: StaffDigestItem) => (anyHeld && !j.assignee ? 0 : 1);
+  const items = [...jobs].sort((a, b) => unheldFirst(a) - unheldFirst(b)
+    || (URGENCY_ORDER[a.urgency] ?? 9) - (URGENCY_ORDER[b.urgency] ?? 9) || a.address.localeCompare(b.address));
   const date = localDateKey(now);
   const n = items.length;
-  const needs = `${n} job${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} you today`;
+  const needs = opts.personal
+    ? `${n} of your jobs need${n === 1 ? "s" : ""} you today`
+    : `${n} job${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} you today`;
   const subject = n ? `${needs} (${date})` : `Nothing needs you today (${date})`;
   const sections: EmailSection[] = [];
   for (const it of items) {
-    const heading = URGENCY_HEADING[it.urgency] ?? sentenceCase(it.urgency.replace(/_/g, " "));
+    const heading = anyHeld && !it.assignee ? "Nobody holds these yet" : URGENCY_HEADING[it.urgency] ?? sentenceCase(it.urgency.replace(/_/g, " "));
     if (sections.at(-1)?.heading !== heading) sections.push({ heading, items: [] });
-    sections.at(-1)!.items!.push({ text: `${it.address}: ${it.headline || "open the project"}`, url: projectLink(it.id), linkLabel: "Open the project" });
+    const holder = anyHeld && it.assignee ? ` (${it.assignee})` : "";
+    sections.at(-1)!.items!.push({ text: `${it.address}: ${it.headline || "open the project"}${holder}`, url: projectLink(it.id), linkLabel: "Open the project" });
+  }
+  const what = opts.personal ? "of your jobs whose next step is yours" : "whose next step is ours";
+  // MAIL THAT MATCHED NO JOB (#474): a count and a link, never a sender, subject or address.
+  const unmatched = opts.personal ? 0 : Math.max(0, Math.floor(Number(opts.unmatchedMail) || 0));
+  if (unmatched) {
+    sections.push({ heading: "Unmatched mail", items: [{ text: `${unmatched} agency or utility email${unmatched === 1 ? "" : "s"} matched no job. Attach each to its job or mark it not a job.`, url: dashboardLink(), linkLabel: "Open the Email tracker" }] });
   }
   return renderStaff(subject, {
     audience: "staff",
-    preheader: n ? `${n} job${n === 1 ? "" : "s"} whose next step is ours, most urgent first.` : "No open job is waiting on the team this morning.",
-    eyebrow: `Morning digest · ${date}`,
+    preheader: n ? `${n} job${n === 1 ? "" : "s"} ${what}, most urgent first.` : "No open job is waiting on the team this morning.",
+    eyebrow: `${opts.personal ? "Your morning digest" : "Morning digest"} · ${date}`,
     headline: n ? sentenceCase(needs) : "Nothing needs you today",
-    intro: [n ? `${n} job(s) whose next step is ours, most urgent first.` : "No open job is waiting on the team this morning."],
+    intro: [n ? `${n} job(s) ${what}, ${anyHeld ? "the ones nobody holds first, then " : ""}most urgent first.` : "No open job is waiting on the team this morning."],
     sections,
     action: { label: "Open the dashboard", url: dashboardLink() },
   });
@@ -765,9 +852,16 @@ export async function sendStaffDigestsIfDue(db: AppDb, now: Date = new Date()): 
       // Cheap pre-check before building: the digest reads every project of the org.
       const done = db.get("SELECT 1 FROM staff_notifications WHERE org_id = ? AND kind = 'digest' AND ref = ? LIMIT 1", [orgId, date]);
       if (done) continue;
-      const { subject, body, html } = await buildStaffDigest(db, orgId, now);
+      const { subject, body, html, items } = await buildStaffDigest(db, orgId, now);
       await recordAndSend(db, { orgId, projectId: null, kind: "digest", ref: date, state: "digest", subject, body, html });
       sent.push(orgId);
+      // Each holder's own "your jobs" digest (#437): email only, so only with the product's SMTP; a
+      // person with nothing on the list gets nothing. One per person per day (ref = date:user).
+      if (smtpConfiguredFor()) {
+        for (const d of personalDigests(db, orgId, items, now)) {
+          await recordAndSend(db, { orgId, projectId: null, kind: "digest", ref: `${date}:${d.userId}`, state: "digest", subject: d.subject, body: d.body, html: d.html, personalTo: d.email });
+        }
+      }
     }
   } catch (err) {
     logger.warn("staff-alert", `morning digest failed: ${err instanceof Error ? err.message : String(err)}`);

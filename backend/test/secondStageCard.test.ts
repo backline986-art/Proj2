@@ -43,7 +43,7 @@ const lift = (name: string): string => {
 };
 const CARD_NAMES = [
   "esc", "humanize", "fmtDate", "statusBadge", "httpUrl", "portalHostname",
-  "TRACK_STATUS_CLASS", "TRACK_CHANNEL_BASIS", "linkifyText", "trackChannelHtml", "OFF_TOOL_CHANNEL", "offToolChannelHtml", "trackPrerequisitesHtml", "ESS_STEP_BASIS", "trackEssStepHtml", "trackNextActionText",
+  "TRACK_STATUS_CLASS", "TRACK_CHANNEL_BASIS", "linkifyText", "trackChannelHtml", "OFF_TOOL_CHANNEL", "offToolChannelHtml", "trackPrerequisitesHtml", "SUBMISSION_KIND_WORDS", "trackSubmissionHtml", "FILING_RULE_LABEL", "trackFilingRulesHtml", "ESS_STEP_BASIS", "trackEssStepHtml", "trackNextActionText",
   "TRACK_ISSUER_KEY", "TRACK_ISSUER_SOURCE", "trackIssuerHtml", "trackIssuerEditHtml", "FEE_RESPONSIBILITY_TEXT", "trackPaymentHtml", "trackPaidFormHtml", "trackFeeDueHtml", "trackSecondStageHtml", "STAGE_GAP_LINK", "trackStageGapsHtml", "trackCardHtml",
 ];
 const cardCode = `const screenshotMisses = new Set(); const screenshotKey = (a, b, c) => \`\${a}:\${b}:\${c}\`;\n${CARD_NAMES.map(lift).join("\n\n")}\n${lift("APPROVE_HELD_BY_STAGED_DRAFT")}`;
@@ -134,6 +134,19 @@ check("invite: a link the server let through is a plain link; a hidden one shows
   assert.equal(hrefs(script).some((h) => /^javascript:/i.test(h)), false, "a non-http link became an href");
 });
 
+check("upload window: the due time from the agency's page, its words escaped; red and 'passed' once over; no line without one", () => {
+  const inv = { subject: "Invite", from: "x", receivedAt: "2026-11-11T12:00:00Z" };
+  const due = card.trackCardHtml({ ...waiting, secondStage: { ...waiting.secondStage, state: "upload", invite: inv, uploadDue: { by: "2026-11-13T12:00:00.000Z", overdue: false, phrase: "within <48> hours", sourceUrl: "https://www.twostep.example.gov/how-to", quote: "q" } } });
+  assert.match(due, /data-second-stage-due="building" data-overdue="0"/);
+  assert.match(due, /Upload due by/);
+  assert.match(due, /within &lt;48&gt; hours/);
+  assert.match(due, /href="https:\/\/www\.twostep\.example\.gov\/how-to"/);
+  const over = card.trackCardHtml({ ...waiting, secondStage: { ...waiting.secondStage, state: "upload", invite: inv, uploadDue: { by: "2026-11-13T12:00:00.000Z", overdue: true, phrase: "within 48 hours", sourceUrl: "javascript:x", quote: "q" } } });
+  assert.match(over, /data-overdue="1"/);
+  assert.match(over, /Upload window passed/);
+  assert.doesNotMatch(over, /javascript:/);
+  assert.doesNotMatch(card.trackCardHtml({ ...waiting, secondStage: { ...waiting.secondStage, state: "upload", invite: inv } }), /data-second-stage-due/);
+});
 check("uploaded: one muted line with the confirmation number; a screenshot link only for this track's own route", () => {
   const done = { ...permit, status: "submitted", statusLabel: "Submitted" };
   const html = card.trackCardHtml({ ...done, secondStage: { ...stage, basis: "verified", state: "uploaded", pending: false, statusLabel: "", sentence: "Plans uploaded.", uploaded: { at: "2026-11-11", by: "Uma", confirmationNumber: "PD-<9>", screenshotUrl: "/api/projects/p1/submittal-tracks/building/second-stage/screenshot" } } });

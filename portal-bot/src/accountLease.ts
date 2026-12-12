@@ -20,6 +20,7 @@
 // hold a user name, so they are never logged or put in a message; a refusal names the site only.
 import path from "node:path";
 import { siteOfUrl } from "./siteOf";
+import { hostOfProfileDirName } from "../../backend/src/portalProfileDir";
 
 /** How long a run waits for another run (or its open window) to let go of the same login.
  *  PORTAL_ACCOUNT_WAIT_MS tunes it; the default matches the profile wait (browser.ts). */
@@ -27,11 +28,13 @@ export const ACCOUNT_WAIT_MS = Math.max(0, Number(process.env.PORTAL_ACCOUNT_WAI
 const POLL_MS = 1000;
 
 /** The site a login belongs to: the portal URL's registrable domain, else the host a profile
- *  directory is named for (backend portalProfileDir ends in the portal host). "" when neither. */
+ *  directory is named for (backend portalProfileDir.ts: the last segment is the portal host, with a
+ *  tenant suffix after it on a shared vendor instance — never read as part of the host, #375).
+ *  "" when neither. */
 export function accountSiteOf(loginUrl: string | undefined, userDataDir?: string): string {
   const fromUrl = loginUrl ? siteOfUrl(loginUrl) : "";
   if (fromUrl) return fromUrl;
-  const base = userDataDir ? path.basename(userDataDir).toLowerCase() : "";
+  const base = userDataDir ? hostOfProfileDirName(path.basename(userDataDir)) : "";
   return base.includes(".") ? siteOfUrl(`https://${base}/`) : "";
 }
 

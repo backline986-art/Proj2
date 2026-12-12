@@ -43,13 +43,22 @@
     return `${(p && p.state) || ''}${p && p.ahj ? ` · ${p.ahj}` : ' (state default)'}`;
   }
 
+  // #510 S6: an edition read on the jurisdiction's own official page (the server's read-time stamp,
+  // codeProfiles.mapRow) is shown "Verified from <host>, <date>" (owner, 2026-11-13), never as a
+  // person's verify. The same words as shared/src/officialSource.officialSourceWords.
+  const editionOfficial = (c) => {
+    const o = c && c.officialSource;
+    if (!o || !o.host || !/^\d{4}-\d{2}-\d{2}/.test(String(o.fetchedAt || ''))) return '';
+    return ` <span class="rv-muted muted" data-official-edition="${esc(`${c.code} ${c.edition}`)}">Verified from ${esc(o.host)}, ${esc(String(o.fetchedAt).slice(0, 10))}</span>`;
+  };
+
   // A readable table of what the person is about to lock as human-verified.
   function profileSummaryHtml(p) {
     const rows = [];
     const section = (title, items) => rows.push(`<div class="rv-vsec"><h4>${esc(title)}</h4>${items.length
       ? `<ul>${items.join('')}</ul>` : '<p class="rv-muted muted">None recorded.</p>'}</div>`);
     section('Adopted codes', ((p && p.adoptedCodes) || []).map((c) =>
-      `<li><b>${esc(c.code)} ${esc(c.edition)}</b>${c.title ? ` — ${esc(c.title)}` : ''}${c.basedOn ? ` <span class="rv-muted muted">(based on ${esc(c.basedOn)})</span>` : ''}${c.effectiveDate ? ` <span class="rv-muted muted">effective ${esc(c.effectiveDate)}</span>` : ''}${c.mandatoryDate ? ` <span class="rv-muted muted">mandatory ${esc(c.mandatoryDate)}</span>` : ''}${c.previousEdition ? ` <span class="rv-muted muted">replaces ${esc(c.previousEdition)}</span>` : ''}${sourceLink(c.sourceUrl)}</li>`));
+      `<li><b>${esc(c.code)} ${esc(c.edition)}</b>${c.title ? ` — ${esc(c.title)}` : ''}${c.basedOn ? ` <span class="rv-muted muted">(based on ${esc(c.basedOn)})</span>` : ''}${c.effectiveDate ? ` <span class="rv-muted muted">effective ${esc(c.effectiveDate)}</span>` : ''}${c.mandatoryDate ? ` <span class="rv-muted muted">mandatory ${esc(c.mandatoryDate)}</span>` : ''}${c.previousEdition ? ` <span class="rv-muted muted">replaces ${esc(c.previousEdition)}</span>` : ''}${editionOfficial(c)}${sourceLink(c.sourceUrl)}</li>`));
     section('Amendments', ((p && p.amendments) || []).map((a) =>
       `<li><b>${esc([a.code, a.section].filter(Boolean).join(' '))}</b>${a.summary ? ` — ${esc(a.summary)}` : ''}${sourceLink(a.sourceUrl)}</li>`));
     // OFFICIAL (#683): a value read on the jurisdiction's own official page is shown "from <host>",

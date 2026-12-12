@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { PaidFeeReceipt, PaidFeeReceiptLine } from "../../shared/src/types";
 import type { AppDb } from "./db";
 import { nowIso } from "./time";
+import { usStateCode } from "./usState";
 
 const dollars = (s: string | undefined): number | null => {
   if (!s) return null;
@@ -244,6 +245,47 @@ export function parsePaidFeeReceipt(raw: string): PaidFeeReceipt | null {
     ...(feeLines ? { lines: feeLines } : {}) };
 }
 
+/** THE STATE A RECEIPT IS FILED UNDER (#524): the state of the project it belongs to, normalised to
+ *  its two-letter code (usStateCode). This used to be the constant 'OR', so a receipt from any other
+ *  state was filed under Oregon and never matched its own jurisdiction (surcharge evidence, the
+ *  schedule reconcile). No project, or a state the normaliser does not recognise: "" — unknown, which
+ *  every reader treats as "match by jurisdiction name only", never as some particular state. */
+export function receiptState(db: AppDb, projectId: string | null): string {
+  if (!projectId) return "";
+  const row = db.get<{ state?: string }>("SELECT state FROM projects WHERE id = ?", [projectId]);
+  return usStateCode(row?.state);
+}
+
+/** RECEIPT ROWS FILED UNDER THE WRONG STATE (#524): every receipt row with a project whose state
+ *  (normalised) differs from the row's. Rows with no project, or whose project's state is unknown,
+ *  are left as they are and only counted: there is nothing to correct them FROM. Read-only. */
+export function receiptStateCorrections(db: AppDb): { fixes: Array<{ id: string; projectId: string; from: string; to: string }>; receiptRows: number; withoutProject: number; projectStateUnknown: number } {
+  const rows = db.query<{ id: string; state: string; project_id: string | null; project_state: string | null }>(
+    `SELECT h.id AS id, h.state AS state, h.project_id AS project_id, p.state AS project_state
+       FROM permit_fee_history h LEFT JOIN projects p ON p.id = h.project_id
+      WHERE h.source LIKE 'receipt_component:%' ORDER BY h.recorded_at, h.id`,
+  );
+  const fixes: Array<{ id: string; projectId: string; from: string; to: string }> = [];
+  let withoutProject = 0, projectStateUnknown = 0;
+  for (const r of rows) {
+    if (!r.project_id) { withoutProject += 1; continue; }
+    const to = usStateCode(r.project_state);
+    if (!to) { projectStateUnknown += 1; continue; }
+    const from = String(r.state ?? "").trim().toUpperCase();
+    if (from !== to) fixes.push({ id: r.id, projectId: r.project_id, from, to });
+  }
+  return { fixes, receiptRows: rows.length, withoutProject, projectStateUnknown };
+}
+
+/** Apply receiptStateCorrections: the state column only, nothing else on the row. */
+export function applyReceiptStateCorrections(db: AppDb): number {
+  const { fixes } = receiptStateCorrections(db);
+  db.transaction(() => {
+    for (const f of fixes) db.run("UPDATE permit_fee_history SET state = ? WHERE id = ? AND source LIKE 'receipt_component:%'", [f.to, f.id]);
+  });
+  return fixes.length;
+}
+
 /** Store components under a source namespace excluded from whole-filing quotes.
  * Stable jurisdiction/receipt/permit identity deduplicates differently named PDFs.
  * No customer name, address, payment instrument or raw receipt text is shared. */
@@ -266,8 +308,8 @@ export function recordPaidFeeReceipt(db: AppDb, receipt: PaidFeeReceipt, project
   const amounts = [receipt.authorityAmountUsd, receipt.processingFeeUsd, receipt.otherFeeUsd ?? 0, receipt.totalPaidUsd];
   if (!receipt.jurisdiction || !receipt.receiptNumber || !receipt.paidAt || amounts.some(n => !Number.isFinite(n) || n < 0)
     || Math.abs(amounts[0] + amounts[1] + amounts[2] - amounts[3]) > 0.015) throw new Error("Receipt amounts or identity are inconsistent.");
-  db.run("INSERT INTO permit_fee_history(id,state,ahj,utility,track,fee_usd,source,project_id,recorded_at) VALUES(?, 'OR', ?, '', 'permit', ?, ?, ?, ?)",
-    [id, receipt.jurisdiction, receipt.authorityAmountUsd, source, projectId, nowIso()]);
+  db.run("INSERT INTO permit_fee_history(id,state,ahj,utility,track,fee_usd,source,project_id,recorded_at) VALUES(?, ?, ?, '', 'permit', ?, ?, ?, ?)",
+    [id, receiptState(db, projectId), receipt.jurisdiction, receipt.authorityAmountUsd, source, projectId, nowIso()]);
   // L5: a paid receipt is evidence about the seeded schedule for its jurisdiction. Hold it up
   // against that schedule and, where they disagree, raise ONE deduped operator review item —
   // never a schedule change (rule 3). Lazy import (feeSchedules is heavy and sits in a cycle-

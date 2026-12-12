@@ -1381,6 +1381,12 @@ body.server-shared [data-track-open-recorder] { display: none !important; }
 .board-card-meta .chip.danger { background: var(--tint-fail); color: var(--ink-fail); }
 .board-card-assignee { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); }
 .board-card-assignee .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+/* #434: an open job nobody holds. Warning ink, not a fill: it names a gap, not a failure. */
+.board-card-assignee.is-unassigned { color: var(--ink-warn); font-weight: 600; }
+.team-unassigned .workload-stats button { margin-left: auto; }
+.board-card-take { font-size: 11px; font-weight: 600; color: var(--accent, #2563eb); text-decoration: underline; cursor: pointer; }
+.bulk-assign-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 4px; }
+.bulk-pick { margin-right: 6px; vertical-align: middle; }
 
 /* Stack items spaced out */
 .stack > * + * { margin-top: 8px; }
@@ -1621,7 +1627,7 @@ kbd {
   font-size: var(--text-sm);
 }
 
-/* --- Process map: PermitFlow beside NEMflow, which is the comparison the
+/* --- Process map: the permit beside NEM, which is the comparison the
        operator actually makes, rather than one above the other. --- */
 .process-map { display: flex; flex-direction: column; gap: var(--space-3); }
 .process-lanes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: var(--space-3); align-items: start; }

@@ -15,8 +15,9 @@
 //   DISAGREES     Coos County's 12/23/2022 printing ($79/$94/$156) against the adopted schedule
 //                 ($135/$160/$265): the check says so by $62.72 and the quote does not move.
 //   NEVER WINS    a saved schedule (seeded or verified), a recorded history fee and an entered
-//                 actual each keep the amount; printed_form answers only below the valuation
-//                 estimate (no schedule, no history, no valuation), graded "estimated".
+//                 actual each keep the amount. printed_form answers wherever none of those exists,
+//                 ABOVE the percent-of-valuation guess (#586; it was the last rung under #454), graded
+//                 "estimated", labelled with the form's printed date, and never invoiced.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -35,6 +36,7 @@ delete process.env.ANTHROPIC_API_KEY;
 const { openDatabase } = await import("../src/db");
 const { createClient } = await import("../src/clients");
 const { buildPaymentQuote, buildProjectFeeSheet, recordActualPermitFee } = await import("../src/submissionFees");
+const { buildProjectInvoice } = await import("../src/invoices");
 const { saveFeeSchedule, newFeeDocumentLedger, markFeeScheduleVerified, feeScheduleProfileKey } = await import("../src/feeSchedules");
 const { CURATED_AHJ_FORMS, curatedPrintedFeeTable, curatedPrintedFees } = await import("../src/curatedAhjForms");
 const { printedFeeCompositions, printedFormCheck, composePrintedTable, heldPrintedFeeTables } = await import("../src/printedFormFees");
@@ -150,7 +152,7 @@ try {
   check("over 25 kVA: the per-kVA rows are never computed (skipped, with the reason)",
     !big.compositions.some((c) => c.discipline === "electrical") && big.skipped.some((s) => /per-kVA/.test(s)), JSON.stringify(big.skipped));
 
-  // ═══ THE printed_form RUNG: below the valuation estimate, graded "estimated" ════════════════
+  // ═══ THE printed_form RUNG: above the valuation guess, graded "estimated" (#586) ═══════════════
   // Tigard before any schedule is saved: AC size on file, no DC, no contract → no valuation.
   const noValuation = project("City of Tigard", { systemSizeAcKw: 10, systemSizeDcKw: null });
   const qp = quote(noValuation);
@@ -163,13 +165,47 @@ try {
   const permitSheet = sheetLine.lines.find((l) => l.track === "permit");
   check("  the fee sheet does not call it known, and names the gap",
     permitSheet?.known === false && sheetLine.unknowns.some((u) => /printed on/.test(u) && /years out of date/.test(u)), JSON.stringify(sheetLine.unknowns));
+
+  // MUST PASS (#586): a job WITH a valuation, no schedule and no history quotes the printed
+  // composition, not the 1.5%-of-valuation guess. Kill-check: put the printed rung back below the
+  // guess (`est.fee == null &&` in submissionFees) and every check in this block goes red.
   const withValuation = project("City of Tigard", { systemSizeAcKw: 10, systemSizeDcKw: 11 });
   const qv = quote(withValuation);
-  check("with a valuation on file the estimate keeps the amount (printed_form ranks below it)",
-    qv.permitFeeSource === "valuation_estimate", `${qv.permitFeeSource} ${qv.permitFeeUsd}`);
-  check("  and the cross-check reports the printed composition beside it",
-    qv.printedFormCheck?.printedUsd === 351.19 && ["agrees", "disagrees"].includes(qv.printedFormCheck.verdict)
-      && qv.printedFormCheck.compared[0]?.what === "total", JSON.stringify(qv.printedFormCheck));
+  check("MUST PASS: with a valuation on file the printed table outranks the percent guess — printed_form, $351.19, estimated",
+    qv.permitFeeSource === "printed_form" && qv.permitFeeUsd === 351.19 && qv.permitFeeConfidence === "estimated", `${qv.permitFeeSource} ${qv.permitFeeUsd} ${qv.permitFeeConfidence}`);
+  check("  never graded verified or official", !["verified", "official"].includes(String(qv.permitFeeConfidence)) && !qv.permitFeeOfficial);
+  check("  its basis says it is the agency's printed form, gives each form's printed date, and names the guess it outranks",
+    /printed on the AHJ's own form/.test(qv.permitFeeBasis) && /Rev 06\/17\/2015/.test(qv.permitFeeBasis) && /01\/25\/2023/.test(qv.permitFeeBasis)
+      && /percent-of-valuation guess \(\$\d/.test(qv.permitFeeBasis) && /out of date/.test(qv.permitFeeBasis), qv.permitFeeBasis);
+  check("  per discipline: the building ($180 + 12%) and electrical ($133.56 + 12%) printed lines are both on the basis",
+    /\$180\.00/.test(qv.permitFeeBasis) && /\$133\.56/.test(qv.permitFeeBasis), qv.permitFeeBasis);
+  check("  the cross-check does not compare the printed table with itself", qv.printedFormCheck?.verdict === "not_comparable"
+    && qv.printedFormCheck.printedUsd === 351.19, JSON.stringify(qv.printedFormCheck));
+  const vSheet = buildProjectFeeSheet(db, withValuation as never);
+  check("  the fee sheet marks it an estimate from the printed form, not a known fee",
+    vSheet.lines.find((l) => l.track === "permit")?.known === false && vSheet.unknowns.some((u) => /printed on/.test(u) && /years out of date/.test(u)),
+    JSON.stringify(vSheet.unknowns));
+
+  // MUST EXCLUDE: the printed amount never reaches an invoice, even with an agreement on file.
+  db.run("UPDATE submission_payments SET fee_responsibility = 'keelix-pays' WHERE project_id = ?", [withValuation.id]);
+  const inv = buildProjectInvoice(db, withValuation as never);
+  check("MUST EXCLUDE: the printed-form amount is never invoiced",
+    inv.reimbursementTotalUsd === 0 && !inv.lines.some((l) => l.kind === "reimbursement"), JSON.stringify(inv.lines));
+  check("  and is reported as the printed form's dated estimate, not as a valuation heuristic",
+    inv.notInvoiceable.some((x) => /PRINTED ON THE AGENCY'S OWN FORM/.test(x.reason) && /\$351\.19/.test(x.reason) && !/VALUATION HEURISTIC/.test(x.reason)),
+    JSON.stringify(inv.notInvoiceable.map((x) => x.reason)));
+
+  // MUST EXCLUDE: an authority whose form prints no table still gets the percent guess.
+  const noTable = project("City of Nowhere Printed", { systemSizeAcKw: 10, systemSizeDcKw: 11 });
+  const qg = quote(noTable);
+  check("MUST EXCLUDE: no printed table held → the percent-of-valuation guess keeps the amount",
+    qg.permitFeeSource === "valuation_estimate" && qg.permitFeeUsd != null && qg.printedFormCheck?.verdict === "no_printed_table",
+    `${qg.permitFeeSource} ${qg.permitFeeUsd} ${qg.printedFormCheck?.verdict}`);
+  // A printed table that does not price the WHOLE job (an engineered Marion job: the prescriptive
+  // B-01S does not price it) never quotes a partial composition as complete: the guess stands.
+  const partial = quote(project("Marion County", { systemSizeDcKw: 11, parserSnapshot: { permitPathOverride: "engineered" } }));
+  check("MUST EXCLUDE: a printed table that prices only part of the job does not take the amount",
+    partial.permitFeeSource === "valuation_estimate", `${partial.permitFeeSource} ${partial.permitFeeUsd}`);
   const qn = quote(withValuation, "nem");
   check("the NEM track carries no printed-form check", qn.printedFormCheck === null);
 

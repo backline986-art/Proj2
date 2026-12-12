@@ -574,9 +574,9 @@ export interface InfoPageRunState {
   signatureDone: boolean;
   writes: number;
   gapFills: number;
-  /** The backend says this project already made progress on this portal (critique [1]; round 2:
-   *  an earlier admitted pass, a learn that did not end held untouched, a run that reached review,
-   *  paused or was interrupted, a tracked number, a draft or a filing). */
+  /** The backend says this project's track on this portal is already FILED (#682, owner ruling
+   *  2026-12-07: a recorded submit, automation's final-submit click, a confirmation or record number,
+   *  an application waiting on payment). An earlier unfinished run is never this. */
   priorProgress: boolean;
   /** The project's own values (street, name, parcel, kW) — refused when on the page. */
   projectValues: string[];
@@ -619,10 +619,10 @@ export function infoPagePrefixOf(steps: ReadonlyArray<InfoPageRunStep>): InfoPag
   });
 }
 
-/** The refusal a run gets when the backend says this project already made progress on this portal
- *  (backend/src/infoPages.ts infoPagePriorProgress). Named so the learner can tell a page HELD AT A
- *  VERIFIED PAGE only because of it — a person may then allow the pass once more for the project. */
-export const INFO_PAGE_PRIOR_PROGRESS_REFUSAL = "this project already made progress on this portal (an earlier run passed a verified information page, may have entered data, reached review, paused, was interrupted, or recorded a number, a draft or a filing)";
+/** The refusal a run gets when the backend says this project's track on this portal is already FILED
+ *  (backend/src/infoPages.ts infoPagePriorProgress; #682: only a filing locks a job out, never an
+ *  earlier unfinished run). Named so the learner can tell a page HELD AT A VERIFIED PAGE because of it. */
+export const INFO_PAGE_PRIOR_PROGRESS_REFUSAL = "this project's track on this portal is already filed (a recorded submit, automation's final-submit click, a confirmation or record number, or an application waiting on payment) — a filed track is never passed or staged again";
 
 /** Run-state: every prior step is an entry click, a goto / wait, or an advance an earlier pass of
  *  this run admitted; every flag false. A LITERAL list under test: a new note prefix widens it. */

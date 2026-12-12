@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isPlanAnswerKey } from "../../shared/src/planLookupQuestions";
 import type { AppDb } from "./db";
 import type { ProjectRecord } from "../../shared/src/types";
 import { firstEmail, looksLikeEmail } from "../../shared/src/emailAddress";
@@ -281,6 +282,9 @@ function normalizeQuestions(raw: unknown): PortalIntakeQuestion[] {
     if (options.length < 2 && CANONICAL_BINDING_OPTIONS[key]) options = CANONICAL_BINDING_OPTIONS[key];
     if (!key || !label || options.length < 2) continue; // not rigidly answerable
     if (!publicSafeQuestionKey(key)) continue;
+    // A PLAN QUESTION (#661) is answered from the job's own plans, and what they do not settle goes to
+    // STAFF as a one-click card (planQuestionLookup.ts) — never to the client's intake form.
+    if (isPlanAnswerKey(key)) continue;
     // DEFENCE IN DEPTH. questionsForProject already keeps only per-job questions,
     // but an injected source, a future bank shape or a stored legacy row could
     // hand us a portal-constant — a question with a FIXED answer, which asking a
@@ -478,6 +482,11 @@ interface IntakeRow {
   expires_at: string | null;
 }
 
+/** ONE answer to "has this intake link expired", for the public read AND the reuse door. */
+function intakeRequestExpired(row: Pick<IntakeRow, "expires_at">, now = Date.now()): boolean {
+  return Boolean(row.expires_at) && Date.parse(String(row.expires_at)) < now;
+}
+
 // fields_json is a MIXED array: strings are the fixed submittal fields
 // (legacy rows are all-strings and keep working), objects are portal questions
 // snapshotted at request-creation time.
@@ -528,12 +537,15 @@ export async function createIntakeRequest(
   const requestFields = fields.length ? fields : ALL_FIELDS;
   const questions = await unansweredPortalQuestions(db, project);
 
-  // Reuse an existing pending request so re-clicking doesn't spawn duplicates.
+  // Reuse an existing pending request so re-clicking doesn't spawn duplicates — but never an
+  // EXPIRED one. Its link already answers 410 "This intake link has expired"; handing it out again
+  // sends the client a link that cannot open (process review 2026-12-01). An expired request gets a
+  // fresh link below instead.
   const existing = db.get<IntakeRow>(
     "SELECT * FROM project_intake_requests WHERE project_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1",
     [projectId],
   );
-  if (existing) {
+  if (existing && !intakeRequestExpired(existing)) {
     // REPLACE the stored list (never merge): answered questions drop off and the
     // link always asks exactly what is still unanswered today.
     db.run("UPDATE project_intake_requests SET fields_json = ? WHERE id = ?", [
@@ -566,7 +578,7 @@ export function getIntakeRequestPublic(db: AppDb, token: string): {
 } {
   const row = db.get<IntakeRow>("SELECT * FROM project_intake_requests WHERE token = ?", [token]);
   if (!row) throw new HttpError(404, "This link isn't recognised. Ask your permit coordinator for a new one.");
-  if (row.expires_at && Date.parse(row.expires_at) < Date.now()) {
+  if (intakeRequestExpired(row)) {
     throw new HttpError(410, "This intake link has expired. Ask your permit coordinator for a new one.");
   }
 
@@ -577,7 +589,9 @@ export function getIntakeRequestPublic(db: AppDb, token: string): {
   const columns = perJobColumnAnswers(db, project.id);
   return {
     status: row.status,
-    projectLabel: [project.homeownerName, project.projectAddress].filter(Boolean).join(" — ") || "Solar project",
+    // The same address format as every other client page (clientNotifier.formatProjectAddress):
+    // "Albany, OR 97321", not "Albany, OR, 97321".
+    projectLabel: [project.homeownerName, String(project.projectAddress || "").replace(/, ([A-Z]{2}), (\d{5}(?:-\d{4})?)$/, ", $1 $2")].filter(Boolean).join(" — ") || "Solar project",
     // Required = there is nothing on file yet. A prefilled field is shown but not
     // demanded, which is exactly what submitIntakeRequest enforces — the two must
     // not diverge or a client is blocked on a box that already has a value.
@@ -609,7 +623,7 @@ export function submitIntakeRequest(
 ): { ok: true; projectId: string } {
   const row = db.get<IntakeRow>("SELECT * FROM project_intake_requests WHERE token = ?", [token]);
   if (!row) throw new HttpError(404, "This link isn't recognised. Ask your permit coordinator for a new one.");
-  if (row.expires_at && Date.parse(row.expires_at) < Date.now()) {
+  if (intakeRequestExpired(row)) {
     throw new HttpError(410, "This intake link has expired. Ask your permit coordinator for a new one.");
   }
 
@@ -624,7 +638,12 @@ export function submitIntakeRequest(
     // An email box answered with something that is not an address is refused, before any write;
     // the message names the field and never repeats the answer.
     if (key === "homeownerEmail" && !looksLikeEmail(String(raw))) {
-      throw new HttpError(400, `"${INTAKE_FIELD_LABELS[key]}" must be an email address.`);
+      throw new HttpError(400, "Enter the homeowner’s email address, for example name@example.com.");
+    }
+    // The installed price feeds the permit fee, so "about 30k" is refused: a plain number, with an
+    // optional $ and thousands commas.
+    if (key === "jobValue" && !/^\$?\s*\d{1,3}(?:,?\d{3})*(?:\.\d{1,2})?$/.test(String(raw).trim())) {
+      throw new HttpError(400, "Enter the installed price as a number, for example 31,450.");
     }
     payload[key] = String(raw).trim();
   }

@@ -123,8 +123,17 @@ export function contactFieldKind(label: string | null | undefined): ContactField
   // dialog, which the approved Coos Bay recipe always left blank — the learner's own phone selector
   // already excludes it). Only the primary box binds; the rest are left as the portal has them.
   if (/\b(?:phone|telephone|mobile|cell|e-?mail)\b/.test(l) && /\b(?:secondary|alternate|alt|other|second|2nd|additional)\b|\b(?:phone|e-?mail)\s*#?\s*2\b/.test(l)) return null;
+  // ONE BOX ASKING FOR CITY, STATE AND ZIP TOGETHER is none of the three (#687): typing only the zip
+  // into "Contractor City State Zip" is a wrong fill, not a part of one. That box binds to the
+  // composite key (contractorBlockKey), never to a part.
+  if (isCityStateZipLabel(label)) return null;
   if (/\bfirst\s*name\b|\bgiven name\b/.test(l)) return "firstName";
   if (/\blast\s*name\b|\bsurname\b|\bfamily name\b/.test(l)) return "lastName";
+  // "<WHOSE> ADDRESS" IS A STREET LINE (#687, a permit page's "Contractor Address"). Asked before the
+  // business-name rule, which would otherwise read "Business Address" as the company's NAME. An
+  // e-mail address and a second address line are not it.
+  if (/\b(?:contractors?|installers?|company|business|office|applicants?|owners?|customers?)'?s?\s+(?:mailing\s+|street\s+)?address\b/.test(l)
+    && !/\be-?mail\b/.test(l) && !/\b(?:address )?line ?2\b|\bapt\b|\bsuite\b|\bunit\b/.test(l)) return "street";
   if (/\bname of (?:business|company|organi[sz]ation|firm)\b|\b(?:business|company|organi[sz]ation|firm)(?: name)?\b|\bdba\b/.test(l)) return "business";
   if (/\be-?mail\b/.test(l)) return "email";
   if (/\b(?:phone|telephone|mobile|cell)\b/.test(l)) return "phone";
@@ -138,6 +147,138 @@ export function contactFieldKind(label: string | null | undefined): ContactField
   if (/\bfull name\b|^name$|\bcontact name\b|\bapplicant name\b|\bowner name\b|\bcontact person\b/.test(l)) return "fullName";
   return null;
 }
+
+/** IS THIS ONE BOX ASKING FOR CITY, STATE AND ZIP TOGETHER? Any two of the three named in one label
+ *  ("City State Zip", "City, State ZIP", "City/State", "CityStateZip"). A lone "City" / "State" /
+ *  "Zip" box is not. */
+export function isCityStateZipLabel(label: string | null | undefined): boolean {
+  // A form field name written as one word ("CityStateZip") is split at its capitals first.
+  const l = String(label ?? "").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().replace(/[^a-z]+/g, " ");
+  const parts = [/\bcity\b/, /\bstate\b/, /\b(?:zip|postal)\b/].filter((re) => re.test(l)).length;
+  return parts >= 2;
+}
+
+/** A label or heading that names the FILING COMPANY in its own words (contractor, installer,
+ *  licensed professional, …). Not the permit track's "Applicant" reading: a box labelled only
+ *  "Applicant Name" is left to the contact-dialog passes that know the page's sections. */
+function namesCompanyOwnWords(text: string | null | undefined): boolean {
+  const h = norm(text);
+  if (!h || NOT_A_PARTY.test(h) || OWNER_SECTION.test(h)) return false;
+  return COMPANY_SECTION.test(h);
+}
+
+/** A label that names SOME party in its own words — then its own words decide, never its section. */
+function namesAnyIdentity(text: string | null | undefined): boolean {
+  const h = norm(text);
+  return COMPANY_SECTION.test(h) || APPLICANT.test(h) || OWNER_SECTION.test(h);
+}
+
+export interface ContractorBlockBox {
+  label?: string | null;
+  section?: string | null;
+}
+
+export interface ContractorBlockBinding {
+  /** Index into the boxes passed in. */
+  index: number;
+  /** The recipe key the box binds to (installerCompanyName, installerCityStateZip, …). */
+  key: string;
+}
+
+/** THE CONTRACTOR BLOCK ON A PLAIN PAGE (#687): "Contractor Business Name", "Contractor Address",
+ *  "Contractor City State Zip", "Contractor or Representative Contact Name", "Contractor Email
+ *  Address" — free boxes, not a contact dialog. Each box whose OWN label names the filing company
+ *  (or, when its label names no one, whose section heading does) and asks for a part of that
+ *  identity binds to the company's key (CONTACT_KEYS.company): bound by KEY, so a replay types the
+ *  replaying job's client's own value, never the learn job's.
+ *
+ *  - One combined city/state/zip box → installerCityStateZip (ONE composite binding, composed from
+ *    the client's three parts by clients.clientStagingOverlay at fill time).
+ *  - An address box → the street line when the block also asks for the city/state/zip (in one box
+ *    or three), the full one-line address (installerAddress) when it does not.
+ *  - A box whose label names another identity (an owner's address beside the block) is not the
+ *    block's; a licence / phone-type / anything without a contact kind is left alone.
+ *  Pure: labels in, keys out. */
+export function contractorBlockBindings(boxes: ContractorBlockBox[]): ContractorBlockBinding[] {
+  const inBlock = boxes.map((b) => {
+    const label = String(b.label ?? "");
+    if (namesAnyIdentity(label)) return namesCompanyOwnWords(label);
+    return namesCompanyOwnWords(b.section);
+  });
+  const blockAsksCityStateZip = boxes.some((b, i) => inBlock[i]
+    && (isCityStateZipLabel(b.label) || ["city", "state", "zip"].includes(String(contactFieldKind(b.label)))));
+  const out: ContractorBlockBinding[] = [];
+  boxes.forEach((b, index) => {
+    if (!inBlock[index]) return;
+    // A licence / registration / any NUMBER box is not a part of the identity ("State License
+    // Number" under a Contractor heading is not the company's state).
+    if (/\blicen[cs]e|\bregistration\b|\bnumber\b|#/.test(norm(b.label))) return;
+    if (isCityStateZipLabel(b.label)) { out.push({ index, key: "installerCityStateZip" }); return; }
+    const kind = contactFieldKind(b.label);
+    if (!kind) return;
+    if (kind === "street") { out.push({ index, key: blockAsksCityStateZip ? "installerStreet" : "installerAddress" }); return; }
+    const key = CONTACT_KEYS.company[kind];
+    if (key) out.push({ index, key });
+  });
+  return out;
+}
+
+/**
+ * THE CONTRACTOR BLOCK IS THE CLIENT'S, FILLED BY KEY (#687).
+ *
+ * A permit page's free contractor boxes ("Contractor Business Name", "Contractor Address", "Contractor
+ * City State Zip", "Contractor or Representative Contact Name", "Contractor Email Address") were left
+ * to the model, and a supervised learn (2026-12-08) left all five blank beside a filled licence
+ * number; the offline heuristic put the PROJECT's city into the combined box. Nothing outside the
+ * model bound such a block: the contact pass runs only inside a contact dialog.
+ *
+ * Run on every learn plan (autoLearn.buildPortalPlanner wraps the model's and the heuristic's alike):
+ * each box contractorBlockBindings (above) names is filled from the filing client's own record and
+ * recorded BOUND to its key, so a replay types the replaying job's client's value. A value the
+ * client's record lacks leaves the box EMPTY (still bound, so a client who has it gets it filled) and
+ * the returned note says which box and why — never the model's guess, never another client's value.
+ * Runs before applyFilingContactEmail, which never names a contractor's own email box. Mutates
+ * `fills`; returns one line per box left empty. Pure, so the real-Chromium smoke runs the same pass.
+ */
+export function applyContractorBlock(
+  fields: Array<{ label?: string; fieldType?: string; section?: string } | undefined>,
+  fills: Array<{ selectorIndex: number; value: string; field?: string }>,
+  projectFields: Record<string, string>,
+): string[] {
+  const at: number[] = [];
+  const boxes: Array<{ label?: string; section?: string }> = [];
+  fields.forEach((f, i) => {
+    if (!f || (f.fieldType !== "text" && f.fieldType !== "other")) return;
+    at.push(i);
+    boxes.push({ label: f.label, section: f.section });
+  });
+  const empty: string[] = [];
+  for (const { index, key } of contractorBlockBindings(boxes)) {
+    const i = at[index];
+    const value = String(projectFields[key] ?? "").trim();
+    const fill = { selectorIndex: i, value, field: key };
+    const k = fills.findIndex((f) => f.selectorIndex === i);
+    if (k >= 0) fills[k] = fill; else fills.push(fill);
+    if (!value) empty.push(`"${String(boxes[index].label ?? "").slice(0, 60)}" left empty: the client's record has no ${CONTRACTOR_VALUE_NAMES[key] ?? key}`);
+  }
+  return empty;
+}
+
+/** Every key contractorBlockBindings can bind a box to. resolveRecipeFieldValues defines each one
+ *  ("" when the client's record lacks it) for a job with a client, so a blank is named, never silent. */
+export const CONTRACTOR_BLOCK_KEYS: readonly string[] = [
+  "installerCompanyName", "installerStreet", "installerAddress", "installerCityStateZip", "installerCity", "installerState",
+  "installerZip", "installerContactName", "installerFirstName", "installerLastName", "installerEmail", "installerPhone",
+];
+
+// What a person reads for each contractor-block key in the "left empty" note.
+const CONTRACTOR_VALUE_NAMES: Record<string, string> = {
+  installerCompanyName: "company name", installerStreet: "business street address",
+  installerAddress: "business address", installerCityStateZip: "business city, state and zip",
+  installerCity: "business city", installerState: "business state", installerZip: "business zip",
+  installerContactName: "contact name", installerFirstName: "contact first name", installerLastName: "contact last name",
+  installerEmail: "business email", installerPhone: "business phone",
+};
 
 /** The recipe key each part of each identity binds to — the keys resolveRecipeFieldValues
  *  defines (clients.clientStagingOverlay for the company; the project's own for the owner, whose

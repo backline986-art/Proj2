@@ -20,6 +20,7 @@ import type { AgentToolDef, ProjectRecord } from "../../shared/src/types";
 import { createLLMProvider } from "./llm";
 import { getProjectDetail, addProjectNote } from "./repository";
 import { designNotesDigest } from "./autoLearn";
+import { projectSecretValues, projectSecretValuesById } from "./projectSecrets";
 import { learnNoteTopicsFromMisses } from "./noteTopics";
 import { logger } from "./logger";
 import { id } from "./ids";
@@ -328,7 +329,7 @@ export async function triageLearnRun(db: AppDb, runId: string, projectId: string
       name: "get_project_summary",
       description: "The project's captured data (equipment, sizes, interconnection) plus a digest of design notes from the plan set.",
       input_schema: { type: "object", properties: {} },
-      handler: () => ({ kind: "json", value: projectSummary(project) }),
+      handler: () => ({ kind: "json", value: triageProjectSummary(db, projectId, project) }),
     },
     {
       name: "report_finding",
@@ -446,11 +447,20 @@ function recordTriageNote(db: AppDb, projectId: string, runId: string, findings:
 
 // ---- project summary helpers ----------------------------------------------
 
+/** What the agent's get_project_summary tool returns (#622): the summary with its design digest
+ *  scrubbed by every value the project holds, its stored texts included (projectSecretValuesById);
+ *  those unreadable, the digest is left out rather than sent unscrubbed. */
+export function triageProjectSummary(db: AppDb, projectId: string, project: ProjectRecord | null = safeProject(db, projectId)): Record<string, unknown> {
+  return projectSummary(project, projectSecretValuesById(db, projectId));
+}
+
 function safeProject(db: AppDb, projectId: string): ProjectRecord | null {
   try { return getProjectDetail(db, projectId).project; } catch { return null; }
 }
 
-function projectSummary(project: ProjectRecord | null): Record<string, unknown> {
+/** `secrets`: the project's known values read with its stored texts (#622); null (unreadable) leaves
+ *  the design digest out rather than send it unscrubbed. */
+function projectSummary(project: ProjectRecord | null, secrets: string[] | null = []): Record<string, unknown> {
   if (!project) return { note: "project not found" };
   const snap = (project.parserSnapshot || {}) as Record<string, unknown>;
   const pick = (k: string) => (snap[k] == null ? undefined : String(snap[k]).slice(0, 80));
@@ -466,6 +476,6 @@ function projectSummary(project: ProjectRecord | null): Record<string, unknown> 
     inverterModel: pick("invModel") || pick("inverterModel") || pick("pvMicroModel"),
     moduleMake: pick("moduleManufacturer") || pick("moduleMake"),
     moduleModel: pick("moduleModel"),
-    designNotes: designNotesDigest(project, 1500),
+    designNotes: secrets === null ? "" : designNotesDigest(project, 1500, [], [...new Set([...projectSecretValues(project), ...secrets])]),
   };
 }

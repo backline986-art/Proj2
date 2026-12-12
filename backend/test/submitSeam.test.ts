@@ -30,6 +30,9 @@ import path from "node:path";
 import url from "node:url";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "submit-seam-"));
+// #484: this suite's jobs stand for jobs whose plan set is on file (they upload no document), so the
+// review runs on them as it did before the no-plan-set guard. A test seam only (repository.ts).
+process.env.AUTOPILOT_TEST_SEAMS = "1"; process.env.REVIEW_PRESUMES_PLAN_SET = "1";
 process.env.AUTOPILOT_DB_PATH = path.join(dir, "t.sqlite");
 process.env.SEED_TEST_INSTALLER = "false";
 process.env.AUTOPILOT_AUTO_START = "0";
@@ -37,6 +40,10 @@ process.env.PORTAL_AUTOSEED = "0";
 
 const { openDatabase } = await import("../src/db");
 const { createProject, getApplicationDocumentPackage, getReviewerReport } = await import("../src/repository");
+// #510 S2: this suite pins that reviewer blockers on a bare packet retract a stale approval; those vehicles (absence checks) are rows the live check policy now
+// reads as warnings. The policy is set aside (the strict direction: S2 only lowers).
+process.env.AUTOPILOT_TEST_SEAMS = "1";
+(await import("../src/checkPolicy")).setCheckPolicyLiveForTests(false);
 const { saveProjectDocument } = await import("../src/projectDocuments");
 const { runAutopilotApproval, getAutopilotState } = await import("../src/autopilot");
 
@@ -474,7 +481,7 @@ check("1k. and the approve button stays available (a later track still needs it)
     "NON_QC_REVIEW_FIELDS", "ADVISORY_REVIEW_ISSUE_TYPES", "reviewItemBuckets", "reopenResultMessage", "showSubmitBlockerNote",
     // The rail's Approve & auto-submit holds where the track card holds it (#423); applyAutopilotState calls these.
     "APPROVE_HELD_BY_STAGED_DRAFT", "RAIL_APPROVE_TITLE", "RAIL_APPROVE_NO_TRACK", "railApproveHold",
-    "applyAutopilotState", "startAutopilot", "fmtDate", "boardReviewCountChip", "boardCardHtml",
+    "applyAutopilotState", "startAutopilot", "fmtDate", "boardReviewCountChip", "stepAgeDays", "stepAgeHtml", "boardCardHtml",
     "resetAutopilotRail", "AUTOPILOT_LOAD_FAILED_TEXT", "refreshAutopilot", "selectProject",
     "permitTargetKindLabel", "portalSaysFor", "renderPermitMonitor", "TRACK_STATE_WORDS", "trackStateWords", "kbConfidenceBadge",
     "permitTargetOptionLabel", "renderPermitStatusTargetPicker", "permitStatusTargetId", "recordPermitStatus", "handleStaleRecheckClick",
@@ -728,7 +735,7 @@ check("1k. and the approve button stays available (a later track still needs it)
     const noop = async () => {};
     const loaders = Object.fromEntries(["loadKnowledgeBase", "loadOpsPlan", "loadSubmitGate", "loadRunbook", "loadHandoffPacket",
       "loadCommunicationDrafts", "loadLiveReadiness", "loadProjectTimeline", "loadProjectTimelineSynced", "loadProcessMap", "loadInstallerPacket", "loadProjectDocuments",
-      "loadSubmittalTracks", "loadPaymentQuotes", "loadFeeSheet", "loadPortalQuestions", "loadStageResults", "loadCorrectionNotice", "loadStaleReadings", "loadNextStep"].map((n) => [n, noop]));
+      "loadSubmittalTracks", "loadPaymentQuotes", "loadFeeSheet", "loadPortalQuestions", "loadBillFieldReadings", "loadStageResults", "loadCorrectionNotice", "loadStaleReadings", "loadNextStep"].map((n) => [n, noop]));
     const selLib = load(els, st, {
       safeRender: () => {}, api: async () => ({ project: { id: "p2" } }), clearMessage: () => {}, showPage: () => {},
       renderProjects: () => {}, renderOpsActions: () => {}, renderDetail: () => {}, window: { location: { hash: "" } }, ...loaders,

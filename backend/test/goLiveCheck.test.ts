@@ -147,6 +147,83 @@ await check("(a) client email, mail server, staff alerts, QuickBooks, lookups, s
   }
 });
 
+// #559. The settings' IMAP inbox is a polled tracking inbox whose address is known.
+const IMAP = (user: string): Env => ({ EMAIL_IMAP_HOST: "imap.example.test", EMAIL_IMAP_USER: user, EMAIL_IMAP_PASS: "p" });
+await check("(a) #559 the filing contact: warn when its domain matches no polled inbox; ok on the inbox's domain", async () => {
+  // MUST-PASS: same domain as the polled inbox (an alias, or the inbox itself; any case) is ok.
+  for (const contact of ["filings@keelix-zz.com", "Permits@KEELIX-ZZ.com", "tracking@keelix-zz.com"]) {
+    const l = await line({ ...IMAP("tracking@keelix-zz.com"), FILING_CONTACT_EMAIL: contact }, "filing-contact");
+    assert.equal(l.state, "ok", `${contact}: ${l.meaning}`);
+    assert.match(l.meaning, /same mail domain/);
+  }
+  // MUST-EXCLUDE: a different domain (a lookalike subdomain counts as different) warns.
+  for (const contact of ["filings@other-zz.com", "filings@mail.keelix-zz.com", "filings@keelix-zz.co"]) {
+    const l = await line({ ...IMAP("tracking@keelix-zz.com"), FILING_CONTACT_EMAIL: contact }, "filing-contact");
+    assert.equal(l.state, "warn", `${contact}: ${l.meaning}`);
+    assert.match(l.meaning, /different mail domain/);
+    assert.ok(!/@|keelix|other-zz/.test(l.meaning), `an address reached the meaning: ${l.meaning}`);
+  }
+  // No inbox address known (none set, a bare IMAP login name, Gmail by token): unchanged ok, and says it was not checked.
+  for (const env of [{}, IMAP("trackinglogin"), { GMAIL_REFRESH_TOKEN: "t" }] as Env[]) {
+    const l = await line({ ...env, FILING_CONTACT_EMAIL: "filings@other-zz.com" }, "filing-contact");
+    assert.equal(l.state, "ok", `${JSON.stringify(env)}: ${l.meaning}`);
+    assert.match(l.meaning, /No tracking inbox address is known/);
+  }
+  assert.equal((await line({ FILING_CONTACT_EMAIL: "not an address" }, "filing-contact")).state, "warn");
+  assert.equal((await line({}, "filing-contact")).state, "off");
+});
+
+await check("(a) #559 the intake address: RED when it is the filing contact or a polled inbox (+tags collide), ok when distinct", async () => {
+  // MUST-PASS (red): the same local@domain, in any case, with or without a +tag on the other side.
+  const red: Env[] = [
+    { EMAIL_INTAKE_ADDRESS: "filings@keelix-zz.com", FILING_CONTACT_EMAIL: "filings@keelix-zz.com" },
+    { EMAIL_INTAKE_ADDRESS: "filings@keelix-zz.com", FILING_CONTACT_EMAIL: "filings+agency@keelix-zz.com" },
+    { EMAIL_INTAKE_ADDRESS: "Filings@Keelix-ZZ.com", FILING_CONTACT_EMAIL: "filings@keelix-zz.com" },
+    { EMAIL_INTAKE_ADDRESS: "filings@keelix-zz.com", ...IMAP("filings@keelix-zz.com") },
+    { EMAIL_INTAKE_ADDRESS: "filings@keelix-zz.com", ...IMAP("filings+box@keelix-zz.com") },
+  ];
+  for (const env of red) {
+    const l = await line(env, "email-intake");
+    assert.equal(l.state, "red", `${JSON.stringify(env)}: ${l.meaning}`);
+    assert.match(l.meaning, /never reaches status tracking/);
+    assert.match(l.meaning, /its own address/);
+    assert.ok(!/keelix/i.test(l.meaning), `an address reached the meaning: ${l.meaning}`);
+  }
+  assert.match((await line(red[0], "email-intake")).meaning, /the filing contact email/);
+  assert.match((await line(red[3], "email-intake")).meaning, /a tracking inbox's address/);
+  // MUST-EXCLUDE (not red): distinct local parts on the same domain; the same local part on another domain;
+  // a local part that only starts the same; a polled inbox that is only a login name.
+  const ok: Env[] = [
+    { EMAIL_INTAKE_ADDRESS: "intake@keelix-zz.com", FILING_CONTACT_EMAIL: "filings@keelix-zz.com", ...IMAP("filings@keelix-zz.com") },
+    { EMAIL_INTAKE_ADDRESS: "filings@keelix-zz.com", FILING_CONTACT_EMAIL: "filings@other-zz.com" },
+    { EMAIL_INTAKE_ADDRESS: "filings@keelix-zz.com", FILING_CONTACT_EMAIL: "filingsdesk@keelix-zz.com" },
+    { EMAIL_INTAKE_ADDRESS: "filings@keelix-zz.com", ...IMAP("filings") },
+  ];
+  for (const env of ok) {
+    const l = await line(env, "email-intake");
+    assert.equal(l.state, "ok", `${JSON.stringify(env)}: ${l.meaning}`);
+  }
+  assert.equal((await line({}, "email-intake")).state, "off");
+});
+
+await check("(a) #559 the login cookie: warn when forced off behind an https address, ok otherwise", async () => {
+  const warn = await line({ AUTH_COOKIE_SECURE: "false", PUBLIC_BASE_URL: "https://keelix-zz.com" }, "cookie-secure");
+  assert.equal(warn.state, "warn", warn.meaning);
+  assert.match(warn.meaning, /plain http/);
+  assert.equal((await line({ AUTH_COOKIE_SECURE: "FALSE", PUBLIC_BASE_URL: "https://keelix-zz.com/x" }, "cookie-secure")).state, "warn");
+  // MUST-EXCLUDE: forced on, unset, or forced off with an address that is not https.
+  for (const env of [
+    { AUTH_COOKIE_SECURE: "true", PUBLIC_BASE_URL: "https://keelix-zz.com" },
+    { PUBLIC_BASE_URL: "https://keelix-zz.com" },
+    { AUTH_COOKIE_SECURE: "false", PUBLIC_BASE_URL: "http://keelix-zz.com" },
+    { AUTH_COOKIE_SECURE: "false" },
+    {},
+  ] as Env[]) {
+    const l = await line(env, "cookie-secure");
+    assert.equal(l.state, "ok", `${JSON.stringify(env)}: ${l.meaning}`);
+  }
+});
+
 await check("(a) the browser and backups read the disk: a missing browser is red, a fresh snapshot is ok", async () => {
   assert.equal((await line({}, "browser", null, DEFAULT_ORG_ID, { browserExecutable: path.join(tmpDir, "no-such-browser") })).state, "red");
   assert.equal((await line({}, "browser")).state, "ok");
@@ -212,7 +289,7 @@ await check("(c) every environment read in the server-side source is on a line o
     for (const re of patterns) for (const m of src.matchAll(re)) names.add(m[1]);
   }
   // Read for the process's own plumbing, not a deployment setting.
-  for (const n of ["NODE_ENV", "DISPLAY", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATH", "TEMP", "TMP", "TMPDIR", "CI", "https_proxy", "HTTP_PROXY", "NO_PROXY"]) names.delete(n);
+  for (const n of ["NODE_ENV", "DISPLAY", "WAYLAND_DISPLAY", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATH", "TEMP", "TMP", "TMPDIR", "CI", "https_proxy", "HTTP_PROXY", "NO_PROXY"]) names.delete(n);
   const known = G.goLiveKnownSettings();
   const missing = [...names].filter((n) => !known.has(n)).sort();
   assert.deepEqual(missing, [], `settings the code reads that the go-live check does not list: ${missing.join(", ")}`);
@@ -274,6 +351,22 @@ await check("(d) the job worker: the server's own answer, off when background wo
   assert.equal(stuck.state, "red", stuck.meaning);
   assert.equal((await line({}, "job-worker", db, OTHER_ORG, { source: "cli" })).state, "ok", "another org's stuck job reached this org's line");
   db.run("DELETE FROM job_queue WHERE id = 'job-golive-stuck'");
+});
+
+await check("(d) #559 ORG-SCOPED: a SAVED inbox's address counts for its own org only, for the filing contact and intake", async () => {
+  const { upsertImapSource } = await import("../src/emailPoller");
+  upsertImapSource(db, { id: "golive-inbox-ours", label: "ours", host: "imap.example.test", user: "tracking@keelix-zz.com", orgId: DEFAULT_ORG_ID });
+  upsertImapSource(db, { id: "golive-inbox-theirs", label: "theirs", host: "imap.example.test", user: "intake@other-zz.com", orgId: OTHER_ORG });
+  const contactOff = { FILING_CONTACT_EMAIL: "filings@other-zz.com" };
+  assert.equal((await line(contactOff, "filing-contact", db, DEFAULT_ORG_ID)).state, "warn");
+  assert.equal((await line({ FILING_CONTACT_EMAIL: "filings@keelix-zz.com" }, "filing-contact", db, DEFAULT_ORG_ID)).state, "ok");
+  // The other org asked: ITS saved inbox (other-zz.com) is the one compared, so the same contact is ok there.
+  assert.equal((await line(contactOff, "filing-contact", db, OTHER_ORG)).state, "ok");
+  // Intake equal to the OTHER org's saved inbox: red only when that org (or every org) is asked.
+  const intake = { EMAIL_INTAKE_ADDRESS: "intake@other-zz.com" };
+  assert.equal((await line(intake, "email-intake", db, DEFAULT_ORG_ID)).state, "ok", "another org's saved inbox reached this org's line");
+  assert.equal((await line(intake, "email-intake", db, OTHER_ORG)).state, "red");
+  assert.equal((await line(intake, "email-intake", db, null)).state, "red");
 });
 
 await check("(e) READ-ONLY: the report writes nothing, and a read-only connection gives the same answers", async () => {

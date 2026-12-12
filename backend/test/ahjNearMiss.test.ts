@@ -203,7 +203,9 @@ await noQuestion("AHJ equal to the city modulo prefix (City of Beaverton / Beave
 await check("MUST-EXCLUDE: a blank AHJ is the blank check's (plain 'AHJ' blocker item), not a near-miss", () => {
   const pid = mk({ ahj: "" });
   assert.deepEqual(ahjItems(pid).map((i) => i.issueType), ["AHJ"]);
-  assert.equal(ahjRow(pid).qcStatus, "fail");
+  // #510 S1: a blank AHJ is one of Keelix's own data gaps — a QC WARNING and a staff to-do, never a
+  // QC fail; the permit Stage refuses while it is missing (citePolicyS1Todos.test pins that door).
+  assert.equal(ahjRow(pid).qcStatus, "warning");
 });
 await noQuestion("a blank city (other checks own blanks)", { city: "" });
 await noQuestion("a real different jurisdiction that is not a near-miss (City of Lake Oswego / Portland)", { ahj: "City of Lake Oswego", city: "Portland", zip: "97219" });
