@@ -222,7 +222,7 @@ try {
     return dashboard.slice(m.index, i) + (isConst ? ";" : "");
   };
   // boardCardHtml leans on the board's chip helpers; they are stubbed to nothing, the card is real.
-  const code = `${["esc", "boardCardHtml"].map(lift).join("\n\n")}`;
+  const code = `${["esc", "BOARD_TRACK_WORD", "boardFiledHeldChips", "boardCardHtml"].map(lift).join("\n\n")}`;
   const card = (p: Record<string, unknown>, userMap: Record<string, unknown>): string =>
     // eslint-disable-next-line no-new-func
     new Function("state", "boardAttention", "boardWhoHtml", "stepAgeHtml", "boardStepFor", "boardReviewCountChip", "fmtDate",
