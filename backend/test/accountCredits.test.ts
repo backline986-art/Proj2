@@ -171,7 +171,7 @@ const server = http.createServer((req, res) => {
   let body = "";
   req.on("data", (c) => (body += c));
   req.on("end", () => {
-    seen.push(`${req.headers["idempotency-key"]}|${body}`);
+    seen.push(`${req.headers["idempotency-key"]}|${body}|version=${req.headers["stripe-version"]}`);
     res.setHeader("Content-Type", "application/json");
     res.end(JSON.stringify({ id: `cs_test_${++sessionSeq}`, url: `https://checkout.stripe.test/c/${sessionSeq}` }));
   });
@@ -187,7 +187,7 @@ const card = createClient(db, { companyName: "Card Sample Solar", billingMode: "
 let cardSession = "";
 let cardPurchase = "";
 
-await check("7. checkout: one session per purchase, bank debit offered first, amount in cents", async () => {
+await check("7. checkout: one session per purchase, amount in cents, pinned API version, payment methods left to the dashboard", async () => {
   const { url, purchase } = await S.startCreditCheckout(db, card.id, "growth", { returnUrl: "http://x/portal?token=t&view=credits", requestedBy: "client" });
   assert.match(url, /^https:\/\/checkout\.stripe\.test\//);
   assert.equal(purchase.status, "pending");
@@ -196,8 +196,19 @@ await check("7. checkout: one session per purchase, bank debit offered first, am
   const sent = seen[seen.length - 1];
   assert.ok(sent.startsWith(`credit-purchase-${purchase.id}|`));
   assert.ok(sent.includes("unit_amount%5D=100000"));
-  assert.ok(sent.indexOf("us_bank_account") < sent.indexOf("=card"));
+  // Stripe: never send payment_method_types (dynamic payment methods; bank-first is a dashboard config).
+  assert.ok(!sent.includes("payment_method_types"), sent);
+  assert.ok(!sent.includes("payment_method_configuration"), "no configuration named unless STRIPE_PAYMENT_METHOD_CONFIGURATION is set");
+  assert.ok(sent.endsWith(`|version=${S.STRIPE_API_VERSION}`), sent);
   assert.equal(avail(card.id), 0);
+  // A named configuration is passed through; a malformed one is ignored.
+  process.env.STRIPE_PAYMENT_METHOD_CONFIGURATION = "pmc_1BankFirst";
+  await S.startCreditCheckout(db, card.id, "starter", { returnUrl: "http://x/portal", requestedBy: "client" });
+  assert.ok(seen[seen.length - 1].includes("payment_method_configuration=pmc_1BankFirst"));
+  process.env.STRIPE_PAYMENT_METHOD_CONFIGURATION = "card,us_bank_account";
+  await S.startCreditCheckout(db, card.id, "starter", { returnUrl: "http://x/portal", requestedBy: "client" });
+  assert.ok(!seen[seen.length - 1].includes("payment_method"));
+  delete process.env.STRIPE_PAYMENT_METHOD_CONFIGURATION;
 });
 
 await check("8. webhook: bad signature refused; another session never credits; wrong amount refused", () => {
@@ -261,6 +272,29 @@ await check("12. a dispute leaves used credits owed and holds the gate; the next
   // Won: the disputed credits come back.
   assert.equal(deliver({ id: "evt_12c", type: "charge.dispute.closed", data: { object: { id: "dp_1", payment_intent: "pi_d_1", status: "won" } } }), "dispute won");
   assert.equal(avail(d.id), 401);
+});
+
+await check("12b. an inquiry takes nothing back; it is taken back only when funds are withdrawn, and given back when reinstated or closed", async () => {
+  const q = createClient(db, { companyName: "Inquiry Sample Solar", billingMode: "per_submission", businessEmail: "ap@inquiry.test" });
+  const s1 = await S.startCreditCheckout(db, q.id, "pay-as-you-go", { returnUrl: "http://x/portal", requestedBy: "client" });
+  deliver({ id: "evt_12q0", type: "checkout.session.completed", data: { object: { id: s1.purchase.providerRef, client_reference_id: s1.purchase.id, payment_status: "paid", amount_total: 25000, currency: "usd", payment_intent: "pi_q_1" } } });
+  assert.equal(avail(q.id), 250);
+  // An inquiry moves no money: nothing taken back, and its close gives nothing back.
+  assert.equal(deliver({ id: "evt_12q1", type: "charge.dispute.created", data: { object: { id: "dp_q", payment_intent: "pi_q_1", status: "warning_needs_response" } } }), "inquiry noted");
+  assert.equal(avail(q.id), 250);
+  assert.equal(deliver({ id: "evt_12q2", type: "charge.dispute.closed", data: { object: { id: "dp_q", payment_intent: "pi_q_1", status: "warning_closed" } } }), "no change");
+  assert.equal(avail(q.id), 250);
+  // A second inquiry escalates: funds withdrawn takes the purchase back (once), reinstated gives it back (once).
+  deliver({ id: "evt_12q3", type: "charge.dispute.created", data: { object: { id: "dp_q2", payment_intent: "pi_q_1", status: "warning_needs_response" } } });
+  assert.equal(deliver({ id: "evt_12q4", type: "charge.dispute.funds_withdrawn", data: { object: { id: "dp_q2", payment_intent: "pi_q_1", status: "needs_response" } } }), "dispute recorded");
+  assert.equal(avail(q.id), 0);
+  assert.equal(deliver({ id: "evt_12q5", type: "charge.dispute.created", data: { object: { id: "dp_q2", payment_intent: "pi_q_1", status: "needs_response" } } }), "no change");
+  assert.equal(avail(q.id), 0);
+  assert.equal(deliver({ id: "evt_12q6", type: "charge.dispute.funds_reinstated", data: { object: { id: "dp_q2", payment_intent: "pi_q_1", status: "won" } } }), "dispute won");
+  assert.equal(deliver({ id: "evt_12q7", type: "charge.dispute.closed", data: { object: { id: "dp_q2", payment_intent: "pi_q_1", status: "won" } } }), "no change");
+  assert.equal(avail(q.id), 250);
+  // A lost dispute stays taken back.
+  assert.equal(deliver({ id: "evt_12q8", type: "charge.dispute.closed", data: { object: { id: "dp_q3", payment_intent: "pi_q_1", status: "lost" } } }), "no change");
 });
 
 await check("13. bonus credits expire; paid credits do not", () => {

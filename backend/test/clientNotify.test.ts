@@ -143,13 +143,18 @@ await run("no client email → silently skips (no row, no throw)", async () => {
   assert.equal(after, before, "nothing recorded without a recipient");
 });
 
-await run("CLIENT_NOTIFICATIONS=0 disables everything", async () => {
+// Review 2026-12-01 item 3: the switch silences the SEND only. The email is recorded as HELD —
+// never "draft" (the backlog re-sends drafts) and never "sent".
+const lastStatus = (pid: string): string => String(db.get<{ delivery_status: string }>(
+  "SELECT delivery_status FROM communications WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", [pid])?.delivery_status ?? "");
+await run("CLIENT_NOTIFICATIONS=0 sends nothing; the email is recorded as held", async () => {
   process.env.CLIENT_NOTIFICATIONS = "0";
   try {
     const before = db.get<{ n: number }>("SELECT COUNT(*) n FROM communications WHERE project_id = ?", [project.id])!.n;
     await notifyClientOfStatusChange(db, project, { outcome: "nem_approved", statusLabel: "Approved", targetType: "nem" });
     const after = db.get<{ n: number }>("SELECT COUNT(*) n FROM communications WHERE project_id = ?", [project.id])!.n;
-    assert.equal(after, before);
+    assert.equal(after, before + 1);
+    assert.equal(lastStatus(project.id), "held");
   } finally {
     delete process.env.CLIENT_NOTIFICATIONS;
   }
@@ -157,13 +162,14 @@ await run("CLIENT_NOTIFICATIONS=0 disables everything", async () => {
 
 // The demo kit's .env said CLIENT_NOTIFICATIONS=off and the check only knew "0"/"false", so the
 // kill switch it thought it had was not there.
-await run("CLIENT_NOTIFICATIONS=off disables everything too", async () => {
+await run("CLIENT_NOTIFICATIONS=off sends nothing too; the email is recorded as held", async () => {
   process.env.CLIENT_NOTIFICATIONS = "off";
   try {
     const before = db.get<{ n: number }>("SELECT COUNT(*) n FROM communications WHERE project_id = ?", [project.id])!.n;
     await notifyClientOfStatusChange(db, project, { outcome: "nem_approved", statusLabel: "Approved", targetType: "nem" });
     const after = db.get<{ n: number }>("SELECT COUNT(*) n FROM communications WHERE project_id = ?", [project.id])!.n;
-    assert.equal(after, before);
+    assert.equal(after, before + 1);
+    assert.equal(lastStatus(project.id), "held");
   } finally {
     delete process.env.CLIENT_NOTIFICATIONS;
   }

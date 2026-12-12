@@ -39,7 +39,7 @@ import { addAuditLog } from "./audit";
 import { addCommunication, undeliveredCommunications } from "./crm";
 import { clientLinkRefusal } from "./clientLinkGuard";
 import {
-  clientEmailsOffFor, clientUpdatesSilenced, ensureStatusShareToken, formatProjectAddress, sendEmail, smtpConfigured, statusShareUrl,
+  CLIENT_EMAIL_HELD_DETAIL, HELD_DELIVERY_STATUS, clientEmailsOffFor, clientUpdatesUnrecorded, ensureStatusShareToken, formatProjectAddress, sendEmail, smtpConfigured, statusShareUrl,
 } from "./clientNotifier";
 import { BRAND, clientEmailSubject, clientFacingPermitType, clientPermitStructure, recordClientUpdateNote, type ClientUpdate } from "./clientUpdates";
 import { mapEmailText, renderEmail, renderEmailText, type EmailContent } from "./emailLayout";
@@ -232,8 +232,9 @@ export function installerHandoffEmail(input: {
 }
 
 export interface InstallerHandoffResult {
-  /** sent | draft | failed when an email was recorded; skipped when nothing was. */
-  deliveryStatus: "sent" | "draft" | "failed" | "skipped";
+  /** sent | draft | failed | held when an email was recorded; skipped when nothing was. held = the
+   *  client-email switch is off: recorded, never sent, and never sent later by itself. */
+  deliveryStatus: "sent" | "draft" | "failed" | "held" | "skipped";
   /** Why nothing was recorded, or why the send failed. */
   detail: string;
   recipient: string;
@@ -250,8 +251,9 @@ const skip = (detail: string, refusedStatus = 409): InstallerHandoffResult =>
  *   trigger "automatic": the transition. Honours the per-client opt-out and sends only when this
  *     project has no handoff email on record yet.
  *   trigger "manual": a person pressed Send on the project page. Sends again whatever is on record.
- * Both honour clientUpdatesSilenced (CLIENT_NOTIFICATIONS=off, no client, archived) and refuse a
- *  project not at handoff_ready.
+ * Both record nothing for a project with no client or an archived one, and refuse a project not at
+ *  handoff_ready. CLIENT_NOTIFICATIONS=off: the automatic trigger still records the client note and
+ *  the packet email, as HELD (never sent, never re-sent later by itself); a manual Send is refused.
  */
 export async function sendInstallerHandoff(
   db: AppDb,
@@ -266,12 +268,16 @@ export async function sendInstallerHandoff(
       return skip("The handoff packet goes out once the permit is issued and the interconnection approved — this project is not there yet.");
     }
     const clientId = text(row.client_id);
-    // THE ONE "may this project talk to its client" answer every client update asks (#490):
-    // CLIENT_NOTIFICATIONS=off, no submitting client, or an archived project.
-    if (clientUpdatesSilenced(db, { id: project.id, clientId: clientId || null })) {
-      return skip(clientEmailsOffFor(clientId || null)
-        ? "Client emails are switched off on this server (CLIENT_NOTIFICATIONS=off)."
-        : !clientId ? "This project has no submitting client to send the packet to." : "This project is archived.");
+    // No submitting client, or an archived project: nothing is recorded (#490).
+    if (clientUpdatesUnrecorded(db, { id: project.id, clientId: clientId || null })) {
+      return skip(!clientId ? "This project has no submitting client to send the packet to." : "This project is archived.");
+    }
+    // THE CLIENT-EMAIL SWITCH GOVERNS THE SEND ONLY. A person pressing Send while it is off is
+    // refused (nothing goes to the client while email is off); the automatic transition records the
+    // note and the packet email as held below.
+    const held = clientEmailsOffFor(clientId || null);
+    if (held && opts.trigger === "manual") {
+      return skip("Client emails are switched off on this server (CLIENT_NOTIFICATIONS=off).");
     }
 
     const prior = installerHandoffRecords(db, [project.id]).get(project.id);
@@ -315,7 +321,11 @@ export async function sendInstallerHandoff(
     // The client portal hears it once per handoff — a re-send is the same event.
     if (!prior) {
       try {
-        recordClientUpdateNote(db, project.id, update);
+        // HELD: the tracker must not say the packet "goes to your updates inbox by email" when no
+        // email goes. The held email keeps its own words (what the client would have been told).
+        recordClientUpdateNote(db, project.id, held
+          ? { ...update, meaning: "Our filing work on it is complete. The handoff packet — the approvals with their reference numbers, the issued documents we have on file and the steps to permission to operate — is ready." }
+          : update);
       } catch (err) {
         logger.warn("handoff", `could not record the client note: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -325,9 +335,10 @@ export async function sendInstallerHandoff(
     // NO DEAD LINK TO A CLIENT (clientLinkGuard.ts): the packet's status link must open off this
     // machine. Asked only when a send would happen (SMTP set), so the "never tried" draft keeps its
     // reason; refused = the row is a draft with the guard's reason, sent by a person once the base is set.
-    const linkRefusal = smtpConfigured() ? clientLinkRefusal({ body, html }) : null;
-    const configured = smtpConfigured() && !linkRefusal;
-    const notTried = linkRefusal || "SMTP is not configured (SMTP_HOST / SMTP_FROM are unset), so no send was attempted.";
+    const linkRefusal = !held && smtpConfigured() ? clientLinkRefusal({ body, html }) : null;
+    const configured = !held && smtpConfigured() && !linkRefusal;
+    const notTried = held ? CLIENT_EMAIL_HELD_DETAIL
+      : linkRefusal || "SMTP is not configured (SMTP_HOST / SMTP_FROM are unset), so no send was attempted.";
     const comm = addCommunication(db, {
       projectId: project.id,
       orgId: text(row.org_id) || undefined,
@@ -336,11 +347,11 @@ export async function sendInstallerHandoff(
       subject,
       body,
       loggedBy: INSTALLER_HANDOFF_SENDER,
-      deliveryStatus: configured ? "pending" : "draft",
+      deliveryStatus: configured ? "pending" : held ? HELD_DELIVERY_STATUS : "draft",
       deliveryDetail: configured ? "" : notTried,
       recipient: to,
     });
-    let deliveryStatus: "sent" | "draft" | "failed" = "draft";
+    let deliveryStatus: "sent" | "draft" | "failed" | "held" = held ? "held" : "draft";
     let detail = configured ? "" : notTried;
     if (configured) {
       try {
@@ -355,13 +366,16 @@ export async function sendInstallerHandoff(
         [deliveryStatus, detail, nowIso(), comm.id]);
     }
     addAuditLog(db, project.id, opts.trigger === "manual" ? "human" : "system", opts.actor || "installer-handoff",
-      deliveryStatus === "sent" ? "installer_handoff.sent" : deliveryStatus === "draft" ? "installer_handoff.drafted" : "installer_handoff.failed", {
+      deliveryStatus === "sent" ? "installer_handoff.sent" : deliveryStatus === "held" ? "installer_handoff.held"
+        : deliveryStatus === "draft" ? "installer_handoff.drafted" : "installer_handoff.failed", {
         trigger: opts.trigger,
         attachments: attachments.length,
         scrubbed: subject !== rawSubject || body !== rawBody,
         to: to.replace(/(.).+(@.*)/, "$1***$2"),
       });
-    if (deliveryStatus !== "sent") {
+    if (deliveryStatus === "held") {
+      logger.info("handoff", `installer handoff recorded and held for project ${project.id}: client email is switched off`);
+    } else if (deliveryStatus !== "sent") {
       const stranded = undeliveredCommunications(db).length;
       logger.warn("handoff", `installer handoff NOT delivered (${deliveryStatus}) for project ${project.id}: ${detail} — ${stranded} message(s) now waiting. Run: npx tsx scripts/undelivered.ts`);
     }

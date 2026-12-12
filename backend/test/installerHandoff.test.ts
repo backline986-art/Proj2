@@ -344,9 +344,11 @@ try {
   mails.length = 0;
   await read(d.pid, d.nemTarget, NEM_APPROVED);
   await settle(300);
-  await check("7b. CLIENT_NOTIFICATIONS=off: the transition still happens, the email does not", () => {
+  await check("7b. CLIENT_NOTIFICATIONS=off: the transition still happens and the packet is RECORDED as held, but no email goes", () => {
     assert.equal(statusOf(d.pid), "handoff_ready");
-    assert.equal(handoffRows(d.pid).length, 0);
+    // Review 2026-12-01 item 3: the record is kept, only the send obeys the switch.
+    assert.deepEqual(handoffRows(d.pid).map((r) => r.delivery_status), ["held"]);
+    assert.equal(handoffNotes(d.pid).length, 1);
     assert.equal(packets().length, 0);
   });
   delete process.env.CLIENT_NOTIFICATIONS;
