@@ -29,6 +29,9 @@
 //   (l2) MUST PASS: the learn predicate clears an un-held, unfiled track (no browser is opened here).
 //   (c1) a correction reopen of a HELD track → 409, nothing run; the filed-track reopen (the correction
 //        path) is not refused by the hold half (correctionRestageGate.test pins the rest of it).
+//   (i1) #684's one information-page reading (sideFiledOnPortal → infoPageFiledOnPortalReasons): a held
+//        track of a side is a reason on THAT side only; MUST PASS the clean project has none; clearing
+//        the hold removes it.
 //   ROUTES (real server): prepare-submission (per-track and trackless), autopilot/start and auto-learn
 //        answer 409 on a held track and mint/enqueue nothing; MUST PASS a clean track is 202; the hold
 //        routes refuse a nameless / placeholder setter and set + clear with a name.
@@ -324,6 +327,24 @@ await check("(c1) a correction reopen of a HELD track → 409, nothing run; a FI
   holdMod.clearTrackHold(db, project(pid), "combo", { by: PERSON });
   const after = await refusalOf(() => repo.reopenCorrectionOnPortal(db, correctionId, { runner }));
   assert.ok(!after || !/on hold|already filed/.test(after.message), `the correction path was refused on a filed track: ${after?.message}`);
+});
+
+await check("(i1) #684's information-page reading: a held track is a reason on its own side only; cleared, none", async () => {
+  const infoPages = await import("../src/infoPages");
+  const pid = fx.newProject();
+  assert.deepEqual(tracksMod.sideFiledOnPortal(db, pid, "utility"), [], "MUST PASS: a clean project read as filed (utility)");
+  assert.deepEqual(tracksMod.sideFiledOnPortal(db, pid, "ahj"), [], "MUST PASS: a clean project read as filed (ahj)");
+  hold(pid, "nem");
+  const nemReasons = tracksMod.sideFiledOnPortal(db, pid, "utility");
+  assert.equal(nemReasons.length, 1, `a held NEM track is no reason on the utility side: ${JSON.stringify(nemReasons)}`);
+  assert.match(nemReasons[0], HELD_RE("nem"));
+  assert.deepEqual(tracksMod.sideFiledOnPortal(db, pid, "ahj"), [], "a NEM hold leaked onto the permit side");
+  assert.ok(infoPages.infoPageFiledOnPortalReasons(db, pid, "utility", [NEM_URL]).some((x) => HELD_RE("nem").test(x)), "the information-page reading misses the hold");
+  holdMod.clearTrackHold(db, project(pid), "nem", { by: PERSON });
+  assert.deepEqual(tracksMod.sideFiledOnPortal(db, pid, "utility"), [], "a cleared hold still reads as a reason");
+  hold(pid, "combo");
+  assert.match(tracksMod.sideFiledOnPortal(db, pid, "ahj")[0] ?? "", HELD_RE("combo"));
+  assert.deepEqual(tracksMod.sideFiledOnPortal(db, pid, "utility"), [], "a permit hold leaked onto the utility side");
 });
 
 // ── the routes, on a real server ─────────────────────────────────────────────────────────────

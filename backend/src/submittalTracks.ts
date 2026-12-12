@@ -951,8 +951,9 @@ export function assertTrackMayStage(db: AppDb, projectId: string, track: Submitt
  *     track names (an unknown tag still counts: a filing is never missed because its tag is new);
  *   - HELD: an application of this side waiting on payment (a submission or a run at
  *     awaiting_payment; the Stage door refuses it too, it sits on the portal at its pay step).
- *     #410's person-set "do not stage again" hold is not on main; when it lands, its
- *     trackStagingRefusal belongs here, in this one place.
+ *   - HELD BY A PERSON (#410): a person's "do not stage again" hold on a track of this side
+ *     (projectTrackHolds, read by kind so an orphan hold still counts) — the hold half of
+ *     trackStagingRefusal, in this one place.
  * A read error THROWS (the caller refuses: an unknown never reassures). A read: writes nothing.
  */
 export function sideFiledOnPortal(db: AppDb, projectId: string, side: "ahj" | "utility"): string[] {
@@ -974,6 +975,11 @@ export function sideFiledOnPortal(db: AppDb, projectId: string, side: "ahj" | "u
     "SELECT permit_type FROM submissions WHERE project_id = ? AND status = 'awaiting_payment' UNION ALL SELECT permit_type FROM portal_runs WHERE project_id = ? AND status = 'awaiting_payment'",
     [projectId, projectId])) {
     if (onSide(r.permit_type)) { out.add(`The ${s(r.permit_type) || "permit"} track's application is waiting on payment on the portal; it is never staged again.`); break; }
+  }
+  // HELD BY A PERSON (#410): a "do not stage again" hold on a track of this side. A hold is read by
+  // kind (holdKind), so an orphan hold on a track the project no longer requires still counts.
+  for (const h of projectTrackHolds(db, projectId)) {
+    if ((holdKind(h.track) === "nem") === nem) { out.add(trackHoldSentence(h.track, h)); break; }
   }
   // HELD: AN APPROVED RUN THAT WAS INTERRUPTED (#682 review). The submit gate cleared this run to click
   // the final submit (portal.auto_submit_allowed names its runId) and its process died before an
