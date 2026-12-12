@@ -11,7 +11,7 @@ import { knowledgeNameMatchScore } from "../../../backend/src/knowledgeBase";
 import { BasePortalAdapter, HUMAN_REVIEW_MESSAGE, type PortalContext, type PortalStepResult } from "../adapter";
 import { openPortal } from "../browser";
 import { selectWithFallback, readClosedComboboxOptions } from "../comboboxFill";
-import { fillTypeahead, locationResultRefusal, readLocationResultBoxes, typeaheadBoxReason, typeaheadFailureLine, typeaheadHeldValue, type LocationResultBox } from "../typeaheadFill";
+import { fillTypeahead, locationResultRefusal, pairedSelectRefusal, readLocationResultBoxes, readPairedSelects, typeaheadBoxReason, typeaheadFailureLine, typeaheadHeldMatches, typeaheadHeldValue, type LocationResultBox, type PairedSelectTouch, type TypeaheadOutcome } from "../typeaheadFill";
 import { usStateCode } from "../../../backend/src/usState";
 import { typeaheadMatchMode, type TypeaheadSite } from "../typeaheadMatch";
 import { withoutLearnDataInSelectors, type LearnIdentity } from "../learnDataInSelectors";
@@ -2668,6 +2668,8 @@ interface AppliedFill {
    *  meterNumber): the read-back then checks the box is non-empty and re-types it by the same
    *  name. The value itself is never held here. */
   secretBinding?: string;
+  /** #385 — a picked type-ahead: its rule and the suggestion picked, for typeaheadHeldMatches. */
+  typeahead?: { mode: "site" | "address" | "exact" | "company"; site: TypeaheadSite; picked: string };
 }
 
 /** What the required-field sweep (collectUnfilledRequired) never counts as a blank: secret boxes the
@@ -3218,6 +3220,12 @@ export class AutoLearnAdapter extends BasePortalAdapter {
    *  find nothing, or the widget's hidden <select>, once the widget holds the pick (it drops the
    *  placeholder the box was located by). */
   private typeaheadPickBoxes = new WeakMap<RecipeStep, unknown>();
+  /** #385 — a picked type-ahead step's rule (mode, site) and the suggestion picked, for the read-back's
+   *  one predicate (fieldHoldsValue → typeaheadHeldMatches). Memory only. */
+  private typeaheadPickFacts = new WeakMap<RecipeStep, { mode: "site" | "address" | "exact" | "company"; site: TypeaheadSite; picked: string }>();
+  /** #385 — every select-replacement box's hidden <select> a type-ahead fill touched (by key), with the
+   *  record it accepted ("" for a rejected fill): asked before the page is left (typeaheadPairedSelectResult). */
+  private pairedSelectGuards = new Map<string, PairedSelectTouch & { label: string }>();
   /** Lines for the person at review that come from the PAGE, not the run (#302: PSE's red
    *  "file as a modification on the original record" notice). */
   private pageReviewNotes: string[] = [];
@@ -10637,6 +10645,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             required: !!field.required,
             group: field.group,
             secretBinding: this.typedSecretBinding(step),
+            ...(this.typeaheadPickFacts.has(step) ? { typeahead: this.typeaheadPickFacts.get(step) } : {}),
           });
         }
       }
@@ -11264,6 +11273,15 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       //        this job's address: the walk ends here, named — the forward control is never clicked.
       {
         const stopped = await this.typeaheadLocationResult(steps, pageCount, portalNotices, fillVerifyMisses, pageTrace);
+        if (stopped) return stopped;
+      }
+      // d4b-paired) THE HIDDEN SELECTS THE PAGE IS LEFT WITH (#385). A select-replacement box posts its
+      //         hidden <select>: holding anything but nothing or the record the walk accepted (a pick
+      //         the fill rejected, a swap after the blur), the walk ends here, named. And a type-ahead
+      //         the read-back's re-pick could not keep on a required box ends the page the same way.
+      {
+        const stopped = this.typeaheadNoMatchResult(steps, pageCount, portalNotices, fillVerifyMisses, pageTrace)
+          ?? await this.typeaheadPairedSelectResult(steps, pageCount, portalNotices, fillVerifyMisses, pageTrace);
         if (stopped) return stopped;
       }
 
@@ -13354,9 +13372,11 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       if (refusal) this.debug?.event({ type: "enter_submit_refused", via: "typeahead", label: label.slice(0, 60), reason: refusal.slice(0, 160) });
       return refusal;
     };
-    const out = loc
+    const out: TypeaheadOutcome = loc
       ? await fillTypeahead(this.page, loc, { value: v, mode, site, enterGate, parcels: this.typeaheadParcels })
       : { outcome: "unusable" as const, why: "the box could not be located" };
+    // #385: the hidden select a select-replacement box posts is asked again before the page is left.
+    if (out.pairedSelect) this.notePairedSelect(out.pairedSelect, label);
     // Outcome and counts only — never the address or the suggestions themselves.
     this.debug?.event({ type: "typeahead_fill", label: label.slice(0, 60), mode, outcome: out.outcome, ...("offered" in out ? { offered: out.offered.length } : {}), ...(out.outcome === "picked" && out.via ? { via: out.via } : {}) });
     if (out.outcome !== "picked") {
@@ -13366,8 +13386,18 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       // #139 — NO MATCH, AFTER THE WHOLE ADDRESS AND ITS CORE. The job's own address (or any box the
       // page requires) is never left to the advance: the portal's own manual-entry door, once, or a
       // NAMED stop on this page — never the same search again, never the page_repeat_stop guard.
+      // #385 — A PICK A SELECT-REPLACEMENT BOX DID NOT KEEP is the same stop on such a box: "not held"
+      // was a soft miss the walk advanced past, and the page's Next posted whatever the widget kept in
+      // its hidden select (a neighbour's record, or free text). No manual-entry door for it: the list
+      // DID offer the job's address. A PLAIN box keeps today's soft miss (a widget whose box reads
+      // empty by design walks on — widgetCorpus react-select); a plain widget that keeps hidden state
+      // after a reject is NOT covered by this (follow-up issue filed from #385).
+      if (out.outcome === "not_held" && out.pairedSelect) {
+        const required = !!field.required || /\*/.test(String(field.label ?? "")) || out.pairedSelect?.required === true;
+        if ((mode === "site" || required) && !this.typeaheadNoMatchStop) this.typeaheadNoMatchStop = { line, label };
+      }
       if (out.outcome === "no_suggestions" || out.outcome === "no_match") {
-        const required = !!field.required || /\*/.test(String(field.label ?? ""));
+        const required = !!field.required || /\*/.test(String(field.label ?? "")) || out.pairedSelect?.required === true;
         if (mode === "site" || required) {
           const door = mode === "site" && loc ? await this.tryManualEntryDoor(field, label, loc) : null;
           if (door?.ok) {
@@ -13406,6 +13436,8 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     // and picks ITS job's suggestion by the same rule. The job's own address typed unbound is
     // rebound to `street` (correctTruncatedAddressFill's reason: never this project's literal).
     if (out.box) this.typeaheadPickBoxes.set(step, out.box);
+    // #385: what the read-back judges the box by (typeaheadHeldMatches) — this fill's rule and its pick.
+    this.typeaheadPickFacts.set(step, { mode, site, picked: out.picked });
     const bindable = (k: string): boolean => !this.bindableFields.size || this.bindableFields.has(k);
     if (fillReq.field && bindable(fillReq.field)) step.field = fillReq.field;
     else if (mode === "site" && bindable("street")) step.field = "street";
@@ -13444,6 +13476,35 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     return {
       ...fail(steps, this.portalName, `Stopped for a person on page ${pageCount}: 📍 Not selected — "${g.label}": ${refusal}. Select the location by hand (or correct the project's address) and run again; the steps before this page were recorded.`, null, pageCount, portalNotices),
       stopReason: "typeahead_location_unselected",
+      typeaheadMisses: [...this.typeaheadMisses],
+      requiredFieldMisses: misses,
+      pageTrace: pageTrace.slice(0, 40),
+    };
+  }
+
+  /** #385 — remember (or replace) the hidden select a type-ahead fill touched, for the page's exit. */
+  private notePairedSelect(touch: PairedSelectTouch, label: string): void {
+    this.pairedSelectGuards.set(`${touch.how}\u0000${touch.key}`, { ...touch, label });
+  }
+
+  /** #385 — THE PAIRED SELECTS, BEFORE THE PAGE IS LEFT. Every select-replacement box's hidden select a
+   *  type-ahead fill touched, read now: holding nothing or exactly the record the walk accepted passes
+   *  (typeaheadFill.pairedSelectRefusal); anything else ends the walk NAMED — the forward control is
+   *  never clicked on a record the walk did not accept. null when there is nothing to ask. */
+  private async typeaheadPairedSelectResult(steps: RecipeStep[], pageCount: number, portalNotices: string[], fillVerifyMisses: string[], pageTrace: string[]): Promise<LearnResult | null> {
+    if (!this.pairedSelectGuards.size) return null;
+    const guards = [...this.pairedSelectGuards.values()];
+    this.pairedSelectGuards.clear();
+    const read = await readPairedSelects(this.page, guards);
+    const refusal = pairedSelectRefusal(read.map((r, i) => ({ ...r, label: guards[i].label })));
+    if (!refusal) return null;
+    const bad = read.find((r) => r.found && r.value && r.value !== r.accepted);
+    const label = bad ? guards[read.indexOf(bad)].label : guards[0].label;
+    this.debug?.event({ type: "typeahead_paired_select_refused", page: pageCount, label: label.slice(0, 60) });
+    const misses = fillVerifyMisses.includes(label) ? [...fillVerifyMisses] : [...fillVerifyMisses, label];
+    return {
+      ...fail(steps, this.portalName, `Stopped for a person on page ${pageCount}: 📍 Not selected — ${refusal}. Select this job's own record by hand (or correct the project's address) and run again; the steps before this page were recorded.`, null, pageCount, portalNotices),
+      stopReason: "typeahead_paired_select_refused",
       typeaheadMisses: [...this.typeaheadMisses],
       requiredFieldMisses: misses,
       pageTrace: pageTrace.slice(0, 40),
@@ -15552,10 +15613,20 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           const mode = typeaheadMatchMode({ label: a.label, value: a.expected, projectStreet: this.typeaheadSite.street });
           const site: TypeaheadSite = mode === "site" ? { ...this.typeaheadSite, street: this.typeaheadSite.street || a.expected } : { street: a.expected };
           const again = await fillTypeahead(this.page, loc, { value: a.expected, mode, site });
+          if (again.pairedSelect) this.notePairedSelect(again.pairedSelect, a.label);
           if (again.outcome !== "picked") {
             const line = typeaheadFailureLine(a.label, again);
             if (line && !this.typeaheadMisses.includes(line)) this.typeaheadMisses.push(line);
             if (again.outcome === "ask" && !this.typeaheadQuestion) this.typeaheadQuestion = line;
+            // #385: the re-pick of a select-replacement box (the job's own address, or a required box)
+            // that found nothing or was not kept ends the page named (typeaheadNoMatchResult, asked
+            // before the page is left).
+            if (again.pairedSelect && (again.outcome === "not_held" || again.outcome === "no_match" || again.outcome === "no_suggestions")
+              && (mode === "site" || a.required || again.pairedSelect.required === true) && !this.typeaheadNoMatchStop) {
+              this.typeaheadNoMatchStop = { line, label: a.label };
+            }
+          } else {
+            a.typeahead = { mode, site, picked: again.picked };
           }
         } else if (a.fieldType === "select") {
           if (await selectWithFallback(this.page!, loc, a.expected)) this.unofferedSelects.delete(a.selector);
@@ -15594,6 +15665,16 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         : String((await loc.inputValue().catch(() => "")) ?? "").trim();
       if (!v) return false;
       if (/^(please select|select\.\.\.|-- ?select|choose)/i.test(v)) return false;
+      // #385 — A TYPE-AHEAD IS HELD ONLY BY WHAT ITS FILL PICKED: the fill's own predicate
+      // (typeaheadHeldMatches — the suggestion picked, else the same address / company / exact value),
+      // never "non-empty". A select-replacement widget that swapped the pick for another record after
+      // the blur is not held, so the pass below types and picks again (or the page names the box).
+      if (a.fillStrategy === "typeahead" && a.expected) {
+        const mode = a.typeahead?.mode ?? typeaheadMatchMode({ label: a.label, value: a.expected, projectStreet: this.typeaheadSite.street });
+        const site: TypeaheadSite = a.typeahead?.site
+          ?? (mode === "site" ? { ...this.typeaheadSite, street: this.typeaheadSite.street || a.expected } : { street: a.expected });
+        return typeaheadHeldMatches(v, { mode, value: a.expected, site, picked: a.typeahead?.picked });
+      }
       // The browser itself will refuse what the control holds (out of range, against its pattern):
       // the form will not post it — not held (browserRefusesValue, replay's fillHeld reads the same).
       if (a.fillStrategy !== "typeahead" && await browserRefusesValue(loc)) return false;
