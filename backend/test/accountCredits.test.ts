@@ -264,6 +264,15 @@ await check("12. a dispute leaves used credits owed and holds the gate; the next
   const b = A.creditBalance(db, d.id);
   assert.equal(b.owedCredits, 99);
   assert.equal(b.availableCredits, 0);
+  // #737: the owed line says what took the credits back; the history names the job, and the client's
+  // reading of it carries no processor ids.
+  assert.equal(b.owedAfter, "a disputed payment");
+  assert.match(A.creditSentence(b), /owed back after a disputed payment/);
+  const spend = b.activity.find((a) => a.kind === "spend");
+  assert.ok(spend && /^Permit filing fee for .+ paid from credits$/.test(spend.description), spend?.description);
+  const disputed = b.activity.find((a) => a.kind === "dispute");
+  assert.ok(disputed && /dp_1/.test(disputed.description), "staff history keeps the id");
+  assert.equal(A.clientActivityText(disputed!.description), "Payment disputed");
   const job2 = mk(d.id);
   throwsStatus(() => assertSubmissionPaid(db, job2, "permit"), 402);
   A.recordManualCreditPayment(db, d.id, "pay-as-you-go", "wire 77", "Pat Tester");
@@ -311,6 +320,13 @@ await check("14. at most $10,000 bought in 24 hours", () => {
   const big = createClient(db, { companyName: "Big Sample Solar", billingMode: "per_submission", businessEmail: "ap@big.test" });
   A.recordManualCreditPayment(db, big.id, "enterprise", "wire 1", "Pat Tester");
   throwsStatus(() => A.startCreditPurchase(db, big.id, "pay-as-you-go", { provider: "manual", requestedBy: "Pat Tester" }), 409);
+});
+
+await check("#737: the client's credits history drops processor ids and keeps the words", () => {
+  assert.equal(A.clientActivityText("Refund, $99.00 in all (evt_1Abc23XyZ)"), "Refund, $99.00 in all");
+  assert.equal(A.clientActivityText("Dispute won (dp_1Q2w3E4r5T)"), "Dispute won");
+  assert.equal(A.clientActivityText("Pay as you go: $250.00 paid"), "Pay as you go: $250.00 paid");
+  assert.equal(A.clientActivityText("Permit filing fee for 12 Example Rd (Unit B) paid from credits"), "Permit filing fee for 12 Example Rd (Unit B) paid from credits");
 });
 
 await check("15. report: totals add up (purchased = used + refunded + expired + still owed as service)", () => {

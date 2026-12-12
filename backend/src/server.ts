@@ -1282,9 +1282,12 @@ app.post("/api/projects/:id/intake-request", asyncHandler(async (req, res) => {
     createdBy: typeof b.createdBy === "string" ? b.createdBy : undefined,
     expiresInDays: typeof b.expiresInDays === "number" ? b.expiresInDays : 30,
   });
-  // Absolute URL so the operator can copy/paste it straight into an email.
-  const base = `${req.protocol}://${req.get("host")}`;
-  res.json({ ...result, url: `${base}${result.path}` });
+  // Absolute URL so the operator can copy/paste it straight into an email. Built from PUBLIC_BASE_URL
+  // like every other client link (#737), never from the request host (a staff member on localhost or
+  // a LAN address would hand the client a link it cannot open); linkProblem carries the same
+  // "do not send yet" warning the company setup and credentials links carry.
+  const base = String(process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
+  res.json({ ...result, ...clientLinkForStaff(`${base}${result.path}`) });
 }));
 
 // Operator: which portal per-job questions are still unanswered for this project
@@ -2008,7 +2011,7 @@ const creditsPublic = [publicRateLimit({ windowMs: 10 * 60_000, max: 60, maxMiss
 }];
 app.get("/api/public/portal/:token/credits", ...creditsPublic, asyncHandler(async (req, res) => {
   const { clientForPortalToken } = await import("./clientPortalUpload");
-  const { creditBalance, listCreditPackages, listCreditPurchases } = await import("./accountCredits");
+  const { creditBalance, listCreditPackages, listCreditPurchases, clientActivityText } = await import("./accountCredits");
   const { stripeCheckoutEnabled } = await import("./stripeCredits");
   const { getServicePriceList } = await import("./servicePrices");
   const client = clientForPortalToken(db, String(req.params.token || ""));
@@ -2021,8 +2024,8 @@ app.get("/api/public/portal/:token/credits", ...creditsPublic, asyncHandler(asyn
     companyName: String(client.company_name || ""),
     packages: listCreditPackages(db, orgId, { activeOnly: true }).map((p) => ({ key: p.key, name: p.name, priceUsd: p.priceUsd, bonusCredits: p.bonusCredits, totalCredits: p.totalCredits })),
     prices: (() => { const t = getServicePriceList(db, orgId).tiers[tier]; return { permitUsd: t.permit.priceUsd, nemUsd: t.nem.priceUsd, capUsd: t.project_cap.priceUsd }; })(),
-    balance: { availableCredits: balance.availableCredits, paidCredits: balance.paidCredits, bonusCredits: balance.bonusCredits, owedCredits: balance.owedCredits, nextBonusExpiry: balance.nextBonusExpiry, hasLedger: balance.hasLedger },
-    activity: balance.activity.slice(0, 30).map((a) => ({ at: a.at, credits: a.credits, description: a.description })),
+    balance: { availableCredits: balance.availableCredits, paidCredits: balance.paidCredits, bonusCredits: balance.bonusCredits, owedCredits: balance.owedCredits, owedAfter: balance.owedAfter, nextBonusExpiry: balance.nextBonusExpiry, hasLedger: balance.hasLedger },
+    activity: balance.activity.slice(0, 30).map((a) => ({ at: a.at, credits: a.credits, description: clientActivityText(a.description) })),
     purchases: listCreditPurchases(db, clientId).slice(0, 20).map((p) => ({ at: p.createdAt, name: p.packageName, priceUsd: p.priceUsd, credits: p.baseCredits + p.bonusCredits, status: p.status })),
     paymentsEnabled: stripeCheckoutEnabled(),
   });

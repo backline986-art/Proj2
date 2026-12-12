@@ -231,7 +231,9 @@ function renderChecklist(lines) {
   card.hidden = false;
   if (!lines || !lines.length) {
     summary.hidden = true; ul.hidden = false;
-    ul.innerHTML = `<li><span></span><span class="ob-done-line">${esc("Nothing missing. Send it when you are ready.")}</span></li>`;
+    // After Send the page is closed (ob-closed): "Send it when you are ready" would ask for a send already made (#737).
+    const doneLine = document.body.classList.contains("ob-closed") ? "Nothing missing." : "Nothing missing. Send it when you are ready.";
+    ul.innerHTML = `<li><span></span><span class="ob-done-line">${esc(doneLine)}</span></li>`;
     return;
   }
   for (const l of lines) {
