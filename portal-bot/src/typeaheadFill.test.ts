@@ -13,7 +13,7 @@
 //     settled list with none of the job's); a timeout, a re-rendered list, a pick not kept are not.
 // Run: tsx portal-bot/src/typeaheadFill.test.ts
 import assert from "node:assert/strict";
-import { selectionInputsToWatch, selectionRewritten, typeaheadPortalAnswered } from "./typeaheadFill";
+import { pairedSelectRefusal, selectionInputsToWatch, selectionRewritten, typeaheadHeldMatches, typeaheadPortalAnswered, type PairedSelectTouch } from "./typeaheadFill";
 
 let failures = 0;
 const check = (label: string, fn: () => void): void => {
@@ -96,6 +96,37 @@ check("MUST EXCLUDE: a pick the box did not keep, a question, an unusable box an
   assert.equal(typeaheadPortalAnswered({ outcome: "ask", question: "", offered: [], typed: "", why: "" }), false);
   assert.equal(typeaheadPortalAnswered({ outcome: "unusable", why: "" }), false);
   assert.equal(typeaheadPortalAnswered({ outcome: "picked", picked: "a", held: "a", typed: "a", why: "" }), false);
+});
+
+// ---- #385 typeaheadHeldMatches: THE ONE PREDICATE a pick is held by -------------------------------
+const SITE = { street: "12 ZZ Test Way", city: "Testville", zip: "00001" };
+check("#385 MUST PASS: the picked suggestion's own words, and the job's address re-worded, are held", () => {
+  assert.equal(typeaheadHeldMatches("12 ZZ TEST WAY, TESTVILLE 00001", { mode: "site", value: "12 ZZ Test Way", site: SITE, picked: "12 ZZ TEST WAY, TESTVILLE 00001" }), true);
+  assert.equal(typeaheadHeldMatches("12 ZZ Test Way, Testville 00001", { mode: "site", value: "12 ZZ Test Way", site: SITE }), true);
+  assert.equal(typeaheadHeldMatches("ZZ Fixture Records 7", { mode: "exact", value: "zz fixture records 7" }), true);
+});
+check("#385 MUST EXCLUDE: a neighbour's record, another quadrant, an empty read and a different exact value are never held", () => {
+  assert.equal(typeaheadHeldMatches("14 ZZ TEST WAY, TESTVILLE 00001", { mode: "site", value: "12 ZZ Test Way", site: SITE, picked: "12 ZZ TEST WAY, TESTVILLE 00001" }), false);
+  assert.equal(typeaheadHeldMatches("12 N ZZ TEST WAY, TESTVILLE 00001", { mode: "site", value: "12 ZZ Test Way", site: SITE, picked: "12 ZZ TEST WAY, TESTVILLE 00001" }), false);
+  assert.equal(typeaheadHeldMatches("", { mode: "site", value: "12 ZZ Test Way", site: SITE, picked: "" }), false);
+  assert.equal(typeaheadHeldMatches("ZZ Fixture Records 8", { mode: "exact", value: "ZZ Fixture Records 7" }), false);
+});
+
+// ---- #385 pairedSelectRefusal: the forward question for a paired select ----------------------------
+const touch = (accepted: string, value: string, found = true): PairedSelectTouch & { found: boolean; value: string; text: string; label: string } => ({
+  key: "d_zz_site", how: "id", before: [""], required: true, accepted, acceptedText: accepted ? "12 ZZ TEST WAY" : "",
+  found, value, text: value === "P9" ? "14 ZZ TEST WAY" : value, label: "Site address",
+});
+check("#385 MUST PASS: a select holding nothing, or exactly the accepted record, or gone from the page, lets the forward control through", () => {
+  assert.equal(pairedSelectRefusal([touch("P1", "P1")]), "");
+  assert.equal(pairedSelectRefusal([touch("", "")]), "");
+  assert.equal(pairedSelectRefusal([touch("P1", "")]), "");
+  assert.equal(pairedSelectRefusal([touch("P1", "P9", false)]), "");
+});
+check("#385 MUST EXCLUDE: a swapped record, or a value where the run accepted nothing, refuses — naming the box", () => {
+  assert.match(pairedSelectRefusal([touch("P1", "P9")]), /"Site address" now holds "14 ZZ TEST WAY", not the record the run picked/);
+  assert.match(pairedSelectRefusal([touch("", "P9")]), /"Site address" holds "14 ZZ TEST WAY", though the run accepted no pick there/);
+  assert.match(pairedSelectRefusal([touch("P1", "P1"), touch("", "12 ZZ Test Way")]), /accepted no pick/);
 });
 
 console.log(failures === 0 ? "typeaheadFill.test: PASS" : `typeaheadFill.test: ${failures} FAILURE(S)`);

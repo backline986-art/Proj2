@@ -1,3 +1,4 @@
+// dom-smoke-timeout: 1200
 // REAL-CHROMIUM SMOKE — A REQUIRED ADDRESS LOOKUP AFTER AN AUTOMATICALLY PASSED INFORMATION PAGE
 // (pdx-address).
 //
@@ -395,7 +396,6 @@ const brief = (w: Walk): string => JSON.stringify({
 const ONLY = (process.env.LOOKUP_SMOKE_ONLY || "").split(",").filter(Boolean);
 const want = (k: string): boolean => !ONLY.length || ONLY.includes(k);
 const CHROME_REFUSAL = /header, navigation, footer, menu, toolbar, search or lookup/;
-const HOLDS_REFUSAL = /does not hold this job's own value/;
 let streetStep: RecipeStep | undefined;
 if (want("a")) {
   const a = await learnWalk("match");
@@ -501,12 +501,16 @@ if (want("d")) {
   lines.push(`  note - [d learn] ${d.secs}s; stop ${d.stopReason}; incidents reported ${d.incidents}`);
 }
 
-// e — the widget swaps the pick for another record after its commit: never proof.
+// e — the widget swaps the pick for another record after its commit: never proof. #385: the fill
+// itself now watches the hidden select for 2 s after the blur, so the swap is a REJECTED pick ("not
+// held", named, the select put back) rather than a pick the proof later refuses: either way nothing
+// leaves the property page — the old check's picked(e) is what changed, on purpose.
 if (want("e")) {
   const e = await learnWalk("rewrite");
-  check("e (learn): the lookup holds ANOTHER address when the run is about to leave (the widget rewrote the pick) — the proof reads it as not this job's value, and the backstop HOLDS Next",
-    picked(e) && proofReads(e).length > 0 && proofReads(e).every((r) => r.some((x) => HOLDS_REFUSAL.test(x))) && ev(e, "info_page_proof").length === 0
-      && e.propertyPosts.length === 0 && e.forward === 1 && e.filed === 0 && !e.ok, brief(e));
+  const fills = ev(e, "typeahead_fill").map((x) => String(x.outcome));
+  check("e (learn): the widget rewrites the pick to ANOTHER address after its commit — the fill rejects it (not held, naming the address it became), no proof is given, the property page posts NOTHING, never filed",
+    fills.includes("not_held") && !picked(e) && e.misses.some((m) => /after the box was left the widget's selection became "14 ZZ TEST WAY/.test(m))
+      && ev(e, "info_page_proof").length === 0 && e.propertyPosts.length === 0 && e.forward === 1 && e.filed === 0 && !e.ok, brief(e));
   lines.push(`  note - [e learn] ${e.secs}s; stop ${e.stopReason}; incidents reported ${e.incidents}`);
 }
 

@@ -274,7 +274,7 @@ await check("MUST EXCLUDE (email on the RIGHT target): an AHJ email reading 'Per
   const pid = mkProject("Email Issued Owner");
   const tid = mkPermit(pid);
   mkNem(pid);
-  await R.recordPermitStatusCheck(db, pid, { targetId: tid, source: "email", rawStatusText: "Email bucket: permit_approval\nStatus: Permit issued\nYour permit has been issued. Download permit card." });
+  await R.recordPermitStatusCheck(db, pid, { targetId: tid, source: "email", rawStatusText: "Your permit has been issued. Download permit card." });
   await sleep(120);
   assertRefused(pid, { targetId: tid, rawOutcome: "issued" }, /came from email/);
 });
@@ -287,7 +287,7 @@ await check("AGREEMENT is not news: an email saying what the poll already read (
   await sleep(120);
   assert.equal(row(tid).latest_outcome, "issued");
   assert.equal(notes(pid).length, 1);
-  await R.recordPermitStatusCheck(db, pid, { targetId: tid, source: "email", rawStatusText: "Email bucket: permit_approval\nStatus: Permit issued\nYour permit has been issued. Download permit card." });
+  await R.recordPermitStatusCheck(db, pid, { targetId: tid, source: "email", rawStatusText: "Your permit has been issued. Download permit card." });
   await sleep(120);
   assert.equal(row(tid).latest_outcome, "issued", `an agreeing email downgraded the target to ${row(tid).latest_outcome}`);
   assert.equal(status(pid), "issued");
@@ -302,7 +302,7 @@ await check("AGREEMENT changes NO status: a legacy email-written nem_approved NE
   // The pre-round class of row: an email finished the NEM target under the old rules, and the permit is issued.
   db.run("UPDATE permit_check_targets SET latest_outcome = 'nem_approved', latest_status_label = 'NEM / interconnection approved' WHERE id = ?", [nemTid]);
   db.run("UPDATE permit_check_targets SET latest_outcome = 'issued', latest_status_label = 'Permit issued' WHERE id = ?", [permitTid]);
-  await R.recordPermitStatusCheck(db, pid, { targetId: nemTid, source: "email", rawStatusText: "Email bucket: nem_approval\nWorkflow: nem\nStatus: PTO Granted\nPermission to operate granted." });
+  await R.recordPermitStatusCheck(db, pid, { targetId: nemTid, source: "email", rawStatusText: "Permission to operate granted." });
   await sleep(120);
   assert.equal(checks(pid).filter((c) => c.target_id === nemTid).length, 1, "the agreeing email was not recorded");
   assert.equal(row(nemTid).latest_outcome, "nem_approved", "the agreeing email changed the target");
@@ -315,7 +315,7 @@ await check("AGREEMENT changes NO status: a legacy email-written nem_approved NE
   const t2 = mkPermit(pid2);
   mkNem(pid2);
   db.run("UPDATE permit_check_targets SET latest_outcome = 'issued', latest_status_label = 'Permit issued' WHERE id = ?", [t2]);
-  await R.recordPermitStatusCheck(db, pid2, { targetId: t2, source: "email", rawStatusText: "Email bucket: permit_approval\nStatus: Permit issued\nYour permit has been issued. Download permit card." });
+  await R.recordPermitStatusCheck(db, pid2, { targetId: t2, source: "email", rawStatusText: "Your permit has been issued. Download permit card." });
   await sleep(120);
   assert.equal(row(t2).latest_outcome, "issued");
   assert.equal(status(pid2), "submitted", `an agreeing email moved the project to '${status(pid2)}'`);
@@ -327,7 +327,7 @@ await check("the unconfirmed reading is CURRENT on the stale scan (no re-check o
   const pid = mkProject("Stale Scan Owner");
   mkPermit(pid);
   const tid = mkNem(pid);
-  await R.recordPermitStatusCheck(db, pid, { targetId: tid, source: "email", rawStatusText: "Email bucket: nem_approval\nWorkflow: nem\nStatus: NEM / interconnection approved\nYour interconnection application is approved." });
+  await R.recordPermitStatusCheck(db, pid, { targetId: tid, source: "email", rawStatusText: "Your interconnection application is approved." });
   await sleep(120);
   assert.deepEqual([row(tid).latest_outcome, row(tid).latest_status_label], ["needs_human_review", UNCONFIRMED_READING_LABEL]);
   assert.deepEqual(staleStatusClassifications(db, [pid]), [], "the refused row was marked stale");

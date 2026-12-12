@@ -229,6 +229,55 @@
       "evidenceStatus": "missing"
     },
     {
+      "id": "city.struct.roof-plan-unread",
+      "severity": "callout",
+      "category": "structural",
+      "title": "Roof plan drawing not yet read for obstructions under modules and attachment points",
+      "message": "The roof plan drawing has not been read for roof obstructions (vents, pipes, skylights) inside a module outline, or for attachment points drawn against the framing. The text of the package cannot answer either.",
+      "cityFeedback": "Show every roof obstruction on the roof plan clear of the module outlines, and the attachment points drawn on the rafters / trusses (or seams) at a readable scale.",
+      "designTeamAction": "Check the roof plan: no vent, pipe or skylight inside a module outline, and the attachment points drawn on the framing members.",
+      "evidenceNeeded": [
+        "Roof obstructions drawn on the roof plan, clear of the module outlines",
+        "Attachment points drawn on the framing members (or an enlarged attachment plan)"
+      ],
+      "codeReferences": [
+        {
+          "code": "IRC",
+          "section": "R324.4 / R324.6",
+          "title": "Roof-mounted PV: structural attachment and roof access",
+          "adoptionScope": "Residential rooftop PV; verify the locally adopted edition.",
+          "sourceUrl": "https://codes.iccsafe.org/content/IRC2021P1/chapter-3-building-planning",
+          "note": "Rooftop PV is attached to the roof structure as the design shows; roof penetrations and equipment under an array stay accessible and are shown on the roof plan."
+        }
+      ],
+      "installerCallout": false,
+      "evidenceFound": [
+        {
+          "kind": "source_excerpt",
+          "label": "Site/roof plan found — roof obstructions drawn on the roof plan, clear of the module outlines not verified",
+          "source": "Split page mapping",
+          "excerpt": "site plan roof plan",
+          "confidence": "high",
+          "pageHint": "Split page mapping",
+          "screenshotPath": "",
+          "verifier": "parser",
+          "note": "This shows the site/roof plan is on the set. It does not show roof obstructions drawn on the roof plan, clear of the module outlines; check the source sheet for that."
+        },
+        {
+          "kind": "screenshot_placeholder",
+          "label": "Screenshot crop slot",
+          "source": "Split page mapping",
+          "excerpt": "",
+          "confidence": "high",
+          "pageHint": "Split page mapping",
+          "screenshotPath": "/api/projects/golden-or-1/evidence-image?topic=siteRoofPlan&hint=Split%20page%20mapping&excerpt=site%20plan%20roof%20plan",
+          "verifier": "parser",
+          "note": "Source page will render here. If no plan-set PDF is stored, upload it to Project Documents — then this slot shows the sheet. Use the source/page hint above meanwhile."
+        }
+      ],
+      "evidenceStatus": "weak"
+    },
+    {
       "id": "city.elec.labels-missing",
       "severity": "warning",
       "category": "electrical",
@@ -279,8 +328,37 @@
     {
       "id": "city.elec.sizing-busbar-120",
       "severity": "warning",
+      "policyFacts": {
+        "outcome": "violated",
+        "readings": [
+          {
+            "reader": "parser",
+            "agrees": true
+          }
+        ],
+        "inputs": [
+          {
+            "key": "pvBreaker",
+            "readers": [
+              "parser"
+            ]
+          },
+          {
+            "key": "busRating",
+            "readers": [
+              "parser"
+            ]
+          },
+          {
+            "key": "mainBreaker",
+            "readers": [
+              "parser"
+            ]
+          }
+        ]
+      },
       "title": "Load-side busbar over 120 percent on the PV breaker rating",
-      "message": "705.12(B)(3)(2): PV breaker 70 A (parser) + 200 A main (parser) = 270 A, above 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A) by 30 A. Measured on the PV breaker rating because the inverter output current is not stated; 125 percent of that current is the 2017+ NEC test and may pass. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+      "message": "705.12(B)(3)(2): PV breaker 70 A (parser) + 200 A main (parser) = 270 A, above 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A) by 30 A. Measured on the PV breaker rating because the inverter output current is not stated; 125 percent of that current is the 2017+ NEC test and may pass. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
       "cityFeedback": "The load-side connection exceeds the 120 percent busbar allowance on the PV breaker rating. Revise: de-rate the main, connect supply side, upgrade the service panel, or provide another 705.12(B)(3) compliant method.",
       "designTeamAction": "State the inverter's maximum continuous output current and quantity on the SLD (the 2017+ test may then pass), or correct the interconnection and show the 705.12(B)(3)(2) calculation.",
       "evidenceNeeded": [
@@ -333,11 +411,11 @@
       "severity": "callout",
       "category": "electrical",
       "title": "Wire table arithmetic (EGC, ampacity vs OCPD, raceway fill)",
-      "message": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+      "message": "Not checked: the plan-set sheet text (no text was extracted to look for a wire table in) could not be read.",
       "cityFeedback": "",
-      "designTeamAction": "State a wire table (conductor, OCPD, ground and raceway per tag) on the plan set so this check can run.",
+      "designTeamAction": "A person reads the plan-set sheet text (no text was extracted to look for a wire table in) from the sheets; the reader could not.",
       "evidenceNeeded": [
-        "a wire table (conductor, OCPD, ground and raceway per tag)"
+        "the plan-set sheet text (no text was extracted to look for a wire table in)"
       ],
       "codeReferences": [
         {
@@ -359,6 +437,7 @@
       ],
       "installerCallout": false,
       "checkOutcome": "not_checked",
+      "notCheckedReason": "unreadable",
       "ruleBasis": {
         "tier": "model_code",
         "source": "NEC 250.122",
@@ -369,9 +448,9 @@
       "evidenceFound": [
         {
           "kind": "absence_check",
-          "label": "Input not on the plans",
+          "label": "Input could not be read",
           "source": "Rule engine",
-          "excerpt": "Not checked: a wire table (conductor, OCPD, ground and raceway per tag) is not on the plans.",
+          "excerpt": "Not checked: the plan-set sheet text (no text was extracted to look for a wire table in) could not be read.",
           "confidence": "low",
           "pageHint": "",
           "screenshotPath": "",
@@ -480,9 +559,9 @@
       "severity": "callout",
       "category": "electrical",
       "title": "AC size against the inverters",
-      "message": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+      "message": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
       "cityFeedback": "",
-      "designTeamAction": "State the inverter's rated output per unit; the inverter quantity on the plan set so this check can run.",
+      "designTeamAction": "A person checks the sheets for the inverter's rated output per unit; the inverter quantity; if the plan set does not state them, add them so this check can run.",
       "evidenceNeeded": [
         "the inverter's rated output per unit",
         "the inverter quantity"
@@ -499,13 +578,14 @@
       ],
       "installerCallout": false,
       "checkOutcome": "not_checked",
+      "notCheckedReason": "not_on_plans",
       "evidenceStatus": "missing",
       "evidenceFound": [
         {
           "kind": "absence_check",
-          "label": "Input not on the plans",
+          "label": "Input not found in the plan text",
           "source": "Rule engine",
-          "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity are not on the plans.",
+          "excerpt": "Not checked: the inverter's rated output per unit; the inverter quantity were not found in the plan text (the sheets may state them; a person checks).",
           "confidence": "low",
           "pageHint": "",
           "screenshotPath": "",
@@ -596,7 +676,13 @@
           "verifier": "parser",
           "note": "Source page will render here. If no plan-set PDF is stored, upload it to Project Documents — then this slot shows the sheet. Use the source/page hint above meanwhile."
         }
-      ]
+      ],
+      "policyFacts": {
+        "outcome": "unclear",
+        "readings": [],
+        "checklistTier": "seeded",
+        "requirementMayBlock": false
+      }
     },
     {
       "id": "reviewer.permit-path.engineered",
@@ -936,8 +1022,37 @@
     {
       "id": "city.elec.sizing-busbar-120",
       "severity": "warning",
+      "policyFacts": {
+        "outcome": "violated",
+        "readings": [
+          {
+            "reader": "parser",
+            "agrees": true
+          }
+        ],
+        "inputs": [
+          {
+            "key": "pvBreaker",
+            "readers": [
+              "parser"
+            ]
+          },
+          {
+            "key": "busRating",
+            "readers": [
+              "parser"
+            ]
+          },
+          {
+            "key": "mainBreaker",
+            "readers": [
+              "parser"
+            ]
+          }
+        ]
+      },
       "title": "Load-side busbar over 120 percent on the PV breaker rating",
-      "message": "705.12(B)(3)(2): PV breaker 70 A (parser) + 200 A main (parser) = 270 A, above 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A) by 30 A. Measured on the PV breaker rating because the inverter output current is not stated; 125 percent of that current is the 2017+ NEC test and may pass. Values marked (parser) were read by the parser but not found stated on the sheets (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
+      "message": "705.12(B)(3)(2): PV breaker 70 A (parser) + 200 A main (parser) = 270 A, above 120 % of the 200 A (parser) busbar (1.2 x 200 = 240 A) by 30 A. Measured on the PV breaker rating because the inverter output current is not stated; 125 percent of that current is the 2017+ NEC test and may pass. Values marked (parser) were read by the parser, and the same value was not read from the sheet text (pvBreaker, busRating, mainBreaker); confirm them before treating this as a rejection.",
       "cityFeedback": "The load-side connection exceeds the 120 percent busbar allowance on the PV breaker rating. Revise: de-rate the main, connect supply side, upgrade the service panel, or provide another 705.12(B)(3) compliant method.",
       "designTeamAction": "State the inverter's maximum continuous output current and quantity on the SLD (the 2017+ test may then pass), or correct the interconnection and show the 705.12(B)(3)(2) calculation.",
       "evidenceNeeded": [
@@ -1126,7 +1241,13 @@
           "verifier": "parser",
           "note": "Source page will render here. If no plan-set PDF is stored, upload it to Project Documents — then this slot shows the sheet. Use the source/page hint above meanwhile."
         }
-      ]
+      ],
+      "policyFacts": {
+        "outcome": "unclear",
+        "readings": [],
+        "checklistTier": "seeded",
+        "requirementMayBlock": false
+      }
     },
     {
       "id": "reviewer.permit-path.engineered",

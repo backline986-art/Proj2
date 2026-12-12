@@ -495,6 +495,15 @@ export async function filingEmailDraftEml(db: AppDb, project: ProjectRecord, sen
   return { filename: `filing-${view.refTag.toLowerCase()}.eml`, content };
 }
 
+/** The status-check follow-ups (reviewFollowups.ts, v100) — read here only to place a reply. A database
+ *  without the table places nothing from it. */
+function followupSendRow(db: AppDb, where: string, args: string[]): Row | undefined {
+  try { return db.get<Row>(`SELECT project_id, track FROM review_followup_sends WHERE ${where} ORDER BY created_at DESC LIMIT 1`, args) ?? undefined; } catch { return undefined; }
+}
+function followupSendRows(db: AppDb, tag: string): Row[] {
+  try { return db.query<Row>("SELECT DISTINCT project_id, track FROM review_followup_sends WHERE ref_tag = ?", [tag]); } catch { return []; }
+}
+
 // ── THE WAY BACK ─────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -514,12 +523,18 @@ export function filingEmailReplyProject(
   try {
     const ids = [...new Set((str(message.threadRefs).match(/<[^<>\s]+@[^<>\s]+>/g) ?? []).map((m) => m.toLowerCase()))].slice(0, 40);
     for (const mid of ids.reverse()) {
-      const row = db.get<Row>("SELECT project_id, track FROM filing_email_sends WHERE message_id = ? ORDER BY created_at DESC LIMIT 1", [mid]);
+      const row = db.get<Row>("SELECT project_id, track FROM filing_email_sends WHERE message_id = ? ORDER BY created_at DESC LIMIT 1", [mid])
+        // A reply to a status-check follow-up (reviewFollowups.ts) carries the same Message-ID shape.
+        ?? followupSendRow(db, "message_id = ?", [mid]);
       if (row && inScope(str(row.project_id))) return { projectId: str(row.project_id), track: str(row.track) as SubmittalTrackType, via: "message_id" };
     }
     const tag = REF_TAG_RE.exec(str(message.subject))?.[1];
     if (tag) {
-      const rows = db.query<Row>("SELECT DISTINCT project_id, track FROM filing_email_sends WHERE ref_tag = ?", [tag]).filter((r) => inScope(str(r.project_id)));
+      const rows = [
+        ...db.query<Row>("SELECT DISTINCT project_id, track FROM filing_email_sends WHERE ref_tag = ?", [tag]),
+        ...followupSendRows(db, tag),
+      ].filter((r, i, all) => all.findIndex((x) => str(x.project_id) === str(r.project_id) && str(x.track) === str(r.track)) === i)
+        .filter((r) => inScope(str(r.project_id)));
       // A tag shared by two projects in scope names neither.
       if (rows.length === 1) return { projectId: str(rows[0].project_id), track: str(rows[0].track) as SubmittalTrackType, via: "ref_tag" };
     }

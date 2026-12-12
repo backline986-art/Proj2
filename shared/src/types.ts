@@ -244,6 +244,10 @@ export interface ClientRecord {
   /** The installer handoff packet (#491): '' = the server emails it to updatesInbox when a job
    *  reaches handoff_ready; 'off' = staff send it by hand from the project page. */
   handoffAutoSend: string;
+  /** Status-check emails to an agency whose review ran past its expected time (reviewFollowups.ts):
+   *  '' = Keelix sends them on its own (to a person-verified agency address only); 'off' = never,
+   *  not even from the staff button. Clients on file when v100 ran start 'off'. */
+  agencyFollowups: string;
   /** Who receives OUR invoices — a third address again: the AHJ's correspondent, the
    *  operations inbox and accounts payable are rarely one person. */
   billingContactEmail: string;
@@ -399,6 +403,8 @@ export interface SubmissionPaymentRecord {
   /** How much of the client's paid onboarding fee this gate row took off its service fee (#208).
    *  serviceFeeUsd is what is left to collect; counted as used only once the row is paid. */
   creditAppliedUsd: number;
+  /** Prepaid account credits this row spends once paid (accountCredits.ts). */
+  accountCreditAppliedUsd: number;
   updatedAt: string;
 }
 
@@ -678,6 +684,10 @@ export interface SubmissionPaymentQuote {
   serviceFeeSource?: string;
   /** The onboarding credit taken off serviceFeeUsd on this quote (#208); 0 when none. */
   onboardingCreditUsd?: number;
+  /** Prepaid account credits taken off our fee (1 credit = $1); gateAmountUsd is net of them. */
+  accountCreditUsd?: number;
+  /** Credits owed back after a disputed credit purchase: the gate holds until settled. */
+  accountCreditsOwed?: number;
   /** What this filing costs in all: the jurisdiction fee plus our service fee. A fact about the
    *  submission, NOT what the client hands us at the gate — see gateAmountUsd. */
   totalUsd: number | null;
@@ -817,6 +827,10 @@ export interface FeeChargeBreakdown {
    *  `conditional`, which is an open question about THIS filing (is a plan review required at
    *  this size?) and does still hold the total. */
   futureContingent?: boolean;
+  /** AN UNPRICED LINE NOTHING WE READ PRINTS (#499): the strict default expects it on a residential
+   *  permit filing and no document names it. It still holds the total open (amountUsd null), but it
+   *  never sets the priced lines aside for a guess: the quote shows them as AT LEAST beside it. */
+  presumed?: boolean;
   /** Populated when amountUsd is null: why, and what would resolve it. */
   reason: string;
   /** The printed row this charge was matched on, verbatim. "" when there is none. */
@@ -887,6 +901,25 @@ export interface ProjectFeeSheetLine {
    *  the bill is a fact about the jurisdiction, not about where the number came
    *  from. Empty on the jurisdictions that publish one line, which is most. */
   charges: FeeChargeBreakdown[];
+  /** AMOUNTS SEEN IN AGENCY MAIL for this AHJ (#505): "Paid N times, typically $X". An observation
+   *  shown beside the line, NEVER the line's amount and never verified. Permit line only; absent
+   *  when no observation matches (same state, learnedFee's fuzzy name bar). */
+  mailObservation?: MailFeeObservationNote;
+}
+
+/** What agency mail shows was paid to one agency (backend/src/mailFeeObservations.ts). */
+export interface MailFeeObservationNote {
+  /** The agency name the observation was recorded under (shown so a wrong fuzzy match is visible). */
+  agency: string;
+  /** The most-often-paid amount, and how many times it was paid. */
+  typicalUsd: number;
+  times: number;
+  years: string[];
+  /** "unknown" when the mail does not say which permit the money was for. */
+  permitType: string;
+  otherAmounts: Array<{ amountUsd: number; times: number }>;
+  /** The staff-facing sentence, ending "An observation, not a rule." */
+  text: string;
 }
 
 /** One answer to "what will this project cost": both tracks, what is known,
@@ -1279,6 +1312,9 @@ export interface NextStepCompact {
   allFiled: boolean;
   gateCanOverrule: boolean;
   hasStagedDraft: boolean;
+  /** When the step began (NextStep.since), absent when the rule has no real timestamp. The board
+   *  shows "N days" from it, and nothing at all when it is absent. */
+  since?: string;
 }
 
 /**
@@ -1310,10 +1346,35 @@ export type UtilityRequirementKey =
   | "storage_mode_declaration"
   | "owner_signature"
   | "module_spec"
-  | "inverter_spec";
+  | "inverter_spec"
+  // The package item a utility may ask for besides the plan sheets: photos of the site / equipment.
+  | "site_photos"
+  // THE UTILITY'S INTERCONNECTION RULES (common rejections, owner's list 2026-12-03): facts about what
+  // the utility ACCEPTS, each with a value. Read by the reviewer gate only (utilityInterconnectionRules.ts),
+  // never a QC package item. `accepted` (false = not accepted): meter_collar, line_side_tap,
+  // ringless_meter_base. `limit`: disconnect_distance_ft (feet from the meter), transformer_review_kw (AC
+  // kW above which the utility studies the transformer), meter_clearance_in (inches clear at the meter).
+  // homeowner_email_verification: the utility emails the homeowner to verify after filing.
+  // placard_wording (#491): the placard / label wording the utility requires (at the meter, at the AC
+  // disconnect), as the quoted words inside its own sentence; the value IS the quote's quoted text.
+  | "meter_collar"
+  | "line_side_tap"
+  | "ringless_meter_base"
+  | "disconnect_distance_ft"
+  | "transformer_review_kw"
+  | "meter_clearance_in"
+  | "homeowner_email_verification"
+  | "placard_wording";
 export const UTILITY_REQUIREMENT_KEYS: readonly UtilityRequirementKey[] = [
   "account_verification", "meter_photo", "inverter_settings", "inverter_listing_ul1741sb", "one_line",
   "site_plan", "ac_disconnect", "storage_mode_declaration", "owner_signature", "module_spec", "inverter_spec",
+  "site_photos", "meter_collar", "line_side_tap", "ringless_meter_base", "disconnect_distance_ft",
+  "transformer_review_kw", "meter_clearance_in", "homeowner_email_verification", "placard_wording",
+];
+/** The interconnection-rule kinds: a value the utility states, never a package item (reviewer gate only). */
+export const UTILITY_INTERCONNECTION_RULE_KEYS: readonly UtilityRequirementKey[] = [
+  "meter_collar", "line_side_tap", "ringless_meter_base", "disconnect_distance_ft",
+  "transformer_review_kw", "meter_clearance_in", "homeowner_email_verification", "placard_wording",
 ];
 /** Which gate reads an item: the reviewer gate (reviewerEngine), the QC baseline (baselineRules), or both. */
 export type UtilityRequirementGate = "reviewer" | "qc";
@@ -1350,6 +1411,12 @@ export interface UtilityApplicationRequirement {
   findingId?: string;
   /** Which gates read it. Absent = both. */
   gates?: UtilityRequirementGate[];
+  /** An interconnection rule's number (UTILITY_INTERCONNECTION_RULE_KEYS with a limit): feet, kW or inches.
+   *  Kept only when the quote states that number. */
+  limit?: number;
+  /** An interconnection rule's yes/no: false = the utility does not accept it. Kept as false only when the
+   *  quote negates it ("not accepted", "not permitted", "prohibited"…). */
+  accepted?: boolean;
   /** How the QC baseline reports it when missing. Absent = the generic per-kind wording. */
   qc?: UtilityRequirementQc;
   verifiedBy?: string;
@@ -1464,6 +1531,12 @@ export interface CorrectionRecord {
   /** The bucket in plain words, from the one label map (corrections.humanizeBucket). */
   bucketLabel: string;
   correctionBucket: CorrectionBucket;
+  /** Why the agency / utility sent it back: a reason id from backend/data/reference-rejection-reasons.json
+   *  ("" = none), its label, and who set it ("keywords" = suggested by the correction's words at intake,
+   *  else the person). Migration v99. */
+  rejectionReason: string;
+  rejectionReasonLabel: string;
+  rejectionReasonBy: string;
   rootCause: string;
   requiredAction: string;
   assignedTo: string;
@@ -1498,6 +1571,12 @@ export interface PortalRun {
   humanActionRequired: boolean;
   screenshotsPath: string;
   logsPath: string;
+  /** The pause in words (shared/src/pauseReason.ts pauseReasonLabel): set on a paused run or one that
+   *  carries a pause reason; "Paused - needs a person" when the reason is unknown. */
+  pauseLabel?: string;
+  /** A person can stop this run from the dashboard (stageCancel.ts: a running replay this server
+   *  drives). False for a learn or a run another process holds: the cancel route refuses those. */
+  canStop?: boolean;
   // Set when status is paused_for_human (e.g. "mfa_captcha")
   pauseReason?: string;
   // Captured after human completes final submit
@@ -1689,7 +1768,7 @@ export interface ApprovalSheetCheck {
   outcome: "passed" | "not_checked";
   category: ReviewerFinding["category"];
   title: string;
-  /** The arithmetic that passed, or "Not checked: <input> is not on the plans." */
+  /** The arithmetic that passed, or "Not checked: <input> was not found in the plan text (...)." */
   text: string;
   /** The rule basis in words (#683's wording), "" when the rule measured against no jurisdiction data. */
   basis: string;
@@ -1697,9 +1776,16 @@ export interface ApprovalSheetCheck {
 
 /** Review-audit draft 01: one open review item of a filing, as the approval sheet lists it. */
 export interface ApprovalSheetOpenItem {
-  /** Unique on the sheet ("finding:<id>", "form:<templateId>", "gate:<checkId>"). */
+  /** Unique on the sheet ("finding:<id>", "form:<templateId>", "gate:<checkId>", "todo:<…>"). */
   key: string;
-  kind: "reviewer_warning" | "form_mapping" | "gate_warning";
+  /** "todo" (#510 S1): a staff to-do — a form input to confirm (ticked), a value to enter (never
+   *  tickable: `missing`), or a knowledge gap to read. */
+  kind: "reviewer_warning" | "form_mapping" | "gate_warning" | "todo";
+  /** On a todo only: no value is on file, so no tick can confirm it — a person enters the value. */
+  missing?: boolean;
+  /** On a missing todo only (#580): what is not on file is a form Keelix fills at staging, not a value —
+   *  its action says how it gets produced (downloads on, the permit path, or the blank). */
+  keelixForm?: boolean;
   /** What an acknowledgement names: the finding id, "form:<templateId>", or the gate check id. */
   id: string;
   title: string;
@@ -1802,6 +1888,12 @@ export interface PermitStatusCheck {
   /** The portal record's own status field, verbatim ("Ready to Issue"); "" when none is stated or the
    *  reading came from an email. Shown beside statusLabel so the AHJ's words are always visible. */
   portalStatedStatus?: string;
+  /** The utility portal's own stage (PowerClerk "Status marked as …"), on a utility filing's
+   *  portal / manual reading; "" otherwise. What a person may record a meaning for at this utility
+   *  (utilityStageMeanings.ts). */
+  utilityStage?: string;
+  /** The stage reads as a correction or a stop: it can never be recorded as approval. */
+  utilityStageRefusesApproval?: boolean;
   statusLabel: string;
   outcome: PermitCheckOutcome;
   confidence: number;
@@ -2096,6 +2188,11 @@ export interface CodeEdition {
   origin?: CodeEditionOrigin;
   /** READ-TIME ONLY (getCodeProfile): this AHJ inherits the entry from its state's row. */
   inheritedFrom?: "state";
+  /** READ-TIME ONLY (#510 S6; codeProfiles.mapRow, never stored): the entry was read on the adopting
+   *  jurisdiction's own official page, by an official citation on ITS OWN row that still names its
+   *  code and year (editionLanding.officialEditionSourceOf). Shown "Verified from <host>, <date>",
+   *  never as a person's verify. `effectiveDate` / `mandatoryDate`: that date is backed too. */
+  officialSource?: { host: string; sourceUrl: string; fetchedAt: string; effectiveDate: boolean; mandatoryDate: boolean };
 }
 
 /** The NEC editions the plan-review rules know article by article (backend/src/necEditions.ts). */
@@ -2223,6 +2320,10 @@ export interface JurisdictionEditionProposal {
   proposedCodes: CodeEdition[];
   adoptionModel?: JurisdictionAdoptionModel;
   upcoming?: UpcomingCodeEdition[];
+  /** An OLDER edition a research's own source states, held back from a sourced row that is NOT
+   *  human-verified (#578): research never moves a family backwards on its own, so a person decides.
+   *  Approving records the editions on the row without marking it verified. */
+  heldBack?: boolean;
 }
 
 /** A person's decision on a pending edition proposal (#172): POST /api/code-profiles/proposals/
@@ -2367,6 +2468,53 @@ export interface JurisdictionReviewRuleProposal {
    *  applied / refused: after an approval. */
   status: "proposed" | "already_approved" | "applied" | "refused";
   statusNote?: string;
+}
+
+/** What an agency has ASKED FOR BEFORE, read from the "Comment:" lines of its notices (#430;
+ *  backend/src/agencyReviewAsks.ts). One row of agency_review_asks — SHARED across orgs like
+ *  jurisdiction_review_rules, so the row holds a closed-vocabulary topic only: never the reviewer's
+ *  sentence, a record number, a homeowner or an address (those stay in the org-scoped
+ *  historical_failure_examples). Always `seeded`: an email comment is not an adopted rule, so it is
+ *  never verified, never official and never a check — the reviewer gate shows it as a note. */
+export interface AgencyReviewAsk {
+  /** codeProfileKey({state, ahj}) of the agency whose notice carried the comment. */
+  profileKey: string;
+  state: string;
+  ahj: string;
+  /** rule: a review ask of this agency. prerequisite: another office's approval it wants first. */
+  kind: "rule" | "prerequisite";
+  /** The vocabulary entry the comment matched (agencyReviewAsks.ts). */
+  topic: string;
+  /** The deficiency category / subcategory and correction bucket of that entry (the same names the
+   *  mail importer's correction taxonomy files under). */
+  category: string;
+  subcategory: string;
+  bucket: CorrectionBucket;
+  /** The vocabulary's own wording of the ask ("rafter spans within the prescriptive span table ..."). */
+  ask: string;
+  confidence: "seeded";
+  /** The dates of the earliest and the latest notice that carried it (the emails' Date headers, ISO). */
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
+/** What one import (or re-read) of agency mail made of the notices' "Comment:" lines (#430). */
+export interface AgencyAskTally {
+  /** Comment lines read on messages whose agency and date are known. */
+  comments: number;
+  /** Review asks (rule) and other-office-first asks (prerequisite) read; a topic seen twice counts twice. */
+  rules: number;
+  prerequisites: number;
+  /** Payment-only comments ("Current balance = ...", "Ready for payment ..."): a fee fact, never a rule.
+   *  The message itself stays the import's fee_request record; no amount is written anywhere new. */
+  feeFacts: number;
+  /** Comments that ask something no vocabulary entry names: counted, never stored. */
+  unrecognized: number;
+  /** Comment lines on messages that cannot teach an agency (no agency or state, a utility notice, an
+   *  undated message, our own outgoing mail): read, not stored. */
+  skipped: number;
+  /** agency_review_asks rows created or whose dates moved (0 on a dry run). */
+  rowsWritten: number;
 }
 
 /** Where a correction was READ: the permit/NEM target the monitor checked. A monitor correction
@@ -2835,10 +2983,12 @@ export interface ElectricalSizingParserFields {
   mainBreaker?: string | number;
   /** The PV backfeed breaker / inverter output circuit OCPD, amps. */
   pvBreaker?: string | number;
-  /** Per-unit rated output CURRENT in amps despite the name (llm.ts). */
-  invOutputW?: string | number;
+  /** A string inverter's per-unit rated output CURRENT, amps (llm.ts). Stored as invOutputW before
+   *  #424; that old name is read as an alias during the migration (shared/outputAmps). */
+  invOutputA?: string | number;
   invQty?: string | number;
-  pvMicroOutputW?: string | number;
+  /** A microinverter's per-unit rated output CURRENT, amps (old name pvMicroOutputW, read as an alias). */
+  pvMicroOutputA?: string | number;
   pvMicroQty?: string | number;
   moduleVoc?: string | number;
   moduleVocTempCoeff?: string | number;
@@ -2868,6 +3018,15 @@ export interface ElectricalSizingInput {
   key: ElectricalSizingInputKey;
   value: number;
   documentStated: boolean;
+  /** The parse READ this value and withheld it for a person to confirm (parseReview, saved:false;
+   *  #416). The check runs on it, never above a warning, and says the input is unconfirmed. */
+  unconfirmed?: boolean;
+  /** #510 S2: a sheet states a DIFFERENT value for this input than the one used (two bus ratings on
+   *  the set). Never document-stated then: a conflict is for a person, so the check only warns. */
+  conflict?: boolean;
+  /** #510 S2: the independent readers that state the value used ("parser", "sheet"), for the check
+   *  policy's two-reader test (R9). */
+  readers?: Array<"parser" | "sheet" | "withheld">;
 }
 
 /** What a classified amendment compares (#145). The numeric fields reuse the design-criteria,
@@ -2928,7 +3087,7 @@ export interface JurisdictionCodeProfile {
     sourceUrl: string;
     /** "ess_rules_research": an ESS rule a code research read (ESS data follow-up); "reference": an ESS
      *  rule the shipped reference file carried onto an existing row, field by field. */
-    kind?: "ahj_correction" | "design_criteria_research" | "ess_rules_research" | "reference";
+    kind?: "ahj_correction" | "design_criteria_research" | "ess_rules_research" | "reference" | "edition_research";
     field?: string;
     quote?: string;
     at?: string;
@@ -2940,6 +3099,10 @@ export interface JurisdictionCodeProfile {
      *  verification is the row's verifiedAt, nothing else). Absent = seeded. */
     tier?: "official";
     fetchedAt?: string;
+    /** "edition_research" only (#510 S6): the host RECORDED as the authority's own (not a government
+     *  host) that made the page official at landing. The read accepts a non-government host only on
+     *  this record (editionLanding.editionCitationBacks). */
+    authorityHost?: string;
   }>;
   /** The last design-criteria lookup's checklist: each item found / weak / not found / not researched. */
   designCriteriaLookup?: DesignCriteriaLookupRecord;
@@ -3109,6 +3272,20 @@ export interface ReviewerFindingEvidence {
 
 // Result of a Claude vision pass that looked at the actual rendered plan-set
 // sheet to confirm/deny a finding whose text-only evidence was weak or missing.
+/** What one roof plan sheet draws under and around the modules, read by vision (#493). null on any
+ *  field = the sheet does not let the reader say (never "no"). */
+export interface RoofPlanAttachmentRead {
+  /** Labelled roof obstructions (vent, pipe, skylight, chimney, fan, hatch...) drawn INSIDE a module
+   *  outline, as the legend or a callout names them. [] = every drawn obstruction is clear. */
+  obstructionsUnderModules: string[] | null;
+  /** Unlabelled shapes drawn inside a module outline (a question, not a finding of fact). */
+  unlabelledShapesUnderModules: number | null;
+  /** Attachment points are drawn on this sheet. */
+  attachmentsDrawn: boolean | null;
+  /** Framing members (rafters / trusses) or metal-roof seams are drawn under those attachment points. */
+  framingDrawn: boolean | null;
+}
+
 export interface ReviewerVisionVerdict {
   checked: boolean;
   present: boolean;
@@ -3119,6 +3296,9 @@ export interface ReviewerVisionVerdict {
   /** A MEASUREMENT verdict (city.fire.pathway-unmeasured): the dimensions the sheet states, in
    *  inches, null where it states none. Absent on an ordinary "is it on the sheet?" verdict. */
   measured?: { pathwayWidthIn: number | null; ridgeSetbackIn: number | null };
+  /** A ROOF-PLAN READ verdict (city.struct.roof-plan-unread, #493): what the roof plan sheet DRAWS
+   *  under and around the modules. Every field is tri-state: null = the sheet could not answer it. */
+  roofPlanRead?: RoofPlanAttachmentRead;
   /** Which question this verdict answers: a hash of the exact prompt the model was asked
    *  (reviewerVision.visionQuestionFor). A cached verdict relaxes a finding only while the finding
    *  still asks that same question; absent on rows written before #214, which therefore never relax. */
@@ -3163,13 +3343,25 @@ export interface ReviewerFinding {
   evidenceFound?: ReviewerFindingEvidence[];
   /** Optional Claude-vision confirmation of this finding against the rendered sheet. */
   visionVerification?: ReviewerVisionVerdict;
-  /** The text severity a vision verdict relaxed to a callout (reviewerVision.applyVerdict); absent
-   *  when vision relaxed nothing. "blocker" = staging and Approve proceed past it on a vision read. */
+  /** The text severity a vision verdict relaxed (reviewerVision.applyVerdict): to "pass" when the
+   *  verdict cites its page (#516), else to a callout; absent when vision relaxed nothing. "blocker" = staging and Approve proceed past it on a vision read. */
   visionRelaxedFrom?: "warning" | "blocker";
   /** Set when a NAMED PERSON's override released this blocker on this project (#640;
    *  reviewerOverrides.applyReviewerBlockerOverrides): the finding reads as a callout, stays visible,
    *  and staging and Approve proceed past it. Absent when no standing override applies. */
   overriddenFrom?: "blocker";
+  /** #510 S1: set when the check-policy table moved this finding to the staff to-do lane (rule R2: a
+   *  Keelix data or knowledge gap is never a plan-review hold): the rule's own severity before that.
+   *  The finding stays visible as a callout and is listed in the report's `todos`. */
+  policyFrom?: "blocker" | "warning";
+  /** #510 S2: what the RULE says about its own evidence, for the check-policy function (checkPolicy
+   *  .decideSeverity): the outcome, who read it, and the tier of the local value it compared against.
+   *  Not in the fingerprint (reviewerOverrides.findingFingerprint hashes the wording and evidence). A
+   *  finding without it states nothing, so the policy never lets it hold (R7: "read, please confirm"). */
+  policyFacts?: PolicyFindingFacts;
+  /** #510 S2: the check-policy verdict the gate applied (the row, its version, the rule that decided,
+   *  why, and the cite it holds under). Set on every judged finding of the gate report. */
+  policy?: PolicyVerdict;
   /** Who released it, when, and why (set with overriddenFrom). */
   override?: ReviewerBlockerOverrideView;
   /** On a finding that still BLOCKS although an override was recorded for it: that override no longer
@@ -3189,10 +3381,14 @@ export interface ReviewerFinding {
   roofPlanRequired?: RoofPlanRequiredDimension[];
   /** A CHECK RECORD, not a correction (review-audit draft 07): "passed" = a measured rule ran and
    *  passed (severity "pass", its arithmetic in the message); "not_checked" = it could not run because
-   *  an input is not on the plans (severity "callout"). Display only: never blocks, never relaxes,
+   *  an input was not found in or could not be read from the plan text (severity "callout"). Display only: never blocks, never relaxes,
    *  never in the correction notice, never needs an acknowledgement. Its id is the rule's id plus
    *  ".pass" / ".not-checked" (backend/src/checkRecords.ts). Absent on every other finding. */
   checkOutcome?: "passed" | "not_checked";
+  /** On a "not_checked" record only (#416): why the rule could not run, the most actionable reason
+   *  among its inputs. "not_on_plans" = searched, absent; "unconfirmed" = the parse read the value and
+   *  withheld it for a person; "unreadable" = on the plans, but the reader could not read it. */
+  notCheckedReason?: "not_on_plans" | "unconfirmed" | "unreadable";
   /** The tier of the jurisdiction data (or the model code) this finding measured against, in words
    *  matching #683 (shared/src/ruleBasis). Absent where the finding measured against nothing. */
   ruleBasis?: ReviewerRuleBasis;
@@ -3207,10 +3403,157 @@ export interface FinalSubmitGate {
 export interface ReviewerReport {
   projectId: string;
   generatedAt: string;
+  /** #483: THE PLAN SET THIS REVIEW WAS MADE FROM — the document the job ships as its plan set when
+   *  the report was built (projectDocuments.shippedPlanSet). null = no plan set on file. Absent = not
+   *  read here (the rule engine alone, the standalone gate). The recorded review
+   *  (reviewer_report.generated) carries its id, so an earlier review stays tied to its own file. */
+  planSet?: ReviewedPlanSet | null;
   matchedProcessProfile: AhjProcessProfile | null;
   findings: ReviewerFinding[];
   installerCallouts: ReviewerFinding[];
   finalSubmitGate: FinalSubmitGate;
+  /** #484: NOTHING WAS REVIEWED, and why. Set when the job has no plan document on file
+   *  (projectDocuments.planDocumentUploaded, the `plan-set-absent` gate row's own answer): the report
+   *  then carries NO findings, and `message` is the one line a person reads. A report with this set
+   *  is never a clean gate: readers that hold on blockers ask reviewerEngine.reviewerBlockerFindings,
+   *  which answers with this line. Absent = the review ran. */
+  notReviewed?: { reason: "no_plan_set"; message: string };
+  /** #510 S0, SHADOW ONLY: what the check-policy table (backend/data/reference-check-policy.json,
+   *  checkPolicy.decideSeverity) would make of each finding, beside the live severity. Measurement
+   *  only: no gate, refusal, count or fingerprint reads it. Absent when not computed. */
+  policyShadow?: PolicyShadow;
+  /** #510 S1: the STAFF TO-DO list — Keelix's own data and knowledge gaps (policy kinds data-gap and
+   *  knowledge-gap, rule R2). They never hold plan review; they are listed on the approval sheet, and a
+   *  form input among them must be confirmed by a person before Approve & auto-submit (one tick each,
+   *  bound to the value shown), or entered when it is missing. Absent when not computed. */
+  todos?: PolicyTodo[];
+}
+
+/** #483: the plan-set document a review was made from. */
+export interface ReviewedPlanSet { documentId: string; filename: string; uploadedAt: string }
+
+/** #483: one recorded run of the plan review, newest first in the job's review history. */
+export interface ReviewerReportHistoryEntry {
+  at: string;
+  blockerCount: number;
+  warningCount: number;
+  /** The plan set it was made from: its document id, and its file name while that document is still
+   *  on the job. Both null on a review recorded before the plan set was written down. */
+  planSetDocumentId: string | null;
+  planSetFile: string | null;
+  /** What ran it when it was not the chain or the button (a lookup landing, a revised plan set). */
+  trigger: string;
+  /** How many recorded runs in a row this entry folds (same plan set, same counts): a review is
+   *  recorded on every read of the gate. */
+  runs: number;
+  /** Set when that run reviewed nothing (#484, ReviewerReport.notReviewed.reason): its zero counts
+   *  are not a clean review. */
+  notReviewed?: string;
+}
+
+/** #510 S1: one staff to-do (a Keelix data or knowledge gap), never a plan-review hold. */
+export interface PolicyTodo {
+  /** Unique on the report: "todo:field:<field>", "todo:finding:<findingId>", "todo:form:<docType>" or
+   *  "todo:plan-set-unreadable". */
+  id: string;
+  /** The policy-table row it resolved to. */
+  rowId: string;
+  kind: "data-gap" | "knowledge-gap";
+  /** The project field this to-do is about, when it is one field. */
+  field?: string;
+  /** The reviewer finding it came from, when it came from one (the finding stays, as a callout). */
+  findingId?: string;
+  /** #580: the application form this to-do is about (its document slot, e.g. "solar_checklist"): a form
+   *  Keelix fills at staging that Stage cannot produce now. Always `missing` (no tick confirms a form
+   *  that is not there); it clears only when Stage can produce the form or it is on file. Stage's own
+   *  document gate refuses without it, so the form-input Stage refusal never names it. */
+  docType?: string;
+  /** What a person does about it, when that is not "enter the value" (a form to-do: turn downloads on,
+   *  set the permit path, or find / upload the blank). */
+  action?: string;
+  /** missing = no value on file (never confirmable by a tick: a person enters it); read_unconfirmed =
+   *  a value on file that a read left for a person and no person has confirmed or changed since (#421);
+   *  open = any other to-do (a finding to read, a knowledge gap). */
+  state: "missing" | "read_unconfirmed" | "open";
+  title: string;
+  text: string;
+  /** The filings whose application form needs this input (gateScope vocabulary). Absent = not a form
+   *  input: listed for staff, never ticked. On a form to-do: the filings that carry that form. */
+  neededBy?: "all" | "nem" | "permit" | "building" | "electrical" | "electrical+nem";
+  /** What the person reads, including the value shown (never the value of a secret field, rule 2). */
+  contentHash: string;
+}
+
+/** #510 policy severities: hold = may stop the job, warn = a plan finding, note = information. */
+export type PolicySeverity = "hold" | "warn" | "note";
+export type PolicyLane = "plan" | "todo" | "outside";
+
+/** #510 S2: one reader's take on a finding. `agrees` = this reader supports the finding as stated. */
+export interface PolicyFindingReading {
+  reader: "text" | "parser" | "sheet" | "vision" | "withheld" | "slot";
+  agrees: boolean;
+  /** Vision only: the pass looked at the sheet, and how sure it is. */
+  checked?: boolean;
+  confidence?: "high" | "medium" | "low";
+}
+
+/** #510 S2: a rule's statement of its own evidence (ReviewerFinding.policyFacts). */
+export interface PolicyFindingFacts {
+  outcome: "violated" | "absent" | "unclear" | "passed";
+  readings: PolicyFindingReading[];
+  /** Value checks: each input the arithmetic used, with the readers that state it. R9 needs at least
+   *  two independent agreeing readers per input and no sheet stating a different value (`conflict`). */
+  inputs?: Array<{ key: string; readers: Array<PolicyFindingReading["reader"]>; conflict?: boolean }>;
+  /** The rule's own certainty bar for this row (its `certaintyRequired`, met today) was met: one
+   *  unambiguous document statement, every reading agreeing. Only rows whose bar is not "two readers". */
+  ruleCertain?: boolean;
+  /** Tier of the LOCAL value the check compared against (pathway width, design criteria, ESS limit,
+   *  amendment, state rule, the compared code family's adopted edition); "model" = a model-code default. */
+  valueTier?: "verified" | "official" | "seeded" | "model" | null;
+  /** Checklist rows: tier of the agency's (or utility's) own list item. */
+  checklistTier?: "verified" | "official" | "seeded" | null;
+  /** Utility items: requirementMayBlock's answer (an input beside the tier, never alone). */
+  requirementMayBlock?: boolean;
+  /** Pages of the plan set no reader got through; an absence is never certain while any remain. */
+  unreadPages?: number;
+  /** by-cause rows (historical): the check id of the cause the finding was learned from. */
+  causeCheckId?: string;
+  /** The policy row of a finding whose id is data (a screen's ruleId, a historical signature). */
+  policyRow?: string;
+}
+
+/** #510 S2: the check-policy verdict on one finding of the gate report. */
+export interface PolicyVerdict {
+  rowId: string | null;
+  rowVersion: string;
+  severity: PolicySeverity;
+  rule: string;
+  reason: string;
+  /** A hold, or a warn that would hold: the cite under every edition in effect ("NEC 2020 705.12(B)(3)(2)"). */
+  holdCite?: string;
+}
+
+/** One finding where the policy table and the live gate disagree, or whose id has no row. */
+export interface PolicyShadowEntry {
+  findingId: string;
+  /** The table row the id resolved to (by id, alias or prefix); null = unmapped. */
+  rowId: string | null;
+  /** The rule's own severity, before any vision relax or named-staff override. */
+  live: PolicySeverity;
+  policy: PolicySeverity;
+  lane: PolicyLane;
+  /** Which rule of the #510 design decided (R0..R10). */
+  rule: string;
+  reason: string;
+}
+
+export interface PolicyShadow {
+  rowVersion: string;
+  /** Findings the shadow judged (check records and passes are skipped). */
+  judged: number;
+  disagreements: PolicyShadowEntry[];
+  /** Finding ids with no row (R1: returned unchanged, never lowered). */
+  unmapped: string[];
 }
 
 /** The pre-submittal correction notice (#148): the reviewer report re-read as the AHJ's own
@@ -3256,6 +3599,9 @@ export interface CorrectionNotice {
   counts: { hold: number; comment: number; info: number };
   items: CorrectionNoticeItem[];
   priorCorrections: CorrectionNoticePriorCorrection[];
+  /** #484: the gate reviewed nothing (ReviewerReport.notReviewed), in its own line. The notice then
+   *  has no items, and that is NOT "no corrections". Absent = the review ran. */
+  notReviewed?: string;
 }
 
 export interface KnowledgeSource {
@@ -3295,6 +3641,12 @@ export interface PermitUtilityKnowledgeProfile {
   requiredDocuments: string[];
   averageTimelineDays: number | null;
   timelineSampleCount: number;
+  /** Staff view (#507): this row's turnaround with its basis, filled by the knowledge-base route. */
+  turnaround?: AgencyTurnaround;
+  /** Staff view (#507): the same, in fixed words. */
+  turnaroundLine?: string;
+  /** Staff view (#507 follow-up): the agency's own stated review time, when official or verified. */
+  agencyStatedReviewTime?: AgencyStatedReviewTime | null;
   timelineNotes: string[];
   commonCorrections: CommonCorrectionPattern[];
   projectCount: number;
@@ -3324,6 +3676,12 @@ export interface HistoricalFailureCause {
   requiredAction: string;
   sample: string;
   severity: "blocker" | "warning" | "callout";
+  /** #510 S2: the keyword classification made this cause a blocker, and the check policy decided it by
+   *  its cause's row (by-cause, R1b): `severity` is that decision. Absent when the keywords did not. */
+  learnedSeverity?: "blocker";
+  /** #510 S2: the check id the cause was classified as (account, meter, one-line, fire pathway,
+   *  framing), the row the policy decided it with. Absent = no mapped cause (the policy warns). */
+  causeCheckId?: string;
 }
 
 export interface HistoricalChecklistItem {
@@ -3361,6 +3719,15 @@ export type MboxEmailBucket =
   | "missing_info_request"
   | "fee_request"
   | "inspection_final_notice"
+  /** A stop for a person (#427): the application withdrawn / cancelled / void, an inspection
+   *  failed, or the permit expiring. Never a positive reading. */
+  | "stop_notice"
+  /** The agency is waiting on the applicant (#498): "Action Required", "returned to you", "Step
+   *  Blocked". A person checks; never a positive reading. */
+  | "applicant_action"
+  /** An agency, permit-platform or utility notice no rule could sort (#498): a person opens it.
+   *  Never dropped as not relevant, never a positive reading. */
+  | "agency_notice_unsorted"
   | "spam_irrelevant";
 
 export interface MboxExtractedLearningRecord {
@@ -3393,8 +3760,55 @@ export interface MboxKnowledgeImportResult {
   skippedMessages: number;
   duplicateMessages: number;
   llmReviewRecommended: number;
+  /** Dropped before classification: the sender cannot send a notice (#428 sender prefilter). */
+  prefilteredOut: number;
+  /** The senders' domains it dropped most, with counts (top 20; domains only, no address). */
+  prefilteredSenderDomains: Array<{ domain: string; count: number }>;
+  /** Dropped before classification: dated outside the import's date window. */
+  outsideDateWindow: number;
+  /** Notices whose body only pointed to an attached PDF, read from that PDF's text. */
+  attachmentNoticesRead: number;
+  /** Such notices whose PDF had no readable text layer (a scan): classified from the email alone. */
+  attachmentNoticesUnreadable: number;
   bucketCounts: Record<MboxEmailBucket, number>;
+  /** Agencies' notice systems read from sender domains and link hosts (#502). */
+  noticeSystems?: { evidence: number; rowsWritten: number; items: number };
+  /** Agencies' review asks read from their notices' "Comment:" lines, kept as seeded candidates (#430). */
+  agencyAsks?: AgencyAskTally;
+  /** The first 100 records only (a sample): a whole mailbox is tens of thousands. */
   extractedRecords: MboxExtractedLearningRecord[];
+}
+
+/** An agency's notice system read from imported mail (#502; backend/src/noticeSystems.ts). The NOTICE
+ *  system only: never where to file, never a filing door. */
+export interface AgencyNoticeSystem {
+  state: string;
+  agency: string;
+  vendor: string;
+  /** The vendor host (a host, never a URL). */
+  host: string;
+  mailDomain: string;
+  noticeCount: number;
+  firstSeen: string;
+  lastSeen: string;
+  source: "mail";
+  /** seeded = mail alone; official = mail AND the agency's own official page agree; verified = a person. */
+  tier: "seeded" | "official" | "verified";
+  /** "Verified from <host>, <date>", "Verified by <person>, <date>" or "Seeded from agency mail ...". */
+  words: string;
+  officialPage?: string;
+  checkedAt?: string;
+}
+
+/** Something about an agency's notice system a person should look at (#502). */
+export interface NoticeSystemItem {
+  kind: "conflict" | "may_have_changed";
+  state: string;
+  agency: string;
+  site: string;
+  host: string;
+  detail: string;
+  createdAt: string;
 }
 
 export interface EmailTrackingSource {
@@ -3431,6 +3845,46 @@ export interface EmailProjectMatch {
   createdAt: string;
 }
 
+/** A RECORD NUMBER SEEN IN MAIL (#477): named by an email that was solidly matched to the job.
+ *  Used ONLY to match later mail; never a filed number, a form value or a portal lookup key. Shown
+ *  as "seen in mail from <sender>, <date>", distinct from a number a person typed or a portal read. */
+export interface EmailSeenRecordNumber {
+  number: string;
+  /** "permit" | "nem" when the email's sender or number settled its track; "" otherwise. */
+  track: string;
+  /** The sender's address as the email gave it. */
+  sender: string;
+  /** The email's own date. */
+  seenAt: string;
+}
+
+/** MAIL THAT MATCHED NO JOB (#474): a message the tracker read and attached to nothing, waiting on a
+ *  person to attach it to a job or mark it not a job — and retried when a job gains a record number
+ *  or an address. Org-scoped (rule 6). */
+export interface EmailUnmatchedMessage {
+  id: string;
+  sourceLabel: string;
+  sender: string;
+  subject: string;
+  occurredAt: string;
+  emailBucket: string;
+  workflow: string;
+  /** What the status reading would say ("Correction flagged", "In review"…). */
+  reading: string;
+  /** The identifiers the email names: labelled record numbers and street lines. */
+  identifiers: { recordNumbers: string[]; streetLines: string[] };
+  /** Why it matched no job, in a sentence. */
+  reason: string;
+  /** Jobs it matched equally well (a tie), if any. */
+  candidates: Array<{ projectId: string; label: string }>;
+  status: "waiting" | "attached" | "not_a_job";
+  projectId: string | null;
+  resolvedBy: string;
+  resolvedAt: string;
+  lastTriedAt: string;
+  createdAt: string;
+}
+
 export interface EmailTrackerRunResult {
   sourcesChecked: number;
   messagesScanned: number;
@@ -3439,6 +3893,12 @@ export interface EmailTrackerRunResult {
   correctionsCreated: number;
   skippedDuplicates: number;
   unmatchedMessages: number;
+  /** Of the unmatched: emails two or more jobs matched equally well (#475 / #476) — attached to
+   *  none, each candidate job shown a review item naming the others. Optional: older callers. */
+  ambiguousMessages?: number;
+  /** Waiting unmatched mail (#474) attached on this run's retry because a job gained a number or
+   *  an address. Counted in projectMatches too. Optional: older callers. */
+  retriedAttached?: number;
   sourceErrors: string[];
   matches: EmailProjectMatch[];
 }
@@ -3446,8 +3906,9 @@ export interface EmailTrackerRunResult {
 // EMAIL-IN INTAKE (#489): a job emailed to intake+<client tag>@… (emailIntake.ts).
 /** created = a new project; attached = files added to the client's recent project at the same
  *  address; unsorted = waiting on a person (reason says why); ignored = no attachments at all;
- *  dismissed = a person cleared it from the unsorted list. */
-export type EmailIntakeStatus = "created" | "attached" | "unsorted" | "ignored" | "dismissed";
+ *  dismissed = a person cleared it from the unsorted list; reading = a job a client sent from their
+ *  portal page, stored and queued, whose files a background job (client_portal_upload) is reading now. */
+export type EmailIntakeStatus = "created" | "attached" | "unsorted" | "ignored" | "dismissed" | "reading";
 
 export type EmailIntakeReason =
   | "no_tag" | "unknown_tag" | "ambiguous_tag" | "unknown_sender" | "sender_not_authenticated"
@@ -3460,6 +3921,10 @@ export interface EmailIntakeFile {
   docType?: string;
   /** Why it was not used — a refused file never drops the others. */
   refused?: string;
+  /** #484: the door's question about this file, when no file of the job was typed plan set and this
+   *  PDF has many pages ("One PDF, 30 pages, filed as the utility bill: is this the plan set?").
+   *  A flag, never a stop; a person answers it on the job or at the drop's list. */
+  planSetQuestion?: string;
 }
 
 export interface EmailIntakeView {
@@ -3507,6 +3972,23 @@ export interface BulkDropFolderView {
   files: EmailIntakeFile[];
   /** What the new project still needs (identity fields, a plan set or bill), in words. */
   missing: string[];
+  /** #483: what this folder's read changed on the job it was added to. */
+  reading?: AttachedReadingSummary;
+  /** #483: every file was already on that job: nothing was read, nothing changed. */
+  sameFiles?: boolean;
+}
+
+/** #483: what a later drop's read changed on the job it was added to. Field NAMES only, never values. */
+export interface AttachedReadingSummary {
+  /** Fields whose automatic reading the new plan set replaced. */
+  changed: string[];
+  /** Fields the job had no value for, now filled. */
+  filled: string[];
+  /** Long evidence texts replaced with the new set's wording (not listed as changes). */
+  refreshed: number;
+  /** Differing readings NOT applied, each with why ("checked by a person", "who the job is for or where it files",
+   *  "entered on the job, not read from a document"): only an automatic reading gives way. */
+  held: string[];
 }
 
 export interface BulkDropView {
@@ -4048,6 +4530,8 @@ export interface ProjectDetail {
   permitCheckTargets: PermitCheckTarget[];
   permitStatusChecks: PermitStatusCheck[];
   emailProjectMatches: EmailProjectMatch[];
+  /** Record numbers seen in this job's mail (#477) — for matching later mail only. */
+  emailSeenRecordNumbers?: EmailSeenRecordNumber[];
   portalRuns: PortalRun[];
   submissions: SubmissionRecord[];
   auditLogs: AuditLog[];
@@ -4184,6 +4668,9 @@ export interface PublicStatusTrack {
   reading: ReadingFreshness;
   /** `reading !== "current"` — true for a stale reading AND for one we could not check. */
   needsRecheck: boolean;
+  /** Our newest check of this filing could not read its status (clientPortal targetsInReadGap):
+   *  the page says the status is being confirmed instead of "last checked <date>". */
+  readGap: boolean;
 }
 
 /**
@@ -4232,13 +4719,71 @@ export interface ClientTimelineStep {
   tookDays: number | null;
   /** Current steps: whole days since the step started, when its start date is known. */
   daysSoFar: number | null;
-  /** Current steps: the MEASURED usual days for this agency (median of at least 3 real filings),
-   *  else null — never a seeded or one-off figure, because a client plans a crew around it. */
+  /** Current steps: the MEASURED usual days for this agency (median of at least 5 of Keelix's own
+   *  timed records, #507), else null — never a seeded, pooled or one-off figure, because a client
+   *  plans a crew around it. */
   typicalDays: number | null;
+  /** Current agency steps with typicalDays: 9 in 10 of those records finished within this many days. */
+  typicalNineInTenDays?: number | null;
+  /** Current agency steps with typicalDays: how many records the figure is from. */
+  typicalRecordCount?: number | null;
+  /** Current agency review steps with typicalDays: how many of typicalRecordCount are past filings
+   *  rebuilt from the mailbox (#507 follow-up), so the page can say so. */
+  typicalPastFilingCount?: number | null;
+  /** Current agency review steps with no figure: true, so the page says "no estimate yet". */
+  noEstimateYet?: boolean;
+  /** Current agency review steps with no figure: the agency's OWN stated review time, as printed,
+   *  from an official or person-verified page (#507 follow-up). Never Keelix's estimate. */
+  agencyStated?: { text: string; host: string } | null;
 }
 
 export interface ClientTimeline {
   steps: ClientTimelineStep[];
+}
+
+/** One agency turnaround figure from Keelix's own timed records (#507). */
+export interface TurnaroundFigure {
+  count: number;
+  medianDays: number;
+  /** 9 in 10 records finished within this many days. */
+  nineInTenDays: number;
+  /** Share (0..1) finished the same day: an over-the-counter agency reads apart from a reviewed one. */
+  sameDayShare: number;
+}
+
+/** The review time an agency's own page states (#507 follow-up), shown as ITS words, never as
+ *  Keelix's measurement. Only from a person-verified lookup or an official page Keelix read itself. */
+export interface AgencyStatedReviewTime {
+  /** As the page prints it ("10 business days"). */
+  text: string;
+  sourceUrl: string;
+  host: string;
+  quote: string;
+  basis: "official" | "verified";
+  readAt: string | null;
+}
+
+/** How long an agency usually takes, with its basis (#507, owner ruling 2026-12-03). */
+export interface AgencyTurnaround {
+  /** own = this agency's records, enough to quote a client; own_too_few = its records, too few to
+   *  quote; prior = too few, with a pooled prior from OTHER agencies (staff only, always labelled);
+   *  none = nothing timed anywhere. */
+  basis: "own" | "own_too_few" | "prior" | "none";
+  /** Filed to issued (permit) / approved (utility), this agency only. */
+  firstReview: TurnaroundFigure | null;
+  /** The records a CLIENT may be quoted from: Keelix's own, and past filings whose mail starts at the
+   *  original application's receipt (never a mid-job or resubmittal start). clientMayQuote reads this. */
+  clientFirstReview: TurnaroundFigure | null;
+  /** Filed to the first correction, this agency only: never blended into firstReview. */
+  correctionRound: TurnaroundFigure | null;
+  /** How many of those records are PAST filings rebuilt from the imported mailbox (#507 follow-up),
+   *  not jobs Keelix filed. Shown, so a figure's provenance is never hidden. */
+  pastFilings: { firstReview: number; clientFirstReview: number; correctionRound: number };
+  /** Pooled from other agencies with enough records each, one median apiece. Never a client figure. */
+  prior: { agencies: number; typicalDays: number; nineInTenDays: number } | null;
+  /** True only on basis "own": the client may be shown clientFirstReview (never firstReview). */
+  clientMayQuote: boolean;
+  minRecords: number;
 }
 
 export interface PublicProjectStatusPayload {
@@ -4247,13 +4792,25 @@ export interface PublicProjectStatusPayload {
     ahj: string;
     utility: string;
     status: string;
+    /** The client wording for `status` (clientPortal.publicStatusText — the ONE map both public
+     *  pages read). "Being confirmed" for a status the map does not know, never "In progress". */
+    statusText: string;
     updatedAt: string;
   };
   /** Filed → issued/approved → installed → final → PTO, one row per step (#497). */
   timeline: ClientTimeline;
   tracks: PublicStatusTrack[];
+  /** Required filings that have not gone in yet and so have no row in `tracks` (clientPortal.
+   *  pendingFilingsFor): the "N of M filings done" count names them, so the page lists them too. */
+  pendingFilings?: PublicPendingFiling[];
   history: PublicStatusHistoryEntry[];
   submissions: Array<{ type: string; status: string; submittedAt: string | null }>;
+}
+
+/** A required filing with nothing filed yet: its name and a fixed client line. */
+export interface PublicPendingFiling {
+  label: string;
+  detail: string;
 }
 
 /** Where an extracted value came from — shown to the PM to verify accuracy. */
@@ -4381,6 +4938,10 @@ export interface ParseReviewValue {
   sheet: string;
   excerpt: string;
   saved: boolean;
+  /** Where the documents print this value, found by a search of their text at the unattended door
+   *  ("pages 1, 3 and the utility bill", readingCorroboration.ts, #413). Absent when the value is
+   *  printed nowhere, is not a printed name, or is an account / meter reading (rule 2). */
+  printedOn?: string;
 }
 
 /**
@@ -5688,6 +6249,42 @@ export interface SiteVouch {
   /** When Keelix read the vouching page (ISO). */
   fetchedAt: string;
 }
+/** How an authority takes a permit submission, as its own page states it:
+ *  portal — applied for / uploaded online; email_then_portal — email the inbox first, staff open the
+ *  record in the online system and send access, then upload there; email — sent to the inbox;
+ *  counter_mail — at the counter or by mail. */
+export type SubmissionChannelKind = "portal" | "email_then_portal" | "email" | "counter_mail";
+/** One fact of the submission steps: its value, the official page it was read on, the page's own
+ *  words (confirmed in the bytes Keelix retrieved, never model memory) and when it was read. */
+export interface SubmissionStepFact {
+  value: string;
+  sourceUrl: string;
+  quote: string;
+  fetchedAt: string;
+}
+export interface PermitSubmissionChannel {
+  /** null: nothing Keelix could read states the channel (see `unread`). */
+  kind: SubmissionChannelKind | null;
+  /** The words that state the kind. */
+  basis?: SubmissionStepFact;
+  /** The inbox the page says to email (email / email_then_portal). */
+  inbox?: SubmissionStepFact;
+  /** The online system's host, as the page links or prints it. */
+  portalHost?: SubmissionStepFact;
+  /** Whether an account is needed and how it is obtained. */
+  account?: SubmissionStepFact & { how: "self_register" | "access_code_from_staff" | "stated" };
+  /** File rules the page states (one PDF per document, flattened, unlocked, a naming rule). */
+  fileRules?: SubmissionStepFact[];
+  /** Who issues the electrical permit, when the page says (the city, the county, a state agency). */
+  electricalIssuer?: SubmissionStepFact & { by: "city" | "county" | "state" };
+  /** A counter / mail channel another page lists, which a page describing online or digital
+   *  submittal outranks — kept so a person can compare. */
+  outranked?: SubmissionStepFact & { kind: "counter_mail" };
+  /** Official pages Keelix was refused: "site refused automated read: <url> — a person must check it". */
+  unread?: Array<{ url: string; reason: string }>;
+  /** Always false: found from the source, never a person's verification. */
+  personVerified: false;
+}
 export interface PermitProcessLookup {
   profileKey: string;
   state: string;
@@ -5715,7 +6312,7 @@ export interface PermitProcessLookup {
   codes?: CitedFact<string[]>;
   /** Pages the lookup READ ITSELF (agency pages, the portal's public catalog, fee schedules), each
    *  with what came of the read — the audit trail for every value cited to one of them. */
-  pagesRead?: Array<{ url: string; ok: boolean; reason: string }>;
+  pagesRead?: Array<{ url: string; ok: boolean; reason: string; /** The window that read it, when the browser rung ran. */ browserMode?: "headed" | "headless" }>;
   /** Government pages that link this AHJ's own non-government site (SiteVouch). */
   siteVouches?: SiteVouch[];
   /** HOW A BATTERY (ESS) JOB IS PERMITTED here (lookup-battery-and-fees, 2026-11-10), each cited:
@@ -5725,6 +6322,17 @@ export interface PermitProcessLookup {
   batteryPermitting?: Array<CitedFact<BatteryPermittingAnswer>>;
   /** The review time a page states ("Allow 10 business days for review"), cited. Display only. */
   reviewTime?: CitedFact<string>;
+  /** HOW THIS AUTHORITY TAKES SUBMISSIONS, STEP BY STEP, as its own official pages say it
+   *  (2026-11-29; backend/src/submissionChannel.ts). Absent on older rows. Never person-verified and
+   *  never a filing door: where a filing goes stays a person's verification (rules 1 and 3). */
+  submission?: PermitSubmissionChannel;
+  /** HOW THE AGENCY WANTS THE FILES (city how-to pages, 2026-12-07): rules its own pages state about
+   *  the upload itself — file names, file format (unlocked, no digital signatures), the window to
+   *  upload after the invite, an authorization form when the applicant is not the contractor, review
+   *  not starting until a fee is paid, how a resubmittal is named, when an issued permit lapses. Each
+   *  is the page's own sentence, cited (value = the sentence, so a quote names it and an official
+   *  page lands it "official"). Display only: never a filing door, never a blocker by itself. */
+  filingRules?: PermitFilingRule[];
   /** Pages the lookup was REFUSED (a challenge, 401/403/429, a host backed off after a refusal): a
    *  person reads them (lookup-door-fixes, 2026-11-10). Never retried in another style. */
   needsPersonRead?: Array<{ url: string; reason: string }>;
@@ -5739,6 +6347,10 @@ export interface PermitProcessLookup {
   verifiedAt?: string | null;
   verifiedBy?: string | null;
 }
+
+/** What a filing rule is about (permitPlatformCatalog.extractFilingRules). */
+export type PermitFilingRuleKind = "file_naming" | "file_format" | "upload_deadline" | "applicant_authorization" | "fee_before_review" | "resubmittal" | "permit_expiry";
+export type PermitFilingRule = CitedFact<string> & { kind: PermitFilingRuleKind };
 
 /** What LLMProvider.webLookup returns: the model's text and the search evidence around it. */
 export interface WebLookupResult {
@@ -5851,4 +6463,38 @@ export interface StagedReviewView {
   fieldReport: StagedReviewFieldReportRow[];
   attachments: Array<{ name: string; docType: string; listed: boolean }>;
   sections: Array<{ step: string; items: number; unreadable: string }>;
+}
+
+/** One filing in review, as the agency follow-up list shows it (backend reviewFollowups.ts). */
+export interface ReviewFollowupItem {
+  projectId: string;
+  /** "Owner, 12 Elm St" — staff view. */
+  jobLabel: string;
+  clientId: string;
+  clientName: string;
+  track: SubmittalTrackType;
+  trackLabel: string;
+  authority: { kind: "utility" | "ahj"; name: string; state: string; profileKey: string } | null;
+  /** The record number the email quotes ("" when none was captured). */
+  recordNumber: string;
+  /** When the review clock started: the filing, or the close of the last correction round after it. */
+  clockStart: string;
+  daysInReview: number;
+  /** The expected review time this follow-up waits on, and where it comes from. Null = none known:
+   *  Keelix never follows up on a guess (a prior from other agencies is never used). */
+  expected: { days: number; basis: "own" | "agency_stated" | "both"; label: string } | null;
+  graceDays: number;
+  /** When the next follow-up is (or was) due; null with no expected time or once the cap is reached. */
+  dueAt: string | null;
+  state: "waiting" | "due" | "max_reached" | "not_followed";
+  /** Why it will not (or cannot) send now, in plain words. Empty when it would send. */
+  blockers: string[];
+  /** The person-verified status address, when one is on file and usable. */
+  contact: { address: string; verifiedBy: string; verifiedAt: string; sourceUrl: string } | null;
+  /** A pre-fill for the person to confirm: the agency's verified filing-email record. Never used on its own. */
+  suggestedContact: { address: string; sourceUrl: string; quote: string; from: "filing_email" } | null;
+  sends: Array<{ id: string; sequence: number; status: string; recipient: string; sentBy: string; createdAt: string; sentAt: string | null; detail: string }>;
+  /** The agency wrote about this job since our last follow-up (or, before the first, sent an approval
+   *  the tracker could not confirm): the next follow-up is HELD for a person to read it. */
+  agencyWrote: { at: string; subject: string; approval: boolean } | null;
 }

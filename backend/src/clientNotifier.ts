@@ -47,7 +47,7 @@ import { INSTALLER_HANDOFF_SENDER, installerHandoffAttachments, type HandoffAtta
  * approval, a no-target reading, the other track's family on this target) is refused here for the
  * same reason, and a client is never told what the project was not. Only the finishing family
  * (outcomeTrack != null) is provenance-gated: a correction from an AHJ's own email is still news
- * the client hears ("nothing for you to do yet"), as it always was.
+ * the client hears ("we are reading exactly what they asked for"), as it always was.
  */
 export function shouldNotifyClient(outcome: string, previousOutcome: string | null | undefined, provenance: ReadingProvenance): boolean {
   // Derived from clientUpdates.ts, never a second copy — see CLIENT_FACING_OUTCOMES there.
@@ -76,7 +76,9 @@ export function formatProjectAddress(p: { projectAddress?: string; city?: string
   const parts = [base];
   if (p.city && !base.toLowerCase().includes(p.city.toLowerCase())) parts.push(p.city);
   if (p.state && !new RegExp(`\\b${p.state}\\b`, "i").test(base)) parts.push(p.state);
-  return parts.filter(Boolean).join(", ");
+  // ONE address format on every client page and email: "Bend, OR 97701", never "Bend, OR, 97701"
+  // (the plan-set parser stores the comma before the ZIP).
+  return parts.filter(Boolean).join(", ").replace(/, ([A-Z]{2}), (\d{5}(?:-\d{4})?)$/, ", $1 $2");
 }
 
 let warnedLocalhostBase = false;
@@ -107,6 +109,8 @@ export interface SendEmailOptions {
   /** The message's own Message-ID ("<…@…>"), when the sender needs to recognise a reply to it by
    *  its In-Reply-To / References (#540). Unset: nodemailer mints one. */
   messageId?: string;
+  /** Copy recipients (staff alerts: the shared list, when the job's assignee is the To, #437). */
+  cc?: string;
 }
 
 /**
@@ -124,6 +128,7 @@ export function buildMailOptions(to: string, subject: string, textBody: string, 
     html: opts.html || wrapPlainText(textBody, { subject }),
     ...(opts.replyTo ? { replyTo: opts.replyTo } : {}),
     ...(opts.messageId ? { messageId: opts.messageId } : {}),
+    ...(opts.cc ? { cc: opts.cc } : {}),
     ...(attachments.length ? { attachments: attachments.map((a) => ({ filename: a.filename, path: a.path, ...(a.contentType ? { contentType: a.contentType } : {}) })) } : {}),
   };
 }
@@ -192,11 +197,13 @@ export async function resendCommunication(
     return { delivered: false, to: comm.recipient.trim() || "(none)", detail: "The message's delivery status could not be read, so it was not re-sent." };
   }
   let to = "";
+  let clientId: string | null = null;
   try {
     const project = comm.projectId
       ? db.get<{ client_id?: string }>("SELECT client_id FROM projects WHERE id = ?", [comm.projectId])
       : null;
     if (project?.client_id) {
+      clientId = project.client_id;
       const client = db.get<{ business_email?: string; updates_inbox?: string }>(
         "SELECT business_email, updates_inbox FROM clients WHERE id = ?", [project.client_id],
       );
@@ -204,6 +211,17 @@ export async function resendCommunication(
     }
   } catch { /* fall through to the stored address */ }
   to = to || comm.recipient.trim();
+
+  // THE CLIENT-EMAIL SWITCH GUARDS THE BACKLOG TOO. A re-send is a client email like any other, so
+  // it asks the one answer (clientEmailsOffFor) before anything else. Silenced = the row stays a
+  // draft with the reason, never marked failed (nothing was tried) and never sent. A message with
+  // no project (so no client to name) counts as off while the switch is off.
+  if (clientEmailsOffFor(clientId)) {
+    const detail = "Client email is switched off (CLIENT_NOTIFICATIONS) and this client is not on the allow list, so it was not re-sent.";
+    db.run("UPDATE communications SET delivery_status = 'draft', delivery_detail = ? WHERE id = ?", [detail, comm.id]);
+    logger.warn("notify", `held a stranded client message: ${detail}`);
+    return { delivered: false, to: to || "(none)", detail };
+  }
 
   if (!to) {
     const detail = "No recipient: the project has no client, or the client has neither an updates inbox nor a business email.";

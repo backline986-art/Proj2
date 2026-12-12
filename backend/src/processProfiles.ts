@@ -209,7 +209,9 @@ function stateFrom(input: ProjectRecord | ParserPayload): string {
 // address carries the nearest city's name, which is exactly the Santa Fe shape). State
 // mismatch always loses (the state filter below).
 // ---------------------------------------------------------------------------
-export type JurisdictionKind = "county" | "city" | "unmarked";
+// A TOWNSHIP is its own kind (#490): in NJ, PA, MI and OH a township and a city of the same name
+// are two governments with two building departments, so neither is ever read as the other.
+export type JurisdictionKind = "county" | "city" | "township" | "unmarked";
 const STATE_TAIL = /\b(or|wa|ca|id|tx|nm|az|nj|fl|oh|sc|nc|ia|ma|pa|ut|co|nv|mi|il|ny|ga|va|md|mn|wi|mo|ok|ks|ne|ky|tn|al|ms|la|ar|in|de|ct|ri|vt|nh|me|mt|wy|sd|nd|hi|ak|wv|dc)\b\s*$/i;
 const DEPARTMENT_WORDS = new Set(["building", "buildings", "division", "department", "dept", "permit", "permits", "permitting", "planning",
   "development", "services", "service", "inspection", "inspections", "community", "and", "the", "office", "safety", "codes", "code", "center"]);
@@ -233,7 +235,8 @@ function placeWords(name: string): string {
 export function jurisdictionKind(name: string): JurisdictionKind {
   const n = ` ${placeWords(name)} `;
   if (/ (county|co|parish) /.test(n)) return "county";
-  if (/ (city|town|village|borough|township|twp) /.test(n)) return "city";
+  if (/ (township|twp) /.test(n)) return "township";
+  if (/ (city|town|village|borough) /.test(n)) return "city";
   return "unmarked";
 }
 
@@ -250,7 +253,8 @@ export function jurisdictionCore(name: string): string {
 /** May a project jurisdiction of kind `a` be the same government as a profile name of kind `b`? */
 export function jurisdictionKindsCompatible(project: JurisdictionKind, profile: JurisdictionKind): boolean {
   if (project === "county") return profile === "county";
-  if (project === "city") return profile !== "county";
+  if (project === "township") return profile === "township" || profile === "unmarked";
+  if (project === "city") return profile === "city" || profile === "unmarked";
   return true; // a bare project name ("Deschutes", "Keizer") may be either — scored below
 }
 
@@ -287,13 +291,47 @@ function projectJurisdictionNames(input: ProjectRecord | ParserPayload): Array<{
   // An AHJ field of department words only ("Building Division") names no place: fall to the city,
   // the same rule applicationDocs.findApplicationProfile applies to the hand-written registry.
   if (direct && jurisdictionCore(direct)) return jurisdictionNames(direct);
-  return city ?jurisdictionNames(city).map((n) => ({ ...n, kind: n.kind === "county" ? n.kind : "city" as JurisdictionKind })) : [];
+  return city ? jurisdictionNames(city).map((n) => ({ ...n, kind: n.kind === "county" || n.kind === "township" ? n.kind : "city" as JurisdictionKind })) : [];
 }
 
 /** Whole-word containment: "west salem" contains "salem"; "salemtown" does not. */
 function containsWords(hay: string, needle: string): boolean {
   if (!hay || !needle) return false;
   return ` ${hay} `.includes(` ${needle} `);
+}
+
+// ONE NAME CONTAINING ANOTHER IS A DIFFERENT PLACE (#490). "North Exampleton" contains
+// "Exampleton", "West Salem" contains "Salem", "Exampleton Springs" contains "Exampleton": each is
+// its own government with its own portal and its own stamp rules. The old lookup scored that
+// containment 55 and, with no exact profile on file, APPLIED the contained city's profile — the
+// reviewer then quoted the other city's portal steps and stamp rule as this job's. A profile now
+// applies only on the WHOLE core name, kind-compatible, in the same state; a contained name is
+// offered as "did you mean" (nearAhjProcessProfiles) and never applied.
+export type JurisdictionNameRelation = "same" | "contained" | "other";
+
+/** How do two AHJ names relate? `same`: some part of each has the same core name and a
+ *  compatible kind. `contained`: no such part, but one core sits inside another (whole words, or
+ *  spaces ignored: "northexampleton"), or the same core is named as two kinds ("Exampleton
+ *  County" vs "City of Exampleton") — a DIFFERENT government that only looks alike. `other`:
+ *  neither (the caller's own scoring — acronyms, operator short names — still decides). */
+export function jurisdictionNameRelation(a: string, b: string): JurisdictionNameRelation {
+  const left = jurisdictionNames(String(a ?? ""));
+  const right = jurisdictionNames(String(b ?? ""));
+  let near = false;
+  for (const p of left) {
+    for (const n of right) {
+      if (!p.core || !n.core) continue;
+      if (p.core === n.core) {
+        if (jurisdictionKindsCompatible(p.kind, n.kind) && jurisdictionKindsCompatible(n.kind, p.kind)) return "same";
+        near = true;
+        continue;
+      }
+      const pc = p.core.replace(/\s+/g, "");
+      const nc = n.core.replace(/\s+/g, "");
+      if (containsWords(p.core, n.core) || containsWords(n.core, p.core) || (Math.min(pc.length, nc.length) >= 4 && (pc.includes(nc) || nc.includes(pc)))) near = true;
+    }
+  }
+  return near ? "contained" : "other";
 }
 
 // How much real, actionable data a profile carries — used as a tiebreak so a populated
@@ -353,10 +391,8 @@ export function findAhjProcessProfile(input: ProjectRecord | ParserPayload): Ahj
         // Same kind outranks a bare-name pairing: an unmarked "Santa Fe" project prefers the
         // unmarked/city "Santa Fe" profile over "Santa Fe County" at an otherwise equal score.
         const sameKind = (p.kind === "county") === (n.kind === "county") ? 5 : 0;
-        let s = 0;
-        if (p.core === n.core) s = 100;
-        else if (containsWords(p.core, n.core) || containsWords(n.core, p.core)) s = 55;
-        if (s) best = Math.max(best, s + sameKind);
+        // The WHOLE core name, never a name inside another (#490): see jurisdictionNameRelation.
+        if (p.core === n.core) best = Math.max(best, 100 + sameKind);
       }
     }
     if (!best) continue;
@@ -380,6 +416,26 @@ export function findAhjProcessProfile(input: ProjectRecord | ParserPayload): Ahj
     if (richer.length) return richer[0].profile;
   }
   return top.profile;
+}
+
+/** Profiles in the project's state whose name only CONTAINS (or is contained in) the project's
+ *  jurisdiction name — "did you mean" for a person, never applied (#490). Empty when a profile
+ *  matches outright. Each entry names the agency the profile belongs to. */
+export function nearAhjProcessProfiles(input: ProjectRecord | ParserPayload): Array<{ ahj: string; state: string }> {
+  if (findAhjProcessProfile(input)) return [];
+  const state = stateFrom(input);
+  const projectNames = projectJurisdictionNames(input);
+  if (!state || !projectNames.length) return [];
+  const out: Array<{ ahj: string; state: string }> = [];
+  for (const profile of loadProfiles()) {
+    if (profile.state.toUpperCase() !== state) continue;
+    const { names } = profileNameParts(profile.ahj);
+    const near = projectNames.some((p) => names.some((n) =>
+      p.core && n.core && n.core.length >= 3 && p.core !== n.core && jurisdictionKindsCompatible(p.kind, n.kind)
+      && (containsWords(p.core, n.core) || containsWords(n.core, p.core))));
+    if (near) out.push({ ahj: profile.ahj, state: profile.state });
+  }
+  return out;
 }
 
 export function allAhjProcessProfiles(): AhjProcessProfile[] {

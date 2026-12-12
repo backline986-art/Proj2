@@ -7,7 +7,10 @@
 // which base lines an agency's own applications replace. A LEAF module (no imports) so both
 // applicationDocs and requiredDocuments can read it without an import cycle (requiredDocuments
 // imports applicationDocs). Moved here from requiredDocuments, which re-exports requirementSlots.
+// Its one import is the shared one-line regex (shared/src/sldSlotLabel, itself import-free), so it
+// stays a leaf as far as backend import cycles go.
 // ---------------------------------------------------------------------------
+import { SLD_SLOT_LABEL } from "../../shared/src/sldSlotLabel";
 
 /** A requirement's prose -> the slot(s) that would hold it. Ordered specific-first; "" = none. */
 const REQUIREMENT_SLOT_PATTERNS: Array<{ re: RegExp; docTypes: string[] }> = [
@@ -17,7 +20,9 @@ const REQUIREMENT_SLOT_PATTERNS: Array<{ re: RegExp; docTypes: string[] }> = [
   { re: /(permit|completed|signed)\s*application|application\s*(form|packet)|^application\b/i, docTypes: ["permit_application", "building_application"] },
   { re: /stamp|sealed|seal\b|engineer(ing|'s|ed)?\s+letter|structural\s+(letter|calc|analysis|certification|engineering)|pe\s+letter|letter\s+(stamped|from)\s+(by\s+)?an?\s+engineer/i, docTypes: ["structural_letter", "stamped_plans", "engineering_letter"] },
   { re: /site\s*plan|plot\s*plan|roof\s*plan|site\/roof|fire\s*(access\s*)?pathway\s*plan|roof\s*layout/i, docTypes: ["site_plan"] },
-  { re: /single[-\s]?line|one[-\s]?line|three[-\s]?line|3[-\s]?line|\bsld\b|electrical\s+diagram|wiring\s+diagram/i, docTypes: ["sld"] },
+  // The one-line: the SAME regex the portal-side UPLOAD_LABEL_PATTERNS sld row uses (shared
+  // sldSlotLabel) - electrical wording only, so "Mounting Schematic" is never the one-line.
+  { re: SLD_SLOT_LABEL, docTypes: ["sld"] },
   { re: /inverter\s*(spec|data|cut|sheet)|micro-?inverter\s*(spec|data|sheet)/i, docTypes: ["inverter_spec"] },
   { re: /module\s*(spec|data|cut|sheet)|panel\s*(spec|data|cut)\s*sheet|spec(ification)?\s*sheets?|data\s*sheets?|cut\s*sheets?|equipment\s+spec/i, docTypes: ["module_spec"] },
   { re: /label|placard/i, docTypes: ["labels"] },

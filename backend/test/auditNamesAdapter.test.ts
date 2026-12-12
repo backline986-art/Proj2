@@ -3,14 +3,15 @@
 // prepareSubmission's `portalType` is the portal_profiles row's type, "mock" when there is none, and
 // nothing in the app writes portal_profiles — so 45 of 45 real staging runs (Accela, PowerClerk) were
 // audited `portalType: "mock"`. That variable must NOT be "fixed": it keys the credential lookup, the
-// per-client browser profile directory (renaming it logs every client out of every portal, and MFA
-// would pause the company account's runs), the staging overlay and the field resolver. The audit gets
-// its own value from the dispatch decision instead.
+// staging overlay and the field resolver. The audit gets its own value from the dispatch decision
+// instead. (It no longer names the browser profile: #375 moved that to one directory per portal —
+// <client>/<AHJ|utility>/<portal key> — accepting one fresh sign-in per client per portal.)
 //
 // Pinned through the real prepareSubmission, browser stubbed (_stageFixture):
 //   1 MUST-EXCLUDE — the mock adapter's run is audited "mock".
 //   2 THE POINT    — a recipe replay is audited with the host it drove and the adapter's name, not "mock".
-//   3 MUST-PASS    — the run's browser profile directory is unchanged (still keyed by portalType).
+//   3 MUST-PASS    — the run's browser profile is THIS portal's (#375): <client>/AHJ/<the audited host>,
+//                    from the one function — never the portal_profiles type ("mock").
 //
 // KILL (verified by hand): the audit writing `portalType` again -> 2 FAILS.
 //
@@ -56,9 +57,13 @@ await check("(2) THE POINT: a recipe replay is audited with the host it drove an
   assert.equal(a!.portalType, "permits.portland.example", JSON.stringify(a));
 });
 
-await check("(3) MUST-PASS: the browser profile directory is still keyed by portalType ('mock' with no stored profile) — no client is logged out", () => {
+await check("(3) MUST-PASS: the browser profile directory is the portal's own (#375): <client>/AHJ/<audited host>, never the portal_profiles type", async () => {
   assert.ok(seenUserDataDir, "setup: the runner saw no userDataDir");
-  assert.equal(path.basename(seenUserDataDir), "mock", seenUserDataDir);
+  const { portalProfileDir } = await import("../src/portalProfileDir");
+  const expected = portalProfileDir(String(process.env.PORTAL_PROFILES_DIR), fx.client.id, "AHJ", "https://permits.portland.example/apply");
+  assert.equal(seenUserDataDir, expected);
+  assert.equal(seenUserDataDir, path.join(String(process.env.PORTAL_PROFILES_DIR), fx.client.id, "AHJ", "permits.portland.example"));
+  assert.notEqual(path.basename(seenUserDataDir), "mock", seenUserDataDir);
 });
 
 finish("audit-names-adapter");

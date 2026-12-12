@@ -65,17 +65,31 @@ const ids = (p: ProjectRecord, opts = {}) => buildReviewerReport(p, opts).findin
 const find = (p: ProjectRecord, id: string, opts = {}): ReviewerFinding | undefined => buildReviewerReport(p, opts).findings.find((f) => f.id === id);
 
 console.log("\nthe two first seeded utilities: today's findings, from data");
-await check("PINNED: a Utah Rocky Mountain Power job missing its meter photo blocks on reviewer.utility.pacpower-meter-photo, cited to RMP's own page", () => {
+await check("PINNED: a Utah Rocky Mountain Power job missing its meter photo is flagged on reviewer.utility.pacpower-meter-photo, cited to RMP's own page (#510 S2: a seeded quoted item warns)", () => {
   for (const utility of ["Rocky Mountain Power", "PacifiCorp", "RMP", "Pacific Power", "Rocky Mtn. Power"]) {
     const f = find(job({ state: "UT", utility, meterNumber: "" }), "reviewer.utility.pacpower-meter-photo");
-    assert.ok(f, utility);
+    // #510 S2: a warning folds into its dedupe twin (the core meter finding) where that one fires.
+    if (!f) { assert.ok(find(job({ state: "UT", utility, meterNumber: "" }), "reviewer.core.meter"), utility); continue; }
+    // #510 S2: the shipped item is SEEDED (quoted from RMP's page, not verified or read as official). The
+    // rule weighs requirementMayBlock (a blocker) and states the tier; the gate's policy lowers it with a
+    // record (this id is the meter data gap's row: a staff to-do), saying what would make it hold.
     assert.equal(f!.severity, "blocker", utility);
+    assert.equal(f!.policyFacts?.checklistTier, "seeded", utility);
     assert.equal(f!.title, "Rocky Mountain Power meter photo missing", utility);
-    assert.equal(f!.message, "Rocky Mountain Power customer generation packages should not be staged without meter photo/evidence.");
+    assert.ok(f!.message.startsWith("Rocky Mountain Power customer generation packages should not be staged without meter photo/evidence."), f!.message);
+    assert.match(f!.message, /not yet verified by a person or read from the utility's official page/);
     assert.equal(f!.category, "utility_nem");
     assert.match(f!.codeReferences[0]?.note ?? "", /including a picture of the meter/);
     assert.match(f!.codeReferences[0]?.sourceUrl ?? "", /^https:\/\/www\.rockymountainpower\.net\//);
   }
+  // The citation itself, pinned on the list the finding is built from (a folded finding cannot show it):
+  // RMP's own page, quoting the meter picture, seeded (so it warns).
+  const rmp = UR.resolveUtilityRequirements(null, "UT", "Rocky Mountain Power")?.requirements.find((i) => i.key === "meter_photo");
+  assert.ok(rmp, "no meter-photo item for Rocky Mountain Power");
+  assert.match(rmp!.sourceUrl, /^https:\/\/www\.rockymountainpower\.net\//);
+  assert.match(rmp!.quote, /picture of the meter/i);
+  assert.equal(UR.requirementMayBlock(rmp!), true);
+  assert.equal(UR.requirementMayHold(rmp!), false);
 });
 await check("PINNED: Oregon Pacific Power names Pacific Power; a meter number alone is a warning; inverter settings are a warning", () => {
   const p = job({ state: "OR", utility: "Pacific Power" });

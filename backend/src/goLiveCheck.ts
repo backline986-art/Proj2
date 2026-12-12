@@ -38,9 +38,11 @@ import { CLIENT_LINK_REFUSAL_PREFIX, publicBaseOrigin, publicBaseUrlProblem } fr
 import { DEFAULT_STAFF_ORG_ID, staffAlertChannels, staffAlertsOn } from "./staffAlertConfig";
 import { DEFAULT_LISTEN_HOST, isLoopbackListenHost, resolveListenHost } from "./listenHost";
 import { intakeRequiresAuth } from "./intakeAuth";
+import { intakeAddressSetting, intakeTagFrom } from "./intakeAddress";
+import { looksLikeEmail } from "../../shared/src/emailAddress";
 import { modelPayloadScanIsStrict } from "./modelPayloadScan";
 import { filingContactEmailSetting } from "./filingContact";
-import { AUTOMATIC_SNAPSHOT_RE } from "./offboxBackup";
+import { AUTOMATIC_SNAPSHOT_RE, readOffboxDocumentsStatus } from "./offboxBackup";
 import { backupDir } from "./statePaths";
 
 type Env = Record<string, string | undefined>;
@@ -93,6 +95,8 @@ const settings = (env: Env, ...names: string[]): GoLiveSetting[] => names.map((n
 const offBy = (re: RegExp) => (env: Env, name: string): boolean => re.test(String(env[name] ?? "").trim());
 /** "off", "0" or "false" (any case): the common kill-switch spelling (clientNotifier, documentFetch…). */
 const offWord = offBy(/^(off|0|false)$/i);
+/** reviewFollowups.followupAutoSendOn, restated (that module pulls the repository in): "1" exactly. */
+const followupAutoSendOn = (env: Env): boolean => String(env.REVIEW_FOLLOWUP_ALLOW_SEND ?? "").trim() === "1";
 const PLACEHOLDER_KEY = "replace-with-a-long-random-secret"; // .env.example's value (preflight reads the same)
 
 // ── the environment lines ─────────────────────────────────────────────────────────────────────────
@@ -124,6 +128,17 @@ function filingLines(env: Env, authOn: boolean): GoLiveLine[] {
       settings: settings(env, "FILING_EMAIL_ALLOW_SEND"),
     },
     {
+      // Agency follow-ups (owner 2026-12-04, reviewFollowups.ts): not a filing; its own switch.
+      id: "review-followups", area: "filing", label: "Agency follow-up emails",
+      state: !followupAutoSendOn(env) ? "off" : authOn ? "ok" : "warn",
+      meaning: !followupAutoSendOn(env)
+        ? "Off: when a review runs past its expected time, the job is listed under Agency follow-ups and staff send the status-check email from there."
+        : authOn
+          ? "On: when a review runs past its expected time plus grace, a status-check email goes to the agency's person-verified address, once per interval, except for clients switched off."
+          : "On with sign-in off: anyone who can reach the server can verify an agency's status address. Turn sign-in on first.",
+      settings: settings(env, "REVIEW_FOLLOWUP_ALLOW_SEND", "REVIEW_FOLLOWUP_GRACE_DAYS", "REVIEW_FOLLOWUP_INTERVAL_DAYS", "REVIEW_FOLLOWUP_MAX"),
+    },
+    {
       id: "portal-automation", area: "filing", label: "Portal automation",
       state: automationOff ? "warn" : "ok",
       meaning: automationOff
@@ -153,7 +168,13 @@ function filingLines(env: Env, authOn: boolean): GoLiveLine[] {
   ];
 }
 
-function clientLines(env: Env): GoLiveLine[] {
+const domainOf = (address: string): string => address.slice(address.lastIndexOf("@") + 1).trim().toLowerCase();
+
+/** `inboxes`: the addresses of the tracking inboxes the server polls whose address is KNOWN (an
+ *  email-shaped EMAIL_IMAP_USER, saved IMAP inboxes' user for the caller's org — trackingInboxAddresses).
+ *  A Gmail inbox authorized by refresh token has no address here, so it is not in the list. Never
+ *  printed: only whether they agree with the filing contact and the intake address. */
+function clientLines(env: Env, inboxes: string[] = []): GoLiveLine[] {
   const problem = publicBaseUrlProblem(env);
   const origin = publicBaseOrigin(env);
   const clientMailOff = offBy(/^(0|false|off)$/i)(env, "CLIENT_NOTIFICATIONS"); // clientNotifier.clientEmailsOffFor
@@ -164,6 +185,18 @@ function clientLines(env: Env): GoLiveLine[] {
   const contactRaw = has(env, "FILING_CONTACT_EMAIL");
   const contact = filingContactEmailSetting(env as NodeJS.ProcessEnv);
   const intake = String(env.EMAIL_INTAKE_ADDRESS ?? "").trim();
+  // #559: agency replies to the filing contact are only read if they land in a polled inbox. Only
+  // a domain is compared (an alias on the same mail domain is normally the same mailbox); an
+  // address on another domain goes somewhere the server never reads.
+  const contactDomainPolled = !contact || !inboxes.length ? null : inboxes.some((a) => domainOf(a) === domainOf(contact));
+  // #559: the poller hands any message addressed to the intake address (with or without a +tag) to
+  // intake and NEVER to the status tracker (emailPoller, isIntakeMessage). If the filing contact or
+  // a tracking inbox IS the intake address, every agency notice becomes an unsorted intake message
+  // and job tracking goes blind. Asked with the poller's own predicate (intakeAddress.intakeTagFrom).
+  const intakeAddr = intakeAddressSetting(env as NodeJS.ProcessEnv);
+  const intakeIsContact = Boolean(intakeAddr && contact && intakeTagFrom([contact], intakeAddr) !== null);
+  const intakeIsInbox = Boolean(intakeAddr && inboxes.length && intakeTagFrom(inboxes, intakeAddr) !== null);
+  const intakeCollides = intakeIsContact || intakeIsInbox;
   return [
     {
       id: "public-base-url", area: "client", label: "Client link address",
@@ -203,18 +236,25 @@ function clientLines(env: Env): GoLiveLine[] {
     },
     {
       id: "filing-contact", area: "client", label: "Filing contact email",
-      state: !contactRaw ? "off" : contact ? "ok" : "warn",
+      state: !contactRaw ? "off" : !contact ? "warn" : contactDomainPolled === false ? "warn" : "ok",
       meaning: !contactRaw
         ? "Not set: a form's separate applicant contact email is left as the client's."
-        : contact ? "Set: agency mail about a filing also reaches the tracking inbox." : "Set, but not shaped like an email address, so it is ignored.",
+        : !contact ? "Set, but not shaped like an email address, so it is ignored."
+          : contactDomainPolled === false
+            ? "Set, but on a different mail domain from every tracking inbox the server reads: agency replies to it land where nobody here reads them. Use an address on the tracking inbox's domain."
+            : contactDomainPolled
+              ? "Set, on the same mail domain as a tracking inbox the server reads: agency mail about a filing reaches it."
+              : "Set. No tracking inbox address is known here to check it against: make sure agency mail to it reaches the tracking inbox.",
       settings: settings(env, "FILING_CONTACT_EMAIL"),
     },
     {
       id: "email-intake", area: "client", label: "Jobs by email",
-      state: !intake ? "off" : "ok",
+      state: !intake ? "off" : intakeCollides ? "red" : "ok",
       meaning: !intake
         ? "Off: jobs arrive through the dashboard and request links only."
-        : `On: jobs emailed to the intake address with a client tag become projects; sender check ${intakeRequiresAuth(env as NodeJS.ProcessEnv) ? "requires a pass" : "refuses a stated fail"}.`,
+        : intakeCollides
+          ? `The intake address is also ${intakeIsContact ? "the filing contact email" : "a tracking inbox's address"}: mail to it is taken as a new job and never reaches status tracking, so every agency notice would land unsorted. Give intake its own address (an alias on the same mailbox is fine, such as intake@ beside filings@).`
+          : `On: jobs emailed to the intake address with a client tag become projects; sender check ${intakeRequiresAuth(env as NodeJS.ProcessEnv) ? "requires a pass" : "refuses a stated fail"}.`,
       settings: settings(env, "EMAIL_INTAKE_ADDRESS", "EMAIL_INTAKE_REQUIRE_AUTH", "EMAIL_INTAKE_AUTO_REPLY", "EMAIL_INTAKE_DEDUPE_DAYS", "EMAIL_INTAKE_MAX_FILE_MB"),
     },
   ];
@@ -227,12 +267,28 @@ function accessLines(env: Env, authOn: boolean): GoLiveLine[] {
   const listen = resolveListenHost(env);
   const loopback = isLoopbackListenHost(host);
   const strict = modelPayloadScanIsStrict(env as NodeJS.ProcessEnv);
+  const cookieSecure = String(env.AUTH_COOKIE_SECURE || "").toLowerCase(); // exactly how auth.ts reads it
+  const httpsBase = publicBaseOrigin(env).startsWith("https://");
   return [
     {
       id: "auth", area: "access", label: "Sign-in",
       state: authOn ? "ok" : "red",
       meaning: authOn ? "On: every staff page needs a login." : "Off: anyone who can reach the port can read client data and approve filings.",
-      settings: settings(env, "AUTH_ENABLED", "AUTH_SESSION_HOURS", "AUTH_COOKIE_SECURE", "ADMIN_EMAIL", "ADMIN_PASSWORD"),
+      settings: settings(env, "AUTH_ENABLED", "AUTH_SESSION_HOURS", "ADMIN_EMAIL", "ADMIN_PASSWORD"),
+    },
+    {
+      // auth.issueSessionCookie: AUTH_COOKIE_SECURE=true/false forces the Secure flag either way;
+      // unset follows the request (Secure over https). Forced off behind an https address, the
+      // login cookie is also sent over plain http and can be replayed from there (#559).
+      id: "cookie-secure", area: "access", label: "Login cookie over https only",
+      state: cookieSecure === "false" && httpsBase ? "warn" : "ok",
+      meaning: cookieSecure === "false"
+        ? httpsBase
+          ? "Forced off while client links are https: the login cookie is also sent over plain http, where it can be copied. Remove AUTH_COOKIE_SECURE or set it to true."
+          : "Forced off: the login cookie is sent over http too (the address is not https, so nothing more is exposed)."
+        : cookieSecure === "true" ? "Forced on: the login cookie is only ever sent over https."
+          : "Follows each request: only sent over https when the request came over https.",
+      settings: settings(env, "AUTH_COOKIE_SECURE"),
     },
     {
       id: "session-key", area: "access", label: "Saved-login encryption key",
@@ -309,7 +365,7 @@ const LOOKUPS: Array<{ id: string; name: string; label: string; on: string; off:
     off: (env) => String(env.CORRECTION_AGENT ?? "") === "off" }, // repository.ts
   { id: "document-fetch", name: "DOCUMENT_FETCH", label: "Public document fetch", needsKey: false,
     on: "On: public documents an authority links (forms, fee sheets) are fetched, never from a private address.",
-    off: (env) => offWord(env, "DOCUMENT_FETCH"), extra: ["DOCUMENT_FETCH_BROWSER"] }, // documentFetch.ts
+    off: (env) => offWord(env, "DOCUMENT_FETCH"), extra: ["DOCUMENT_FETCH_BROWSER", "DOCUMENT_FETCH_HEADLESS"] }, // documentFetch.ts
 ];
 
 function lookupLines(env: Env): GoLiveLine[] {
@@ -341,6 +397,17 @@ function integrationLines(env: Env): GoLiveLine[] {
         : creds ? `On: invoices a person pushes go to ${where}; payment status is read daily. It never emails a client or takes a payment.`
           : "On, but the app's client id or secret is not set: every push is refused.",
       settings: settings(env, "QUICKBOOKS_SYNC", "QUICKBOOKS_ENVIRONMENT", "QUICKBOOKS_CLIENT_ID", "QUICKBOOKS_CLIENT_SECRET", "QUICKBOOKS_REDIRECT_URI", "QUICKBOOKS_AUTH_URL", "QUICKBOOKS_TOKEN_URL", "QUICKBOOKS_API_BASE"),
+    },
+    {
+      // stripeCredits.stripeCheckoutEnabled, restated: "1" exactly AND a secret key. Credits are added only
+      // on a signed event, so on without the webhook secret is red: clients would pay and get nothing.
+      id: "stripe-credits", area: "integrations", label: "Credit payments (Stripe)",
+      state: String(env.STRIPE_CHECKOUT ?? "").trim() !== "1" ? "off" : has(env, "STRIPE_SECRET_KEY") && has(env, "STRIPE_WEBHOOK_SECRET") ? "ok" : "red",
+      meaning: String(env.STRIPE_CHECKOUT ?? "").trim() !== "1" ? "Off: clients see a preview of the credit packages; nothing is charged."
+        : !has(env, "STRIPE_SECRET_KEY") ? "On, but the Stripe secret key is not set: no payment page can open."
+          : !has(env, "STRIPE_WEBHOOK_SECRET") ? "On, but the webhook signing secret is not set: a client could pay and get no credits."
+            : "On: clients buy credits on Stripe's own page; credits are added only on Stripe's signed events.",
+      settings: settings(env, "STRIPE_CHECKOUT", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PAYMENT_METHODS", "STRIPE_API_BASE"),
     },
     {
       id: "tracking-inbox-env", area: "integrations", label: "Tracking inbox settings",
@@ -375,6 +442,8 @@ function backupLines(env: Env, now: number): GoLiveLine[] {
   const fresh = ageH !== null && ageH <= Math.max(interval, 1) * 1.5 + 1;
   const second = String(env.BACKUP_SECOND_DIR ?? "").trim();
   const secondAge = second ? newest(path.resolve(second)) : null;
+  const maxAgeH = Math.max(interval, 1) * 1.5 + 1;
+  const secondFresh = secondAge !== null && secondAge <= maxAgeH;
   return [
     {
       id: "backups", area: "backups", label: "Automatic backups",
@@ -384,13 +453,51 @@ function backupLines(env: Env, now: number): GoLiveLine[] {
       settings: settings(env, "BACKUP_DIR", "BACKUP_INTERVAL_HOURS", "BACKUP_KEEP"),
     },
     {
-      id: "offbox-backups", area: "backups", label: "Off-machine copy",
-      state: !second ? "red" : secondAge === null ? "warn" : "ok",
+      id: "offbox-backups", area: "backups", label: "Off-machine copy: database",
+      state: !second ? "red" : secondAge === null ? "warn" : secondFresh ? "ok" : "warn",
       meaning: !second ? "Not set: every backup is on this one machine."
-        : secondAge === null ? "Set, but no snapshot has been copied there (or the folder is not reachable)." : `Newest off-machine copy ${secondAge.toFixed(1)} h old.`,
+        : secondAge === null ? "Set, but no snapshot has been copied there (or the folder is not reachable)."
+        : `Newest off-machine database copy ${secondAge.toFixed(1)} h old${secondFresh ? "" : `, older than the ${interval} h schedule allows`}.`,
       settings: settings(env, "BACKUP_SECOND_DIR", "BACKUP_SECOND_KEEP"),
     },
+    offboxDocumentsLine(env, dir, second, maxAgeH, now),
   ];
+}
+
+/**
+ * THE DOCUMENTS ARE HALF THE BACKUP. A restored database without its plan sets, filled forms and
+ * issued permits 404s on every upload, so the off-machine line for the documents is its own line
+ * and reads "ok" ONLY from a finished copy recorded in BACKUP_DIR/.offbox-documents.json (by the
+ * server or scripts/ops/offbox-sync.ts) that went to THIS off-machine folder, is recent, found the
+ * document mirror, and had no failed file. Anything else — no record, another folder, a stale or
+ * partial copy — says so; a status nobody recorded never reads as fine.
+ */
+function offboxDocumentsLine(env: Env, dir: string, second: string, maxAgeH: number, now: number): GoLiveLine {
+  const base = { id: "offbox-documents", area: "backups" as const, label: "Off-machine copy: documents", settings: settings(env, "BACKUP_SECOND_DIR") };
+  if (!second) return { ...base, state: "red", meaning: "Not set: no job document (plan sets, filled forms, permits) leaves this machine." };
+  const st = readOffboxDocumentsStatus(dir);
+  const atMs = st ? Date.parse(st.at) : NaN;
+  const norm = (p: string): string => path.resolve(p).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  if (!st || !Number.isFinite(atMs)) {
+    return { ...base, state: "red", meaning: "Documents not backed up: no off-machine copy of the job documents has finished yet." };
+  }
+  if (norm(st.destination) !== norm(second)) {
+    return { ...base, state: "red", meaning: "Documents not backed up: the last document copy went to a different folder than the one set now." };
+  }
+  if (st.sourceMissing) {
+    return { ...base, state: "red", meaning: "Documents not backed up: the document mirror in the backup folder was missing at the last copy." };
+  }
+  if (st.failed > 0) {
+    return { ...base, state: "red", meaning: `${st.failed} document file(s) failed to copy off-machine at the last copy${st.errorCodes.length ? ` (${st.errorCodes.join(", ")})` : ""}.` };
+  }
+  if (st.total > 0 && !fs.existsSync(path.join(path.resolve(second), "documents"))) {
+    return { ...base, state: "red", meaning: "Documents not found in the off-machine folder (moved, deleted, or not reachable)." };
+  }
+  const ageH = (now - atMs) / 3_600_000;
+  if (ageH > maxAgeH) {
+    return { ...base, state: "warn", meaning: `Last off-machine document copy ${ageH.toFixed(1)} h old: documents added since are not off this machine.` };
+  }
+  return { ...base, state: "ok", meaning: `${st.total} document file(s) off-machine; last copy ${Math.max(0, ageH).toFixed(1)} h ago, none failed.` };
 }
 
 function testOnlyLines(env: Env): GoLiveLine[] {
@@ -401,7 +508,9 @@ function testOnlyLines(env: Env): GoLiveLine[] {
     { id: "test-seams", area: "test", label: "Test seams",
       state: seams ? "red" : "ok",
       meaning: seams ? "On: test hooks that can replace safety checks are installable. Remove AUTOPILOT_TEST_SEAMS." : "Off.",
-      settings: settings(env, "AUTOPILOT_TEST_SEAMS") },
+      // CHECK_POLICY_LIVE=0 sets the #510 check policy aside, and REVIEW_PRESUMES_PLAN_SET=1 lets a fixture job
+      // with no plan document be reviewed (#484, repository.ts); both read only under AUTOPILOT_TEST_SEAMS=1.
+      settings: settings(env, "AUTOPILOT_TEST_SEAMS", "CHECK_POLICY_LIVE", "REVIEW_PRESUMES_PLAN_SET") },
     { id: "seed-installer", area: "test", label: "Test installer seed",
       state: seed ? "warn" : "ok",
       meaning: seed ? "On: a fresh database gains a pre-filled test installer." : "Off.",
@@ -427,6 +536,24 @@ export interface GoLiveDbOptions {
 
 const scoped = (orgId: string | null, col = "org_id"): { clause: string; params: string[] } =>
   orgId === null ? { clause: "", params: [] } : { clause: ` AND ${col} = ?`, params: [orgId] };
+
+/** The addresses of the tracking inboxes the server polls, where an address is known: the settings'
+ *  IMAP user (emailPoller.envImapConfig) and the active saved IMAP inboxes (emailPoller.dbImapSources)
+ *  of the caller's org (rule 6; null = every org). Only email-shaped users count (an IMAP login may
+ *  be a bare name). A SELECT only; an unreadable table is no addresses. */
+function trackingInboxAddresses(env: Env, db: AppDb | null, orgId: string | null): string[] {
+  const out: string[] = [];
+  if (has(env, "EMAIL_IMAP_HOST") && has(env, "EMAIL_IMAP_PASS") && looksLikeEmail(String(env.EMAIL_IMAP_USER ?? ""))) out.push(String(env.EMAIL_IMAP_USER).trim());
+  if (db) {
+    try {
+      const q = scoped(orgId);
+      for (const r of db.query<{ imap_user: string }>(
+        `SELECT imap_user FROM email_tracking_sources WHERE source_type = 'imap' AND active = 1 AND imap_host != ''${q.clause}`, q.params,
+      )) if (looksLikeEmail(String(r.imap_user ?? ""))) out.push(String(r.imap_user).trim());
+    } catch { /* unreadable: the tracking-inbox line says so */ }
+  }
+  return out;
+}
 
 async function dataLines(env: Env, db: AppDb | null, orgId: string | null, opts: GoLiveDbOptions, source: "server" | "cli", now: number): Promise<GoLiveLine[]> {
   const workersOff = String(env.BACKGROUND_WORKERS ?? "") === "off"; // server.ts, scheduler.ts
@@ -543,7 +670,7 @@ async function dataLines(env: Env, db: AppDb | null, orgId: string | null, opts:
  *  Shown only as set / not set. A name here or on a line above, or in TEST_ONLY_SETTINGS — the test
  *  fails on any environment read the server-side code makes that none of them lists. */
 export const OTHER_SETTINGS: readonly string[] = [
-  "API_BASE", "ARTIFACT_PRUNE_INTERVAL_HOURS", "AUTOLEARN_CLICK_BUDGET_MS", "AUTOLEARN_DEBUG", "AUTOLEARN_DEBUG_SCREENSHOTS",
+  "API_BASE", "CREDIT_BONUS_EXPIRY_DAYS", "CREDIT_DAILY_CAP_USD", "EMAIL_POLL_MINUTES", "ARTIFACT_PRUNE_INTERVAL_HOURS", "AUTOLEARN_CLICK_BUDGET_MS", "AUTOLEARN_DEBUG", "AUTOLEARN_DEBUG_SCREENSHOTS",
   "AUTOLEARN_NAV_DWELL_MS", "AUTOLEARN_NO_ACTIVE_SCOPE", "AUTOLEARN_PAGE_CAPTURE", "AUTOLEARN_PLANNER_STALL_MS", "AUTOLEARN_RUN_DEBUG", "AUTOLEARN_RUN_DIR", "AUTOLEARN_RUN_KEEP",
   "AUTOLEARN_SAVE_SETTLE_MS", "AUTOLEARN_STALL_MS", "AUTOLEARN_TRACE", "AUTOPILOT_ADVISOR_MAX_REQUESTS", "AUTOPILOT_KEEP_QUICKEDIT",
   "AUTOPILOT_LOG_FILE", "AUTOPILOT_LOG_MAX_BYTES", "AUTO_RELEARN_STALE", "AHJ_NEAR_MISS_CHECK", "AHJ_PROCESS_REFERENCE_PATH",
@@ -565,7 +692,7 @@ export const OTHER_SETTINGS: readonly string[] = [
   "PROJECT_DOCS_DIR", "RECIPE_DRIFT_SETTLE_MS", "RECIPE_RECORDING_STALE_MS", "RECIPE_SELF_HEAL", "RECORDER_TOKEN", "REPLAY_CAPTURE_DIR",
   "REPLAY_CAPTURE_KEEP", "REPLAY_RUN_DIR", "REPLAY_RUN_KEEP", "REVIEW_DAILY_LIMIT", "REVIEW_SAVE_DRAIN_MS", "RUN_TRIAGE",
   "SCREENSHOT_KEEP", "SHUTDOWN_DRAIN_MS", "SOFFICE_BIN", "STAGED_REVIEW_WALK", "STATE_RULES_REFERENCE_PATH", "SUBMISSION_SERVICE_FEE_USD",
-  "UTILITY_REQUIREMENTS_REFERENCE_PATH", "WAL_CHECKPOINT_MS", "WEB_RESEARCH_TIMEOUT_MS",
+  "UTILITY_ALIASES_REFERENCE_PATH", "UTILITY_REQUIREMENTS_REFERENCE_PATH", "WAL_CHECKPOINT_MS", "WEB_RESEARCH_TIMEOUT_MS",
 ];
 
 /** Read only by benchmarks, probes and smokes that share server modules. Never needed live; shown
@@ -599,7 +726,7 @@ export async function goLiveReport(env: Env, db: AppDb | null, orgId: string | n
   const executable = opts.browserExecutable !== undefined ? opts.browserExecutable : await defaultBrowserExecutable();
   const lines: GoLiveLine[] = [
     ...filingLines(env, authOn),
-    ...clientLines(env),
+    ...clientLines(env, trackingInboxAddresses(env, db, orgId)),
     ...accessLines(env, authOn),
     ...lookupLines(env),
     ...integrationLines(env),

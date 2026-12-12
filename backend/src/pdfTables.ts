@@ -94,9 +94,10 @@ const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
  *  order requires being able to see stream order. */
 export async function extractPdfTextItems(
   bytes: Uint8Array | ArrayBuffer,
-  opts: Pick<ExtractPdfRowsOptions, "pages" | "maxPages"> = {},
+  opts: Pick<ExtractPdfRowsOptions, "pages" | "maxPages"> & { meta?: { pageCount: number } } = {},
 ): Promise<PdfTextItem[]> {
   const doc = await getDocument(pdfjsDocumentOptions({ data: asPlainBytes(bytes), useSystemFonts: true })).promise;
+  if (opts.meta) opts.meta.pageCount = doc.numPages;
   const wanted = opts.pages?.length
     ? opts.pages.filter((n) => Number.isInteger(n) && n >= 1 && n <= doc.numPages)
     : Array.from({ length: Math.min(doc.numPages, opts.maxPages ?? doc.numPages) }, (_, i) => i + 1);

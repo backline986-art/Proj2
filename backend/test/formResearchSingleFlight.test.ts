@@ -109,7 +109,9 @@ const appRows = (pid: string) => {
   const inv = documentInventory(db, project);
   const gate = owedMissingDocuments(db, project, inv);
   const apps = (rows: typeof gate.owed) => rows.filter((d) => d.lane === "permit" && isApplicationFormRow(d)).map((d) => d.docType).sort();
-  return { project, gate, owedApps: apps(gate.owed), acquiredApps: apps(gate.acquiredAtStaging), inFlight: gate.acquiredAtStaging.map((d) => gate.acquiredVia.get(d)?.inFlight?.since ?? null) };
+  // #510 S1: a form Keelix fills that Stage cannot produce is a staff to-do (keelixForms), not owed by
+  // the operator; "owedApps" here is the demand nothing will meet, wherever it is listed.
+  return { project, gate, owedApps: apps([...gate.owed, ...gate.keelixForms]), acquiredApps: apps(gate.acquiredAtStaging), inFlight: gate.acquiredAtStaging.map((d) => gate.acquiredVia.get(d)?.inFlight?.since ?? null) };
 };
 
 try {
@@ -185,7 +187,12 @@ try {
   check("4 stageAcquiresForm is null for both (cooldown claimed, nothing in flight, nothing stored)", ["building_application", "electrical_application"]
     .every((t) => plan.stageAcquiresForm(db, a, t, "structural", plan.stageAcquisitionFor(db, a)) === null));
   const gateAfter = repo.getSubmitGateReport(db, a.id).checks.find((c) => c.id === "document-inventory");
-  check("4 and the gate's document check is a blocker again that says what to do", gateAfter?.status === "blocker" && /find the official form/.test(gateAfter.nextAction), JSON.stringify(gateAfter?.nextAction));
+  // #510 S1 (supersedes "a blocker that says find the official form"): the applications are staff
+  // to-dos naming what Stage lacks — never a gate hold; Stage's post-fill count refuses without them.
+  check("4 and the gate's document check says what Stage lacks for each application, as a to-do",
+    (gateAfter?.evidence ?? []).filter((e) => e.startsWith("To-do: Keelix fills") && /missing: a fillable blank/.test(e)).length === 2
+      && !(gateAfter?.holds ?? []).some((h) => /application/i.test(h.label)),
+    JSON.stringify(gateAfter?.evidence));
 
   // ═══ 5. A PASS THAT THROWS still clears the registry (a joiner is not stuck forever) ═════════════
   const c = mk("Throwing Pass Owner");
