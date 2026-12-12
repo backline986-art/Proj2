@@ -12,7 +12,7 @@
 //   P2 a run parked right now reads "Waiting for a security code since HH:MM" on the panel.
 //   R1 GET /api/portal-windows rows: an org sees its own job's window only; a window with no job, or
 //      for a job this database does not hold, only the unscoped (superadmin) read sees.
-//   R2 the dashboard strip (frontend/portal-windows.js through node:vm): a failed load says it could
+//   R2 the dashboard strip (frontend/open-windows.js through node:vm): a failed load says it could
 //      not be read (never "nothing open"); only a loaded empty list hides; a waiting run comes first;
 //      everything escaped.
 //
@@ -20,7 +20,7 @@
 //   K1 repository stageOptions: drop onPersonWait                    → A1 fails.
 //   K2 autopilot: put back the one "paused for MFA/CAPTCHA" message   → P1 fails.
 //   K3 portalWindows.ts: drop the org check                          → R1 fails.
-//   K4 portal-windows.js: hide the strip on a failed load            → R2 fails.
+//   K4 open-windows.js: hide the strip on a failed load            → R2 fails.
 //
 // Run: npx tsx backend/test/portalWaitAlerts.test.ts
 import "./_isolate"; // FIRST
@@ -122,7 +122,10 @@ await check("A3 alerts OFF (no channel): recorded 'off', nothing sent", async ()
 await check("P1 a paused run names ITS reason: only mfa_captcha is a security code / CAPTCHA", () => {
   const mfa = autopilot.pausedRunMessage({ pauseReason: "mfa_captcha", errorMessage: "Login paused", startedAt: "2026-12-01T10:42:00.000Z" });
   assert.match(mfa, /security code or CAPTCHA/);
-  assert.match(mfa, /stage this track again/);
+  // Helm 12-02 item 3 (89dade7 / #409): a security-code pause can come after a draft exists.
+  assert.match(mfa, /check the portal for a draft before staging this track again/);
+  assert.doesNotMatch(mfa, /nothing was staged/i, "mfa_captcha is also raised after a draft exists");
+  assert.match(mfa, /Open portal windows/);
   assert.doesNotMatch(mfa, /Retry/, "there is no Retry button");
   for (const [reason, own] of [["fee_payment", "Payment needed on the portal: $120.00"], ["signature_no_signer", "No signer is on file for this client"], ["stopped_before_review", ""]] as const) {
     const msg = autopilot.pausedRunMessage({ pauseReason: reason, errorMessage: own, startedAt: "2026-12-01T10:42:00.000Z" });
@@ -182,9 +185,9 @@ await check("R1 GET /api/portal-windows rows: an org sees its own job's window o
 });
 
 await check("R2 the strip: a failed load says unknown (never 'nothing open'); a loaded empty list hides; waiting first; escaped", () => {
-  const src = fs.readFileSync(path.join(REPO, "frontend", "portal-windows.js"), "utf8");
+  const src = fs.readFileSync(path.join(REPO, "frontend", "open-windows.js"), "utf8");
   const sandbox: { window: Record<string, unknown> } = { window: {} };
-  vm.runInNewContext(src, sandbox, { filename: "portal-windows.js" });
+  vm.runInNewContext(src, sandbox, { filename: "open-windows.js" });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const PW = sandbox.window.PortalWindows as any;
   const failed = PW.renderPortalWindows(null, Date.now(), "HTTP 500");
@@ -203,6 +206,22 @@ await check("R2 the strip: a failed load says unknown (never 'nothing open'); a 
   assert.match(html, /Open portal windows: 2 · 1 waiting for a person now/);
   assert.match(html, /since \d\d:\d\d \(3 min\)/);
   assert.match(html, /data-portal-window-open="p2"/);
+});
+
+await check("R3 the run card points at the Open portal windows list, after main's draft check (Helm 12-02 item 3)", () => {
+  const dash = fs.readFileSync(path.join(REPO, "frontend", "dashboard.js"), "utf8").replace(/\r\n/g, "\n");
+  const m = /^function pausedRunBannerHtml\(/m.exec(dash);
+  assert.ok(m, "dashboard.js has pausedRunBannerHtml");
+  const end = dash.indexOf("\n}\n", m!.index) + 3;
+  const sandbox: Record<string, unknown> = { esc: (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;") };
+  vm.runInNewContext(`${dash.slice(m!.index, end)}\nthis.banner = pausedRunBannerHtml;`, sandbox);
+  const banner = sandbox.banner as (run: Record<string, unknown>) => string;
+  for (const runType of ["prepare_submit", "correction_reopen"]) {
+    const html = banner({ status: "paused_for_human", pauseReason: "mfa_captcha", pauseLabel: "Security code or CAPTCHA", runType });
+    assert.match(html, /Open portal windows, on the Dashboard/, `${runType}: ${html}`);
+    assert.match(html, /check the portal/i, `${runType}: the draft check stays`);
+    assert.doesNotMatch(html, /nothing was staged/i);
+  }
 });
 
 hook.close();

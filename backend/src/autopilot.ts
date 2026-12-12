@@ -346,7 +346,9 @@ export function livePersonWaitMessage(wait: OpenPortalWindow, nowMs: number): st
 export function pausedRunMessage(run: { pauseReason: string | null; errorMessage: string; startedAt: string }): string {
   const at = run.startedAt ? ` (run started ${String(run.startedAt).slice(0, 16).replace("T", " ")} UTC)` : "";
   if (run.pauseReason === "mfa_captcha") {
-    return `The portal stopped at a security code or CAPTCHA${at}, and nothing was staged past it. Automation never enters it. If its window is still open on the server, complete it there; otherwise stage this track again when someone can enter the code (a code usually expires in about ${SECURITY_CODE_EXPIRY_MINUTES} minutes).`;
+    // mfa_captcha is raised at login AND mid-run, even on the review page after a draft exists
+    // (89dade7 / #409): never "nothing was staged", and a draft check comes before any re-stage.
+    return `The portal stopped at a security code or CAPTCHA${at}. Automation never enters it. If its window is still open (Open portal windows, on the Dashboard), complete it there. Otherwise check the portal for a draft before staging this track again when someone can enter the code (a code usually expires in about ${SECURITY_CODE_EXPIRY_MINUTES} minutes).`;
   }
   const own = String(run.errorMessage || "").split(/\r?\n/)[0].trim().slice(0, 300);
   const code = run.pauseReason ? run.pauseReason.replace(/_/g, " ") : "a reason the run did not name";

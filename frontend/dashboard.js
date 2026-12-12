@@ -11218,8 +11218,8 @@ function pausedRunBannerHtml(run) {
   if (!run || (run.status !== "paused_for_human" && run.pauseReason !== "mfa_captcha")) return "";
   const label = run.pauseLabel || "Paused - needs a person";
   const next = run.runType === "correction_reopen"
-    ? "Finish it in the open browser window, then check the portal before pressing Reopen correction form in portal again."
-    : "Finish it in the open browser window. Check the portal for a draft before pressing Stage in portal on the track card again.";
+    ? "Finish it in the open browser window (Open portal windows, on the Dashboard), then check the portal before pressing Reopen correction form in portal again."
+    : "Finish it in the open browser window (Open portal windows, on the Dashboard). Check the portal for a draft before pressing Stage in portal on the track card again.";
   return `<p class="submit-gate-check warning" style="margin-top:6px">Portal paused: ${esc(label)}. ${esc(next)}</p>`;
 }
 

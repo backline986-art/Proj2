@@ -2077,7 +2077,7 @@ kbd {
 .board-card.is-dimmed { opacity: .35; }
 .board-card.is-dimmed:hover { opacity: .7; }
 
-/* Open portal windows strip (portal-windows.js). A run waiting for a person takes the warning tint. */
+/* Open portal windows strip (open-windows.js). A run waiting for a person takes the warning tint. */
 .portal-windows-strip { margin: 6px 0 10px; font-size: 12px; }
 .portal-windows { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
 .portal-windows.has-waiting { background: var(--tint-warn); border-color: var(--edge-warn); }
