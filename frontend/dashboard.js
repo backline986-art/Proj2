@@ -1586,6 +1586,7 @@ const NEXT_STEP_CHIP = {
   fee_due: { pill: "to_fix", tone: "warning", label: "Fee due" },
   correction_open: { pill: "corrections", tone: "neutral", label: "Correction open" },
   payment_due: { pill: "ready", tone: "warning", label: "Payment due" },
+  billing_hold: { pill: "to_fix", tone: "danger", label: "Held: invoice late" },
   ready_to_stage: { pill: "ready", tone: "neutral", label: "Ready to stage" },
   filing_untracked: { pill: "to_fix", tone: "warning", label: "Not tracked" },
   portal_readings: { pill: "to_fix", tone: "warning", label: "Readings to confirm", count: (n) => `${n} reading(s) to confirm` },

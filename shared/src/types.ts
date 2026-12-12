@@ -1236,6 +1236,8 @@ export type NextStepKey =
   | "fee_due"
   | "correction_open"
   | "payment_due"
+  /** A late invoice holds the client's new filings (#199); the staging door refuses with a 402 (#732). */
+  | "billing_hold"
   | "ready_to_stage"
   | "filing_untracked"
   | "portal_readings"

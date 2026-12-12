@@ -93,6 +93,8 @@ import { paymentNeededForRun } from "./feePause";
 import { pauseReasonLabel } from "../../shared/src/pauseReason";
 import { feeDueReadings, feePaidMarks, trackFeeDueFrom } from "./feeDue";
 import { projectClassStatusFor } from "./projectClassHold";
+import { clientStagingRefusal, type ClientStagingRefusal } from "./clientStagingRefusal";
+import { billingHoldSentence, listOverdueInvoices, type OverdueInvoice } from "./invoiceCollections";
 import {
   getProjectDetail,
   getSubmitGateReport,
@@ -324,6 +326,13 @@ export interface NextStepFacts {
   /** Detail tier only: the intake / login links the server emailed the client that are still open
    *  (clientAsks.ts, #488) — carried onto the answer whatever its key. */
   clientAsks?: ClientAskSent[];
+  /** #732: the staging door's client gate, read LIVE (clientStagingRefusal — the predicate
+   *  prepareSubmission refuses on): no submitting client, or an Oregon job's client with no CCB.
+   *  Optional so hand-built facts stay valid. */
+  clientRefusal?: ClientStagingRefusal | null;
+  /** #732: the late invoices holding this client's new filings (invoiceCollections.clientBillingHold —
+   *  the staging door's 402), live. Empty / absent = no hold. */
+  billingHold?: Array<Pick<OverdueInvoice, "number" | "dueTotalUsd" | "daysLate">>;
   /** handoff_ready only: the installer handoff email on record for the CURRENT handoff
    *  (installerHandoff.installerHandoffRecords, #491), or null when none was sent or drafted. */
   installerHandoff?: InstallerHandoffRecord | null;
@@ -453,6 +462,17 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
         clientIds,
       ).map((r) => s(r.id))
     : []);
+  // #732: the staging door's client gate and late-invoice hold, read once for the whole list.
+  const clientRows = new Map(clientIds.length
+    ? db.query<Row>(
+        `SELECT id, company_name, legal_business_name, ccb_license_number FROM clients WHERE id IN (${clientIds.map(() => "?").join(",")})`,
+        clientIds,
+      ).map((r) => [s(r.id), { id: s(r.id), companyName: s(r.company_name), legalBusinessName: s(r.legal_business_name), ccbLicenseNumber: s(r.ccb_license_number) }] as const)
+    : []);
+  const holdsByClient = groupBy(
+    clientIds.length ? listOverdueInvoices(db, null).filter((x) => x.holdsFilings && clientIds.includes(x.clientId)) : [],
+    (x) => x.clientId,
+  );
   const payments = groupBy(
     db.query<Row>(`SELECT project_id, track, status FROM submission_payments WHERE project_id IN (${ph})`, ids),
     (r) => s(r.project_id),
@@ -603,6 +623,8 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
       qcReview: pending.filter(isCriticalReviewItem).map((r) => ({ issueType: r.issueType, fieldName: r.fieldName })),
       portalReadings: pending.filter((r) => r.fieldName === "permit_status").length,
       approvedRunIds: (approvals.get(pid) ?? []).map((r) => s(parseJson<Row>(s(r.details), {}).portalRunId)).filter(Boolean),
+      clientRefusal: clientStagingRefusal(project, project.clientId ? clientRows.get(s(project.clientId)) ?? null : null),
+      billingHold: (holdsByClient.get(s(project.clientId)) ?? []).map((h) => ({ number: h.number, dueTotalUsd: h.dueTotalUsd, daysLate: h.daysLate })),
       ...(status === "handoff_ready" ? { installerHandoff: handoffs.get(pid) ?? null } : {}),
       ...(parks.has(pid) ? { parked: parks.get(pid)! } : {}),
     });
@@ -1179,6 +1201,23 @@ function decideNextStepUnparked(facts: NextStepFacts): NextStep {
   const heldWhy = heldTracks.length
     ? [why(`On hold (do not stage again): ${heldTracks.map((t) => `the ${TRACK_NAME[t.track]} — held by ${t.held!.by}`).join("; ")}.`, "submittalTracks")]
     : [];
+  // #732: WHAT THE STAGING DOOR WILL REFUSE ON, LIVE — before "Ready to stage". A last run that
+  // stopped on one of these is not "nothing blocks it now" while the cause still holds, and the
+  // answer goes back to ready_to_stage the moment it is fixed (it is re-read, never replayed).
+  if (toStage.length && facts.clientRefusal) {
+    const r = facts.clientRefusal;
+    return make("gate_blocked", "me", "today",
+      r.code === "needs_ccb"
+        ? "The submit gate is blocked: the submitting client has no CCB number on file — add it under Clients, then stage."
+        : "The submit gate is blocked: assign the submitting client whose licence goes on the filing, then stage.",
+      [why(r.sentence, "submitGate")], null);
+  }
+  if (toStage.length && facts.billingHold?.length) {
+    const h = facts.billingHold;
+    return make("billing_hold", "customer", "today",
+      `Held: invoice ${joinNames(h.map((x) => `${x.number} is ${x.daysLate} days late`))} — new filings for this client wait until it is paid, voided or a named person lifts the hold.`,
+      [why(billingHoldSentence(h as OverdueInvoice[]))], null);
+  }
   // A per-submission client's payment gates staging (the 402) — say so before "stage it".
   const unpaid = toStage.filter((t) => t.paymentDue);
   if (unpaid.length) {
