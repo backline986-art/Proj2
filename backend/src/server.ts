@@ -2127,6 +2127,11 @@ app.post("/api/email-intake/:id/file", asyncHandler(async (req, res) => {
   if (!clientId) throw new HttpError(400, "Choose the client to file this message under.");
   res.json(await fileEmailIntake(db, String(req.params.id), clientId, reqOrgFilter(db, req), currentUser(db, req)?.email || "operator"));
 }));
+// #736: one click on an unsorted portal upload: the client's tracker asks them for a new plan set.
+app.post("/api/email-intake/:id/ask-plan-set", asyncHandler(async (req, res) => {
+  const { askClientForPlanSet } = await import("./emailIntake");
+  res.json(askClientForPlanSet(db, String(req.params.id), reqOrgFilter(db, req), currentUser(db, req)?.email || "operator"));
+}));
 app.post("/api/email-intake/:id/retry", asyncHandler(async (req, res) => {
   const { retryEmailIntake } = await import("./emailIntake");
   res.json(await retryEmailIntake(db, String(req.params.id), reqOrgFilter(db, req), currentUser(db, req)?.email || "operator"));

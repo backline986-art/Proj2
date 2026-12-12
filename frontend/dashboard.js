@@ -1125,6 +1125,24 @@ async function loadEmailIntake() {
       retry.addEventListener("click", () => rerun(retry, item, "retry"));
       actions.push(retry, " ");
     }
+    // #736: a job the client sent from their portal page: one click puts "send a new plan set" on
+    // their tracker (nothing is emailed from here).
+    if (item.portalUpload) {
+      if (item.planSetAskedAt) {
+        actions.push(el("span", { className: "muted", textContent: `Asked the client for a new plan set ${new Date(item.planSetAskedAt).toLocaleString()}. ` }));
+      } else {
+        const ask = el("button", { type: "button", textContent: "Ask the client for a new plan set" });
+        ask.addEventListener("click", async () => {
+          ask.disabled = true;
+          try {
+            await api(`/api/email-intake/${encodeURIComponent(item.id)}/ask-plan-set`, { method: "POST", body: "{}" });
+            showMessage("Asked: the client's tracker now asks them for a new plan set.");
+            await loadEmailIntake();
+          } catch (err) { ask.disabled = false; showMessage(err.message || "Could not ask the client.", "error"); }
+        });
+        actions.push(ask, " ");
+      }
+    }
     const dismiss = el("button", { className: "secondary", type: "button", textContent: "Dismiss" });
     dismiss.addEventListener("click", async () => {
       dismiss.disabled = true;
@@ -1132,9 +1150,10 @@ async function loadEmailIntake() {
       catch (err) { dismiss.disabled = false; showMessage(err.message || "Could not dismiss.", "error"); }
     });
     rows.push(el("div", { className: "panel" }, [
-      el("strong", { textContent: `Needs a person: ${item.subject || "(no subject)"}` }),
+      el("strong", { textContent: `Needs a person: ${item.portalUpload ? "sent from the client's portal page" : item.subject || "(no subject)"}` }),
       el("div", { className: "muted", textContent: `From ${item.sender || "unknown sender"}${item.intakeTag ? ` to tag "${item.intakeTag}"` : ""}, ${new Date(item.receivedAt || item.createdAt).toLocaleString()}` }),
       el("div", { textContent: item.reasonText }),
+      ...((item.files || []).some((f) => f.boxMismatch) ? [el("div", { className: "error", textContent: `The Plan set box holds ${(item.files || []).find((f) => f.boxMismatch).boxMismatch === "photo" ? "a photo" : "what reads as a utility bill"}, not a plan set.` })] : []),
       el("ul", {}, files),
       el("div", {}, [...actions, dismiss]),
     ]));

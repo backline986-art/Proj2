@@ -3934,6 +3934,9 @@ export interface EmailIntakeFile {
    *  PDF has many pages ("One PDF, 30 pages, filed as the utility bill: is this the plan set?").
    *  A flag, never a stop; a person answers it on the job or at the drop's list. */
   planSetQuestion?: string;
+  /** #736: a file a client put in the PORTAL's Plan set box that is not a plan set — a photo, or a PDF
+   *  whose text reads as a utility bill and has no plan sheets (emailIntake.planSetBoxMismatch). */
+  boxMismatch?: "photo" | "bill";
 }
 
 export interface EmailIntakeView {
@@ -3955,6 +3958,10 @@ export interface EmailIntakeView {
   canFile: boolean;
   /** #541: an unsorted message that failed partway and can be re-run as the poll would have. */
   canRetry: boolean;
+  /** #736: sent from the client's own portal page (the server-minted key), not by email. */
+  portalUpload?: boolean;
+  /** #736: when a person pressed "Ask the client for a new plan set" (the client's tracker says so). */
+  planSetAskedAt?: string | null;
 }
 
 export interface EmailIntakeRunResult {
