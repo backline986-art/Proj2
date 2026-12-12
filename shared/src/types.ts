@@ -1241,6 +1241,9 @@ export type NextStepKey =
   | "portal_readings"
   | "waiting_on_agency"
   | "handoff_ready"
+  // 2026-12-01 "finish buttons": a person set the team's step aside until a date, with a reason
+  // (nextStep.applyPark). Comes back by itself on the date; never "done".
+  | "parked"
   | "done"
   | "archived"
   | "unknown";
@@ -1279,15 +1282,24 @@ export interface NextStep {
   recordCandidates?: SubmitCaptureCandidate[];
   /** The intake / portal-login links the server emailed the client for this job and that are still
    *  open (#488) — the banner's "Sent to <contact> on <date>". Detail tier only; absent when none. */
-  clientAsks?: ClientAskSent[];  /** The tracks a PERSON recorded as filed (a submitted filing row), with the number they captured
+  clientAsks?: ClientAskSent[];
+  /** The tracks a PERSON recorded as filed (a submitted filing row), with the number they captured
    *  ("" when none was). A tracking card's number alone is never here (PowerClerk numbers a draft).
    *  The board shows each as "Filed"; absent when none. */
   filedTracks?: Array<{ track: SubmittalTrackType; number: string }>;
   /** The tracks a person put on hold ("do not stage again"), still unfiled. Absent when none. */
   heldTracks?: SubmittalTrackType[];
+  /** The team's step may be parked until a date (nextStep.stepParkable) — the banner's "Park until…"
+   *  shows only then. Absent otherwise. */
+  parkable?: boolean;
+  /** key "parked" only: the park in force — until (YYYY-MM-DD), why, who, when. */
+  parked?: { until: string; reason: string; by: string; at: string };
 }
 /** One automatic ask of the client that is still open (clientRequestLinks.ts, client_request_sends). */
 export interface ClientAskSent {
+  /** The ask's own row (client_request_sends.id) — what "Reminder sent by hand" names. Optional so
+   *  hand-built answers stay valid. */
+  id?: string;
   kind: "intake" | "credentials";
   /** The address it went to (the client's updates inbox, else its business email). */
   recipient: string;
@@ -1298,7 +1310,10 @@ export interface ClientAskSent {
   /** What was asked, as plain labels (never a value). */
   needs: string[];
   reminderAt?: string;
+  /** "sent" | "draft" | "failed" for the automatic reminder; "by_hand" when a person recorded that
+   *  they sent the reminder outside Keelix (reminderBy names them). */
   reminderStatus?: string;
+  reminderBy?: string;
 }
 /** One record number a person may confirm (NextStep.recordCandidates). */
 export interface SubmitCaptureCandidate {
@@ -1562,6 +1577,10 @@ export interface CorrectionRecord {
   noticedAt: string | null;
   createdAt: string;
   closedAt: string | null;
+  /** A person's close by hand (2026-12-01 "finish buttons"): why, and who. '' for every other
+   *  close (a resubmission, a terminal status) and while open. Optional so hand-built rows stay valid. */
+  closeReason?: "" | "handled_by_hand" | "answered_by_reply" | "not_a_correction";
+  closedBy?: string;
   dueAt: string | null;
   slaDays: number;
   daysOpen: number;

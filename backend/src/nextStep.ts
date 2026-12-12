@@ -61,6 +61,7 @@ import type {
   CorrectionRecord,
   NextStep,
   NextStepCompact,
+  NextStepKey,
   NextStepUrgency,
   NextStepWho,
   NextStepWhy,
@@ -326,7 +327,13 @@ export interface NextStepFacts {
   /** handoff_ready only: the installer handoff email on record for the CURRENT handoff
    *  (installerHandoff.installerHandoffRecords, #491), or null when none was sent or drafted. */
   installerHandoff?: InstallerHandoffRecord | null;
+  /** PARKED UNTIL A DATE (2026-12-01 "finish buttons"): a person set the team's next step aside
+   *  until `until` (YYYY-MM-DD) with a reason. Stored as given; whether it is still in force is read
+   *  against the clock in decideNextStep (parkInForce). Optional so hand-built facts stay valid. */
+  parked?: ParkRecord | null;
 }
+
+export interface ParkRecord { until: string; reason: string; by: string; at: string }
 
 // awaiting_payment (#576): the application sits on the portal waiting on its fee — never "to stage".
 const ON_PORTAL = new Set(["awaiting_human_submit", "submitted", "paused_for_human", "awaiting_payment"]);
@@ -461,6 +468,11 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
   // The installer handoff email (#491), read only for handed-off projects.
   const handedOffIds = projects.filter((p) => p.status === "handoff_ready").map((p) => p.id);
   const handoffs = installerHandoffRecords(db, handedOffIds);
+  // Parked jobs (migration v97) — one query; in force or not is decided against the clock later.
+  const parks = new Map(db.query<Row>(
+    `SELECT id, parked_until, parked_reason, parked_by, parked_at FROM projects WHERE id IN (${ph}) AND parked_until != ''`,
+    ids,
+  ).map((r) => [s(r.id), { until: s(r.parked_until), reason: s(r.parked_reason), by: s(r.parked_by), at: s(r.parked_at) }] as const));
   // A fee asked for (ready for issue, or an emailed fee request) that no Paid has answered (#576).
   const feeReadings = feeDueReadings(db, ids);
   const feePaid = feePaidMarks(db, ids);
@@ -592,6 +604,7 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
       portalReadings: pending.filter((r) => r.fieldName === "permit_status").length,
       approvedRunIds: (approvals.get(pid) ?? []).map((r) => s(parseJson<Row>(s(r.details), {}).portalRunId)).filter(Boolean),
       ...(status === "handoff_ready" ? { installerHandoff: handoffs.get(pid) ?? null } : {}),
+      ...(parks.has(pid) ? { parked: parks.get(pid)! } : {}),
     });
   }
 
@@ -764,9 +777,67 @@ function correctionWhy(c: CorrectionRecord): NextStepWhy {
 
 /**
  * THE RULE TABLE. Pure: facts in, one answer out. First match wins (order documented at the top
- * of this file). `gateChecked` is true only when facts.gate was supplied.
+ * of this file). `gateChecked` is true only when facts.gate was supplied. Then a park in force sets a
+ * team step aside (applyPark) — it never changes the rule table's own answer underneath.
  */
-export function decideNextStep(facts: NextStepFacts): NextStep {
+export function decideNextStep(facts: NextStepFacts, now: number = Date.now()): NextStep {
+  const step = decideNextStepUnparked(facts);
+  // A PARK COVERS WHAT WAS THERE WHEN IT WAS SET, never news after it: a correction recorded since,
+  // or a step whose own clock started since (a fee asked for, a reading), is shown as it is.
+  const park = facts.parked ?? null;
+  const newsSincePark = Boolean(park?.at) && (
+    facts.openCorrections.some((c) => String(c.createdAt) > park!.at)
+    || (Boolean(step.since) && String(step.since) > park!.at)
+  );
+  return applyPark(step, newsSincePark ? null : park, now);
+}
+
+/** PARK NEVER HIDES THESE: a clock is running or a live draft / browser waits on a person (a security
+ *  code, a fee page, a draft on a portal, an approved filing to make, an overdue correction), or the
+ *  answer is not known. A park set while one of these is the step simply does not apply until it
+ *  clears. (Any answer with a draft on a portal is refused too: stepParkable reads hasStagedDraft.) */
+export const PARK_NEVER_HIDES: ReadonlySet<NextStepKey> = new Set<NextStepKey>([
+  "portal_paused", "payment_needed", "staged_awaiting_submit", "resubmit_awaiting_me", "approved_awaiting_filing",
+  "correction_overdue", "unknown",
+]);
+
+/** Is this park in force now? Until the START of its date (local midnight): on the date it is back. */
+export function parkInForce(park: ParkRecord | null | undefined, now: number = Date.now()): boolean {
+  if (!park || !/^\d{4}-\d{2}-\d{2}$/.test(park.until)) return false;
+  const back = new Date(`${park.until}T00:00:00`).getTime();
+  return Number.isFinite(back) && now < back;
+}
+
+/** May a person park this answer? The team's own, not finished, not one PARK_NEVER_HIDES. The banner's
+ *  "Park until…" and the park route ask this one question (NextStep.parkable). */
+export function stepParkable(step: Pick<NextStep, "key" | "who" | "urgency" | "hasStagedDraft">): boolean {
+  return step.who === "me" && step.urgency !== "done" && !PARK_NEVER_HIDES.has(step.key) && !step.hasStagedDraft;
+}
+
+/**
+ * PARKED UNTIL A DATE (2026-12-01 "finish buttons"). A park in force on a parkable answer turns it
+ * into `parked` (nobody / waiting — never done): the headline names the date, the person and the
+ * reason, and the first why is the step it set aside, so nothing reads as finished. Every flag the
+ * rule table computed (allFiled, hasStagedDraft, record candidates, client asks) carries through.
+ * Past the date, or on a step a park may not hide, the answer is the rule table's own.
+ */
+function applyPark(step: NextStep, park: ParkRecord | null, now: number): NextStep {
+  const parkable = stepParkable(step);
+  if (!park || !parkInForce(park, now) || !parkable) return parkable ? { ...step, parkable: true } : step;
+  return {
+    ...step,
+    key: "parked",
+    who: "nobody",
+    urgency: "waiting",
+    headline: `Parked until ${park.until} by ${park.by || "a person"}: ${park.reason}`,
+    why: [{ text: `Set aside: ${step.headline}` }, ...step.why].slice(0, 3),
+    button: null,
+    since: park.at || step.since,
+    parked: { until: park.until, reason: park.reason, by: park.by, at: park.at },
+  };
+}
+
+function decideNextStepUnparked(facts: NextStepFacts): NextStep {
   const stageIndex = stageForStatus(facts.status).index;
   const gateChecked = Boolean(facts.gate);
   // A track that rides in the permit application (#664) is unfinished only THROUGH the permit: it is
@@ -1171,6 +1242,14 @@ export function decideNextStep(facts: NextStepFacts): NextStep {
     // and the step says when and to whom. Drafted, failed, or not sent (the client sends by hand,
     // or no inbox): a person sends it — the button re-sends through the same door.
     const sent = facts.installerHandoff;
+    // HANDED OFF BY HAND (2026-12-01 "finish buttons"): a named person recorded it — said as theirs,
+    // never as a packet that was sent.
+    if (sent && sent.deliveryStatus === "by_hand") {
+      return make("handoff_ready", "nobody", "done",
+        `Handed off by hand — recorded by ${sent.by || "a person"} on ${sent.at.slice(0, 10)}. No packet was emailed.`,
+        [why(sent.detail ? `Their note: ${sent.detail}` : "Permit issued and interconnection approved. Final inspection, then the utility's permission to operate, are the installer's.")],
+        null, sent.at);
+    }
     if (sent && sent.deliveryStatus === "sent") {
       return make("handoff_ready", "nobody", "done",
         `Handed off ${sent.at.slice(0, 10)} — the installer handoff packet went to ${sent.recipient}.`,
