@@ -147,7 +147,7 @@ import { isPortalPaused } from "./portalPause";
 // The ONE creator of permit_check_targets rows (extracted from markTrackSubmitted).
 // Direction matters: submittalTracks must never import repository — jobQueue statically
 // imports repository, and the circular-import guard in CLAUDE.md is about that edge.
-import { ensureCheckTarget, refuseUtilityUrlOnPermitTarget, getSubmittalTracks, isTrackDone, markTrackFirstStage, personVerifiedFilingDoor, requiredTracks, secondStageHold, SUBMITTAL_TRACK_TYPES, trackHasFiling, trackPermitTypes, trackSubmittedAndTracked, trackSubmittedSentence, unfinishedTracks, unfinishedUnattributedTargets, withPermitStageSentence } from "./submittalTracks";
+import { ensureCheckTarget, refuseUtilityUrlOnPermitTarget, getSubmittalTracks, isTrackDone, markTrackFirstStage, personVerifiedFilingDoor, requiredTracks, secondStageHold, SUBMITTAL_TRACK_TYPES, trackHasFiling, trackPermitTypes, trackFootprintHoldRefusal, trackStagingRefusal, trackStagingRefusalDetails, trackSubmittedAndTracked, trackSubmittedSentence, unfinishedTracks, unfinishedUnattributedTargets, withPermitStageSentence } from "./submittalTracks";
 import { nemTrackDropFor } from "./utilityStorageModes";
 import { nemFiledWithPermit } from "./utilityFilingLookup";
 import { recordStagedReview, supersedeStagedReviews, takeStagedReviewCapture } from "./stagedReviews";
@@ -1783,9 +1783,11 @@ export function getProjectList(
     filterParams.push(q, q, q, q);
   }
   if (options.status) { conditions.push("p.status = ?"); filterParams.push(options.status); }
-  // "unassigned" (#434) is the jobs with no person; any other value is a person's id (the route
-  // refuses one that names nobody in this org, so an empty list never stands in for "no such filter").
-  if (options.userId === UNASSIGNED_FILTER) conditions.push("COALESCE(p.assigned_user_id, '') = ''");
+  // "unassigned" (#434) is the OPEN jobs with no person: the same rule as the unassignedOpen count
+  // below (OPEN_JOB_SQL), so "Unassigned (3)" opens 3 cards, never 3 plus the handed-off or archived
+  // ones. Any other value is a person's id (the route refuses one that names nobody in this org, so
+  // an empty list never stands in for "no such filter").
+  if (options.userId === UNASSIGNED_FILTER) conditions.push(`COALESCE(p.assigned_user_id, '') = '' AND ${OPEN_JOB_SQL("p")}`);
   else if (options.userId) { conditions.push("p.assigned_user_id = ?"); filterParams.push(options.userId); }
   if (options.clientId) { conditions.push("p.client_id = ?"); filterParams.push(options.clientId); }
 
@@ -2025,6 +2027,8 @@ export function deleteProject(db: AppDb, projectId: string, deletedBy = "dashboa
     db.run("DELETE FROM track_fee_payments WHERE project_id = ?", [projectId]);
     // A two-stage filing's per-job progress (migration v84, #28) carries the same FK.
     db.run("DELETE FROM track_second_stages WHERE project_id = ?", [projectId]);
+    // A person's "do not stage again" holds (migration v96) carry the same FK.
+    db.run("DELETE FROM track_holds WHERE project_id = ?", [projectId]);
     // The price saved on each filing (migration v85, #187) carries the same FK. A line already on an
     // invoice keeps its own copy (client_invoice_lines has no FK), so the invoice is unchanged.
     db.run("DELETE FROM filing_service_charges WHERE project_id = ?", [projectId]);
@@ -6844,11 +6848,15 @@ export async function getReviewerReportWithVision(db: AppDb, projectId: string):
   // already been applied. Cached verdicts are read back inside the pass, so nothing is re-bought.
   const report = buildReviewerReportFor(db, getProjectDetail(db, projectId).project);
   const { createLLMProvider } = await import("./llm");
-  const { applyVisionToReviewerReport } = await import("./reviewerVision");
+  const { applyVisionToReviewerReport, planSetIdentity } = await import("./reviewerVision");
   const llm = createLLMProvider();
   const enriched = await applyVisionToReviewerReport(db, llm, report);
   const upgraded = enriched.findings.filter((f) => f.visionVerification?.checked).length;
+  // NO PLAN SET IS SAID, never papered over with another PDF (#414): the pass looked at nothing, and
+  // the row says why. (The gate's own plan-set-absent row holds Stage; this is the vision pass's word.)
+  const noPlanSet = planSetIdentity(db, projectId) === "none";
   addAuditLog(db, projectId, "system", "ahj reviewer gate", "reviewer_report.vision_pass", {
+    ...(noPlanSet ? { planSet: "none", note: "No plan set on this project: the vision pass inspected nothing." } : {}),
     visionChecks: upgraded,
     blockerCount: enriched.findings.filter((item) => item.severity === "blocker").length,
     warningCount: enriched.findings.filter((item) => item.severity === "warning").length,
@@ -7651,6 +7659,27 @@ export async function reopenCorrectionOnPortal(
   const targetType: "permit" | "nem" = trackKind(text(target.target_type), text(target.permit_type));
   const scopeType: "ahj" | "utility" = targetType === "nem" ? "utility" : "ahj";
   const applicationNumber = text(target.application_number);
+
+  // A PERSON'S HOLD STOPS A REOPEN TOO (process review 2026-12-01). A reopen of a FILED track is the
+  // correction path — the one exception to "a filed track is never staged again": it opens THAT
+  // application (bound above by its number), never a new one, and the resubmit click stays human. A
+  // HELD track is different: a person said nothing runs on it, so nothing opens until they clear the
+  // hold. The one predicate's hold half, for the track this filing belongs to (its own tag, else every
+  // required track of its kind — an unknown never clears). Before any browser, run row or review item.
+  {
+    const required = requiredTracks(detail.project);
+    const tag = text(target.permit_type);
+    const candidates: SubmittalTrackType[] = (SUBMITTAL_TRACK_TYPES as string[]).includes(tag) && (targetType === "nem") === (tag === "nem")
+      ? [tag as SubmittalTrackType]
+      : targetType === "nem" ? ["nem"] : required.filter((t) => t !== "nem");
+    for (const t of candidates.length ? candidates : ["permit" as SubmittalTrackType]) {
+      const refused = trackStagingRefusal(db, projectId, t, required);
+      if (refused?.kind === "held") {
+        addAuditLog(db, projectId, "system", "correction reopen", "correction.reopen_refused_track_held", { correctionId, track: t, heldBy: refused.hold.setBy });
+        throw new HttpError(409, refused.sentence, trackStagingRefusalDetails(refused));
+      }
+    }
+  }
 
   // 2) RESOLVE THE PORTAL — the target's own URL first, else the track-scoped recipe's.
   //    WHOSE PORTAL? (resolution skeptic MF3: the same two-way predicate the stage uses.) The
@@ -11037,6 +11066,25 @@ export async function prepareSubmission(
       + "or confirms the class on the project page if it really is residential.",
       { classHeld: true, reason: classHold });
   }
+  // A HELD OR FILED TRACK IS NEVER STAGED AGAIN (process review 2026-12-01) — the ONE predicate
+  // (submittalTracks.trackStagingRefusal: a person's "do not re-stage" hold, then a filing on record),
+  // asked here, before anything is billed, built or opened. This is the job's door, so it covers every
+  // way a prepare_submission run starts: the Stage route, Approve & auto-submit, /api/jobs, a retry,
+  // autopilot Segment A and its resume, and the email filing it would send. A trackless stage covers
+  // every track: any hold on the project refuses it (its filed/staged refusals follow below). A FILED
+  // track's refusal keeps its place below the payment-wait check (a filing that stopped on a fee after
+  // the approved click is told in the payment's words, #576), asked through this same predicate.
+  {
+    const refused = track
+      ? trackStagingRefusal(db, projectId, track, requiredTracks(detail.project))
+      : trackFootprintHoldRefusal(db, projectId);
+    if (refused && refused.kind === "held") {
+      addAuditLog(db, projectId, "system", "stage door", "portal.stage_refused_track_held", {
+        track: track ?? null, refusedTrack: refused.track, heldBy: refused.hold.setBy, reason: refused.hold.reason,
+      });
+      throw new HttpError(409, refused.sentence, trackStagingRefusalDetails(refused));
+    }
+  }
   // NO SEPARATE NEM FILING TO STAGE (#664): a person verified that this utility takes its application
   // inside the AHJ permit application. Nothing opens on the NEM track (rule 5 — there is no URL to
   // open), nothing is billed for it; the permit track's packet carries the utility's documents.
@@ -11176,7 +11224,10 @@ export async function prepareSubmission(
     }
   }
   if (track) {
-    const filedEvidence = trackSubmittedAndTracked(db, projectId, track, required as SubmittalTrackType[]);
+    // The one predicate (trackStagingRefusal); a hold already refused above, so what is left is a filing.
+    const refusedNow = trackStagingRefusal(db, projectId, track, required as SubmittalTrackType[]);
+    if (refusedNow?.kind === "held") throw new HttpError(409, refusedNow.sentence, trackStagingRefusalDetails(refusedNow));
+    const filedEvidence = refusedNow?.kind === "filed" ? refusedNow.filed : null;
     if (filedEvidence) {
       const num = filedNumber({ permit_number: filedEvidence.number, application_number: "", via: filedEvidence.via });
       throw new HttpError(409, trackSubmittedSentence(filedEvidence),
@@ -12187,6 +12238,19 @@ export async function prepareSubmission(
       + "Submit (or discard) the staged draft first if it needs to be replaced.",
       { track: first, permitNumber: null, submittedAt: null, stagedMeanwhile });
   }
+  // …and a HOLD or a FILING a person recorded while this run prepared (the one predicate again, at the
+  // last point before dispatch): "do not stage again" set during a long build still stops this run.
+  {
+    const refusedLate = track
+      ? trackStagingRefusal(db, projectId, track, required as SubmittalTrackType[])
+      : trackFootprintHoldRefusal(db, projectId);
+    if (refusedLate) {
+      addAuditLog(db, projectId, "system", "stage door", refusedLate.kind === "held" ? "portal.stage_refused_track_held" : "portal.stage_refused_track_filed", {
+        track: track ?? null, refusedTrack: refusedLate.track, lastMoment: true,
+      });
+      throw new HttpError(409, refusedLate.sentence, trackStagingRefusalDetails(refusedLate));
+    }
+  }
   // A PER-JOB QUESTION THE JOB HAS NOT ANSWERED STOPS THE STAGE HERE — BEFORE A BROWSER OPENS
   // (dryrun-0928 B2). The recipe about to replay asks who owns the system (or whether it is behind
   // the meter / the disconnect distance), the answer is THIS job's, and no document states it. The
@@ -12402,7 +12466,10 @@ export async function prepareSubmission(
       // And only on this entity's OWN recipe: a borrowed recipe's stamp is another entity's evidence.
       // The stamped step must also be the LAST step the binding kept. portal-bot's draftSubmitGate
       // decides each click; this is never an approval to file.
-      const ownStamp = track === "nem" && !borrowed ? draftSubmitStampForReplay(db, recipe.id, recipe.steps ?? []) : null;
+      // #379 (P8) — TIGHTENING ONLY: when the binder rebound a recorded job-dependent literal (a per-job
+      // question, new vs existing system among them) to a DIFFERENT answer for this job, the stamp was
+      // seen with the recorded answer, not this one: no stamp is passed, and a person clicks that submit.
+      const ownStamp = track === "nem" && !borrowed && !replayBinding.perJobAnswerChanged ? draftSubmitStampForReplay(db, recipe.id, recipe.steps ?? []) : null;
       const boundStampIdx = ownStamp ? replayBinding.originalIndex.indexOf(ownStamp.stepIndex) : -1;
       const draftSubmitStamp = ownStamp && boundStampIdx >= 0 && boundStampIdx === replayBinding.steps.length - 1
         ? { ...ownStamp, stepIndex: boundStampIdx }

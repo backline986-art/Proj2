@@ -82,7 +82,7 @@ import { runStandaloneReview, getReviewSubmission, listReviewSubmissions, review
 import { renderReviewerReportHtml } from "./reviewerEngine";
 import { readCorrectionNotice, renderCorrectionNoticeText } from "./correctionNotice";
 import { REVIEW_PACKS } from "./reviewPacks";
-import { getAutopilotState, maybeResumeAutopilot, runAutopilotApproval } from "./autopilot";
+import { getAutopilotState, maybeResumeAutopilot, refusedTracksToStage, runAutopilotApproval, wantedTracks } from "./autopilot";
 import { computeNextStep } from "./nextStep";
 import {
   addCommunication,
@@ -195,7 +195,7 @@ import {
 } from "./repository";
 import { createSignatureRequestApproval } from "./signatureRequestApproval";
 import { confirmSignatureRequestSent } from "./signatureTrack";
-import { getSubmittalTracks, markSecondStageUploaded, markTrackFirstStage, markTrackSubmitted, requiredTracks, trackSubmittedAndTracked, trackSubmittedSentence, withPermitStageSentence } from "./submittalTracks";
+import { getSubmittalTracks, markSecondStageUploaded, markTrackFirstStage, markTrackSubmitted, requiredTracks, assertTrackMayStage, trackFootprintHoldRefusal, trackStagingRefusal, trackStagingRefusalDetails, withPermitStageSentence } from "./submittalTracks";
 import { confirmSecondStage, removeSecondStage, saveSecondStageScreenshot, secondStageScreenshotFile } from "./secondStage";
 import { getUtilityFilingLookup, nemFiledWithPermit, verifyUtilityFilingLookup } from "./utilityFilingLookup";
 import { runQcForProject } from "./qc";
@@ -360,6 +360,19 @@ app.use(requestLogger);
 // Global JSON cap kept modest — an 80MB parser mounted before the auth gate let an
 // unauthenticated request burn memory/CPU on this box. The one legitimately large
 // JSON body (the pasted-mbox import) gets its own per-route parser below.
+// STRIPE'S SIGNED EVENTS for prepaid credits (stripeCredits.ts). Registered BEFORE the JSON parser: the
+// signature is over the exact bytes Stripe sent. No session (Stripe has none): the signature IS the
+// authorization, checked against STRIPE_WEBHOOK_SECRET; unset = 404, nothing read. Rate-limited.
+app.post(
+  "/api/public/billing/stripe/webhook",
+  publicRateLimit({ windowMs: 60_000, max: 300, maxMisses: 60 }),
+  express.raw({ type: "application/json", limit: "1mb" }),
+  asyncHandler(async (req, res) => {
+    const { receiveStripeWebhook } = await import("./stripeCredits");
+    const outcome = receiveStripeWebhook(db, req.body, req.headers["stripe-signature"]);
+    res.json({ received: true, outcome });
+  }),
+);
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: false, limit: "1mb" }));
 
@@ -852,6 +865,63 @@ app.put("/api/billing/prices", asyncHandler(async (req, res) => {
   const { list, changed } = setServicePrices(db, orgId, input, by);
   if (changed.length) addAuditLog(db, null, "human", by, "billing.prices_set", { orgId, changed });
   res.json({ prices: list });
+}));
+// --- Prepaid account credits (accountCredits.ts, stripeCredits.ts) ---
+// The package list is per org (requestScope(db, req).orgId, never the body); setting it is admin-gated,
+// named and audited. 1 credit = $1 off Keelix's own fees only.
+app.get("/api/billing/credit-packages", asyncHandler(async (req, res) => {
+  const { listCreditPackages, bonusExpiryDays, dailyPurchaseCapUsd } = await import("./accountCredits");
+  const { stripeCheckoutEnabled } = await import("./stripeCredits");
+  res.json({
+    packages: listCreditPackages(db, requestScope(db, req).orgId),
+    bonusExpiryDays: bonusExpiryDays(),
+    dailyCapUsd: dailyPurchaseCapUsd(),
+    paymentsEnabled: stripeCheckoutEnabled(),
+  });
+}));
+app.put("/api/billing/credit-packages", asyncHandler(async (req, res) => {
+  requireAdmin(req);
+  const { setCreditPackages } = await import("./accountCredits");
+  const by = await billingPerson(req, "set the credit packages");
+  const orgId = requestScope(db, req).orgId;
+  const packages = setCreditPackages(db, orgId, req.body?.packages, by);
+  addAuditLog(db, null, "human", by, "billing.credit_packages_set", { orgId, packages: packages.filter((p) => p.active).map((p) => ({ key: p.key, priceUsd: p.priceUsd, bonusCredits: p.bonusCredits })) });
+  res.json({ packages });
+}));
+// Finance view: purchases, credits used, deferred revenue, breakage, per client of this org.
+app.get("/api/billing/credits/report", asyncHandler(async (req, res) => {
+  requireAdmin(req);
+  const { creditsReport } = await import("./accountCredits");
+  res.json(creditsReport(db, requestScope(db, req).orgId));
+}));
+app.get("/api/clients/:id/credits", asyncHandler(async (req, res) => {
+  const { creditBalance, listCreditPurchases, listCreditPackages } = await import("./accountCredits");
+  const { stripeCheckoutEnabled } = await import("./stripeCredits");
+  const client = getClient(db, String(req.params.id));
+  res.json({
+    balance: creditBalance(db, client.id),
+    purchases: listCreditPurchases(db, client.id),
+    packages: listCreditPackages(db, requestScope(db, req).orgId, { activeOnly: true }),
+    paymentsEnabled: stripeCheckoutEnabled(),
+  });
+}));
+// A payment received OUTSIDE Stripe (Mercury invoice, wire, check): a named admin records it with the
+// bank's reference, and the package's credits are added once.
+app.post("/api/clients/:id/credits/payments", asyncHandler(async (req, res) => {
+  requireAdmin(req);
+  const { recordManualCreditPayment } = await import("./accountCredits");
+  const by = await billingPerson(req, "record a credit payment");
+  const purchase = recordManualCreditPayment(db, String(req.params.id), req.body?.packageKey, req.body?.reference, by);
+  addAuditLog(db, null, "human", by, "credits.payment_recorded", { clientId: purchase.clientId, purchaseId: purchase.id, packageKey: purchase.packageKey, priceUsd: purchase.priceUsd, reference: purchase.reference });
+  res.json({ purchase });
+}));
+app.post("/api/clients/:id/credits/adjust", asyncHandler(async (req, res) => {
+  requireAdmin(req);
+  const { adjustCredits, creditBalance } = await import("./accountCredits");
+  const by = await billingPerson(req, "adjust credits");
+  adjustCredits(db, String(req.params.id), req.body?.credits, req.body?.reason, by);
+  addAuditLog(db, null, "human", by, "credits.adjusted", { clientId: String(req.params.id), credits: Number(req.body?.credits), reason: String(req.body?.reason || "").slice(0, 300) });
+  res.json({ balance: creditBalance(db, String(req.params.id)) });
 }));
 // Under /api/clients/:id, so the client scope guard covers both. A charge is read only through its
 // own client's projects (another client's charge is a 404).
@@ -1928,6 +1998,49 @@ app.post(
   }),
 );
 
+// Public (no auth): the company's own Account credits page on its tracking link. The token resolves to
+// ONE client; everything read or started is that client's. Buying opens Stripe's own page (no card or
+// bank number reaches Keelix); with payments off it is a preview and nothing is charged.
+const creditsPublic = [publicRateLimit({ windowMs: 10 * 60_000, max: 60, maxMisses: 20 }), (_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  next();
+}];
+app.get("/api/public/portal/:token/credits", ...creditsPublic, asyncHandler(async (req, res) => {
+  const { clientForPortalToken } = await import("./clientPortalUpload");
+  const { creditBalance, listCreditPackages, listCreditPurchases } = await import("./accountCredits");
+  const { stripeCheckoutEnabled } = await import("./stripeCredits");
+  const { getServicePriceList } = await import("./servicePrices");
+  const client = clientForPortalToken(db, String(req.params.token || ""));
+  if (!client) throw new HttpError(404, "Unknown tracking link.");
+  const clientId = String(client.id);
+  const orgId = String((client as unknown as { org_id?: string }).org_id || "");
+  const balance = creditBalance(db, clientId);
+  const tier = String(db.get<Record<string, unknown>>("SELECT pricing_tier FROM clients WHERE id = ?", [clientId])?.pricing_tier || "") === "founding" ? "founding" : "standard";
+  res.json({
+    companyName: String(client.company_name || ""),
+    packages: listCreditPackages(db, orgId, { activeOnly: true }).map((p) => ({ key: p.key, name: p.name, priceUsd: p.priceUsd, bonusCredits: p.bonusCredits, totalCredits: p.totalCredits })),
+    prices: (() => { const t = getServicePriceList(db, orgId).tiers[tier]; return { permitUsd: t.permit.priceUsd, nemUsd: t.nem.priceUsd, capUsd: t.project_cap.priceUsd }; })(),
+    balance: { availableCredits: balance.availableCredits, paidCredits: balance.paidCredits, bonusCredits: balance.bonusCredits, owedCredits: balance.owedCredits, nextBonusExpiry: balance.nextBonusExpiry, hasLedger: balance.hasLedger },
+    activity: balance.activity.slice(0, 30).map((a) => ({ at: a.at, credits: a.credits, description: a.description })),
+    purchases: listCreditPurchases(db, clientId).slice(0, 20).map((p) => ({ at: p.createdAt, name: p.packageName, priceUsd: p.priceUsd, credits: p.baseCredits + p.bonusCredits, status: p.status })),
+    paymentsEnabled: stripeCheckoutEnabled(),
+  });
+}));
+app.post("/api/public/portal/:token/credits/checkout", ...creditsPublic, asyncHandler(async (req, res) => {
+  const { clientForPortalToken } = await import("./clientPortalUpload");
+  const { startCreditCheckout } = await import("./stripeCredits");
+  const token = String(req.params.token || "");
+  const client = clientForPortalToken(db, token);
+  if (!client) throw new HttpError(404, "Unknown tracking link.");
+  const { url, purchase } = await startCreditCheckout(db, String(client.id), req.body?.packageKey, {
+    returnUrl: clientPortalUrl(token).replace("/portal?", "/portal?view=credits&"),
+    requestedBy: "client (tracking link)",
+  });
+  addAuditLog(db, null, "system", "client portal", "credits.checkout_started", { clientId: String(client.id), purchaseId: purchase.id, packageKey: purchase.packageKey, priceUsd: purchase.priceUsd });
+  res.json({ url });
+}));
+
 // Mint (or re-read) a company's stable tracking link. Operator-only; the link itself is public.
 app.post("/api/clients/:id/portal-link", (req, res) => {
   const clientId = String(req.params.id);
@@ -2931,7 +3044,7 @@ app.post("/api/projects/:id/launch-record", (req, res) => {
 // as a synchronous request. Returns 202 + jobId; the client polls /api/jobs/:id and
 // reads the learn verdict from job.result. Progress still streams over SSE
 // (autolearn_progress, emitted by the job handler).
-app.post("/api/projects/:id/auto-learn", (req, res) => {
+app.post("/api/projects/:id/auto-learn", asyncHandler(async (req, res) => {
   const b = validate(autoLearnSchema, req.body);
   const scope = b.scope === "utility" || b.scope === "nem" ? "utility" : "ahj";
   const portalUrl = (b.portalUrl || "").trim();
@@ -2945,6 +3058,16 @@ app.post("/api/projects/:id/auto-learn", (req, res) => {
   const learnClassHold = projectClassHoldReason(db, projectId);
   if (learnClassHold) {
     throw new HttpError(409, `${learnClassHold} A held job is never used to learn a portal: its recording would replace the portal's residential recipe.`, { classHeld: true, reason: learnClassHold });
+  }
+  // …and on a held or filed track (the one predicate; autoLearnPortal asks it again at its own door).
+  {
+    const { learnTrackRefusal } = await import("./autoLearn");
+    const learnRefusal = learnTrackRefusal(db, getProjectDetail(db, projectId).project, { scope, permitType: b.permitType as "structural" | "electrical" | undefined });
+    if (learnRefusal) {
+      throw new HttpError(409,
+        `${learnRefusal.sentence} A learn fills a real application with this job's details, so it is never run on a held or filed track — learn the portal on another job.`,
+        trackStagingRefusalDetails(learnRefusal));
+    }
   }
   // RULE 5 BOTH WAYS + THE ENTITY, AT ENQUEUE — a 409 now beats a job that fails later (and
   // autoLearnPortal asks the same question again at its own door). The project's own recipe for
@@ -2975,7 +3098,7 @@ app.post("/api/projects/:id/auto-learn", (req, res) => {
     logger.warn("auto-learn", `learn job error: ${err instanceof Error ? err.message : String(err)}`);
   });
   res.status(202).json({ jobId: job.id });
-});
+}));
 
 app.post("/api/portal-recipes/:id/suggest-bindings", asyncHandler(async (req, res) => {
   const steps = Array.isArray(req.body?.steps) ? req.body.steps : [];
@@ -4837,11 +4960,17 @@ app.post("/api/projects/:id/prepare-submission", (req, res) => {
   // Refused HERE, before an approval is minted or a job enqueued (the card holds Stage with the same
   // reason, and the job asks the same predicate again). A number on the tracking card alone is NOT
   // this (PowerClerk numbers a draft), and neither is a staged draft awaiting approval: both run.
-  // The trackless legacy stage keeps its own refusals in the job.
+  // The trackless legacy stage keeps its own filed/staged refusals in the job.
+  // A HELD OR FILED TRACK IS NEVER STAGED AGAIN (process review 2026-12-01): the one predicate
+  // (trackStagingRefusal — a person's hold first, then a filing on record), asked before an approval is
+  // minted. A trackless Stage covers every track, so any hold on the project refuses it here too.
+  if (!track) {
+    const held = trackFootprintHoldRefusal(db, projectId);
+    if (held) throw new HttpError(409, held.sentence, trackStagingRefusalDetails(held));
+  }
   if (track) {
     const { project } = getProjectDetail(db, projectId);
-    const filed = trackSubmittedAndTracked(db, projectId, track, requiredTracks(project));
-    if (filed) throw new HttpError(409, trackSubmittedSentence(filed), { track, submittedAndTracked: filed.via, number: filed.number, tracked: filed.tracked });
+    assertTrackMayStage(db, projectId, track, requiredTracks(project));
     // #664: a utility a person verified as filing INSIDE the permit application has no NEM filing of
     // its own to stage — refused here, before an approval is minted (the job asks again).
     const withPermit = track === "nem" ? nemFiledWithPermit(db, project) : null;
@@ -4981,6 +5110,17 @@ app.post("/api/projects/:id/autopilot/start", (req, res) => {
   if (pendingAutopilot?.id) {
     res.status(202).json({ jobId: String(pendingAutopilot.id), state: getAutopilotState(db, projectId), deduped: true });
     return;
+  }
+  // A HELD OR FILED TRACK IS NEVER STAGED AGAIN (the one predicate, trackStagingRefusal): refused here
+  // when every track this start would stage is held or filed — nothing is enqueued. (Segment A skips a
+  // held/filed track per track when others remain, and prepareSubmission asks again.)
+  {
+    const { project } = getProjectDetail(db, projectId);
+    const wanted = wantedTracks(db, project, track as SubmittalTrackType | undefined);
+    const refused = refusedTracksToStage(db, project, track as SubmittalTrackType | undefined);
+    if (wanted.length && refused.length === wanted.length) {
+      throw new HttpError(409, refused.map((r) => r.refusal.sentence).join(" "), trackStagingRefusalDetails(refused[0].refusal));
+    }
   }
   // maxRetries 0: staging drives a live portal and is NOT idempotent portal-side
   // (a timer/orphan re-run could create a duplicate application draft). Failures
@@ -5326,6 +5466,33 @@ app.post("/api/projects/:id/submittal-tracks/:type/paid", asyncHandler(async (re
   const jobInvoice = (await import("./feeFloat")).afterFeeRecorded(db, detail.project, paidBy || "operator");
   const billed = jobInvoice ? ` Billed to the client on draft invoice ${jobInvoice.number} (due on receipt once sent).` : "";
   res.json({ ok: true, message: result.message + billed, paid: result.paid, tracks: getSubmittalTracks(db, detail.project) });
+}));
+// "DO NOT STAGE THIS TRACK AGAIN" (process review 2026-12-01; trackHold.ts). A NAMED person sets the
+// hold with a reason, and a named person clears it — the signed-in person, or with sign-in off the
+// `decidedBy` the dashboard sends (a blank, placeholder or automation name is a 400 that writes
+// nothing). Both acts are audited. While it stands every staging door refuses the track through the one
+// predicate (submittalTracks.trackStagingRefusal). Under /api/projects/:id, so the scope guard covers it.
+app.post("/api/projects/:id/submittal-tracks/:type/hold", asyncHandler(async (req, res) => {
+  const { isConfirmingPerson } = await import("./feeConfirm");
+  const by = namedPersonDecider(req, "decidedBy",
+    "Sign in to hold a track.",
+    'Name the person holding this track (type your name; "human", "operator" or a bot\'s name is not a person).',
+    isConfirmingPerson);
+  const { setTrackHold } = await import("./trackHold");
+  const detail = getProjectDetail(db, String(req.params.id));
+  const hold = setTrackHold(db, detail.project, String(req.params.type), { reason: String(req.body?.reason ?? ""), by });
+  res.status(201).json({ ok: true, hold, tracks: getSubmittalTracks(db, detail.project) });
+}));
+app.delete("/api/projects/:id/submittal-tracks/:type/hold", asyncHandler(async (req, res) => {
+  const { isConfirmingPerson } = await import("./feeConfirm");
+  const by = namedPersonDecider(req, "decidedBy",
+    "Sign in to clear a track's hold.",
+    'Name the person clearing this hold (type your name; "human", "operator" or a bot\'s name is not a person).',
+    isConfirmingPerson);
+  const { clearTrackHold } = await import("./trackHold");
+  const detail = getProjectDetail(db, String(req.params.id));
+  const result = clearTrackHold(db, detail.project, String(req.params.type), { by, note: req.body?.note ? String(req.body.note) : undefined });
+  res.json({ ok: true, ...result, tracks: getSubmittalTracks(db, detail.project) });
 }));
 app.post("/api/projects/:id/submittal-tracks/:type/mark-submitted", asyncHandler(async (req, res) => {
   const type = String(req.params.type) as SubmittalTrackType;

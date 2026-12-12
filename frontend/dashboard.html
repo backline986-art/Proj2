@@ -993,6 +993,13 @@
           </div>
         </details>
 
+        <details class="audit-accordion" id="clientRecordAccordion">
+          <summary class="stage-summary"><span class="stage-name muted">Client updates</span> <span id="clientRecordCount" class="badge"></span></summary>
+          <div class="stage-body">
+            <div id="clientRecord" class="stack compact"></div>
+          </div>
+        </details>
+
         <details class="audit-accordion">
           <summary class="stage-summary"><span class="stage-name muted">Audit Log</span></summary>
           <div class="stage-body">
@@ -1558,6 +1565,11 @@
             <div id="billingStatement"></div>
             <h4 style="margin:10px 0 4px">Invoices</h4>
             <div id="billingInvoices"><p class="muted clients-creds-hint">No invoices yet.</p></div>
+            <!-- PREPAID CREDITS (accountCredits.ts): this client's credit balance and purchases. 1 credit =
+                 $1 off our own fees, never an agency fee. "Record payment" is a named admin noting money
+                 seen arrive by invoice, wire or check; card and bank payments come in through Stripe. -->
+            <h4 style="margin:10px 0 4px">Prepaid credits</h4>
+            <div id="clientCreditsBlock"><p class="muted clients-creds-hint">Loading…</p></div>
             <!-- OUR PRICES (#187): one price per permit filing and per NEM application for the whole
                  organisation, set by a named admin. Each filing keeps the price in force when it was filed;
                  a client's own price (above) wins over these. Nothing here charges anyone. -->
@@ -1568,6 +1580,9 @@
             <div id="overdueBlock"><p class="muted clients-creds-hint">Loading…</p></div>
             <h4 style="margin:10px 0 4px">Prices</h4>
             <div id="servicePricesBlock"><p class="muted clients-creds-hint">Loading…</p></div>
+            <!-- CREDIT PACKAGES (accountCredits.ts): what clients can buy, for the whole organisation. -->
+            <h4 style="margin:10px 0 4px">Credit packages</h4>
+            <div id="creditPackagesBlock"><p class="muted clients-creds-hint">Loading…</p></div>
             <!-- QUICKBOOKS ONLINE (#701): one company for the whole organisation, not per client. Connect,
                  choose which Item each kind of line posts to, and check payments. Nothing here takes a
                  payment or makes QuickBooks email anyone. -->

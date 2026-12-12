@@ -403,6 +403,8 @@ export interface SubmissionPaymentRecord {
   /** How much of the client's paid onboarding fee this gate row took off its service fee (#208).
    *  serviceFeeUsd is what is left to collect; counted as used only once the row is paid. */
   creditAppliedUsd: number;
+  /** Prepaid account credits this row spends once paid (accountCredits.ts). */
+  accountCreditAppliedUsd: number;
   updatedAt: string;
 }
 
@@ -682,6 +684,10 @@ export interface SubmissionPaymentQuote {
   serviceFeeSource?: string;
   /** The onboarding credit taken off serviceFeeUsd on this quote (#208); 0 when none. */
   onboardingCreditUsd?: number;
+  /** Prepaid account credits taken off our fee (1 credit = $1); gateAmountUsd is net of them. */
+  accountCreditUsd?: number;
+  /** Credits owed back after a disputed credit purchase: the gate holds until settled. */
+  accountCreditsOwed?: number;
   /** What this filing costs in all: the jurisdiction fee plus our service fee. A fact about the
    *  submission, NOT what the client hands us at the gate — see gateAmountUsd. */
   totalUsd: number | null;
@@ -1208,6 +1214,8 @@ export type NextStepKey =
   | "operator_blocked"
   | "correction_overdue"
   | "class_held"
+  // A person's "do not stage this track again" hold (track_holds, v96) is all that is left to stage.
+  | "track_held"
   | "portal_paused"
   | "payment_needed"
   | "automation_running"
@@ -1271,7 +1279,12 @@ export interface NextStep {
   recordCandidates?: SubmitCaptureCandidate[];
   /** The intake / portal-login links the server emailed the client for this job and that are still
    *  open (#488) — the banner's "Sent to <contact> on <date>". Detail tier only; absent when none. */
-  clientAsks?: ClientAskSent[];
+  clientAsks?: ClientAskSent[];  /** The tracks a PERSON recorded as filed (a submitted filing row), with the number they captured
+   *  ("" when none was). A tracking card's number alone is never here (PowerClerk numbers a draft).
+   *  The board shows each as "Filed"; absent when none. */
+  filedTracks?: Array<{ track: SubmittalTrackType; number: string }>;
+  /** The tracks a person put on hold ("do not stage again"), still unfiled. Absent when none. */
+  heldTracks?: SubmittalTrackType[];
 }
 /** One automatic ask of the client that is still open (clientRequestLinks.ts, client_request_sends). */
 export interface ClientAskSent {
@@ -1306,6 +1319,8 @@ export interface NextStepCompact {
   allFiled: boolean;
   gateCanOverrule: boolean;
   hasStagedDraft: boolean;
+  filedTracks?: Array<{ track: SubmittalTrackType; number: string }>;
+  heldTracks?: SubmittalTrackType[];
   /** When the step began (NextStep.since), absent when the rule has no real timestamp. The board
    *  shows "N days" from it, and nothing at all when it is absent. */
   since?: string;
@@ -4878,6 +4893,15 @@ export interface ParserLlmExtraction {
   /** Plan-set pages whose TEXT was left out of the text read because the plan text was over the
    *  prompt's character bound (whole pages dropped from the middle, #697). Absent when all fit. */
   planTextPagesNotRead?: number[];
+  /** The bill, meter or letter TEXT the reader was given only part of (its slot's character bound,
+   *  backend/src/slotText.ts): how many characters of how many. Never cut silently (#414): the
+   *  Parser page flags it and the unattended doors keep it with the project. Absent when every
+   *  supplied document was read whole. */
+  documentsPartlyRead?: Array<{ document: "utility_bill" | "meter_photo" | "structural_letter"; charsRead: number; charsTotal: number }>;
+  /** The reader's own word that the text it was handed as a BILL or a LETTER is a full plan set
+   *  (#414): the slot, and which document of that slot (1-based, the "DOCUMENT n of m" order). The
+   *  unattended doors re-type that file and read the job again, once. Absent when it said none. */
+  misfiledPlanSets?: Array<{ slot: "utility_bill" | "structural_letter"; document: number }>;
 }
 
 /** What a plan-set page is, as the page-index read names it (scannedPlanSet.ts chooses the
@@ -4960,6 +4984,10 @@ export interface ParseReviewRecord {
   /** Plan-set pages NOBODY read, each with its reason (over the image-page cap, over the text
    *  bound, text drawn as outlines, a failed render). */
   pagesNotRead: Array<{ page: number; reason: string }>;
+  /** What the DOOR itself did with the files that a person must be told (#414): a document only
+   *  partly read, no plan set among the files, a second plan set left unread, a file re-typed on the
+   *  reader's word. The door's own sentences, never the model's. Absent on older records. */
+  doorNotes?: string[];
 }
 
 export interface ParserExtractionResolution {
@@ -5063,6 +5091,9 @@ export interface ClientResolution {
   explanation: string;
 }
 
+/** What the drop door's content look can say a file is (#412). "none" = none of the three. */
+export type IntakeLookKind = "utility_bill" | "meter_photo" | "structural_letter" | "none";
+
 /**
  * The `/api/parser/llm-extract` response. The extraction is unchanged; the
  * resolution rides along so the parser page can fill its (still required)
@@ -5101,6 +5132,13 @@ export interface LLMProvider {
   orientPlanPages?(input: {
     pages: Array<{ page: number; versions: Array<{ rotate: 0 | 90 | 180 | 270; base64: string; mimeType: "image/png" | "image/jpeg" | "image/webp" }> }>;
   }): Promise<Array<{ page: number; rotate: number }>>;
+  /** THE DROP DOOR'S ONE CONTENT LOOK (#412): what each file its name does not type IS, from one
+   *  small image of it: a utility bill, the meter's face, a sealed letter, or none of these. It
+   *  reads no value and returns kinds only (1-based, in the order sent); a file it does not answer
+   *  for was not checked. Optional: a provider without it (the stub, a test double) looks at nothing. */
+  typeIntakeDocuments?(input: {
+    images: Array<{ base64: string; mimeType: "image/png" | "image/jpeg" | "image/webp" }>;
+  }): Promise<Array<{ index: number; shows: IntakeLookKind }>>;
   /** Vision-based extraction from the actual document images — accurate for account/meter numbers that OCR mangles. */
   extractProjectFieldsFromImages(input: {
     images: { kind: "utility_bill" | "meter_photo" | "plan_page"; base64: string; mimeType: "image/png" | "image/jpeg" | "image/webp" }[];
@@ -5681,6 +5719,15 @@ export interface RecipeStep {
   field?: string;
   /** Literal value (goto url, press key, or a fixed fill/select value). */
   value?: string;
+  /** For select / radio (check) steps: the option texts the control offered when it was recorded —
+   *  the portal's own wording, placeholders removed, at most 25 — so a job-dependent choice can be
+   *  mapped onto them (#379). Never recorded on a sensitive step. Part of the stored step (and of
+   *  recipeStepsSignature) like every other field. */
+  options?: string[];
+  /** Set only by the replay binder, never stored: the answer an old recipe recorded at a new-vs-existing
+   *  select it rebound to the job's key. It only breaks a tie between options that speak THIS job's side
+   *  (systemNewnessOptionFor) — never an answer on its own (#379 review). */
+  recordedAnswer?: string;
   /** For upload: which document type to attach (e.g. "sld", "site_plan"). */
   docType?: string;
   /** For upload: the heading of the requirement slot the document went into ("Electrical Plans",

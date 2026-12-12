@@ -399,6 +399,17 @@ function integrationLines(env: Env): GoLiveLine[] {
       settings: settings(env, "QUICKBOOKS_SYNC", "QUICKBOOKS_ENVIRONMENT", "QUICKBOOKS_CLIENT_ID", "QUICKBOOKS_CLIENT_SECRET", "QUICKBOOKS_REDIRECT_URI", "QUICKBOOKS_AUTH_URL", "QUICKBOOKS_TOKEN_URL", "QUICKBOOKS_API_BASE"),
     },
     {
+      // stripeCredits.stripeCheckoutEnabled, restated: "1" exactly AND a secret key. Credits are added only
+      // on a signed event, so on without the webhook secret is red: clients would pay and get nothing.
+      id: "stripe-credits", area: "integrations", label: "Credit payments (Stripe)",
+      state: String(env.STRIPE_CHECKOUT ?? "").trim() !== "1" ? "off" : has(env, "STRIPE_SECRET_KEY") && has(env, "STRIPE_WEBHOOK_SECRET") ? "ok" : "red",
+      meaning: String(env.STRIPE_CHECKOUT ?? "").trim() !== "1" ? "Off: clients see a preview of the credit packages; nothing is charged."
+        : !has(env, "STRIPE_SECRET_KEY") ? "On, but the Stripe secret key is not set: no payment page can open."
+          : !has(env, "STRIPE_WEBHOOK_SECRET") ? "On, but the webhook signing secret is not set: a client could pay and get no credits."
+            : "On: clients buy credits on Stripe's own page; credits are added only on Stripe's signed events.",
+      settings: settings(env, "STRIPE_CHECKOUT", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PAYMENT_METHOD_CONFIGURATION", "STRIPE_API_VERSION", "STRIPE_API_BASE"),
+    },
+    {
       id: "tracking-inbox-env", area: "integrations", label: "Tracking inbox settings",
       state: imap || gmail ? "ok" : "off",
       meaning: imap && gmail ? "An IMAP inbox and Gmail are set up here." : imap ? "An IMAP inbox is set up here." : gmail ? "Gmail is authorized here."
@@ -659,7 +670,7 @@ async function dataLines(env: Env, db: AppDb | null, orgId: string | null, opts:
  *  Shown only as set / not set. A name here or on a line above, or in TEST_ONLY_SETTINGS — the test
  *  fails on any environment read the server-side code makes that none of them lists. */
 export const OTHER_SETTINGS: readonly string[] = [
-  "API_BASE", "EMAIL_POLL_MINUTES", "ARTIFACT_PRUNE_INTERVAL_HOURS", "AUTOLEARN_CLICK_BUDGET_MS", "AUTOLEARN_DEBUG", "AUTOLEARN_DEBUG_SCREENSHOTS",
+  "API_BASE", "CREDIT_BONUS_EXPIRY_DAYS", "CREDIT_DAILY_CAP_USD", "EMAIL_POLL_MINUTES", "ARTIFACT_PRUNE_INTERVAL_HOURS", "AUTOLEARN_CLICK_BUDGET_MS", "AUTOLEARN_DEBUG", "AUTOLEARN_DEBUG_SCREENSHOTS",
   "AUTOLEARN_NAV_DWELL_MS", "AUTOLEARN_NO_ACTIVE_SCOPE", "AUTOLEARN_PAGE_CAPTURE", "AUTOLEARN_PLANNER_STALL_MS", "AUTOLEARN_RUN_DEBUG", "AUTOLEARN_RUN_DIR", "AUTOLEARN_RUN_KEEP",
   "AUTOLEARN_SAVE_SETTLE_MS", "AUTOLEARN_STALL_MS", "AUTOLEARN_TRACE", "AUTOPILOT_ADVISOR_MAX_REQUESTS", "AUTOPILOT_KEEP_QUICKEDIT",
   "AUTOPILOT_LOG_FILE", "AUTOPILOT_LOG_MAX_BYTES", "AUTO_RELEARN_STALE", "AHJ_NEAR_MISS_CHECK", "AHJ_PROCESS_REFERENCE_PATH",

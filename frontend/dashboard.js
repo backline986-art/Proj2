@@ -1524,6 +1524,8 @@ if ($("takeJobBtn")) $("takeJobBtn").addEventListener("click", () => { if (state
 const NEXT_STEP_CHIP = {
   operator_blocked: { pill: "to_fix", tone: "danger", label: "Blocked" },
   class_held: { pill: "to_fix", tone: "warning", label: "Held: class" },
+  // A person's "do not stage again" hold on every track still to file (track_holds, v107).
+  track_held: { pill: "to_fix", tone: "warning", label: "Held: do not re-stage" },
   correction_overdue: { pill: "corrections", tone: "danger", label: "Correction overdue" },
   portal_paused: { pill: "to_fix", tone: "warning", label: "Portal paused" },
   payment_needed: { pill: "to_fix", tone: "warning", label: "Payment needed" },
@@ -1801,6 +1803,20 @@ function sortRowsForView(rows, sort, now) {
 }
 
 // Stage board: five columns; each project as a compact card in its current stage.
+// WHAT IS FILED AND WHAT IS HELD, on the board card (process review 2026-12-01: a filed permit read
+// "Ready to stage · Next: You", exactly like a brand-new job). The server's answer only
+// (nextStep.filedTracks: a filing a PERSON recorded, with its number; heldTracks: a person's "do not
+// stage again"); a tracking card's number alone is never shown as Filed. Lifted by trackHoldBoard.test.
+const BOARD_TRACK_WORD = { nem: "Interconnection", combo: "Permit", permit: "Permit", building: "Building", electrical: "Electrical", mpu: "Service upgrade" };
+function boardFiledHeldChips(p) {
+  const step = p && p.nextStep;
+  if (!step) return "";
+  const filed = Array.isArray(step.filedTracks) ? step.filedTracks : [];
+  const held = Array.isArray(step.heldTracks) ? step.heldTracks : [];
+  return filed.map((f) => `<span class="chip neutral" data-board-filed="${esc(f.track)}" title="Recorded as filed by a person${f.number ? `: ${esc(f.number)}` : " (no number captured)"} — never staged again.">${esc(BOARD_TRACK_WORD[f.track] || f.track)}: Filed${f.number ? ` ${esc(f.number)}` : ""}</span>`).join("")
+    + held.map((t) => `<span class="chip warning" data-board-held="${esc(t)}" title="A person put this track on hold: do not stage it again until they clear it.">${esc(BOARD_TRACK_WORD[t] || t)}: Held</span>`).join("");
+}
+
 function boardCardHtml(p, userMap) {
   const assignee = p.assignedUserId ? userMap[p.assignedUserId] : null;
   // "Take this job" (#432): signed in, on any card that is not already mine. Inline (not myUserId())
@@ -1824,6 +1840,7 @@ function boardCardHtml(p, userMap) {
       ${permit ? `<span class="chip"${permitAsOf}>Permit: ${esc(permit)}</span>` : ""}
       ${nem ? `<span class="chip"${nemAsOf}>Interconnection: ${esc(nem)}</span>` : ""}
       ${attn && attn.alsoSubmit ? `<span class="chip" title="A staged application waits on a person's review and submit; the chip above comes first.">Draft staged</span>` : ""}
+      ${boardFiledHeldChips(p)}
       ${boardReviewCountChip(p, attn)}
     </span>
     ${assignee ? `<span class="board-card-assignee" title="${esc(`Assigned to ${assignee.name || "a team member"}`)}"><span class="dot" style="background:${esc(assignee.color)}"></span><span class="board-card-assignee-label">Assigned:</span> ${esc(assignee.name || "—")}</span>` : ""}
@@ -2687,6 +2704,7 @@ async function selectProject(projectId) {
   state.feeReceipts = [];
   state.feeSheet = null;
   state.portalQuestions = null;
+  state.clientComms = null;
   state.billFieldReadings = null;
   $("emptyState").hidden = true;
   $("detailView").hidden = false;
@@ -2719,7 +2737,7 @@ async function selectProject(projectId) {
     loadProcessMap(), loadProjectDocuments(),
     loadSubmittalTracks(), loadPaymentQuotes(), loadFeeSheet(), loadPortalQuestions(), loadBillFieldReadings(),
     loadStageResults(), loadCorrectionNotice(),
-    loadStaleReadings(),
+    loadStaleReadings(), loadClientComms(),
     loadNextStep(projectId),
   ]);
   if (state.openSeq !== openSeq) return; // another project was opened meanwhile: it paints itself
@@ -3836,6 +3854,9 @@ function clientAskLine(a) {
   const reminder = a.reminderAt ? ` Reminder ${a.reminderStatus === "sent" ? "sent" : `not sent (${a.reminderStatus || "unknown"})`} ${String(a.reminderAt).slice(0, 10)}.` : "";
   if (a.deliveryStatus === "sent") return `${what} sent to ${a.recipient} on ${day}${needs}.${reminder}`;
   if (a.deliveryStatus === "failed") return `${what} for ${a.recipient} could not be sent on ${day}${needs}: see the project's communications and send it by hand.`;
+  // Held by the client-email switch: recorded, NOT sent, and never sent by itself later.
+  if (a.deliveryStatus === "held") return `${what} for ${a.recipient} recorded on ${day}${needs} but NOT sent: client email is switched off on this server. The client has not been asked.`;
+  if (a.deliveryStatus !== "draft") return `${what} for ${a.recipient} on ${day}${needs}: delivery unknown (${a.deliveryStatus || "no status"}); check the project's communications.`;
   return `${what} drafted for ${a.recipient} on ${day}${needs}: email is not set up, so nothing left; send it by hand from the project's communications.`;
 }
 
@@ -5148,6 +5169,7 @@ function renderDetail(options = {}) {
   safeRender("portalRuns", renderPortalRuns);
   safeRender("timeline", renderProjectTimeline);
   safeRender("audit", renderAudit);
+  safeRender("clientRecord", renderClientRecord);
   safeRender("recordPortal", renderRecordPortal);
   // The stepper state runs LAST and isolated, so completed-stage collapse / current-
   // stage open / button availability is always applied even if a panel above failed.
@@ -6523,6 +6545,41 @@ async function withdrawFilingEmail(type, body, btn) {
   }
 }
 
+// FILED IS A STATE, AND A HOLD IS DATA (process review 2026-12-01). The server's own answers, rendered:
+// t.filed (a filing a person recorded — or an automation click nobody confirmed, said as such; a number
+// on the tracking card alone is never this) and t.hold (a named person's "do not stage again"). Either
+// one turns this card's Stage and Approve off, with the server's sentence (t.stageBlocked). Untrusted
+// text: esc() everything.
+function trackFiledHoldHtml(t) {
+  const out = [];
+  if (t.filed) {
+    const f = t.filed;
+    const when = f.at ? ` on ${esc(fmtDate(f.at))}` : "";
+    out.push(f.confirmed
+      ? `<p class="track-filed" data-track-filed="${esc(t.type)}" style="margin:0 0 6px"><span class="chip neutral">Filed</span> ${f.number ? `as <strong>${esc(f.number)}</strong>` : "(no number captured)"}${when}. Stage and Approve are off for this filing.</p>`
+      : `<p class="track-filed" data-track-filed="${esc(t.type)}" style="margin:0 0 6px"><span class="chip warning">Submit clicked — not confirmed</span> automation clicked the final submit${when} and the portal did not confirm it: verify on the portal and record the number. Stage and Approve are off for this filing.</p>`);
+  }
+  if (t.hold) {
+    const h = t.hold;
+    out.push(`<div class="submit-gate-check warning" data-track-hold="${esc(t.type)}" style="margin:0 0 6px">
+      <strong>On hold — do not stage again.</strong> Held by ${esc(h.setBy)} on ${esc(fmtDate(h.setAt))}: ${esc(h.reason)}
+      <div style="margin-top:4px"><button type="button" class="ghost" data-track-hold-clear="${esc(t.type)}" title="A named person clears the hold; staging this track is possible again. Recorded under your name."><i data-lucide="unlock"></i><span>Clear hold</span></button></div>
+    </div>`);
+  }
+  return out.join("");
+}
+/** The collapsed "hold this track" control (absent while a hold stands, or once the track is issued). */
+function trackHoldControlHtml(t) {
+  if (t.hold || t.status === "issued") return "";
+  return `<details class="track-hold-set" data-track-hold-set-wrap="${esc(t.type)}">
+      <summary>Hold this track (do not stage again)</summary>
+      <div style="margin:4px 0">
+        <label class="track-field"><span>Why (recorded with your name)</span><input data-track-hold-reason="${esc(t.type)}" placeholder="e.g. filed by hand on the portal; a re-stage would duplicate it" /></label>
+        <button type="button" class="secondary" data-track-hold-set="${esc(t.type)}" title="Every staging door refuses this track until a named person clears the hold: Stage, Approve &amp; auto-submit, autopilot, learn and replay."><i data-lucide="lock"></i><span>Hold track</span></button>
+      </div>
+    </details>`;
+}
+
 function trackCardHtml(t) {
   const cls = TRACK_STATUS_CLASS[t.status] || "info";
   // Captured numbers — only the fields this track actually uses (NEM has no permit #).
@@ -6592,7 +6649,11 @@ function trackCardHtml(t) {
   // A confirmed second stage with no application on record yet: this portal's submit is the
   // application, which a person submits (the server's gate refuses an approved run the same way).
   const secondStageOwed = Boolean(t.secondStage && t.secondStage.basis === "verified" && t.secondStage.state === "before_application" && !submitted);
-  const approveHeld = secondStagePending
+  // A held or filed track (the server's one predicate, t.stageBlocked) is never approved either:
+  // Approve & auto-submit starts its own run from the start of the application.
+  const approveHeld = t.stageBlocked && (t.hold || t.filed)
+    ? String(t.stageBlocked)
+    : secondStagePending
     ? "This application is made; its plans are uploaded by hand in the second system, then marked done below. There is nothing for a run to submit."
     : secondStageOwed
     ? "This agency takes the plans in a second system by hand, so this portal's submit is not the whole filing. Stage it to review, submit the application yourself and record it; the plan upload's mark files the track."
@@ -6633,6 +6694,7 @@ function trackCardHtml(t) {
     ${trackFilingRulesHtml(t)}
     ${trackEssStepHtml(t)}
     <p style="margin:0 0 6px;font-size:12px">→ ${linkifyText(trackNextActionText(t))}</p>
+    ${trackFiledHoldHtml(t)}
     ${trackPaymentHtml(t)}
     ${trackFeeDueHtml(t)}
     ${trackSecondStageHtml(t)}
@@ -6653,20 +6715,21 @@ function trackCardHtml(t) {
         ? `<button type="button" class="secondary" data-track-approve="${esc(t.type)}" disabled aria-disabled="true" title="${esc(approveHeld)}"><i data-lucide="check-check"></i><span>Approve &amp; auto-submit</span></button>
       <span class="muted" style="font-size:11px" data-track-approve-held>${esc(approveHeld)}</span>`
         : `<button type="button" class="secondary" data-track-approve="${esc(t.type)}" title="Starts its own run from the start of the application. Your approval of THIS run lets the bot click the portal's application submit (needs the server switch PORTAL_ALLOW_FINAL_SUBMIT=1 and a recipe recorded through submit; otherwise it stops at review for you). Never pays fees; stops for CAPTCHA/MFA."><i data-lucide="check-check"></i><span>Approve &amp; auto-submit</span></button>`}
-      ${t.signatureRequest && t.signatureRequest.state === "awaiting_signature_request"
+      ${!t.hold && t.signatureRequest && t.signatureRequest.state === "awaiting_signature_request"
         ? `<button type="button" class="secondary" data-track-request-signatures="${esc(t.type)}" title="The last run stopped in front of the utility portal's Request Signatures. Your approval of THIS run lets the bot click it once: the utility emails the homeowner a DocuSign request. It files nothing; the application is submitted only after the homeowner signs."><i data-lucide="pen-line"></i><span>Approve &amp; request signatures</span></button>`
         : ""}
       ${t.signatureRequest && (t.signatureRequest.state === "awaiting_signature_request" || t.signatureRequest.state === "signature_request_unconfirmed")
         ? `<button type="button" class="ghost" data-track-signature-sent="${esc(t.type)}" title="You clicked Request Signatures on the utility portal yourself. Recorded under your name; the track then waits on the homeowner's signature. Clicks nothing, files nothing."><i data-lucide="mail-check"></i><span>I sent the signature request</span></button>`
         : ""}
-      ${t.signatureRequest && (t.signatureRequest.state === "awaiting_customer_signature" || t.signatureRequest.state === "ready_to_submit")
+      ${!t.hold && t.signatureRequest && (t.signatureRequest.state === "awaiting_customer_signature" || t.signatureRequest.state === "ready_to_submit")
         ? `<button type="button" class="secondary" data-track-check-signature="${esc(t.type)}" title="The bot reopens the draft on the utility portal and reads the homeowner's signature status. Signed: it stages step 5 up to its Submit and stops there for you. Not signed, or unreadable: it stops on the record page and says why. It never re-sends the request and never submits."><i data-lucide="refresh-cw"></i><span>Check signature now</span></button>`
         : ""}
     </div>
     ${stagedReviewBlock}
-    ${t.signatureRequest && t.signatureRequest.state ? `<p class="muted" style="font-size:12px;margin:4px 0" data-track-signature-state="${esc(t.signatureRequest.state)}">Signature step: ${esc(signatureStateText(t.signatureRequest))}</p>` : ""}
+    ${!t.hold && t.signatureRequest && t.signatureRequest.state ? `<p class="muted" style="font-size:12px;margin:4px 0" data-track-signature-state="${esc(t.signatureRequest.state)}">Signature step: ${esc(signatureStateText(t.signatureRequest))}</p>` : ""}
     ${recipeBlock}
     ${trackIssuerEditHtml(t)}
+    ${trackHoldControlHtml(t)}
     <details class="track-filing-email" data-filing-email="${esc(t.type)}">
       <summary>Filing by email</summary>
       <div data-filing-email-body="${esc(t.type)}"><p class="muted" style="font-size:12px">Loading…</p></div>
@@ -6832,6 +6895,16 @@ function renderSubmittalTracks() {
   });
   wrap.querySelectorAll("button[data-track-approve]").forEach((btn) => {
     btn.addEventListener("click", () => approveAndAutoSubmitTrack(btn.dataset.trackApprove, btn));
+  });
+  wrap.querySelectorAll("button[data-track-hold-set]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const type = btn.dataset.trackHoldSet;
+      const input = Array.from(wrap.querySelectorAll("input[data-track-hold-reason]")).find((el) => el.dataset.trackHoldReason === type);
+      saveTrackHold(type, "set", String(input?.value || "").trim(), btn);
+    });
+  });
+  wrap.querySelectorAll("button[data-track-hold-clear]").forEach((btn) => {
+    btn.addEventListener("click", () => saveTrackHold(btn.dataset.trackHoldClear, "clear", "", btn));
   });
   wrap.querySelectorAll("button[data-track-request-signatures]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -7091,11 +7164,40 @@ async function confirmApprovalSheet(type, recordedAs = "", out = null) {
   });
 }
 
+/** A NAMED PERSON sets or clears a track's "do not stage again" hold (POST / DELETE
+ *  …/submittal-tracks/:type/hold). The server names the person (signed in) or takes the name typed here
+ *  (sign-in off; a placeholder is refused there) and audits both acts. */
+async function saveTrackHold(type, action, reason, btn) {
+  if (!state.selectedProjectId || !type) return;
+  if (action === "set" && reason.length < 3) { showMessage("Say why this track must not be staged again — it is recorded with your name.", "warning"); return; }
+  const auth = await authForDecision();
+  const by = action === "set"
+    ? namedPersonConsent(auth, `Hold the ${humanize(type)} track? Nothing stages, approves, learns or replays it until a named person clears the hold.`, "set the hold", "a hold is set by a named person")
+    : namedPersonConsent(auth, `Clear the hold on the ${humanize(type)} track? It can be staged again after this.`, "cleared the hold", "a hold is cleared by a named person");
+  if (by == null) return;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api(`/api/projects/${state.selectedProjectId}/submittal-tracks/${encodeURIComponent(type)}/hold`, {
+      method: action === "set" ? "POST" : "DELETE",
+      body: JSON.stringify({ ...(action === "set" ? { reason } : {}), ...(by ? { decidedBy: by } : {}) }),
+    });
+    state.submittalTracks = res.tracks || state.submittalTracks;
+    state.detail = await api(`/api/projects/${state.selectedProjectId}`);
+    renderDetail();
+    showMessage(action === "set" ? "Held: this track will not be staged again until the hold is cleared." : "Hold cleared: this track can be staged again.", "info");
+  } catch (err) {
+    showMessage(err.message || "Could not save the hold.", "error");
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function approveAndAutoSubmitTrack(type, btn) {
   if (!state.selectedProjectId || !type) return;
   // The card holds the button while a NEM draft is staged (#435); a click from a card drawn before
   // the Stage finished is held here too, never a second run on the account.
   const track = (state.submittalTracks || []).find((t) => t.type === type);
+  // A held or filed track is never approved (the server's own sentence; it refuses the same request).
+  if (track && track.stageBlocked && (track.hold || track.filed)) { showMessage(String(track.stageBlocked), "warning"); return; }
   if (track && track.type === "nem" && track.status === "staged") { showMessage(APPROVE_HELD_BY_STAGED_DRAFT, "warning"); return; }
   const auth = await authForDecision();
   // What the approver ticked on the sheet (review-audit draft 01) rides with the approval; nothing
@@ -9139,12 +9241,15 @@ function parseReviewPanelHtml(review, snapshot) {
   const unread = list(review.pagesNotRead);
   const missing = list(review.missing);
   const flags = list(review.flags);
+  // What the door itself did with the files (#414): a document only partly read, no plan set among
+  // the files, a second plan set left unread, a file re-typed on the reader's word.
+  const doorNotes = list(review.doorNotes);
   // Values the image read gave this job (picture pages, no text layer to check them against). The
   // sentence is the backend's own (parseReview.ts visionReadLine); parseReviewIntake.test pins the two equal.
   const vision = list(review.visionFields);
   const visionPages = list(review.visionPages);
   const visionLine = !vision.length ? "" : vision.length === 1 ? "1 field was read from picture pages: check it against the sheet" : vision.length + " fields were read from picture pages: check them against the sheet";
-  const total = withheld.length + kept.length + conflicts.length + unread.length + missing.length + vision.length;
+  const total = withheld.length + kept.length + conflicts.length + unread.length + missing.length + vision.length + doorNotes.length;
   if (!total && !flags.length) return "";
   const door = { parser_page: "the Parser page", email_intake: "email intake", bulk_drop: "a bulk drop", client_portal: "the client's portal page" }[review.door] || "intake";
   const valueLine = (u) => `<li><strong>${esc(u.field)}</strong>${u.value ? `: ${esc(u.value)}` : ""} <span class="muted">${esc([u.kind, u.sheet, u.printedOn ? "printed on " + u.printedOn : "", u.reason].filter(Boolean).join(" · "))}</span></li>`;
@@ -9152,6 +9257,7 @@ function parseReviewPanelHtml(review, snapshot) {
   const byReason = {};
   for (const p of unread) { const why = String((p && p.reason) || "not read"); (byReason[why] = byReason[why] || []).push(p.page); }
   const summary = [
+    doorNotes.length ? plural(doorNotes.length, "note") + " on how the files were typed and read" : "",
     withheld.length ? plural(withheld.length, "value") + " read but not saved" : "",
     kept.length ? plural(kept.length, "saved value") + " not confirmed" : "",
     conflicts.length ? plural(conflicts.length, "conflict") : "",
@@ -9159,8 +9265,9 @@ function parseReviewPanelHtml(review, snapshot) {
     missing.length ? plural(missing.length, "field") + " no document states" : "",
     visionLine,
   ].filter(Boolean).join(" · ") || plural(flags.length, "review note");
-  return `<details class="item" data-parse-review style="margin-bottom:.6rem"${withheld.length || unread.length ? " open" : ""}>
+  return `<details class="item" data-parse-review style="margin-bottom:.6rem"${withheld.length || unread.length || doorNotes.length ? " open" : ""}>
     <summary style="cursor:pointer"><strong>What the parser did not settle</strong> <span class="muted">(${esc(door)}) ${esc(summary)}</span></summary>
+    ${section("How the files were typed and read", doorNotes.map((n) => `<li>${esc(n)}</li>`))}
     ${section("Read but NOT saved: accept each short value on its own card, or check it against the documents and enter it", withheld.map(valueLine))}
     ${section("Plan-set pages nobody read", Object.keys(byReason).map((why) => `<li>Page${byReason[why].length === 1 ? "" : "s"} ${esc(byReason[why].join(", "))} <span class="muted">${esc(why)}</span></li>`))}
     ${section("The documents disagree", conflicts.map((c) => `<li><strong>${esc(c.field)}</strong>: ${esc(list(c.readings).map((r) => [r.value, r.sheet || r.source].filter(Boolean).join(" on ")).join(" vs "))} <span class="muted">${esc(c.note || "")}</span></li>`))}
@@ -11396,6 +11503,65 @@ function renderAudit() {
       : "") : `<p class="muted">No audit entries yet.</p>`;
 }
 
+// WHAT THE CLIENT WAS TOLD, AND WHAT THEY WOULD HAVE BEEN TOLD (owner review 2026-12-01, item 3).
+// The update notes are exactly what the client's tracker shows under "Latest updates". The emails
+// say plainly whether each one left: a HELD email (client email switched off) is shown as NOT sent,
+// with the words the client would have been told. A status we do not know never reads as sent.
+// Pure: returns { count, html }; every server string is esc()'d.
+function clientEmailDeliveryLabel(m) {
+  const to = m.recipient ? ` to ${m.recipient}` : "";
+  if (m.deliveryStatus === "sent") return { cls: "pass", label: `Sent${to}` };
+  if (m.deliveryStatus === "held") return { cls: "warning", label: `NOT sent${to}: held because client email is switched off. This is what the client would have been told; it is never sent by itself.` };
+  if (m.deliveryStatus === "draft") return { cls: "warning", label: `NOT sent${to}: drafted${m.deliveryDetail ? ` (${m.deliveryDetail})` : ""}` };
+  if (m.deliveryStatus === "failed") return { cls: "blocker", label: `NOT sent${to}: the send failed${m.deliveryDetail ? ` (${m.deliveryDetail})` : ""}` };
+  if (m.deliveryStatus === "pending") return { cls: "warning", label: `Sending${to}, not confirmed` };
+  return { cls: "warning", label: `Delivery unknown${to}` };
+}
+
+function clientRecordHtml(notes, comms) {
+  const updates = (Array.isArray(notes) ? notes : []).filter((n) => n && n.noteType === "client_update");
+  const emails = (Array.isArray(comms) ? comms : []).filter((m) => m && m.direction === "outbound" && m.channel === "email");
+  const held = emails.filter((m) => m.deliveryStatus === "held").length;
+  const parts = [];
+  parts.push(`<p class="muted">On the client's tracker (Latest updates): ${updates.length ? updates.length : "none yet"}.${held ? ` ${held} email(s) were held, NOT sent, because client email is switched off.` : ""}</p>`);
+  for (const n of updates) {
+    parts.push(`<article class="item info">
+      <div class="item-title"><span>Tracker update</span><span class="muted">${esc(fmtDate(n.createdAt))}</span></div>
+      <p>${esc(n.body)}</p>
+    </article>`);
+  }
+  for (const m of emails) {
+    const d = clientEmailDeliveryLabel(m);
+    parts.push(`<article class="item ${d.cls}">
+      <div class="item-title"><span>${esc(m.subject || "Email")}</span><span class="muted">${esc(fmtDate(m.occurredAt))}</span></div>
+      <p><strong>${esc(d.label)}</strong></p>
+      ${m.body ? `<div class="comm-body">${esc(m.body)}</div>` : ""}
+    </article>`);
+  }
+  if (!updates.length && !emails.length) parts.push(`<p class="muted">Nothing has been recorded for the client on this project yet.</p>`);
+  return { count: updates.length + emails.length, held, html: parts.join("") };
+}
+
+function renderClientRecord() {
+  const notes = state.detail?.projectNotes || [];
+  // null = the email list could not be read: say so rather than show an empty list as "nothing".
+  const comms = state.clientComms;
+  const out = clientRecordHtml(notes, comms || []);
+  $("clientRecord").innerHTML = out.html + (comms === null ? `<p class="muted">The project's emails could not be loaded, so only the tracker updates are shown.</p>` : "");
+  $("clientRecordCount").textContent = out.held ? `${out.held} held` : String(out.count);
+}
+
+async function loadClientComms() {
+  state.clientComms = null;
+  if (!state.selectedProjectId) return;
+  try {
+    const comms = await api(`/api/projects/${state.selectedProjectId}/communications`);
+    state.clientComms = Array.isArray(comms) ? comms : null;
+  } catch {
+    state.clientComms = null;
+  }
+}
+
 // `explicitValue`: a value the card itself holds rather than a typed box — the inverter item's
 // "Confirm 10 A" posts the looked-up current it shows (#544).
 async function updateReview(reviewItemId, action, explicitValue) {
@@ -12437,6 +12603,7 @@ $("sendHandoffPacketBtn")?.addEventListener("click", async () => {
     const docs = (res.attachments || []).length ? ` with ${res.attachments.join(", ")}` : "";
     if (res.deliveryStatus === "sent") showMessage(`Handoff packet sent to ${res.recipient}${docs}.`);
     else if (res.deliveryStatus === "draft") showMessage(`Handoff packet drafted for ${res.recipient}, not sent: mail is not set up on this server.`, "warning");
+    else if (res.deliveryStatus === "held") showMessage(`Handoff packet recorded for ${res.recipient}, NOT sent: client email is switched off on this server.`, "warning");
     else showMessage(`Sending the handoff packet to ${res.recipient} failed: ${res.detail || "the mail server refused it"}.`, "error");
     await selectProject(p.id);
   } catch (err) {
@@ -13331,6 +13498,143 @@ async function saveServicePrices() {
   } catch (err) { billingStatus(err.message || "Could not save the prices.", "error"); }
 }
 
+/* ===========================================================================
+   PREPAID CREDITS (accountCredits.ts). Packages are the org's data, set by a
+   named admin; 1 credit = $1 off our own fees only. Every server string goes
+   through esc(). Nothing here charges a card: card and bank payments happen on
+   Stripe's own page from the client's tracking link.
+   =========================================================================== */
+// The proposal reviewed 2026-12-11 (six packages, 0 to 25% bonus). Filled into the form only when a
+// person presses the button; nothing is saved until "Save packages".
+const PROPOSED_CREDIT_PACKAGES = [
+  { name: "Pay As You Go", priceUsd: 250, bonusCredits: 0 },
+  { name: "Starter", priceUsd: 500, bonusCredits: 50 },
+  { name: "Growth", priceUsd: 1000, bonusCredits: 125 },
+  { name: "Professional", priceUsd: 2000, bonusCredits: 300 },
+  { name: "Scale", priceUsd: 4000, bonusCredits: 800 },
+  { name: "Enterprise", priceUsd: 10000, bonusCredits: 2500 },
+];
+
+async function loadCreditPackages() {
+  const box = $("creditPackagesBlock");
+  if (!box) return;
+  try {
+    state.creditPackages = await api("/api/billing/credit-packages");
+  } catch (err) {
+    box.innerHTML = `<p class="muted clients-creds-hint">${esc(err.message || "Could not read the credit packages.")}</p>`;
+    return;
+  }
+  renderCreditPackages((state.creditPackages.packages || []).filter((p) => p.active));
+}
+
+function creditPackageRow(p, i) {
+  const total = (Number(p.priceUsd) || 0) + (Number(p.bonusCredits) || 0);
+  return `<div class="form-row" data-credit-pkg-row="${i}">
+    <label>Name<input data-pkg-field="name" type="text" maxlength="60" value="${esc(p.name || "")}" /></label>
+    <label>Price ($)<input data-pkg-field="priceUsd" type="number" min="1" step="1" value="${esc(p.priceUsd != null ? String(p.priceUsd) : "")}" /></label>
+    <label>Bonus credits<input data-pkg-field="bonusCredits" type="number" min="0" step="1" value="${esc(p.bonusCredits != null ? String(p.bonusCredits) : "0")}" /></label>
+    <span class="muted clients-creds-hint" style="align-self:end">${total ? `${esc(total.toLocaleString())} credits` : ""}</span>
+    <button type="button" class="secondary" data-pkg-remove="${i}" style="align-self:end"><span>Remove</span></button>
+  </div>`;
+}
+
+function renderCreditPackages(pkgs) {
+  const box = $("creditPackagesBlock");
+  const meta = state.creditPackages || {};
+  if (!box) return;
+  state.creditPackageDraft = pkgs.map((p) => ({ name: p.name, priceUsd: p.priceUsd, bonusCredits: p.bonusCredits }));
+  box.innerHTML = `<p class="muted clients-creds-hint" style="margin:0 0 4px">What clients can buy on their tracking page. 1 credit = $1 off our filing fees (never an agency or utility fee). Bonus credits are used first and ${meta.bonusExpiryDays ? `expire ${esc(String(meta.bonusExpiryDays))} days after purchase` : "never expire"}; paid credits never expire. At most ${billingMoney(meta.dailyCapUsd || 10000)} per client in 24 hours. Card and bank payments: ${meta.paymentsEnabled ? '<span class="badge badge-pass">on (Stripe)</span>' : '<span class="badge badge-warning">off</span> (clients see a preview; record invoice, wire or check payments on the client)'}.</p>
+    <div id="creditPkgRows">${pkgs.length ? pkgs.map(creditPackageRow).join("") : '<p class="muted clients-creds-hint">No packages yet.</p>'}</div>
+    <div class="actions" style="margin:0">
+      <button type="button" class="secondary" id="creditPkgAddBtn"><span>Add package</span></button>
+      <button type="button" class="secondary" id="creditPkgProposedBtn"><span style="white-space:nowrap">Fill in the proposed six</span></button>
+      <button type="button" class="secondary" id="creditPkgSaveBtn"><span style="white-space:nowrap">Save packages</span></button>
+    </div>`;
+  const readRows = () => [...box.querySelectorAll("[data-credit-pkg-row]")].map((row) => ({
+    name: row.querySelector('[data-pkg-field="name"]').value,
+    priceUsd: row.querySelector('[data-pkg-field="priceUsd"]').value,
+    bonusCredits: row.querySelector('[data-pkg-field="bonusCredits"]').value,
+  }));
+  $("creditPkgAddBtn")?.addEventListener("click", () => renderCreditPackages([...readRows(), { name: "", priceUsd: "", bonusCredits: 0 }]));
+  $("creditPkgProposedBtn")?.addEventListener("click", () => renderCreditPackages(PROPOSED_CREDIT_PACKAGES.map((p) => ({ ...p }))));
+  box.querySelectorAll("[data-pkg-remove]").forEach((btn) => btn.addEventListener("click", () => {
+    const rows = readRows();
+    rows.splice(Number(btn.getAttribute("data-pkg-remove")), 1);
+    renderCreditPackages(rows);
+  }));
+  $("creditPkgSaveBtn")?.addEventListener("click", () => saveCreditPackages(readRows()));
+}
+
+async function saveCreditPackages(rows) {
+  const decidedBy = namedPersonConsent(await authForDecision(), "Save these credit packages? Clients see them on their tracking page from now on; purchases already made keep their terms.", "set the credit packages", "packages are set by a named person");
+  if (decidedBy == null) return;
+  try {
+    const { packages } = await api("/api/billing/credit-packages", { method: "PUT", body: JSON.stringify({ packages: rows, decidedBy }) });
+    state.creditPackages = { ...(state.creditPackages || {}), packages };
+    renderCreditPackages(packages.filter((p) => p.active));
+    billingStatus("Credit packages saved.");
+  } catch (err) { billingStatus(err.message || "Could not save the credit packages.", "error"); }
+}
+
+const CREDIT_PURCHASE_BADGE = { paid: "badge-pass", pending: "badge-warning", processing: "badge-info", failed: "badge-danger", cancelled: "", refunded: "", disputed: "badge-danger" };
+
+async function loadClientCredits(clientId) {
+  const box = $("clientCreditsBlock");
+  if (!box) return;
+  let data;
+  try {
+    data = await api(`/api/clients/${encodeURIComponent(clientId)}/credits`);
+  } catch (err) {
+    box.innerHTML = `<p class="muted clients-creds-hint">${esc(err.message || "Could not read credits.")}</p>`;
+    return;
+  }
+  if (state.editingClientId !== clientId) return;
+  const b = data.balance || {};
+  const n = (v) => esc((Number(v) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 }));
+  const pkgOptions = (data.packages || []).map((p) => `<option value="${esc(p.key)}">${esc(p.name)}: ${billingMoney(p.priceUsd)} for ${n(p.totalCredits)} credits</option>`).join("");
+  const purchases = (data.purchases || []).slice(0, 10).map((p) => `<div class="cred-row"><div class="cred-row-text">
+      <strong>${esc(p.packageName)}</strong> <span class="badge ${esc(CREDIT_PURCHASE_BADGE[p.status] || "")}">${esc(p.status)}</span>
+      <span class="muted">${billingMoney(p.priceUsd)} · ${n(p.baseCredits + p.bonusCredits)} credits · ${esc(String(p.createdAt).slice(0, 10))} · ${esc(p.provider === "stripe" ? "Stripe" : "recorded by hand")}${p.reference ? ` (${esc(p.reference)})` : ""}</span></div></div>`).join("");
+  box.innerHTML = `<p class="clients-creds-hint" style="margin:0 0 4px">
+      ${b.owedCredits > 0 ? `<span class="badge badge-danger">${n(b.owedCredits)} credits owed</span> after a disputed payment: new filings wait until it is settled.` : `<strong>${n(b.availableCredits)}</strong> credits available <span class="muted">(${n(b.paidCredits)} paid, ${n(b.bonusCredits)} bonus${b.nextBonusExpiry ? `, bonus expires ${esc(String(b.nextBonusExpiry).slice(0, 10))}` : ""})</span>`}
+      <span class="muted"> · bought ${billingMoney(b.purchasedUsd)}, used ${billingMoney(b.usedValueUsd)}, still owed as service ${billingMoney(b.deferredUsd)}</span></p>
+    <p class="muted clients-creds-hint" style="margin:0 0 4px">Credits pay this client's up-front filing fee and come off our fee lines on statements, after the onboarding credit. Never an agency fee.</p>
+    ${purchases || '<p class="muted clients-creds-hint">No purchases yet.</p>'}
+    ${pkgOptions ? `<div class="form-row">
+      <label>Package<select id="creditPayPkg">${pkgOptions}</select></label>
+      <label>Payment reference<input id="creditPayRef" type="text" maxlength="200" placeholder="Mercury transaction, invoice or check no." /></label>
+    </div>
+    <div class="actions" style="margin:0"><button type="button" class="secondary" id="creditPayBtn"><span style="white-space:nowrap">Record payment received</span></button></div>` : '<p class="muted clients-creds-hint">Set the credit packages below first.</p>'}
+    <div class="form-row">
+      <label>Adjust credits<input id="creditAdjustN" type="number" step="1" placeholder="e.g. 50 or -20" /></label>
+      <label>Reason<input id="creditAdjustWhy" type="text" maxlength="300" placeholder="recorded with your name" /></label>
+    </div>
+    <div class="actions" style="margin:0"><button type="button" class="secondary" id="creditAdjustBtn"><span>Adjust</span></button></div>`;
+  $("creditPayBtn")?.addEventListener("click", async () => {
+    const reference = $("creditPayRef")?.value || "";
+    if (!reference.trim()) { billingStatus("Give the payment's reference.", "error"); return; }
+    const decidedBy = namedPersonConsent(await authForDecision(), "Record this payment as received? The package's credits are added to this client.", "recorded the payment", "payments are recorded by a named person");
+    if (decidedBy == null) return;
+    try {
+      await api(`/api/clients/${encodeURIComponent(clientId)}/credits/payments`, { method: "POST", body: JSON.stringify({ packageKey: $("creditPayPkg")?.value, reference, decidedBy }) });
+      billingStatus("Payment recorded and credits added.");
+      await loadClientCredits(clientId);
+    } catch (err) { billingStatus(err.message || "Could not record the payment.", "error"); }
+  });
+  $("creditAdjustBtn")?.addEventListener("click", async () => {
+    const credits = $("creditAdjustN")?.value || "";
+    const reason = $("creditAdjustWhy")?.value || "";
+    if (!reason.trim()) { billingStatus("Say why the credits are adjusted.", "error"); return; }
+    const decidedBy = namedPersonConsent(await authForDecision(), `Adjust this client's credits by ${credits}?`, "adjusted the credits", "adjustments are made by a named person");
+    if (decidedBy == null) return;
+    try {
+      await api(`/api/clients/${encodeURIComponent(clientId)}/credits/adjust`, { method: "POST", body: JSON.stringify({ credits, reason, decidedBy }) });
+      billingStatus("Credits adjusted.");
+      await loadClientCredits(clientId);
+    } catch (err) { billingStatus(err.message || "Could not adjust the credits.", "error"); }
+  });
+}
+
 const INVOICE_STATUS_BADGE = { draft: "badge-warning", sent: "badge-info", paid: "badge-pass", void: "" };
 
 function renderBillingInvoices(invoices) {
@@ -13471,6 +13775,8 @@ async function loadClientBilling(clientId) {
     // The QuickBooks status first: the invoice rows offer "Send to QuickBooks" only when connected.
     await loadQuickBooksStatus();
     await loadServicePrices();
+    await loadCreditPackages();
+    await loadClientCredits(clientId);
     await loadOverdueInvoices();
     const data = await api(`/api/clients/${encodeURIComponent(clientId)}/invoices`);
     if (state.editingClientId === clientId) renderBillingInvoices(data.invoices || []);

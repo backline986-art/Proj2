@@ -4467,6 +4467,109 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
       `);
     },
   },
+  {
+    // v106 (prepaid account credits; accountCredits.ts), after #661's v105. Nothing here depends on the
+    // number. 1 credit = $1 off KEELIX'S OWN service fees, never an agency or utility fee.
+    version: 106,
+    name: "account_credits",
+    up: (db) => {
+      // (a) credit_packages: the org's package list (price + bonus credits), DATA a named admin sets.
+      // (b) credit_purchases: one row per package bought (pending until a payment is confirmed: a signed
+      //     Stripe event, or a named person recording a payment received by invoice / wire / check).
+      //     provider_ref (the Checkout Session id) is UNIQUE when set, so a retried event cannot credit twice.
+      // (c) credit_ledger: APPEND-ONLY grants and reversals (grant, bonus, refund, dispute, dispute_won,
+      //     adjust). Spends are NOT stored here: like the onboarding credit they are derived from the
+      //     paid gate rows (submission_payments.account_credit_applied_usd) and the credit lines on live
+      //     invoices, so a void or an un-paid row moves the balance with no hook and nothing spends twice.
+      //     idempotency_key is UNIQUE: every writer names the one event it records.
+      // (d) stripe_events: every Stripe event id handled once.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS credit_packages (
+          org_id TEXT NOT NULL,
+          package_key TEXT NOT NULL,
+          name TEXT NOT NULL,
+          price_usd REAL NOT NULL,
+          bonus_credits REAL NOT NULL DEFAULT 0,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          active INTEGER NOT NULL DEFAULT 1,
+          set_by TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (org_id, package_key)
+        );
+        CREATE TABLE IF NOT EXISTS credit_purchases (
+          id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          client_id TEXT NOT NULL,
+          package_key TEXT NOT NULL,
+          package_name TEXT NOT NULL DEFAULT '',
+          price_usd REAL NOT NULL,
+          base_credits REAL NOT NULL,
+          bonus_credits REAL NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'pending',
+          provider TEXT NOT NULL,
+          provider_ref TEXT NOT NULL DEFAULT '',
+          payment_intent TEXT NOT NULL DEFAULT '',
+          reference TEXT NOT NULL DEFAULT '',
+          requested_by TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          paid_at TEXT,
+          bonus_expires_at TEXT,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY (client_id) REFERENCES clients(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_credit_purchases_client ON credit_purchases(client_id, created_at);
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_credit_purchases_provider_ref
+          ON credit_purchases(provider, provider_ref) WHERE provider_ref <> '';
+        CREATE TABLE IF NOT EXISTS credit_ledger (
+          id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          client_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          lot TEXT NOT NULL,
+          credits REAL NOT NULL,
+          purchase_id TEXT NOT NULL DEFAULT '',
+          expires_at TEXT,
+          idempotency_key TEXT NOT NULL UNIQUE,
+          actor TEXT NOT NULL DEFAULT '',
+          note TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (client_id) REFERENCES clients(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_credit_ledger_client ON credit_ledger(client_id, created_at);
+        CREATE TABLE IF NOT EXISTS stripe_events (
+          event_id TEXT PRIMARY KEY,
+          type TEXT NOT NULL,
+          outcome TEXT NOT NULL DEFAULT '',
+          received_at TEXT NOT NULL
+        );
+      `);
+      addColumnIfMissing(db, "submission_payments", "account_credit_applied_usd", "REAL NOT NULL DEFAULT 0");
+    },
+  },
+  {
+    // v107 (process review 2026-12-01, "do not re-stage" holds; was v96, then v104, before main took
+    // v96-v106). Helm renumbers at merge if the queue changes — nothing here depends on the number.
+    version: 107,
+    name: "track_holds",
+    up: (db) => {
+      // A PERSON'S "DO NOT STAGE THIS TRACK AGAIN" (trackHold.ts): one row per project + track, set and
+      // cleared only by a named person from the project page (both audited). While a row exists every
+      // staging door refuses the track through the one predicate (submittalTracks.trackStagingRefusal),
+      // matched by track family (combo/permit, building/structural). Clearing deletes the row; the audit
+      // trail keeps who set and cleared it. Child row of a project: it reaches an org through it.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS track_holds (
+          project_id TEXT NOT NULL,
+          track TEXT NOT NULL,
+          reason TEXT NOT NULL,
+          set_by TEXT NOT NULL,
+          set_at TEXT NOT NULL,
+          PRIMARY KEY (project_id, track),
+          FOREIGN KEY (project_id) REFERENCES projects(id)
+        );
+      `);
+    },
+  },
 ];
 
 /** v47 was edited in place while #218 was open (Helm's review at 0116f98a): a DB that ran an earlier

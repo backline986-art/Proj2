@@ -44,7 +44,7 @@ const NAMES = [
   "selectProject", "loadProjectResource", "loadLiveReadiness", "loadStaleReadings", "loadProjectTimeline",
   "loadProjectTimelineSynced", "loadProcessMap", "loadSubmitGate", "loadPortalQuestions", "loadBillFieldReadings",
   "loadPaymentQuotes", "loadFeeSheet", "loadSubmittalTracks", "loadTrackLookups", "loadProjectMilestones",
-  "loadStageResults", "loadCorrectionNotice", "loadNextStep", "loadProjectDocuments",
+  "loadStageResults", "loadCorrectionNotice", "loadNextStep", "loadProjectDocuments", "loadClientComms",
 ];
 const code = NAMES.map(lift).join("\n\n");
 

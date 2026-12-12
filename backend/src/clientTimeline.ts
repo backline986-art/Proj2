@@ -29,7 +29,7 @@ import type {
 import { addAuditLog } from "./audit";
 import { agencyStatedReviewTime, agencyTurnaround } from "./agencyEstimate";
 import { usualReviewDays } from "./clientFilingUpdate";
-import { clientUpdatesSilenced, notifyClientOfStatusChange } from "./clientNotifier";
+import { clientUpdatesUnrecorded, notifyClientOfStatusChange } from "./clientNotifier";
 import { isClientMilestoneEvent, READY_FOR_ISSUE_TEXT } from "./clientUpdates";
 import { HttpError } from "./httpError";
 import { text } from "./json";
@@ -384,7 +384,9 @@ function announceMilestone(db: AppDb, projectId: string, milestone: ProjectMiles
   try {
     if (!isClientMilestoneEvent(milestone)) return null;
     const project = getProjectDetail(db, projectId).project;
-    if (clientUpdatesSilenced(db, project)) return null;
+    // No client or archived: nothing recorded. Client email OFF still records the note and a held
+    // email (notifyClientOfStatusChange) and claims the once-only marker.
+    if (clientUpdatesUnrecorded(db, project)) return null;
     const already = db.query<{ details?: string }>(
       "SELECT details FROM audit_logs WHERE project_id = ? AND action = ?", [projectId, MILESTONE_ANNOUNCED_ACTION],
     ).some((row) => {
