@@ -86,7 +86,7 @@ import type { InfoPageCandidateCapture, InfoPageIncident, InfoPageNextInformatio
 import { hostOfUrl, sameCredentialScope } from "../siteOf";
 import { attachmentTypeFor, isDocumentTypeList, isPlanSetDocType } from "./attachmentTypes";
 import {
-  contactFieldKind, contactKeyFor, contactKeyForRole, contactKeyRole, contactRoleOfStep, contactSectionRole, isContactOpener, planContactSections,
+  contactFieldKind, contactKeyFor, contactKeyForRole, contactKeyRole, contactRoleOfStep, contactSectionRole, isCityStateZipLabel, isContactOpener, planContactSections,
   type ContactFieldKind, type ContactRole, type ContactTrack,
 } from "../../../shared/src/contactRoles";
 import { portalSaysNotServed, readNotServed, type NotServedBasis } from "../../../shared/src/portalNotServed";
@@ -13924,8 +13924,10 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             if (NOT_LISTED_CHECKBOX.test(ownText)) throw new Error(`refusing to check "not listed" escape hatch (${ownText.slice(0, 60)})`);
             await loc.check({ timeout: 5000 });
           }
-        } else if (AutoLearnAdapter.MASKED_LABEL.test(field.label || "")) {
-          // Masked/segmented control: keystrokes, not a value assignment (see MASKED_LABEL).
+        } else if (AutoLearnAdapter.MASKED_LABEL.test(field.label || "") && !isCityStateZipLabel(field.label)) {
+          // Masked/segmented control: keystrokes, not a value assignment (see MASKED_LABEL). ONE box
+          // for city, state and zip (#687) is free text, not a zip mask: the zip rule below cut
+          // "Fernhollow, OR 97000" to "97000".
           const isPhone = /\b(phone|telephone|fax)\b/i.test(field.label || "");
           // "partial" still means the control IS segmented — writing the whole number into
           // one box is exactly the state the portal rejects, so only fall through when no

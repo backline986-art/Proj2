@@ -46,7 +46,7 @@ import { isFormDataStep, labelWords, type FormDataStep } from "../../shared/src/
 // A cycle (portalDraft imports this module); safe because it is only called inside a function.
 import { disarmDraftCreatingSubmit, stepsEndOnHealedDraftSubmit } from "./portalDraft";
 import { firstEmail, looksLikeEmail } from "../../shared/src/emailAddress";
-import { contactKeyRole } from "../../shared/src/contactRoles";
+import { CONTRACTOR_BLOCK_KEYS, contactKeyRole } from "../../shared/src/contactRoles";
 import { mountAdjective, mountKindForProject } from "./codeReviewRules";
 import { DISCONNECT_DISTANCE_QUESTION, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence } from "../../shared/src/perJobQuestions";
 import { EXPORT_LIMITING_NO_EVIDENCE_KEY, exportLimitingFor } from "../../shared/src/exportLimiting";
@@ -2595,6 +2595,15 @@ export function resolveRecipeFieldValues(
   // an unbound literal is visible in a way a computed 0 is not.
   const feeBrackets = feeBracketQuantityFields(db, project);
   const merged: Record<string, string> = { ...snapshotFlat, ...equipment, ...existingSys, ...projectFields, ...overlay, ...licenceKeys, ...installerSplit, ...certifiedModels, ...feeBrackets };
+  // THE CONTRACTOR BLOCK'S KEYS ARE DEFINED FOR A JOB WITH A CLIENT, "" WHERE ITS RECORD LACKS THE
+  // VALUE (#687). The overlay drops empty values, so a client with no business address left
+  // installerStreet / installerCityStateZip UNDEFINED: the replay then typed a silent blank and the
+  // stage gate (recipeStageGaps), which names only keys the dictionary defines, never said why. A
+  // defined "" is an answer — blank — that the gate names as a client-record gap. Never overrides a
+  // value any layer above holds.
+  if (project.clientId) {
+    for (const key of CONTRACTOR_BLOCK_KEYS) if (!Object.prototype.hasOwnProperty.call(merged, key)) merged[key] = "";
+  }
   // A WHOLE-PHONE VALUE IS TYPED INTO A MASKED BOX VERBATIM. A number stored E.164
   // ("+15550100060") fed to a "(###) ###-####" mask keeps its first ten digits —
   // "(154) 140-4224" — and drops the last one: a valid-looking phone belonging to nobody,
