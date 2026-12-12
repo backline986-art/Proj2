@@ -25,7 +25,7 @@ import path from "node:path";
 import { portalProfilesDir, screenshotsDir } from "./statePaths";
 import fs from "node:fs";
 import type { AppDb } from "./db";
-import type { InfoPageIncident, LearnTargetRecordType, PortalRecipe, ProjectRecord, RecipeStep } from "../../shared/src/types";
+import type { InfoPageIncident, LearnTargetRecordType, PortalRecipe, ProjectRecord, RecipeStep, SubmittalTrackType } from "../../shared/src/types";
 import { FINAL_SUBMIT_GATE_SENTENCE, redactSecretValues } from "../../shared/src/portalSafety";
 import { ampsKeyInPowerBox, LEGACY_OUTPUT_AMPS_KEYS } from "../../shared/src/outputAmps";
 import { INFO_PAGE_PASS_EXPIRED, infoPageJobValues } from "../../shared/src/infoPagePass";
@@ -53,6 +53,7 @@ import { ensurePlanSetSplit } from "./docSplitter";
 import { addAuditLog } from "./audit";
 import { HttpError } from "./httpError";
 import { projectClassHoldReason } from "./projectClassHold";
+import { requiredTracks, trackPermitTypes, trackStagingRefusal, trackStagingRefusalDetails, type TrackStagingRefusal } from "./submittalTracks";
 import { expiredInfoPagePassFor, infoPageAutoPassPriorProgress, infoPageProofValuesFor, infoPageAutoPassHeldKeys, infoPagePriorProgress, switchInfoPageAutoPassOffInProcess, isCleanInfoPageHold, liveInfoPagePasses, recordInfoPageCandidate, recordInfoPageHeldVerified, recordInfoPageLearnClean, linkInfoPageNextInformationPage, recordInfoPageLearnStart, recordInfoPageNextInformation, recordInfoPagePassIncidents, recordInfoPagePassUses, reserveInfoPageAutoPass, reserveInfoPagePassUse } from "./infoPages";
 import { personVerifiedAuthorityHosts } from "./officialAuthorityHosts";
 import { infoPageAutoPassIdentityOf, isInfoPageAutoPassId } from "../../shared/src/infoPageAutoPass";
@@ -102,6 +103,29 @@ function learnTrackFor(discipline: string | undefined, permitType: "structural" 
 function learnIssuerTrack(input: { track?: string | null; discipline?: string; permitType?: "structural" | "electrical" }): string | null {
   if (input.track !== undefined) return input.track === null ? null : String(input.track).trim() || null;
   return learnTrackFor(input.discipline, input.permitType);
+}
+
+/** THE PROJECT TRACKS A LEARN COULD BE FILING: a utility learn the NEM track; an AHJ learn the permit
+ *  track it names when the project requires that one (by family), else every permit track it requires
+ *  — a learn that names none, or names one the project files another way, could be any of them. */
+export function learnTracksFor(required: readonly SubmittalTrackType[], input: { scope: string; track?: string | null; discipline?: string; permitType?: "structural" | "electrical" }): SubmittalTrackType[] {
+  if (input.scope === "utility" || input.scope === "nem") return ["nem"];
+  const permits = required.filter((t) => t !== "nem");
+  const named = learnIssuerTrack(input);
+  const own = named ? permits.find((t) => trackPermitTypes(t).includes(named)) : undefined;
+  if (own) return [own];
+  return permits.length ? permits : ["permit"];
+}
+
+/** The one predicate (trackStagingRefusal) for a learn on this project: the first held or filed track
+ *  it could be filing, or null. Exported so the learn route asks it before a job is enqueued. */
+export function learnTrackRefusal(db: AppDb, project: ProjectRecord, input: { scope: string; track?: string | null; discipline?: string; permitType?: "structural" | "electrical" }): TrackStagingRefusal | null {
+  const required = requiredTracks(project);
+  for (const t of learnTracksFor(required, input)) {
+    const r = trackStagingRefusal(db, project.id, t, required);
+    if (r) return r;
+  }
+  return null;
 }
 
 export interface AutoLearnResult {
@@ -1137,6 +1161,24 @@ export async function autoLearnPortal(
       `${learnClassHold} A held job is never used to learn a portal: its recording would replace the portal's residential recipe. `
       + "Learn the portal on a residential job, or confirm this job's class first if it really is residential.",
       { classHeld: true, reason: learnClassHold });
+  }
+  // A HELD OR FILED TRACK IS NEVER LEARNED ON EITHER (process review 2026-12-01). A learn fills a real
+  // application with THIS job's homeowner to the review screen — on a filed track that is a second
+  // application for the same home. The one predicate (trackStagingRefusal), for every track the learn
+  // could be filing: the one it names, else every permit track (an unknown never clears). Asked on the
+  // canonical record (a staging self-seed passes an overlay of the same project; its stage already
+  // asked the same predicate), before any recipe lookup, recording or browser.
+  {
+    const { getProjectDetail: loadDetail } = await import("./repository");
+    const learnRefusal = learnTrackRefusal(db, loadDetail(db, projectId).project, input);
+    if (learnRefusal) {
+      addAuditLog(db, projectId, "system", "auto-learn", learnRefusal.kind === "held" ? "portal.learn_refused_track_held" : "portal.learn_refused_track_filed", {
+        scope: input.scope, track: learnRefusal.track,
+      });
+      throw new HttpError(409,
+        `${learnRefusal.sentence} A learn fills a real application with this job's details, so it is never run on a held or filed track — learn the portal on another job.`,
+        trackStagingRefusalDetails(learnRefusal));
+    }
   }
   // getProjectDetail is the canonical mapper; import lazily to avoid a cycle. A caller may pass
   // a pre-overlaid project (staging self-seed); otherwise load the canonical record.
