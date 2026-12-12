@@ -647,7 +647,12 @@ const sweepInPage = (
       }
       return t.replace(/\s+/g, " ").trim();
     };
-    const captionOf = (el: HTMLElement): { labelText: string; containerText: string } => {
+    // (Helm review of e758e3ff) legendFree shapes a NAME only. Whether a control is REQUIRED reads the
+    // container's whole text, as main always has: a control's own hint is written exactly like the
+    // form's legend ("<div>* Required</div>"), so dropping it turned required controls optional. The
+    // cost is main's own over-read (an optional control beside a block legend in a one-control panel
+    // is named for a person) — the safe direction.
+    const captionOf = (el: HTMLElement): { labelText: string; containerText: string; rawContainerText: string } => {
       const id = el.getAttribute("id") || "";
       const forLbl = id ? document.querySelector(`label[for="${CSS.escape(id)}"]`) : null;
       const wrapLbl = el.closest("label");
@@ -667,7 +672,8 @@ const sweepInPage = (
       const container = el.closest('[class*="form-group"], [class*="field"], [class*="row"], li, tr, dd, p, div');
       const ownsOne = !!container && container.querySelectorAll("input, select, textarea").length === 1;
       const containerText = ownsOne ? legendFree(container as HTMLElement) : "";
-      return { labelText, containerText };
+      const rawContainerText = ownsOne ? ((container as HTMLElement).innerText || "").replace(/\s+/g, " ").trim() : "";
+      return { labelText, containerText, rawContainerText };
     };
     const nameOf = (el: HTMLElement): string => {
       const { labelText, containerText } = captionOf(el);
@@ -683,8 +689,8 @@ const sweepInPage = (
         || "(unlabelled control)";
     };
     for (const el of controls) {
-      const { labelText, containerText } = captionOf(el);
-      const asterisk = /\*/.test(labelText) || (containerText.length <= 160 && /\*/.test(containerText));
+      const { labelText, containerText, rawContainerText } = captionOf(el);
+      const asterisk = /\*/.test(labelText) || (rawContainerText.length <= 160 && /\*/.test(rawContainerText));
       // A FILE SLOT'S ASTERISK MAY SIT WITH ITS HEADING, wrappers above the input (requiredMarkNearInPage).
       const fileSlot = el.tagName === "INPUT" && (el.getAttribute("type") || "").toLowerCase() === "file";
 
@@ -807,8 +813,9 @@ const sweepInPage = (
       let cont: HTMLElement | null = members[0].parentElement;
       while (cont && cont !== document.body && !members.every((r) => cont!.contains(r))) cont = cont.parentElement;
       if (!cont || cont === document.body) continue;
-      // Without the page's legend (legendFree): its "*" is no question's asterisk.
-      const text = legendFree(cont);
+      // Requiredness reads the container's whole text, as main does (Helm review of e758e3ff): a
+      // group's own "* Required" hint is written like the form's legend. legendFree only names it.
+      const text = (cont.innerText || "").replace(/\s+/g, " ").trim();
       // Required by the markup too (#362): a member's own `required` / aria-required, or its
       // radiogroup's. A required "ready to submit?" group with no asterisk read as a clean page,
       // and the stamped draft Submit was clicked past it.
@@ -829,7 +836,7 @@ const sweepInPage = (
       // required too — requiredMarkNearInPage, the one reading the upload tagger shares.
       const markedInBlock = answerable && !!markedNear && markedNear(members[0]);
       if (!marked && !/\*/.test(text.slice(0, 200)) && !COMPLAINT.test(text) && !/\*/.test(caption) && !markedInBlock) continue;
-      push((caption || text).replace(/\s*\*\s*/g, " ").trim(), "radio-group");
+      push((caption || legendFree(cont) || text).replace(/\s*\*\s*/g, " ").trim(), "radio-group");
     }
 
     // ---- an unticked REQUIRED checkbox (#362, Helm review of 4081f12, SF5) ------------

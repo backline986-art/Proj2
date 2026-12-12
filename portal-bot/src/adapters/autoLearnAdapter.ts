@@ -2751,6 +2751,8 @@ export function markChoiceFaceInPage(el: Element, attr: string): boolean {
  *  reader (#534), so the two can never disagree about what is excluded. */
 const REQUIRED_SWEEP_SENSITIVE = /\b(password|passcode|account\s*(number|no|#)?|acct|meter\s*(number|no|#)?|ssn|social security|tax\s*id|ein|routing|card\s*number|cvv|security code)\b/i;
 const REQUIRED_SWEEP_ACK = /will not be submitted until|i understand\b|i acknowledge|i certify|i attest|accept (the )?terms|terms (and|&) conditions/i;
+/** The miss a required sweep that could not read the page counts as: "could not tell" is never "nothing is blank". */
+const REQUIRED_SWEEP_UNREADABLE = "(required-field check could not read this page)";
 
 /** #534 — where the exit reading puts an equipment value the portal did not keep. `misses` and
  *  `didNotHold` are learn()'s own fillVerifyMisses / missesDidNotHold (an unheld equipment value is a
@@ -15411,8 +15413,13 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     // slot this run attached to is held when the page lists the file it was handed (a file box reads
     // empty after a portal takes the upload — replay's uploadSlotsHeld reads it the same way).
     const shared = this.page && typeof this.page.evaluate === "function"
-      ? await sweepEmptyRequiredControls(this.page).catch(() => ({ empty: [], requiredSeen: [] }))
+      ? await sweepEmptyRequiredControls(this.page).catch(() => ({ empty: [], requiredSeen: [], unreadable: true as const }))
       : { empty: [], requiredSeen: [] };
+    // AN UNREADABLE SWEEP IS NOT A CLEAN ONE (Helm review of e758e3ff). This sweep no longer reads
+    // light-DOM radio groups itself, so a shared sweep that threw would name no radio group and say
+    // nothing. It is recorded and counted as a required miss, which keeps the run from being trusted.
+    const sharedUnreadable = "unreadable" in shared && shared.unreadable === true;
+    if (sharedUnreadable) this.debug?.event({ type: "required_sweep_unreadable", source: "shared_sweep" });
     const sharedBlanks = shared.empty.filter((e) => e.why === "radio-group" || e.file === true)
       .filter((e) => !REQUIRED_SWEEP_SENSITIVE.test(e.name) && !REQUIRED_SWEEP_ACK.test(e.name));
     const fileBlanks = sharedBlanks.filter((e) => e.file === true).map((e) => e.name);
@@ -15424,6 +15431,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       if (merged.some((m) => loose(m) === loose(e.name))) continue;
       merged.push(e.name);
     }
+    if (sharedUnreadable) merged.push(REQUIRED_SWEEP_UNREADABLE);
     this.lastSweepFileBlanks = new Set(fileBlanks.filter((n) => !heldFiles.has(n)));
     // #139: a search box the portal selected for on Enter comes back empty — answered, not blank,
     // while the page still shows its selection.

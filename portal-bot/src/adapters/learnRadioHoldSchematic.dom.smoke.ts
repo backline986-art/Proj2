@@ -340,11 +340,16 @@ for (const legend of FLAT_LEGENDS) {
   const tp = await taggedPlain();
   check(`MUST-EXCLUDE tagger: the mark route adds nothing to optional "Additional Documents" in a flat panel with legend "${shown}"`, t.length === 1 && tp.length === 1 && t[0].required === tp[0].required, `${JSON.stringify(t)} vs plain ${JSON.stringify(tp)}`);
   const s = await sweepEmptyRequiredControls(sp);
-  check(`MUST-EXCLUDE sweep: the same slot is not a required blank ("${shown}")`, s.empty.length === 0, JSON.stringify(s.empty));
+  // The sweep reads requiredness as main does (Helm review of e758e3ff): in a one-control panel the
+  // legend's "*" is main's over-read, so the slot is named for a person. The safe direction, and main's.
+  check(`MAIN-PARITY sweep: the same slot reads as main reads it - a required blank ("${shown}")`, s.empty.length === 1, JSON.stringify(s.empty));
   for (const own of [false, true]) {
     await sp.setContent(still(`<main><div class="panel">${legend}<div>Would you like a paper copy mailed?</div>${own ? '<div class="opts">' : ""}<input type="radio" name="paper" id="p1"><label for="p1">Yes</label><input type="radio" name="paper" id="p2"><label for="p2">No</label>${own ? "</div>" : ""}</div></main>`));
     const r = await sweepEmptyRequiredControls(sp);
-    check(`MUST-EXCLUDE sweep: an optional Yes/No question beside legend "${shown}"${own ? " (options in their own div)" : ""} is not a required blank`, r.empty.length === 0, JSON.stringify(r.empty));
+    // Main reads the group's own container: options in their own div do not hold the legend (optional);
+    // options loose in the panel share it (main's over-read: required, named by the question).
+    if (own) check(`MAIN-PARITY sweep: a Yes/No question beside legend "${shown}" (options in their own div) is not a required blank, as on main`, r.empty.length === 0, JSON.stringify(r.empty));
+    else check(`MAIN-PARITY sweep: a Yes/No question beside legend "${shown}" reads as main reads it - a required blank, named by its question`, r.empty.length === 1 && /paper copy/i.test(r.empty[0].name), JSON.stringify(r.empty));
   }
 }
 // MUST-PASS: the slot's OWN marker beside such a legend still counts: its own "*", or an inline
@@ -356,6 +361,30 @@ check("MUST-PASS tagger: an inline '* Required' badge beside the slot's heading 
 await sp.setContent(still(`<main><div class="panel">${FLAT_LEGENDS[0]}<div>Is the meter inside a locked area? <span class="text-danger">*</span></div><div class="opts"><input type="radio" name="lk" id="l1"><label for="l1">Yes</label><input type="radio" name="lk" id="l2"><label for="l2">No</label></div></div></main>`));
 const ownQ = await sweepEmptyRequiredControls(sp);
 check("MUST-PASS sweep: a question with its own '*' beside a '* Required' legend IS a required blank", ownQ.empty.some((e) => /locked area/i.test(e.name)), JSON.stringify(ownQ.empty));
+
+// (3d) Helm review of e758e3ff: a control's OWN block hint ("<div>* Required</div>") is written like the
+// form's legend. The sweep must still read each of these as main does: required. legendFree may shape a
+// name only. (A scratch run of main's sweep vs this one over 6,489 generated pages: 0 read optional here
+// and required on main.)
+{
+  const NINE: Record<string, string> = {
+    "hint after the label": `<div class="field"><label for="a">Owner name</label><div class="hint">* Required</div><input id="a"></div>`,
+    "hint before the label": `<div class="field"><div class="hint">* Required</div><label for="a">Owner name</label><input id="a"></div>`,
+    "form-group <p>* Required</p> over a select": `<div class="form-group"><label for="a">Owner name</label><p>* Required</p><select id="a"><option value=""></option><option>x</option></select></div>`,
+    "file input with <div>* Required</div> under its label": `<div class="field"><label for="a">Owner name</label><div>* Required</div><input type="file" id="a"></div>`,
+    "<div>Required *</div> beside a text input": `<div class="field"><label for="a">Owner name</label><div>Required *</div><input id="a"></div>`,
+    "table cell <td><input><div>* required</div></td>": `<table><tr><td><input id="a" aria-label="Owner name"><div>* required</div></td></tr></table>`,
+    "<div>* Mandatory</div> beside a text input": `<div class="field"><label for="a">Owner name</label><div>* Mandatory</div><input id="a"></div>`,
+    "Yes/No radios in a .field with <div>* Required</div>": `<div class="field"><div>Owner name?</div><div>* Required</div><input type="radio" name="q" id="y"><label for="y">Yes</label><input type="radio" name="q" id="n"><label for="n">No</label></div>`,
+    "fieldset legend + <p class=help>* Required</p> + radios": `<fieldset><legend>Owner name?</legend><p class="help">* Required</p><input type="radio" name="q" id="y"><label for="y">Yes</label><input type="radio" name="q" id="n"><label for="n">No</label></fieldset>`,
+  };
+  for (const [shape, html] of Object.entries(NINE)) {
+    await sp.setContent(still(`<main>${html}</main>`));
+    const r = await sweepEmptyRequiredControls(sp);
+    check(`MUST-PASS sweep (as main): ${shape} is a required blank`, r.empty.length === 1 && /owner name/i.test(r.empty[0].name), JSON.stringify(r.empty));
+    check(`MUST-PASS sweep: ${shape} is named without the hint`, r.empty.length === 1 && !/required|mandatory|\*/i.test(r.empty[0].name), JSON.stringify(r.empty));
+  }
+}
 
 // (3c) PR #395 re-check 2 (R2): ANY legend wording, read by position, not by a list. Legends are
 // GENERATED from templates (lead words x star form x tail; leading-star forms; held-out wordings the
@@ -488,6 +517,35 @@ check("MUST-EXCLUDE sweep: the <a> Browse slot with no marker is NOT reported", 
 got = await sweepNames(authSlot({ face: "a", hidden: true }));
 check("MUST-EXCLUDE sweep: the <a> Browse slot inside a display:none row is NOT reported", !got.some((n) => /Authorization/.test(n)), JSON.stringify(got));
 await ctx.close();
+
+// (G) Helm review of e758e3ff: the learner's own sweep leaves light-DOM radio groups to the shared
+// sweep, so a shared sweep that cannot read the page must not read as clean. The page here holds one
+// required, unanswered Yes/No group; the shared sweep's evaluate (the one called with source text)
+// is made to throw. The learner must still report a required miss and record why.
+console.log("\n[G] an unreadable shared sweep is never a clean page");
+{
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), "radio-hold-unreadable-"));
+  process.env.AUTOLEARN_RUN_DIR = runDir;
+  const adapter = new AutoLearnAdapter("radio-hold smoke (unreadable sweep)", planner, { policyProfile: "none", maxPages: 1, docsByType: DOCS, hasBattery: false });
+  const ectx = await browser.newContext();
+  const ep = await ectx.newPage();
+  await ep.setContent(still(`<main><fieldset><legend>Is there a back-up generator? *</legend><input type="radio" name="g" id="gy"><label for="gy">Yes</label><input type="radio" name="g" id="gn"><label for="gn">No</label></fieldset></main>`));
+  const realEval = ep.evaluate.bind(ep);
+  const broken = new Proxy(ep, { get(t, k, r) {
+    if (k === "evaluate") return (fn: unknown, arg?: unknown) => (typeof fn === "string" ? Promise.reject(new Error("page navigated")) : realEval(fn as never, arg as never));
+    const v = Reflect.get(t, k, r); return typeof v === "function" ? v.bind(t) : v;
+  } });
+  (adapter as unknown as { page: unknown }).page = broken;
+  const got = await (adapter as unknown as { collectUnfilledRequired(): Promise<string[]> }).collectUnfilledRequired();
+  check("MUST-PASS: a shared sweep that throws leaves a required miss (never 'nothing blank')", got.length > 0, JSON.stringify(got));
+  const dir = adapter.debug?.dir ?? "";
+  const ev = dir && fs.existsSync(path.join(dir, "events.jsonl")) ? fs.readFileSync(path.join(dir, "events.jsonl"), "utf8") : "";
+  check("…and records required_sweep_unreadable", /"type":"required_sweep_unreadable"/.test(ev), ev.slice(0, 400));
+  (adapter as unknown as { page: unknown }).page = ep;
+  const ok = await (adapter as unknown as { collectUnfilledRequired(): Promise<string[]> }).collectUnfilledRequired();
+  check("(control) the same page read normally names the generator question", ok.some((n) => /generator/i.test(n)) && !ok.some((n) => /could not read/i.test(n)), JSON.stringify(ok));
+  await ectx.close();
+}
 
 await browser.close();
 server.close();
