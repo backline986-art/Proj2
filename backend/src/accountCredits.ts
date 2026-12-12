@@ -214,13 +214,21 @@ function clientOrg(db: AppDb, clientId: string): string {
   return text(c.org_id);
 }
 
+function pendingHoldMinutes(): number {
+  const n = Number(process.env.CREDIT_CHECKOUT_MINUTES || 60);
+  return Number.isFinite(n) ? Math.min(1440, Math.max(30, Math.round(n))) : 60;
+}
+
 /** Dollars this client has bought or started buying in the last 24 hours (failed / cancelled left out). */
 function boughtLastDay(db: AppDb, clientId: string): number {
   const since = new Date(Date.now() - 24 * 3600_000).toISOString();
   return Number(db.get<Row>(
     `SELECT COALESCE(SUM(price_usd), 0) AS n FROM credit_purchases
-      WHERE client_id = ? AND created_at >= ? AND status IN ('pending', 'processing', 'paid')`,
-    [clientId, since],
+      WHERE client_id = ? AND created_at >= ?
+        AND (status IN ('processing', 'paid') OR (status = 'pending' AND created_at >= ?))`,
+    // A pending page counts only while it can still be paid (stripeCredits: CREDIT_CHECKOUT_MINUTES, max
+    // 24 h), so a client who opens a package and walks away is not held for a day.
+    [clientId, since, new Date(Date.now() - pendingHoldMinutes() * 60_000).toISOString()],
   )?.n ?? 0);
 }
 
@@ -526,7 +534,7 @@ export function creditBalance(db: AppDb, clientId: string | null | undefined, ex
 }
 
 export function creditSentence(b: CreditBalance): string {
-  if (b.owedCredits > 0) return `Account credits: ${b.owedCredits.toFixed(2)} credits owed back after a disputed payment. New filings wait until it is settled.`;
+  if (b.owedCredits > 0) return `Account credits: ${b.owedCredits.toFixed(2)} credits owed back (credits were used from a payment later refunded or disputed, or taken off by an adjustment). New filings wait until it is settled: see the client's Credits history.`;
   return `Account credits: ${b.availableCredits.toFixed(2)} available (${b.paidCredits.toFixed(2)} paid, ${b.bonusCredits.toFixed(2)} bonus).`;
 }
 

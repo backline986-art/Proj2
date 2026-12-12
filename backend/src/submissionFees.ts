@@ -126,7 +126,7 @@ interface ClientBilling {
   creditUsd: number;
   /** Prepaid account credits taken off the fee (accountCredits.ts), after the onboarding credit. */
   accountCreditUsd: number;
-  /** Credits owed back after a disputed purchase: holds the gate. */
+  /** Credits owed back (used credits a refund, dispute or adjustment took back): holds the gate. */
   owedCredits: number;
 }
 
@@ -1727,7 +1727,7 @@ export function assertSubmissionPaid(db: AppDb, project: ProjectRecord, trackInp
   // A DISPUTED CREDIT PURCHASE whose credits were already used leaves credits owed: new filings wait
   // until a person settles it (a new purchase pays it back first, or a named adjustment).
   if ((quote.accountCreditsOwed ?? 0) > 0) {
-    throw new HttpError(402, `Payment required before staging: this client owes ${Number(quote.accountCreditsOwed).toFixed(2)} credits after a disputed credit purchase. Settle it on the client's Credits first.`, {
+    throw new HttpError(402, `Payment required before staging: this client owes ${Number(quote.accountCreditsOwed).toFixed(2)} credits that were used and then taken back (a refund, a disputed payment or an adjustment; the client's Credits history says which). Settle it on the client's Credits first.`, {
       paymentRequired: true,
       quote,
     });
