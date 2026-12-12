@@ -436,10 +436,11 @@
               <div class="card-head">
                 <div class="what">
                   <h3>${u.state === "reading" ? "New job" : "Files you sent"}</h3>
-                  <div class="muted">Sent ${esc(when(u.receivedAt))}${u.state === "reading" ? " · it will show below as a project in about a minute" : " · Keelix will set the job up and it will show below"}</div>
+                  <div class="muted">Sent ${esc(when(u.receivedAt))}${u.state === "reading" ? " · it will show below as a project in about a minute" : u.notice ? "" : " · Keelix will set the job up and it will show below"}</div>
                 </div>
-                <span class="badge${u.state === "reading" ? " warn" : ""}">${esc(u.label)}</span>
+                <span class="badge${u.state === "reading" || u.notice ? " warn" : ""}">${esc(u.label)}</span>
               </div>
+              ${u.notice ? `<p class="needs-you" style="margin:8px 0 0">${esc(u.notice)}</p>` : ""}
               ${files ? `<ul class="done-list">${files}</ul>` : ""}
             </div>`;
         }).join("");

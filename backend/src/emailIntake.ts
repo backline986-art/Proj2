@@ -121,7 +121,7 @@ import { runQcForProject } from "./qc";
 import { billFieldConflictReadings, recordBillFieldReadings } from "./billFieldReadings";
 import { INTAKE_FIELD_LABELS, createIntakeRequest, missingIntakeFields } from "./intakeRequests";
 import { alertStaffOnUnsortedIntake } from "./staffAlerts";
-import { PORTAL_UPLOAD_KEY_PREFIX, PORTAL_UPLOAD_SENDER } from "./portalUploadRows";
+import { PLAN_SET_ASKED_AUDIT_ACTION, PORTAL_UPLOAD_KEY_PREFIX, PORTAL_UPLOAD_SENDER } from "./portalUploadRows";
 import { backendDataDir } from "./statePaths";
 import { nowIso } from "./time";
 
@@ -754,11 +754,35 @@ function safeName(name: string): string {
  *  page (the background read places it there). Neither ever leaves the server (mapRow). */
 interface StoredFile extends EmailIntakeFile { stored?: string; slot?: IntakeSlot }
 
-function mapRow(row: Row): EmailIntakeView {
+/** #736: the audit action "Ask the client for a new plan set" writes; the tracker reads it. */
+export const PLAN_SET_ASKED_ACTION = PLAN_SET_ASKED_AUDIT_ACTION;
+
+/** #736: WHAT IS IN THE PORTAL'S PLAN SET BOX WHEN IT IS NOT A PLAN SET. A photo; or a PDF with no plan
+ *  sheets (intakeTyping.planSetEvidence) whose text reads as a utility bill. A scanned PDF with no text
+ *  is not called anything here: the unreadable-address reason already says so. Read from what the
+ *  background read already has (no model, no second read). */
+const BILL_WORDS = /\b(?:kwh|billing period|amount due|account number|service period|meter read|total due|due date|statement date)\b/gi;
+export function planSetBoxMismatch(f: Pick<WorkingFile, "kind" | "pdfText" | "planEvidence" | "refused">, slot: string | undefined): "photo" | "bill" | null {
+  if (slot !== "plan_set" || f.refused) return null;
+  if (isImageKind(f.kind as never)) return "photo";
+  if (f.kind !== "pdf" || f.planEvidence?.isPlanSet) return null;
+  const hits = new Set((String(f.pdfText || "").match(BILL_WORDS) ?? []).map((m) => m.toLowerCase()));
+  return hits.size >= 2 ? "bill" : null;
+}
+
+/** When a person asked this portal upload's client for a new plan set, or null. */
+function planSetAskedAt(db: AppDb, rowId: string): string | null {
+  const r = db.get<Row>("SELECT created_at FROM audit_logs WHERE action = ? AND details LIKE ? ORDER BY created_at DESC LIMIT 1",
+    [PLAN_SET_ASKED_ACTION, `%"intakeId":"${rowId.replace(/[%"\\]/g, "")}"%`]);
+  return r ? text(r.created_at) : null;
+}
+
+function mapRow(row: Row, db?: AppDb): EmailIntakeView {
   let files: StoredFile[] = [];
   try { files = JSON.parse(text(row.files_json) || "[]"); } catch { files = []; }
   const reason = text(row.reason) as EmailIntakeReason | "";
   const rerunnable = text(row.status) === "unsorted" && hasRaw(text(row.id));
+  const portalUpload = text(row.message_key).startsWith(PORTAL_UPLOAD_KEY_PREFIX);
   return {
     id: text(row.id),
     status: text(row.status) as EmailIntakeStatus,
@@ -775,7 +799,24 @@ function mapRow(row: Row): EmailIntakeView {
     createdAt: text(row.created_at),
     canFile: rerunnable && FILEABLE_REASONS.has(reason),
     canRetry: rerunnable && reason === "failed",
+    ...(portalUpload ? { portalUpload: true, planSetAskedAt: db && text(row.status) === "unsorted" ? planSetAskedAt(db, text(row.id)) : null } : {}),
   };
+}
+
+/**
+ * #736: "ASK THE CLIENT FOR A NEW PLAN SET" — one click on an unsorted portal upload. Recorded (with
+ * the person's name) and shown on the client's own tracker at once, on the upload's "Just sent" card,
+ * in fixed words. Nothing is emailed from here. A message that came by email, or a row that is no
+ * longer unsorted, is refused; a row outside the caller's org is a 404 (rule 6).
+ */
+export function askClientForPlanSet(db: AppDb, intakeId: string, orgFilter: string | null, by: string): EmailIntakeView {
+  const row = rowInScope(db, intakeId, orgFilter);
+  if (!text(row.message_key).startsWith(PORTAL_UPLOAD_KEY_PREFIX)) throw new HttpError(409, "Only a job sent from the client's portal page can be asked about on their tracker.");
+  if (text(row.status) !== "unsorted") throw new HttpError(409, "Only an unsorted upload can be asked about.");
+  if (!planSetAskedAt(db, text(row.id))) {
+    addAuditLog(db, null, "human", by || "operator", PLAN_SET_ASKED_ACTION, { intakeId: text(row.id), reason: text(row.reason) });
+  }
+  return mapRow(db.get<Row>("SELECT * FROM email_intake_messages WHERE id = ?", [text(row.id)])!, db);
 }
 
 function insertRow(db: AppDb, row: {
@@ -1461,7 +1502,8 @@ export function settlePortalUpload(db: AppDb, rowId: string, placement: IntakeJo
   placement?.files.forEach((w, j) => {
     const at = index[j];
     if (at === undefined || !merged[at]) return;
-    merged[at] = { ...merged[at], ...(w.refused ? { refused: w.refused } : {}), ...(!w.refused && w.docType ? { docType: w.docType } : {}) };
+    const mismatch = planSetBoxMismatch(w, merged[at].slot);
+    merged[at] = { ...merged[at], ...(w.refused ? { refused: w.refused } : {}), ...(!w.refused && w.docType ? { docType: w.docType } : {}), ...(mismatch ? { boxMismatch: mismatch } : {}) };
   });
   for (const f of merged) {
     if (f.stored || f.refused) continue;
@@ -1514,8 +1556,8 @@ export function listEmailIntake(db: AppDb, orgFilter: string | null): { enabled:
   return {
     enabled: Boolean(addr),
     address: addr ? `${addr.local}+<client tag>@${addr.domain}` : "",
-    unsorted: db.query<Row>(`SELECT * FROM email_intake_messages WHERE status = 'unsorted'${where} ORDER BY created_at DESC LIMIT 100`, params).map(mapRow),
-    recent: db.query<Row>(`SELECT * FROM email_intake_messages WHERE status IN ('created', 'attached')${where} ORDER BY created_at DESC LIMIT 20`, params).map(mapRow),
+    unsorted: db.query<Row>(`SELECT * FROM email_intake_messages WHERE status = 'unsorted'${where} ORDER BY created_at DESC LIMIT 100`, params).map((r) => mapRow(r, db)),
+    recent: db.query<Row>(`SELECT * FROM email_intake_messages WHERE status IN ('created', 'attached')${where} ORDER BY created_at DESC LIMIT 20`, params).map((r) => mapRow(r)),
   };
 }
 

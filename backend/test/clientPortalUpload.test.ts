@@ -419,6 +419,61 @@ await run("CLIENT_PORTAL_UPLOADS=off closes the door (404) and the screen says s
   }
 });
 
+// ── #736: AN UPLOAD THAT COULD NOT BECOME A JOB TELLS THE CLIENT WHY, AND STAFF CAN ASK FOR A NEW PLAN SET ──
+const { askClientForPlanSet } = await import("../src/emailIntake");
+const told = createClient(db, { companyName: "Told Synthetic Solar", businessEmail: "office@told.example.test" });
+const toldToken = ensureClientPortalToken(db, told.id);
+const age = (intakeId: string, minutes: number) => db.run("UPDATE email_intake_messages SET created_at = ? WHERE id = ?", [new Date(Date.now() - minutes * 60_000).toISOString(), intakeId]);
+const toldUpload = () => clientPortalPayload(db, toldToken)!.uploads;
+const LEAKS = ["address_unreadable", "no_usable_attachments", "plan_set_names_another_client", "reason", "stored", "email-intake", "projectId"];
+
+await run("#736 unreadable plan set: quiet at first; after the set time the card says why and what to do, in fixed words", async () => {
+  const { row, intakeId } = await send(toldToken, [{ filename: "scan.pdf", content: PLAN_NO_ADDRESS, slot: "plan_set" }]);
+  assert.equal(row.reason, "address_unreadable");
+  assert.equal(toldUpload()[0].notice, undefined, "a person may still place it: no notice yet");
+  age(intakeId, 45);
+  const u = toldUpload().find((x) => x.files.some((f) => f.name === "scan.pdf"))!;
+  assert.match(String(u.notice), /could not read an address on the plan set/);
+  assert.equal(u.label, "We need a new plan set");
+  const json = JSON.stringify(toldUpload());
+  for (const leak of [...LEAKS, intakeId]) assert.ok(!json.includes(leak), `the tracker carries no ${leak}`);
+  // Placed or dismissed by a person: the card goes.
+  db.run("UPDATE email_intake_messages SET status = 'dismissed' WHERE id = ?", [intakeId]);
+  assert.equal(toldUpload().some((x) => x.files.some((f) => f.name === "scan.pdf")), false);
+});
+
+await run("#736 a utility bill in the Plan set box is flagged for staff and named on the client's card", async () => {
+  const BILL_IN_PLAN_BOX = await pdf(["Synthetic Power Co", "Statement date 11/02/2026", "Account number 0000-0000", "Billing period Oct 2026", "Usage 612 kWh", "Amount due $88.10"]);
+  const { row, intakeId } = await send(toldToken, [{ filename: "October.pdf", content: BILL_IN_PLAN_BOX, slot: "plan_set" }]);
+  assert.equal(row.status, "unsorted");
+  const staff = listEmailIntake(db, DEFAULT_ORG_ID).unsorted.find((r) => r.id === intakeId)!;
+  assert.equal(staff.files[0].boxMismatch, "bill");
+  assert.equal(staff.portalUpload, true);
+  age(intakeId, 45);
+  const u = toldUpload().find((x) => x.files.some((f) => f.name === "October.pdf"))!;
+  assert.match(String(u.notice), /reads as a utility bill, not a plan set/);
+  db.run("UPDATE email_intake_messages SET status = 'dismissed' WHERE id = ?", [intakeId]);
+});
+
+await run("#736 one click 'Ask the client for a new plan set': on the tracker at once, recorded once, portal uploads only, 404 outside the org", async () => {
+  const { intakeId } = await send(toldToken, [{ filename: "blurry.pdf", content: PLAN_NO_ADDRESS, slot: "plan_set" }]);
+  assert.equal(toldUpload().find((x) => x.files.some((f) => f.name === "blurry.pdf"))!.notice, undefined);
+  const view = askClientForPlanSet(db, intakeId, DEFAULT_ORG_ID, "pat@keelix.test");
+  assert.ok(view.planSetAskedAt, "staff see when it was asked");
+  askClientForPlanSet(db, intakeId, DEFAULT_ORG_ID, "pat@keelix.test");
+  const asks = db.query<{ details: string }>("SELECT details FROM audit_logs WHERE action = 'email_intake.plan_set_asked'").filter((r) => r.details.includes(intakeId));
+  assert.equal(asks.length, 1, "a second press records nothing more");
+  const u = toldUpload().find((x) => x.files.some((f) => f.name === "blurry.pdf"))!;
+  assert.match(String(u.notice), /^Keelix asks for a new plan set\. We could not read an address/);
+  await rejects(() => askClientForPlanSet(db, intakeId, ORG_B, "x"), 404, "another org's row");
+  // An emailed job is not on any tracker: refused.
+  db.run(`INSERT INTO email_intake_messages (id, message_key, org_id, client_id, status, reason, created_at) VALUES ('mail-736', 'mid:736@example.test', ?, ?, 'unsorted', 'address_unreadable', ?)`,
+    [DEFAULT_ORG_ID, told.id, new Date().toISOString()]);
+  await rejects(() => askClientForPlanSet(db, "mail-736", DEFAULT_ORG_ID, "x"), 409, "an emailed job");
+  db.run("UPDATE email_intake_messages SET status = 'dismissed' WHERE id = ?", [intakeId]);
+  await rejects(() => askClientForPlanSet(db, intakeId, DEFAULT_ORG_ID, "x"), 409, "no longer unsorted");
+});
+
 await run("nothing is left 'reading' and every portal read finished on the queue", async () => {
   const left = db.query<{ id: string }>("SELECT id FROM email_intake_messages WHERE status = 'reading'");
   for (const r of left) await settled(r.id);
