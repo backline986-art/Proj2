@@ -1148,6 +1148,13 @@ function migrate(db: AppDb): void {
 
   runVersionedMigrations(db);
   healStructuralLetterColumns(db);
+  // THE RECEIPT FOR A FEE WE FRONTED (owner 2026-12-12): what a person keyed off the card charge or the
+  // portal's receipt when they pressed Paid (trackPaid.ts). A boot-time column, not a numbered
+  // migration: open PRs hold v107/v108, and a later number landing first would make MAX(version) skip
+  // them. Added after the migrations so the table (v62) exists.
+  if (db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'track_fee_payments'")) {
+    addColumnIfMissing(db, "track_fee_payments", "receipt_ref", "TEXT NOT NULL DEFAULT ''");
+  }
 
   // WHO VERIFIED A SHARED FEE ROW IS A TENANT'S FACT (skeptic MF3, 2026-09-27). fee_schedules is
   // shared ON PURPOSE, and so is its "verified" grade — but verified_by is a person's name or
@@ -4760,8 +4767,12 @@ const CLIENT_LICENSING_COLUMNS: [string, string][] = [
   // "founding" = the founding prices and cap on the price list; anything else is the standard tier (#187).
   ["pricing_tier", "TEXT NOT NULL DEFAULT ''"],
   // The most we carry for this client in fees we paid on its behalf and have not been paid back for
-  // (feeFloat.ts). Null = the default (FEE_FLOAT_LIMIT_USD, else $2,500).
+  // (feeFloat.ts). Null = the default (FEE_FLOAT_LIMIT_USD, else $1,500).
   ["fee_limit_usd", "REAL"],
+  // Who pays this client's city and utility fees when the filing's portal login says nothing, or it
+  // files on Keelix's own account (owner 2026-12-12): 'keelix-fronts' | 'client-card' | '' (not set).
+  // submissionFees.feeResponsibilityNow reads it after the login's own agreement.
+  ["agency_fee_payer", "TEXT NOT NULL DEFAULT ''"],
 ];
 
 const CORRECTION_SLA_COLUMNS: [string, string][] = [

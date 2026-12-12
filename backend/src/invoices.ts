@@ -37,7 +37,7 @@
 // ---------------------------------------------------------------------------
 import type { AppDb } from "./db";
 import type { ClientRecord, ProjectRecord, SubmissionPaymentRecord } from "../../shared/src/types";
-import { getSubmissionPayment, defaultServiceFeeUsd } from "./submissionFees";
+import { getSubmissionPayment, defaultServiceFeeUsd, billingTrack } from "./submissionFees";
 import { feeForProject } from "./feeSchedules";
 import { officialSourceOfFeeLine } from "./feeOfficial";
 import { PRINTED_FORM_BASIS_PREFIX } from "./printedFormFees";
@@ -227,6 +227,29 @@ function reconcile(amountUsd: number, composition: InvoiceComposition[]): string
     + ` mistyped figure — worth a look before this goes out. The amount invoiced is what the portal charged.`;
 }
 
+/** THE RECEIPTS BEHIND A FEE WE FRONTED (owner 2026-12-12): each Paid a person pressed on this billing
+ *  track with the receipt they keyed in (trackPaid.ts). Reads only; [] on a database without the column. */
+export function frontedFeeReceipts(db: AppDb, projectId: string, track: "permit" | "nem"): Array<{ amountUsd: number; receiptRef: string; paidAt: string; paidBy: string }> {
+  try {
+    return db.query<Record<string, unknown>>(
+      "SELECT track, amount_usd, receipt_ref, paid_at, paid_by FROM track_fee_payments WHERE project_id = ? ORDER BY paid_at, rowid",
+      [projectId],
+    ).filter((r) => billingTrack(text(r.track)) === track)
+      .map((r) => ({ amountUsd: round2(Number(r.amount_usd) || 0), receiptRef: text(r.receipt_ref), paidAt: text(r.paid_at), paidBy: text(r.paid_by) }));
+  } catch {
+    return [];
+  }
+}
+
+/** One sentence for the line: the receipts that add up to it, or that none is on file. */
+function receiptSentence(receipts: ReturnType<typeof frontedFeeReceipts>, billedUsd: number): string {
+  const withRef = receipts.filter((r) => r.receiptRef);
+  if (!withRef.length) return "No receipt is on file for this fee yet: press Paid on the track with the card charge or the portal's receipt number.";
+  const sum = round2(withRef.reduce((t, r) => t + r.amountUsd, 0));
+  const list = withRef.map((r) => `$${r.amountUsd.toFixed(2)} on ${r.paidAt.slice(0, 10)}, receipt ${r.receiptRef}${r.paidBy ? ` (${r.paidBy})` : ""}`).join("; ");
+  return `Paid by us: ${list}.` + (Math.abs(sum - billedUsd) > 0.005 ? ` The receipts add up to $${sum.toFixed(2)}, not the $${billedUsd.toFixed(2)} billed: check before sending.` : "");
+}
+
 /** THE PRIMITIVE. One payment row in, at most two invoice lines out, plus whatever it could
  *  not charge and why. The monthly statement will call exactly this, once per row. */
 export function invoiceLinesForPayment(
@@ -344,15 +367,18 @@ export function invoiceLinesForPayment(
       amountSeenUsd: billable,
     });
   } else if (actual != null) {
+    const receipts = frontedFeeReceipts(db, project.id, track);
+    const refs = receipts.map((r) => r.receiptRef).filter(Boolean);
+    const reconciled = reconcile(actual, published);
     lines.push({
       track,
       kind: "reimbursement",
       basis: "recorded",
       provisional: false,
-      description: `${TRACK_LABEL[track]} — advanced by us, re-billed at cost`,
+      description: `${TRACK_LABEL[track]} — advanced by us, re-billed at cost${refs.length ? ` (receipt ${refs.join(", ")})` : ""}`,
       amountUsd: round2(actual),
       composition: published,
-      reconciliation: reconcile(actual, published),
+      reconciliation: [receiptSentence(receipts, round2(actual)), reconciled].filter(Boolean).join(" "),
       paymentReference: text(row.paymentReference),
       recordedAt: text(row.feeRecordedAt) || text(row.updatedAt),
       alreadyPaid: false,

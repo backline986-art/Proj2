@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { portalProfilesDir } from "./statePaths";
 import type { ClientPartnerContact, ClientPortalIdentity, ClientRecord, ClientStateLicense, LicenceAnswer, LicenceKind } from "../../shared/src/types";
+import { AGENCY_FEE_PAYERS, type AgencyFeePayer } from "../../shared/src/types";
 import { canonicalLicenceKind, kindForSlot, LICENCE_KIND_SET, LICENCE_KINDS, licenceKindWords } from "../../shared/src/licenceKinds";
 import type { AppDb } from "./db";
 import { DEFAULT_ORG_ID } from "./db";
@@ -86,6 +87,7 @@ function mapClient(row: Row, identities: ClientPortalIdentity[]): ClientRecord {
     serviceFeeNemUsd: row.service_fee_nem_usd == null || row.service_fee_nem_usd === "" ? null : Number(row.service_fee_nem_usd),
     pricingTier: s(row.pricing_tier) === "founding" ? "founding" : "",
     feeLimitUsd: row.fee_limit_usd == null || row.fee_limit_usd === "" ? null : Number(row.fee_limit_usd),
+    agencyFeePayer: normalizeAgencyFeePayer(row.agency_fee_payer),
     portalIdentities: identities,
     stateLicenses: parseStateLicenses(row.state_licenses_json),
     partnerContacts: parsePartnerContacts(row.partner_contacts_json),
@@ -518,7 +520,14 @@ const FIELD_COLUMNS: [keyof ClientRecord, string][] = [
   ["serviceFeeNemUsd", "service_fee_nem_usd"],
   ["pricingTier", "pricing_tier"],
   ["feeLimitUsd", "fee_limit_usd"],
+  ["agencyFeePayer", "agency_fee_payer"],
 ];
+
+/** Only the two named choices mean anything; anything else is "not set". */
+export function normalizeAgencyFeePayer(raw: unknown): AgencyFeePayer {
+  const v = s(raw).trim().toLowerCase();
+  return (AGENCY_FEE_PAYERS as readonly string[]).includes(v) ? (v as AgencyFeePayer) : "";
+}
 
 const MONEY_FIELDS = new Set<keyof ClientRecord>(["serviceFeeUsd", "serviceFeePermitUsd", "serviceFeeNemUsd", "feeLimitUsd"]);
 
@@ -527,6 +536,7 @@ function fieldValue(key: keyof ClientRecord, raw: unknown): string | number | nu
   if (key === "intakeTag") return normalizeIntakeTag(raw);
   // Only "founding" means anything (the founding prices and cap); anything else is the standard tier.
   if (key === "pricingTier") return s(raw).trim().toLowerCase() === "founding" ? "founding" : "";
+  if (key === "agencyFeePayer") return normalizeAgencyFeePayer(raw);
   return MONEY_FIELDS.has(key) ? moneyOrNull(raw) : s(raw);
 }
 

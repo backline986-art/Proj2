@@ -157,6 +157,28 @@ function approvalLines(db: AppDb, project: ProjectRecord): { lines: string[]; pe
   return { lines, permitCount };
 }
 
+/** THE AGENCY FEES WE PAID FOR THE CLIENT, with their receipts (owner 2026-12-12: "make the receipt part
+ *  of their closeout packet"). One line per Paid that carries a receipt, i.e. a fee we fronted; a fee
+ *  the client paid at the portal has no receipt here and is not listed. */
+export function agencyFeeReceiptLines(db: AppDb, projectId: string): string[] {
+  let rows: Row[] = [];
+  try {
+    rows = db.query<Row>(
+      `SELECT track, amount_usd, record_number, receipt_ref, paid_at FROM track_fee_payments
+        WHERE project_id = ? AND TRIM(COALESCE(receipt_ref, '')) <> '' ORDER BY paid_at, rowid`,
+      [projectId],
+    );
+  } catch {
+    return [];
+  }
+  return rows.map((r) => {
+    const what = text(r.track) === "nem" ? "Interconnection fee" : "Permit fee";
+    const amount = `$${(Number(r.amount_usd) || 0).toFixed(2)}`;
+    const ref = text(r.record_number);
+    return `${what}${ref ? ` (${ref})` : ""}: ${amount} paid by us on ${text(r.paid_at).slice(0, 10)}, receipt ${text(r.receipt_ref)}. Billed to you at cost.`;
+  });
+}
+
 /** The client portal note: the same three lines every client update carries (clientUpdates.ts). */
 function handoffClientUpdate(project: ProjectRecord, permitCount: number): ClientUpdate {
   const ahj = project.ahj || "the jurisdiction";
@@ -184,6 +206,8 @@ export function installerHandoffEmail(input: {
   attachmentLabels: string[];
   update: ClientUpdate;
   secrets: string[];
+  /** agencyFeeReceiptLines: the fees we fronted on this job, with receipts. Omitted or [] = no section. */
+  agencyFees?: string[];
 }): { subject: string; body: string; html: string; rawSubject: string; rawBody: string } {
   const { project, update } = input;
   const hasIssuedPermit = input.attachmentLabels.includes("Issued permit");
@@ -214,6 +238,7 @@ export function installerHandoffEmail(input: {
           ? "Conditions of approval are printed on the issued permit — read them before work starts."
           : `Conditions of approval are printed on the issued permit — download it from ${project.ahj || "the jurisdiction"}'s record and read them before work starts.`],
       },
+      ...(input.agencyFees?.length ? [{ heading: "Agency fees we paid for you", items: input.agencyFees }] : []),
       { heading: "Installer handoff checklist", items: installerHandoffChecklist(project), ordered: true },
     ],
     nextStep: update.action,
@@ -310,6 +335,7 @@ export async function sendInstallerHandoff(
       attachmentLabels: attachments.map((a) => a.label),
       update,
       secrets,
+      agencyFees: agencyFeeReceiptLines(db, project.id),
     });
 
     // The client portal hears it once per handoff — a re-send is the same event.

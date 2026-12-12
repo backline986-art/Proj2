@@ -1401,7 +1401,16 @@
                 <option value="founding">Founding client: founding prices and cap</option>
               </select>
             </label>
-            <label>Limit on fees we pay for them ($)<input id="c_feeLimitUsd" type="number" min="0" step="0.01" placeholder="blank = default ($2,500)" title="The most we carry in portal and permit fees we paid for this client and have not been paid back for. Over it, a filing whose fee we would pay waits until they pay or the login is switched to their own card." /></label>
+            <label>Limit on fees we pay for them ($)<input id="c_feeLimitUsd" type="number" min="0" step="0.01" placeholder="blank = default ($1,500)" title="The most we carry in city and utility fees we paid for this client and have not been paid back for, counting the next filing's fee. Over it, a filing whose fee we would pay waits, before its run starts, until they pay, the limit is raised, or the client is switched to their own card." /></label>
+          </div>
+          <div class="form-row">
+            <label>Who pays city and utility fees
+              <select id="c_agencyFeePayer" title="Used when the filing's portal login does not say who pays, or the filing runs on our own account. A portal login that names who pays wins.">
+                <option value="">Not set: each portal login decides</option>
+                <option value="keelix-fronts">We pay on our card and bill them back at cost</option>
+                <option value="client-card">Their own card at the portal</option>
+              </select>
+            </label>
           </div>
           <label>Intake &amp; portal-login links
             <select id="c_requestLinksAutoSend">
@@ -1571,6 +1580,10 @@
                  paid, voided, or a named person lifts the hold. -->
             <h4 style="margin:10px 0 4px">Late invoices (all clients)</h4>
             <div id="overdueBlock"><p class="muted clients-creds-hint">Loading…</p></div>
+            <!-- PASS-THROUGH APART FROM REVENUE (owner 2026-12-12): city and utility fees we fronted and bill
+                 back at cost, beside our own fees, per client, this month. For the books; a read. -->
+            <h4 style="margin:10px 0 4px">Fees we fronted vs our own fees (this month)</h4>
+            <div id="passThroughBlock"><p class="muted clients-creds-hint">Loading…</p></div>
             <h4 style="margin:10px 0 4px">Prices</h4>
             <div id="servicePricesBlock"><p class="muted clients-creds-hint">Loading…</p></div>
             <!-- CREDIT PACKAGES (accountCredits.ts): what clients can buy, for the whole organisation. -->

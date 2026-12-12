@@ -20,7 +20,7 @@ import { parseMoney } from "./valuation";
 import { nowIso } from "./time";
 import { randomUUID } from "node:crypto";
 import { AWAITING_PAYMENT, usd } from "./feePause";
-import { billingTrack, recordActualPermitFee } from "./submissionFees";
+import { billingTrack, feeResponsibilityNow, recordActualPermitFee } from "./submissionFees";
 import { markTrackFirstStage, markTrackSubmitted, requiredTracks, secondStageHold, trackFeeDue, trackPermitTypes } from "./submittalTracks";
 import { paidConfirmationUrl, trackConfirmationView } from "./submissionConfirmation";
 
@@ -38,6 +38,9 @@ export interface TrackPaidRecord {
   recordNumber: string;
   paidBy: string;
   paidAt: string;
+  /** The receipt for a fee WE fronted (owner 2026-12-12): the card charge or the portal's receipt
+   *  number a person keyed in. Printed on the client's pass-through line. '' when the client paid. */
+  receiptRef: string;
   /** #665: the project-scoped route of the filing's masked confirmation screenshot (#569), when the
    *  track's newest submission kept one at the time of the Paid; '' otherwise. Never a file path. */
   confirmationUrl: string;
@@ -75,6 +78,7 @@ export function listTrackPaid(db: AppDb, projectId: string): TrackPaidRecord[] {
     recordNumber: s(r.record_number),
     paidBy: s(r.paid_by),
     paidAt: s(r.paid_at),
+    receiptRef: s(r.receipt_ref),
     confirmationUrl: paidConfirmationUrl(projectId, r.confirmation_shot_path),
   }));
 }
@@ -100,7 +104,7 @@ export function markTrackPaid(
   db: AppDb,
   project: ProjectRecord,
   type: SubmittalTrackType,
-  input: { recordNumber?: unknown; amountPaidUsd?: unknown; paidBy?: unknown },
+  input: { recordNumber?: unknown; amountPaidUsd?: unknown; paidBy?: unknown; receiptRef?: unknown },
 ): TrackPaidResult {
   const required = requiredTracks(project);
   if (!required.includes(type)) throw new HttpError(400, `This project does not require a "${type}" submittal track.`);
@@ -110,6 +114,14 @@ export function markTrackPaid(
   if (amount == null || !(amount > 0)) throw new HttpError(400, "Enter the amount paid on the portal (a positive dollar amount).");
   const amountUsd = round2(amount);
   const paidBy = s(input.paidBy).trim().slice(0, 120);
+  // A FEE WE FRONTED IS BILLED BACK AT EXACT COST, SO IT CARRIES ITS RECEIPT (owner 2026-12-12). When
+  // this track's fee is ours to pay ('keelix-pays': the login's agreement, else the client's choice),
+  // Paid needs the card charge or the portal's receipt number; it prints on the client's bill.
+  const receiptRef = s(input.receiptRef).trim().slice(0, 120);
+  const fronted = feeResponsibilityNow(db, project, billingTrack(type)) === "keelix-pays";
+  if (fronted && !receiptRef) {
+    throw new HttpError(400, "We paid this fee, so it is billed back to the client: enter the receipt (the card charge or the portal's receipt number).");
+  }
 
   const family = trackPermitTypes(type);
   const run = waitingRun(db, project.id, family);
@@ -144,15 +156,15 @@ export function markTrackPaid(
   // The Paid row and the actual fee land together.
   const paidAt = nowIso();
   const confirmationUrl = newestSubmissionConfirmationUrl(db, project.id, family);
-  const paid: TrackPaidRecord = { id: randomUUID(), track: type, kind, amountUsd, recordNumber, paidBy, paidAt, confirmationUrl };
+  const paid: TrackPaidRecord = { id: randomUUID(), track: type, kind, amountUsd, recordNumber, paidBy, paidAt, receiptRef, confirmationUrl };
   const bill = billingTrack(type);
   const tracksOfBill = required.filter((t) => billingTrack(t) === bill);
   let sum = 0;
   db.transaction(() => {
     db.run(
-      `INSERT INTO track_fee_payments (id, project_id, track, kind, amount_usd, record_number, run_id, confirmation_shot_path, paid_by, paid_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [paid.id, project.id, type, kind, amountUsd, recordNumber, run ? s(run.id) : "", confirmationUrl, paidBy, paidAt],
+      `INSERT INTO track_fee_payments (id, project_id, track, kind, amount_usd, record_number, run_id, confirmation_shot_path, paid_by, paid_at, receipt_ref)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [paid.id, project.id, type, kind, amountUsd, recordNumber, run ? s(run.id) : "", confirmationUrl, paidBy, paidAt, receiptRef],
     );
 
     // THE ACTUAL FEE: every Paid on the billing track (a filing fee then an issuance fee, or two
