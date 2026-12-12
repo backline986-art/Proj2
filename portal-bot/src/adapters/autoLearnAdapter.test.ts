@@ -150,7 +150,9 @@ function makeFakePage(spec: FakePageSpec, log: ActionLog) {
     reload: async () => undefined,
     // collectValidationErrors() runs its scrape via page.evaluate; return the page's configured
     // blockers so the validation guard can be exercised without a real DOM.
-    evaluate: async () => curPage().blockedValidationErrors ?? [],
+    // The shared required sweep is evaluated as source text: this fake page has no blank to report,
+    // and it reads as a page the sweep could read (an unreadable sweep is a required miss).
+    evaluate: async (fn?: unknown) => (typeof fn === "string" && fn.includes("requiredSeen") ? { empty: [], requiredSeen: [] } : curPage().blockedValidationErrors ?? []),
     frames: () => (spec.frameUrls ?? []).map((u) => ({ url: () => u })),
     getByRole: (role: string, o?: { name?: string }) => locatorFor(`role:${role}:${o?.name ?? ""}`),
     getByLabel: (label: string) => locatorFor(`label:${label}`),
@@ -678,7 +680,7 @@ async function testNewTabPopupAdopted() {
       waitForLoadState: async () => undefined, reload: async () => undefined,
       isClosed: () => false, bringToFront: async () => undefined,
       keyboard: { press: async () => undefined }, frames: () => [],
-      evaluate: async () => opts.fp, // clearOverlays ignores the return; pageFingerprint uses it
+      evaluate: async (fn?: unknown) => (typeof fn === "string" && fn.includes("requiredSeen") ? { empty: [], requiredSeen: [] } : opts.fp), // clearOverlays ignores the return; pageFingerprint uses it
       screenshot: async () => Buffer.from(""),
       getByRole: (role: string, o?: { name?: string }) => {
         const key = `role:${role}:${o?.name ?? ""}`;
@@ -770,7 +772,7 @@ async function testBlankTabAdopted() {
       waitForLoadState: async () => undefined, reload: async () => undefined,
       isClosed: () => false, bringToFront: async () => undefined,
       keyboard: { press: async () => undefined }, frames: () => [],
-      evaluate: async () => opts.fp, screenshot: async () => Buffer.from(""),
+      evaluate: async (fn?: unknown) => (typeof fn === "string" && fn.includes("requiredSeen") ? { empty: [], requiredSeen: [] } : opts.fp), screenshot: async () => Buffer.from(""),
       getByRole: (role: string, o?: { name?: string }) => fakeLoc(`role:${role}:${o?.name ?? ""}`),
       getByLabel: (l: string) => fakeLoc(`label:${l}`),
       getByPlaceholder: (pl: string) => fakeLoc(`placeholder:${pl}`),
@@ -799,7 +801,7 @@ async function testBlankTabAdopted() {
     waitForLoadState: async () => undefined, reload: async () => undefined,
     isClosed: () => false, bringToFront: async () => undefined,
     keyboard: { press: async () => undefined }, frames: () => [],
-    evaluate: async () => "dash-fp", screenshot: async () => Buffer.from(""),
+    evaluate: async (fn?: unknown) => (typeof fn === "string" && fn.includes("requiredSeen") ? { empty: [], requiredSeen: [] } : "dash-fp"), screenshot: async () => Buffer.from(""),
     getByRole: (role: string, o?: { name?: string }) => {
       const key = `role:${role}:${o?.name ?? ""}`;
       return fakeLoc(key, key === "role:link:Apply" ? () => { pages.push(formPage); } : undefined);

@@ -41,7 +41,7 @@ import { readApplicationLedgerInPage, type LedgerEntry } from "./submissionLedge
 import { LIST_LINK } from "../statusFinder";
 import { readSignatureRequestStep, stageSignatureRequestStep, type SignatureStepOutcome } from "./signatureRequestStep";
 import type { SignatureRequestApproval } from "../../../shared/src/signatureRequestGate";
-import { nameAttributeCss, nameAttributeOf } from "../../../shared/src/recipeSelector";
+import { idCss, nameAttributeCss, nameAttributeOf, usableCss } from "../../../shared/src/recipeSelector";
 import { companyKey, ROW_PICK_WORDS } from "../../../shared/src/rowPick";
 import { isHeldPageAdvance, withoutRefusedAdvancePasses } from "../../../shared/src/recipeSequence";
 import { readSignatureStatuses, type SignatureCheck } from "./signatureStatusRead";
@@ -75,7 +75,10 @@ export interface ContinueDraft {
   awaitingSignature?: boolean;
 }
 import { PORTAL_SAFETY_GLOBAL, PORTAL_SAFETY_IN_PAGE_SOURCE, isAutocompleteWidgetClass, isESignatureStep, isFinalSubmitControl, isFormDataStep, isLookupButtonLabel, isSubmitIntent as sharedIsSubmitIntent, isInterstitialForwardLabel as sharedIsInterstitialForwardLabel, isSignatureNameLabel, isSignatureRequestControl, isTypeSignatureToggleLabel, looksLikeReviewUrl, redactSecretValues, reviewSignals as sharedReviewSignals, splitSignerName } from "../../../shared/src/portalSafety";
-import { BATTERY_DECLARATION_QUESTION, batteryAttestationAnswer, batteryControlKind, batteryDeclarationAnswer, isPlaceholderBatteryModel } from "../../../shared/src/batteryControls";
+import { BATTERY_DECLARATION_QUESTION, bareAnswerPolarity, batteryAttestationAnswer, batteryControlKind, batteryDeclarationAnswer, isPlaceholderBatteryModel, readsAsNoAnswer, readsAsYesAnswer } from "../../../shared/src/batteryControls";
+import { readsAsGeneratorPresenceQuestion } from "../../../shared/src/generatorStatus";
+import { SLD_SLOT_LABEL } from "../../../shared/src/sldSlotLabel";
+import { requiredMarkNearInPage, sweepEmptyRequiredControls } from "../requiredControlSweep";
 import { decomposeMakeModel, equipmentKeyFor, equipmentMakeModelFields, equipmentPartOf, readCombinedEquipmentKey } from "../../../shared/src/equipmentParts";
 import { installFilingBackstop, withAutomationInput, withBackstopWindow, withOwnWriteWindow, describeBackstopAbort, backstopSentLine, backstopFor, isStoppingAbort, drainOwnWrites, unsavedAtReviewWarning, portalOwnCallsBlockedAtReview, reviewBlockedCallsLine } from "../filingBackstop";
 // Types only (erased): the information-page door is reached duck-typed on the installed backstop.
@@ -880,7 +883,12 @@ export const UPLOAD_LABEL_PATTERNS: Array<{ re: RegExp; docType: string }> = [
   // "Electrical LINE Diagram Plans" (live City of Tigard, EnerGov Attachments, 2026-11-14) matched none
   // of these, fell through to the plan set, and the REQUIRED "Plan Set" slot was then refused as a
   // duplicate file name. Any "<qualifier> line / wiring / riser diagram" is the one-line.
-  { re: /one[-\s]?line|single[-\s]?line|\bsld\b|electrical\s*(diagram|schematic|one)|\b(electrical\s+)?(line|wiring|riser)\s+diagram|\b(three|3)[-\s]?line\b/i, docType: "sld" },
+  // A "System Schematic" / "Wiring Schematic" slot is the one-line too (live, a utility PowerClerk
+  // program's REQUIRED "System Schematic", 2026-11-30): it matched nothing, read optional, and was
+  // left empty while the job held a split one-line. Electrical wording only (PR #395 review): a
+  // "Schematic Site Plan" / "Mounting Schematic" keeps its own row. The SAME regex as the backend's
+  // requirementSlots sld row (shared sldSlotLabel), so the two tables cannot drift.
+  { re: SLD_SLOT_LABEL, docType: "sld" },
   { re: /site\s*plan|plot\s*plan/i, docType: "site_plan" },
   // The SEALED LETTER before the generic structural pattern. These are different
   // documents: "structural" is the roof-framing/attachment-detail sheet split out of
@@ -2499,7 +2507,7 @@ export function toExtractedField(raw: RawField): ExtractedField {
     selector.fallbacks = [
       { role: "link", name: raw.label, exact: true },
       { role: "button", name: raw.label, exact: true },
-      ...(raw.id ? [{ css: `#${raw.id}` }] : []),
+      ...(raw.id ? [{ css: idCss(raw.id) }] : []),
     ];
   } else if (raw.fieldType === "button") {
     // Use the element's actual ARIA role ("link" for <a> tags, "button" otherwise).
@@ -2521,9 +2529,9 @@ export function toExtractedField(raw: RawField): ExtractedField {
       // text; the #id fallback below still resolves it if the exact name happens to miss.
       selector.exact = true;
       // Always keep a css fallback so a role-name miss still resolves the element.
-      if (raw.id) selector.fallbacks = [{ css: `#${raw.id}` }];
+      if (raw.id) selector.fallbacks = [{ css: idCss(raw.id) }];
     } else if (raw.id) {
-      selector.css = `#${raw.id}`;
+      selector.css = idCss(raw.id);
     } else if (raw.name && !raw.nameShared) {
       // The name ATTRIBUTE, not the accessible name a `role` beside `name` would claim (#229) —
       // and only when no other control carries it: a shared one is nobody's address (nameShared).
@@ -2548,11 +2556,12 @@ export function toExtractedField(raw: RawField): ExtractedField {
       // control also carries is nobody's (nameShared), so those take their #id.
       selector.css = nameAttributeCss(raw.name);
     } else if (raw.id) {
-      selector.css = `#${raw.id}`;
+      selector.css = idCss(raw.id);
     }
-    // Always keep a css #id fallback when we have one and didn't already use it.
-    if (raw.id && selector.css !== `#${raw.id}`) {
-      selector.fallbacks = [{ css: `#${raw.id}` }];
+    // Always keep a css #id fallback when we have one and didn't already use it — written so the
+    // browser can parse it (idCss: an id that starts with a digit is not a `#id` selector).
+    if (raw.id && selector.css !== idCss(raw.id)) {
+      selector.fallbacks = [{ css: idCss(raw.id) }];
     }
   }
   // Absolute last resort so the selector is always usable.
@@ -2564,7 +2573,7 @@ export function toExtractedField(raw: RawField): ExtractedField {
   // Such a control keeps no address at all (`{}`): the learner's locator() bails on it at once, as
   // it did on main's bare `{ name }`, and nothing guessed is recorded.
   if (!selector.label && !selector.role && !selector.name && !selector.placeholder && !selector.css) {
-    if (raw.id) selector.css = `#${raw.id}`;
+    if (raw.id) selector.css = idCss(raw.id);
     else if (raw.label && !isLikelyOnlyName(raw)) selector.text = raw.label;
   }
   // A data-test* attribute is the most stable hook for a custom widget — use it as the primary
@@ -2705,6 +2714,9 @@ interface AppliedFill {
   required: boolean;
   /** Radio-group identity of the filled field (see ExtractedField.group). */
   group?: string;
+  /** For a choice labelled only by its answer word ("Yes" / "No"): the question its group asks
+   *  (choiceQuestionOf). A miss on it is named by the question (appliedMissName), never a bare "No". */
+  question?: string;
   /** Set when this fill TYPED the project's own secret, read by name (accountNumber /
    *  meterNumber): the read-back then checks the box is non-empty and re-types it by the same
    *  name. The value itself is never held here. */
@@ -2713,12 +2725,77 @@ interface AppliedFill {
   typeahead?: { mode: "site" | "address" | "exact" | "company"; site: TypeaheadSite; picked: string };
 }
 
+/** THE QUESTION A BARE-ANSWER CHOICE ANSWERS. A radio / checkbox labelled only "Yes" / "No" is asked
+ *  through its group's question: the fieldset legend / radiogroup name (groupPrompt), else the first
+ *  of its other question texts that is not itself an answer word. "" for any other control. */
+export function choiceQuestionOf(field: Pick<ExtractedField, "fieldType" | "label" | "groupPrompt" | "questions">): string {
+  if (field.fieldType !== "radio" && field.fieldType !== "checkbox") return "";
+  if (!bareAnswerPolarity(field.label)) return "";
+  return [field.groupPrompt, ...(field.questions ?? [])]
+    .map((q) => String(q ?? "").replace(/\s+/g, " ").replace(/[\s*]+$/, "").trim())
+    .find((q) => q && !bareAnswerPolarity(q)) ?? "";
+}
+
+/** WHAT A FILL THAT DID NOT HOLD IS CALLED in fills_did_not_hold and the required misses: its label,
+ *  or — for a bare "Yes" / "No" choice — its question with the answer that did not hold. On a page
+ *  where every question has a "No", a bare "No" names nothing a person can find. */
+export function appliedMissName(a: Pick<AppliedFill, "label" | "question">): string {
+  return a.question ? `${a.question} (answer "${a.label}" did not hold)` : a.label;
+}
+
+/**
+ * IS THIS CHOICE SELECTED, AS THE PAGE SHOWS IT? Runs IN THE PAGE on a radio / checkbox the walk
+ * ticked. A native input answers by its own `checked`; a styled widget whose real input is hidden
+ * (or that is no input at all) answers by aria-checked on the control, its <label for>, its
+ * wrapping label, or the [role=radio|checkbox|switch] container around it. Any of them saying
+ * "selected" is held. No nested functions (esbuild keepNames → __name in the page).
+ */
+export function choiceHeldInPage(el: Element): boolean {
+  if (el instanceof HTMLInputElement && /^(radio|checkbox)$/i.test(el.type) && el.checked) return true;
+  if (el.getAttribute("aria-checked") === "true") return true;
+  const id = el.getAttribute("id");
+  const root = el.getRootNode() as Document | ShadowRoot;
+  const forLbl = id && typeof CSS !== "undefined" && typeof (root as Document).querySelector === "function"
+    ? (root as Document).querySelector(`label[for="${CSS.escape(id)}"]`) : null;
+  if (forLbl && forLbl.getAttribute("aria-checked") === "true") return true;
+  const wrap = el.closest("label");
+  if (wrap && wrap.getAttribute("aria-checked") === "true") return true;
+  const box = el.closest('[role="radio"], [role="checkbox"], [role="switch"]');
+  if (box && box !== el && box.getAttribute("aria-checked") === "true") return true;
+  return false;
+}
+
+/** The attribute markChoiceFaceInPage puts on the face it found, for the walk to click it. */
+const CHOICE_FACE_ATTR = "data-al-choiceface";
+
+/**
+ * THE FACE A PERSON CLICKS FOR THIS CHOICE. Runs IN THE PAGE on a radio / checkbox. A styled widget
+ * hides its real input and listens on the label (or a role=radio container): ticking the input alone
+ * can read as checked for a moment and be put back by the widget's own model. The face is, in order,
+ * the input's <label for>, its wrapping label, its [role=radio|checkbox|switch] container. Marks it
+ * with `attr` (clearing any earlier mark) and returns true; false when there is none.
+ */
+export function markChoiceFaceInPage(el: Element, attr: string): boolean {
+  const old = document.querySelectorAll(`[${attr}]`);
+  for (let i = 0; i < old.length; i++) old[i].removeAttribute(attr);
+  const id = el.getAttribute("id");
+  const root = el.getRootNode() as Document | ShadowRoot;
+  const forLbl = id && typeof CSS !== "undefined" && typeof (root as Document).querySelector === "function"
+    ? (root as Document).querySelector(`label[for="${CSS.escape(id)}"]`) : null;
+  const face = forLbl || el.closest("label") || el.closest('[role="radio"], [role="checkbox"], [role="switch"]');
+  if (!face || face === el) return false;
+  face.setAttribute(attr, "1");
+  return true;
+}
+
 /** What the required-field sweep (collectUnfilledRequired) never counts as a blank: secret boxes the
  *  learn leaves blank by design (bound by name at replay) and the review-gate acknowledgment. One
  *  definition, handed into the sweep's page function as sources and read by the page-exit validation
  *  reader (#534), so the two can never disagree about what is excluded. */
 const REQUIRED_SWEEP_SENSITIVE = /\b(password|passcode|account\s*(number|no|#)?|acct|meter\s*(number|no|#)?|ssn|social security|tax\s*id|ein|routing|card\s*number|cvv|security code)\b/i;
 const REQUIRED_SWEEP_ACK = /will not be submitted until|i understand\b|i acknowledge|i certify|i attest|accept (the )?terms|terms (and|&) conditions/i;
+/** The miss a required sweep that could not read the page counts as: "could not tell" is never "nothing is blank". */
+const REQUIRED_SWEEP_UNREADABLE = "(required-field check could not read this page)";
 
 /** #534 — where the exit reading puts an equipment value the portal did not keep. `misses` and
  *  `didNotHold` are learn()'s own fillVerifyMisses / missesDidNotHold (an unheld equipment value is a
@@ -2774,7 +2851,9 @@ export function equipmentMakeCandidates(make: string): string[] {
   return [...new Set([raw, ...(EQUIPMENT_MAKE_ALIASES[compact] ?? [])])];
 }
 
-export function tagUploadControls(): UploadSlot[] {
+// `markedNear`: requiredMarkNearInPage when the learner hands it in (a string evaluate); `unknown` so
+// the plain `page.evaluate(tagUploadControls)` callers keep their argument-free form.
+export function tagUploadControls(markedNear?: unknown): UploadSlot[] {
   const slots: UploadSlot[] = [];
 
   // querySelectorAll that also walks OPEN shadow roots (web-component upload widgets).
@@ -2901,6 +2980,12 @@ export function tagUploadControls(): UploadSlot[] {
   const STATUS_WORD = /^(pending|required|optional|not\s+(yet\s+)?(submitted|received|uploaded|provided|attached)|missing|outstanding|incomplete|complete[d]?|received|accepted|rejected|submitted|awaiting(\s+\w+)?|in\s+review|n\/?a|status|none)$/i;
   const REQUIRED_STATUS = /^(pending|required|not\s+(yet\s+)?(submitted|received|uploaded|provided|attached)|missing|outstanding|incomplete|awaiting(\s+\w+)?)$/i;
   const NOT_A_NAME = /^(file\s*types?|accepted\s*(file\s*)?(types?|formats?)|max(imum)?\s*(file\s*)?size|\d+[.)]?|[\W_]*)$|^\(.*\)$/i;
+  // A LEGEND IS READ ON THE MARK ROUTE ONLY (PR #395 re-check 2). This status-word route is main's,
+  // unchanged: a filter here that drops a "Required" as legend wording also dropped a slot's OWN
+  // "Bid * Required" in a flat block holding several slots, so a slot main reads required read
+  // optional and the trust gate saw nothing missing. The legend reading lives on the one route this
+  // PR added (requiredMarkNearInPage), which can only ADD requiredness: never optional where main
+  // reads required.
   function requirementRow(el: Element): { heading: string; required: boolean } | null {
     const CONTROL = "input, select, textarea, button";
     const UPLOADS = 'input[type="file"], [data-al-upl]';
@@ -3010,6 +3095,11 @@ export function tagUploadControls(): UploadSlot[] {
     const lbl = container?.querySelector("label, .control-label, .field-label");
     // PowerClerk/Bootstrap mark required with a red asterisk in/after the label text.
     if (lbl && /\*/.test(lbl.textContent || "")) return true;
+    // …or with a red " * " span beside the slot's HEADING, several wrappers above the input (a
+    // PowerClerk attachment: "<label for=…>System Schematic</label><span> * </span>" over an input
+    // whose own nearest label is the empty Browse face). The learner hands in the sweep's one
+    // reading of a marker in the slot's own block (requiredControlSweep.requiredMarkNearInPage).
+    if (typeof markedNear === "function" && (markedNear as (n: Element) => boolean)(el)) return true;
     return false;
   }
 
@@ -3275,6 +3365,36 @@ export class AutoLearnAdapter extends BasePortalAdapter {
   // Tri-state on purpose: false means the project SAYS there is no battery (guard it),
   // undefined means nobody knows and the planner still decides.
   private hasBattery: boolean | undefined;
+  // A back-up generator on the premises, from the job (shared generatorStatus). undefined means the
+  // job does not say — and unlike the battery, a generator question is then a PERSON's, never the
+  // planner's: the learner answers it from the job or leaves it blank for the sweep to name.
+  private hasGenerator: boolean | undefined;
+  /** Uploads this run attached: the slot's names and the file name handed to the portal (D). */
+  private readonly uploadsHeld: Array<{ names: string[]; fileName: string }> = [];
+  /** The required FILE slots the last required sweep named — a re-plan has nothing to type there. */
+  private lastSweepFileBlanks = new Set<string>();
+
+  /** THE EMPTY REQUIRED FILE SLOTS THAT ARE HELD UPLOADS (D). A browser never restores a file input's
+   *  value, so after a portal takes an upload and re-renders, the slot can read empty beside the
+   *  portal's own listing of the file. Held only on positive evidence, as replay reads it: this run
+   *  attached a file to a slot of that name, AND the page shows that file's name now. */
+  private async uploadedSlotsListed(names: string[]): Promise<Set<string>> {
+    const held = new Set<string>();
+    if (!names.length || !this.uploadsHeld.length || !this.page || typeof this.page.evaluate !== "function") return held;
+    const norm = (t: string): string => String(t ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    const body = String(await this.page.evaluate(() => String(document.body?.innerText || "")).catch(() => "") ?? "").toLowerCase();
+    if (!body) return held;
+    for (const name of names) {
+      const nb = norm(name);
+      if (!nb) continue;
+      const up = [...this.uploadsHeld].reverse().find((u) => u.names.some((l) => {
+        const nl = norm(l);
+        return !!nl && (nl === nb || (nb.length > 6 && nl.includes(nb)) || (nl.length > 6 && nb.includes(nl)));
+      }));
+      if (up && up.fileName && body.includes(up.fileName.toLowerCase())) held.add(name);
+    }
+    return held;
+  }
   /** The permit discipline this run is filing ("electrical", "structural", …). Empty when
    *  the caller didn't say — the record-type guard then only checks label-vs-control. */
   private permitDiscipline = "";
@@ -3548,6 +3668,9 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       allowFinalSubmit?: boolean;
       /** Whether the PROJECT says a battery exists. false = guard against declaring one. */
       hasBattery?: boolean;
+      /** Whether the JOB says a back-up generator is on the premises (shared generatorStatus).
+       *  undefined = it does not say: a generator question is then left for a person, never guessed. */
+      hasGenerator?: boolean;
       /** CEC-certified manufacturer names per compact plan-set make (weekly
        *  cec_equipment sync) — appended AFTER the curated static alias table;
        *  empty map = byte-identical behavior. */
@@ -3665,6 +3788,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     this.runId = String(options.runId ?? "");
     this.allowFinalSubmit = options.allowFinalSubmit === true;
     this.hasBattery = options.hasBattery;
+    this.hasGenerator = options.hasGenerator;
     // #391 — the combined make + model keys, joined from the parts when the caller did not hand them
     // over (the backend's own values win: they are the resolver's).
     {
@@ -4868,10 +4992,18 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     //
     // So an empty result is re-checked after a settle. A page that genuinely has no uploads
     // pays one wait; a page whose controls are still arriving gets seen.
+    // The page runs the tagger WITH the sweep's one reading of a required marker in a slot's own block
+    // (requiredMarkNearInPage), handed in as source like the sweep's own: a slot whose asterisk sits
+    // beside its heading, not on the input, is required (C). A page that cannot run the string form (a
+    // test fake) falls back to the tagger alone, as before.
     const tagSlots = async (): Promise<UploadSlot[]> => {
       try {
-        const s = await this.page!.evaluate(tagUploadControls);
-        return Array.isArray(s) ? s : [];
+        const s = await this.page!.evaluate(
+          `globalThis.__name = globalThis.__name || function (fn) { return fn; };\n(${tagUploadControls.toString()})(${requiredMarkNearInPage.toString()})`,
+        ).catch(() => null);
+        if (Array.isArray(s)) return s as UploadSlot[];
+        const plain = await this.page!.evaluate(tagUploadControls);
+        return Array.isArray(plain) ? plain : [];
       } catch { return []; }
     };
     let slots: UploadSlot[] = await tagSlots();
@@ -5038,6 +5170,9 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           filled.push(slot.label);
           alreadyFilledLabels.push(slot.label);
         }
+        // What the required sweep may read as a HELD upload (a file box reads empty after a portal
+        // takes the file): the slot's names and the file name the portal was handed.
+        this.uploadsHeld.push({ names: [slot.heading, slot.label].filter((n): n is string => !!n), fileName: uploadPayload?.name ?? path.basename(resolved.file) });
         await this.fillUploadDescription(slot.key, resolved.docType, steps, alreadyFilledLabels).catch(() => null);
       } else if (rejected) {
         this.debug?.event({ type: "upload_rejected", label: (slot.label || "").slice(0, 80), docType: resolved.docType, message: rejected.slice(0, 160) });
@@ -10791,6 +10926,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             sensitive,
             required: !!field.required,
             group: field.group,
+            ...(choiceQuestionOf(field) ? { question: choiceQuestionOf(field) } : {}),
             secretBinding: this.typedSecretBinding(step),
             ...(this.typeaheadPickFacts.has(step) ? { typeahead: this.typeaheadPickFacts.get(step) } : {}),
           });
@@ -11348,13 +11484,15 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         // advances only after it; anything still blank is reported below, as before. Once per page
         // (by identity) and capped per run, so a blank no data can answer costs one planner call,
         // never a loop. Not on a page the bot signed (the signature boxes are the signature pass's).
-        if (unfilled.length && !signatureDone && requiredReplanned.size < REQUIRED_REPLAN_MAX) {
+        // A required FILE slot is the upload pass's (it holds no document for it, or the portal refused
+        // it): a planner re-plan has nothing to type there, so it is not asked about one.
+        if (unfilled.some((b) => !this.lastSweepFileBlanks.has(b)) && !signatureDone && requiredReplanned.size < REQUIRED_REPLAN_MAX) {
           const replanKey = scrapedIdentity ? `${scrapedIdentity.where}#${scrapedIdentity.controls}` : deadPageKey(url, fields.length);
           if (!requiredReplanned.has(replanKey)) {
             requiredReplanned.add(replanKey);
             const replanStepsFrom = steps.length;
             const replanAppliedFrom = appliedThisPage.length;
-            const filled = await this.replanRequiredBlanks({ blanks: unfilled, url, pageTitle, steps, alreadyFilledLabels, appliedThisPage });
+            const filled = await this.replanRequiredBlanks({ blanks: unfilled.filter((b) => !this.lastSweepFileBlanks.has(b)), url, pageTitle, steps, alreadyFilledLabels, appliedThisPage });
             this.debug?.event({ type: "required_blank_replan", page: pageCount, blanks: unfilled.slice(0, 8), filled });
             // The re-plan's own select of a value the list does not offer is not a step either.
             this.dropUnofferedSelectSteps(steps, replanStepsFrom, appliedThisPage, alreadyFilledLabels);
@@ -11372,6 +11510,10 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             }
           }
         }
+        // A question whose answer the read-back already named as not held ("<question> (answer "No"
+        // did not hold)") is one miss, not two: the sweep's bare name for the same group is dropped.
+        const looseName = (t: string): string => String(t ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+        unfilled = unfilled.filter((m) => !fillVerifyMisses.some((f) => /\(answer "[^"]*" did not hold\)$/.test(f) && looseName(f).startsWith(`${looseName(m)} answer `)));
         for (const m of unfilled) {
           if (!fillVerifyMisses.includes(m)) fillVerifyMisses.push(m);
           if (!missesNeverFilled.includes(m) && !missesDidNotHold.includes(m)) missesNeverFilled.push(m);
@@ -13993,6 +14135,55 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       }
     }
 
+    // DETERMINISTIC GUARD: A YES/NO QUESTION ABOUT WHAT IS ON THE PREMISES TAKES THE JOB'S ANSWER (B).
+    //
+    // Live (a utility PowerClerk program, 2026-11-30): "Is there a battery backup system? *" and "Is
+    // there a back-up generator? *" are each a Yes/No radio pair whose options are labelled just "Yes"
+    // and "No" — the question lives only in the group's caption. The planner answered both "No" as
+    // LITERALS, so the recipe would replay the learn job's answers onto every job, a job with a battery
+    // or a standby generator included. The option's own label says nothing, so the guard above (which
+    // reads the label) never saw a storage question. Asked here of the GROUP's question:
+    //   - battery (the one predicate, batteryControlKind → "declaration"): the option that agrees with
+    //     the job's hasBattery is ticked and BOUND to hasBattery; the other is never ticked. A job silent
+    //     about its battery stays the planner's call, as everywhere else (the standing ruling);
+    //   - back-up generator (shared readsAsGeneratorPresenceQuestion): the option that agrees with the job's
+    //     hasGenerator, bound to it. A job that does not say is NEVER answered — no option is ticked, so
+    //     the required-field sweep names the question for a person (an unknown is not a "No").
+    // A generator question asked as a Yes/No select takes the job's answer the same way.
+    {
+      const presence = this.presenceQuestionOf(field);
+      if (presence) {
+        const known = presence.key === "hasBattery" ? this.hasBattery : this.hasGenerator;
+        if (known === undefined) {
+          if (presence.key === "hasGenerator") {
+            this.debug?.event({ type: "presence_question_left_for_person", key: presence.key, question: presence.question.slice(0, 80) });
+            return null;
+          }
+        } else if (field.fieldType === "radio") {
+          const polarity = bareAnswerPolarity(field.label);
+          if ((polarity === "yes") !== known) {
+            this.debug?.event({ type: "presence_option_not_this_jobs", key: presence.key, option: String(field.label ?? "").slice(0, 20), question: presence.question.slice(0, 80) });
+            return null;
+          }
+          this.debug?.event({ type: "presence_question_answered", key: presence.key, answer: String(field.label ?? "").slice(0, 20), planner: /^(true|yes|on|1|checked)$/i.test(value.trim()) ? "agreed" : "corrected" });
+          value = "true";
+          fillReq.value = value;
+          fillReq.field = presence.key;
+        } else if (field.fieldType === "select") {
+          const opts = (field.options ?? []).map((o) => String(o ?? "").trim()).filter(Boolean);
+          const pick = opts.find((o) => (known ? readsAsYesAnswer(o) : readsAsNoAnswer(o)));
+          if (!pick) {
+            this.debug?.event({ type: "presence_question_left_for_person", key: presence.key, question: presence.question.slice(0, 80), why: "no option reads as the job's answer" });
+            return null;
+          }
+          this.debug?.event({ type: "presence_question_answered", key: presence.key, answer: pick.slice(0, 20), planner: value.trim() === pick ? "agreed" : "corrected" });
+          value = pick;
+          fillReq.value = value;
+          fillReq.field = presence.key;
+        }
+      }
+    }
+
     if (this.hasBattery !== undefined) {
       const label = field.label || "";
       const kind = batteryControlKind(label, { control: field.fieldType, options: field.options });
@@ -14159,6 +14350,12 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             }).catch(() => "");
             if (NOT_LISTED_CHECKBOX.test(ownText)) throw new Error(`refusing to check "not listed" escape hatch (${ownText.slice(0, 60)})`);
             await loc.check({ timeout: 5000 });
+            // HELD, NOT JUST CLICKED (A): read back after a settle; a styled choice whose widget put
+            // the input back is clicked once more by its face. Still not held, the step stays recorded
+            // (the answer is right; the portal did not keep it) and the page's read-back names it.
+            if (!(await this.holdChoice(loc, field.selector))) {
+              this.debug?.event({ type: "choice_did_not_hold", label: String(field.label ?? "").slice(0, 60) });
+            }
           }
         } else if (AutoLearnAdapter.MASKED_LABEL.test(field.label || "") && !isCityStateZipLabel(field.label)) {
           // Masked/segmented control: keystrokes, not a value assignment (see MASKED_LABEL). ONE box
@@ -15485,6 +15682,9 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           const txt = norm((el as HTMLSelectElement).selectedOptions?.[0]?.textContent);
           if (!v || /^(please\s+)?select\.{0,3}$/i.test(txt)) out.add(lbl);
         } else if (type === "radio") {
+          // A radio is named by its OPTION here ("No"); only a group inside an open shadow root is
+          // read this way — the light DOM's groups are the shared sweep's (below), named by question.
+          if (el.getRootNode() === document) continue;
           if (!hasAsterisk(el, true)) continue;
           const name = el.getAttribute("name") || lbl;
           if (seenRadioGroups.has(name)) continue;
@@ -15502,9 +15702,39 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       }
       return Array.from(out).slice(0, 20);
     }, { sensitive: REQUIRED_SWEEP_SENSITIVE.source, ack: REQUIRED_SWEEP_ACK.source }).catch(() => [] as string[]);
+    // REQUIRED RADIO GROUPS AND REQUIRED FILE SLOTS ARE BLANKS TOO (D) — read by THE sweep replay reads
+    // (requiredControlSweep.sweepEmptyRequiredControls: a group with nothing checked, named by its
+    // question; a required file box with no file), never a second copy of it. Live (a utility
+    // PowerClerk program, 2026-11-30): two required Yes/No questions unanswered and the required
+    // "System Schematic" slot empty, while this sweep — which read a radio's asterisk only from its
+    // fieldset legend and skipped every file box — reported "no required field left blank" and the
+    // recipe was trusted. The same exclusions apply (secret boxes, the review acknowledgment). A file
+    // slot this run attached to is held when the page lists the file it was handed (a file box reads
+    // empty after a portal takes the upload — replay's uploadSlotsHeld reads it the same way).
+    const shared = this.page && typeof this.page.evaluate === "function"
+      ? await sweepEmptyRequiredControls(this.page).catch(() => ({ empty: [], requiredSeen: [], unreadable: true as const }))
+      : { empty: [], requiredSeen: [] };
+    // AN UNREADABLE SWEEP IS NOT A CLEAN ONE (Helm review of e758e3ff). This sweep no longer reads
+    // light-DOM radio groups itself, so a shared sweep that threw would name no radio group and say
+    // nothing. It is recorded and counted as a required miss, which keeps the run from being trusted.
+    const sharedUnreadable = "unreadable" in shared && shared.unreadable === true;
+    if (sharedUnreadable) this.debug?.event({ type: "required_sweep_unreadable", source: "shared_sweep" });
+    const sharedBlanks = shared.empty.filter((e) => e.why === "radio-group" || e.file === true)
+      .filter((e) => !REQUIRED_SWEEP_SENSITIVE.test(e.name) && !REQUIRED_SWEEP_ACK.test(e.name));
+    const fileBlanks = sharedBlanks.filter((e) => e.file === true).map((e) => e.name);
+    const heldFiles = await this.uploadedSlotsListed(fileBlanks);
+    const merged = Array.isArray(labels) ? [...labels] : [];
+    const loose = (t: string): string => String(t ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    for (const e of sharedBlanks) {
+      if (heldFiles.has(e.name)) continue;
+      if (merged.some((m) => loose(m) === loose(e.name))) continue;
+      merged.push(e.name);
+    }
+    if (sharedUnreadable) merged.push(REQUIRED_SWEEP_UNREADABLE);
+    this.lastSweepFileBlanks = new Set(fileBlanks.filter((n) => !heldFiles.has(n)));
     // #139: a search box the portal selected for on Enter comes back empty — answered, not blank,
     // while the page still shows its selection.
-    const all = await this.withoutEnterSelections(Array.isArray(labels) ? labels : []);
+    const all = await this.withoutEnterSelections(merged);
     // A BATTERY SPEC ON A NO-BATTERY JOB IS BLANK BY DESIGN, like a sensitive field: the fill
     // guard refuses to invent it, so counting it as a required miss would block the trust gate on
     // every no-battery job forever, over boxes a portal only enforces once storage is declared.
@@ -15758,13 +15988,13 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     let { stepsFrom, appliedFrom } = ctx;
     const answered = new Set<string>();
     for (const late of ctx.applied.slice(appliedFrom)) {
-      if (late.sensitive || !ctx.didNotHold.includes(late.label) || !(await holds(late))) continue;
-      answered.add(late.label);
+      if (late.sensitive || !ctx.didNotHold.includes(appliedMissName(late)) || !(await holds(late))) continue;
+      answered.add(appliedMissName(late));
       const key = JSON.stringify(late.selector);
       let superseded = false;
       for (let a = appliedFrom - 1; a >= 0; a--) {
         const early = ctx.applied[a];
-        if (JSON.stringify(early.selector) !== key || !ctx.didNotHold.includes(early.label)) continue;
+        if (JSON.stringify(early.selector) !== key || !ctx.didNotHold.includes(appliedMissName(early))) continue;
         ctx.applied.splice(a, 1);
         appliedFrom--;
         superseded = true;
@@ -15783,7 +16013,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       if (stillBlank.includes(norm(label))) continue;
       let allHeld = true;
       for (const a of ctx.applied) {
-        if (a.label !== label || !a.required || (a.sensitive && !a.secretBinding)) continue;
+        if (appliedMissName(a) !== label || !a.required || (a.sensitive && !a.secretBinding)) continue;
         if (!(await holds(a))) { allHeld = false; break; }
       }
       if (!allHeld) continue;
@@ -15870,16 +16100,96 @@ export class AutoLearnAdapter extends BasePortalAdapter {
           if (await selectWithFallback(this.page!, loc, a.expected)) this.unofferedSelects.delete(a.selector);
           else await this.noteSelectNotOffered(loc, a.label, a.expected, a.sensitive);
         } else if (a.fieldType === "checkbox" || a.fieldType === "radio") {
-          if (/^(true|yes|on|1)$/i.test(a.expected) && typeof loc.check === "function") await loc.check({ timeout: 5000 });
+          // Ticked again, then held the way a person makes it hold: its face clicked, blurred, saved.
+          if (/^(true|yes|on|1)$/i.test(a.expected) && typeof loc.check === "function") {
+            await loc.check({ timeout: 5000 }).catch(() => null);
+            await this.holdChoice(loc, a.selector);
+          }
         } else if (typeof loc.fill === "function") {
           await loc.fill(a.expected, { timeout: 5000 });
           if (typeof loc.blur === "function") await loc.blur().catch(() => {});
         }
       } catch { /* re-apply is best-effort */ }
 
-      if (!(await this.fieldHoldsValue(loc, a)) && a.required) misses.push(a.label);
+      // AN ANSWER THE WALK CHOSE IS AN ANSWER THAT MUST HOLD, MARKED REQUIRED OR NOT. A ticked radio
+      // or box that reads unticked after its re-apply is named as not held: the portal's asterisk
+      // often sits where the extractor does not read it (a Yes/No question's red * beside its
+      // caption, outside the fieldset), and a "not required" choice that silently did not hold left
+      // two required questions blank on a live learn that reported itself complete.
+      const choiceMeantOn = (a.fieldType === "checkbox" || a.fieldType === "radio") && /^(true|yes|on|1)$/i.test(a.expected);
+      if (!(await this.fieldHoldsValue(loc, a)) && (a.required || choiceMeantOn)) misses.push(appliedMissName(a));
     }
     return misses;
+  }
+
+  /** A YES/NO QUESTION ABOUT WHAT IS ON THE PREMISES (B), and the job field that answers it — or null.
+   *  A radio is asked through its GROUP's question (its own label is the bare "Yes" / "No"): the
+   *  fieldset legend / radiogroup name (groupPrompt), else the first of its other question texts that
+   *  is not itself an answer word. A select is asked through its own label, and only for a generator
+   *  (the battery select keeps its own declaration guard below). */
+  private presenceQuestionOf(field: ExtractedField): { key: "hasBattery" | "hasGenerator"; question: string } | null {
+    if (field.fieldType === "radio") {
+      const question = choiceQuestionOf(field);
+      if (!question) return null;
+      // A GENERATOR ANSWER IS NEVER RECORDED UNBOUND (PR #395 re-check, Q1). The one shared reading
+      // (readsAsGeneratorPresenceQuestion) is asked of the group's question, and of the text REPLAY
+      // will read as well - the step's recorded section - so a caption the group prompt missed cannot
+      // record a literal the replay's generator rule then recognises only as a person's question. The
+      // section is read only when the group's own question names no generator: a question about
+      // "the generator" under a "Back-up Generator" heading is that question, not the presence one.
+      if (readsAsGeneratorPresenceQuestion(question)) return { key: "hasGenerator", question };
+      const section = String(field.fingerprint?.section ?? "").replace(/\s+/g, " ").trim();
+      if (section && !/\bgenerators?\b/i.test(question) && readsAsGeneratorPresenceQuestion(section)) return { key: "hasGenerator", question: section };
+      if (batteryControlKind(question, { control: "radio", options: ["Yes", "No"] }) === "declaration") return { key: "hasBattery", question };
+      return null;
+    }
+    if (field.fieldType === "select") {
+      const question = String(field.label ?? "").replace(/\s+/g, " ").replace(/[\s*]+$/, "").trim();
+      if (question && readsAsGeneratorPresenceQuestion(question)) return { key: "hasGenerator", question };
+    }
+    return null;
+  }
+
+  /** IS THIS CHOICE HELD? — choiceHeldInPage on the control (its own checked state, or aria-checked
+   *  on its label / container). A fake or unreadable control reads as held (never block on it). */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async choiceHeld(loc: any): Promise<boolean> {
+    if (!loc) return true;
+    if (typeof loc.evaluate === "function") {
+      const read = await loc.evaluate(choiceHeldInPage).catch(() => null);
+      if (typeof read === "boolean") return read;
+    }
+    if (typeof loc.isChecked === "function") return Boolean(await loc.isChecked().catch(() => true));
+    return true;
+  }
+
+  /** A TICKED CHOICE IS HELD BEFORE THE WALK MOVES ON (A). After the tick: a short settle, then the
+   *  read-back. Not held → its face (label for / wrapping label / role container: markChoiceFaceInPage)
+   *  is clicked once more, the control blurred and the portal's save waited out, and it is read again.
+   *  Returns whether it holds; the caller names a choice that does not (fills_did_not_hold). */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async holdChoice(loc: any, selector?: RecipeSelector): Promise<boolean> {
+    if (!loc || !this.page) return true;
+    await sleep(250);
+    if (await this.choiceHeld(loc)) return true;
+    const marked = typeof loc.evaluate === "function"
+      ? await loc.evaluate(markChoiceFaceInPage, CHOICE_FACE_ATTR).catch(() => false)
+      : false;
+    if (marked) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const face: any = await this.locator({ css: `[${CHOICE_FACE_ATTR}="1"]`, ...(selector?.frame ? { frame: selector.frame } : {}) });
+      if (face) {
+        const clicked = await face.click({ timeout: 4000 }).then(() => true).catch(() => false);
+        if (!clicked) await face.evaluate((n: Element) => (n as HTMLElement).click()).catch(() => null);
+        await face.evaluate((n: Element, attr: string) => n.removeAttribute(attr), CHOICE_FACE_ATTR).catch(() => null);
+      }
+    }
+    if (typeof loc.blur === "function") await loc.blur().catch(() => null);
+    await this.waitForAutosaveIndicator(3000);
+    await sleep(250);
+    const held = await this.choiceHeld(loc);
+    this.debug?.event({ type: held ? "choice_held_by_face" : "choice_not_held", ...(selector?.label ? { label: String(selector.label).slice(0, 60) } : {}) });
+    return held;
   }
 
   // True when the control still holds a value consistent with what we filled. For text/select
@@ -15889,8 +16199,11 @@ export class AutoLearnAdapter extends BasePortalAdapter {
   private async fieldHoldsValue(loc: any, a: AppliedFill): Promise<boolean> {
     try {
       if (a.fieldType === "checkbox" || a.fieldType === "radio") {
-        if (typeof loc.isChecked !== "function") return true;
         const want = /^(true|yes|on|1)$/i.test(a.expected);
+        // A choice meant ON is read as the page shows it (choiceHeldInPage: the input's checked state
+        // or its label / container's aria-checked) — the one reading holdChoice uses.
+        if (want && typeof loc.evaluate === "function") return await this.choiceHeld(loc);
+        if (typeof loc.isChecked !== "function") return true;
         const isChecked = await loc.isChecked().catch(() => false);
         return Boolean(isChecked) === want;
       }
@@ -16900,7 +17213,8 @@ export class AutoLearnAdapter extends BasePortalAdapter {
     else if (sel.placeholder) loc = scope.getByPlaceholder(sel.placeholder, { exact: sel.exact });
     else if (sel.testId) loc = scope.getByTestId(sel.testId);
     else if (sel.text) loc = scope.getByText(sel.text, { exact: sel.exact });
-    else if (sel.css) loc = scope.locator(sel.css);
+    // usableCss: a recorded `#<id>` whose id starts with a digit is read as `[id="…"]`, never thrown on.
+    else if (sel.css) loc = scope.locator(usableCss(sel.css));
     // A bare `name` is the name attribute: the same reading replay makes (#229, shared/src/recipeSelector).
     else if (nameAttributeOf(sel)) loc = scope.locator(nameAttributeCss(nameAttributeOf(sel)));
     else if (sel.role) loc = scope.getByRole(sel.role);
