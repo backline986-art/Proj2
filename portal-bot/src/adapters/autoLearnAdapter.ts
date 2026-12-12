@@ -1709,11 +1709,40 @@ export interface RawField {
   /** #188: the element's own stamp (data-al-fx) and its identity at harvest. See ExtractedField.fx. */
   fx?: string;
   fxText?: string;
+  /** #717: the label came from a <label id="lbl_<id>"> the page never tied to the control (no for=,
+   *  no aria-labelledby). getByLabel cannot find the control by it, so the selector keeps the
+   *  control's own address (name / #id) and the label only names it. */
+  labelByIdConvention?: boolean;
 }
 
 // Serializable extractor — derives a label and selector hints for each interactive
 // element. Defined as a string-compatible function so it runs inside the page.
 export function extractFieldsInPage(els: Element[]): RawField[] {
+  // A LABEL TIED TO ITS CONTROL BY ITS OWN ID, NOT BY for= (#717). Form generators that render
+  // the label and the control separately name the label after the control:
+  //     <label id="lbl_d_1650402443788" class="control-label"><span>Contractor Business Name</span>
+  //       <i class="tip" aria-label="…"></i> <span class="zzl-req">(required)</span></label>
+  //     <input type="text" id="d_1650402443788" name="d_1650402443788" required>
+  // with no for= and no aria-labelledby. Every box on such a page reached the planner, fieldsSeen
+  // and the recipe as its raw id ("d_1653969620299"), so nothing keyed on a label (the contractor
+  // block, contact roles, plan questions) had words to match. Only a <label> carrying no for= of its
+  // own, found in the control's own root under one of the common id conventions, counts.
+  function conventionLabelOf(el: Element): Element | null {
+    const id = el.getAttribute("id");
+    if (!id) return null;
+    const root = el.getRootNode() as Document | ShadowRoot;
+    for (const lid of [`lbl_${id}`, `lbl${id}`, `lbl-${id}`, `label_${id}`, `label-${id}`, `${id}_lbl`, `${id}_label`, `${id}-label`]) {
+      const cand = (typeof root.getElementById === "function" ? root.getElementById(lid) : null) || document.getElementById(lid);
+      if (cand && cand.tagName === "LABEL" && !cand.hasAttribute("for")) return cand;
+    }
+    return null;
+  }
+  // The words of such a label: its text without the generator's "(required)" marker (the
+  // control's `required` reading takes that, see requiredByAsterisk), whitespace collapsed.
+  function conventionLabelText(lbl: Element | null): string {
+    if (!lbl) return "";
+    return String(lbl.textContent || "").replace(/\(\s*required\s*\)/gi, " ").replace(/\s+/g, " ").trim();
+  }
   function labelFor(el: Element): string {
     const id = el.getAttribute("id");
     if (id) {
@@ -1724,6 +1753,9 @@ export function extractFieldsInPage(els: Element[]): RawField[] {
       const root = el.getRootNode() as Document | ShadowRoot;
       const lbl = root.querySelector(`label[for="${CSS.escape(id)}"]`);
       if (lbl && lbl.textContent) return lbl.textContent.trim();
+      // #717: else a <label id="lbl_<id>"> (conventionLabelOf, above).
+      const named = conventionLabelText(conventionLabelOf(el));
+      if (named) return named;
     }
     // Wrapping <label>
     const parentLabel = el.closest("label");
@@ -1895,7 +1927,7 @@ export function extractFieldsInPage(els: Element[]): RawField[] {
     // ready to submit, click Submit below") is not its question.
     if (!choice) {
       const id = el.getAttribute("id");
-      const ownLbl = (id && document.querySelector(`label[for="${CSS.escape(id)}"]`)) || el.closest("label");
+      const ownLbl = (id && document.querySelector(`label[for="${CSS.escape(id)}"]`)) || el.closest("label") || conventionLabelOf(el);
       if ((ownLbl && clean(ownLbl.textContent)) || clean(el.getAttribute("aria-label")) || byIds(el.getAttribute("aria-labelledby"))) return out;
     }
     // The smallest container holding only this control's answers (a choice control: its group).
@@ -2219,6 +2251,8 @@ export function extractFieldsInPage(els: Element[]): RawField[] {
     // Qty from a PV-array Qty) — prefer the test hint in that case; otherwise keep the real label.
     const genericLabel = /^(please\s+)?select\.{0,3}$|^select$|^qty$|^\s*$/i.test(rawLabel);
     const label = widgetLabel || ((genericLabel && testHint) ? testHint : (rawLabel || testHint || ""));
+    const conventionText = conventionLabelText(conventionLabelOf(el));
+    const labelByIdConvention = !!conventionText && label === conventionText;
     const name = el.getAttribute("name") || undefined;
     // A NAME ATTRIBUTE SEVERAL CONTROLS CARRY IS NOT ONE CONTROL'S ADDRESS (#229 review). Two
     // contact blocks that both name their box "firstName", or icon buttons sharing name="cmd",
@@ -2349,6 +2383,11 @@ export function extractFieldsInPage(els: Element[]): RawField[] {
       const forLbl = ownId ? document.querySelector(`label[for="${CSS.escape(ownId)}"]`) : null;
       const wrapLbl = el.closest("label");
       requiredByAsterisk = labelHasAsterisk(forLbl?.textContent) || labelHasAsterisk(wrapLbl?.textContent);
+      // #717: a label tied by id convention marks required with an asterisk or a "(required)" word.
+      if (!forLbl && !requiredByAsterisk) {
+        const named = String(conventionLabelOf(el)?.textContent || "");
+        requiredByAsterisk = labelHasAsterisk(named) || /\(\s*required\s*\)/i.test(named);
+      }
     }
     const required = (el as HTMLInputElement).required || el.getAttribute("aria-required") === "true" || requiredByAsterisk || undefined;
     // THE GROUP'S OWN QUESTION (#362), in order: the fieldset legend; the radiogroup/group's
@@ -2404,6 +2443,7 @@ export function extractFieldsInPage(els: Element[]): RawField[] {
 
     out.push({
       fx, fxText,
+      labelByIdConvention: labelByIdConvention || undefined,
       label, fieldType, options, role, name, placeholder, id, text, href,
       accName: accName || undefined,
       nameShared: nameShared || undefined,
@@ -2502,7 +2542,7 @@ export function toExtractedField(raw: RawField): ExtractedField {
     // Inputs/selects: prefer label, then placeholder, then name, then css id.
     if (raw.label && raw.label === raw.placeholder) {
       selector.placeholder = raw.placeholder;
-    } else if (raw.label && !isLikelyOnlyName(raw)) {
+    } else if (raw.label && !isLikelyOnlyName(raw) && !raw.labelByIdConvention) {
       selector.label = raw.label;
     } else if (raw.placeholder) {
       selector.placeholder = raw.placeholder;
@@ -11080,7 +11120,19 @@ export class AutoLearnAdapter extends BasePortalAdapter {
       //     both planner-driven (text/select/checkbox/radio) and deterministic sensitive
       //     binding (account/meter). Best-effort and single-pass-with-cascade: it loops a
       //     few times so a reveal that triggers a further reveal is also caught. Never throws.
-      if (pageFillCount > 0 && !plan.atReview && this.page) {
+      //
+      //     ON THE REVIEW PAGE TOO, FOR WHAT AN ANSWER THERE REVEALED (#717). A one-page application
+      //     whose Submit sits under its questions reads as the review page, and this pass used to be
+      //     skipped there. Live (permit learn, 2026-12-12): the planner answered "who is doing the
+      //     work" = "A contractor" on that page, the answer revealed the six Contractor Information
+      //     boxes and the fire-access radios, and nothing planned them: the block stayed blank and the
+      //     radios never reached the recipe. At review the pass plans ONLY controls that APPEARED
+      //     after the entry scrape (a box that was there from the start was the first plan's to
+      //     answer), never presses a Calculate button, and stops when nothing new appears. It fills;
+      //     it never clicks a submit (buttons are never fillable here) and the run still stops at
+      //     review afterwards.
+      const reviewRescan = plan.atReview === true;
+      if (pageFillCount > 0 && this.page) {
         // Deep cascades chain one reveal per pass (PowerClerk: Energy Source → Prime Mover →
         // Type → Energy Storage → the PV equipment repeater — 5+ levels), so allow enough
         // passes to walk the whole chain. Cheap pages still exit immediately via the
@@ -11088,7 +11140,8 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         // +1 pass headroom: a Calculate/Update-Totals click consumes one extra pass to fill
         // whatever the computation then reveals (e.g. an export-capacity question).
         const MAX_RESCAN_PASSES = 7;
-        let computedThisPage = false;
+        // At review no Calculate / Update-Totals button is pressed (#717): only fills.
+        let computedThisPage = reviewRescan;
         // The reveal the late equipment pass last looked at (null = not yet). #382: a PV Array row
         // reveals its controls one save at a time (Manufacturer after Qty, Model after the make), and
         // each arrives under a label the page already "filled" — so the pass looks again whenever
@@ -11106,6 +11159,10 @@ export class AutoLearnAdapter extends BasePortalAdapter {
         const atEntry = new Set(fields.map(revealIdOf));
         const appearedAfterEntry = (f: ExtractedField): boolean => !!f.label && !atEntry.has(revealIdOf(f));
         const revealedOnly = (f: ExtractedField): boolean => appearedAfterEntry(f) && !namesPvArray(f);
+        // What this pass may fill: everything at a form page, only what appeared at review (#717).
+        const mayFillHere = (f: ExtractedField): boolean => !reviewRescan || appearedAfterEntry(f);
+        // Where the fills the next pass looks behind begin (the page's own plan, then each pass's).
+        let choiceMark = 0;
         for (let rescanPass = 0; rescanPass < MAX_RESCAN_PASSES; rescanPass++) {
           let revealedThisPass = 0;
           try {
@@ -11113,6 +11170,16 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             // before scraping — a flat sleep raced it, so the just-revealed <select> scraped
             // empty/disabled and the planner had no options to choose. Then clear any overlay.
             await this.waitForDynamicFieldsSettle();
+            // A CHOICE'S REVEAL CAN ARRIVE AFTER THE PAGE READS IDLE (#717). networkidle is a state
+            // the page already REACHED, so the wait above returns at once, and a section the answer
+            // fetches (~600 ms on PowerClerk's cascade) landed after the scrape: the pass saw nothing
+            // new and ended. When the fills since the last look include a choice (a select, radio or
+            // checkbox: what reveals), give the page a short bounded grace to grow controls; it ends
+            // the moment the count changes.
+            if (appliedThisPage.slice(choiceMark).some((a) => a.fieldType === "select" || a.fieldType === "radio" || a.fieldType === "checkbox")) {
+              await this.waitForRevealGrace();
+            }
+            choiceMark = appliedThisPage.length;
             await this.clearOverlays();
             const raws2 = await this.extractAllFrames(EXTRACT_SEL);
             // THE PLANNER NEVER SEES A SIGNATURE BOX — in the re-scan either (portal-run-close-2).
@@ -11132,13 +11199,21 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             );
             const inFilledGroup = (f: ExtractedField): boolean =>
               f.fieldType === "radio" && !!f.group && filledRadioGroups.has(f.group);
+            // A RADIO'S LABEL IS ITS OPTION WORD, SHARED ACROSS GROUPS (#717). Two revealed Yes/No
+            // questions ("Is the roof slope greater than 2:12?", "Is the array within 3 feet of a
+            // ridge?") both offer "No": once the first group's "No" was filled, the label skip below
+            // hid the second group's "No" too, and the second question never reached the recipe. A
+            // grouped radio is "already filled" by its GROUP (inFilledGroup), never by its word.
+            const labelFilled = (f: ExtractedField): boolean =>
+              !!f.label && alreadyFilledLabels.includes(f.label) && !(f.fieldType === "radio" && !!f.group);
             const newFillable = postFields.filter(
               (f) =>
                 f.fieldType !== "button" &&
                 f.fieldType !== "file" &&
                 f.label &&
-                !alreadyFilledLabels.includes(f.label) &&
-                !inFilledGroup(f),
+                !labelFilled(f) &&
+                !inFilledGroup(f) &&
+                (!reviewRescan || appearedAfterEntry(f)),
             );
             // WHAT THE FILLS REVEALED, NAMED (labels only). newFillable above is "not filled yet",
             // which includes every optional box that was there from the start; the operator's
@@ -11165,7 +11240,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
               // back must not loop here; MAX_RESCAN_PASSES bounds it too).
               if (lateEquipSig !== lastRevealSig) {
                 lateEquipSig = lastRevealSig;
-                const lateEquip = await this.fillEquipmentSelects(postFields, alreadyFilledLabels, steps, revealedOnly);
+                const lateEquip = await this.fillEquipmentSelects(postFields.filter(mayFillHere), alreadyFilledLabels, steps, revealedOnly);
                 if (lateEquip > 0) {
                   pageFillCount += lateEquip;
                   // A DEBOUNCED autosave is invisible to the settle (nothing is on the wire for a
@@ -11218,8 +11293,9 @@ export class AutoLearnAdapter extends BasePortalAdapter {
               if (!field) continue;
               if (field.fieldType === "button" || field.fieldType === "file") continue;
               if (isSensitiveLabel(field.label)) continue; // handled by the deterministic pass below
-              if (field.label && alreadyFilledLabels.includes(field.label)) continue;
+              if (labelFilled(field)) continue;
               if (inFilledGroup(field)) continue; // never re-answer a radio group filled this page
+              if (!mayFillHere(field)) continue; // #717: at review, only what an answer revealed
               const step = await this.applyFill(field, fillReq, false);
               if (step) {
                 if (revealedOnly(field)) step.conditional = true; // #237
@@ -11235,7 +11311,10 @@ export class AutoLearnAdapter extends BasePortalAdapter {
                   expected: fillReq.value ?? "",
                   sensitive: false,
                   required: !!field.required,
+                  // The group, so a later pass sees it answered (inFilledGroup) — #717.
+                  group: field.group,
                 });
+                if (field.fieldType === "radio" && field.group) filledRadioGroups.add(field.group);
               }
             }
 
@@ -11244,6 +11323,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             // data. Restricted to text/select inputs; never password/login credentials.
             for (const nf of postFields) {
               if (!isSensitiveLabel(nf.label)) continue;
+              if (!mayFillHere(nf)) continue; // #717
               if (/\bpassword\b|\bpasscode\b/i.test(nf.label)) continue;
               if (nf.fieldType !== "text" && nf.fieldType !== "select" && nf.fieldType !== "other") continue;
               if (alreadyFilledLabels.includes(nf.label)) continue;
@@ -11274,7 +11354,7 @@ export class AutoLearnAdapter extends BasePortalAdapter {
             // repeater's manufacturer/model comboboxes appear only after the Energy
             // Source cascade, so this is where they usually become fillable.
             try {
-              const equipFilled = await this.fillEquipmentSelects(postFields, alreadyFilledLabels, steps, revealedOnly);
+              const equipFilled = await this.fillEquipmentSelects(postFields.filter(mayFillHere), alreadyFilledLabels, steps, revealedOnly);
               pageFillCount += equipFilled;
               revealedThisPass += equipFilled;
               // #535 — the same grace as the late pass above. Here a control the pass cannot fill (an
@@ -12518,6 +12598,39 @@ export class AutoLearnAdapter extends BasePortalAdapter {
   // Wait for a post-selection re-render to settle before re-scraping: first the AJAX network,
   // then poll until the count of populated <select>s stops changing (a cascade enables/fills
   // the next dropdown via that round-trip). Bounded; portal-agnostic; never throws.
+  /** #717: up to AUTOLEARN_REVEAL_GRACE_MS (default 1500) for the page's visible form controls to
+   *  change in number after a choice was answered — returns as soon as they do (then lets any
+   *  request the new section made settle). Never throws; a fake page without evaluate returns. */
+  private async waitForRevealGrace(): Promise<void> {
+    const page = this.page;
+    if (!page || typeof page.evaluate !== "function") return;
+    const budget = Math.max(0, Number(process.env.AUTOLEARN_REVEAL_GRACE_MS ?? 1500) || 0);
+    if (!budget) return;
+    const count = async (): Promise<number> => {
+      const n = await page.evaluate(() => {
+        let c = 0;
+        for (const el of Array.from(document.querySelectorAll("input:not([type=hidden]), select, textarea"))) {
+          const r = (el as HTMLElement).getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) c++;
+        }
+        return c;
+      }).catch(() => NaN);
+      return typeof n === "number" ? n : NaN;
+    };
+    const start = await count();
+    if (!Number.isFinite(start)) return;
+    const deadline = Date.now() + budget;
+    while (Date.now() < deadline) {
+      await sleep(150);
+      const now = await count();
+      if (!Number.isFinite(now)) return;
+      if (now !== start) {
+        if (typeof page.waitForLoadState === "function") await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => null);
+        return;
+      }
+    }
+  }
+
   private async waitForDynamicFieldsSettle(): Promise<void> {
     if (!this.page) { await sleep(1200); return; }
     if (typeof this.page.waitForLoadState === "function") {

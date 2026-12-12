@@ -545,6 +545,36 @@ async function authenticatedSignalPresent(page: Page): Promise<boolean> {
         if (label && label.length < 140 && /\b(menu|dropdown)\b/i.test(label)
           && /(log|sign)\s?-?\s?(out|off)\b/i.test(label)
           && !/\b(log|sign)\s?-?\s?(in|on)\b|\blogin\b|\bregister\b|\bhow\b|\bhelp\b|\bfaq\b|\?/i.test(label)) return true;
+        // AN ACCOUNT DROPDOWN WHOSE OWN MENU HOLDS SIGN-OUT (#717). A Bootstrap account menu: a
+        // visible toggle reading the account's name (no aria-label to say what it holds), and right
+        // after it a CLOSED <ul class="dropdown-menu"> with "My Profile" and "Sign Out" (production
+        // 2026-12-12, a permit portal already signed in: the learn did not notice the session).
+        // The menu is the toggle's own (aria-controls, an aria-labelledby naming the toggle, or its
+        // next sibling marked as a menu), it carries a short sign-out control, and nothing in it
+        // offers a sign-in or registration — a logged-out menu is "Sign In / Register".
+        if (/\bdropdown-toggle\b/.test(String(el.getAttribute("class") || ""))
+          || /^(dropdown)$/i.test(String(el.getAttribute("data-bs-toggle") || el.getAttribute("data-toggle") || ""))
+          || /^(true|menu)$/i.test(String(el.getAttribute("aria-haspopup") || ""))) {
+          const tid = el.getAttribute("id") || "";
+          const ctl = el.getAttribute("aria-controls") || "";
+          let menu: Element | null = ctl ? document.getElementById(ctl) : null;
+          if (!menu && tid) menu = document.querySelector(`[aria-labelledby~="${CSS.escape(tid)}"]`);
+          if (!menu) {
+            const nx = el.nextElementSibling;
+            if (nx && (/\bdropdown-menu\b/.test(String(nx.getAttribute("class") || "")) || /^menu$/i.test(String(nx.getAttribute("role") || "")))) menu = nx;
+          }
+          if (menu && menu !== el && !menu.contains(el)) {
+            let out = false;
+            let offersIn = false;
+            for (const item of Array.from(menu.querySelectorAll("a, button, [role=menuitem], input[type=button], input[type=submit]"))) {
+              const words = String(item.textContent || (item as HTMLInputElement).value || item.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+              if (!words || words.length >= 30) continue;
+              if (/\b(log|sign)\s?-?\s?(in|on|up)\b|\blogin\b|\bregister\b|\bcreate (an )?account\b/i.test(words)) offersIn = true;
+              else if (!/\bhow\b|\bhelp\b|\bfaq\b|\?/i.test(words) && /(log|sign)\s?-?\s?(out|off)\b/i.test(words)) out = true;
+            }
+            if (out && !offersIn) return true;
+          }
+        }
         if (!text || text.length >= 30) continue;
         if (/\bhow\b|\bhelp\b|\bfaq\b|\?/i.test(text)) continue;
         if (/(log|sign)\s?-?\s?(out|off)\b/i.test(text)) return true;
