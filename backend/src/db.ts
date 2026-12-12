@@ -4571,6 +4571,59 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
       addColumnIfMissing(db, "submission_payments", "account_credit_applied_usd", "REAL NOT NULL DEFAULT 0");
     },
   },
+  {
+    // v107 (process review 2026-12-01, "do not re-stage" holds; was v96, then v104, before main took
+    // v96-v106). Helm renumbers at merge if the queue changes — nothing here depends on the number.
+    version: 107,
+    name: "track_holds",
+    up: (db) => {
+      // A PERSON'S "DO NOT STAGE THIS TRACK AGAIN" (trackHold.ts): one row per project + track, set and
+      // cleared only by a named person from the project page (both audited). While a row exists every
+      // staging door refuses the track through the one predicate (submittalTracks.trackStagingRefusal),
+      // matched by track family (combo/permit, building/structural). Clearing deletes the row; the audit
+      // trail keeps who set and cleared it. Child row of a project: it reaches an org through it.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS track_holds (
+          project_id TEXT NOT NULL,
+          track TEXT NOT NULL,
+          reason TEXT NOT NULL,
+          set_by TEXT NOT NULL,
+          set_at TEXT NOT NULL,
+          PRIMARY KEY (project_id, track),
+          FOREIGN KEY (project_id) REFERENCES projects(id)
+        );
+      `);
+    },
+  },
+  {
+    // v108 (2026-12-01 process review, "finish buttons"; was v97, renumbered at the main merge after
+    // main's v106 and #410's v107). Helm renumbers at merge if the queue
+    // changes — nothing here depends on the number. Every column records a PERSON's act: who and
+    // when, each also audited. Nothing here sends anything or touches a portal.
+    version: 108,
+    name: "finish_buttons",
+    up: (db) => {
+      // CLOSE A CORRECTION BY HAND: why a person closed it (handled_by_hand | answered_by_reply |
+      // not_a_correction; '' for every other close) and their name. closed_at stays the one
+      // "is it open" fact.
+      addColumnIfMissing(db, "corrections", "close_reason", "TEXT NOT NULL DEFAULT ''");
+      addColumnIfMissing(db, "corrections", "closed_by", "TEXT NOT NULL DEFAULT ''");
+      // REMINDER SENT BY HAND: who sent a client ask's reminder outside Keelix (reminder_at is
+      // stamped and reminder_status = 'by_hand', so the automatic reminder never repeats it).
+      addColumnIfMissing(db, "client_request_sends", "reminder_by", "TEXT NOT NULL DEFAULT ''");
+      // HANDED OFF BY HAND: a person gave the installer the handoff outside Keelix. Counts for the
+      // CURRENT handoff only (newer than the latest `handoff` note), like the emailed packet.
+      addColumnIfMissing(db, "projects", "handoff_by_hand_at", "TEXT NOT NULL DEFAULT ''");
+      addColumnIfMissing(db, "projects", "handoff_by_hand_by", "TEXT NOT NULL DEFAULT ''");
+      addColumnIfMissing(db, "projects", "handoff_by_hand_note", "TEXT NOT NULL DEFAULT ''");
+      // PARKED UNTIL A DATE: the team's next step is set aside until parked_until (YYYY-MM-DD), read
+      // against today at read time — nothing wakes it, it simply stops being parked. '' = not parked.
+      addColumnIfMissing(db, "projects", "parked_until", "TEXT NOT NULL DEFAULT ''");
+      addColumnIfMissing(db, "projects", "parked_reason", "TEXT NOT NULL DEFAULT ''");
+      addColumnIfMissing(db, "projects", "parked_by", "TEXT NOT NULL DEFAULT ''");
+      addColumnIfMissing(db, "projects", "parked_at", "TEXT NOT NULL DEFAULT ''");
+    },
+  },
 ];
 
 /** v47 was edited in place while #218 was open (Helm's review at 0116f98a): a DB that ran an earlier

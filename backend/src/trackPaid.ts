@@ -6,6 +6,8 @@
 //    submission) with the record number the portal showed.
 //  - A track whose fee is due after approval, or because the agency emailed a fee request
 //    (fee_due, feeDue.ts): Paid clears it. A later fee reading makes it due again.
+//  - Any other FILED track (2026-12-01 "finish buttons"): a fee paid after filing is recorded the
+//    same way (kind "issuance"), and nothing about the filing changes.
 //
 // Either way the amount actually paid is kept (track_fee_payments, migration v62) and the track's
 // billing-track sum becomes the actual fee (recordActualPermitFee), which fee accuracy (#494) and
@@ -21,7 +23,7 @@ import { nowIso } from "./time";
 import { randomUUID } from "node:crypto";
 import { AWAITING_PAYMENT, usd } from "./feePause";
 import { billingTrack, feeResponsibilityNow, recordActualPermitFee } from "./submissionFees";
-import { markTrackFirstStage, markTrackSubmitted, requiredTracks, secondStageHold, trackFeeDue, trackPermitTypes } from "./submittalTracks";
+import { markTrackFirstStage, markTrackSubmitted, requiredTracks, secondStageHold, trackFeeDue, trackPaidAfterFiling, trackPermitTypes } from "./submittalTracks";
 import { paidConfirmationUrl, trackConfirmationView } from "./submissionConfirmation";
 
 type Row = Record<string, unknown>;
@@ -97,7 +99,8 @@ function newestSubmissionConfirmationUrl(db: AppDb, projectId: string, family: s
 
 /**
  * A person paid this track's fee on the portal. Refuses (409) when nothing on the track waits on a
- * payment, and (400) without the record number or a positive amount — the two facts the action
+ * payment AND no filing is on record for it (a filed track takes a Paid any time: kind "issuance",
+ * recorded only), and (400) without the record number or a positive amount — the two facts the action
  * exists to keep. Validated before anything is written.
  */
 export function markTrackPaid(
@@ -125,9 +128,15 @@ export function markTrackPaid(
 
   const family = trackPermitTypes(type);
   const run = waitingRun(db, project.id, family);
-  const kind: TrackPaidKind | null = run ? "filing" : trackFeeDue(db, project.id, type, required) ? "issuance" : null;
+  const feeDue = !run && Boolean(trackFeeDue(db, project.id, type, required));
+  // PAID ON ANY FILED TRACK (2026-12-01 "finish buttons"): no fee stop and no fee due, but the track
+  // is filed — a fee paid after filing (plan review, re-inspection...) is still a person's payment to
+  // record. It RECORDS only: it never files, never closes a run, never tells the client (no
+  // markTrackSubmitted / markTrackFirstStage below — those run for kind "filing" alone).
+  const afterFiling = !run && !feeDue && trackPaidAfterFiling(db, project.id, type);
+  const kind: TrackPaidKind | null = run ? "filing" : feeDue || afterFiling ? "issuance" : null;
   if (!kind) {
-    throw new HttpError(409, `Nothing on the ${type} track is waiting on a payment: it has no fee stop and no fee due. Record a filing with "I submitted it" instead.`);
+    throw new HttpError(409, `Nothing on the ${type} track is waiting on a payment and it is not filed: it has no fee stop, no fee due and no filing on record. Record a filing with "I submitted it" instead.`);
   }
 
   // The filing the payment completed: the portal filed it once paid (markTrackSubmitted closes the
@@ -181,6 +190,8 @@ export function markTrackPaid(
     ? `Paid ${usd(amountUsd)}: the ${type} application is on record as ${recordNumber}. It is NOT filed yet: this agency takes the plans in a second system, so the track waits for the plan-upload invite and the hand upload.`
     : kind === "filing"
     ? `Paid ${usd(amountUsd)}: the ${type} track is filed as ${recordNumber} and tracked.`
+    : afterFiling
+    ? `Paid ${usd(amountUsd)}: a fee on the filed ${type} track is recorded against ${recordNumber}. Nothing about the filing changed.`
     : `Paid ${usd(amountUsd)}: the ${type} fee is recorded against ${recordNumber}.`;
   return { paid, actualFeeUsd: sum, message };
 }

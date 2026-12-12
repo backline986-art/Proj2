@@ -30,7 +30,7 @@
 import type { PortalRecipe, ProjectRecord, RecipeStep } from "../../shared/src/types";
 import type { AppDb } from "./db";
 import { findCompleteRecipeForProject, getPortalRecipe, resolveRecipeFieldValues } from "./portalRecipes";
-import { PER_JOB_ANSWER_KEYS, PER_JOB_QUESTION_RULES, isPerJobAnswerKey } from "../../shared/src/perJobQuestions";
+import { PER_JOB_ANSWER_KEYS, PER_JOB_QUESTION_RULES, SYSTEM_NEWNESS_KEY, isPerJobAnswerKey, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence } from "../../shared/src/perJobQuestions";
 import { planLookupHintFor } from "../../shared/src/planLookupQuestions";
 import { nowIso } from "./time";
 
@@ -248,9 +248,8 @@ const stepLabel = (step: RecipeStep): string =>
   String(step.selector?.label || step.note || step.fingerprint?.ariaLabel || "").trim();
 
 const stepOptions = (step: RecipeStep): string[] | undefined => {
-  // RecipeStep does not declare options today; a recorder that captures the
-  // dropdown's option list stores it beside the step, and it survives here.
-  const raw = (step as { options?: unknown }).options;
+  // RecipeStep.options (#379): the option texts the learner saw on a select / radio step.
+  const raw = step.options;
   if (!Array.isArray(raw)) return undefined;
   const opts = raw.map((o) => String(o)).filter(Boolean);
   return opts.length ? opts : undefined;
@@ -303,6 +302,13 @@ export function extractPortalQuestions(db: AppDb, source: PortalRecipe | string)
     };
   };
 
+  // AN OLD RECIPE'S NEW-VS-EXISTING LITERAL (#379) is the per-job question by its options or its
+  // recorded answer (the one predicate) — "Application Type" carries no label signal of its own. A
+  // person's override still wins.
+  const newness = (q: PortalQuestion, step: RecipeStep): PortalQuestion =>
+    q.classifiedBy !== "override" && perJobAnswerKeyFor(perJobQuestionText(step), perJobStepEvidence(step)) === SYSTEM_NEWNESS_KEY
+      ? { ...q, classification: "per-job", classifiedBy: "per-job:new-or-existing-system", suggestedBinding: SYSTEM_NEWNESS_KEY, why: "whether this is a new system or a change to an existing one is a per-job fact", ...(stepOptions(step) ? { options: stepOptions(step) } : {}) }
+      : q;
   for (const step of recipe.steps ?? []) {
     const action = String(step.action ?? "");
     if (!["fill", "select", "check"].includes(action)) continue;
@@ -316,7 +322,9 @@ export function extractPortalQuestions(db: AppDb, source: PortalRecipe | string)
       // Bound steps answer from the project — EXCEPT bindings the average project
       // record leaves empty, which are questions the intake must collect.
       if (OFTEN_EMPTY_BOUND_FIELDS.has(step.field)) {
-        const base = build(label || section || step.field, "bound-empty", "");
+        // A radio option bound to a key (#379) is asked by its group's question, with the options it saw.
+        const asked = action === "check" ? (perJobQuestionText(step) || label) : label;
+        const base = build(asked || section || step.field, "bound-empty", "", { options: stepOptions(step) });
         // A persisted human override still wins; otherwise the binding itself is the
         // classification — the field IS project data, most records just lack it.
         push(base.classifiedBy === "override" ? { ...base, suggestedBinding: base.suggestedBinding ?? step.field } : {
@@ -338,7 +346,7 @@ export function extractPortalQuestions(db: AppDb, source: PortalRecipe | string)
         // the QUESTION as the enclosing section ("Do you seek to install an Energy
         // Storage System (ESS)..." -> "No"). Classify on the question, never the
         // answer — "No" carries no signal.
-        push({ ...build(section, "radio-choice", label || "Checked"), section });
+        push(newness({ ...build(section, "radio-choice", label || "Checked"), section }, step));
       } else {
         push(build(label, "radio-choice", "Checked"));
       }
@@ -346,10 +354,10 @@ export function extractPortalQuestions(db: AppDb, source: PortalRecipe | string)
     }
 
     // fill / select with no binding: a question the recipe answers by itself.
-    push(build(label, value ? "unbound-literal" : "unbound-blank", value, {
+    push(newness(build(label, value ? "unbound-literal" : "unbound-blank", value, {
       section: section || undefined,
       options: stepOptions(step),
-    }));
+    }), step));
   }
   return out;
 }

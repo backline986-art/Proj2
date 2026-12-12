@@ -50,7 +50,7 @@ import { firstEmail, looksLikeEmail } from "../../shared/src/emailAddress";
 import { CONTRACTOR_BLOCK_KEYS, contactKeyRole } from "../../shared/src/contactRoles";
 import { mountAdjective, mountKindForProject } from "./codeReviewRules";
 import { fileablePlanAnswer, planAnswerFieldValues, storedPlanAnswers } from "./planAnswers";
-import { DISCONNECT_DISTANCE_QUESTION, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence } from "../../shared/src/perJobQuestions";
+import { DISCONNECT_DISTANCE_QUESTION, SYSTEM_NEWNESS_CONFLICT_KEY, asksAPersonForThisJob, SYSTEM_NEWNESS_KEY, jobSystemNewness, perJobAnswerKeyFor, perJobQuestionText, perJobStepEvidence, systemNewnessOfAnswer } from "../../shared/src/perJobQuestions";
 import { EXPORT_LIMITING_NO_EVIDENCE_KEY, exportLimitingFor } from "../../shared/src/exportLimiting";
 
 type Row = Record<string, unknown>;
@@ -2688,6 +2688,16 @@ export function resolveRecipeFieldValues(
     merged.disconnectModel = model;
     merged.disconnectMakeModel = [make, model].filter(Boolean).join(" ").trim();
   }
+  // NEW VS EXISTING SYSTEM (#379) — the job's answer, ALWAYS emitted ("" = unknown) so a step bound to
+  // it is never a dead binding. EXISTING from affirmative existing-system evidence (hasExistingSystem
+  // "Yes", whose "Yes"-or-blank meaning is untouched — nothing here writes "No" there); NEW only from a
+  // person's own answer (the snapshot key the intake link and the portal-questions panel write); a
+  // person's NEW beside that evidence is a conflict — unknown, with the conflict named for the stage gate.
+  {
+    const job = jobSystemNewness({ personAnswer: snapshotFlat[SYSTEM_NEWNESS_KEY], hasExistingSystem: merged.hasExistingSystem });
+    merged[SYSTEM_NEWNESS_KEY] = job.value;
+    merged[SYSTEM_NEWNESS_CONFLICT_KEY] = job.conflict;
+  }
   // #391 — THE COMBINED EQUIPMENT KEYS, ALWAYS PRESENT. A portal that asks for a side's make and model
   // in ONE box binds one of these; each is joined from the same values the separate keys resolve to
   // (the plan set's, never the certified option string) and is "" unless BOTH parts are present — half
@@ -2932,6 +2942,9 @@ const POLICY_DEFAULT_NOTE = /^\s*policy default\s*:/i;
  *  here for its existing importers. */
 export { DISCONNECT_DISTANCE_QUESTION };
 
+/** Why a new-vs-existing step's recorded answer was dropped at save (#379): it spoke neither side. */
+export const SYSTEM_NEWNESS_OPERATOR_ITEM = "new vs existing system — the recorded answer was one job's and names neither a new nor an existing system, so it was dropped; the replay answers it from this job";
+
 export function convertLiteralsToBoundFields(
   steps: RecipeStep[],
   projectFields: Record<string, string>,
@@ -2945,6 +2958,10 @@ export function convertLiteralsToBoundFields(
   for (const [key, raw] of Object.entries(projectFields)) {
     if (key === "todayDate") continue;
     if (isParserEvidenceKey(key)) continue;
+    // NEW VS EXISTING SYSTEM IS BOUND BY ITS QUESTION, NEVER BY VALUE (#379): its value is a person's
+    // option text or "Existing system", and a recorded literal equal to it is the learn job's answer —
+    // the one predicate below binds such a control to the key; a value match must not bind another.
+    if (key === SYSTEM_NEWNESS_KEY || key === SYSTEM_NEWNESS_CONFLICT_KEY) continue;
     // THE ADDRESS COMPONENTS ARE PLACED BY A CONTROL'S LABEL, NEVER BY VALUE (#236 review): a learn job
     // at "123 SW … St" would otherwise bind a "Roof Facing" = "Southwest" literal to streetDirectionWord,
     // and every later replay would put the street's direction (or nothing) in the roof's box.
@@ -2970,6 +2987,20 @@ export function convertLiteralsToBoundFields(
   // "Direction" is a street direction only on the page that searches an address.
   const componentKeys = addressComponentKeysForSteps(steps);
   const out = steps.map((step, index) => {
+    // A TICKED RADIO OPTION ANSWERING A PER-JOB QUESTION (#379): its question is its section, its answer
+    // the option it ticked (perJobQuestionText / perJobStepEvidence). Bound to the key like a select; the
+    // recorded tick stays as the option the learn saw, and the replay ticks THIS job's sibling.
+    if (step.action === "check" && !step.field && !step.sensitive && !POLICY_DEFAULT_NOTE.test(String(step.note ?? ""))) {
+      const checkKey = perJobAnswerKeyFor(perJobQuestionText(step), perJobStepEvidence(step));
+      // A key the operator's standing answer settles (the disconnect distance: "Yes") keeps its recorded
+      // tick: that tick IS the standing answer, and binding it would hold every job for a person.
+      if (!checkKey || !asksAPersonForThisJob(checkKey)) return step;
+      const ticked = String(step.selector?.label || step.note || "");
+      bound.push({ value: ticked, field: checkKey, note: step.note });
+      const next: RecipeStep = { ...step, field: checkKey };
+      if (checkKey === SYSTEM_NEWNESS_KEY && !systemNewnessOfAnswer(ticked)) next.operatorItem = SYSTEM_NEWNESS_OPERATOR_ITEM;
+      return next;
+    }
     const bindable = (step.action === "fill" || step.action === "select") && !!step.value && !step.field && !step.sensitive;
     // #391 — an equipment box the LEARNER already withheld (no key holds it: an optimizer, an existing
     // module / inverter combined box) is reported with the ones withheld here, so it blocks promotion.
@@ -3092,6 +3123,10 @@ export function convertLiteralsToBoundFields(
       bound.push({ value: step.value as string, field: perJobKey, note: step.note });
       const next: RecipeStep = { ...step, field: perJobKey };
       delete next.value;
+      // New vs existing (#379): a recorded answer that speaks neither side is dropped, named — the
+      // replay maps THIS job's answer onto the live options, and the learn's verification holds the
+      // recipe from promotion while the item stands (autoLearn).
+      if (perJobKey === SYSTEM_NEWNESS_KEY && !systemNewnessOfAnswer(step.value)) next.operatorItem = SYSTEM_NEWNESS_OPERATOR_ITEM;
       return next;
     }
     const matches = valueToFields.get(norm(step.value as string));

@@ -179,19 +179,59 @@ export function licenceJobState(projectState: unknown): string {
   return usStateCode(raw) || raw.toUpperCase();
 }
 
+/** THE NAMED LICENCE COLUMNS — which state's licence of which kind a client column carries, as DATA
+ *  (placeNameGuard: one table, not a place check per reader). licenceEntries reads a column only on a
+ *  job in its state; the Company setup accept (clientOnboarding.decideOnboardingProposals) fills a
+ *  blank column from an accepted licence of the same state + kind (#730), and a differing one goes
+ *  to a person as a proposal, never overwritten. A state with no row keeps its licences in State
+ *  licences only. */
+export interface NamedLicenceColumn {
+  state: string;
+  kind: LicenceKind;
+  numberKey: "ccbLicenseNumber" | "electricalLicenseNumber" | "electricianLicenseNumber";
+  numberColumn: string;
+  expiryKey?: "ccbExpiration";
+  expiryColumn?: string;
+  /** The person who holds it (a supervising electrician's name) — filled from its own setup box. */
+  holderKey?: "electricalSupervisorName";
+  holderColumn?: string;
+}
+const CCB_BOARD_STATE = "OR";
+export const NAMED_LICENCE_COLUMNS: readonly NamedLicenceColumn[] = [
+  { state: CCB_BOARD_STATE, kind: "contractor", numberKey: "ccbLicenseNumber", numberColumn: "ccb_license_number", expiryKey: "ccbExpiration", expiryColumn: "ccb_expiration" },
+  { state: CCB_BOARD_STATE, kind: "electrical_contractor", numberKey: "electricalLicenseNumber", numberColumn: "electrical_license_number" },
+  { state: CCB_BOARD_STATE, kind: "master_electrician", numberKey: "electricianLicenseNumber", numberColumn: "electrician_license_number", holderKey: "electricalSupervisorName", holderColumn: "electrical_supervisor_name" },
+];
+
+/** THE STAGING CCB GATE'S QUESTION (repository.prepareSubmission): does this job's client lack the
+ *  named contractor-licence column its state requires? A state whose contractor licence has a named
+ *  column (the table above) — or a job with no state yet — needs it; any other state's licence is
+ *  the submit gate's (contractorLicenceForState), never a CCB demand. */
+export function stagingNeedsNamedContractorLicence(client: Partial<ClientRecord>, projectState: string | null | undefined): boolean {
+  const st = String(projectState ?? "").trim().toUpperCase();
+  const col = NAMED_LICENCE_COLUMNS.find((c) => c.kind === "contractor" && (st ? c.state === st : true));
+  if (!col) return false;
+  return !String(client[col.numberKey] ?? "").trim();
+}
+
+/** The named column for a licence of `kind` in `state`, or null (the licence stays typed only). */
+export function namedLicenceColumn(state: string, kind: string): NamedLicenceColumn | null {
+  const st = String(state ?? "").trim().toUpperCase();
+  return NAMED_LICENCE_COLUMNS.find((c) => c.state === st && c.kind === kind) ?? null;
+}
+
 /** Every licence the client holds in `state`, in the order they are preferred: Oregon — the named
  *  columns first (they ARE Oregon's CCB/BCD numbers), then typed OR entries; any other state — the
  *  typed entries only (the named columns are Oregon's, never another state's). */
 function licenceEntries(client: Record<string, unknown>, state: string): LicenceEntry[] {
   const columns: LicenceEntry[] = [];
-  if (state === "OR") {
-    const ccb = pick(client, "ccb_license_number", "ccbLicenseNumber");
-    if (ccb) columns.push({ state, kind: "contractor", typedKind: "contractor", number: ccb, expires: isoDay(pick(client, "ccb_expiration", "ccbExpiration")) || pick(client, "ccb_expiration", "ccbExpiration"), holder: "", column: true });
-    const ec = pick(client, "electrical_license_number", "electricalLicenseNumber");
-    if (ec) columns.push({ state, kind: "electrical_contractor", typedKind: "electrical_contractor", number: ec, expires: "", holder: "", column: true });
-    const el = pick(client, "electrician_license_number", "electricianLicenseNumber");
-    const sup = pick(client, "electrical_supervisor_name", "electricalSupervisorName");
-    if (el || sup) columns.push({ state, kind: "master_electrician", typedKind: "master_electrician", number: el, expires: "", holder: sup, column: true });
+  for (const col of NAMED_LICENCE_COLUMNS) {
+    if (col.state !== state) continue;
+    const number = pick(client, col.numberColumn, col.numberKey);
+    const holder = col.holderKey && col.holderColumn ? pick(client, col.holderColumn, col.holderKey) : "";
+    if (!number && !holder) continue;
+    const rawExpiry = col.expiryKey && col.expiryColumn ? pick(client, col.expiryColumn, col.expiryKey) : "";
+    columns.push({ state, kind: col.kind, typedKind: col.kind, number, expires: isoDay(rawExpiry) || rawExpiry, holder, column: true });
   }
   const typedRaw = Array.isArray(client.stateLicenses) ? client.stateLicenses : client.state_licenses_json;
   const typed: LicenceEntry[] = parseStateLicenses(typedRaw).filter((l) => l.state === state).map((l) => ({

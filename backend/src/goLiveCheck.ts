@@ -407,7 +407,7 @@ function integrationLines(env: Env): GoLiveLine[] {
         : !has(env, "STRIPE_SECRET_KEY") ? "On, but the Stripe secret key is not set: no payment page can open."
           : !has(env, "STRIPE_WEBHOOK_SECRET") ? "On, but the webhook signing secret is not set: a client could pay and get no credits."
             : "On: clients buy credits on Stripe's own page; credits are added only on Stripe's signed events.",
-      settings: settings(env, "STRIPE_CHECKOUT", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PAYMENT_METHODS", "STRIPE_API_BASE"),
+      settings: settings(env, "STRIPE_CHECKOUT", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PAYMENT_METHOD_CONFIGURATION", "STRIPE_API_VERSION", "STRIPE_API_BASE"),
     },
     {
       id: "tracking-inbox-env", area: "integrations", label: "Tracking inbox settings",

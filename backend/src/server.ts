@@ -82,7 +82,7 @@ import { runStandaloneReview, getReviewSubmission, listReviewSubmissions, review
 import { renderReviewerReportHtml } from "./reviewerEngine";
 import { readCorrectionNotice, renderCorrectionNoticeText } from "./correctionNotice";
 import { REVIEW_PACKS } from "./reviewPacks";
-import { getAutopilotState, maybeResumeAutopilot, runAutopilotApproval } from "./autopilot";
+import { getAutopilotState, maybeResumeAutopilot, refusedTracksToStage, runAutopilotApproval, wantedTracks } from "./autopilot";
 import { computeNextStep } from "./nextStep";
 import {
   addCommunication,
@@ -134,6 +134,7 @@ import {
   recordDesignRevisionsReceived,
   reopenCorrectionOnPortal,
   resolveCorrection,
+  closeCorrectionByHand,
   setCorrectionRejectionReason,
   listOverdueCorrections,
   setCorrectionsSlaDays,
@@ -195,7 +196,7 @@ import {
 } from "./repository";
 import { createSignatureRequestApproval } from "./signatureRequestApproval";
 import { confirmSignatureRequestSent } from "./signatureTrack";
-import { getSubmittalTracks, markSecondStageUploaded, markTrackFirstStage, markTrackSubmitted, requiredTracks, trackSubmittedAndTracked, trackSubmittedSentence, withPermitStageSentence } from "./submittalTracks";
+import { getSubmittalTracks, markSecondStageUploaded, markTrackFirstStage, markTrackSubmitted, requiredTracks, assertTrackMayStage, trackFootprintHoldRefusal, trackStagingRefusal, trackStagingRefusalDetails, withPermitStageSentence } from "./submittalTracks";
 import { confirmSecondStage, removeSecondStage, saveSecondStageScreenshot, secondStageScreenshotFile } from "./secondStage";
 import { getUtilityFilingLookup, nemFiledWithPermit, verifyUtilityFilingLookup } from "./utilityFilingLookup";
 import { runQcForProject } from "./qc";
@@ -2075,6 +2076,12 @@ app.get("/api/ops-actions", (req, res) => {
   res.json(getOperationsActionQueue(db, reqOrgFilter(db, req)));
 });
 
+// Open portal windows (owner process review 2026-12-01): read-only, the caller's org's windows only.
+app.get("/api/portal-windows", asyncHandler(async (req, res) => {
+  const { portalWindowsForOrg } = await import("./portalWindows");
+  res.json(portalWindowsForOrg(db, reqOrgFilter(db, req)));
+}));
+
 app.get("/api/ops-report", (req, res) => {
   res.json(getOperationsDailyReport(db, reqOrgFilter(db, req)));
 });
@@ -2344,6 +2351,46 @@ app.post("/api/projects/:id/handoff-packet/send", asyncHandler(async (req, res) 
   const result = await sendInstallerHandoff(db, project, { trigger: "manual", actor: currentUser(db, req)?.email || "operator" });
   if (result.deliveryStatus === "skipped") throw new HttpError(result.refusedStatus ?? 409, result.detail);
   res.json(result);
+}));
+
+// HANDED OFF BY HAND (2026-12-01 "finish buttons"): a named person gave the installer the handoff
+// outside Keelix (client email off, a call, their own email). Clears the closeout and SENDS NOTHING.
+// Under /api/projects/:id, so the org scope guard 404s another org's project (rule 6).
+app.post("/api/projects/:id/handoff-packet/by-hand", asyncHandler(async (req, res) => {
+  const projectId = String(req.params.id);
+  getProjectDetail(db, projectId); // 404 if missing
+  const by = await handActPerson(req, "record a handoff by hand");
+  const { recordHandoffByHand } = await import("./installerHandoff");
+  res.json({ ok: true, handoff: recordHandoffByHand(db, projectId, { by, note: req.body?.note }) });
+}));
+
+// PARK UNTIL A DATE (2026-12-01 "finish buttons"): a named person sets the job's team step aside until
+// a date, with a reason; it comes back by itself on the date. A view of the step only — no gate,
+// status, run or automation changes. Under /api/projects/:id (org scope guard, rule 6).
+app.post("/api/projects/:id/park", asyncHandler(async (req, res) => {
+  const projectId = String(req.params.id);
+  getProjectDetail(db, projectId); // 404 if missing
+  const by = await handActPerson(req, "park a job");
+  const { parkProject } = await import("./projectPark");
+  res.json({ ok: true, nextStep: parkProject(db, projectId, { until: req.body?.until, reason: req.body?.reason, by }) });
+}));
+app.post("/api/projects/:id/unpark", asyncHandler(async (req, res) => {
+  const projectId = String(req.params.id);
+  getProjectDetail(db, projectId); // 404 if missing
+  const by = await handActPerson(req, "take a job off park");
+  const { unparkProject } = await import("./projectPark");
+  res.json({ ok: true, nextStep: unparkProject(db, projectId, { by }) });
+}));
+
+// REMINDER SENT BY HAND (2026-12-01 "finish buttons"): a named person reminded the client about an
+// open ask outside Keelix. Under /api/projects/:id (the org scope guard 404s another org's project),
+// and the ask must be one of THIS project's open asks or it is a 404 too (rule 6). Sends nothing.
+app.post("/api/projects/:id/client-asks/:askId/reminder-by-hand", asyncHandler(async (req, res) => {
+  const projectId = String(req.params.id);
+  getProjectDetail(db, projectId); // 404 if missing
+  const by = await handActPerson(req, "record a reminder sent by hand");
+  const { recordAskReminderByHand } = await import("./clientRequestLinks");
+  res.json({ ok: true, ask: recordAskReminderByHand(db, projectId, String(req.params.askId), by) });
 }));
 
 app.get("/api/projects/:id/communication-drafts", (req, res) => {
@@ -2663,6 +2710,34 @@ app.post("/api/corrections/:id/resolve", (req, res) => {
   maybeResumeAutopilot(db, correction.projectId, "a correction was resolved"); // closing the last correction makes the project re-stageable
   res.json(correction);
 });
+
+// FINISH BUTTONS (2026-12-01 review): the person behind a hand-recorded act. The signed-in user when
+// sign-in is on (never the body's name); with sign-in off, the name the dashboard asked for (`by`),
+// which must name a person (isConfirmingPerson: not "operator", "system", blank...). 401/400 else.
+async function handActPerson(req: express.Request, what: string): Promise<string> {
+  const user = currentUser(db, req);
+  if (AUTH_ENABLED && !user) throw new HttpError(401, `Sign in to ${what}.`);
+  const { isConfirmingPerson } = await import("./feeConfirm");
+  // A signed-in account whose display name is a role ("Admin") is recorded by its email — the same
+  // rule as the other named-person doors; a typed name must name a person.
+  const name = AUTH_ENABLED
+    ? String((user?.name && isConfirmingPerson(user.name) ? user.name : user?.email) || "").trim()
+    : String(req.body?.by || "").trim();
+  if (!isConfirmingPerson(name)) throw new HttpError(400, `Enter your name to ${what}: it is recorded under a person's name.`);
+  return name.slice(0, 120);
+}
+
+// CLOSE A CORRECTION BY HAND (2026-12-01 review, finish button 1): a named person closes an open
+// correction as handled by hand / answered by reply / not really a correction. Under
+// /api/corrections/:id, so the child scope guard 404s another org's correction (rule 6). Sends
+// nothing; closing the last one moves the project back out of the correction state, as /resolve does.
+app.post("/api/corrections/:id/close-by-hand", asyncHandler(async (req, res) => {
+  const by = await handActPerson(req, "close a correction");
+  const correction = closeCorrectionByHand(db, String(req.params.id), { reason: req.body?.reason, by });
+  maybeResumeAutopilot(db, correction.projectId, "a correction was resolved");
+  const project = getProjectDetail(db, correction.projectId).project;
+  res.json({ correction, projectStatus: project.status });
+}));
 
 // "This was not a real rejection — stop learning from it" (L4). Deletes the failure pattern this
 // correction taught the knowledge base and rebuilds the shared rollup; sticky, so a later triage
@@ -3050,7 +3125,7 @@ app.post("/api/projects/:id/launch-record", (req, res) => {
 // as a synchronous request. Returns 202 + jobId; the client polls /api/jobs/:id and
 // reads the learn verdict from job.result. Progress still streams over SSE
 // (autolearn_progress, emitted by the job handler).
-app.post("/api/projects/:id/auto-learn", (req, res) => {
+app.post("/api/projects/:id/auto-learn", asyncHandler(async (req, res) => {
   const b = validate(autoLearnSchema, req.body);
   const scope = b.scope === "utility" || b.scope === "nem" ? "utility" : "ahj";
   const portalUrl = (b.portalUrl || "").trim();
@@ -3064,6 +3139,16 @@ app.post("/api/projects/:id/auto-learn", (req, res) => {
   const learnClassHold = projectClassHoldReason(db, projectId);
   if (learnClassHold) {
     throw new HttpError(409, `${learnClassHold} A held job is never used to learn a portal: its recording would replace the portal's residential recipe.`, { classHeld: true, reason: learnClassHold });
+  }
+  // …and on a held or filed track (the one predicate; autoLearnPortal asks it again at its own door).
+  {
+    const { learnTrackRefusal } = await import("./autoLearn");
+    const learnRefusal = learnTrackRefusal(db, getProjectDetail(db, projectId).project, { scope, permitType: b.permitType as "structural" | "electrical" | undefined });
+    if (learnRefusal) {
+      throw new HttpError(409,
+        `${learnRefusal.sentence} A learn fills a real application with this job's details, so it is never run on a held or filed track — learn the portal on another job.`,
+        trackStagingRefusalDetails(learnRefusal));
+    }
   }
   // RULE 5 BOTH WAYS + THE ENTITY, AT ENQUEUE — a 409 now beats a job that fails later (and
   // autoLearnPortal asks the same question again at its own door). The project's own recipe for
@@ -3094,7 +3179,7 @@ app.post("/api/projects/:id/auto-learn", (req, res) => {
     logger.warn("auto-learn", `learn job error: ${err instanceof Error ? err.message : String(err)}`);
   });
   res.status(202).json({ jobId: job.id });
-});
+}));
 
 app.post("/api/portal-recipes/:id/suggest-bindings", asyncHandler(async (req, res) => {
   const steps = Array.isArray(req.body?.steps) ? req.body.steps : [];
@@ -4956,11 +5041,17 @@ app.post("/api/projects/:id/prepare-submission", (req, res) => {
   // Refused HERE, before an approval is minted or a job enqueued (the card holds Stage with the same
   // reason, and the job asks the same predicate again). A number on the tracking card alone is NOT
   // this (PowerClerk numbers a draft), and neither is a staged draft awaiting approval: both run.
-  // The trackless legacy stage keeps its own refusals in the job.
+  // The trackless legacy stage keeps its own filed/staged refusals in the job.
+  // A HELD OR FILED TRACK IS NEVER STAGED AGAIN (process review 2026-12-01): the one predicate
+  // (trackStagingRefusal — a person's hold first, then a filing on record), asked before an approval is
+  // minted. A trackless Stage covers every track, so any hold on the project refuses it here too.
+  if (!track) {
+    const held = trackFootprintHoldRefusal(db, projectId);
+    if (held) throw new HttpError(409, held.sentence, trackStagingRefusalDetails(held));
+  }
   if (track) {
     const { project } = getProjectDetail(db, projectId);
-    const filed = trackSubmittedAndTracked(db, projectId, track, requiredTracks(project));
-    if (filed) throw new HttpError(409, trackSubmittedSentence(filed), { track, submittedAndTracked: filed.via, number: filed.number, tracked: filed.tracked });
+    assertTrackMayStage(db, projectId, track, requiredTracks(project));
     // #664: a utility a person verified as filing INSIDE the permit application has no NEM filing of
     // its own to stage — refused here, before an approval is minted (the job asks again).
     const withPermit = track === "nem" ? nemFiledWithPermit(db, project) : null;
@@ -5058,7 +5149,7 @@ app.post("/api/projects/:id/prepare-submission", (req, res) => {
         sseBroadcast({ type: "run_paused", projectId, message: run.errorMessage || "Payment needed on the portal. Pay there, then press We paid the portal on the track.", data: { pauseReason: "fee_payment" } });
       } else if (run.pauseReason === "mfa_captcha") {
         // There is no Resume button. The pause can come after a draft exists, so: check the portal first.
-        sseBroadcast({ type: "run_paused", projectId, message: `Portal paused: ${pauseReasonLabel(run.pauseReason)}. Complete it in the open browser; check the portal for a draft before staging again.`, data: { pauseReason: run.pauseReason } });
+        sseBroadcast({ type: "run_paused", projectId, message: `Portal paused: ${pauseReasonLabel(run.pauseReason)}. Complete it in its window if that is still open; check the portal for a draft before staging this track again when someone can enter the code.`, data: { pauseReason: run.pauseReason } });
       } else if (run.status === "failed") {
         const why = run.errorMessage || "see the run log on the project for details";
         sseBroadcast({ type: "run_failed", projectId, message: `Portal run failed: ${why}` });
@@ -5100,6 +5191,17 @@ app.post("/api/projects/:id/autopilot/start", (req, res) => {
   if (pendingAutopilot?.id) {
     res.status(202).json({ jobId: String(pendingAutopilot.id), state: getAutopilotState(db, projectId), deduped: true });
     return;
+  }
+  // A HELD OR FILED TRACK IS NEVER STAGED AGAIN (the one predicate, trackStagingRefusal): refused here
+  // when every track this start would stage is held or filed — nothing is enqueued. (Segment A skips a
+  // held/filed track per track when others remain, and prepareSubmission asks again.)
+  {
+    const { project } = getProjectDetail(db, projectId);
+    const wanted = wantedTracks(db, project, track as SubmittalTrackType | undefined);
+    const refused = refusedTracksToStage(db, project, track as SubmittalTrackType | undefined);
+    if (wanted.length && refused.length === wanted.length) {
+      throw new HttpError(409, refused.map((r) => r.refusal.sentence).join(" "), trackStagingRefusalDetails(refused[0].refusal));
+    }
   }
   // maxRetries 0: staging drives a live portal and is NOT idempotent portal-side
   // (a timer/orphan re-run could create a duplicate application draft). Failures
@@ -5447,6 +5549,33 @@ app.post("/api/projects/:id/submittal-tracks/:type/paid", asyncHandler(async (re
   const jobInvoice = (await import("./feeFloat")).afterFeeRecorded(db, detail.project, paidBy || "operator");
   const billed = jobInvoice ? ` Billed to the client on draft invoice ${jobInvoice.number} (due on receipt once sent).` : "";
   res.json({ ok: true, message: result.message + billed, paid: result.paid, tracks: getSubmittalTracks(db, detail.project) });
+}));
+// "DO NOT STAGE THIS TRACK AGAIN" (process review 2026-12-01; trackHold.ts). A NAMED person sets the
+// hold with a reason, and a named person clears it — the signed-in person, or with sign-in off the
+// `decidedBy` the dashboard sends (a blank, placeholder or automation name is a 400 that writes
+// nothing). Both acts are audited. While it stands every staging door refuses the track through the one
+// predicate (submittalTracks.trackStagingRefusal). Under /api/projects/:id, so the scope guard covers it.
+app.post("/api/projects/:id/submittal-tracks/:type/hold", asyncHandler(async (req, res) => {
+  const { isConfirmingPerson } = await import("./feeConfirm");
+  const by = namedPersonDecider(req, "decidedBy",
+    "Sign in to hold a track.",
+    'Name the person holding this track (type your name; "human", "operator" or a bot\'s name is not a person).',
+    isConfirmingPerson);
+  const { setTrackHold } = await import("./trackHold");
+  const detail = getProjectDetail(db, String(req.params.id));
+  const hold = setTrackHold(db, detail.project, String(req.params.type), { reason: String(req.body?.reason ?? ""), by });
+  res.status(201).json({ ok: true, hold, tracks: getSubmittalTracks(db, detail.project) });
+}));
+app.delete("/api/projects/:id/submittal-tracks/:type/hold", asyncHandler(async (req, res) => {
+  const { isConfirmingPerson } = await import("./feeConfirm");
+  const by = namedPersonDecider(req, "decidedBy",
+    "Sign in to clear a track's hold.",
+    'Name the person clearing this hold (type your name; "human", "operator" or a bot\'s name is not a person).',
+    isConfirmingPerson);
+  const { clearTrackHold } = await import("./trackHold");
+  const detail = getProjectDetail(db, String(req.params.id));
+  const result = clearTrackHold(db, detail.project, String(req.params.type), { by, note: req.body?.note ? String(req.body.note) : undefined });
+  res.json({ ok: true, ...result, tracks: getSubmittalTracks(db, detail.project) });
 }));
 app.post("/api/projects/:id/submittal-tracks/:type/mark-submitted", asyncHandler(async (req, res) => {
   const type = String(req.params.type) as SubmittalTrackType;

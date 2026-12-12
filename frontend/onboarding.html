@@ -506,7 +506,16 @@ function render() {
   for (const [group, title] of GROUPS) {
     const card = el("section", { class: "ob-card", "data-group": group }, el("h2", { text: title }));
     const fields = view.fields.filter((f) => f.group === group);
-    if (group === "licences") licenceSection(card);
+    if (group === "licences") {
+      licenceSection(card);
+      // The licences card's own boxes (the supervising electrician's name, #730) under the list.
+      const extra = fields.filter((f) => f.type !== "licences");
+      if (extra.length) {
+        const grid = el("div", { class: extra.length > 1 ? "grid2" : "" });
+        for (const f of extra) grid.append(scalarInput(f, v[f.key]));
+        card.append(grid);
+      }
+    }
     else if (group === "area") areaSection(card);
     else {
       const grid = el("div", { class: fields.length > 1 ? "grid2" : "" });

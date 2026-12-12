@@ -25,12 +25,12 @@ import path from "node:path";
 import { portalProfilesDir, screenshotsDir } from "./statePaths";
 import fs from "node:fs";
 import type { AppDb } from "./db";
-import type { InfoPageIncident, LearnTargetRecordType, PortalRecipe, ProjectRecord, RecipeStep } from "../../shared/src/types";
+import type { InfoPageIncident, LearnTargetRecordType, PortalRecipe, ProjectRecord, RecipeStep, SubmittalTrackType } from "../../shared/src/types";
 import { FINAL_SUBMIT_GATE_SENTENCE, redactSecretValues } from "../../shared/src/portalSafety";
 import { ampsKeyInPowerBox, LEGACY_OUTPUT_AMPS_KEYS } from "../../shared/src/outputAmps";
 import { INFO_PAGE_PASS_EXPIRED, infoPageJobValues } from "../../shared/src/infoPagePass";
 import { dropSecretFields, isPlannerSecretKey, isSecretFieldLabel, projectSecretValues, projectSecretValuesById, redactFieldValues, redactPrintedSecretIds, statedNonSecretNumbers } from "./projectSecrets";
-import { perJobAnswerKeyFor, perJobControlOfField } from "../../shared/src/perJobQuestions";
+import { SYSTEM_NEWNESS_CONFLICT_KEY, SYSTEM_NEWNESS_KEY, perJobAnswerKeyFor, perJobControlOfField, systemNewnessOptionFor } from "../../shared/src/perJobQuestions";
 import { parseHasBattery } from "../../shared/src/batteryControls";
 import { generatorFieldValue, generatorStatus, parseHasGenerator } from "../../shared/src/generatorStatus";
 import { recipeSequenceProblems, recipeSequenceSentence } from "../../shared/src/recipeSequence";
@@ -44,7 +44,7 @@ import { createLLMProvider, getRecentLlmCalls } from "./llm";
 import { getDecryptedCredentialForPortal, getDecryptedCredentialByUrl, listPortalCredentials, nearestStoredLogins, recordLoginOutcome } from "./portalCredentials";
 import { learnNoteTopicsFromMisses, activeLearnedNoteTerms } from "./noteTopics";
 import { COMBINED_EQUIPMENT_KEYS } from "../../shared/src/equipmentParts";
-import { RECIPE_FIELD_DESCRIPTIONS, deadFieldBindings, resolveRecipeFieldValues, startPortalRecording, savePortalRecipeSteps, getPortalRecipe, convertLiteralsToBoundFields, findAnyRecipeForProject, appendHumanPatchSteps, promoteRecordingIfEligible, recipeDepth, recipeProfileKey, portalEntityEvidence, stampCompanyAttestations, withholdClientLicenceLiteralsFor, recordPortalNotServed } from "./portalRecipes";
+import { RECIPE_FIELD_DESCRIPTIONS, deadFieldBindings, resolveRecipeFieldValues, startPortalRecording, savePortalRecipeSteps, getPortalRecipe, convertLiteralsToBoundFields, SYSTEM_NEWNESS_OPERATOR_ITEM, findAnyRecipeForProject, appendHumanPatchSteps, promoteRecordingIfEligible, recipeDepth, recipeProfileKey, portalEntityEvidence, stampCompanyAttestations, withholdClientLicenceLiteralsFor, recordPortalNotServed } from "./portalRecipes";
 import { notServedVerdictInResult } from "../../shared/src/portalNotServed";
 import { HUMAN_SUBMIT_OBSERVED_NOTE } from "../../portal-bot/src/humanCapture";
 import { submissionDocumentsByType, uploadDocumentGuard } from "./submissionDocuments";
@@ -53,6 +53,7 @@ import { ensurePlanSetSplit } from "./docSplitter";
 import { addAuditLog } from "./audit";
 import { HttpError } from "./httpError";
 import { projectClassHoldReason } from "./projectClassHold";
+import { requiredTracks, trackPermitTypes, trackStagingRefusal, trackStagingRefusalDetails, type TrackStagingRefusal } from "./submittalTracks";
 import { expiredInfoPagePassFor, infoPageAutoPassPriorProgress, infoPageProofValuesFor, infoPageAutoPassHeldKeys, infoPagePriorProgress, switchInfoPageAutoPassOffInProcess, isCleanInfoPageHold, liveInfoPagePasses, recordInfoPageCandidate, recordInfoPageHeldVerified, recordInfoPageLearnClean, linkInfoPageNextInformationPage, recordInfoPageLearnStart, recordInfoPageNextInformation, recordInfoPagePassIncidents, recordInfoPagePassUses, reserveInfoPageAutoPass, reserveInfoPagePassUse } from "./infoPages";
 import { personVerifiedAuthorityHosts } from "./officialAuthorityHosts";
 import { infoPageAutoPassIdentityOf, isInfoPageAutoPassId } from "../../shared/src/infoPageAutoPass";
@@ -75,6 +76,7 @@ import { FILING_CONTACT_EMAIL_KEY, contactTrackOf, isOwnerEmailSlot, planFilingC
 import { applyContractorBlock } from "../../shared/src/contactRoles";
 import { pauseReasonLabel } from "../../shared/src/pauseReason";
 import { ADDRESS_COMPONENT_FIELD_KEYS } from "../../portal-bot/src/addressParse";
+import { alertStaffOnPortalWait } from "./staffAlerts";
 
 /** The submittal track an AHJ learn files, from the recipe discipline it will be keyed under
  *  (authoritative — the value the recipe lookup asks for), else the requested permit type.
@@ -102,6 +104,29 @@ function learnTrackFor(discipline: string | undefined, permitType: "structural" 
 function learnIssuerTrack(input: { track?: string | null; discipline?: string; permitType?: "structural" | "electrical" }): string | null {
   if (input.track !== undefined) return input.track === null ? null : String(input.track).trim() || null;
   return learnTrackFor(input.discipline, input.permitType);
+}
+
+/** THE PROJECT TRACKS A LEARN COULD BE FILING: a utility learn the NEM track; an AHJ learn the permit
+ *  track it names when the project requires that one (by family), else every permit track it requires
+ *  — a learn that names none, or names one the project files another way, could be any of them. */
+export function learnTracksFor(required: readonly SubmittalTrackType[], input: { scope: string; track?: string | null; discipline?: string; permitType?: "structural" | "electrical" }): SubmittalTrackType[] {
+  if (input.scope === "utility" || input.scope === "nem") return ["nem"];
+  const permits = required.filter((t) => t !== "nem");
+  const named = learnIssuerTrack(input);
+  const own = named ? permits.find((t) => trackPermitTypes(t).includes(named)) : undefined;
+  if (own) return [own];
+  return permits.length ? permits : ["permit"];
+}
+
+/** The one predicate (trackStagingRefusal) for a learn on this project: the first held or filed track
+ *  it could be filing, or null. Exported so the learn route asks it before a job is enqueued. */
+export function learnTrackRefusal(db: AppDb, project: ProjectRecord, input: { scope: string; track?: string | null; discipline?: string; permitType?: "structural" | "electrical" }): TrackStagingRefusal | null {
+  const required = requiredTracks(project);
+  for (const t of learnTracksFor(required, input)) {
+    const r = trackStagingRefusal(db, project.id, t, required);
+    if (r) return r;
+  }
+  return null;
 }
 
 export interface AutoLearnResult {
@@ -269,9 +294,11 @@ export function plannerFieldView(projectFields: Record<string, string>): Record<
   // street line they are cut from, so offering them again would only spend prompt.
   // The output current's OLD names (#424) stay in the replay map for recipes recorded against them; the
   // model is offered only the amps keys, so a new binding never takes a W-named key again.
+  // New vs existing system (#379) is answered by the one mapping onto the control's options (the
+  // learner's own pass), never chosen by the model: neither its value nor its conflict note is offered.
   // The combined equipment keys (#391) are the deterministic equipment pass's and the save binder's,
   // placed by a control's label; the planner already reads the separate parts they are joined from.
-  const omit = new Set<string>([...DESIGN_NOTE_SOURCES, ...PLANNER_REVIEW_PROSE_KEYS, EXPORT_LIMITING_NO_EVIDENCE_KEY, FILING_CONTACT_EMAIL_KEY, ...ADDRESS_COMPONENT_FIELD_KEYS, ...LEGACY_OUTPUT_AMPS_KEYS, ...COMBINED_EQUIPMENT_KEYS]);
+  const omit = new Set<string>([...DESIGN_NOTE_SOURCES, ...PLANNER_REVIEW_PROSE_KEYS, EXPORT_LIMITING_NO_EVIDENCE_KEY, FILING_CONTACT_EMAIL_KEY, ...ADDRESS_COMPONENT_FIELD_KEYS, ...LEGACY_OUTPUT_AMPS_KEYS, ...COMBINED_EQUIPMENT_KEYS, SYSTEM_NEWNESS_KEY, SYSTEM_NEWNESS_CONFLICT_KEY]);
   const same = (a: string | undefined, b: string | undefined) =>
     String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
   const out: Record<string, string> = {};
@@ -862,6 +889,9 @@ export function buildPortalPlanner(
           const perJobKey = perJobAnswerKeyFor(String(target.label ?? ""), hasOptions
             ? { control: perJobControlOfField(target), options: target.options }
             : { control: perJobControlOfField(target), answer: f.value });
+          // New vs existing system (#379): the job's answer MAPPED onto this control's options (the one
+          // mapping), or nothing — the learner's own pass (autoLearnAdapter) then stops the page, named.
+          if (perJobKey === SYSTEM_NEWNESS_KEY) return { selectorIndex: f.index, value: systemNewnessOptionFor(fieldValues[perJobKey], target.options) ?? "", field: perJobKey };
           if (perJobKey) return { selectorIndex: f.index, value: String(fieldValues[perJobKey] ?? "").trim(), field: perJobKey };
         }
       return { selectorIndex: f.index, value: f.value, field: f.field };
@@ -1132,6 +1162,24 @@ export async function autoLearnPortal(
       `${learnClassHold} A held job is never used to learn a portal: its recording would replace the portal's residential recipe. `
       + "Learn the portal on a residential job, or confirm this job's class first if it really is residential.",
       { classHeld: true, reason: learnClassHold });
+  }
+  // A HELD OR FILED TRACK IS NEVER LEARNED ON EITHER (process review 2026-12-01). A learn fills a real
+  // application with THIS job's homeowner to the review screen — on a filed track that is a second
+  // application for the same home. The one predicate (trackStagingRefusal), for every track the learn
+  // could be filing: the one it names, else every permit track (an unknown never clears). Asked on the
+  // canonical record (a staging self-seed passes an overlay of the same project; its stage already
+  // asked the same predicate), before any recipe lookup, recording or browser.
+  {
+    const { getProjectDetail: loadDetail } = await import("./repository");
+    const learnRefusal = learnTrackRefusal(db, loadDetail(db, projectId).project, input);
+    if (learnRefusal) {
+      addAuditLog(db, projectId, "system", "auto-learn", learnRefusal.kind === "held" ? "portal.learn_refused_track_held" : "portal.learn_refused_track_filed", {
+        scope: input.scope, track: learnRefusal.track,
+      });
+      throw new HttpError(409,
+        `${learnRefusal.sentence} A learn fills a real application with this job's details, so it is never run on a held or filed track — learn the portal on another job.`,
+        trackStagingRefusalDetails(learnRefusal));
+    }
   }
   // getProjectDetail is the canonical mapper; import lazily to avoid a cycle. A caller may pass
   // a pre-overlaid project (staging self-seed); otherwise load the canonical record.
@@ -1598,6 +1646,14 @@ async function autoLearnPortalInner(
       project,
       planner,
       credential,
+      // A LEARN WAITING FOR A SECURITY CODE / CAPTCHA tells staff at the park (owner process review
+      // 2026-12-01). One alert per learn: its run id when it has one, else this learn's start.
+      onPersonWait: (wait) => {
+        void alertStaffOnPortalWait(db, {
+          projectId: project.id, ref: `learn:${input.runId || `${project.id}:${budgetStartedAt}`}`, track: learnTrack ?? "permit",
+          site: wait.site, kind: wait.kind, sinceMs: wait.since, waitMs: wait.waitMs,
+        });
+      },
       // A LOGIN MET MID-RUN on another host (a city page first, then the statewide Accela
       // sign-in) gets THAT host's own saved login — host and jurisdiction segment matched by
       // getDecryptedCredentialByUrl, so one portal's password is never typed into another.
@@ -1754,6 +1810,9 @@ async function autoLearnPortalInner(
       // silence about a battery is not the same as the project stating there isn't one.
       // The one tri-state parse (shared batteryControls) the learner and replay read too.
       hasBattery: parseHasBattery((project.parserSnapshot as Record<string, unknown> | undefined)?.hasBattery),
+      // #379: THIS job's new-vs-existing answer ("" = unknown), the replay map's own value — the learner
+      // maps it onto the control's options and stops the page, named, when it cannot.
+      systemNewness: resolveRecipeFieldValues(db, project, portalType, learnTrack, issuerTrack)[SYSTEM_NEWNESS_KEY] ?? "",
       // A back-up generator on the premises (shared generatorStatus): true / false when the job says
       // so, undefined when it does not — the learner then leaves the question for a person, named.
       hasGenerator: parseHasGenerator(generatorFieldValue(generatorStatus(project.parserSnapshot as Record<string, unknown> | undefined))),
@@ -2432,6 +2491,14 @@ async function autoLearnPortalInner(
   // a recorded value equal to ANY licence this job's client holds, still unbound after the pass above,
   // is withheld for a person — never replayed on another company's job.
   const boundSteps = withholdClientLicenceLiteralsFor(db, boundLiteralSteps, project.clientId);
+  // A NEW-VS-EXISTING ANSWER THAT SPOKE NEITHER SIDE (#379) was dropped at save, named: the recipe is
+  // not promoted while that stands — a person confirms the question reads the way the vocabulary says.
+  const newnessDropped = boundSteps.filter((st) => st.operatorItem === SYSTEM_NEWNESS_OPERATOR_ITEM);
+  if (newnessDropped.length) {
+    verification.issues.push(
+      `New vs existing system: ${newnessDropped.length} recorded answer(s) named neither a new nor an existing system and were dropped (${newnessDropped.slice(0, 3).map((st) => `"${String(st.selector?.label || st.note || "").slice(0, 50)}"`).join(", ")}) — review before trusting.`,
+    );
+  }
   if (ambiguousLiterals.length) {
     verification.issues.push(
       `Recorded literal value(s) match this project's data but could not be uniquely bound to a field (${ambiguousLiterals.slice(0, 6).map((a) => `"${a.value}"→${a.candidates.join("/")}`).join(", ")}). These would replay verbatim onto other projects — review before trusting.`,

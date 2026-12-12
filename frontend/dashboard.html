@@ -212,6 +212,9 @@
           <span id="projectCount" class="badge">0</span>
         </div>
       </div>
+      <!-- Open portal windows (open-windows.js): which job, why, since when, which login each holds;
+           a run waiting for a security code first. Hidden only when the list loaded empty. -->
+      <div id="portalWindowsStrip" class="portal-windows-strip" role="status" aria-live="polite" hidden></div>
       <div class="project-filters" id="listFilters">
         <label class="archive-filter"><input type="checkbox" id="showArchivedProjects" /> Include archived projects</label>
         <input id="projectSearch" type="search" placeholder="Search homeowner, address, AHJ…" />
@@ -990,6 +993,13 @@
               <div id="projectTimeline" class="timeline-list"></div>
             </section>
             <p class="muted closeout-note">When the permit is issued <strong>and</strong> NEM is approved, this project reaches handoff — our scope ends here (PTO is the installer's job).</p>
+          </div>
+        </details>
+
+        <details class="audit-accordion" id="clientRecordAccordion">
+          <summary class="stage-summary"><span class="stage-name muted">Client updates</span> <span id="clientRecordCount" class="badge"></span></summary>
+          <div class="stage-body">
+            <div id="clientRecord" class="stack compact"></div>
           </div>
         </details>
 
@@ -1847,6 +1857,8 @@
   <script src="/filing-destination.js"></script>
   <script src="/go-live.js"></script>
   <script src="/review-followups.js"></script>
+  <!-- The Dashboard's open portal windows strip (window.PortalWindows). -->
+  <script src="/open-windows.js"></script>
   <script src="/parser-review.js?v=13"></script>
   <script type="module" src="/dashboard.js"></script>
 </body>

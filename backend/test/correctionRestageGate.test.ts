@@ -276,9 +276,15 @@ check("with the data held still, the refusal is byte-identical across two differ
     // did not confirm is still a filing — replayOutcome.test.ts). Since #436 ruling 5 that reading is
     // submittalTracks.trackFilingOnRecord, reached through the ONE predicate the Stage route, this job
     // and the track card all ask (trackSubmittedAndTracked): prepareSubmission must still call it on
-    // the track, and the predicate must still read both statuses.
-    assert.ok(/trackSubmittedAndTracked\(db, projectId, track,/.test(body), "prepareSubmission must still apply the filed-track guard (trackSubmittedAndTracked on the track)");
+    // the track, and the predicate must still read both statuses. Since the process review of
+    // 2026-12-01 the job asks it through trackStagingRefusal (a person's hold, then that filing reading).
+    assert.ok(/(trackSubmittedAndTracked|trackStagingRefusal)\(db, projectId, track,/.test(body), "prepareSubmission must still apply the filed-track guard (trackStagingRefusal / trackSubmittedAndTracked on the track)");
     const tracksSrc = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "submittalTracks.ts"), "utf8");
+    {
+      const r0 = tracksSrc.indexOf("export function trackStagingRefusal(");
+      assert.ok(r0 > 0 && /trackSubmittedAndTracked\(db, projectId, track, required\)/.test(tracksSrc.slice(r0, tracksSrc.indexOf("\n}\n", r0))),
+        "trackStagingRefusal must still read the filing on record (trackSubmittedAndTracked)");
+    }
     const fs0 = tracksSrc.indexOf("export function trackFilingOnRecord(");
     assert.ok(fs0 > 0, "trackFilingOnRecord must be findable");
     // The SUBMISSIONS read itself (the portal_runs read below it carries the same words, so a bare

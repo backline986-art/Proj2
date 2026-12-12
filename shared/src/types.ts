@@ -1228,6 +1228,8 @@ export type NextStepKey =
   | "operator_blocked"
   | "correction_overdue"
   | "class_held"
+  // A person's "do not stage this track again" hold (track_holds, v96) is all that is left to stage.
+  | "track_held"
   | "portal_paused"
   | "payment_needed"
   | "automation_running"
@@ -1253,6 +1255,9 @@ export type NextStepKey =
   | "portal_readings"
   | "waiting_on_agency"
   | "handoff_ready"
+  // 2026-12-01 "finish buttons": a person set the team's step aside until a date, with a reason
+  // (nextStep.applyPark). Comes back by itself on the date; never "done".
+  | "parked"
   | "done"
   | "archived"
   | "unknown";
@@ -1292,9 +1297,23 @@ export interface NextStep {
   /** The intake / portal-login links the server emailed the client for this job and that are still
    *  open (#488) — the banner's "Sent to <contact> on <date>". Detail tier only; absent when none. */
   clientAsks?: ClientAskSent[];
+  /** The tracks a PERSON recorded as filed (a submitted filing row), with the number they captured
+   *  ("" when none was). A tracking card's number alone is never here (PowerClerk numbers a draft).
+   *  The board shows each as "Filed"; absent when none. */
+  filedTracks?: Array<{ track: SubmittalTrackType; number: string }>;
+  /** The tracks a person put on hold ("do not stage again"), still unfiled. Absent when none. */
+  heldTracks?: SubmittalTrackType[];
+  /** The team's step may be parked until a date (nextStep.stepParkable) — the banner's "Park until…"
+   *  shows only then. Absent otherwise. */
+  parkable?: boolean;
+  /** key "parked" only: the park in force — until (YYYY-MM-DD), why, who, when. */
+  parked?: { until: string; reason: string; by: string; at: string };
 }
 /** One automatic ask of the client that is still open (clientRequestLinks.ts, client_request_sends). */
 export interface ClientAskSent {
+  /** The ask's own row (client_request_sends.id) — what "Reminder sent by hand" names. Optional so
+   *  hand-built answers stay valid. */
+  id?: string;
   kind: "intake" | "credentials";
   /** The address it went to (the client's updates inbox, else its business email). */
   recipient: string;
@@ -1305,7 +1324,10 @@ export interface ClientAskSent {
   /** What was asked, as plain labels (never a value). */
   needs: string[];
   reminderAt?: string;
+  /** "sent" | "draft" | "failed" for the automatic reminder; "by_hand" when a person recorded that
+   *  they sent the reminder outside Keelix (reminderBy names them). */
   reminderStatus?: string;
+  reminderBy?: string;
 }
 /** One record number a person may confirm (NextStep.recordCandidates). */
 export interface SubmitCaptureCandidate {
@@ -1326,6 +1348,8 @@ export interface NextStepCompact {
   allFiled: boolean;
   gateCanOverrule: boolean;
   hasStagedDraft: boolean;
+  filedTracks?: Array<{ track: SubmittalTrackType; number: string }>;
+  heldTracks?: SubmittalTrackType[];
   /** When the step began (NextStep.since), absent when the rule has no real timestamp. The board
    *  shows "N days" from it, and nothing at all when it is absent. */
   since?: string;
@@ -1567,6 +1591,10 @@ export interface CorrectionRecord {
   noticedAt: string | null;
   createdAt: string;
   closedAt: string | null;
+  /** A person's close by hand (2026-12-01 "finish buttons"): why, and who. '' for every other
+   *  close (a resubmission, a terminal status) and while open. Optional so hand-built rows stay valid. */
+  closeReason?: "" | "handled_by_hand" | "answered_by_reply" | "not_a_correction";
+  closedBy?: string;
   dueAt: string | null;
   slaDays: number;
   daysOpen: number;
@@ -5724,6 +5752,15 @@ export interface RecipeStep {
   field?: string;
   /** Literal value (goto url, press key, or a fixed fill/select value). */
   value?: string;
+  /** For select / radio (check) steps: the option texts the control offered when it was recorded —
+   *  the portal's own wording, placeholders removed, at most 25 — so a job-dependent choice can be
+   *  mapped onto them (#379). Never recorded on a sensitive step. Part of the stored step (and of
+   *  recipeStepsSignature) like every other field. */
+  options?: string[];
+  /** Set only by the replay binder, never stored: the answer an old recipe recorded at a new-vs-existing
+   *  select it rebound to the job's key. It only breaks a tie between options that speak THIS job's side
+   *  (systemNewnessOptionFor) — never an answer on its own (#379 review). */
+  recordedAnswer?: string;
   /** For upload: which document type to attach (e.g. "sld", "site_plan"). */
   docType?: string;
   /** For upload: the heading of the requirement slot the document went into ("Electrical Plans",
