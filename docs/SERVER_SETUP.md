@@ -216,12 +216,31 @@ Today (no code needed):
    into the reference field — it lands in `submission_payments.payment_reference`
    and the staging gate unlocks. Waive covers comped jobs.
 
-When you want it automatic (small build, ~a day):
-- `npm i stripe`; env `STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET`.
-- On quote: create a Checkout Session/Payment Link for `gateAmountUsd`, store its
-  id on the payment row, show the URL on the Payment panel.
-- Webhook `POST /api/public/stripe/webhook` (public prefix, signature-verified
-  with the webhook secret): on `checkout.session.completed`, call
-  `markSubmissionPaid` with the session id as the reference. Never trust the
-  client side — only the signed webhook marks paid.
-- SaaS metering later: Stripe usage records wired into `checkReviewQuota`.
+### Prepaid credits through Stripe Checkout (`backend/src/stripeCredits.ts`)
+
+Clients buy credit packages on Stripe's own page; Keelix never sees a card or bank number,
+and credits are added only on Stripe's signed webhook events. Off unless `STRIPE_CHECKOUT=1`.
+
+1. **Start in test mode.** Use the Stripe sandbox keys (`rk_test_…`/`sk_test_…`) until a
+   test purchase, a refund and a test dispute have each shown up correctly on the client's
+   credit balance. The owner switches to live keys, on the server, never from a chat or an
+   agent session.
+2. **Use a restricted key** (`rk_`), not the full secret key. It needs **Checkout Sessions:
+   write** and nothing else. Put it in `STRIPE_SECRET_KEY` in the server's `.env` by hand.
+3. **Webhook endpoint** in the dashboard: `https://<your host>/api/public/billing/stripe/webhook`,
+   API version **2026-07-29.dahlia** (the version Keelix pins on every request,
+   `STRIPE_API_VERSION` overrides), events `checkout.session.completed`,
+   `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`,
+   `checkout.session.expired`, `charge.refunded`, `charge.dispute.created`,
+   `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`,
+   `charge.dispute.closed`. Its signing secret goes in `STRIPE_WEBHOOK_SECRET`.
+4. **Payment methods are set in the dashboard** (Settings → Payment methods), not in code:
+   Keelix sends no `payment_method_types`, so Stripe shows each payer what they qualify for.
+   To offer bank debit (ACH, 0.8% capped at $5) ahead of cards, make a payment method
+   configuration and name it in `STRIPE_PAYMENT_METHOD_CONFIGURATION=pmc_…`.
+5. **Disputes:** an inquiry (`warning_*`) takes no credits back, since no money moves; credits
+   are taken back when Stripe withdraws the funds and given back when they are reinstated or
+   the dispute is won. Refunds are a person's step in the Stripe dashboard.
+6. The **Go-live check** shows a red line when `STRIPE_CHECKOUT=1` is set without both keys.
+
+Per-submission fees (`markSubmissionPaid`) are still recorded by hand as above.

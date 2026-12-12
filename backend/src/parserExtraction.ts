@@ -150,5 +150,10 @@ export async function extractParserFields(
   // used); the parser page names them so a person checks those sheets by hand.
   const { planTextForExtractionWindow } = await import("./structuralIntake");
   const notRead = planText.trim() ? planTextForExtractionWindow(planText).omittedPages : [];
-  return { ...extraction, clientResolution, ...(notRead.length ? { planTextPagesNotRead: notRead } : {}) };
+  // A BILL, METER OR LETTER TEXT THE READ SAW ONLY PART OF (#414): its slot's bound, asked of the
+  // same function the prompt took its text from (slotText.ts), so the flag is what was sent. The
+  // stub provider read nothing, so it cut nothing.
+  const { documentsPartlyRead } = await import("./slotText");
+  const partly = extraction.provider === "stub" ? [] : documentsPartlyRead(input);
+  return { ...extraction, clientResolution, ...(notRead.length ? { planTextPagesNotRead: notRead } : {}), ...(partly.length ? { documentsPartlyRead: partly } : {}) };
 }

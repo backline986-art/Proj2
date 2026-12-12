@@ -4547,6 +4547,30 @@ const VERSIONED_MIGRATIONS: VersionedMigration[] = [
     },
   },
   {
+    // v107 (process review 2026-12-01, "do not re-stage" holds; was v96, then v104, before main took
+    // v96-v106). Helm renumbers at merge if the queue changes — nothing here depends on the number.
+    version: 107,
+    name: "track_holds",
+    up: (db) => {
+      // A PERSON'S "DO NOT STAGE THIS TRACK AGAIN" (trackHold.ts): one row per project + track, set and
+      // cleared only by a named person from the project page (both audited). While a row exists every
+      // staging door refuses the track through the one predicate (submittalTracks.trackStagingRefusal),
+      // matched by track family (combo/permit, building/structural). Clearing deletes the row; the audit
+      // trail keeps who set and cleared it. Child row of a project: it reaches an org through it.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS track_holds (
+          project_id TEXT NOT NULL,
+          track TEXT NOT NULL,
+          reason TEXT NOT NULL,
+          set_by TEXT NOT NULL,
+          set_at TEXT NOT NULL,
+          PRIMARY KEY (project_id, track),
+          FOREIGN KEY (project_id) REFERENCES projects(id)
+        );
+      `);
+    },
+  },
+  {
     // v108 (2026-12-01 process review, "finish buttons"; was v97, renumbered at the main merge after
     // main's v106 and #410's v107). Helm renumbers at merge if the queue
     // changes — nothing here depends on the number. Every column records a PERSON's act: who and

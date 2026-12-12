@@ -178,7 +178,7 @@ const SPEC_SHEET_NAME = /(?:MICRO-?)?(?:INVERTERS?|MODULES?|EQUIPMENT)\s+SPEC(?:
 
 // The general-notes / sheet-index cover page lists every sheet name and would otherwise
 // match every category. It is never an uploadable single-category doc, so skip it.
-function isIndexOrNotesPage(text: string): boolean {
+export function isIndexOrNotesPage(text: string): boolean {
   return /SHEET INDEX/i.test(text) || /GENERAL NOTES AND PROJECT DATA/i.test(text);
 }
 
@@ -298,7 +298,7 @@ const LEADING_PAPER_SIZE = /^(?:(?:ANSI|ARCH|ISO)\s+)?(?:[A-E]\d?\s+)?\d{1,2}(?:
 
 /** The value of the page's labelled SHEET NUMBER / SHEET NO / SHEET #, as printed ("DS-1"): the
  *  first label that is followed by a value. null when no label carries one. */
-function labelledSheetNumber(text: string): string | null {
+export function labelledSheetNumber(text: string): string | null {
   for (const label of text.matchAll(SHEET_NUMBER_LABEL)) {
     const value = SHEET_NUMBER_VALUE.exec(text.slice((label.index ?? 0) + label[0].length).replace(LEADING_PAPER_SIZE, ""));
     if (value) return value[1];

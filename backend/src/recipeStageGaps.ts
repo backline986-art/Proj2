@@ -24,7 +24,7 @@
 // RULE 2: a secret field (account, meter, ESI…) is named by a fixed label only, never by the
 // step's recorded text, and no gap ever carries a value — there is none: a gap is an empty value.
 import type { RecipeStageGap, RecipeStep } from "../../shared/src/types";
-import { REPLAY_BLANK_FIELD, openPerJobQuestions } from "./recipeReplayBinding";
+import { REPLAY_BLANK_FIELD, openPerJobQuestions, perJobStepQuestionLabel } from "./recipeReplayBinding";
 import { isPerJobAnswerKey } from "../../shared/src/perJobQuestions";
 import { isPlanAnswerKey, planLookupHintByKey, planLookupHintFor, planYesNo } from "../../shared/src/planLookupQuestions";
 import { licenceKeyForLabel } from "../../shared/src/licenceKinds";
@@ -181,13 +181,14 @@ export function recipeStageKeys(
     seen.add(`field:${q.key}`);
     out.push({ kind: "question", key: q.key, label: q.label, fieldName: gapFieldName(q.key), where: "portal_questions", secret: false, filled: false });
   }
-  // The answered ones (the same step test openPerJobQuestions makes, with a value).
+  // The answered ones (the same step test openPerJobQuestions makes, with a value — a radio option
+  // bound to a key, #379, included, read by its section).
   for (const s of steps) {
-    if ((s.action !== "fill" && s.action !== "select") || s.optional || !isPerJobAnswerKey(s.field)) continue;
+    if ((s.action !== "fill" && s.action !== "select" && s.action !== "check") || s.optional || !isPerJobAnswerKey(s.field)) continue;
     const key = String(s.field);
     if (seen.has(`field:${key}`)) continue;
     seen.add(`field:${key}`);
-    out.push({ kind: "question", key, label: one(s.selector?.label || s.note || key).slice(0, 140), fieldName: gapFieldName(key), where: "portal_questions", secret: false, filled: true });
+    out.push({ kind: "question", key, label: one(perJobStepQuestionLabel(s, fieldValues)).slice(0, 140), fieldName: gapFieldName(key), where: "portal_questions", secret: false, filled: true });
   }
   // THE PLAN QUESTIONS (#661): a fill/select bound to a plan answer key (R10b, or bound at learn),
   // and a radio choice whose question is one (recorded as a click on ONE option, which the replay

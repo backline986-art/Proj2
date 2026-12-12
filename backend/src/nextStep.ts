@@ -23,6 +23,8 @@
 //   2  correction_overdue      an agency stopped a filing AND our clock ran out
 //   3  portal_paused           a live browser is waiting on a human at MFA/CAPTCHA
 //   4  automation_running      a staging/autopilot job is in flight — wait for it
+//   4b track_held              every track still to file is on a person's "do not stage again" hold
+//                              (track_holds, v107): who held it and why, never "stage it again"
 //   5  staging_failed          a track's newest staging run failed; nothing staged for it
 //   6  qc_not_run / qc_failed / qc_review_pending   QC work (QC items only — S6)
 //   7  gate_blocked            submit-gate / reviewer blockers (detail tier only)
@@ -72,7 +74,7 @@ import type {
   SubmittalTrackType,
 } from "../../shared/src/types";
 import { stageForStatus } from "./projectStage";
-import { isTrackDone, requiredTracks, trackPermitTypes } from "./submittalTracks";
+import { isTrackDone, pickTrackHold, requiredTracks, trackPermitTypes, type TrackHold } from "./submittalTracks";
 import { filedWithPermitFromKeys, verifiedFilingKeys } from "./utilityFilingLookup";
 import { trackKind } from "./permitMonitor";
 import { parseJson } from "./json";
@@ -281,6 +283,13 @@ export interface TrackFacts {
    *  second system yet (track_second_stages, no upload mark). The track is not filed and is never
    *  "to stage". inviteAt: when the filings inbox matched the agency's plan-upload invite, else null. */
   secondStage?: { system: string; number: string; since: string; inviteAt: string | null };
+  /** A person's "do not stage again" hold on this track (submittalTracks.pickTrackHold — the same
+   *  selection every staging door refuses on). Absent when none. */
+  held?: { reason: string; by: string; at: string; track: string };
+  /** The number a PERSON captured when they recorded this track filed (a submitted filing row):
+   *  "" when they captured none. Absent when no such row exists — a tracking card's number alone
+   *  (targetEvidence) is never this. */
+  filedNumber?: string;
 }
 
 export interface NextStepFacts {
@@ -389,7 +398,7 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
     if (!newestReopen.has(s(r.project_id))) newestReopen.set(s(r.project_id), toRun(r));
   }
   const filed = groupBy(
-    db.query<Row>(`SELECT project_id, permit_type, submitted_at FROM submissions WHERE project_id IN (${ph}) AND status = 'submitted' ORDER BY submitted_at DESC`, ids),
+    db.query<Row>(`SELECT project_id, permit_type, submitted_at, application_number, permit_number FROM submissions WHERE project_id IN (${ph}) AND status = 'submitted' ORDER BY submitted_at DESC`, ids),
     (r) => s(r.project_id),
   );
   const jobs = new Map(
@@ -483,6 +492,19 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
   } catch { secondStageRows = []; }
   const secondStages = groupBy(secondStageRows, (r) => s(r.project_id));
 
+  // A person's "do not stage again" holds (v107) — one query; each track's hold chosen by the same
+  // selection the staging doors use (pickTrackHold). (An older schema has no such table: none held.)
+  let holdRows: Row[] = [];
+  try {
+    holdRows = db.query<Row>(`SELECT project_id, track, reason, set_by, set_at FROM track_holds WHERE project_id IN (${ph}) ORDER BY set_at DESC`, ids);
+  } catch { holdRows = []; }
+  const holds = new Map<string, TrackHold[]>();
+  for (const r of holdRows) {
+    const list = holds.get(s(r.project_id)) ?? [];
+    list.push({ track: s(r.track), reason: s(r.reason), setBy: s(r.set_by), setAt: s(r.set_at) });
+    holds.set(s(r.project_id), list);
+  }
+
   const stagedRunIds: string[] = [];
   const candidateRunIds: string[] = [];
   for (const project of projects) {
@@ -509,10 +531,13 @@ export function loadNextStepFacts(db: AppDb, projects: ProjectRecord[]): Map<str
       const targetEvidence = (numberedTargets.get(pid) ?? []).some(ownsTarget);
       const feeAsk = trackFeeDueFrom(feeReadings.get(pid) ?? [], feePaid.get(pid) ?? [], track, family, kind, claimed);
       const second = (secondStages.get(pid) ?? []).find((r) => s(r.track) === track);
+      const hold = pickTrackHold(holds.get(pid) ?? [], track, tracksRequired);
       return {
         track,
         filed: Boolean(filedRow) || targetEvidence,
         filedAt: filedRow ? s(filedRow.submitted_at) || null : null,
+        ...(filedRow ? { filedNumber: s(filedRow.application_number) || s(filedRow.permit_number) } : {}),
+        ...(hold ? { held: { reason: hold.reason, by: hold.setBy, at: hold.setAt, track: hold.track } } : {}),
         done: withTargets.has(pid) ? isTrackDone(db, pid, track, tracksRequired) : false,
         latestRun: familyRuns[0] ?? null,
         // An application made by hand on a two-stage agency (#28) is on the portal with no run of ours.
@@ -818,11 +843,17 @@ function decideNextStepUnparked(facts: NextStepFacts): NextStep {
   // A track that rides in the permit application (#664) is unfinished only THROUGH the permit: it is
   // never staged, held or failed on its own.
   const unfinished = facts.tracks.filter((t) => !t.filed && !t.done && !t.followsPermit);
+  // A PERSON'S HOLD (v107): a held track is still unfinished (never "all filed"), but it is never one
+  // to stage, re-stage or approve — every staging rule below reads `stageable`, never the held ones.
+  const heldTracks = unfinished.filter((t) => t.held);
+  const stageable = unfinished.filter((t) => !t.held);
+  // What a PERSON recorded as filed, with the number they captured (never a tracking card's number).
+  const filedTracks = facts.tracks.filter((t) => t.filedNumber !== undefined).map((t) => ({ track: t.track, number: t.filedNumber ?? "" }));
   // THE THREE FLAGS THE CLIENT USED TO RE-DERIVE FROM `key` — each computed here, once, from the
   // facts (allFiled, hasStagedDraft) or from where the rule table actually stopped
   // (gateCanOverrule), so a reordered rule cannot leave a client-side key list behind.
   const allFiled = facts.tracks.length > 0 && unfinished.length === 0;
-  const hasStagedDraft = !facts.archived && (unfinished.some((t) => t.stagedRun) || facts.status === "awaiting_human_resubmit");
+  const hasStagedDraft = !facts.archived && (stageable.some((t) => t.stagedRun) || facts.status === "awaiting_human_resubmit");
   // WHAT A PERSON MAY CONFIRM WITH ONE CLICK (#400), whatever the answer's key: numbers read after
   // their submit that were not sure enough to write. Carried on every answer of an unarchived job.
   const recordCandidates: SubmitCaptureCandidate[] = facts.archived ? [] : unfinished.flatMap((t) => (t.candidateRunId && t.recordCandidates?.length
@@ -842,6 +873,8 @@ function decideNextStepUnparked(facts: NextStepFacts): NextStep {
     hasStagedDraft,
     ...(recordCandidates.length ? { recordCandidates } : {}),
     ...(!facts.archived && facts.clientAsks?.length ? { clientAsks: facts.clientAsks } : {}),
+    ...(!facts.archived && filedTracks.length ? { filedTracks } : {}),
+    ...(!facts.archived && heldTracks.length ? { heldTracks: heldTracks.map((t) => t.track) } : {}),
   });
 
   if (facts.archived) return make("archived", "nobody", "done", "Archived — nothing is asked of anyone.", [], null);
@@ -907,7 +940,7 @@ function decideNextStepUnparked(facts: NextStepFacts): NextStep {
     return make("portal_paused", "me", "today",
       beforeReview
         ? `The ${trackList(paused)} portal run stopped before the portal's review page — finish that page in the open browser (every attachment listed), continue to review, verify and submit there, then record the confirmation.`
-        : `The ${trackList(paused)} portal run is paused (${pauseReasonLabel(reason)}) — finish it in the open browser; check the portal for a draft before staging again.`,
+        : `The ${trackList(paused)} portal run is paused (${pauseReasonLabel(reason)}) — finish it in the open browser${paused.some((t) => t.held) ? " (the track is on hold: it is not staged again)" : "; check the portal for a draft before staging again"}.`,
       paused.map((t) => why(`${TRACK_NAME[t.track]}: paused ${t.latestRun?.startedAt.slice(0, 16).replace("T", " ")}${t.latestRun?.errorMessage ? ` — ${t.latestRun.errorMessage.slice(0, 240)}` : ""}`, "portalRuns")),
       null, paused[0].latestRun?.startedAt);
   }
@@ -925,9 +958,19 @@ function decideNextStepUnparked(facts: NextStepFacts): NextStep {
       step ? [why(`${step.label} (${startedAtLabel(step.since)})`)] : [], null, facts.jobInFlight.since);
   }
 
+  // 4b. EVERY TRACK STILL TO FILE IS ON A PERSON'S HOLD ("do not stage again", v107): nothing below is
+  //     automation's or a Stage's to do. Said with who held it and why; never "stage it again".
+  if (heldTracks.length && !stageable.length) {
+    const first = heldTracks[0];
+    return make("track_held", "me", "today",
+      `The ${trackList(heldTracks)} ${heldTracks.length === 1 ? "is" : "are"} on hold — do not stage ${heldTracks.length === 1 ? "it" : "them"} again. A person clears the hold on the track card when it may be staged.`,
+      heldTracks.map((t) => why(`${TRACK_NAME[t.track]}: held by ${t.held!.by} on ${t.held!.at.slice(0, 10)} — ${t.held!.reason}`, "submittalTracks")),
+      null, first.held!.at);
+  }
+
   // 5. The newest staging attempt for a track failed AND no draft of it sits on the portal. A
   //    failed RE-run does not un-stage an earlier draft — that track is staged, not failed.
-  const failed = unfinished.filter(stagingFailedFor);
+  const failed = stageable.filter(stagingFailedFor);
   if (failed.length) {
     return make("staging_failed", "me", "today",
       `Staging failed for the ${trackList(failed)} — the newest run did not reach the review screen. Check the portal run, fix the cause, then stage it again.`,
@@ -977,7 +1020,7 @@ function decideNextStepUnparked(facts: NextStepFacts): NextStep {
   passedGateRule = true;
 
   // 8. A staged draft has required portal fields the project has no data for.
-  const gapTracks = unfinished.filter((t) => t.stagedRun && t.gapFillMissing.length);
+  const gapTracks = stageable.filter((t) => t.stagedRun && t.gapFillMissing.length);
   if (gapTracks.length) {
     const fields = [...new Set(gapTracks.flatMap((t) => t.gapFillMissing))];
     return make("gap_fill_missing", "me", "today",
@@ -996,8 +1039,8 @@ function decideNextStepUnparked(facts: NextStepFacts): NextStep {
   // 10a. A STAGED NEM DRAFT AT THE SIGNATURE PART OF ITS FLOW (#310) is not a draft to approve and
   // submit: the filing waits on Request Signatures, or on the homeowner's DocuSign signature. Said
   // as such, and never as filed. Signed and staged up to the Submit is an ordinary staged draft (10).
-  const signatureHeld = unfinished.filter((t) => t.stagedRun && t.signatureState && SIGNATURE_HOLD_HEADLINE[t.signatureState]);
-  const staged = unfinished.filter((t) => t.stagedRun && !signatureHeld.includes(t));
+  const signatureHeld = stageable.filter((t) => t.stagedRun && t.signatureState && SIGNATURE_HOLD_HEADLINE[t.signatureState]);
+  const staged = stageable.filter((t) => t.stagedRun && !signatureHeld.includes(t));
   if (signatureHeld.length && !staged.length) {
     const t = signatureHeld[0];
     const waitsOnHomeowner = t.signatureState === "awaiting_customer_signature";
@@ -1015,7 +1058,7 @@ function decideNextStepUnparked(facts: NextStepFacts): NextStep {
     // on purpose (a draft on the portal waits for a person), so "Ready to stage the electrical
     // permit and interconnection" could never fire while the building draft waited — and an operator
     // who read "Approve & Submit the building permit", filed it and stopped left two tracks unfiled.
-    const notStaged = unfinished.filter((t) => !t.onPortal);
+    const notStaged = stageable.filter((t) => !t.onPortal);
     const notStagedTail = notStaged.length
       ? ` The ${trackList(notStaged)} ${isAre(notStaged.length)} not staged yet — stage ${notStaged.length === 1 ? "it" : "them"} next.`
       : "";
@@ -1127,7 +1170,15 @@ function decideNextStepUnparked(facts: NextStepFacts): NextStep {
   }
 
   // 14. Required tracks with nothing on the portal yet.
-  const toStage = unfinished.filter((t) => !t.onPortal);
+  const toStage = stageable.filter((t) => !t.onPortal);
+  // What is filed and what is held, beside "stage the rest" — so a job with its permit filed never
+  // reads like a brand-new one (process review 2026-12-01).
+  const filedWhy = filedTracks.length
+    ? [why(`Filed: ${filedTracks.map((f) => `the ${TRACK_NAME[f.track]}${f.number ? ` as ${f.number}` : " (no number captured)"}`).join("; ")} — not staged again.`, "submittalTracks")]
+    : [];
+  const heldWhy = heldTracks.length
+    ? [why(`On hold (do not stage again): ${heldTracks.map((t) => `the ${TRACK_NAME[t.track]} — held by ${t.held!.by}`).join("; ")}.`, "submittalTracks")]
+    : [];
   // A per-submission client's payment gates staging (the 402) — say so before "stage it".
   const unpaid = toStage.filter((t) => t.paymentDue);
   if (unpaid.length) {
@@ -1140,13 +1191,13 @@ function decideNextStepUnparked(facts: NextStepFacts): NextStep {
       // Past Submit: the big Stage button is disabled (S8) — stage the one track from its card.
       return make("ready_to_stage", "me", "today",
         `The ${trackList(toStage)} filing has not been made — stage it from its track card.`,
-        [why(`${toStage.length} required filing(s) not on any portal yet.`, "submittalTracks")], null);
+        [why(`${toStage.length} required filing(s) not on any portal yet.`, "submittalTracks"), ...filedWhy, ...heldWhy], null);
     }
     return make("ready_to_stage", "me", "today",
       gateChecked
         ? `Ready to stage the ${trackList(toStage)} — press Stage portals; automation stops at the review screen.`
         : `Next: stage the ${trackList(toStage)} (the project page checks the submit gate first).`,
-      [why("Automation fills the application to its review screen and stops; a person clicks the final submit.")],
+      [...filedWhy, ...heldWhy, why("Automation fills the application to its review screen and stops; a person clicks the final submit.")],
       btn("startAutopilotBtn", "Stage portals · Autopilot"));
   }
 
@@ -1239,6 +1290,8 @@ export function compactNextStep(step: NextStep): NextStepCompact {
   return {
     key: step.key, who: step.who, urgency: step.urgency, headline: step.headline, buttonId: step.button?.id ?? null,
     gateChecked: step.gateChecked, allFiled: step.allFiled, gateCanOverrule: step.gateCanOverrule, hasStagedDraft: step.hasStagedDraft,
+    ...(step.filedTracks?.length ? { filedTracks: step.filedTracks } : {}),
+    ...(step.heldTracks?.length ? { heldTracks: step.heldTracks } : {}),
     // HOW LONG THIS STEP HAS WAITED (process review 2026-12-01): the board and the projects table
     // print "N days" from it. Absent when the rule has no real timestamp: the card then shows no
     // age, never "today".
