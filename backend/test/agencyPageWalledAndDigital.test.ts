@@ -235,7 +235,10 @@ await check("(v) at most 3 digital-submittal follow-ups per lookup", async () =>
   const b = at(H.valley, "/building");
   const ev = await ppl.readAgencyEvidence(reader, { ahj: "City of Zzvalley", state: "WA", agencyNames: [], citedUrls: [b], agencyCitation: b, resultUrls: [], proposedPortals: [], officialFeeHost: official });
   assert.equal(ev.followUps?.length ?? 0, 3);
-  assert.equal(requests.filter((r) => /^\/e-plan-/.test(r.path)).length, 3, "three follow-up requests, not five");
+  // Three follow-up requests, not five. The one submittal-guide read the filing-rules pass makes
+  // (main, 2026-12-07: its own budget of one page) may take one more e-plan page, never the rest.
+  const eplan = requests.filter((r) => /^\/e-plan-/.test(r.path)).length;
+  assert.ok(eplan >= 3 && eplan <= 4, `three follow-ups plus at most the one guide read, not ${eplan}`);
 });
 
 // ── (vi) no display: the same rung, headless, recorded ─────────────────────────────────────────
