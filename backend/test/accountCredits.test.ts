@@ -196,6 +196,8 @@ await check("7. checkout: one session per purchase, bank debit offered first, am
   const sent = seen[seen.length - 1];
   assert.ok(sent.startsWith(`credit-purchase-${purchase.id}|`));
   assert.ok(sent.includes("unit_amount%5D=100000"));
+  const exp = Number(/expires_at=(\d+)/.exec(sent)?.[1]);
+  assert.ok(Math.abs(exp - (Math.floor(Date.now() / 1000) + 3600)) < 60, "the page expires after 60 minutes, not Stripe's 24 hours");
   assert.ok(sent.indexOf("us_bank_account") < sent.indexOf("=card"));
   assert.equal(avail(card.id), 0);
 });
@@ -277,6 +279,14 @@ await check("14. at most $10,000 bought in 24 hours", () => {
   const big = createClient(db, { companyName: "Big Sample Solar", billingMode: "per_submission", businessEmail: "ap@big.test" });
   A.recordManualCreditPayment(db, big.id, "enterprise", "wire 1", "Pat Tester");
   throwsStatus(() => A.startCreditPurchase(db, big.id, "pay-as-you-go", { provider: "manual", requestedBy: "Pat Tester" }), 409);
+});
+
+await check("14b. an abandoned checkout holds the cap only while its page can be paid (default 60 minutes)", () => {
+  const w = createClient(db, { companyName: "Walkaway Sample Solar", billingMode: "per_submission", businessEmail: "ap@walk.test" });
+  const p = A.startCreditPurchase(db, w.id, "enterprise", { provider: "stripe", requestedBy: "client" });
+  throwsStatus(() => A.startCreditPurchase(db, w.id, "pay-as-you-go", { provider: "stripe", requestedBy: "client" }), 409);
+  db.run("UPDATE credit_purchases SET created_at = ? WHERE id = ?", [new Date(Date.now() - 2 * 3600_000).toISOString(), p.id]);
+  A.startCreditPurchase(db, w.id, "pay-as-you-go", { provider: "stripe", requestedBy: "client" });
 });
 
 await check("15. report: totals add up (purchased = used + refunded + expired + still owed as service)", () => {

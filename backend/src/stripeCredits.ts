@@ -54,6 +54,12 @@ function paymentMethods(): string[] {
   return raw.split(",").map((m) => m.trim()).filter((m) => /^[a-z_]+$/.test(m));
 }
 
+/** How long a Checkout page stays open: CREDIT_CHECKOUT_MINUTES, 30 to 1440, default 60. */
+export function checkoutMinutes(): number {
+  const n = Number(process.env.CREDIT_CHECKOUT_MINUTES || 60);
+  return Number.isFinite(n) ? Math.min(1440, Math.max(30, Math.round(n))) : 60;
+}
+
 function form(params: Array<[string, string]>): string {
   return params.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&");
 }
@@ -82,6 +88,9 @@ export async function startCreditCheckout(
       `${(purchase.baseCredits + purchase.bonusCredits).toFixed(0)} credits toward Keelix service fees. Agency and utility fees are separate.`],
     ["success_url", `${opts.returnUrl}${sep}credits=success`],
     ["cancel_url", `${opts.returnUrl}${sep}credits=cancelled`],
+    // An abandoned page holds the purchase (and the 24-hour cap) only this long: Stripe's own default is
+    // 24 hours. Stripe allows 30 minutes to 24 hours; checkout.session.expired then cancels the purchase.
+    ["expires_at", String(Math.floor(Date.now() / 1000) + checkoutMinutes() * 60)],
   ];
   paymentMethods().forEach((m, i) => params.push([`payment_method_types[${i}]`, m]));
   const email = text(client?.billing_contact_email).trim();
