@@ -242,7 +242,7 @@ try {
   await check("A7. a held message is not on the backlog list the re-send script mails; it is counted on its own", () => {
     const ids = new Set(undeliveredCommunications(db).map((c) => c.id));
     for (const r of [...emails(off.pid), ...emails(off.askPid)]) assert.ok(!ids.has(String(r.id)), `held row on the backlog: ${r.subject}`);
-    assert.ok(heldCommunications(db).length >= 6);
+    assert.ok(heldCommunications(db, null).length >= 6);
   });
   await check("A8. a person pressing Send on the handoff while off is refused, and nothing is mailed", async () => {
     const r = await sendInstallerHandoff(db, project(off.pid), { trigger: "manual", actor: "tester" });
@@ -278,7 +278,7 @@ try {
   // The backlog, as scripts/undelivered.ts --send drives it.
   for (const c of undeliveredCommunications(db)) await notifier.resendCommunication(db, c);
   // A direct re-send of every held row (a caller that does not filter first).
-  for (const c of heldCommunications(db)) {
+  for (const c of heldCommunications(db, null)) {
     const r = await notifier.resendCommunication(db, c);
     await check(`C1. re-send refuses a held row (${c.subject.slice(0, 40)})`, () => {
       assert.equal(r.delivered, false);
