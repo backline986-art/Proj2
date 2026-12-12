@@ -885,7 +885,10 @@ export function submittalGuideLinks(pages: ReadPage[], names: string[], state?: 
 // ── Documents worth reading for documents / fees ─────────────────────────────────────────
 const FEE_LINK = /fee schedule|master fee|fees? (?:and|&) charges|permit fees?|fee resolution|fee table|schedule of fees/i;
 const CHECKLIST_LINK = /checklist|submittal|solar|photovoltaic|\bpv\b|application requirements|required documents/i;
-export const DOCUMENT_URL = /\.pdf(?:$|[?#])|showpublisheddocument|\/documentcenter\/view\/|\/weblink\/|\/edoc\//i;
+// ONE predicate for "this address is a document": it lives in documentFetch (the leaf module the
+// browser rung and the page reader both import, so neither renders a document as a page).
+import { DOCUMENT_URL } from "./documentFetch";
+export { DOCUMENT_URL };
 /** The document's OWN file name as words (documentSlugWords), "" when the address is not a document
  *  or its last segment is an id. */
 function feeDocumentNameWords(href: string): string {

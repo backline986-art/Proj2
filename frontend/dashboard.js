@@ -6002,6 +6002,47 @@ function trackChannelHtml(t) {
   return lines.join("");
 }
 
+// HOW THE AUTHORITY TAKES SUBMISSIONS, STEP BY STEP (server: submissionChannel.ts, 2026-11-29), as its
+// own official pages say it: what was read (each fact with its page and its own words), what the site
+// refused, and what a person must confirm. Found from the source, never a person's verification, and
+// never a door: it changes no channel and sends nothing. Untrusted text: esc() everything; URLs only
+// through httpUrl + linkifyText.
+const SUBMISSION_KIND_WORDS = {
+  portal: "online, in the city's own system",
+  email_then_portal: "email the inbox first; staff then open the record in the online system and send access; the files are uploaded there",
+  email: "by email",
+  counter_mail: "at the counter or by mail",
+};
+function trackSubmissionHtml(t) {
+  const s = t && t.submission;
+  if (!s || typeof s !== "object") return "";
+  const factLine = (label, f) => {
+    if (!f || !f.quote) return "";
+    const src = httpUrl(f.sourceUrl);
+    const where = src ? `<a href="${esc(src)}" target="_blank" rel="noopener">${esc(portalHostname(src) || src)}</a>` : esc(f.sourceUrl || "");
+    return `<li><strong>${esc(label)}:</strong> ${esc(f.value || "")} — read on ${where}${f.fetchedAt ? ` (${esc(String(f.fetchedAt).slice(0, 10))})` : ""}: “${esc(f.quote)}”</li>`;
+  };
+  const items = [];
+  if (s.kind && SUBMISSION_KIND_WORDS[s.kind]) items.push(factLine("How", { ...(s.basis || {}), value: SUBMISSION_KIND_WORDS[s.kind] }));
+  items.push(factLine("Inbox", s.inbox));
+  items.push(factLine("Online system", s.portalHost));
+  items.push(factLine("Account", s.account));
+  for (const r of Array.isArray(s.fileRules) ? s.fileRules : []) items.push(factLine("File rule", { ...r, value: "" }));
+  items.push(factLine("Electrical permit issued by", s.electricalIssuer));
+  if (s.outranked && s.outranked.quote) items.push(factLine("Outranked (a counter / mail address another page lists)", s.outranked));
+  const refused = (Array.isArray(s.unread) ? s.unread : []).filter((u) => u && u.url);
+  for (const u of refused) {
+    const src = httpUrl(u.url);
+    items.push(`<li style="color:var(--warning, #b7791f)"><strong>Site refused automated read:</strong> ${src ? linkifyText(src) : esc(u.url)} — a person must check it</li>`);
+  }
+  const body = items.filter(Boolean).join("");
+  if (!body) return "";
+  const head = s.kind ? "How this authority takes submissions, read from its own pages" : "Keelix could not read how this authority takes submissions";
+  return `<div class="track-submission" data-submission-steps style="margin:0 0 6px;font-size:12px"><strong>${esc(head)}</strong>
+    <ul style="margin:2px 0 0 18px;padding:0">${body}</ul>
+    <div class="muted" style="margin-top:2px">Found from the source, not confirmed by a person. A person confirms where the filing goes before anything is filed; nothing is sent from this.</div></div>`;
+}
+
 // Offices that must see the plans BEFORE this filing (Waltham: fire review, then building) — each
 // step cited. When drawn as a list, the next-action sentence drops its own copy of the same steps.
 function trackPrerequisitesHtml(t) {
@@ -6580,6 +6621,7 @@ function trackCardHtml(t) {
     ${trackIssuerHtml(t)}
     ${offToolChannelHtml(t)}
     ${trackChannelHtml(t)}
+    ${trackSubmissionHtml(t)}
     ${trackPrerequisitesHtml(t)}
     ${trackFilingRulesHtml(t)}
     ${trackEssStepHtml(t)}
