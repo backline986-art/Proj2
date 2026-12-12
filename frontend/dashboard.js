@@ -11450,14 +11450,18 @@ function renderClientRecord() {
 }
 
 async function loadClientComms() {
-  state.clientComms = null;
-  if (!state.selectedProjectId) return;
+  // The project this read is FOR: a late answer for a project the person has since left is dropped,
+  // never written over the open project's list (loadProjectResource's rule).
+  const id = state.selectedProjectId;
+  if (!id) { state.clientComms = null; return; }
+  let comms = null;
   try {
-    const comms = await api(`/api/projects/${state.selectedProjectId}/communications`);
-    state.clientComms = Array.isArray(comms) ? comms : null;
+    const answer = await api(`/api/projects/${id}/communications`);
+    comms = Array.isArray(answer) ? answer : null;
   } catch {
-    state.clientComms = null;
+    comms = null;
   }
+  if (state.selectedProjectId === id) state.clientComms = comms;
 }
 
 // `explicitValue`: a value the card itself holds rather than a typed box — the inverter item's

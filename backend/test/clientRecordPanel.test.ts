@@ -116,6 +116,54 @@ if (loaded) {
   });
 }
 
+// A LATE ANSWER NEVER LANDS ON ANOTHER PROJECT (Helm's 12-02 review, item 4). loadClientComms is lifted
+// with a stubbed api whose answers the test releases by hand: the person opens A, then B before A's
+// list arrives. Kill check: write state.clientComms without the project check and MUST NOT fails.
+{
+  const pending: Array<{ path: string; resolve: (v: unknown) => void; reject: (e: unknown) => void }> = [];
+  const state: Record<string, unknown> = { selectedProjectId: null, clientComms: "untouched" };
+  const ctx = vm.createContext({ state, api: (p: string) => new Promise((resolve, reject) => { pending.push({ path: p, resolve, reject }); }) });
+  vm.runInContext(`${lift("loadClientComms")}\nthis.loadClientComms = loadClientComms;`, ctx);
+  const load = (ctx as unknown as { loadClientComms: () => Promise<void> }).loadClientComms;
+  const A = [{ id: "a1", subject: "A's email" }];
+  const B = [{ id: "b1", subject: "B's email" }];
+
+  state.selectedProjectId = "proj-A";
+  const forA = load();
+  state.selectedProjectId = "proj-B";
+  const forB = load();
+  pending[1].resolve(B);
+  await forB;
+  pending[0].resolve(A);
+  await forA;
+  check("MUST PASS: each read asks for the project it started on", () => {
+    assert.deepEqual(pending.map((x) => x.path), ["/api/projects/proj-A/communications", "/api/projects/proj-B/communications"]);
+  });
+  check("MUST NOT: A's late list is never written over open project B's", () => {
+    assert.deepEqual(state.clientComms, B, JSON.stringify(state.clientComms));
+  });
+
+  // A late FAILURE for A must not blank B's list either (null would read "could not be loaded").
+  pending.length = 0;
+  state.selectedProjectId = "proj-A";
+  const failA = load();
+  state.selectedProjectId = "proj-B";
+  pending[0].reject(new Error("network"));
+  await failA;
+  check("MUST NOT: A's late failure never blanks open project B's list", () => {
+    assert.deepEqual(state.clientComms, B, JSON.stringify(state.clientComms));
+  });
+
+  // The open project's own answer still lands, and its own failure reads as null (could not load).
+  pending.length = 0;
+  const own = load();
+  pending[0].reject(new Error("network"));
+  await own;
+  check("MUST PASS: the open project's own failure reads as null, not an empty list", () => {
+    assert.equal(state.clientComms, null);
+  });
+}
+
 console.log(`\n${passed} passed, ${failures} failed`);
 if (failures) console.error(`FAIL - ${failures} check(s) failed`);
 process.exit(failures ? 1 : 0);
