@@ -2069,6 +2069,12 @@ app.get("/api/ops-actions", (req, res) => {
   res.json(getOperationsActionQueue(db, reqOrgFilter(db, req)));
 });
 
+// Open portal windows (owner process review 2026-12-01): read-only, the caller's org's windows only.
+app.get("/api/portal-windows", asyncHandler(async (req, res) => {
+  const { portalWindowsForOrg } = await import("./portalWindows");
+  res.json(portalWindowsForOrg(db, reqOrgFilter(db, req)));
+}));
+
 app.get("/api/ops-report", (req, res) => {
   res.json(getOperationsDailyReport(db, reqOrgFilter(db, req)));
 });
@@ -5068,7 +5074,7 @@ app.post("/api/projects/:id/prepare-submission", (req, res) => {
         sseBroadcast({ type: "run_paused", projectId, message: run.errorMessage || "Payment needed on the portal. Pay there, then press We paid the portal on the track.", data: { pauseReason: "fee_payment" } });
       } else if (run.pauseReason === "mfa_captcha") {
         // There is no Resume button. The pause can come after a draft exists, so: check the portal first.
-        sseBroadcast({ type: "run_paused", projectId, message: `Portal paused: ${pauseReasonLabel(run.pauseReason)}. Complete it in the open browser; check the portal for a draft before staging again.`, data: { pauseReason: run.pauseReason } });
+        sseBroadcast({ type: "run_paused", projectId, message: `Portal paused: ${pauseReasonLabel(run.pauseReason)}. Complete it in its window if that is still open; check the portal for a draft before staging this track again when someone can enter the code.`, data: { pauseReason: run.pauseReason } });
       } else if (run.status === "failed") {
         const why = run.errorMessage || "see the run log on the project for details";
         sseBroadcast({ type: "run_failed", projectId, message: `Portal run failed: ${why}` });

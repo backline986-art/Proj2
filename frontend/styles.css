@@ -2077,6 +2077,13 @@ kbd {
 .board-card.is-dimmed { opacity: .35; }
 .board-card.is-dimmed:hover { opacity: .7; }
 
+/* Open portal windows strip (open-windows.js). A run waiting for a person takes the warning tint. */
+.portal-windows-strip { margin: 6px 0 10px; font-size: 12px; }
+.portal-windows { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+.portal-windows.has-waiting { background: var(--tint-warn); border-color: var(--edge-warn); }
+.portal-windows ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 6px; }
+.portal-windows li.waiting strong { color: var(--warn); }
+
 .needs-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .needs-pill {
   font: inherit; font-size: 12px; font-weight: 600; line-height: 1.2;
