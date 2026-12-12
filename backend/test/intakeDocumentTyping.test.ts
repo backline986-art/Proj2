@@ -267,6 +267,51 @@ await check("(3b) MUST-EXCLUDE: a file a person put in a box is never re-typed o
   assert.equal(second.seen[1].structuralLetterText, "", "left out of the second read");
 });
 
+await check("(3d) a drop re-typed on the reader's word, dropped again: the same files are recognised in the slot the job filed them under, before any read: no read is spent and nothing on the job changes (#483)", async () => {
+  const content = await pdf(untoldSet("120 Test St"));
+  const first = reader(() => ({ misfiledPlanSets: [{ slot: "structural_letter", document: 1 }] }));
+  const a = await place([{ filename: "structural letter.pdf", content }], first.extract);
+  assert.equal(a.outcome, "created");
+  if (a.outcome !== "created") return;
+  assert.deepEqual(storedTypes(a.projectId).map((d) => d.doc_type), ["plan_set"]);
+  const again = reader(() => ({ misfiledPlanSets: [{ slot: "structural_letter", document: 1 }] }));
+  const b = await place([{ filename: "structural letter.pdf", content }], again.extract);
+  assert.equal(b.outcome, "attached");
+  if (b.outcome !== "attached") return;
+  assert.equal(b.projectId, a.projectId);
+  assert.equal(b.sameFiles, true, "recognised as the same files though the door would type it a letter again");
+  assert.equal(again.seen.length, 0, "no read is spent on the same files");
+  assert.equal(typeOf(b, "structural letter.pdf"), "plan_set", "reported in the slot the job holds it under");
+  assert.deepEqual(storedTypes(a.projectId).map((d) => d.doc_type), ["plan_set"], "no document filed again");
+});
+
+await check("(3e) \"is this the plan set?\" (#484) is asked AFTER the re-type: a job the reader gave a plan set is not asked, and carries no \"no plan set\" sentence", async () => {
+  const r = reader(() => ({ misfiledPlanSets: [{ slot: "structural_letter", document: 1 }] }));
+  const placed = await place([{ filename: "structural letter.pdf", content: await pdf(untoldSet("121 Test St")) }], r.extract);
+  assert.equal(typeOf(placed, "structural letter.pdf"), "plan_set");
+  assert.equal(placed.files.find((f) => f.name === "structural letter.pdf")?.planSetQuestion, undefined, "not asked");
+  if (placed.outcome !== "created") return assert.fail("created");
+  const review = snap(placed.projectId).parseReview ?? {};
+  assert.ok(!(review.flags ?? []).some((f: string) => /No plan set was identified/.test(f)));
+  assert.ok(!(review.doorNotes ?? []).includes(NO_PLAN_SET_NOTE));
+});
+
+await check("(3f) MUST-EXCLUDE: a file a person put in a box, sent again in ANOTHER box, is read: only a file nobody boxed matches the job in any slot (#483)", async () => {
+  const plans = await pdf(planSetPages(6, "123 Test St"));
+  const letter = await pdf(sealedCalc("123"));
+  const first = reader();
+  const a = await place([{ filename: "plans.pdf", content: plans, slot: "plan_set" }, { filename: "calc.pdf", content: letter, slot: "structural_letter" }], first.extract, "client_portal");
+  assert.equal(a.outcome, "created");
+  const again = reader();
+  const b = await place([{ filename: "plans.pdf", content: plans, slot: "plan_set" }, { filename: "calc.pdf", content: letter, slot: "utility_bill" }], again.extract, "client_portal");
+  assert.equal(b.outcome === "attached" ? b.sameFiles : undefined, undefined, "not the same files: the box changed");
+  assert.equal(again.seen.length, 1, "read");
+  const same = reader();
+  const c = await place([{ filename: "plans.pdf", content: plans, slot: "plan_set" }, { filename: "calc.pdf", content: letter, slot: "structural_letter" }], same.extract, "client_portal");
+  assert.equal(c.outcome === "attached" ? c.sameFiles : undefined, true, "the same boxes again are the same files");
+  assert.equal(same.seen.length, 0);
+});
+
 await check("(3c) the reader's word is validated, never trusted", () => {
   assert.deepEqual(misfiledPlanSetsFromAnswer([{ slot: "STRUCTURAL_LETTER", document: 2 }, { slot: "utility_bill" }]), [{ slot: "structural_letter", document: 2 }, { slot: "utility_bill", document: 1 }]);
   assert.deepEqual(misfiledPlanSetsFromAnswer([{ slot: "plan_set", document: 1 }, { slot: "meter_photo", document: 1 }, { slot: "structural_letter", document: 0 }, { slot: "structural_letter", document: 1.5 }, "x", null]), []);
@@ -286,6 +331,18 @@ await check("(4a) MUST-PASS: a job with no plan set among its files says so on t
   assert.ok((snap(placed.projectId).parseReview?.doorNotes ?? []).includes(NO_PLAN_SET_NOTE));
   assert.ok(reviewItem(placed.projectId).includes("No plan set is among this job's files"));
   assert.ok(placed.missing.includes("The plan set (PDF)"));
+});
+
+await check("(4a2) a job with no plan set whose long PDF is asked about (#484) carries ONE \"no plan set\" sentence: the ask's read-source flag, not the door's note too", async () => {
+  const r = reader();
+  const placed = await place([{ filename: "structural letter.pdf", content: await pdf(untoldSet("122 Test St")) }], r.extract);
+  assert.equal(typeOf(placed, "structural letter.pdf"), "structural_letter");
+  assert.match(String(placed.files.find((f) => f.name === "structural letter.pdf")?.planSetQuestion ?? ""), /is this the plan set\?/);
+  if (placed.outcome !== "created") return assert.fail("created");
+  const review = snap(placed.projectId).parseReview ?? {};
+  const said = [...(review.flags ?? []), ...(review.doorNotes ?? [])].filter((l: string) => /No plan set (was identified|is among)/.test(l));
+  assert.equal(said.length, 1, said.join(" | "));
+  assert.match(said[0], /No plan set was identified among this job's files/);
 });
 
 await check("(4b) of two plan sets the one with more plan sheets is read; the other is kept as other and NAMED, never silently dropped", async () => {

@@ -21,7 +21,9 @@
 //                - a bill nobody can open adds no "read" to the chain's result, on any pass;
 //                - the look takes kinds only: any other text in its answer is dropped unread;
 //                - one look never takes away the job's only plan set: a lone text-less PDF it
-//                  reads as a bill or a letter stays the plan set, and the look's word is said.
+//                  reads as a bill or a letter stays the plan set, and the look's word is said;
+//                - the same photos dropped again spend no look (#483);
+//                - a site photo the look wrongly calls a bill writes no account or meter.
 //   KILL CHECK   - turn the look off (placeIntakeJob without it) and the must-pass cases fail.
 //
 // Synthetic data only: drawn images, made-up numbers, example.test domains. No network, no model.
@@ -388,6 +390,63 @@ await check("(4) the look's answer is cut down to the four kinds: anything else 
   assert.ok(!JSON.stringify(kinds).includes("1111") && !JSON.stringify(kinds).includes(METER), "no value survives the parse");
   assert.deepEqual(intakeLookKindsFromResponse("I cannot help with that.", 2), []);
   assert.deepEqual(intakeLookKindsFromResponse('{"kinds":"utility_bill"}', 2), []);
+});
+
+// --- (6) the same files again; a wrong "bill" ------------------------------------------------------------
+
+await check("(6a) MUST-EXCLUDE: the same photos dropped again are recognised before the look (#483): no look is spent and nothing is filed again", async () => {
+  const files = [
+    { filename: "plans.pdf", content: await planSet("230 Test St") },
+    { filename: "IMG_0230.jpg", content: photo("a bill, dropped twice") },
+    { filename: "IMG_0231.jpg", content: photo("a roof, dropped twice") },
+  ];
+  const first = lookLlm(["utility_bill", "none"]);
+  const a = await place(files, modelIntakeLook(first as never));
+  assert.equal(a.outcome, "created");
+  if (a.outcome !== "created") return;
+  assert.equal(first.shown.length, 1);
+  assert.equal(typeOf(a, "IMG_0230.jpg"), "utility_bill");
+  const docs = () => db.query<{ n: number }>("SELECT COUNT(*) AS n FROM project_documents WHERE project_id = ?", [a.projectId])[0].n;
+  const before = docs();
+  const again = lookLlm(["utility_bill", "none"]);
+  const b = await place(files, modelIntakeLook(again as never));
+  assert.equal(b.outcome, "attached");
+  if (b.outcome !== "attached") return;
+  assert.equal(b.projectId, a.projectId);
+  assert.equal(b.sameFiles, true);
+  assert.equal(again.shown.length, 0, "the look was not asked about files already on the job");
+  assert.equal(typeOf(b, "IMG_0230.jpg"), "utility_bill", "reported in the slot the job holds it under");
+  assert.equal(typeOf(b, "IMG_0231.jpg"), "photo");
+  assert.equal(docs(), before, "nothing filed again");
+});
+
+await check("(6b) MUST-EXCLUDE: a site photo the look wrongly calls a bill writes no account or meter: the bill reader's own answer decides what is written, not the look's label", async () => {
+  const placed = await place([
+    { filename: "plans.pdf", content: await planSet("231 Test St") },
+    { filename: "IMG_0240.jpg", content: photo("a roof the look calls a bill") },
+  ], modelIntakeLook(lookLlm(["utility_bill"]) as never));
+  assert.equal(typeOf(placed, "IMG_0240.jpg"), "utility_bill", "the look's wrong word types the file");
+  if (placed.outcome !== "created") return assert.fail("created");
+  // What a model reading a roof as a bill finds: no account, no meter.
+  const nothingOnARoof = billLlm({});
+  const read = await readAccountFieldsFromDocuments(db, nothingOnARoof as never, placed.projectId);
+  assert.equal(nothingOnARoof.shown.length, 1, "the bill reader was shown it");
+  assert.deepEqual(read.written, [], "and wrote nothing");
+  assert.deepEqual(account(placed.projectId), { account_number: "", meter_number: "" });
+  // A reader that does return numbers but flags them as doubtful writes none either.
+  const second = await place([
+    { filename: "plans.pdf", content: await planSet("232 Test St") },
+    { filename: "IMG_0241.jpg", content: photo("another roof the look calls a bill") },
+  ], modelIntakeLook(lookLlm(["utility_bill"]) as never));
+  if (second.outcome !== "created") return assert.fail("created");
+  const doubtful = {
+    async extractProjectFieldsFromImages() {
+      return { provider: "claude", notes: "", lowConfidenceFields: ["account", "meter"],
+        fields: { account: { value: ACCOUNT, confidence: 0.2 }, meter: { value: METER, confidence: 0.2 } } };
+    },
+  };
+  assert.deepEqual((await readAccountFieldsFromDocuments(db, doubtful as never, second.projectId)).written, []);
+  assert.deepEqual(account(second.projectId), { account_number: "", meter_number: "" });
 });
 
 // --- (5) kill check: the look off ---------------------------------------------------------------------------
