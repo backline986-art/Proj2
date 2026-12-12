@@ -53,7 +53,7 @@ import { addressQueries, chooseAddressSuggestion, chooseCompanySuggestion, choos
  *  portal selected it on Enter and shows it OUTSIDE the box (`held` is that shown text); the search
  *  box itself may be empty afterwards, and a read-back of the box must not call that a miss. */
 export type TypeaheadOutcome =
-  | { outcome: "picked"; picked: string; held: string; typed: string; why: string; via?: "list" | "enter" | "search";
+  ({ outcome: "picked"; picked: string; held: string; typed: string; why: string; via?: "list" | "enter" | "search";
       /** #161 — the required read-only box(es) of the box's form the forward question judges: one
        *  labelled as a location selection ("The location you have selected"), or one the pick changed
        *  to the job's address / tax lot (locationResultBoxesOf, locationResultRefusal). */
@@ -75,7 +75,28 @@ export type TypeaheadOutcome =
   /** A suggestion was clicked and the box does not hold it. */
   | { outcome: "not_held"; why: string; picked: string }
   /** The box cannot be typed into (hidden, read-only, disabled) or there is nothing to type. */
-  | { outcome: "unusable"; why: string };
+  | { outcome: "unusable"; why: string })
+  & {
+    /** #385 — THE HIDDEN <select> A SELECT-REPLACEMENT BOX RENDERS (what the form posts), on every
+     *  outcome of a fill that reached it: how it is found again, and the record the fill ACCEPTED
+     *  ("" on every outcome but "picked" — the paired-aware clear emptied it). The caller's forward
+     *  question (pairedSelectRefusal) reads it again before the page's forward control. */
+    pairedSelect?: PairedSelectTouch;
+  };
+
+/** #385 — a select-replacement box's hidden <select>, as one fill touched it. */
+export interface PairedSelectTouch {
+  /** How the select is found again (its id, else its name, else a data-al-ta-psel mark). */
+  key: string;
+  how: "id" | "name" | "mark";
+  /** The option values it had BEFORE anything was typed: an option the fill created is removed again. */
+  before: string[];
+  /** The box is required (portalSafety lookupRequiredInPage), read before the fill. */
+  required: boolean;
+  /** The accepted record: its option value and text; "" when the fill accepted nothing. */
+  accepted: string;
+  acceptedText: string;
+}
 
 export interface TypeaheadRequest {
   /** The value to enter (the planner's / the recipe's resolved value). */
@@ -367,6 +388,184 @@ async function pairedSelectedValue(loc: any): Promise<string> {
     return o ? String(o.value || "") : "";
   }, PORTAL_SAFETY_GLOBAL, { timeout: 1500 }).catch(() => "");
   return String(v ?? "");
+}
+
+// ---------------------------------------------------------------------------
+// #385 — A PAIRED TYPE-AHEAD NEVER CARRIES A VALUE THE FILL REJECTED.
+//
+// A select-replacement box posts its hidden <select>, not the words in the box. Emptying the box (the
+// old clearBox) left a rejected record in that select — the widget had written a neighbour's record
+// for the row that was clicked, or a NEW option made of the typed words — and the page's Next posted
+// it. So every reject of a paired box goes through ONE paired-aware clear (clearPairedTypeahead): the
+// options the fill created are removed, the select is put back on its empty option (never a value the
+// fill could not confirm), input/change are dispatched, the box is emptied, and the select is read
+// again — still holding a value, the fill's answer is a named question for a person, never "not held".
+// A pick is judged by ONE predicate (typeaheadHeldMatches) in the fill after the blur, in the replay's
+// read-back and in the learner's: a widget that swaps the pick after the blur is never verified. And
+// the caller asks once more before the page's forward control (pairedSelectRefusal): every select a
+// type-ahead touched holds nothing, or the record the run accepted.
+// ---------------------------------------------------------------------------
+
+/** How long the paired select is watched after the pick's blur (a widget's own round trip may swap it). */
+const PAIRED_SETTLE_MS = 2_000;
+
+/** THE ONE PREDICATE (#385): does `held` (what the box, or the select it renders, holds now) answer
+ *  this fill — the suggestion that was picked, else by the fill's own rule: the same address
+ *  (chooseAddressSuggestion; `site` for the job's own address, else the value as a street), the same
+ *  company (normalizeCompanyLabel), or exactly the value. "" is never a match. */
+export function typeaheadHeldMatches(held: string, o: { mode: TypeaheadRequest["mode"]; value: string; site?: TypeaheadSite; picked?: string }): boolean {
+  const h = String(held ?? "").replace(/\s+/g, " ").trim();
+  if (!h) return false;
+  if (o.picked && loose(h) === loose(o.picked)) return true;
+  if (o.mode === "company") return normalizeCompanyLabel(h) === normalizeCompanyLabel(String(o.value ?? ""));
+  if (o.mode === "exact") return loose(h) === loose(String(o.value ?? ""));
+  const site: TypeaheadSite = o.site ?? { street: String(o.value ?? "") };
+  return chooseAddressSuggestion([h], site).kind === "pick";
+}
+
+/** Runs IN THE PAGE (#385). The hidden <select> a select-replacement box renders (portalSafety
+ *  pairedSelectInPage): how it is found again (its id; else its name when no other select has it;
+ *  else a data-al-ta-psel mark), its option values now, and whether the box is required
+ *  (lookupRequiredInPage). null when the box renders none. No nested functions. */
+export function pairedSelectFactsInPage(el: Element, g: string): { key: string; how: "id" | "name" | "mark"; before: string[]; required: boolean } | null {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const ps = (globalThis as any)[g];
+  const sel = ps && typeof ps.pairedSelectInPage === "function" ? ps.pairedSelectInPage(el) as HTMLSelectElement | null : null;
+  if (!sel) return null;
+  const id = String(sel.getAttribute("id") || "");
+  const name = String(sel.getAttribute("name") || "");
+  let key = id;
+  let how: "id" | "name" | "mark" = "id";
+  if (!key && name && document.querySelectorAll(`select[name="${CSS.escape(name)}"]`).length === 1) { key = name; how = "name"; }
+  if (!key) {
+    key = String(sel.getAttribute("data-al-ta-psel") || `s${document.querySelectorAll("[data-al-ta-psel]").length + 1}`);
+    how = "mark";
+    sel.setAttribute("data-al-ta-psel", key);
+  }
+  const before: string[] = [];
+  for (let i = 0; i < sel.options.length; i++) before.push(String(sel.options[i].value || ""));
+  const required = !!(ps && typeof ps.lookupRequiredInPage === "function" && ps.lookupRequiredInPage(el, sel));
+  return { key, how, before, required };
+}
+
+/** Runs IN THE PAGE (#385). Each keyed select's selected option now (value and text); `found` false
+ *  where it is not in this document. No nested functions. */
+export function pairedSelectReadInPage(keys: Array<{ key: string; how: string }>): Array<{ key: string; how: string; found: boolean; value: string; text: string }> {
+  const out: Array<{ key: string; how: string; found: boolean; value: string; text: string }> = [];
+  for (const k of keys) {
+    let el: Element | null = null;
+    if (k.how === "id") el = document.getElementById(k.key);
+    else if (k.how === "name") el = document.querySelector(`select[name="${CSS.escape(k.key)}"]`);
+    else el = document.querySelector(`[data-al-ta-psel="${CSS.escape(k.key)}"]`);
+    if (!el || el.tagName !== "SELECT") { out.push({ key: k.key, how: k.how, found: false, value: "", text: "" }); continue; }
+    const s = el as HTMLSelectElement;
+    const o = s.selectedIndex >= 0 ? s.options[s.selectedIndex] : null;
+    out.push({ key: k.key, how: k.how, found: true, value: o ? String(o.value || "") : "", text: o ? String(o.text || "").replace(/\s+/g, " ").trim() : "" });
+  }
+  return out;
+}
+
+/** Runs IN THE PAGE (#385). Put the keyed select back: every option the fill created (a value not in
+ *  `before`) removed, its empty option selected (no selection when it has none), input and change
+ *  dispatched. false when the select is not in this document. No nested functions. */
+export function pairedSelectRestoreInPage(a: { key: string; how: string; before: string[] }): boolean {
+  let el: Element | null = null;
+  if (a.how === "id") el = document.getElementById(a.key);
+  else if (a.how === "name") el = document.querySelector(`select[name="${CSS.escape(a.key)}"]`);
+  else el = document.querySelector(`[data-al-ta-psel="${CSS.escape(a.key)}"]`);
+  if (!el || el.tagName !== "SELECT") return false;
+  const s = el as HTMLSelectElement;
+  const keep = Array.isArray(a.before) ? a.before : [];
+  for (let i = s.options.length - 1; i >= 0; i--) {
+    const v = String(s.options[i].value || "");
+    if (v !== "" && keep.indexOf(v) < 0) s.remove(i);
+  }
+  let empty = -1;
+  for (let i = 0; i < s.options.length; i++) if (String(s.options[i].value || "") === "") { empty = i; break; }
+  for (let i = 0; i < s.options.length; i++) s.options[i].selected = i === empty;
+  s.selectedIndex = empty;
+  s.dispatchEvent(new Event("input", { bubbles: true }));
+  s.dispatchEvent(new Event("change", { bubbles: true }));
+  return true;
+}
+
+/** #385 — IS THIS TYPE-AHEAD BOX REQUIRED: the shared reading (portalSafety lookupRequiredInPage —
+ *  required / aria-required on the box or its widget's hidden select, or a required mark in its
+ *  label). false when it cannot be read. Never throws. */
+export async function typeaheadBoxRequired(loc: any): Promise<boolean> {
+  if (!loc || typeof loc.evaluate !== "function") return false;
+  try {
+    await installSafetyNear(loc);
+    return !!(await loc.evaluate((el: Element, g: string) => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const ps = (globalThis as any)[g];
+      return !!(ps && typeof ps.lookupRequiredInPage === "function" && ps.lookupRequiredInPage(el));
+    }, PORTAL_SAFETY_GLOBAL, { timeout: 1500 }).catch(() => false));
+  } catch {
+    return false;
+  }
+}
+
+/** The documents a keyed read looks in: the page and each of its frames (a frame alone is itself). */
+function docsOf(page: any): any[] {
+  const docs: any[] = [page];
+  try {
+    const main = typeof page?.mainFrame === "function" ? page.mainFrame() : null;
+    for (const f of (typeof page?.frames === "function" ? page.frames() : []) as any[]) if (f && f !== main && typeof f.evaluate === "function") docs.push(f);
+  } catch { /* the page alone */ }
+  return docs;
+}
+
+/** #385 — the touched selects, read now in the page and its frames (the first document that has one answers). */
+export async function readPairedSelects(page: any, touches: PairedSelectTouch[]): Promise<Array<PairedSelectTouch & { found: boolean; value: string; text: string }>> {
+  const keys = touches.map((t) => ({ key: t.key, how: t.how }));
+  const got = new Map<string, { value: string; text: string }>();
+  for (const d of docsOf(page)) {
+    if (got.size === keys.length) break;
+    const read = await d?.evaluate?.(pairedSelectReadInPage, keys).catch(() => null) as Array<{ key: string; how: string; found: boolean; value: string; text: string }> | null;
+    for (const r of Array.isArray(read) ? read : []) if (r.found && !got.has(`${r.how}\u0000${r.key}`)) got.set(`${r.how}\u0000${r.key}`, { value: r.value, text: r.text });
+  }
+  return touches.map((t) => {
+    const r = got.get(`${t.how}\u0000${t.key}`);
+    return { ...t, found: !!r, value: r?.value ?? "", text: r?.text ?? "" };
+  });
+}
+
+/** #385 — THE FORWARD QUESTION FOR PAIRED SELECTS: "" = the page's forward control may be clicked,
+ *  else why not. Each select a type-ahead touched, read now: gone from the page is not judged (the
+ *  page moved on); empty, or holding exactly the record the run accepted, passes; anything else —
+ *  a record the fill rejected, a swap after the pick, free text — refuses. */
+export function pairedSelectRefusal(read: Array<PairedSelectTouch & { found: boolean; value: string; text: string; label?: string }>): string {
+  for (const r of read) {
+    if (!r.found || !r.value) continue;
+    if (r.accepted && r.value === r.accepted) continue;
+    const name = r.label ? `"${String(r.label).slice(0, 60)}"` : "a type-ahead box";
+    const now = `"${String(r.text || r.value).slice(0, 100)}"`;
+    return r.accepted
+      ? `the selection the form posts for ${name} now holds ${now}, not the record the run picked ("${String(r.acceptedText || r.accepted).slice(0, 100)}") — the forward control is not clicked`
+      : `the selection the form posts for ${name} holds ${now}, though the run accepted no pick there — the forward control is not clicked`;
+  }
+  return "";
+}
+
+/** #385 — THE ONE PAIRED-AWARE CLEAR. Empty the box (clearBox), put its hidden select back
+ *  (pairedSelectRestoreInPage), let the widget's own change handler run, and read the select again.
+ *  Returns what it still holds ({ value: "" } when it is clean or gone). Never throws. */
+export async function clearPairedTypeahead(page: any, box: any, touch: PairedSelectTouch | Omit<PairedSelectTouch, "accepted" | "acceptedText">): Promise<{ value: string; text: string }> {
+  if (box && typeof box.fill === "function") await clearBox(page, box, "").catch(() => null);
+  const t = { key: touch.key, how: touch.how, before: touch.before };
+  for (const d of docsOf(page)) {
+    if (await d?.evaluate?.(pairedSelectRestoreInPage, t).catch(() => false)) break;
+  }
+  await pause(page, 300);
+  const [r] = await readPairedSelects(page, [{ ...touch, accepted: "", acceptedText: "" } as PairedSelectTouch]);
+  return r && r.found ? { value: r.value, text: r.text } : { value: "", text: "" };
+}
+
+/** A bounded wait that never spins hot on a page stub without waitForTimeout. */
+async function pause(page: any, ms: number): Promise<void> {
+  if (page && typeof page.waitForTimeout === "function") { await page.waitForTimeout(ms).catch(() => null); return; }
+  await new Promise((r) => setTimeout(r, ms));
 }
 
 /** WHAT A TYPE-AHEAD BOX SHOWS AS ITS ANSWER (pdx-address), for every "is the box still answered?"
@@ -1032,10 +1231,52 @@ export async function fillTypeahead(page: any, loc: any, req: TypeaheadRequest):
   return boxes.length ? { ...out, resultBoxes: boxes } : out;
 }
 
+/** What the fill tells its wrapper about a select-replacement box (#385). */
+interface PairedFillState {
+  doc: any;
+  pin: string;
+  touch: Omit<PairedSelectTouch, "accepted" | "acceptedText"> | null;
+  typed: string[];
+}
+
+/**
+ * #385 — THE ONE CHOKE POINT for a select-replacement box: every outcome but "picked" goes through the
+ * paired-aware clear (clearPairedTypeahead), so no reject path — the ones that emptied only the box,
+ * and the ones that emptied nothing — leaves a rejected record in the select the form posts. A select
+ * that still holds a value after it is cleared is a named question for a person, never "not held" (a
+ * soft miss the caller may walk past). Every outcome says which select it touched (`pairedSelect`).
+ */
+async function fillTypeaheadInner(page: any, loc: any, req: TypeaheadRequest): Promise<TypeaheadOutcome> {
+  const st: PairedFillState = { doc: null, pin: "", touch: null, typed: [] };
+  const out = await fillTypeaheadCore(page, loc, req, st);
+  const t = st.touch;
+  if (!t) return out;
+  const doc = st.doc ?? page;
+  if (out.outcome === "picked") {
+    const [r] = await readPairedSelects(doc, [{ ...t, accepted: "", acceptedText: "" }]);
+    return { ...out, pairedSelect: { ...t, accepted: r?.found ? r.value : "", acceptedText: r?.found ? r.text : out.held } };
+  }
+  const box = st.doc ? await pinnedBox(st.doc, loc, st.pin) : loc;
+  const left = await clearPairedTypeahead(doc, box, t);
+  const pairedSelect: PairedSelectTouch = { ...t, accepted: "", acceptedText: "" };
+  if (left.value) {
+    const why = "why" in out ? String(out.why ?? "") : "";
+    return {
+      outcome: "ask",
+      question: `The widget's hidden selection (what the form posts) still holds "${(left.text || left.value).slice(0, 120)}" after the fill rejected its pick${why ? ` (${why.slice(0, 200)})` : ""}, and it could not be emptied. Select this job's own record by hand, or empty the box, before the application goes on.`,
+      offered: [],
+      typed: st.typed.join(" / "),
+      why: "the rejected selection stayed in the widget's hidden select after it was cleared",
+      pairedSelect,
+    };
+  }
+  return { ...out, pairedSelect };
+}
+
 /**
  * The fill itself (fillTypeahead wraps it). Never throws; every outcome but "picked" leaves the box empty.
  */
-async function fillTypeaheadInner(page: any, loc: any, req: TypeaheadRequest): Promise<TypeaheadOutcome> {
+async function fillTypeaheadCore(page: any, loc: any, req: TypeaheadRequest, st: PairedFillState): Promise<TypeaheadOutcome> {
   const budgetMs = req.budgetMs && req.budgetMs > 0 ? req.budgetMs : TYPEAHEAD_BUDGET_DEFAULT_MS;
   const startedAt = Date.now();
   let deadline = startedAt + budgetMs; // extended once when the search phase begins (SEARCH_PHASE_BUDGET_MS)
@@ -1081,8 +1322,15 @@ async function fillTypeaheadInner(page: any, loc: any, req: TypeaheadRequest): P
   // The widget's hidden inputs AT REST, before the first clear and the first keystroke: the pick is
   // judged against the ones the typing then empties (selectionInputsToWatch).
   const hiddenAtRest = await doc.evaluate(typeaheadWidgetHiddenInPage).catch(() => [] as Array<{ key: string; name: string; value: string; owned: boolean }>);
+  // #385: THE PAIRED SELECT BEFORE ANYTHING IS TYPED — its key, its options, whether the box is
+  // required — so every reject puts it back (fillTypeaheadInner) and the caller can ask it again.
+  st.doc = doc;
+  st.pin = pin;
+  if (paired && typeof loc.evaluate === "function") {
+    st.touch = await loc.evaluate(pairedSelectFactsInPage, PORTAL_SAFETY_GLOBAL, { timeout: 1500 }).catch(() => null) as PairedFillState["touch"];
+  }
 
-  const typed: string[] = [];
+  const typed: string[] = st.typed;
   let rows: string[] = [];
   let usedQuery = "";
   let portalSaid = "";
@@ -1274,9 +1522,9 @@ async function fillTypeaheadInner(page: any, loc: any, req: TypeaheadRequest): P
     // The box holds the pick (as clicked, or re-worded as the same address / the same value). A GIS
     // widget may write the box only after its own round trip (a geocode, a map zoom), so it is read
     // back for up to 2 s before it is judged: a slow but good pick is not called a miss.
-    const holds = (h: string): boolean => !!h && (loose(h) === loose(choice.text)
-      || (req.mode === "company" ? normalizeCompanyLabel(h) === normalizeCompanyLabel(value)
-        : req.mode === "exact" ? loose(h) === loose(value) : chooseAddressSuggestion([h], site).kind === "pick"));
+    // #385: THE ONE PREDICATE (typeaheadHeldMatches) — the same one the replay's and the learner's
+    // read-backs ask.
+    const holds = (h: string): boolean => typeaheadHeldMatches(h, { mode: req.mode, value, site, picked: choice.text });
     let held = "";
     const readUntil = Date.now() + 2000;
     for (;;) {
@@ -1306,6 +1554,28 @@ async function fillTypeaheadInner(page: any, loc: any, req: TypeaheadRequest): P
     }
     // Commit the way every fill commits (a per-field save on blur).
     if (typeof box.blur === "function") await box.blur().catch(() => null);
+    // #385 — A SWAP AFTER THE BLUR IS NOT A PICK. A select-replacement widget may rewrite its select
+    // once the box is left (its own round trip): the select is watched for the WHOLE settle window —
+    // a match early in it proves nothing about the end — and any read that is not this job's record
+    // (another record, free text, or emptied) is a reject; the wrapper's paired-aware clear follows.
+    if (paired && st.touch) {
+      const settleUntil = Date.now() + PAIRED_SETTLE_MS;
+      for (;;) {
+        await pause(page, 250);
+        const [r] = await readPairedSelects(doc, [{ ...st.touch, accepted: "", acceptedText: "" }]);
+        if (r?.found) {
+          const freeText = !!r.value && typed.some((q) => loose(q) === loose(r.value));
+          if (!r.value || freeText || !holds(r.text)) {
+            return {
+              outcome: "not_held",
+              why: `picked "${choice.text}", and after the box was left the widget's selection became ${r.value ? `"${(r.text || r.value).slice(0, 120)}"` : "empty"}${freeText ? " (the typed words, not one of the portal's records)" : ""} — not this job's; cleared`,
+              picked: choice.text,
+            };
+          }
+        }
+        if (Date.now() >= settleUntil) break;
+      }
+    }
     // ...and only then ask whether the widget's own selection was written again (read for up to 2 s:
     // a change/blur handler, or the widget's own round trip). Not written: the box is cleared, so no
     // unpicked words stay for the portal to take (a per-field autosave saw the pick's words on the

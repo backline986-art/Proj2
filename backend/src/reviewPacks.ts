@@ -144,6 +144,10 @@ export async function runReviewPack(input: {
   extractedText?: string;
   /** Also run the AI second opinion beside the deterministic solar pack. */
   includeAiSecondOpinion?: boolean;
+  /** RULE 2 (#622): why nothing of this plan set may go to the AI pass. Set, the model is never
+   *  called, and the report says the AI review did not run and why (never an empty, clean-looking
+   *  AI section) — on the solar pack too, which otherwise runs its second opinion only with images. */
+  aiWithheld?: string;
 }): Promise<{ report: ReviewerReport; ai: AiPlanReviewResult | null }> {
   const pack = reviewPackFor(input.workType);
   const jurisdictionLabel = [input.ctx.ahj, input.ctx.state].filter(Boolean).join(", ") || "the jurisdiction";
@@ -153,6 +157,9 @@ export async function runReviewPack(input: {
   // report; the AI-served path told the reader to configure an API key that was configured.)
   const runAi = async (): Promise<AiPlanReviewResult> => {
     let ai: AiPlanReviewResult;
+    if (input.aiWithheld) {
+      return withIncompleteSummary({ provider: "claude", completeness: "incomplete", findings: [], summary: "", confidence: "low", notes: input.aiWithheld });
+    }
     try {
       ai = await input.llm.reviewPlanSetGeneral({
         workType: input.workType,
@@ -178,7 +185,7 @@ export async function runReviewPack(input: {
   if (pack.deterministic) {
     const report = buildReviewerReport(input.project, { codeContext: input.ctx });
     let ai: AiPlanReviewResult | null = null;
-    if (input.includeAiSecondOpinion && (input.pageImagesBase64?.length || input.extractedText)) {
+    if (input.aiWithheld || (input.includeAiSecondOpinion && (input.pageImagesBase64?.length || input.extractedText))) {
       ai = await runAi();
       report.findings.push(...aiResultToFindings(ai, input.ctx));
     }

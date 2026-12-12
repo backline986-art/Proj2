@@ -205,7 +205,9 @@ try {
     assert.match(out.critical, /framingType: rafter \(structural letter p\.1[^)]*\) vs truss/);
     assert.match(out.critical, /attachmentEdgeSpacingIn — structural letter or racking engineer/);
   });
-  check("6. RSD contradiction is a structured conflict", () => assert.match(out.critical, /rapidShutdown: NO \(plan set/));
+  // #515: "SHUTDOWN - NO" in the installer's site-survey box (beside ATTIC RUN / ATTIC FAN), on a
+  // microinverter set, is not a rapid-shutdown denial. (The contradiction itself: parserReviewList.test.)
+  check("6. a bare SHUTDOWN - NO in the site-survey box raises no RSD contradiction", () => assert.doesNotMatch(out.critical, /rapidShutdown:/));
   check("2. notes: one attributed section per pass; the 'not supplied' claims are gone; N/A dropped from the installer line", () => {
     assert.equal((out.flags.match(/^Notes/gm) || []).length, 1, out.flags);
     assert.match(out.flags, /^Notes — \(bill \/ meter photos, read: utility bill \+ meter photo\): .* ‖ \(plan set text, read: plan set \+ structural letter\): /m);

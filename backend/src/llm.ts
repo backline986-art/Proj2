@@ -9,6 +9,8 @@ import { documentNameQueries, scopeResultsToState, stateScopeOf, stateScopedForm
 import { logger } from "./logger";
 import { persistLlmCall } from "./llmAccounting";
 import { createModelClient, ModelPayloadLeakError, projectKnownSecrets, runInModelCallScope, withIntakeDocumentRead, withModelSecrets } from "./modelPayloadScan";
+import { printedSecretValues, redactPrintedSecretIds, statedNonSecretNumbers } from "./projectSecrets";
+import { redactDigitRuns } from "../../shared/src/portalSafety";
 import { routeFor, taskForLabel, takeAdvisorSlot, describeRoutes, BASELINE_MODEL, type LlmEffort, type LlmTask, type ResolvedRoute, type AdvisorConfig } from "./modelRouting";
 import { lookupCecInverter, lookupCecModuleMake } from "./cecEquipment";
 import { planTextForExtraction } from "./structuralIntake";
@@ -35,6 +37,14 @@ const fallbackRecordModel = (): string => (process.env.AUTOPILOT_LLM_MODEL || BA
 /** A safety classifier declined the request (HTTP 200, stop_reason "refusal"). A NAMED failure: its
  *  content is not an answer, empty or otherwise, and re-sending the same bytes to the same model is
  *  refused the same way — callers must not read it as "nothing found" and must not retry it as-is. */
+/** The secrets a correction-text call runs with (#622): the project's own (saved, and every id its
+ *  text prints under a label) plus every id the correction text itself prints under one, so a later
+ *  mention of the same id without its label is redacted at the door too. */
+function correctionModelSecrets(input: { correctionText: string; project?: ProjectRecord }) {
+  const stated = statedNonSecretNumbers(input.project);
+  return [...projectKnownSecrets(input.project), ...printedSecretValues([input.correctionText], stated)];
+}
+
 export class LlmRefusalError extends Error {
   readonly label: string;
   readonly model: string;
@@ -1288,10 +1298,13 @@ export function weakDesignSourceReason(sourceUrl: string, sourceKind?: unknown):
 
 /** The quote conditions the value on the site (elevation, a lookup tool): not the jurisdiction's one value. */
 const SITE_CONDITIONAL = /\bsite[-\s]specific\b|\b(?:below|above|under|over)\s+\d[\d,]*\s*(?:ft|feet|')|\belevations?\b/i;
-/** WORDS THAT BAND A VALUE (#333): the site conditions above, and the words a zone / area / altitude
- *  band is printed with ("Zone B", "Mountain areas", "Altitude 4,000 - 6,000 ft", "4,001 ft and
- *  higher", "up to 4,000 ft", "> 4,000 ft"). One vocabulary for the quote and the page. */
-const BAND_WORDS = new RegExp(`${SITE_CONDITIONAL.source}|\\b(?:zones?|areas?|regions?|altitudes?)\\b|\\band\\s+(?:higher|lower|above|below|over|under|up)\\b|\\bup\\s+to\\b|[<>≤≥]`, "i");
+/** WORDS THAT BAND A VALUE (#333, #394): the site conditions above, and the words a zone / area /
+ *  altitude band is printed with ("Zone B", "Mountain areas", "Altitude 4,000 - 6,000 ft", "4,001 ft
+ *  and higher", "4,000 ft or more", "up to 4,000 ft", "> 4,000 ft"). One vocabulary for the quote and
+ *  the page. Fail-closed: "30 inches or more" reads as a band too, and the value stays site-specific
+ *  rather than landing official. "Mountain" alone is not a band word: it names agencies (Mountain
+ *  View, Pine Mountain); "Mountain areas" / "Mountain zone" are caught by "areas" / "zone". */
+const BAND_WORDS = new RegExp(`${SITE_CONDITIONAL.source}|\\b(?:zones?|areas?|regions?|altitudes?)\\b|\\band\\s+(?:higher|lower|above|below|over|under|up)\\b|\\bor\\s+(?:more|less|higher|lower|greater|above|below|over|under)\\b|\\bup\\s+to\\b|[<>≤≥]`, "i");
 
 /** A line that runs on into the next one: it ends on a word that needs more ("for", "above", a
  *  comma), or the next line starts mid-sentence (lower case, a parenthesis). A PDF's text extraction
@@ -1408,6 +1421,21 @@ function clauseOf(q: string, at: number, end: number): string {
   return st.text.slice(Math.max(head.lastIndexOf(";"), head.lastIndexOf("|")) + 1, end - st.at) + tail;
 }
 
+/**
+ * ONE VALUE PER CLAUSE (#394), the quote path's half of the page path's "one number after the
+ * label" rule. inRangeOrList already refuses a value joined to another by "," "/" "-" "to" "or"; a
+ * second BARE number set off only by a tab or spaces ("Ground snow load: 25 psf<TAB>40", "25 psf 40",
+ * "25 psf\t40 psf") is another value for the same quantity too. Feet then inches ("2 ft 6 in") is one
+ * measure; a converted unit in brackets ("103 [51]", "30 inches (762 mm)") and a reference after a
+ * word ("25 psf per ASCE 7-22") are not set off by whitespace alone and pass.
+ */
+const BARE_SECOND_VALUE = /^[ \t]*(?:[A-Za-z"'°]+\.?)?[ \t]+\d/;
+const FEET_THEN_INCHES = /^[ \t]*(?:ft|feet|foot|')\.?[ \t]+\d[\d.]*[ \t]*(?:in(?:ch(?:es)?)?\b|")/i;
+function secondValueAfter(q: string, end: number): boolean {
+  const after = q.slice(end, end + 32);
+  return BARE_SECOND_VALUE.test(after) && !FEET_THEN_INCHES.test(after);
+}
+
 /** A page's own line that binds a number: "<label> = <number> <unit>" or "<label>: <number> <unit>",
  *  the label starting the line. */
 const BINDING_LINE = /^([A-Za-z][^=:\n]{1,80}?)\s*[=:]\s*(\d[\d,]*(?:\.\d+)?)\s*[A-Za-z"'°]/;
@@ -1480,6 +1508,9 @@ function checkNumberInQuote(key: string, criterion: LookupValue["criterion"], qu
     else if (classes.includes("roof")) why = "the value is labelled roof snow, not ground snow";
     else why = "quote does not bind the value to ground snow";
   }
+  // A bound value with a bare second number after it (#394): checked last, so a value that does not
+  // bind keeps its "does not bind" reason and the page path may still find its own line.
+  if (!why && usable.every((h) => secondValueAfter(q, h.end))) { why = "value sits in a range or list"; qualifier = undefined; }
   return { why, ...(qualifier ? { qualifier } : {}) };
 }
 
@@ -2319,7 +2350,7 @@ VALUE TYPES: almost every field is a scalar. The few documented as structured (n
 
 Use EXACTLY these fieldId keys when you find a value (omit a key entirely if absent):
 IDENTITY / SITE
-- owner: full homeowner name(s) (e.g. "Abigail Boileau & Thomas Boileau")
+- owner: full homeowner name(s) (e.g. "Jane Example & John Example")
 - street, city, state (2-letter), zip: service address parts
 - ahj: Authority Having Jurisdiction (permitting city/county), e.g. "City of Newberg"
 - utility: the electric utility as the documents name it, in its common short form (e.g. "Eversource", "Oncor", "SRP", "APS", "Duke Energy", "PGE", "Pacific Power"). Any US utility; do not force it into another utility's naming.
@@ -2330,10 +2361,10 @@ SYSTEM / EQUIPMENT
 - interco: interconnection method as the one-line draws it (e.g. "Load-side breaker", "Supply-side tap", "Line-side tap", "Feeder tap"). Say "Feeder tap" for a tap on feeder conductors; a tap is never "backfed breaker". "Supply side" and "line side" name ONE method: a sheet using both words is not a conflict
 - moduleMake, moduleModel, moduleWattage (number), moduleQty (number)
 - invMake, invModel, invQty (number) — for string inverters
-- invOutputW: string-inverter rated output CURRENT in amps (number; from datasheet/SLD)
+- invOutputA: string-inverter rated output CURRENT in AMPS per unit (number, e.g. 32; from datasheet/SLD). Never the watt or kW rating.
 - invRatedPowerW: string-inverter rated (nameplate) AC output POWER in WATTS per unit (number, e.g. 7600 for a 7.6 kW inverter), as the datasheet or the SLD's inverter table prints it. Omit if not stated; never compute it from the amps.
 - pvMicroMake, pvMicroModel, pvMicroQty (number) — for MICROINVERTERS (e.g. Enphase, AP Systems). Use these instead of inv* when the system uses microinverters.
-- pvMicroOutputW: microinverter rated output CURRENT in amps per unit (number; from the micro datasheet)
+- pvMicroOutputA: microinverter rated output CURRENT in AMPS per unit (number, e.g. 1.21; from the micro datasheet). Never the watt or VA rating.
 - pvMicroRatedPowerW: microinverter rated continuous AC output POWER in WATTS (VA) per unit (number, e.g. 290), as its datasheet or the SLD prints it. Omit if not stated; never compute it from the amps.
 - moduleVoc (number, volts), moduleIsc (number, amps), moduleVocTempCoeff (number, %/°C, negative as printed, e.g. -0.27): the MODULE's open-circuit voltage, short-circuit current and Voc temperature coefficient, read from the module DATASHEET page of the plan set (when the SLD's module table disagrees with the datasheet, the DATASHEET wins and say so in notes — a table copied from an older set is common). Omit when no datasheet page states them.
 - pvMicroMaxDcInputV (number, volts): the microinverter's maximum DC input voltage from its datasheet. Omit if not stated.
@@ -2676,8 +2707,12 @@ Return ONLY JSON of this shape, no prose, one entry per image in the order shown
       // Say WHAT came back. Without a sample of the response there is no way to tell a
       // truncation from a refusal from an upstream error, and the operator is left with an
       // unactionable "could not parse". Redacted and capped — this text can contain
-      // project data.
-      const sample = String(raw || "").trim().slice(0, 200).replace(/\b\d[\d-]{6,}\b/g, "[redacted]") || "(empty response)";
+      // project data. RULE 2 (#622): the intake answer is never logged, so the sample keeps no id at
+      // all — every printed id under a label (the shared predicate, letters and dashes included) and
+      // then EVERY run of 5+ digits, separators ignored (an answer is JSON: "meter": {"value": …}
+      // carries no label the predicate reads, and a grouped "44 512 340" is one run). Redacted before
+      // the cap, so a cap cannot cut an id the rules would have matched whole.
+      const sample = redactDigitRuns(redactPrintedSecretIds(String(raw || "").trim().slice(0, 2000))).slice(0, 200) || "(empty response)";
       throw new LlmUnreadableResponseError(`${parseFailNote} The model's response could not be read as JSON — the document was NOT parsed. Response began: ${sample}`, null);
     }
 
@@ -2790,9 +2825,11 @@ CRITICAL accuracy rules:
   }
 
   /** The project object a caller hands in is a source of known secrets too: the payload scan matches
-   *  its account/meter in the correction text even outside a job's context. */
+   *  its account/meter in the correction text even outside a job's context — and (#622) every id the
+   *  project's text or the correction itself prints under a label, so the same id quoted again later
+   *  in the letter without its label is found too. */
   classifyCorrection(input: { correctionText: string; project?: ProjectRecord }): Promise<{ bucket: CorrectionBucket; confidence: number; notes: string }> {
-    return withModelSecrets(projectKnownSecrets(input.project), () => this.classifyCorrectionScoped(input));
+    return withModelSecrets(correctionModelSecrets(input), () => this.classifyCorrectionScoped(input));
   }
 
   private async classifyCorrectionScoped(input: { correctionText: string; project?: ProjectRecord }): Promise<{ bucket: CorrectionBucket; confidence: number; notes: string }> {
@@ -2843,7 +2880,7 @@ Return JSON: {"bucket": "<bucket>", "confidence": 0.0-1.0, "notes": "<brief reas
   }
 
   draftResponse(input: { correctionText: string; project?: ProjectRecord }): Promise<{ draft: string; confidence: number }> {
-    return withModelSecrets(projectKnownSecrets(input.project), () => this.draftResponseScoped(input));
+    return withModelSecrets(correctionModelSecrets(input), () => this.draftResponseScoped(input));
   }
 
   private async draftResponseScoped(input: { correctionText: string; project?: ProjectRecord }): Promise<{ draft: string; confidence: number }> {

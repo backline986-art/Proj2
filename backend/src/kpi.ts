@@ -1,6 +1,6 @@
 import { DEFAULT_ORG_ID } from "./db";
 import type { AppDb, SqlParam } from "./db";
-import { mergeStepReport, MIN_CONFIRMED_FIELDS } from "./replayBenchmark";
+import { mergeStepReport, MIN_CONFIRMED_FIELDS, splitRequiredBlanks } from "./replayBenchmark";
 import type { CorrectionTrack } from "../../shared/src/types";
 import { HttpError } from "./httpError";
 import { findKnowledgeForLearn, knowledgeProfileKey, median as timelineMedian, seededDeficiencyCureDays } from "./knowledgeBase";
@@ -47,6 +47,10 @@ export interface StagingQuality {
    *  nothing can falsify. If this climbs, the sweep has stopped reaching the pages it is
    *  meant to check and the clean rate above it is drifting loose from the portals. */
   blindClean: number;
+  /** #277 — runs whose sweep listed a required box only a PERSON types (a CAPTCHA at review).
+   *  Automation never fills one, so it is not a blank and does not stop a run being clean; it is
+   *  counted here instead of silently dropped. */
+  personOnlyRuns: number;
   /** The fields most often left blank — what to fix first, in order. */
   topGaps: Array<{ field: string; runs: number }>;
   /** Portals whose replays are drifting: re-anchored selectors, values not holding. */
@@ -1028,7 +1032,7 @@ export function getStagingQuality(
   const gapCounts = new Map<string, number>();
   const driftCounts = new Map<string, number>();
   let measured = 0, clean = 0, verified = 0, neededHuman = 0, blanksTotal = 0;
-  let requiredTotal = 0, blindClean = 0;
+  let requiredTotal = 0, blindClean = 0, personOnlyRuns = 0;
 
   for (const row of rows) {
     let parsed: unknown;
@@ -1039,7 +1043,9 @@ export function getStagingQuality(
     if (rep.executed === undefined && rep.requiredStillEmpty === undefined) continue;
     measured++;
 
-    const blanks = (rep.requiredStillEmpty as string[] | undefined) ?? [];
+    // #277 — the benchmark's own split, so a CAPTCHA at review is neither a blank nor a top gap.
+    const { blanks, personOnly } = splitRequiredBlanks(rep.requiredStillEmpty as unknown[] | undefined);
+    if (personOnly.length) personOnlyRuns++;
     const unresolved = new Set(((rep.unresolvedFields as string[] | undefined) ?? []).map(String));
     const skipped = ((rep.skipped as string[] | undefined) ?? [])
       .filter((s) => !/final submit|NOT clicked/i.test(String(s)));   // declining submit is the rule, not a fault
@@ -1115,6 +1121,7 @@ export function getStagingQuality(
     avgBlanksPerRun: measured ? Math.round((blanksTotal / measured) * 10) / 10 : 0,
     avgRequiredPerRun: measured ? Math.round((requiredTotal / measured) * 10) / 10 : 0,
     blindClean,
+    personOnlyRuns,
     topGaps: top(gapCounts, "field") as Array<{ field: string; runs: number }>,
     driftingPortals: top(driftCounts, "portal") as Array<{ portal: string; runs: number }>,
   };

@@ -627,7 +627,12 @@ export async function buildUtilityPackage(
     const { projectSecretValuesById } = await import("./projectSecrets");
     // Rule 2 (#612): every thumbnail is masked with the project's own secrets; unreadable → no read.
     // One call: the module data sheets to ask about go first, so the page cap never drops them.
-    const read = await readUndecidedSpecPages(opts.llm, planBytes, [...askModuleSheets, ...undecidedSpec], pageTexts, { secrets: projectSecretValuesById(db, projectId) })
+    // #622: the one per-sheet answer (visionSheetGate): a page with no usable text layer, or a
+    // mostly-picture page while the plan prints a label of a kind the project saved no value of, is
+    // withheld (stays undecided, filed by its text as before #79; the stage step lists it).
+    const { visionSheetGateForProject } = await import("./visionSheetGate");
+    const sheetGate = await visionSheetGateForProject(db, projectId, planBytes, pageTexts);
+    const read = await readUndecidedSpecPages(opts.llm, planBytes, [...askModuleSheets, ...undecidedSpec], pageTexts, { secrets: projectSecretValuesById(db, projectId), sheetGate })
       .catch(() => ({ decided: {} as Record<string, PlanSheetKind>, integratedInverter: [] as number[], withheld: [] as number[] }));
     const asked = new Set(askModuleSheets);
     if (undecidedSpec.length) specPagesByVision = Object.fromEntries(Object.entries(read.decided).filter(([p]) => !asked.has(Number(p))));

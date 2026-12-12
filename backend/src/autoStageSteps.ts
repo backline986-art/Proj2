@@ -351,6 +351,24 @@ async function runLocalSteps(db: AppDb, projectId: string, opts: StageStepOption
     }
   }
 
+  // STEP 2.5 — A REVISED PLAN SET IS REVIEWED (#483). A job whose newest recorded review is older
+  // than the plan set it ships now (a revised set attached by a door, or a file a person named the
+  // plan set) is reviewed again on the new set, at whatever stage it is: here, after the split and
+  // QC above (a qc_failed job already stopped), so the stages stay in order. At ready_to_stage the
+  // step below does it with vision. Local and text-only: no model call; the review is recorded with
+  // the plan set it was made from.
+  if (status() !== "ready_to_stage") {
+    const { shippedPlanSet } = await import("./projectDocuments");
+    const { reviewOwedOnPlanSet } = await import("./attachedReading");
+    if (reviewOwedOnPlanSet(db, projectId, shippedPlanSet(db, projectId))) {
+      step("reviewer_gate");
+      const { getReviewerReport } = await import("./repository");
+      getReviewerReport(db, projectId);
+      ran.push("reviewer_gate(revised plan set)");
+      logger.info("stage-auto", "plan review re-run on the revised plan set", { project: projectId });
+    }
+  }
+
   // STEP 3 — the verify pair, once, on entering ready_to_stage. The reviewer gate runs WITH
   // vision — the same call the button made — because a gate that skips the expensive half is a
   // gate that approves what it did not look at. Vision verdicts are cached per project, so

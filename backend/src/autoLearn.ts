@@ -27,10 +27,12 @@ import fs from "node:fs";
 import type { AppDb } from "./db";
 import type { InfoPageIncident, LearnTargetRecordType, PortalRecipe, ProjectRecord, RecipeStep } from "../../shared/src/types";
 import { FINAL_SUBMIT_GATE_SENTENCE, redactSecretValues } from "../../shared/src/portalSafety";
+import { ampsKeyInPowerBox, LEGACY_OUTPUT_AMPS_KEYS } from "../../shared/src/outputAmps";
 import { INFO_PAGE_PASS_EXPIRED, infoPageJobValues } from "../../shared/src/infoPagePass";
-import { isPlannerSecretKey, projectSecretValues } from "./projectSecrets";
+import { dropSecretFields, isPlannerSecretKey, isSecretFieldLabel, projectSecretValues, projectSecretValuesById, redactFieldValues, redactPrintedSecretIds, statedNonSecretNumbers } from "./projectSecrets";
 import { perJobAnswerKeyFor, perJobControlOfField } from "../../shared/src/perJobQuestions";
 import { parseHasBattery } from "../../shared/src/batteryControls";
+import { generatorFieldValue, generatorStatus, parseHasGenerator } from "../../shared/src/generatorStatus";
 import { recipeSequenceProblems, recipeSequenceSentence } from "../../shared/src/recipeSequence";
 import { learnPortal, browserLimiter } from "../../portal-bot/src/index";
 import { resolveHeadless } from "../../portal-bot/src/browser";
@@ -41,6 +43,7 @@ import { loginWasRefused } from "../../portal-bot/src/adapters/loginFlow";
 import { createLLMProvider, getRecentLlmCalls } from "./llm";
 import { getDecryptedCredentialForPortal, getDecryptedCredentialByUrl, listPortalCredentials, nearestStoredLogins, recordLoginOutcome } from "./portalCredentials";
 import { learnNoteTopicsFromMisses, activeLearnedNoteTerms } from "./noteTopics";
+import { COMBINED_EQUIPMENT_KEYS } from "../../shared/src/equipmentParts";
 import { RECIPE_FIELD_DESCRIPTIONS, deadFieldBindings, resolveRecipeFieldValues, startPortalRecording, savePortalRecipeSteps, getPortalRecipe, convertLiteralsToBoundFields, findAnyRecipeForProject, appendHumanPatchSteps, promoteRecordingIfEligible, recipeDepth, recipeProfileKey, portalEntityEvidence, stampCompanyAttestations, withholdClientLicenceLiteralsFor, recordPortalNotServed } from "./portalRecipes";
 import { notServedVerdictInResult } from "../../shared/src/portalNotServed";
 import { HUMAN_SUBMIT_OBSERVED_NOTE } from "../../portal-bot/src/humanCapture";
@@ -69,6 +72,7 @@ import { feeBracketFieldForLabel } from "./feeBracketFields";
 import { SERVICE_FEEDER_200A_FIELD, SERVICE_FEEDER_400A_FIELD } from "./batteryServiceFeeder";
 import { DESIGN_NOTE_SOURCES, EXPORT_LIMITING_NO_EVIDENCE_KEY } from "../../shared/src/exportLimiting";
 import { FILING_CONTACT_EMAIL_KEY, contactTrackOf, isOwnerEmailSlot, planFilingContactEmails } from "../../shared/src/filingContactEmail";
+import { applyContractorBlock } from "../../shared/src/contactRoles";
 import { pauseReasonLabel } from "../../shared/src/pauseReason";
 import { ADDRESS_COMPONENT_FIELD_KEYS } from "../../portal-bot/src/addressParse";
 
@@ -140,11 +144,14 @@ const DESIGN_NOTE_TOPICS = /\bdisconnect\b|within 10(?!\d)|meter.{0,20}pole|pole
 // Deterministic and cheap (no LLM); capped so it can never re-inflate the prompt.
 // extraTerms are SELF-TAUGHT topics (see noteTopics.ts): words from required portal
 // questions that past runs couldn't answer — lines mentioning them are included too.
-export function designNotesDigest(project: ProjectRecord, maxChars = 1200, extraTerms: string[] = []): string {
+/** `secrets`: the values to withhold. A caller that can read the project's stored texts passes
+ *  projectSecretValuesById (#622: an id printed only in a correction or a document, then quoted
+ *  without its label in a narrative); the default reads what the record itself carries. */
+export function designNotesDigest(project: ProjectRecord, maxChars = 1200, extraTerms: string[] = [], secrets: string[] = projectSecretValues(project)): string {
   const learned = extraTerms.length
     ? new RegExp(extraTerms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "i")
     : null;
-  return digestLines(project, maxChars, (line) => DESIGN_NOTE_TOPICS.test(line) || (learned ? learned.test(line) : false), projectSecretValues(project));
+  return digestLines(project, maxChars, (line) => DESIGN_NOTE_TOPICS.test(line) || (learned ? learned.test(line) : false), secrets);
 }
 
 // SAFETY RULE 2 — which values are secrets lives in the leaf module projectSecrets.ts (#260 review);
@@ -172,12 +179,16 @@ function digestLines(project: ProjectRecord, maxChars: number, matches: (line: s
   const seen = new Set<string>();
   const out: string[] = [];
   let total = 0;
+  const stated = statedNonSecretNumbers(project);
   for (const key of sources) {
     const text = typeof snap[key] === "string" ? (snap[key] as string) : "";
     if (!text) continue;
     // Redact the WHOLE text before it is split or capped: a split on '.' or a cap that cut a
-    // secret in half would leave pieces the full pattern no longer matches.
-    for (const rawLine of redactSecretValues(text, secrets).split(/[\n.;]+/)) {
+    // secret in half would leave pieces the full pattern no longer matches. First every known value
+    // (the saved ones and every id the project's text prints: projectSecretValues), then every id
+    // still printed under a label (the shared predicate, #622): "METER NO. <digits>" is one id here,
+    // where the '.' split would have handed the door the digits with no label beside them.
+    for (const rawLine of redactPrintedSecretIds(redactSecretValues(text, secrets), { stated }).split(/[\n.;]+/)) {
       const line = rawLine.replace(/\s+/g, " ").trim();
       if (line.length < 8 || line.length > 220) continue;
       if (!matches(line)) continue;
@@ -256,7 +267,11 @@ export function plannerFieldView(projectFields: Record<string, string>): Record<
   // The address components (#236) are bound by their control's label at save
   // (convertLiteralsToBoundFields), never chosen by the model — and the planner already reads the
   // street line they are cut from, so offering them again would only spend prompt.
-  const omit = new Set<string>([...DESIGN_NOTE_SOURCES, ...PLANNER_REVIEW_PROSE_KEYS, EXPORT_LIMITING_NO_EVIDENCE_KEY, FILING_CONTACT_EMAIL_KEY, ...ADDRESS_COMPONENT_FIELD_KEYS]);
+  // The output current's OLD names (#424) stay in the replay map for recipes recorded against them; the
+  // model is offered only the amps keys, so a new binding never takes a W-named key again.
+  // The combined equipment keys (#391) are the deterministic equipment pass's and the save binder's,
+  // placed by a control's label; the planner already reads the separate parts they are joined from.
+  const omit = new Set<string>([...DESIGN_NOTE_SOURCES, ...PLANNER_REVIEW_PROSE_KEYS, EXPORT_LIMITING_NO_EVIDENCE_KEY, FILING_CONTACT_EMAIL_KEY, ...ADDRESS_COMPONENT_FIELD_KEYS, ...LEGACY_OUTPUT_AMPS_KEYS, ...COMBINED_EQUIPMENT_KEYS]);
   const same = (a: string | undefined, b: string | undefined) =>
     String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
   const out: Record<string, string> = {};
@@ -726,22 +741,20 @@ export function buildPortalPlanner(
   // value filter then erased under EVERY key: live on Placeholder's NEM, two learns in a row
   // left the required Email boxes blank because homeownerEmail had been silently deleted as
   // "a secret". The account NUMBER stays under its own keys and stays stripped.
-  const isSecretKey = isPlannerSecretKey;
-  const secretValues = new Set<string>();
-  const addSecret = (v: unknown) => {
-    const s = v == null ? "" : String(v).trim();
-    if (s.length >= 4) secretValues.add(s);
-  };
-  addSecret(project.accountNumber);
-  addSecret(project.meterNumber);
-  for (const [k, v] of Object.entries(fieldValues)) {
-    if (isSecretKey(k)) addSecret(v);
-  }
-  for (const [k, v] of Object.entries(fieldValues)) {
-    if (isSecretKey(k)) continue;
-    if (v && secretValues.has(String(v).trim())) continue;
-    if (v) projectFields[k] = v;
-  }
+  // ONE filter (projectSecrets.dropSecretFields, #622): "Suggest bindings" sends the same map
+  // through it, so the two builders cannot disagree on what a secret field is.
+  const { fields: keptFields, secrets: recordSecrets } = dropSecretFields(project, fieldValues);
+  // #622: and every id the project's STORED texts print (its documents, corrections, portal records),
+  // so a number labelled only in an agency letter and quoted bare in a narrative is withheld here too.
+  // Unreadable: the digest is left out (below) and the door's own context read stays the backstop. A
+  // project that was never saved (a preview built in memory) has no stored texts: nothing to add.
+  const storedSecrets = ((): string[] | null => {
+    const read = projectSecretValuesById(db, project.id);
+    if (read !== null) return read;
+    try { return db.get<{ x: number }>("SELECT 1 AS x FROM projects WHERE id = ?", [project.id]) ? null : []; } catch { return null; }
+  })();
+  const allSecrets = [...new Set([...recordSecrets, ...(storedSecrets ?? [])])];
+  Object.assign(projectFields, keptFields);
   // Provide today's date so the planner can compute time-relative values
   // (e.g. estimated commissioning date = today + 28 days).
   projectFields["todayDate"] = new Date().toISOString().slice(0, 10);
@@ -759,7 +772,7 @@ export function buildPortalPlanner(
   // Extract only the decision-relevant lines into a small digest so the planner keeps
   // that signal at ~200 tokens instead of the full text. Self-taught topics (terms from
   // required questions past runs couldn't answer) extend the built-in topic list.
-  const digest = designNotesDigest(project, 1200, activeLearnedNoteTerms(db));
+  const digest = storedSecrets === null ? "" : designNotesDigest(project, 1200, activeLearnedNoteTerms(db), allSecrets);
   if (digest) projectFields["designNotes"] = digest;
   // EXPORT-LIMITING ANSWER. NEM portals ask a REQUIRED "Do you propose to limit the
   // export capacity?" radio; without a bound field the planner leaves it blank and the
@@ -780,10 +793,9 @@ export function buildPortalPlanner(
   // (c) EMBEDDED filter — the last pass over everything the planner will send: a secret
   //     inside ANY field's text (the design digest above all; a description or note that
   //     quotes the meter) is redacted in place. The digest redacts at its source too.
-  const allSecrets = [...secretValues, ...projectSecretValues(project)];
-  for (const [k, v] of Object.entries(projectFields)) {
-    if (typeof v === "string" && v) projectFields[k] = redactSecretValues(v, allSecrets);
-  }
+  // (#423: allSecrets carries the readings the documents disagreed on — projectSecretValuesById
+  //  reads them into the one known-values list.)
+  Object.assign(projectFields, redactFieldValues(projectFields, allSecrets));
 
   let jurisdictionContext = "";
   if (opts.scopeType === "ahj") {
@@ -825,7 +837,10 @@ export function buildPortalPlanner(
     // A JOB VALUE BOX TAKES THE VALUATION, NOT THE CONTRACT (leak sweep 2026-09-28): whatever the
     // planner chose for a box whose label asks for the work's valuation (the contract keys, or a
     // typed figure), the learn draft files — and the recipe records — the declared valuation.
-    const fills = plan.fills.map((f) => {
+    // A BOX ASKING FOR POWER NEVER TAKES THE OUTPUT CURRENT (#424, shared/outputAmps.ampsKeyInPowerBox):
+    // the planner's fill of an amps key into a watts / kW / VA box is dropped, so the learn leaves the box
+    // for a person and the recipe records no amps binding there.
+    const fills = plan.fills.filter((f) => !ampsKeyInPowerBox(f.field, String(req.fields[f.index]?.label ?? ""))).map((f) => {
       const target = req.fields[f.index];
       // A free-text box only: a valuation RANGE select ("$10,001 – $25,000") keeps its option.
       if (target && (target.fieldType === "text" || target.fieldType === "other") && rebindsToValuation(String(target.label ?? ""), f.field)) {
@@ -870,6 +885,9 @@ export function buildPortalPlanner(
       if (at >= 0) fills[at] = { selectorIndex: i, value, field: key };
       else fills.push({ selectorIndex: i, value, field: key });
     }
+    // THE CONTRACTOR BLOCK (#687): the filing client's own values, bound by key; a missing one stays
+    // empty and is named.
+    const contractorEmpty = applyContractorBlock(req.fields, fills, projectFields);
     // THE FILING SERVICE'S OWN EMAIL (#520): only into a separate applicant / agent / additional-contact
     // slot the one predicate names; the homeowner's and the contractor's own boxes are never it.
     applyFilingContactEmail(req.fields, fills, { track, value: projectFields[FILING_CONTACT_EMAIL_KEY] ?? "", projectFields });
@@ -879,7 +897,7 @@ export function buildPortalPlanner(
       navigateSelectorIndex: plan.navigateIndex,
       finalSubmitSelectorIndex: plan.finalSubmitIndex,
       atReview: plan.atReview,
-      notes: plan.notes,
+      notes: [plan.notes, ...contractorEmpty].filter(Boolean).join(" | ") || undefined,
     };
   };
   return { planner, projectFields };
@@ -981,6 +999,13 @@ export function setAutoLearnSeamsForTests(seams: { learnPortal?: LearnPortalFn |
  *  Such fields are bound at replay from the encrypted credential store, never from the recipe,
  *  and they never go to a verifier. One predicate for the text AND the vision verifier. */
 export const SENSITIVE_REVIEW_LABEL = /\b(password|passcode|account\s*(number|no|#)?|acct|meter\s*(number|no|#)?|ssn|social security|tax\s*id|ein|routing|card\s*number|cvv|security code)\b/i;
+/** THE review-screen label test (#622): the words above (passwords, SSN, card data, a bare
+ *  "Account") OR an account / meter / utility-id field name by the shared predicate
+ *  (projectSecrets.isSecretFieldLabel: ESI ID, SA ID, Service agreement no., Premise ID, Customer
+ *  no.…), so a portal-supplied id under one of those labels never goes to a verifier as {label, value}. */
+export function isSensitiveReviewLabel(label: string): boolean {
+  return SENSITIVE_REVIEW_LABEL.test(label) || isSecretFieldLabel(label);
+}
 
 /**
  * WRITE THE URL A TRUSTED LEARN PROVED BACK TO THE KB — the one door, both scopes.
@@ -1346,6 +1371,15 @@ async function autoLearnPortalInner(
   // that throws later still has it on record. A learn with no project row (a benchmark), an unreadable
   // table or a start that could not be recorded gets no pass, never a failed learn.
   const infoPageProjectRow = (() => { try { return !!db.get<{ id: string }>("SELECT id FROM projects WHERE id = ?", [projectId]); } catch { return false; } })();
+  // #682: the admission refuses while a staging run of this project is IN FLIGHT (reserveInfoPagePassUse).
+  // A 'running' row whose process is gone is not in flight: recover it here, as the Stage door does
+  // (recoverInterruptedPortalRuns — a live row, this staging's own self-seed included, is untouched),
+  // so one crashed staging never locks the project's learns out. A failure leaves the row: it refuses
+  // (fail closed).
+  if (infoPageProjectRow) {
+    try { const { recoverInterruptedPortalRuns } = await import("./repository"); recoverInterruptedPortalRuns(db, { projectId }); }
+    catch { /* the row stays 'running': the admission refuses, never passes */ }
+  }
   const infoPageCall = {
     admitted: [] as Array<{ passId: string; where: string }>,
     /** The CURRENT attempt's admissions the callback reported (settle adds any it did not). */
@@ -1450,7 +1484,7 @@ async function autoLearnPortalInner(
     if (!infoPageProjectRow) why = ["the use could not be reserved (no project row)"];
     else {
       // B2: the page's switch key, as the backstop read it at the admission, rides on the use row.
-      try { why = reserveInfoPagePassUse(db, projectId, "", scopeType, { ...use, switchKey: String(p?.switchKey ?? "") }); }
+      try { why = reserveInfoPagePassUse(db, projectId, "", scopeType, { ...use, switchKey: String(p?.switchKey ?? "") }, { ownRunId: String(input.runId ?? "") }); }
       catch (err) { why = [`the use could not be reserved (${err instanceof Error ? err.message.slice(0, 80) : String(err).slice(0, 80)})`]; }
     }
     if (why.length) infoPageCall.reserveRefused.push(...why.slice(0, 3));
@@ -1668,6 +1702,8 @@ async function autoLearnPortalInner(
         batteryMake: projectFields.batteryMake || projectFields.battMake || "",
         batteryModel: projectFields.batteryModel || projectFields.battModel || "",
         batteryQty: projectFields.batteryQty || projectFields.battQty || "",
+        // #391 — the combined make + model keys, as the resolver composed them (one box per side).
+        ...Object.fromEntries(COMBINED_EQUIPMENT_KEYS.map((k) => [k, projectFields[k] || ""])),
         // Residential rooftop is fixed-mount — but ONLY default "Fixed" when
         // nothing in the design suggests a tracker/ground-mount system; a wrong
         // deterministic answer on an interconnection app is worse than leaving
@@ -1718,6 +1754,9 @@ async function autoLearnPortalInner(
       // silence about a battery is not the same as the project stating there isn't one.
       // The one tri-state parse (shared batteryControls) the learner and replay read too.
       hasBattery: parseHasBattery((project.parserSnapshot as Record<string, unknown> | undefined)?.hasBattery),
+      // A back-up generator on the premises (shared generatorStatus): true / false when the job says
+      // so, undefined when it does not — the learner then leaves the question for a person, named.
+      hasGenerator: parseHasGenerator(generatorFieldValue(generatorStatus(project.parserSnapshot as Record<string, unknown> | undefined))),
       siteIdentity: {
         city: project.city,
         zip: project.zip,
@@ -1918,7 +1957,7 @@ async function autoLearnPortalInner(
       }
     }
     if (Array.isArray(learn.infoPageHeldVerified) && learn.infoPageHeldVerified.length) {
-      infoPageLine += " Held at a verified information page because this project already made progress on this portal; a person who has checked the application can allow it once more (project → Portal runs).";
+      infoPageLine += " Held at a verified information page because this project's track on this portal is already filed (a recorded submit, a confirmation or record number, or an application waiting on payment): a filed track is never passed or staged again.";
     }
     // ROUND 5: held at a verified page's click because its use could not be RESERVED at the admission
     // (the verification expired while the run was in flight, it was withdrawn, or the ledger failed).
@@ -2261,7 +2300,7 @@ async function autoLearnPortalInner(
   // never reach the LLM planner. Strip them from the review-screen fields before the text
   // verifier too — they're bound at replay from the encrypted credential store, not from the
   // recipe, so a masked portal value must NOT gate recipe promotion.
-  const nonSensitiveReviewFields = learn.reviewScreen.fields.filter((f) => !SENSITIVE_REVIEW_LABEL.test(f.label));
+  const nonSensitiveReviewFields = learn.reviewScreen.fields.filter((f) => !isSensitiveReviewLabel(f.label));
 
   // THREE independent verification signals, combined for defense in depth:
   //  1. text — the LLM compares the DOM-scraped field/value pairs to the project data;
@@ -2385,7 +2424,7 @@ async function autoLearnPortalInner(
   // every future project. Convert such literals into reusable field bindings; a literal that
   // matches project data AMBIGUOUSLY (>1 field) can't be safely auto-bound, so treat it as a hard
   // blocker — never promote a contaminated recipe to trusted.
-  const { steps: boundLiteralSteps, bound: boundLiterals, ambiguous: ambiguousLiterals, portalConstants } =
+  const { steps: boundLiteralSteps, bound: boundLiterals, ambiguous: ambiguousLiterals, portalConstants, withheldEquipment } =
     // Company attestations are stamped with THIS job's client first (recipeReplayBinding R8 answers
     // them only for that client; any other company's job leaves them for a person).
     convertLiteralsToBoundFields(stampCompanyAttestations(learn.steps, project.clientId), projectFields);
@@ -2396,6 +2435,14 @@ async function autoLearnPortalInner(
   if (ambiguousLiterals.length) {
     verification.issues.push(
       `Recorded literal value(s) match this project's data but could not be uniquely bound to a field (${ambiguousLiterals.slice(0, 6).map((a) => `"${a.value}"→${a.candidates.join("/")}`).join(", ")}). These would replay verbatim onto other projects — review before trusting.`,
+    );
+  }
+  // #391 — AN EQUIPMENT LITERAL NO KEY CAN HOLD (an optimizer, an existing module / inverter combined
+  // box, a make matching no side) was this job's equipment: dropped from the step, named for a person,
+  // and the recipe is not promoted until someone looks (counted with the ambiguous literals below).
+  if (withheldEquipment.length) {
+    verification.issues.push(
+      `Equipment make/model answer(s) recorded from this job were dropped — no project key holds them, so the recipe leaves each box for a person (${withheldEquipment.slice(0, 6).map((w) => `"${String(w.value).slice(0, 30)}"${w.note ? ` @ ${String(w.note).slice(0, 40)}` : ""}`).join("; ")}). Fill these by hand on each filing, or bind them to a project field, before trusting.`,
     );
   }
   // A literal KEPT because its label showed the control asks something else entirely. Not a
@@ -2508,7 +2555,8 @@ async function autoLearnPortalInner(
     missingRequiredDocs: docMisses,
     validationBlocks,
     ...exit,
-    ambiguousLiteralCount: ambiguousLiterals.length,
+    // #391: a withheld equipment literal blocks promotion exactly as an ambiguous one does.
+    ambiguousLiteralCount: ambiguousLiterals.length + withheldEquipment.length,
     deadBindings,
     pageCount: learn.pageCount ?? 0,
     substantiveFills: substantiveSteps,
@@ -2683,7 +2731,7 @@ async function autoLearnPortalInner(
   {
     try {
       const maskMatches = (ms: Array<{ label: string; expected: string; found: string; ok: boolean }>) =>
-        ms.map((m) => SENSITIVE_REVIEW_LABEL.test(m.label)
+        ms.map((m) => isSensitiveReviewLabel(m.label)
           ? { label: m.label, expected: "***sensitive***", found: "***sensitive***", ok: m.ok }
           : m);
       let dest: string;

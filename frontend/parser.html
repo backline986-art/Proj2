@@ -3878,6 +3878,8 @@ const LLM_FIELD_TARGETS = {
   // Canonical key -> DOM id where the two differ. Everything else falls back to
   // a same-name input (see applyExtraction).
   roofRafterSpan: ['roofRafterSpanFeet'],
+  // The output current's amps keys (#424) fill the page's existing amps boxes (their ids predate the rename).
+  invOutputA: ['invOutputW'], pvMicroOutputA: ['pvMicroOutputW'],
 };
 
 // Confidence at/above which the LLM may OVERWRITE a value the regex parser already filled.
@@ -3920,8 +3922,10 @@ async function postJson(url, body){
 const LLM_SNAPSHOT_KEYS = new Set([
   'owner','street','city','state','zip','ahj','utility','account','meter',
   'dcKw','acKw','interco','moduleMake','moduleModel','moduleWattage','moduleQty',
-  'invMake','invModel','invQty','invOutputW',
-  'pvMicroMake','pvMicroModel','pvMicroQty','pvMicroOutputW','inverterSettings',
+  // The output current in AMPS under its amps keys (#424); the old W-named keys stay accepted from a read
+  // made against the old prompt (the backend moves them under the amps keys at save).
+  'invMake','invModel','invQty','invOutputA','invOutputW',
+  'pvMicroMake','pvMicroModel','pvMicroQty','pvMicroOutputA','pvMicroOutputW','inverterSettings',
   // Iowa SFM PV worksheet (iowaPvWorksheet.ts): 690.7 max voltage needs the module datasheet's
   // Voc / Isc / temperature coefficient and the site's design low; 690.8 needs the string length.
   'moduleVoc','moduleIsc','moduleVocTempCoeff','pvMicroMaxDcInputV','modulesPerString','siteLowTempC','dwellingUnits','constructionCategory',
@@ -5724,11 +5728,12 @@ function buildSystemPayload() {
     busRating: getVal('busRating'),
     mainBreaker: getVal('mainBreaker'),
     pvBreaker: getVal('pvBreaker'),
-    invOutputW: getVal('invOutputW'),
+    // Saved under the amps key (#424); the box's id predates the rename.
+    invOutputA: getVal('invOutputW'),
     pvMicroMake: getVal('pvMicroMake'),
     pvMicroModel: getVal('pvMicroModel'),
     pvMicroQty: numVal(getVal('pvMicroQty')),
-    pvMicroOutputW: getVal('pvMicroOutputW'),
+    pvMicroOutputA: getVal('pvMicroOutputW'),
     acDiscReq: getVal('acDiscReq'),
     phase: getVal('phase'),
     voltage: getVal('voltage'),

@@ -408,6 +408,117 @@ const badge = (html: string): string => /<span class="badge [^"]*">([^<]*)<\/spa
     `${qok.permitFeeSource} ${qok.permitFeeUsd} final=${qok.portalFeeRecords?.final}`);
 }
 
+// ═══ 10. THE PAYMENTS VIEW (#590) ════════════════════════════════════════════════════════════
+// Every Accela read on file came back no_fee_section: on the current ACA record page the Fees
+// table sits under the record's Payments tab, not on the default view. The reader now follows
+// the page's OWN Payments link (a plain GET), and launches the browser (which opens the tab) when
+// the page offers a Payments tab its links could not open. Synthetic HTML through the REAL
+// converter (plainHtml seam). Kill (#590): drop the Payments-view loop in readAndRecordPortalFees
+// -> 10b FAILS; drop the pageOffersPaymentsView arm -> 10e FAILS.
+{
+  const { isPaymentsViewLink, paymentsViewLinks, pageOffersPaymentsView } = await import("../../shared/src/portalFeeItems");
+  const rec = "https://aca.example.test/site/Cap/CapDetail.aspx?Module=Building&capID1=26CAP&capID3=000P1";
+  check("10a. MUST-PASS: a link named exactly 'Payments' (or 'Fees') on the same host is the Payments view",
+    isPaymentsViewLink({ text: " Payments ", href: "CapDetail.aspx?Module=Building&capID3=000P1&tab=payments" }, rec) === "https://aca.example.test/site/Cap/CapDetail.aspx?Module=Building&capID3=000P1&tab=payments"
+      && !!isPaymentsViewLink({ text: "Fees", href: "/site/Cap/CapDetail.aspx?x=fees" }, rec));
+  const refused = [
+    { text: "Pay Fees", href: "/site/Cap/CapDetail.aspx?x=1" },
+    { text: "Pay Now", href: "/site/Cap/CapDetail.aspx?x=2" },
+    { text: "Payments", href: "/site/Cap/CapFees.aspx?capID3=000P1" },
+    { text: "Payments", href: "/site/ShoppingCart/Cart.aspx" },
+    { text: "Payments", href: "javascript:__doPostBack('tab','')" },
+    { text: "Payments", href: "#payments" },
+    { text: "Payments", href: "https://pay.elsewhere.test/CapDetail.aspx" },
+    { text: "Payments", href: rec },
+    { text: "Payment History and Online Payments", href: "/site/Cap/Other.aspx" },
+  ];
+  const leaked = refused.filter((l) => isPaymentsViewLink(l, rec) != null);
+  check("10a2. MUST-EXCLUDE: pay actions, payment/cart URLs, script, anchors, other hosts, the page itself, longer names",
+    leaked.length === 0 && paymentsViewLinks(refused, rec).length === 0, JSON.stringify(leaked));
+  check("10a3. pageOffersPaymentsView: a standalone 'Payments' tab yes; 'Pay Fees' / 'Payments due by' prose no",
+    pageOffersPaymentsView("Record Info\nPayments\nRecord Details") && !pageOffersPaymentsView("Record Info Pay Fees Record Details")
+      && !pageOffersPaymentsView("Online Payments: accepted"));
+
+  F.saveFeeSchedule(db, { state: "OR", ahj: "City of Tabbay", track: "permit" }, finding({ brackets: [{ feeUsd: 300, label: "Solar PV permit" }] }));
+  const tabRecord = "187-26-000555-STR";
+  const feesHtml = (record: string) => `<html><body><h1>Record ${record}: Residential Structural</h1><div>Record Status: Ready to Issue</div>
+    <div>Print/View Summary Fees</div><div>Fees</div><div>Outstanding:</div><table><tr><th>Date</th><th>Invoice Number</th><th>Amount</th></tr>
+    <tr><td>11/20/2026</td><td>4400001</td><td>$712.30</td><td><a href="/site/Cap/CapFees.aspx">Pay Fees</a></td></tr>
+    <tr><td>11/20/2026</td><td>4400002</td><td>$363.71</td></tr></table><div>Total outstanding fees: $1,076.01</div><div>Inspections</div></body></html>`;
+  const recordHtml = (record: string, paymentsHref: string | null) => `<html><body><h1>Record ${record}: Residential Structural</h1>
+    <div>Record Status: Ready to Issue</div><ul><li><a href="javascript:void(0)">Record Info</a></li>
+    ${paymentsHref ? `<li><a href="${paymentsHref}">Payments</a></li>` : ""}</ul>
+    <a href="/site/Cap/CapFees.aspx?capID3=000P1">Pay Fees</a><div>Record Details</div><div>Inspections</div></body></html>`;
+  const htmlPages = new Map<string, string>();
+  const fetched: string[] = [];
+  const browserTries: string[] = [];
+  PF.setPortalFeeFetchForTests({
+    plainHtml: async (url) => { fetched.push(url); return htmlPages.get(url) ?? null; },
+    browser: async (url) => { browserTries.push(url); return browserPages.get(url) ?? null; },
+  });
+  const tabProject = (name: string) => mkProject(name);
+
+  // 10b. the record page has no Fees section but links its own Payments view -> that view is read.
+  const p1 = tabProject("City of Tabbay");
+  const u1 = capUrl("TABBAY", "000P1");
+  const view1 = "https://aca-oregon.accela.com/oregon/Cap/CapDetail.aspx?Module=Building&TabName=Building&capID1=26CAP&capID2=00000&capID3=000P1&agencyCode=TABBAY&view=payments";
+  htmlPages.set(u1, recordHtml(tabRecord, view1));
+  htmlPages.set(view1, feesHtml(tabRecord));
+  const t1 = mkTarget(p1.id, tabRecord, "City of Tabbay", "building", u1);
+  statusText.set(u1, `Record ${tabRecord}: Record Status: Ready to Issue`);
+  due(t1);
+  await R.runDuePermitChecks(db, "permit");
+  const r1 = db.get<Record<string, unknown>>("SELECT status, total_usd FROM portal_fee_readings WHERE target_id = ?", [t1]);
+  check("10b. MUST-PASS: no Fees on the default view, the page's own Payments link read -> $1,076.01 outstanding",
+    r1?.status === "read" && Number(r1?.total_usd) === 1076.01, JSON.stringify(r1));
+  check("10c. …by a plain GET of that link only: no Pay Fees / CapFees URL fetched, no browser launched",
+    fetched.includes(view1) && !fetched.some((u) => /CapFees/i.test(u)) && browserTries.length === 0, JSON.stringify({ fetched, browserTries }));
+  check("10c2. permit_fee_actual_usd (a person's column) is untouched by the machine read",
+    db.query("SELECT permit_fee_actual_usd FROM submission_payments WHERE project_id = ? AND permit_fee_actual_usd IS NOT NULL", [p1.id]).length === 0);
+
+  // 10d. a Payments view that names ANOTHER record is refused, never read as this record's fees.
+  const p2 = tabProject("City of Tabbay");
+  const rec2 = "187-26-000556-STR";
+  const u2 = capUrl("TABBAY", "000P2");
+  const view2 = `${u2}&view=payments`;
+  htmlPages.set(u2, recordHtml(rec2, view2));
+  htmlPages.set(view2, feesHtml("187-26-099999-STR"));
+  const t2 = mkTarget(p2.id, rec2, "City of Tabbay", "building", u2);
+  statusText.set(u2, `Record ${rec2}: Record Status: Ready to Issue`);
+  due(t2);
+  await R.runDuePermitChecks(db, "permit");
+  const r2 = db.get<Record<string, unknown>>("SELECT status, total_usd FROM portal_fee_readings WHERE target_id = ?", [t2]);
+  check("10d. MUST-EXCLUDE: a Payments view naming another record -> wrong_record, no amount", r2?.status === "wrong_record" && r2?.total_usd == null, JSON.stringify(r2));
+
+  // 10e. a script-only Payments tab (no URL to follow) -> the browser reader is tried for the record's own URL.
+  const p3 = tabProject("City of Tabbay");
+  const rec3 = "187-26-000557-STR";
+  const u3 = capUrl("TABBAY", "000P3");
+  htmlPages.set(u3, recordHtml(rec3, "javascript:void(0)"));
+  browserPages.set(u3, page(rec3, "Ready to Issue", ["Print/View Summary Fees", "Fees", "Outstanding:", "Date\tInvoice Number\tAmount", "11/20/2026\t4400003\t$420.00", "Total outstanding fees: $420.00"].join("\n")));
+  const t3 = mkTarget(p3.id, rec3, "City of Tabbay", "building", u3);
+  statusText.set(u3, `Record ${rec3}: Record Status: Ready to Issue`);
+  due(t3);
+  await R.runDuePermitChecks(db, "permit");
+  const r3 = db.get<Record<string, unknown>>("SELECT status, total_usd FROM portal_fee_readings WHERE target_id = ?", [t3]);
+  check("10e. a script-only Payments tab -> the browser reader opens it for the record's own URL: $420.00",
+    browserTries.length === 1 && browserTries[0] === u3 && r3?.status === "read" && Number(r3?.total_usd) === 420, JSON.stringify({ browserTries, r3 }));
+
+  // 10f. MUST-EXCLUDE: no Payments tab and no Fees -> stays no_fee_section, no browser launch.
+  const p4 = tabProject("City of Tabbay");
+  const rec4 = "187-26-000558-STR";
+  const u4 = capUrl("TABBAY", "000P4");
+  htmlPages.set(u4, recordHtml(rec4, null));
+  const t4 = mkTarget(p4.id, rec4, "City of Tabbay", "building", u4);
+  statusText.set(u4, `Record ${rec4}: Record Status: Ready to Issue`);
+  due(t4);
+  const triesBefore = browserTries.length;
+  await R.runDuePermitChecks(db, "permit");
+  const r4 = db.get<Record<string, unknown>>("SELECT status, total_usd FROM portal_fee_readings WHERE target_id = ?", [t4]);
+  check("10f. MUST-EXCLUDE: no Payments tab, no Fees -> no_fee_section, no amount, no browser launch",
+    r4?.status === "no_fee_section" && r4?.total_usd == null && browserTries.length === triesBefore, JSON.stringify({ r4, browserTries }));
+}
+
 R.setStatusCheckSeamsForTests(null);
 PF.setPortalFeeFetchForTests(null);
 db.close();

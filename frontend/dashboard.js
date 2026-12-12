@@ -605,18 +605,38 @@ async function loadKnowledgeBase() {
   }
 }
 
+// "This is the plan set" (#484) is offered on a PDF a person or a door put on the job that is not
+// already typed plan set: never on a sheet the splitter cut, nor on a form Keelix generated.
+const PLAN_SET_NAMEABLE_SOURCES = ["upload", "email_intake", "bulk_drop", "client_portal"];
+function planSetNameButtonHtml(d) {
+  const pdf = /pdf/i.test(String(d.contentType || "")) || /\.pdf$/i.test(String(d.originalFilename || ""));
+  if (!pdf || d.docType === "plan_set" || !PLAN_SET_NAMEABLE_SOURCES.includes(d.source)) return "";
+  return `<button type="button" class="secondary" style="font-size:12px;padding:2px 8px" data-doc-plan-set="${esc(d.id)}" title="Files this document as the job's plan set. The set is then split and reviewed.">This is the plan set</button>`;
+}
+
 async function loadProjectDocuments() {
   const listEl = $("projectDocsList");
   if (!listEl || !state.selectedProjectId) return;
+  const openId = state.selectedProjectId;
   try {
-    const data = await api(`/api/projects/${state.selectedProjectId}/documents`);
+    const data = await api(`/api/projects/${openId}/documents`);
+    if (state.selectedProjectId !== openId) return; // another project was opened meanwhile
     const docs = data.documents || [];
     const cnt = $("projectDocsCount"); if (cnt) cnt.textContent = `${docs.length} file${docs.length === 1 ? "" : "s"}`;
     listEl.innerHTML = docs.length
       ? docs.map((d) => `<div class="card" style="padding:6px 8px;display:flex;justify-content:space-between;align-items:center;gap:8px">
           <span style="font-size:13px"><strong>${esc(d.docType || "general")}</strong> · <a href="/api/projects/${esc(state.selectedProjectId)}/documents/${esc(d.id)}">${esc(d.originalFilename)}</a> <span class="muted">(${Math.max(1, Math.round(d.sizeBytes / 1024))} KB)</span></span>
-          <button type="button" class="danger-button danger-button-sm" data-doc-del="${esc(d.id)}">Delete</button></div>`).join("")
+          <span style="display:flex;gap:6px;align-items:center">${planSetNameButtonHtml(d)}<button type="button" class="danger-button danger-button-sm" data-doc-del="${esc(d.id)}">Delete</button></span></div>`).join("")
       : '<p class="muted" style="font-size:12px">No documents uploaded yet.</p>';
+    // "THIS IS THE PLAN SET" (#484): a person's choice, which wins over how the door typed the file.
+    listEl.querySelectorAll("[data-doc-plan-set]").forEach((b) => b.addEventListener("click", async () => {
+      try {
+        await api(`/api/projects/${state.selectedProjectId}/documents/${b.getAttribute("data-doc-plan-set")}/plan-set`, { method: "POST" });
+        await loadProjectDocuments();
+        if (state.selectedProjectId) await selectProject(state.selectedProjectId);
+      }
+      catch (err) { $("docUploadStatus").textContent = err.message || "Could not name the plan set."; }
+    }));
     listEl.querySelectorAll("[data-doc-del]").forEach((b) => b.addEventListener("click", async () => {
       // Permanently removes the FILE from disk (only the append-only backup mirror
       // keeps a copy) — one accidental click on a plan set must not be silent.
@@ -1150,12 +1170,17 @@ async function loadOpsPlan() {
   state.opsBrief = brief;
 }
 
+// AN ANSWER FOR A PROJECT THAT IS NO LONGER OPEN IS DROPPED. Switching A → B while A's panels
+// were in flight used to write A's answers into B's state (whichever landed last won), and the
+// slower open then painted that mix. Every open-time loader keeps the id it asked for.
 async function loadProjectResource(key, endpoint) {
-  if (!state.selectedProjectId) {
+  const id = state.selectedProjectId;
+  if (!id) {
     state[key] = null;
     return;
   }
-  state[key] = await api(`/api/projects/${state.selectedProjectId}/${endpoint}`);
+  const answer = await api(`/api/projects/${id}/${endpoint}`);
+  if (state.selectedProjectId === id) state[key] = answer;
 }
 
 async function loadLiveReadiness() {
@@ -1226,6 +1251,12 @@ async function loadSubmitGate() {
 // frozen wrong answer silently.
 async function loadPortalQuestions() {
   await loadProjectResource("portalQuestions", "portal-questions");
+}
+
+// THE ACCOUNT / METER READINGS THE DOCUMENTS DISAGREE ON (#423): staff see both on the field's review
+// card and pick one. Only the open disagreements come back (the field is still blank).
+async function loadBillFieldReadings() {
+  await loadProjectResource("billFieldReadings", "bill-field-readings");
 }
 
 function renderPortalQuestionChip() {
@@ -1796,6 +1827,7 @@ function boardCardHtml(p, userMap) {
       ${boardReviewCountChip(p, attn)}
     </span>
     ${assignee ? `<span class="board-card-assignee" title="${esc(`Assigned to ${assignee.name || "a team member"}`)}"><span class="dot" style="background:${esc(assignee.color)}"></span><span class="board-card-assignee-label">Assigned:</span> ${esc(assignee.name || "—")}</span>` : ""}
+    ${!p.assignedUserId && Object.keys(userMap || {}).length && !p.archivedAt && p.status !== "handoff_ready" ? `<span class="board-card-assignee is-unassigned" title="No one on the team holds this job yet.">No one assigned</span>` : ""}
     ${me && p.assignedUserId !== me ? `<span class="board-card-take" role="button" tabindex="0" data-take-pid="${esc(p.id)}" title="${esc(assignee ? `Take this job over from ${assignee.name || "a colleague"}` : "Assign this job to me")}">Take this job</span>` : ""}
   </button>`;
 }
@@ -1906,7 +1938,20 @@ function renderNeedsMePills() {
   // Say what the counts cover: the whole board, or (if that fetch failed) only this page.
   const scope = `${whole ? `Counts cover the whole board (${total} project${total === 1 ? "" : "s"}), whatever the filters show.` : "Counts cover only the projects on this page."} Each project counts under the pill its chip names; one with a staged draft also counts under Your submit.`;
   wrap.title = scope;
-  wrap.innerHTML = `<button type="button" class="needs-pill${active ? "" : " is-active"}" data-attn-pill="" aria-pressed="${!active}">All</button>${pills.join("")}`;
+  // UNASSIGNED (#434): open jobs nobody holds, for the whole team. Shown once the team has people;
+  // a click narrows the board to them through the assignee filter, a second click shows everyone.
+  const unassignedOn = projectFilterState.userId === "unassigned";
+  const unassigned = (state.users || []).length && state.unassignedOpen != null
+    ? `<button type="button" class="needs-pill needs-pill-unassigned${state.unassignedOpen ? "" : " is-zero"}${unassignedOn ? " is-active" : ""}" id="unassignedPill" aria-pressed="${unassignedOn}" title="Open jobs that no one on the team holds yet. Archived and handed-off jobs are not counted.">${esc(`Unassigned (${state.unassignedOpen})`)}</button>`
+    : "";
+  wrap.innerHTML = `<button type="button" class="needs-pill${active ? "" : " is-active"}" data-attn-pill="" aria-pressed="${!active}">All</button>${pills.join("")}${unassigned}`;
+  const unassignedBtn = $("unassignedPill");
+  if (unassignedBtn) unassignedBtn.addEventListener("click", () => {
+    const next = projectFilterState.userId === "unassigned" ? "" : "unassigned";
+    projectFilterState.userId = next;
+    if ($("projectUserFilter")) $("projectUserFilter").value = next;
+    reloadProjects();
+  });
   wrap.querySelectorAll("[data-attn-pill]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const key = btn.dataset.attnPill || "";
@@ -2610,7 +2655,12 @@ async function selectProject(projectId) {
   // coming back never shows the other project's typing as this one's.
   if (state.selectedProjectId !== projectId) state.projectEdit = null;
   state.selectedProjectId = projectId;
-  state.detail = await api(`/api/projects/${projectId}`);
+  // THE NEWEST OPEN WINS. A click on B while A is still loading makes A's open stand down at its
+  // next await: it never paints, so the screen never flips back to A after showing B.
+  const openSeq = (state.openSeq = (state.openSeq || 0) + 1);
+  const detail = await api(`/api/projects/${projectId}`);
+  if (state.openSeq !== openSeq) return;
+  state.detail = detail;
   state.workflow = null;
   state.applicationDocs = null;
   state.filledForms = null;
@@ -2637,6 +2687,7 @@ async function selectProject(projectId) {
   state.feeReceipts = [];
   state.feeSheet = null;
   state.portalQuestions = null;
+  state.billFieldReadings = null;
   $("emptyState").hidden = true;
   $("detailView").hidden = false;
   clearMessage();
@@ -2648,6 +2699,13 @@ async function selectProject(projectId) {
   showPage("project");
   renderProjects();
   safeRender("opsActions", renderOpsActions);
+  // PAINT THE PROJECT NOW, NOT AFTER EVERY PANEL (switching speed). The page kept showing the
+  // PREVIOUS project's name, address and panels until the slowest of the loads below settled. The
+  // record is here, so it paints at once; each panel shows its empty/loading state (every panel
+  // already renders a null answer, which is also what a failed load leaves) until the repaint below.
+  // Nothing here can enable a staging or submit action: the gate, the next step and the autopilot
+  // rail were all reset above and stay closed until their own answers arrive.
+  renderDetail();
   // allSettled (not all): one failing/​flaky panel loader must NOT abort the others
   // or prevent renderDetail from running — otherwise the whole detail view breaks.
   // NOT LOADED ON OPEN (#361): the six hidden team panels (ops plan + brief, runbook, handoff
@@ -2659,12 +2717,13 @@ async function selectProject(projectId) {
   await Promise.allSettled([
     loadSubmitGate(), loadLiveReadiness(), loadProjectTimelineSynced(),
     loadProcessMap(), loadProjectDocuments(),
-    loadSubmittalTracks(), loadPaymentQuotes(), loadFeeSheet(), loadPortalQuestions(),
+    loadSubmittalTracks(), loadPaymentQuotes(), loadFeeSheet(), loadPortalQuestions(), loadBillFieldReadings(),
     loadStageResults(), loadCorrectionNotice(),
     loadStaleReadings(),
     loadNextStep(projectId),
   ]);
-  renderDetail();
+  if (state.openSeq !== openSeq) return; // another project was opened meanwhile: it paints itself
+  renderDetail({ keepAutopilot: true });
   // THE FORMS FOUND BEFORE STAY ON SCREEN (operator 09-27: "the files that it finds don't stay if you
   // leave the project and come back"). Opening a project reset the packet + filled-forms card to empty
   // until Build / Find was clicked again, though the forms were stored all along. Load them in the
@@ -2686,7 +2745,7 @@ async function selectProject(projectId) {
         if (state.selectedProjectId !== projectId || state.filledForms) return;
         state.filledForms = filled;
       }
-      renderDetail();
+      if (state.selectedProjectId === projectId) renderDetail({ keepAutopilot: true });
     } catch { /* the Build / Find buttons still work; nothing to show yet */ }
   })();
 }
@@ -2734,6 +2793,7 @@ async function loadPaymentQuotes() {
     api(`/api/projects/${id}/payment-quote?track=permit`),
     api(`/api/projects/${id}/payment-quote?track=nem`),
   ]);
+  if (state.selectedProjectId !== id) return;
   state.paymentQuotes = { permit: permit.quote, nem: nem.quote };
   state.feeReceipts = permit.receipts || [];
 }
@@ -2891,6 +2951,7 @@ async function copyCorrectionNotice() {
 async function loadFeeSheet() {
   const id = state.selectedProjectId;
   const res = await api(`/api/projects/${id}/fee-sheet`);
+  if (state.selectedProjectId !== id) return;
   state.feeSheet = res.feeSheet;
 }
 
@@ -4173,7 +4234,7 @@ async function applyStatusOverride() {
 // are MIRRORED here because this file cannot import them — backend/test/submitSeam.test.ts
 // fails the moment they drift from repository.ts.
 const NON_QC_REVIEW_FIELDS = ["correction", "permit_status", "prepare_submission", "autopilot"];
-const ADVISORY_REVIEW_ISSUE_TYPES = ["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look"];
+const ADVISORY_REVIEW_ISSUE_TYPES = ["Run triage", "Background job failed", "Fee schedule disagrees with paid receipts", "Parser read needs a look", "Read but not saved", "Plan question"];
 function reviewItemBuckets(items) {
   const out = { qc: [], reading: [], notice: [] };
   for (const it of items || []) {
@@ -4425,7 +4486,8 @@ function renderRecordPortal() {
     ]},
     { heading: "Electrical", rows: [
       ["Inverter", [snap.invModel || snap.pvMicroModel, (snap.invQty || snap.pvMicroQty) && `x${snap.invQty || snap.pvMicroQty}`].filter(Boolean).join(" ")],
-      ["Inverter output (A)", snap.invOutputW || snap.pvMicroOutputW],
+      // The amps keys (#424), else their old W names on a job saved before the rename.
+      ["Inverter output (A)", snap.invOutputA || snap.pvMicroOutputA || snap.invOutputW || snap.pvMicroOutputW],
       ["Bus / Main / PV breaker (A)", [snap.busRating, snap.mainBreaker, snap.pvBreaker].filter(Boolean).join(" / ")],
     ]},
     { heading: "Battery (if any)", rows: [
@@ -5041,7 +5103,7 @@ function renderStatusBox() {
   }
 }
 
-function renderDetail() {
+function renderDetail(options = {}) {
   ensureKeelixDetailStyles();
   const { project } = state.detail;
   safeRender("header", () => {
@@ -5056,7 +5118,8 @@ function renderDetail() {
     const words = trackStateWords(state.submittalTracks);
     $("metricPermit").textContent = words ? `Permit ${words.permit} / NEM ${words.nem}` : "Not checked";
   });
-  safeRender("autopilot", () => { refreshAutopilot(); });
+  // keepAutopilot: an open's second paint, whose rail was asked for by its first (one read, not two).
+  if (!options.keepAutopilot) safeRender("autopilot", () => { refreshAutopilot(); });
   // Each panel is isolated so a single bad value can't break the flow or the stepper.
   safeRender("clientSelect", syncProjectClientSelect);
   safeRender("assignSelect", syncProjectAssignSelect);
@@ -5409,14 +5472,13 @@ function renderSubmitGate() {
 // ----- Per-permit submittal tracks (NEM + building/electrical, tracked apart) -----
 async function loadSubmittalTracks() {
   if (!state.selectedProjectId) { state.submittalTracks = null; return; }
-  try {
-    const res = await api(`/api/projects/${state.selectedProjectId}/submittal-tracks`);
-    state.submittalTracks = res.tracks || [];
-  } catch {
-    state.submittalTracks = null;
-  }
-  await loadTrackLookups();
-  await loadProjectMilestones();
+  const id = state.selectedProjectId;
+  // The tracks, their lookups and the milestones are three independent reads: asked together, not
+  // one after another (an open waited for three round trips in a row here).
+  const tracks = api(`/api/projects/${id}/submittal-tracks`).then((res) => res.tracks || [], () => null);
+  const [list] = await Promise.all([tracks, loadTrackLookups(), loadProjectMilestones()]);
+  if (state.selectedProjectId !== id) return;
+  state.submittalTracks = list;
   updatePortalLoginsSummary();
   syncRecordPermitType();
 }
@@ -5940,6 +6002,47 @@ function trackChannelHtml(t) {
   return lines.join("");
 }
 
+// HOW THE AUTHORITY TAKES SUBMISSIONS, STEP BY STEP (server: submissionChannel.ts, 2026-11-29), as its
+// own official pages say it: what was read (each fact with its page and its own words), what the site
+// refused, and what a person must confirm. Found from the source, never a person's verification, and
+// never a door: it changes no channel and sends nothing. Untrusted text: esc() everything; URLs only
+// through httpUrl + linkifyText.
+const SUBMISSION_KIND_WORDS = {
+  portal: "online, in the city's own system",
+  email_then_portal: "email the inbox first; staff then open the record in the online system and send access; the files are uploaded there",
+  email: "by email",
+  counter_mail: "at the counter or by mail",
+};
+function trackSubmissionHtml(t) {
+  const s = t && t.submission;
+  if (!s || typeof s !== "object") return "";
+  const factLine = (label, f) => {
+    if (!f || !f.quote) return "";
+    const src = httpUrl(f.sourceUrl);
+    const where = src ? `<a href="${esc(src)}" target="_blank" rel="noopener">${esc(portalHostname(src) || src)}</a>` : esc(f.sourceUrl || "");
+    return `<li><strong>${esc(label)}:</strong> ${esc(f.value || "")} — read on ${where}${f.fetchedAt ? ` (${esc(String(f.fetchedAt).slice(0, 10))})` : ""}: “${esc(f.quote)}”</li>`;
+  };
+  const items = [];
+  if (s.kind && SUBMISSION_KIND_WORDS[s.kind]) items.push(factLine("How", { ...(s.basis || {}), value: SUBMISSION_KIND_WORDS[s.kind] }));
+  items.push(factLine("Inbox", s.inbox));
+  items.push(factLine("Online system", s.portalHost));
+  items.push(factLine("Account", s.account));
+  for (const r of Array.isArray(s.fileRules) ? s.fileRules : []) items.push(factLine("File rule", { ...r, value: "" }));
+  items.push(factLine("Electrical permit issued by", s.electricalIssuer));
+  if (s.outranked && s.outranked.quote) items.push(factLine("Outranked (a counter / mail address another page lists)", s.outranked));
+  const refused = (Array.isArray(s.unread) ? s.unread : []).filter((u) => u && u.url);
+  for (const u of refused) {
+    const src = httpUrl(u.url);
+    items.push(`<li style="color:var(--warning, #b7791f)"><strong>Site refused automated read:</strong> ${src ? linkifyText(src) : esc(u.url)} — a person must check it</li>`);
+  }
+  const body = items.filter(Boolean).join("");
+  if (!body) return "";
+  const head = s.kind ? "How this authority takes submissions, read from its own pages" : "Keelix could not read how this authority takes submissions";
+  return `<div class="track-submission" data-submission-steps style="margin:0 0 6px;font-size:12px"><strong>${esc(head)}</strong>
+    <ul style="margin:2px 0 0 18px;padding:0">${body}</ul>
+    <div class="muted" style="margin-top:2px">Found from the source, not confirmed by a person. A person confirms where the filing goes before anything is filed; nothing is sent from this.</div></div>`;
+}
+
 // Offices that must see the plans BEFORE this filing (Waltham: fire review, then building) — each
 // step cited. When drawn as a list, the next-action sentence drops its own copy of the same steps.
 function trackPrerequisitesHtml(t) {
@@ -5947,6 +6050,17 @@ function trackPrerequisitesHtml(t) {
   if (!steps.length) return "";
   return `<div class="track-prereqs" style="margin:0 0 6px;font-size:12px"><strong>Before this filing, at another office:</strong>
     <ol style="margin:2px 0 0 18px;padding:0">${steps.map((p) => { const urls = [p.sourceUrl, ...(Array.isArray(p.alsoSourceUrls) ? p.alsoSourceUrls : [])].map(httpUrl).filter(Boolean); return `<li>${esc(p.step)}${urls.length ? ` — ${urls.map((u) => linkifyText(u)).join(", ")}` : ""}</li>`; }).join("")}</ol></div>`;
+}
+
+// HOW THE AGENCY WANTS THE FILES (city how-to pages, 2026-12-07): file names, format, the upload
+// window, an authorization form… — each the agency page's own sentence, cited. Collapsed by default
+// (read before uploading). Untrusted text: esc() everything; URLs only through httpUrl + linkifyText.
+const FILING_RULE_LABEL = { file_naming: "File names", file_format: "File format", upload_deadline: "Upload window", applicant_authorization: "Authorization", fee_before_review: "Fee before review", resubmittal: "Resubmittals", permit_expiry: "Permit lapses" };
+function trackFilingRulesHtml(t) {
+  const rules = Array.isArray(t.filingRules) ? t.filingRules.filter((r) => r && r.rule) : [];
+  if (!rules.length) return "";
+  return `<details class="track-filing-rules" style="margin:0 0 6px;font-size:12px"><summary><strong>How the agency wants the files</strong> <span class="muted">(${rules.length} rule${rules.length === 1 ? "" : "s"} from its own pages)</span></summary>
+    <ul style="margin:2px 0 0 18px;padding:0">${rules.map((r) => { const u = httpUrl(r.sourceUrl); return `<li><span class="muted">${esc(FILING_RULE_LABEL[r.kind] || "Rule")}:</span> ${esc(r.rule)}${u ? ` — ${linkifyText(u)}` : ""}${r.official ? ' <span class="badge badge-info">from the agency\'s site</span>' : ""}</li>`; }).join("")}</ul></details>`;
 }
 
 // BATTERY / ESS (#246): the fire review / separate ESS permit as the AHJ's records on file say it —
@@ -6222,6 +6336,12 @@ function trackSecondStageHtml(t) {
             ? ` <span class="muted" data-second-stage-invite-hidden="${type}">Its link (on ${esc(inv.linkHidden.host)}) is not shown: ${esc(inv.linkHidden.why || "the host is not on file for this agency's permit filing")}. Open it from the email itself.</span>`
             : ""}</p>`
     : `<p class="muted" style="margin:2px 0" data-second-stage-no-invite="${type}">No invite matched in the filings inbox yet.</p>`;
+  // THE AGENCY'S OWN UPLOAD WINDOW (its saved filing rules), counted from the invite: shown in the
+  // reader's own time, red once it has passed. Display only.
+  const due = ss.uploadDue && Number.isFinite(Date.parse(ss.uploadDue.by)) ? ss.uploadDue : null;
+  const dueLine = due
+    ? `<p style="margin:2px 0;${due.overdue ? "color:var(--danger)" : ""}" data-second-stage-due="${type}" data-overdue="${due.overdue ? "1" : "0"}"><strong>${due.overdue ? "Upload window passed" : "Upload due by"}</strong> ${esc(new Date(due.by).toLocaleString())} <span class="muted">(the agency's page: “${esc(due.phrase)}”${http(due.sourceUrl) ? ` — <a href="${esc(due.sourceUrl)}" target="_blank" rel="noopener">its page</a>` : ""})</span>${due.overdue ? ". Upload now and check the application is still open." : ""}</p>`
+    : "";
   const docs = Array.isArray(ss.documents) ? ss.documents : [];
   const docList = docs.length
     ? `<p style="margin:4px 0 0"><strong>Upload these by hand</strong> (the job's required-documents list for this permit):</p>
@@ -6232,6 +6352,7 @@ function trackSecondStageHtml(t) {
   return `<div class="submit-gate-check warning" style="margin:4px 0 6px;font-size:12px" data-second-stage="${type}" data-second-stage-state="${esc(ss.state)}">
     <p style="margin:0 0 2px"><strong>Second stage${ss.system ? `: ${esc(ss.system)}` : ""}</strong>${who}. Application ${esc((ss.application && ss.application.number) || "")} made ${esc(String((ss.application && ss.application.at) || "").slice(0, 10))}. <strong>Not filed yet.</strong></p>
     ${invite}
+    ${dueLine}
     ${docList}
     <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:flex-end;margin:6px 0 2px" data-second-stage-form="${type}">
       <label class="track-field"><span>Confirmation number</span><input data-second-stage-field="confirmationNumber" data-track="${type}" placeholder="as the second system shows it" /></label>
@@ -6507,7 +6628,9 @@ function trackCardHtml(t) {
     ${trackIssuerHtml(t)}
     ${offToolChannelHtml(t)}
     ${trackChannelHtml(t)}
+    ${trackSubmissionHtml(t)}
     ${trackPrerequisitesHtml(t)}
+    ${trackFilingRulesHtml(t)}
     ${trackEssStepHtml(t)}
     <p style="margin:0 0 6px;font-size:12px">→ ${linkifyText(trackNextActionText(t))}</p>
     ${trackPaymentHtml(t)}
@@ -6821,12 +6944,18 @@ function approvalOpenItemsHtml(sheet) {
   if (!items.length) return "";
   const toAck = items.filter((i) => i.needsAcknowledgement);
   // #510 S1: a form input not on file is never tickable: shown first, in red, to enter.
+  // #580: so is a form Keelix fills that Stage cannot produce now (keelixForm): its line says what to do.
   const missing = items.filter((i) => i.missing);
+  const missingForms = missing.filter((i) => i.keelixForm).length;
   const others = items.filter((i) => !i.needsAcknowledgement && !i.missing);
   const line = (i) => `${esc(i.title)}${i.text ? `<div style="font-size:12px">${esc(i.text)}</div>` : ""}${i.action ? `<div class="muted" style="font-size:12px">${esc(i.action)}</div>` : ""}`;
   return `<div data-approval-open-items style="border:1px solid var(--edge-warn);background:var(--tint-warn);border-radius:var(--radius-sm);padding:10px 12px">
       <strong>Open review items for this filing (${items.length})</strong>
-      ${missing.length ? `<p data-approval-missing style="margin:6px 0 4px;color:var(--ink-fail)"><strong>Not on file (${missing.length})</strong> — this filing's form needs ${missing.length === 1 ? "it" : "them"}. A tick cannot confirm a value that is not there: enter ${missing.length === 1 ? "it" : "each"} on the project first.</p>
+      ${missing.length ? `<p data-approval-missing style="margin:6px 0 4px;color:var(--ink-fail)"><strong>Not on file (${missing.length})</strong> — ${missingForms === missing.length
+        ? `this filing needs ${missing.length === 1 ? "this form" : "these forms"}, and Keelix cannot fill ${missing.length === 1 ? "it" : "them"} yet. A tick cannot confirm a form that is not there: ${missing.length === 1 ? "its line says" : "each line says"} what to do first.`
+        : missingForms
+          ? `this filing needs ${missing.length === 1 ? "it" : "them"}. A tick cannot confirm what is not there: each line says what to do first (enter a value on the project; a form Keelix fills as its line says).`
+          : `this filing's form needs ${missing.length === 1 ? "it" : "them"}. A tick cannot confirm a value that is not there: enter ${missing.length === 1 ? "it" : "each"} on the project first.`}</p>
       <ul style="margin:4px 0 0 18px;padding:0;color:var(--ink-fail)">${missing.map((i) => `<li data-approval-missing-item="${esc(i.id)}" style="margin:4px 0">${line(i)}</li>`).join("")}</ul>` : ""}
       ${toAck.length ? `<p style="margin:6px 0 4px">${toAck.length === 1 ? "This one is" : "These are"} measured against the plan's own numbers, a form no person has checked, a hold that waits on a verified source or a certain reading (it would block once that is settled), or a value a read left for a person to confirm. Tick each to say you read it; Approve stays off until every box is ticked. A tick confirms that one item only.</p>
       <ul style="list-style:none;margin:0;padding:0">${toAck.map((i) => `<li style="margin:6px 0"><label style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" data-approval-ack="${esc(i.id)}" data-approval-ack-hash="${esc(i.contentHash)}"><span>${line(i)}</span></label></li>`).join("")}</ul>` : ""}
@@ -7346,12 +7475,15 @@ async function approveAndSubmit() {
 // marked "emails the client" send the client update once, the first time they are recorded.
 async function loadProjectMilestones() {
   if (!state.selectedProjectId) { state.projectMilestones = null; return; }
+  const id = state.selectedProjectId;
+  let milestones = null;
   try {
-    const res = await api(`/api/projects/${state.selectedProjectId}/milestones`);
-    state.projectMilestones = res.milestones || [];
+    const res = await api(`/api/projects/${id}/milestones`);
+    milestones = res.milestones || [];
   } catch {
-    state.projectMilestones = null;
+    milestones = null;
   }
+  if (state.selectedProjectId === id) state.projectMilestones = milestones;
 }
 
 function closeoutGroupHtml() {
@@ -8209,7 +8341,10 @@ function renderCodeRefs(refs = []) {
 
 function renderVisionVerdict(finding) {
   const v = finding.visionVerification;
-  if (!v || !v.checked) return "";
+  if (!v) return "";
+  // UNCHECKED: vision did not look, and the note says why (#622: the plan prints a meter/account
+  // number Keelix has not saved, so no sheet was sent). Never styled as a pass.
+  if (!v.checked) return v.note ? `<div class="evidence-card warning"><p>${esc(v.note)}</p></div>` : "";
   const cls = v.present ? "pass" : "warning";
   const icon = v.present ? "✓ Vision-verified on the sheet" : "⚠ Vision could not confirm on the sheet";
   // The left rule used to be an inline `border-left:3px solid var(--ok,#1a7f37)`.
@@ -8372,12 +8507,37 @@ async function reviewerOverrideAction(action, btn) {
  * recommended action). Full evidence + code anchors stay, one fold down, so the
  * card stays readable without losing provenance.
  */
+/** EVERY REVIEW OF THIS JOB, EACH UNDER THE PLAN SET IT WAS MADE FROM (#483): loaded when opened. */
+function wireReviewHistory(root) {
+  const box = root?.querySelector("[data-review-history]");
+  if (!box || !state.selectedProjectId) return;
+  const projectId = state.selectedProjectId;
+  box.addEventListener("toggle", async () => {
+    if (!box.open || box.dataset.loaded) return;
+    box.dataset.loaded = "1";
+    const body = box.querySelector("div");
+    try {
+      const out = await api(`/api/projects/${projectId}/reviewer-report/history`);
+      const reviews = out.reviews || [];
+      body.innerHTML = reviews.length
+        ? `<ul>${reviews.map((r) => `<li>${esc(new Date(r.at).toLocaleString())}: ${r.notReviewed ? "not reviewed (no plan set on file)" : `${esc(String(r.blockerCount))} blocker / ${esc(String(r.warningCount))} warn, from ${r.planSetFile ? `"${esc(r.planSetFile)}"` : r.planSetDocumentId ? "a plan set no longer on the job" : "a plan set not recorded"}`}${r.runs > 1 ? ` (${esc(String(r.runs))} runs)` : ""}${r.trigger ? ` · ${esc(r.trigger)}` : ""}</li>`).join("")}</ul>`
+        : "No review has been recorded on this job yet.";
+    } catch (err) { body.textContent = err.message || "Could not load the earlier reviews."; }
+  });
+}
+
 function renderReviewerGate() {
   ensureKeelixDetailStyles();
   const report = state.reviewerReport;
   if (!report) {
     $("reviewerCounts").textContent = "not run";
     $("reviewerGate").innerHTML = `<p class="muted">Runs automatically when docs are built — city-style correction comments, code anchors, and installer callouts, before staging.</p>`;
+    return;
+  }
+  // NOTHING WAS REVIEWED (#484): a job with no plan set on file gets one line, never a findings list.
+  if (report.notReviewed) {
+    $("reviewerCounts").textContent = "not reviewed";
+    $("reviewerGate").innerHTML = `<p class="kx-check-empty" data-not-reviewed="${esc(report.notReviewed.reason)}">${esc(report.notReviewed.message)} Upload the plan set, or press "This is the plan set" beside the right file under Documents.</p>`;
     return;
   }
   const findings = report.findings || [];
@@ -8462,6 +8622,8 @@ function renderReviewerGate() {
         <div class="kx-preflight-foot">
           Keelix identifies potential issues for review. Final code interpretation and project approval remain with the applicable authority and responsible project professionals.
           ${profile ? ` Matched profile: ${esc(profile.state)} / ${esc(profile.ahj)} / ${esc(profile.submissionMethod)}.` : " No seeded AHJ process profile matched."}
+          ${report.planSet ? ` Reviewed from the plan set "${esc(report.planSet.filename)}" (on file since ${esc(new Date(report.planSet.uploadedAt).toLocaleString())}).` : ""}
+          <details class="review-history" data-review-history><summary>Earlier reviews of this job</summary><div class="muted">Loading…</div></details>
         </div>
       </div>
       <article class="item ${submitButtonEnough ? "info" : "warning"}">
@@ -8471,6 +8633,7 @@ function renderReviewerGate() {
     </div>
   `;
   wireParcelAcceptance($("reviewerGate"));
+  wireReviewHistory($("reviewerGate"));
   // Note: installer callouts are a subset of the findings rendered above (each
   // carries installerCallout=true), so they're intentionally NOT shown again as a
   // separate block — that was duplicating the city-style correction comments.
@@ -8700,6 +8863,7 @@ function correctionReviewBodyHtml(item) {
 // empty model box above a separate amps box. Every card now asks one thing the person can answer
 // in place, and says in one line who acts and what happens after saving:
 const REVIEW_NEXT_LINE = {
+  planQuestion: "You answer it for this job from the plans. The portal run files your answer; staging waits until it is answered.",
   typed: "You enter it. Saving updates the project and re-runs QC.",
   question: "You answer it for this job. The next portal run fills in your answer. Dismissing it only clears this card: the portal still asks it on the next run.",
   // A question the job answered since the run asked it (a project save): nothing to choose.
@@ -8710,9 +8874,25 @@ const REVIEW_NEXT_LINE = {
   // required question the run left blank), so it says what to do before the filing goes in.
   runNote: "Check this on the portal before you submit. Dismissing it only clears this note.",
   // An unattended parse left values unsaved or pages unread: there IS something to do.
-  parseReview: "Check each one against the documents and enter the right value on the project. Dismissing it only clears this card.",
+  parseReview: "Each short value has its own card to accept or correct. Check the rest against the documents and enter the right value on the project. Dismissing it only clears this card.",
+  // ONE withheld reading on its own card (#413): the box already holds what the parser read.
+  withheld: "Accept saves the value in the box to the project and re-runs QC. Correct it first if the documents say otherwise. Dismiss leaves the field blank.",
 };
 const REVIEW_ADVISORY_TITLES = { "Run triage": "Note from the last portal run", "Parser read needs a look": "The parser did not read everything" };
+
+// NO RESIDENTIAL INVERTER PUTS OUT MORE THAN THIS (amps): shared/outputAmps.PLAUSIBLE_OUTPUT_AMPS, the
+// guard QC's inverter-output row and baselineRules' 125% check use (outputAmpsKeys.test pins them equal).
+const PLAUSIBLE_OUTPUT_AMPS = 100;
+
+// A value above it is most likely the watt rating: asked before it is saved, never refused (#424).
+// true = save it. A plausible value (or no number) is never asked about.
+function confirmOutputAmps(value) {
+  // The first number stated, never digits joined across words (shared/outputAmps.implausibleOutputAmps).
+  const m = String(value || "").replace(/(\d),(?=\d{3}(?!\d))/g, "$1").match(/-?\d+(?:\.\d+)?/);
+  const n = m ? Number.parseFloat(m[0]) : Number.NaN;
+  if (!Number.isFinite(n) || n <= PLAUSIBLE_OUTPUT_AMPS) return true;
+  return window.confirm(`${n} A is more than any residential inverter puts out (${PLAUSIBLE_OUTPUT_AMPS} A). It may be the watt rating. The output current is in amps, from the datasheet. Save ${n} A anyway?`);
+}
 
 // The inverter (or microinverter) model and count on file, read from the same keys, in the same
 // order, as the lookup route (server.ts autofill-specs) — so the model shown is the model looked up.
@@ -8818,6 +8998,25 @@ function portalQuestionBodyHtml(item, ctx) {
       <div class="actions"><button class="primary" data-portal-answer="${esc(id)}" data-portal-key="${esc(q.key)}"><i data-lucide="check"></i><span>Save answer</span></button>${dismiss}</div>`;
 }
 
+// TWO DIFFERENT ACCOUNT / METER NUMBERS, BOTH SHOWN (#423). The documents disagreed, so intake saved
+// neither; the readings are kept for staff (GET /bill-field-readings) and shown here with where each was
+// read. "Use this one" answers the card through the ordinary edit (human-verify), so the pick is the
+// named person's, like a typed value. Every string is escaped.
+const BILL_READING_SOURCES = { plan_set: "plan set", utility_bill: "utility bill", meter_photo: "meter photo", structural_letter: "structural letter" };
+function billReadingsPickHtml(item, readings) {
+  const name = item.fieldName === "accountNumber" ? "account number" : "meter number";
+  const rows = (Array.isArray(readings) ? readings : []).map((r) => {
+    const where = [BILL_READING_SOURCES[r.source] || "document", r.sheet || ""].filter(Boolean).join(", ");
+    return `<li style="margin:0 0 4px"><strong>${esc(r.value)}</strong> <span class="muted">(${esc(where)})</span>
+        <button class="secondary" data-bill-pick="${esc(item.id)}" data-value="${esc(r.value)}"><i data-lucide="check"></i><span>Use this one</span></button></li>`;
+  }).join("");
+  if (!rows) return "";
+  return `<div class="bill-readings" data-bill-readings="${esc(item.fieldName)}" style="margin:0 0 6px">
+      <p style="margin:0 0 4px"><strong>The documents print two different ${esc(name)}s.</strong> Neither was saved. Pick the one for this service address:</p>
+      <ul style="margin:0 0 4px 18px;padding:0">${rows}</ul>
+    </div>`;
+}
+
 /**
  * One Human Review card. `ctx`: { project, snapshot, inverterLookup, noteQuestions, answeredQuestions }
  * — the selected project, its parser snapshot, the last inverter lookup this page made (or null), the
@@ -8834,27 +9033,61 @@ function reviewCardHtml(itemIn, ctxIn) {
   const noteQuestion = pending && !itemIn.portalQuestion && ctx.noteQuestions ? ctx.noteQuestions[String(itemIn.id)] : null;
   const item = noteQuestion ? { ...itemIn, portalQuestion: noteQuestion } : itemIn;
   const isQuestion = !!(item.portalQuestion && item.portalQuestion.key);
+  // A PLAN QUESTION (#661): the job's plans did not settle a yes/no the portal asks. The card shows what
+  // the look-up found and takes one click; the answer is the named person's, kept for this job only.
+  const isPlanQuestion = !isQuestion && item.issueType === "Plan question";
   const answeredOnFile = isQuestion && pending && !!(ctx.answeredQuestions && ctx.answeredQuestions[String(item.id)]);
-  const isAdvisory = !isQuestion && ADVISORY_REVIEW_ISSUE_TYPES.includes(item.issueType || "");
-  const isInverter = !isQuestion && !isAdvisory && item.fieldName === "inverterOutput";
+  // A WITHHELD READING'S OWN CARD (#413): advisory (it never holds a gate), but unlike a notice it has
+  // an answer, and the box already holds it: the value the parser read and did not save.
+  // (The type's name is the backend's parseReview.PARSE_WITHHELD_ISSUE_TYPE; it is also in the advisory list above.)
+  const isWithheld = !isQuestion && !isPlanQuestion && item.issueType === "Read but not saved";
+  const isAdvisory = !isQuestion && !isPlanQuestion && !isWithheld && ADVISORY_REVIEW_ISSUE_TYPES.includes(item.issueType || "");
+  const isInverter = !isQuestion && !isPlanQuestion && !isAdvisory && !isWithheld && item.fieldName === "inverterOutput";
   const isCorrection = item.fieldName === "correction";
   const isWarning = REVIEW_WARNING_FIELDS.has(item.fieldName);
   const label = isQuestion ? "Portal question for this job"
-    : isAdvisory ? (REVIEW_ADVISORY_TITLES[item.issueType] || reviewLabel(item))
-      : isInverter ? "Inverter output current (A)" : reviewLabel(item);
-  const tone = !pending ? "pass" : (isAdvisory || isWarning || answeredOnFile) ? "info" : "warning";
+    : isPlanQuestion ? `Plan question: ${item.notes || camelToTitle(item.fieldName)}`
+    : isWithheld ? `${(REVIEW_FIELD_LABELS[item.fieldName] || [])[0] || camelToTitle(item.fieldName) || "A value"}: read, not saved`
+      : isAdvisory ? (REVIEW_ADVISORY_TITLES[item.issueType] || reviewLabel(item))
+        : isInverter ? "Inverter output current (A)" : reviewLabel(item);
+  const tone = !pending ? "pass" : (isAdvisory || isWithheld || isWarning || answeredOnFile) ? "info" : "warning";
   const next = (kind) => (pending ? `<p class="muted review-next" style="margin:6px 0 0;font-size:12px">${esc(REVIEW_NEXT_LINE[kind])}</p>` : "");
+  // The two readings the documents disagree on, for an account / meter card (#423): called only when the
+  // page loaded some for this field, so a card nothing disagrees on is unchanged.
+  const billPicks = pending && ctx.billFieldReadings && ctx.billFieldReadings[item.fieldName] ? billReadingsPickHtml(item, ctx.billFieldReadings[item.fieldName]) : "";
   let body = "";
   if (isQuestion) {
     body = portalQuestionBodyHtml(item, ctx) + next(answeredOnFile ? "questionAnswered" : "question");
+  } else if (isPlanQuestion) {
+    body = `
+      <p style="margin:0 0 4px">${esc(item.sourceExcerpt || "The job's plans do not settle this question.")}</p>
+      ${pending ? `<div class="actions">
+          <button class="primary" data-plan-answer="${esc(item.fieldName)}" data-answer="Yes"><i data-lucide="check"></i><span>Yes</span></button>
+          <button class="primary" data-plan-answer="${esc(item.fieldName)}" data-answer="No"><i data-lucide="x"></i><span>No</span></button>
+        </div>` : ""}
+      ${next("planQuestion")}`;
   } else if (isAdvisory) {
     // THE FINDING, NOT THE ENGINEERING NOTE: a run triage item shows its one-line title; its root
     // cause and suggested fix live in the run's triage note (project notes), never in a box here.
     const text = item.issueType === "Run triage" ? (item.sourceExcerpt || "The last portal run flagged something for the team.") : reviewNotesDisplay(item);
     body = `<p style="margin:0 0 4px">${esc(text)}</p>
+      ${billPicks}
       ${item.issueType !== "Run triage" && item.sourceExcerpt ? `<p style="margin:0 0 4px"><strong>Source:</strong> ${esc(item.sourceExcerpt)}</p>` : ""}
       ${pending ? `<div class="actions"><button class="secondary" data-review-action="reject" data-review-id="${esc(item.id)}"><i data-lucide="check"></i><span>Dismiss</span></button></div>` : ""}
       ${next(item.issueType === "Run triage" ? "runNote" : item.issueType === "Parser read needs a look" ? "parseReview" : "advisory")}`;
+  } else if (isWithheld) {
+    body = `
+      <p style="margin:0 0 4px">${esc(reviewNotesDisplay(item))}</p>
+      ${item.sourceExcerpt ? `<p style="margin:0 0 4px"><strong>Source:</strong> ${esc(item.sourceExcerpt)}</p>` : ""}
+      ${pending ? `
+        <div class="review-actions">
+          <input id="review-${esc(item.id)}" value="${esc(item.llmSuggestedValue || "")}" placeholder="Enter the value from the documents, then Accept" />
+          <div class="actions">
+            <button class="secondary" data-review-action="reject" data-review-id="${esc(item.id)}"><i data-lucide="x"></i><span>Dismiss</span></button>
+            <button class="primary" data-review-action="edit" data-review-id="${esc(item.id)}"><i data-lucide="check"></i><span>Accept</span></button>
+          </div>
+        </div>
+        ${next("withheld")}` : ""}`;
   } else if (isInverter && pending) {
     body = inverterOutputBodyHtml(item, ctx) + next("inverter");
   } else {
@@ -8869,6 +9102,7 @@ function reviewCardHtml(itemIn, ctxIn) {
     body = `
       <p style="margin:0 0 4px">${esc(reviewNotesDisplay(item))}</p>
       ${context.length ? `<p style="margin:0 0 4px">${context.join("<br>")}</p>` : ""}
+      ${billPicks}
       ${item.sourceExcerpt ? `<p style="margin:0 0 4px"><strong>Source:</strong> ${esc(item.sourceExcerpt)}</p>` : ""}
       ${isCorrection ? correctionReviewBodyHtml(item) : ""}
       ${pending && !isCorrection ? `
@@ -8892,11 +9126,14 @@ function reviewCardHtml(itemIn, ctxIn) {
 // read could not vouch for, the documents' disagreements, and the plan-set pages nobody read, with
 // the reason for each. Every string is escaped; the record is validated server-side but it began
 // as model and page text. "" when the project carries no record.
-function parseReviewPanelHtml(review) {
+function parseReviewPanelHtml(review, snapshot) {
   if (!review || typeof review !== "object") return "";
   const list = (v) => (Array.isArray(v) ? v : []);
   const uncertain = list(review.uncertain);
-  const withheld = uncertain.filter((u) => u && !u.saved);
+  // "Read but not saved" means the field is STILL empty (#413): once a person accepts or enters the
+  // value, the reading is no longer waiting on anyone (the record keeps what the parser read).
+  const holds = (field) => { const v = snapshot ? snapshot[field] : null; return v != null && String(v).trim() !== ""; };
+  const withheld = uncertain.filter((u) => u && !u.saved && !holds(u.field));
   const kept = uncertain.filter((u) => u && u.saved);
   const conflicts = list(review.conflicts);
   const unread = list(review.pagesNotRead);
@@ -8913,7 +9150,7 @@ function parseReviewPanelHtml(review) {
   const total = withheld.length + kept.length + conflicts.length + unread.length + missing.length + vision.length + doorNotes.length;
   if (!total && !flags.length) return "";
   const door = { parser_page: "the Parser page", email_intake: "email intake", bulk_drop: "a bulk drop", client_portal: "the client's portal page" }[review.door] || "intake";
-  const valueLine = (u) => `<li><strong>${esc(u.field)}</strong>${u.value ? `: ${esc(u.value)}` : ""} <span class="muted">${esc([u.kind, u.sheet, u.reason].filter(Boolean).join(" · "))}</span></li>`;
+  const valueLine = (u) => `<li><strong>${esc(u.field)}</strong>${u.value ? `: ${esc(u.value)}` : ""} <span class="muted">${esc([u.kind, u.sheet, u.printedOn ? "printed on " + u.printedOn : "", u.reason].filter(Boolean).join(" · "))}</span></li>`;
   const section = (title, rows) => (rows.length ? `<p style="margin:8px 0 2px"><strong>${esc(title)}</strong></p><ul style="margin:0 0 4px 18px;padding:0">${rows.join("")}</ul>` : "");
   const byReason = {};
   for (const p of unread) { const why = String((p && p.reason) || "not read"); (byReason[why] = byReason[why] || []).push(p.page); }
@@ -8929,7 +9166,7 @@ function parseReviewPanelHtml(review) {
   return `<details class="item" data-parse-review style="margin-bottom:.6rem"${withheld.length || unread.length || doorNotes.length ? " open" : ""}>
     <summary style="cursor:pointer"><strong>What the parser did not settle</strong> <span class="muted">(${esc(door)}) ${esc(summary)}</span></summary>
     ${section("How the files were typed and read", doorNotes.map((n) => `<li>${esc(n)}</li>`))}
-    ${section("Read but NOT saved: check each against the documents, then enter it", withheld.map(valueLine))}
+    ${section("Read but NOT saved: accept each short value on its own card, or check it against the documents and enter it", withheld.map(valueLine))}
     ${section("Plan-set pages nobody read", Object.keys(byReason).map((why) => `<li>Page${byReason[why].length === 1 ? "" : "s"} ${esc(byReason[why].join(", "))} <span class="muted">${esc(why)}</span></li>`))}
     ${section("The documents disagree", conflicts.map((c) => `<li><strong>${esc(c.field)}</strong>: ${esc(list(c.readings).map((r) => [r.value, r.sheet || r.source].filter(Boolean).join(" on ")).join(" vs "))} <span class="muted">${esc(c.note || "")}</span></li>`))}
     ${section("Saved as read, not confirmed", kept.map(valueLine))}
@@ -8962,7 +9199,12 @@ function renderReview() {
   for (const a of (state.portalQuestions && state.portalQuestions.answeredItems) || []) {
     if (a && a.itemId && String(a.answer || "").trim()) answeredQuestions[String(a.itemId)] = String(a.answer).trim();
   }
-  const ctx = { project, snapshot: project.parserSnapshot || {}, inverterLookup: lookup, noteQuestions, answeredQuestions };
+  // The account / meter readings the documents disagree on, by field (#423; the route's open ones only).
+  const billFieldReadings = {};
+  for (const c of (state.billFieldReadings && state.billFieldReadings.conflicts) || []) {
+    if (c && c.field && Array.isArray(c.readings) && c.readings.length >= 2) billFieldReadings[c.field] = c.readings;
+  }
+  const ctx = { project, snapshot: project.parserSnapshot || {}, inverterLookup: lookup, noteQuestions, answeredQuestions, billFieldReadings };
   const reviewCard = (item) => reviewCardHtml(item, ctx);
 
   const pendingHtml = pending.map(reviewCard).join("");
@@ -8972,13 +9214,16 @@ function renderReview() {
 
   // What the parse itself did not settle (saved with the project by every intake door): shown here
   // whether or not a review item exists, so "no review items" never reads as "everything was read".
-  const parseHtml = parseReviewPanelHtml((project.parserSnapshot || {}).parseReview);
+  const parseHtml = parseReviewPanelHtml((project.parserSnapshot || {}).parseReview, project.parserSnapshot || {});
   $("reviewItems").innerHTML = parseHtml + ((pending.length || resolved.length)
     ? `<div class="stack">${pendingHtml}</div>${resolvedHtml}`
     : `<p class="muted">No human review items.</p>`);
 
   $("reviewItems").querySelectorAll("button[data-review-action]").forEach((button) => {
     button.addEventListener("click", () => updateReview(button.dataset.reviewId, button.dataset.reviewAction));
+  });
+  $("reviewItems").querySelectorAll("button[data-bill-pick]").forEach((button) => {
+    button.addEventListener("click", () => updateReview(button.dataset.billPick, "edit", button.dataset.value));
   });
   $("reviewItems").querySelectorAll("button[data-inverter-confirm]").forEach((button) => {
     button.addEventListener("click", () => updateReview(button.dataset.inverterConfirm, "approve", button.dataset.value));
@@ -8995,6 +9240,9 @@ function renderReview() {
       if (input) input.focus();
     });
   });
+  $("reviewItems").querySelectorAll("button[data-plan-answer]").forEach((button) => {
+    button.addEventListener("click", () => savePlanQuestionAnswer(button.dataset.planAnswer, button.dataset.answer, button));
+  });
   $("reviewItems").querySelectorAll("button[data-portal-answer]").forEach((button) => {
     button.addEventListener("click", () => savePortalQuestionAnswer(button.dataset.portalAnswer, button.dataset.portalKey, button));
   });
@@ -9008,6 +9256,32 @@ function renderReview() {
       } catch (err) { showMessage(err.message, "error"); button.disabled = false; }
     });
   });
+}
+
+// A PLAN QUESTION'S ONE-CLICK ANSWER (#661): Yes or No for this job, recorded under the named person
+// (signed in: the account; sign-in off: the name typed once and remembered on this browser).
+async function savePlanQuestionAnswer(key, answer, button) {
+  const auth = await authForDecision();
+  let decidedBy = "";
+  if (!(auth && auth.enabled)) {
+    let last = "";
+    try { last = localStorage.getItem("feeConfirmName") || ""; } catch { last = ""; }
+    decidedBy = last || String(window.prompt("Your name (recorded as the person who answered):", "") || "").trim();
+    if (!decidedBy) { showMessage("Enter your name: a plan question is answered by a named person.", "warning"); return; }
+    try { localStorage.setItem("feeConfirmName", decidedBy); } catch { /* per-viewer convenience only */ }
+  }
+  if (button) button.disabled = true;
+  try {
+    await api(`/api/projects/${state.selectedProjectId}/plan-answers`, {
+      method: "POST",
+      body: JSON.stringify({ key, answer, ...(decidedBy ? { decidedBy } : {}) }),
+    });
+    await selectProject(state.selectedProjectId);
+    showMessage(`Saved: ${answer}. The next stage files it.`);
+  } catch (err) {
+    showMessage(err.message, "error");
+    if (button) button.disabled = false;
+  }
 }
 
 // The answer a portal-question card holds right now: its checked radio, or its select's value.
@@ -11139,6 +11413,10 @@ async function updateReview(reviewItemId, action, explicitValue) {
     if (input) input.focus();
     return;
   }
+  // AN OUTPUT CURRENT NO RESIDENTIAL INVERTER PUTS OUT IS QUESTIONED, NEVER REFUSED (#424): asked once
+  // before it is saved; OK saves it exactly as typed.
+  const reviewed = ((state.detail && state.detail.humanReviewItems) || []).find((x) => String(x.id) === String(reviewItemId));
+  if (action !== "reject" && reviewed && reviewed.fieldName === "inverterOutput" && !confirmOutputAmps(value)) return;
   // Capture every typed value NOW — before any await below re-renders and wipes
   // the inputs — so saving/rejecting one item never discards what was typed into
   // the others. Exclude the item being saved (it leaves the pending list).
@@ -11166,10 +11444,21 @@ async function updateReview(reviewItemId, action, explicitValue) {
     action,
     fieldValue: value,
   };
-  state.detail = await api(`/api/projects/${state.selectedProjectId}/human-verify`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+  try {
+    state.detail = await api(`/api/projects/${state.selectedProjectId}/human-verify`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    // SOMEONE ELSE ANSWERED THIS ITEM FIRST (#438): nothing was changed. Say who and what, and show
+    // the project as it stands now, instead of a raw error over a card that is already closed.
+    if (!(err && err.details && err.details.reviewConflict)) throw err;
+    showMessage(err.message, "warning");
+    state.detail = await api(`/api/projects/${state.selectedProjectId}`);
+    renderDetail();
+    Object.entries(savedInputs).forEach(([id, val]) => { const el = $(id); if (el) el.value = val; });
+    return;
+  }
   state.reviewerReport = null;
   await loadPmPackets();
   await loadLiveReadiness();
@@ -12395,6 +12684,16 @@ function renderJobDropPreview(preview, source) {
 
 const JOB_DROP_STATUS_TEXT = { queued: "Waiting", running: "Reading…", created: "Project created", attached: "Added to the project at that address", unsorted: "Needs a person" };
 
+/** What a later drop's read changed on the job it was added to (#483), in one line: field names only. */
+function attachedReadingLine(r) {
+  const words = (keys) => keys.map((k) => String(k).replace(/[A-Z]/g, (c) => ` ${c.toLowerCase()}`).trim()).join(", ");
+  const parts = [];
+  if ((r.changed || []).length) parts.push(`changed from the new plan set: ${words(r.changed)}`);
+  if ((r.filled || []).length) parts.push(`filled where the job had nothing: ${words(r.filled)}`);
+  if ((r.held || []).length) parts.push(`not changed, for a person to compare: ${r.held.join(", ")}`);
+  return parts.length ? `Read and saved: ${parts.join("; ")}.` : "Read: nothing on the job changed.";
+}
+
 async function loadJobDrops() {
   const list = $("jobDropList");
   if (!list) return;
@@ -12409,9 +12708,25 @@ async function loadJobDrops() {
         parts.push(" (", open, ")");
       }
       if (f.reasonText) parts.push(jobDropEl("div", { className: "muted", textContent: f.reasonText }));
+      // WHAT A LATER DROP DID TO THE JOB (#483): names only, never values.
+      if (f.sameFiles) parts.push(jobDropEl("div", { className: "muted", textContent: "These files are already on the job: nothing was read and nothing changed." }));
+      if (f.reading) parts.push(jobDropEl("div", { className: "muted", textContent: attachedReadingLine(f.reading) }));
       if ((f.missing || []).length) parts.push(jobDropEl("div", { className: "muted", textContent: `Still needed: ${f.missing.join(", ")}` }));
       const refused = (f.files || []).filter((x) => x.refused);
       if (refused.length) parts.push(jobDropEl("div", { className: "muted", textContent: `Not used: ${refused.map((x) => `${x.name} (${x.refused})`).join("; ")}` }));
+      // THE DOOR'S QUESTION (#484): no file was typed plan set and this PDF has many pages. One
+      // press names it; the choice wins over how the door typed the file.
+      for (const asked of (f.files || []).filter((x) => x.planSetQuestion && !x.refused)) {
+        const yes = jobDropEl("button", { type: "button", className: "secondary", textContent: "Yes, this is the plan set" });
+        yes.addEventListener("click", async () => {
+          yes.disabled = true;
+          try {
+            await api("/api/batch-import/job-drop/plan-set", { method: "POST", body: JSON.stringify({ batchId: d.batchId, folder: f.folder, file: asked.name }) });
+            await loadJobDrops();
+          } catch (err) { yes.disabled = false; showMessage(err.message || "Could not name the plan set.", "error"); }
+        });
+        parts.push(jobDropEl("div", { className: "job-drop-question" }, [`${asked.name}: ${asked.planSetQuestion} `, yes]));
+      }
       return jobDropEl("li", {}, parts);
     });
     return jobDropEl("details", { className: "panel", open: done < d.total }, [
@@ -13021,6 +13336,143 @@ async function saveServicePrices() {
   } catch (err) { billingStatus(err.message || "Could not save the prices.", "error"); }
 }
 
+/* ===========================================================================
+   PREPAID CREDITS (accountCredits.ts). Packages are the org's data, set by a
+   named admin; 1 credit = $1 off our own fees only. Every server string goes
+   through esc(). Nothing here charges a card: card and bank payments happen on
+   Stripe's own page from the client's tracking link.
+   =========================================================================== */
+// The proposal reviewed 2026-12-11 (six packages, 0 to 25% bonus). Filled into the form only when a
+// person presses the button; nothing is saved until "Save packages".
+const PROPOSED_CREDIT_PACKAGES = [
+  { name: "Pay As You Go", priceUsd: 250, bonusCredits: 0 },
+  { name: "Starter", priceUsd: 500, bonusCredits: 50 },
+  { name: "Growth", priceUsd: 1000, bonusCredits: 125 },
+  { name: "Professional", priceUsd: 2000, bonusCredits: 300 },
+  { name: "Scale", priceUsd: 4000, bonusCredits: 800 },
+  { name: "Enterprise", priceUsd: 10000, bonusCredits: 2500 },
+];
+
+async function loadCreditPackages() {
+  const box = $("creditPackagesBlock");
+  if (!box) return;
+  try {
+    state.creditPackages = await api("/api/billing/credit-packages");
+  } catch (err) {
+    box.innerHTML = `<p class="muted clients-creds-hint">${esc(err.message || "Could not read the credit packages.")}</p>`;
+    return;
+  }
+  renderCreditPackages((state.creditPackages.packages || []).filter((p) => p.active));
+}
+
+function creditPackageRow(p, i) {
+  const total = (Number(p.priceUsd) || 0) + (Number(p.bonusCredits) || 0);
+  return `<div class="form-row" data-credit-pkg-row="${i}">
+    <label>Name<input data-pkg-field="name" type="text" maxlength="60" value="${esc(p.name || "")}" /></label>
+    <label>Price ($)<input data-pkg-field="priceUsd" type="number" min="1" step="1" value="${esc(p.priceUsd != null ? String(p.priceUsd) : "")}" /></label>
+    <label>Bonus credits<input data-pkg-field="bonusCredits" type="number" min="0" step="1" value="${esc(p.bonusCredits != null ? String(p.bonusCredits) : "0")}" /></label>
+    <span class="muted clients-creds-hint" style="align-self:end">${total ? `${esc(total.toLocaleString())} credits` : ""}</span>
+    <button type="button" class="secondary" data-pkg-remove="${i}" style="align-self:end"><span>Remove</span></button>
+  </div>`;
+}
+
+function renderCreditPackages(pkgs) {
+  const box = $("creditPackagesBlock");
+  const meta = state.creditPackages || {};
+  if (!box) return;
+  state.creditPackageDraft = pkgs.map((p) => ({ name: p.name, priceUsd: p.priceUsd, bonusCredits: p.bonusCredits }));
+  box.innerHTML = `<p class="muted clients-creds-hint" style="margin:0 0 4px">What clients can buy on their tracking page. 1 credit = $1 off our filing fees (never an agency or utility fee). Bonus credits are used first and ${meta.bonusExpiryDays ? `expire ${esc(String(meta.bonusExpiryDays))} days after purchase` : "never expire"}; paid credits never expire. At most ${billingMoney(meta.dailyCapUsd || 10000)} per client in 24 hours. Card and bank payments: ${meta.paymentsEnabled ? '<span class="badge badge-pass">on (Stripe)</span>' : '<span class="badge badge-warning">off</span> (clients see a preview; record invoice, wire or check payments on the client)'}.</p>
+    <div id="creditPkgRows">${pkgs.length ? pkgs.map(creditPackageRow).join("") : '<p class="muted clients-creds-hint">No packages yet.</p>'}</div>
+    <div class="actions" style="margin:0">
+      <button type="button" class="secondary" id="creditPkgAddBtn"><span>Add package</span></button>
+      <button type="button" class="secondary" id="creditPkgProposedBtn"><span style="white-space:nowrap">Fill in the proposed six</span></button>
+      <button type="button" class="secondary" id="creditPkgSaveBtn"><span style="white-space:nowrap">Save packages</span></button>
+    </div>`;
+  const readRows = () => [...box.querySelectorAll("[data-credit-pkg-row]")].map((row) => ({
+    name: row.querySelector('[data-pkg-field="name"]').value,
+    priceUsd: row.querySelector('[data-pkg-field="priceUsd"]').value,
+    bonusCredits: row.querySelector('[data-pkg-field="bonusCredits"]').value,
+  }));
+  $("creditPkgAddBtn")?.addEventListener("click", () => renderCreditPackages([...readRows(), { name: "", priceUsd: "", bonusCredits: 0 }]));
+  $("creditPkgProposedBtn")?.addEventListener("click", () => renderCreditPackages(PROPOSED_CREDIT_PACKAGES.map((p) => ({ ...p }))));
+  box.querySelectorAll("[data-pkg-remove]").forEach((btn) => btn.addEventListener("click", () => {
+    const rows = readRows();
+    rows.splice(Number(btn.getAttribute("data-pkg-remove")), 1);
+    renderCreditPackages(rows);
+  }));
+  $("creditPkgSaveBtn")?.addEventListener("click", () => saveCreditPackages(readRows()));
+}
+
+async function saveCreditPackages(rows) {
+  const decidedBy = namedPersonConsent(await authForDecision(), "Save these credit packages? Clients see them on their tracking page from now on; purchases already made keep their terms.", "set the credit packages", "packages are set by a named person");
+  if (decidedBy == null) return;
+  try {
+    const { packages } = await api("/api/billing/credit-packages", { method: "PUT", body: JSON.stringify({ packages: rows, decidedBy }) });
+    state.creditPackages = { ...(state.creditPackages || {}), packages };
+    renderCreditPackages(packages.filter((p) => p.active));
+    billingStatus("Credit packages saved.");
+  } catch (err) { billingStatus(err.message || "Could not save the credit packages.", "error"); }
+}
+
+const CREDIT_PURCHASE_BADGE = { paid: "badge-pass", pending: "badge-warning", processing: "badge-info", failed: "badge-danger", cancelled: "", refunded: "", disputed: "badge-danger" };
+
+async function loadClientCredits(clientId) {
+  const box = $("clientCreditsBlock");
+  if (!box) return;
+  let data;
+  try {
+    data = await api(`/api/clients/${encodeURIComponent(clientId)}/credits`);
+  } catch (err) {
+    box.innerHTML = `<p class="muted clients-creds-hint">${esc(err.message || "Could not read credits.")}</p>`;
+    return;
+  }
+  if (state.editingClientId !== clientId) return;
+  const b = data.balance || {};
+  const n = (v) => esc((Number(v) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 }));
+  const pkgOptions = (data.packages || []).map((p) => `<option value="${esc(p.key)}">${esc(p.name)}: ${billingMoney(p.priceUsd)} for ${n(p.totalCredits)} credits</option>`).join("");
+  const purchases = (data.purchases || []).slice(0, 10).map((p) => `<div class="cred-row"><div class="cred-row-text">
+      <strong>${esc(p.packageName)}</strong> <span class="badge ${esc(CREDIT_PURCHASE_BADGE[p.status] || "")}">${esc(p.status)}</span>
+      <span class="muted">${billingMoney(p.priceUsd)} · ${n(p.baseCredits + p.bonusCredits)} credits · ${esc(String(p.createdAt).slice(0, 10))} · ${esc(p.provider === "stripe" ? "Stripe" : "recorded by hand")}${p.reference ? ` (${esc(p.reference)})` : ""}</span></div></div>`).join("");
+  box.innerHTML = `<p class="clients-creds-hint" style="margin:0 0 4px">
+      ${b.owedCredits > 0 ? `<span class="badge badge-danger">${n(b.owedCredits)} credits owed</span> after a disputed payment: new filings wait until it is settled.` : `<strong>${n(b.availableCredits)}</strong> credits available <span class="muted">(${n(b.paidCredits)} paid, ${n(b.bonusCredits)} bonus${b.nextBonusExpiry ? `, bonus expires ${esc(String(b.nextBonusExpiry).slice(0, 10))}` : ""})</span>`}
+      <span class="muted"> · bought ${billingMoney(b.purchasedUsd)}, used ${billingMoney(b.usedValueUsd)}, still owed as service ${billingMoney(b.deferredUsd)}</span></p>
+    <p class="muted clients-creds-hint" style="margin:0 0 4px">Credits pay this client's up-front filing fee and come off our fee lines on statements, after the onboarding credit. Never an agency fee.</p>
+    ${purchases || '<p class="muted clients-creds-hint">No purchases yet.</p>'}
+    ${pkgOptions ? `<div class="form-row">
+      <label>Package<select id="creditPayPkg">${pkgOptions}</select></label>
+      <label>Payment reference<input id="creditPayRef" type="text" maxlength="200" placeholder="Mercury transaction, invoice or check no." /></label>
+    </div>
+    <div class="actions" style="margin:0"><button type="button" class="secondary" id="creditPayBtn"><span style="white-space:nowrap">Record payment received</span></button></div>` : '<p class="muted clients-creds-hint">Set the credit packages below first.</p>'}
+    <div class="form-row">
+      <label>Adjust credits<input id="creditAdjustN" type="number" step="1" placeholder="e.g. 50 or -20" /></label>
+      <label>Reason<input id="creditAdjustWhy" type="text" maxlength="300" placeholder="recorded with your name" /></label>
+    </div>
+    <div class="actions" style="margin:0"><button type="button" class="secondary" id="creditAdjustBtn"><span>Adjust</span></button></div>`;
+  $("creditPayBtn")?.addEventListener("click", async () => {
+    const reference = $("creditPayRef")?.value || "";
+    if (!reference.trim()) { billingStatus("Give the payment's reference.", "error"); return; }
+    const decidedBy = namedPersonConsent(await authForDecision(), "Record this payment as received? The package's credits are added to this client.", "recorded the payment", "payments are recorded by a named person");
+    if (decidedBy == null) return;
+    try {
+      await api(`/api/clients/${encodeURIComponent(clientId)}/credits/payments`, { method: "POST", body: JSON.stringify({ packageKey: $("creditPayPkg")?.value, reference, decidedBy }) });
+      billingStatus("Payment recorded and credits added.");
+      await loadClientCredits(clientId);
+    } catch (err) { billingStatus(err.message || "Could not record the payment.", "error"); }
+  });
+  $("creditAdjustBtn")?.addEventListener("click", async () => {
+    const credits = $("creditAdjustN")?.value || "";
+    const reason = $("creditAdjustWhy")?.value || "";
+    if (!reason.trim()) { billingStatus("Say why the credits are adjusted.", "error"); return; }
+    const decidedBy = namedPersonConsent(await authForDecision(), `Adjust this client's credits by ${credits}?`, "adjusted the credits", "adjustments are made by a named person");
+    if (decidedBy == null) return;
+    try {
+      await api(`/api/clients/${encodeURIComponent(clientId)}/credits/adjust`, { method: "POST", body: JSON.stringify({ credits, reason, decidedBy }) });
+      billingStatus("Credits adjusted.");
+      await loadClientCredits(clientId);
+    } catch (err) { billingStatus(err.message || "Could not adjust the credits.", "error"); }
+  });
+}
+
 const INVOICE_STATUS_BADGE = { draft: "badge-warning", sent: "badge-info", paid: "badge-pass", void: "" };
 
 function renderBillingInvoices(invoices) {
@@ -13161,6 +13613,8 @@ async function loadClientBilling(clientId) {
     // The QuickBooks status first: the invoice rows offer "Send to QuickBooks" only when connected.
     await loadQuickBooksStatus();
     await loadServicePrices();
+    await loadCreditPackages();
+    await loadClientCredits(clientId);
     await loadOverdueInvoices();
     const data = await api(`/api/clients/${encodeURIComponent(clientId)}/invoices`);
     if (state.editingClientId === clientId) renderBillingInvoices(data.invoices || []);
@@ -13957,6 +14411,9 @@ async function fetchProjectPage(append) {
   const data = await api(`/api/projects?${params}`);
   const page = data.projects || [];
   state.projectsTotal = data.total ?? page.length;
+  // Open jobs with no person, for the whole team whatever the filters (#434).
+  state.unassignedOpen = Number.isFinite(data.unassignedOpen) ? data.unassignedOpen : null;
+  if (state.teamWorkload && state.teamWorkload.length) renderTeamWorkload(state.teamWorkload);
   if (append) {
     state.projects = [...state.projects, ...page];
   } else {
@@ -13989,6 +14446,7 @@ function renderProjectUserOptions() {
   const filterSel = $("projectUserFilter");
   const current = filterSel.value;
   filterSel.innerHTML = `<option value="">All assignees</option>` +
+    ((state.users || []).length ? `<option value="unassigned">Unassigned</option>` : "") +
     (state.users || []).map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join("");
   filterSel.value = current;
 
@@ -14246,6 +14704,14 @@ function renderTeamWorkload(workload) {
     if (window.lucide) window.lucide.createIcons();
     return;
   }
+  state.teamWorkload = workload;
+  // Open jobs nobody holds (#434), after the people, so the team's open work adds up.
+  const n = state.unassignedOpen;
+  const unassignedCard = n != null ? `
+      <article class="item ${n > 0 ? "warning" : "info"} team-unassigned">
+        <div class="item-title"><span>Unassigned</span><span class="muted">no one holds these</span></div>
+        <div class="workload-stats"><span><strong>${esc(String(n))}</strong> open</span>${n > 0 ? `<button type="button" class="secondary" id="teamUnassignedShow">Show them on the board</button>` : ""}</div>
+      </article>` : "";
   $("teamWorkload").innerHTML = workload.map((w) => {
     const color = (state.users || []).find((u) => u.id === w.user.id)?.color || "#6366f1";
     return `
@@ -14261,7 +14727,14 @@ function renderTeamWorkload(workload) {
           <span><strong>${w.pendingReviews}</strong> pending review</span>
         </div>
       </article>`;
-  }).join("");
+  }).join("") + unassignedCard;
+  const show = $("teamUnassignedShow");
+  if (show) show.addEventListener("click", () => {
+    projectFilterState.userId = "unassigned";
+    if ($("projectUserFilter")) $("projectUserFilter").value = "unassigned";
+    location.hash = "#/dashboard";
+    reloadProjects();
+  });
 }
 
 // ----- Users modal -----

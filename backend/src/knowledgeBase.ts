@@ -3,6 +3,7 @@ import { currentMessageText, decodeEncodedWords, decodeMimeBody, mimeAttachments
 import fs from "node:fs";
 import readline from "node:readline";
 import type {
+  AgencyAskTally,
   AhjProcessProfile,
   CitedFact,
   CommonCorrectionPattern,
@@ -29,7 +30,7 @@ import { FALLBACK_PROFILE_IDS, findApplicationProfile } from "./applicationDocs"
 import { citedFilingMethodFor, classifyChannelWords, getPermitProcessLookup, isStatewidePortalUrl, permitProcessKey, savePermitProcessLookup, UNCITED_FILING_METHOD } from "./permitProcess";
 import { usStateCode } from "./permitPath";
 import { enrichMboxLearningWithLlm, stripUrlsFromModelMemory } from "./llm";
-import { allAhjProcessProfiles, findAhjProcessProfile } from "./processProfiles";
+import { allAhjProcessProfiles, findAhjProcessProfile, jurisdictionNameRelation } from "./processProfiles";
 import { hasMpuScope } from "./serviceScope";
 import { nowIso } from "./time";
 import { logger } from "./logger";
@@ -39,6 +40,7 @@ import { isInformationalPageUrl, isUtilityPlatformUrl, portalHostOf, recipeDisci
 import { parsePortalRequiredUpload, portalRequiredUploadLine, requirementSlots } from "./requirementSlots";
 import { addressDomains, bodyOnlyPointsToAttachment, buildSenderPrefilter, dateInWindow, messagePassesSenderPrefilter, pdfAttachmentText, senderDomainPasses, windowBound, type SenderPrefilter } from "./mboxNotice";
 import { HttpError } from "./httpError";
+import { pickAliasKey, utilityAliasNames } from "./utilityKey";
 import { foreignKnownTenant, knownPowerClerkPortalFor, knownPowerClerkUtility, knownTenantOwner, pacifiCorpBrand, provablyDifferentUtility, sameUtilityEntity, utilityIdentityOf, type UtilityIdentity } from "./utilityIdentity";
 import { SECRET_DIGIT_CLASS, SECRET_SEPARATOR_DASHES, SECRET_SEPARATOR_INVISIBLE } from "../../shared/src/portalSafety";
 import { addAuditLog } from "./audit";
@@ -98,6 +100,23 @@ function profileKey(input: { state?: string; ahj?: string; utility?: string }): 
 
 export function knowledgeProfileKey(input: { state?: string; ahj?: string; utility?: string }): string {
   return profileKey(input);
+}
+
+/**
+ * THIS UTILITY'S OWN KB ROW (utility-wide: no AHJ) in this state, under ANY of its spellings (#647):
+ * the alias group's state-pinned keys (utilityAliasNames — data, state-scoped), a row a person
+ * verified first, then the job's own spelling's, then a sibling's (pickAliasKey, the one rule the
+ * filing lookups use too). With no alias group this is exactly the job's own key. Read-only.
+ */
+export function utilityKnowledgeRow(db: AppDb, state: string | undefined, utility: string | undefined): Row | null {
+  const names = utilityAliasNames(state, utility);
+  if (!names.length) return null;
+  const keys = [...new Set(names.map((n) => profileKey({ state, ahj: "", utility: n })))];
+  const rows = keys.length < 2
+    ? [db.get<Row>("SELECT * FROM permit_utility_knowledge WHERE profile_key = ?", [keys[0]])].filter((r): r is Row => Boolean(r))
+    : db.query<Row>(`SELECT * FROM permit_utility_knowledge WHERE profile_key IN (${keys.map(() => "?").join(", ")})`, keys);
+  const key = pickAliasKey(keys, rows.map((r) => ({ key: text(r.profile_key), verified: isVerifiedKnowledge(r) })));
+  return rows.find((r) => text(r.profile_key) === key) ?? null;
 }
 
 // A CREDENTIAL TYPED INTO A SHARED TABLE REACHES EVERY TENANT, AND THEN THE MODEL.
@@ -527,6 +546,45 @@ export function redactEmailText(value: string): string {
   return redact(value, 6000);
 }
 
+/**
+ * FREE TEXT BOUND FOR A SHARED ROW (#631). The correction rollup (common_corrections_json) is read by
+ * every tenant, and its root cause and required action are free text: a correction typed on the
+ * dashboard put a street address and a permit record number there. Before such text reaches a shared
+ * row it loses emails, street addresses, phone numbers and identifier-shaped digit runs (redact), record
+ * numbers ("BLD-0002", "SOL-25-0007"), a name after a greeting, an honorific or an owner / applicant /
+ * customer label, and any name or address the caller knows belongs to the job. A code section, a
+ * standard ("IEEE 1547-2018", "UL 1741-SA"), a date or plain advice passes unchanged.
+ */
+/** Capitalised words after an owner label that name a document or a role, not a person. */
+const NOT_A_PERSON_WORD = /^(?:Must|Shall|Should|To|The|A|An|Is|Has|Needs?|Provide|Builder|Authorization|Authorisation|Signature|Letter|Info|Information|Affidavit|Consent|Agreement|Form|Approval|Address|Account|Portal|Packet|Statement|Name|Occupied|Contractor|Copy|Sign|Signed)$/;
+
+export function sharedCorrectionText(value: string, known: { names?: readonly string[]; addresses?: readonly string[] } = {}): string {
+  let out = text(value);
+  if (!out.trim()) return "";
+  for (const raw of [...(known.addresses || []), ...(known.names || [])]) {
+    const v = text(raw).split(",")[0].trim();
+    if (v.length < 4) continue;
+    const pattern = new RegExp(`\\b${v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")}\\b`, "gi");
+    out = out.replace(pattern, (known.addresses || []).includes(raw) ? "[address]" : "[name]");
+  }
+  // Record numbers first, whole: the digit rule below would leave "BLD-[number]".
+  out = out.replace(new RegExp(String.raw`(?<![\w.-])${MBOX_RECORD_TOKEN}(?![\w.-])`, "gi"), (token: string, offset: number, whole: string) =>
+    (STANDARDS_BODY_BEFORE.test(whole.slice(Math.max(0, offset - 12), offset)) ? token : "[record]"));
+  out = redact(out, 400)
+    .replace(/\b(Hi|Hello|Hey|Dear|Attn:?|Attention:?)([ ,]+)((?:(?:Mr|Mrs|Ms|Dr)\.?\s+)?[A-Z][a-z]+(?:\s+[A-Z][a-z'-]+)?)/g, (whole: string, greet: string, sep: string, name: string) =>
+      (/^(?:All|Team|Everyone|There|Applicant|Customer|Contractor|Sir|Madam|Permit|Permits|Staff|Reviewer|Inspector)\b/.test(name) ? whole : `${greet}${sep}[name]`))
+    .replace(/\b(?:Mr|Mrs|Ms|Dr)\.?\s+[A-Z][a-z'-]+(?:\s+[A-Z][a-z'-]+)?/g, "[name]")
+    // "Owner: Jane Roe", "Homeowner Jane Roe": a labelled name. Without a colon only a two-word
+    // capitalised name counts, and never a form or document word ("Owner Builder form").
+    .replace(/\b((?:[Hh]ome\s*[Oo]wner|[Pp]roperty\s+[Oo]wner|[Oo]wner|[Aa]pplicant|[Cc]ustomer|[Rr]esident)(?:'s)?(?:\s+[Nn]ame)?)(\s*:\s*|\s+)([A-Z][a-z'-]+(?:\s+[A-Z][a-z'-]+){0,2})/g, (whole: string, label: string, sep: string, name: string) => {
+      const words = name.split(/\s+/);
+      if (words.some((w) => NOT_A_PERSON_WORD.test(w))) return whole;
+      if (!sep.includes(":") && words.length !== 2) return whole;
+      return `${label}${sep}[name]`;
+    });
+  return out;
+}
+
 export interface ClassifiedMboxMessage {
   sourceSignature: string;
   /** The pre-#277 signature of the same message (mboxSourceSignatures) — dedupe checks both. */
@@ -546,6 +604,9 @@ export interface ClassifiedMboxMessage {
   /** The In-Reply-To and References headers, raw: a reply to one of our filing emails (#667) is
    *  placed by the Message-ID they carry (filingEmail.filingEmailReplyProject). */
   threadRefs?: string;
+  /** From a sender already known to send notices (#498/#473: mboxNotice.senderDomainPasses): its mail
+   *  is never dropped unread, at worst it waits in the unmatched queue for a person. */
+  knownSender?: boolean;
 }
 
 function signatureFor(value: string): string {
@@ -647,8 +708,10 @@ export function extractProjectFeatureTags(project: ProjectRecord): string[] {
   return [...tags].sort();
 }
 
-function mergeCorrections(existing: CommonCorrectionPattern[], incoming?: KnowledgeFacts["correction"], at = nowIso()): CommonCorrectionPattern[] {
-  if (!incoming) return existing;
+function mergeCorrections(existing: CommonCorrectionPattern[], rawIncoming?: KnowledgeFacts["correction"], at = nowIso()): CommonCorrectionPattern[] {
+  if (!rawIncoming) return existing;
+  // The shared row gets the scrubbed text only (#631).
+  const incoming = { ...rawIncoming, rootCause: sharedCorrectionText(rawIncoming.rootCause), requiredAction: sharedCorrectionText(rawIncoming.requiredAction) };
   const signature = correctionSignature(incoming);
   const found = existing.find((item) => item.signature === signature);
   // NO SAMPLE on the shared rollup. A raw correction excerpt can name the homeowner or a
@@ -711,16 +774,55 @@ function mapKnowledge(row: Row): PermitUtilityKnowledgeProfile {
 // raw samples still hold a `sample` key in their JSON until the scrub script runs; this
 // keeps it off every read path (the KB API, the next upsert's merge) in the meantime.
 export function sharedCorrectionPatterns(items: CommonCorrectionPattern[]): CommonCorrectionPattern[] {
-  return (Array.isArray(items) ? items : []).map((item) => ({
-    signature: text(item?.signature),
+  return (Array.isArray(items) ? items : []).map((item) => sharedCorrectionPattern(item));
+}
+
+/** One rollup entry as a shared row may carry it (#631): the fixed fields, its free text scrubbed
+ *  (sharedCorrectionText) and its signature re-made from the scrubbed text (the old one spelled the
+ *  raw root cause out). A row the scrub does not change keeps its signature as written. */
+function sharedCorrectionPattern(item: CommonCorrectionPattern, known: { names?: readonly string[]; addresses?: readonly string[] } = {}): CommonCorrectionPattern {
+  const rootCause = sharedCorrectionText(text(item?.rootCause), known);
+  const requiredAction = sharedCorrectionText(text(item?.requiredAction), known);
+  const changed = rootCause !== text(item?.rootCause) || requiredAction !== text(item?.requiredAction);
+  return {
+    signature: changed ? correctionSignature({ bucket: item?.bucket, rootCause, requiredAction } as NonNullable<KnowledgeFacts["correction"]>) : text(item?.signature),
     bucket: item?.bucket,
-    rootCause: text(item?.rootCause),
-    requiredAction: text(item?.requiredAction),
+    rootCause,
+    requiredAction,
     // A non-numeric count (a hand-edited or legacy row) is 0, never NaN: NaN fails every `> 0`
     // filter silently and poisons a `b.count - a.count` sort (#183).
     count: Number.isFinite(Number(item?.count)) ? Number(item?.count) : 0,
     lastSeenAt: text(item?.lastSeenAt),
-  }));
+  };
+}
+
+/**
+ * THE ONE-OFF CLEANUP OF A STORED ROLLUP (#631; scripts/scrub-shared-correction-rollup.ts). The
+ * entries as a shared row may carry them (sharedCorrectionPattern: no `sample`, scrubbed text), with
+ * entries the scrub made equal counted together: no count is lost. Says what it changed, in counts.
+ */
+export function scrubSharedCorrectionRollup(
+  raw: unknown,
+  known: { names?: readonly string[]; addresses?: readonly string[] } = {},
+): { items: CommonCorrectionPattern[]; samples: number; scrubbed: number; merged: number } {
+  const list = (Array.isArray(raw) ? raw : []).filter((c) => c && typeof c === "object") as CommonCorrectionPattern[];
+  let samples = 0;
+  let scrubbed = 0;
+  const bySignature = new Map<string, CommonCorrectionPattern>();
+  for (const item of list) {
+    if ("sample" in (item as unknown as Record<string, unknown>)) samples += 1;
+    const clean = sharedCorrectionPattern(item, known);
+    if (clean.rootCause !== text(item.rootCause) || clean.requiredAction !== text(item.requiredAction)) scrubbed += 1;
+    const seen = bySignature.get(clean.signature);
+    if (seen) {
+      seen.count += clean.count;
+      if (clean.lastSeenAt > seen.lastSeenAt) seen.lastSeenAt = clean.lastSeenAt;
+    } else {
+      bySignature.set(clean.signature, clean);
+    }
+  }
+  const items = [...bySignature.values()];
+  return { items, samples, scrubbed, merged: list.length - items.length };
 }
 
 function projectFromRow(row: Row): ProjectRecord {
@@ -1561,15 +1663,38 @@ export function rebuildKnowledgeRollup(db: AppDb, key: string): void {
      WHERE profile_key = ? AND project_id IS NOT NULL`,
     [key],
   );
-  const correctionRows = db.query<Row>(
-    `SELECT correction_bucket, root_cause, required_action, MAX(created_at) AS last_seen_at, COUNT(*) AS count
-     FROM historical_failure_examples
-     WHERE profile_key = ?
-     GROUP BY correction_bucket, root_cause, required_action
-     ORDER BY count DESC, last_seen_at DESC
-     LIMIT 25`,
+  // The source rows are org-scoped free text; what reaches the SHARED row is scrubbed first (#631),
+  // with the job's own homeowner name and address as known values, and entries the scrub makes
+  // equal are counted together.
+  const sourceRows = db.query<Row>(
+    `SELECT h.correction_bucket, h.root_cause, h.required_action, MAX(h.created_at) AS last_seen_at, COUNT(*) AS count,
+            p.homeowner_name, p.project_address
+     FROM historical_failure_examples h
+     LEFT JOIN projects p ON p.id = h.project_id
+     WHERE h.profile_key = ?
+     GROUP BY h.correction_bucket, h.root_cause, h.required_action, h.project_id`,
     [key],
   );
+  const grouped = new Map<string, Row>();
+  for (const row of sourceRows) {
+    const known = { names: [text(row.homeowner_name)].filter(Boolean), addresses: [text(row.project_address)].filter(Boolean) };
+    const scrubbed: Row = {
+      correction_bucket: text(row.correction_bucket),
+      root_cause: sharedCorrectionText(text(row.root_cause), known),
+      required_action: sharedCorrectionText(text(row.required_action), known),
+    };
+    const signature = correctionRollupSignature(scrubbed);
+    const seen = grouped.get(signature);
+    if (seen) {
+      seen.count = Number(seen.count) + Number(row.count ?? 0);
+      if (text(row.last_seen_at) > text(seen.last_seen_at)) seen.last_seen_at = text(row.last_seen_at);
+    } else {
+      grouped.set(signature, { ...scrubbed, count: Number(row.count ?? 0), last_seen_at: text(row.last_seen_at) });
+    }
+  }
+  const correctionRows = [...grouped.values()]
+    .sort((a, b) => Number(b.count) - Number(a.count) || text(b.last_seen_at).localeCompare(text(a.last_seen_at)))
+    .slice(0, 25);
   const commonCorrections = correctionRows.map((row) => ({
     signature: correctionRollupSignature(row),
     bucket: text(row.correction_bucket),
@@ -1837,6 +1962,42 @@ function missingItemsAllLater(text: string): boolean {
 }
 /** An approval stated outright ("System Design Approved", "your design is approved"). */
 const MBOX_APPROVAL_STATED = /\b(?:is|are|has\s+been|have\s+been|was|were)\s+(?:now\s+)?approved\b|\b(?:design|application|plans?|permit|interconnection)\s+approved\b/i;
+/**
+ * A LIST OF THINGS TO FIX (#615). A reply typed "Permit … issued" or "… approved" whose body says
+ * "please address the following" and lists items is a return for corrections, whatever the subject
+ * says. Read on the newest message only, and only when that message states no approval of its own
+ * ("has been approved, with the following conditions to be addressed at inspection" stays an approval).
+ */
+const MBOX_FIX_ITEMS = /\b(?:please\s+(?:address|correct|fix|revise|resolve)\s+the\s+following|address\s+the\s+following\s+(?:items?|comments?)|the\s+following\s+(?:items?|comments?)\s+(?:must|need\s+to|needs\s+to)\s+be\s+(?:addressed|corrected|resolved|revised|fixed)|(?:items?|comments?)\s+(?:to\s+be|that\s+(?:must|need\s+to)\s+be)\s+(?:addressed|corrected|resolved)|returned\s+for\s+(?:corrections?|revisions?))\b/i;
+/** "On Hold" that returns the plans: a hold beside a return, a resubmittal or comments to answer (#615). */
+const MBOX_HOLD_RETURN = /\b(?:on\s+hold|placed\s+on\s+hold)\b[\s\S]{0,400}\b(?:returned|resubmit\w*|revised\s+plans?|upload\s+(?:revised|corrected)|see\s+(?:the\s+)?comments|comments?\s+(?:below|attached))\b/i;
+
+/**
+ * THE TRADE A RECORD BELONGS TO, WHEN IT IS ONLY A TRADE (#615): "Permit ELE-0001 issued",
+ * "plumbing permit PLB-12 issued", "24-0031-ELEC". Some jobs have two agencies: a city reviews the
+ * building plans and a county issues only the electrical permit over the counter. That trade record
+ * being issued is not the job's plan approval.
+ *
+ * Returns the one trade the email names, or null when it names none, names more than one, or also
+ * names a building, structural, combination or plan-review record (then it is not trade-only).
+ */
+export function tradeOnlyRecordOf(text: string): "electrical" | "plumbing" | "mechanical" | null {
+  const value = String(text || "");
+  const found = new Set<"electrical" | "plumbing" | "mechanical">();
+  const add = (word: string): void => {
+    const w = word.toUpperCase();
+    if (/^(?:ELEC?|ELC|EP|ELECTRICAL)$/.test(w)) found.add("electrical");
+    else if (/^(?:PLMB?|PLUM|PLB|PLUMBING)$/.test(w)) found.add("plumbing");
+    else if (/^(?:MECH?|MCH|MECHANICAL)$/.test(w)) found.add("mechanical");
+  };
+  for (const m of value.matchAll(/\b(ELEC?|ELC|EP|PLMB?|PLUM|PLB|MECH?|MCH)[-\s]?\d{2,}/gi)) add(m[1]);
+  for (const m of value.matchAll(/\b\d{2,}[-\w]*-(ELEC?|PLMB?|PLB|MECH?)\b/gi)) add(m[1]);
+  for (const m of value.matchAll(/\b(electrical|plumbing|mechanical)\s+(?:permit|record)\b/gi)) add(m[1]);
+  if (found.size !== 1) return null;
+  const planRecord = /\b(?:BLDG?|BP|RES|STR|COM|CMB)[-\s]?\d{2,}|\b\d{2,}[-\w]*-(?:BLDG?|STR|RES)\b|\b(?:building|structural|combination|combo)\s+(?:permit|record|review)\b|\bplan\s+review\b/i;
+  if (planRecord.test(value)) return null;
+  return [...found][0];
+}
 /** Words that say an email is about a filing at all, for a correction or stop that carries no solar word. */
 const MBOX_FILING_WORDS = /\b(?:application|permit|project|record|plans?|drawings?|submittal|resubmittal|inspection)\b/i;
 /** The stored label a receipt carries (emailStatusText reads it: a receipt is "received", whatever
@@ -1972,7 +2133,11 @@ function classifyMboxBucket(rawValue: string, rawParts: MboxBucketParts = { askT
   // Word families (#498): "Deficiency" / "deficiencies", "rejection", "Revisions" (plural, as a
   // notice's title), "resubmission required". "Denied" / "disapproved" read as the correction the
   // reading classifier already makes of them (permitMonitor.correctionPattern): a person answers it.
-  const correction = /\b(corrections?|required correction|deficien\w*|reject(?:ed|ions?)|denied|disapproved|revise|resubmit|resubmittal|resubmission\s+(?:required|needed)|revisions|revisions?\s+(?:needed|required|requested)|required\s+revisions?|review comments|not approved|failed review|plan check comments|check ?sheets?)\b/i.test(value);
+  const correctionWords = /\b(corrections?|required correction|deficien\w*|reject(?:ed|ions?)|denied|disapproved|revise|resubmit|resubmittal|resubmission\s+(?:required|needed)|revisions|revisions?\s+(?:needed|required|requested)|required\s+revisions?|review comments|not approved|failed review|plan check comments|check ?sheets?)\b/i.test(value);
+  // A reply typed "issued" / "approved" that states no approval and lists things to fix, or an
+  // "On Hold" that returns the plans, is a return for corrections (#615).
+  const fixItemsListed = MBOX_FIX_ITEMS.test(parts.newest) && !MBOX_APPROVAL_STATED.test(parts.newest);
+  const correction = correctionWords || fixItemsListed || MBOX_HOLD_RETURN.test(parts.askText);
   const approval = /\b(approved|approval|accepted|issued|issuance|ready to issue|ready for issue|permit issued|interconnection approved|application approved|pto granted|permission to operate)\b/i.test(value);
   const missingInfo = /\b(missing|incomplete|provide|please upload|please submit|required documents?|additional information|more information|cannot process|hold)\b/i.test(value);
   const fee = MBOX_FEE.test(value);
@@ -2067,6 +2232,34 @@ function newestMessageSaysNothing(text: string): boolean {
 }
 
 /** Test hook: the bucket, workflow and stop kind of one message's text (pure). */
+/**
+ * ACCOUNT HOUSEKEEPING THAT NAMES NO RECORD (#473): a password reset, a sign-in code, a newsletter,
+ * a survey. The one kind of "not relevant" mail the tracker drops without trying a match.
+ */
+export function mboxIsAccountHousekeeping(message: Pick<ClassifiedMboxMessage, "subject" | "newestText">): boolean {
+  const ask = `${message.subject}\n${message.newestText}`;
+  return MBOX_HOUSEKEEPING.test(ask) && !MBOX_RECORD_TOKEN_RE.test(ask);
+}
+
+/**
+ * JOB MAIL THE WORDS DID NOT SORT (#473): a message the rules read as "not relevant" that the tracker
+ * found to be job mail anyway (it names a job's record number, street line, account or meter, it is
+ * a reply to our filing email, or it comes from a known notice sender). It is read as an unsorted
+ * agency notice, so a person opens it: never as an approval or any other stage.
+ */
+export function asUnsortedJobNotice(message: ClassifiedMboxMessage): ClassifiedMboxMessage {
+  return {
+    ...message,
+    record: {
+      ...message.record,
+      type: "agency_notice_unsorted",
+      workflow: message.record.workflow === "unknown" ? "permit" : message.record.workflow,
+      statusLabel: statusLabelForBucket("agency_notice_unsorted"),
+      confidence: 0.6,
+    },
+  };
+}
+
 export function classifyMboxBucketForTest(combined: string, subject: string, newestMessage: string, opts: { knownSender?: boolean } = {}) {
   return classifyMboxBucket(combined, { askText: `${subject}\n${newestMessage}`, subject, newest: newestMessage, knownSender: opts.knownSender });
 }
@@ -2267,7 +2460,7 @@ function buildMboxLearningRecord(input: {
   attachmentNames?: string[];
   /** Who is known to send notices (mboxNotice.buildSenderPrefilter); default: the shared host lists. */
   senderPrefilter?: SenderPrefilter;
-}): { record: MboxExtractedLearningRecord; state: string; portalName: string } {
+}): { record: MboxExtractedLearningRecord; state: string; portalName: string; knownSender: boolean } {
   // What this email asks is read from its newest message only, never the quoted history or footer.
   // An attached letter has no reply chain (its signature rule "______" is not a quote marker): it is
   // read from its first ask on, so the sample is the ask and not the letterhead and addressee.
@@ -2309,7 +2502,44 @@ function buildMboxLearningRecord(input: {
     sample,
     occurredAt: safeDate(input.date),
   };
-  return { record, state, portalName };
+  return { record, state, portalName, knownSender };
+}
+
+/**
+ * A UTILITY'S NOTICE IS READ FROM ITS SUBJECT ALONE (#504). A utility portal's notice body restates
+ * the whole process ("Once approved and your city inspection is received, you will be granted
+ * permission to operate"), so read as a status the body says approved, and its "inspection" made the
+ * notice the AHJ's. When the sender speaks for the job's utility, the subject names the stage:
+ * "Revision Needed", "Application Received", "AHJ Inspection Received", "Approved",
+ * "Permission to Operate Granted", "Cancelled as requested".
+ *
+ * Returns the bucket and label the subject alone gives, always on the utility's track. A subject that
+ * says nothing a rule reads keeps the body's stop or ask (a person's check), never the body's approval:
+ * that becomes a notice a person opens. "Approved" is the approval to build, which the NEM track's
+ * reading already takes as its approval (permitMonitor, operator ruling 2026-09-26).
+ */
+export function utilityNoticeRecordOf(subject: string, bodyRecord: Pick<MboxExtractedLearningRecord, "type" | "statusLabel">): { type: MboxEmailBucket; statusLabel: string } {
+  const said = `Interconnection notice: ${String(subject || "")}`;
+  const read = classifyMboxBucket(said, { askText: said, subject: String(subject || ""), newest: said, knownSender: true });
+  const nemBucket = (bucket: MboxEmailBucket): MboxEmailBucket => {
+    if (bucket === "permit_correction" || bucket === "missing_info_request") return "nem_correction";
+    if (bucket === "permit_approval") return "nem_approval";
+    // The AHJ's inspection, as the utility reports it, is a stage on the utility's record.
+    if (bucket === "inspection_final_notice") return "status_update";
+    return bucket;
+  };
+  if (read.bucket !== "agency_notice_unsorted" && read.bucket !== "spam_irrelevant") {
+    const type = nemBucket(read.bucket);
+    return {
+      type,
+      statusLabel: read.stop ? STOP_NOTICE_LABELS[read.stop] : read.receipt ? MBOX_RECEIPT_STATUS_LABEL : statusLabelForBucket(type),
+    };
+  }
+  const body = nemBucket(bodyRecord.type);
+  if (body === "nem_approval" || body === "permit_approval" || body === "status_update" || body === "spam_irrelevant") {
+    return { type: "agency_notice_unsorted", statusLabel: statusLabelForBucket("agency_notice_unsorted") };
+  }
+  return { type: body, statusLabel: body === bodyRecord.type && bodyRecord.statusLabel ? bodyRecord.statusLabel : statusLabelForBucket(body) };
 }
 
 /** A correction example is filed only for a real deficiency request: a correction bucket AND a
@@ -2410,6 +2640,7 @@ export async function classifyMboxMessages(input: {
       state: built.state,
       portalName: built.portalName,
       threadRefs: `${parsed.headers["in-reply-to"] || ""} ${parsed.headers.references || ""}`.trim(),
+      knownSender: built.knownSender,
     });
   }
 
@@ -2561,6 +2792,10 @@ async function runMboxImport(
   const noticeSystems = await import("./noticeSystems");
   // The importer's and its clients' own domains: their systems' mail is never an agency's (rule 6).
   const ownSites = noticeSystems.ownSitesOf(db);
+  // What each agency's notices asked for in their "Comment:" lines (#430): seeded candidates, read
+  // only from messages this import records (a duplicate was read when it was first imported).
+  const agencyAsks = await import("./agencyReviewAsks");
+  const askTally = agencyAsks.emptyAgencyAskTally();
 
   for await (const raw of rawMessages) {
     messagesScanned += 1;
@@ -2674,6 +2909,15 @@ async function runMboxImport(
     const recipients = [parsed.headers.to, parsed.headers.cc, parsed.headers["delivered-to"], parsed.headers["x-original-to"]].filter(Boolean).join(", ");
     const evidence = noticeSystems.noticeEvidenceOf({ state, agency: ahj, workflow: record.workflow, from, to: recipients, body: parsed.decodedBody || parsed.rawBody, date }, ownSites);
     if (evidence) noticeEvidence.push(evidence);
+    try {
+      agencyAsks.addAgencyAskTally(askTally, agencyAsks.learnAgencyReviewAsks(db, {
+        state, ahj, utility, workflow: record.workflow, date, body, bodyFromAttachment,
+        fromOwnSite: noticeSystems.sitesNamedIn(from).some((site) => ownSites.has(site)),
+      }));
+    } catch (err) {
+      // A candidate is never worth the import: the message's record and example are already written.
+      logger.warn("knowledge", `agency review asks not recorded: ${err instanceof Error ? err.message : String(err)}`);
+    }
 
     if (facts.correction) {
       insertHistoricalFailureExample(db, {
@@ -2711,6 +2955,7 @@ async function runMboxImport(
     attachmentNoticesUnreadable,
     bucketCounts,
     ...(noticeSystemResult ? { noticeSystems: noticeSystemResult } : {}),
+    agencyAsks: askTally,
     extractedRecords,
   };
 }
@@ -2747,6 +2992,9 @@ export type MboxRelearnResult = {
   byCategory: Record<string, number>;
   profilesRebuilt: number;
   dryRun: boolean;
+  /** The agencies' review asks read from the matched messages' "Comment:" lines (#430); on a dry run
+   *  counted, nothing written. */
+  agencyAsks: AgencyAskTally;
 };
 
 /**
@@ -2773,9 +3021,15 @@ async function relearnMboxMessages(
 ): Promise<MboxRelearnResult> {
   const dryRun = Boolean(input.dryRun);
   const labels = db.query<Row>("SELECT DISTINCT source_label FROM mbox_learning_records").map((r) => text(r.source_label));
+  // An already-imported mailbox teaches its agencies' review asks here (#430): a plain re-import
+  // skips every message as a duplicate. Idempotent: a notice read twice moves no date.
+  const agencyAsks = await import("./agencyReviewAsks");
+  const noticeSystems = await import("./noticeSystems");
+  const ownSites = noticeSystems.ownSitesOf(db);
   const result: MboxRelearnResult = {
     messagesScanned: 0, matched: 0, notImported: 0, bucketChanged: 0,
     failureExamplesBefore: 0, failureExamplesAfter: 0, byCategory: {}, profilesRebuilt: 0, dryRun,
+    agencyAsks: agencyAsks.emptyAgencyAskTally(),
   };
   const touched = new Set<string>();
   const relearnSenders = buildSenderPrefilter({ knownHosts: knowledgePortalHosts(db) });
@@ -2818,6 +3072,12 @@ async function relearnMboxMessages(
       result.failureExamplesAfter += 1;
       const key = text(record.correctionSubcategory);
       result.byCategory[key] = (result.byCategory[key] ?? 0) + 1;
+    }
+    if (record.type !== "spam_irrelevant") {
+      agencyAsks.addAgencyAskTally(result.agencyAsks, agencyAsks.learnAgencyReviewAsks(db, {
+        state: text(row.state), ahj: text(row.jurisdiction), utility: text(row.utility), workflow: record.workflow,
+        date, body, bodyFromAttachment, fromOwnSite: noticeSystems.sitesNamedIn(from).some((site) => ownSites.has(site)),
+      }, { dryRun }));
     }
     if (dryRun) continue;
     db.transaction(() => {
@@ -3554,10 +3814,15 @@ function findKnowledgeByName(
   const wanted = clean(value);
   if (!wanted) return null;
   const stateNorm = normalize(state || "");
-  // 1) Exact profile_key candidates (cheap, precise).
+  // 1) Exact profile_key candidates (cheap, precise). A utility's state-pinned row is read under every
+  //    spelling of its alias group (#647: a person-verified row under one spelling is found under both).
+  if (kind === "utility") {
+    const own = utilityKnowledgeRow(db, state, wanted);
+    if (own) return withoutInformationalPortal(mapKnowledge(own));
+  }
   const exactKeys =
     kind === "utility"
-      ? [profileKey({ state, utility: wanted }), profileKey({ utility: wanted })]
+      ? [profileKey({ utility: wanted })]
       : [profileKey({ state, ahj: wanted }), profileKey({ ahj: wanted })];
   for (const key of exactKeys) {
     const row = db.get<Row>("SELECT * FROM permit_utility_knowledge WHERE profile_key = ?", [key]);
@@ -3581,6 +3846,10 @@ function findKnowledgeByName(
       : kind === "utility" && provablyDifferentUtility(state, wanted, profile.utility)
         ? 0
         : knowledgeNameMatchScore(wanted, kind === "utility" ? profile.utility : profile.ahj);
+    // An agency whose name only CONTAINS another's ("North Exampleton" / "Exampleton"), or names the
+    // same place as another kind ("Exampleton County" / "City of Exampleton"), is a different
+    // government: its row is never this AHJ's (#490). Acronyms and operator short names still score.
+    if (score && kind === "ahj" && jurisdictionNameRelation(wanted, profile.ahj) === "contained") score = 0;
     if (!score) continue;
     if (rowState !== "unknown" && rowState === stateNorm) score += 6; // prefer state-pinned rows
     if (isVerifiedKnowledge(profile)) score += 4; // human-verified beats seeded on ties
