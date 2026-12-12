@@ -132,6 +132,9 @@ export interface SubmittalTrackView extends SubmittalTrack {
   /** A fee is due on this track (#576 item 4, feeDue.ts): the agency approved it (ready for issue)
    *  or asked for a fee, and no person has pressed Paid since. Absent otherwise. */
   feeDue?: { label: string; since: string; approved: boolean; sentence: string };
+  /** 2026-12-01 "finish buttons": no fee stop and no fee due, but a filing is on record for this
+   *  track, so a person may still record a fee they paid on it (trackPaidAfterFiling). Absent otherwise. */
+  paidAfterFiling?: boolean;
   /** Every Paid a person recorded on this track, newest first (track_fee_payments). */
   paid?: Array<{ kind: string; amountUsd: number; recordNumber: string; paidBy: string; paidAt: string; confirmationUrl?: string }>;
   /** #436 PR1 — NEM only, while the track is staged: the newest staged review the server holds (the
@@ -765,6 +768,17 @@ export function trackFilingOnRecord(db: AppDb, projectId: string, track: Submitt
   );
 }
 
+/** PAID ON ANY FILED TRACK (2026-12-01 "finish buttons"): may a person record a fee they paid on this
+ *  track although nothing waits on a payment? Yes once a filing is on record for it
+ *  (trackFilingOnRecord, the duplicate guard's one answer). It only RECORDS a person's payment —
+ *  automation never pays (rule 1). The track card and markTrackPaid ask this one question. A read. */
+export function trackPaidAfterFiling(db: AppDb, projectId: string, track: SubmittalTrackType): boolean {
+  const filing = trackFilingOnRecord(db, projectId, track);
+  // A TWO-STAGE application whose plans are still owed (#28) is not filed yet: its doors stay shut,
+  // a second Paid included, until a person marks the upload done.
+  return filing != null && String(filing.via ?? "") !== "awaiting_second_stage";
+}
+
 /** The via of a person's submit the run saw from its driven review window (#378 "filed", #682 review). */
 export const HUMAN_REVIEW_WINDOW_VIA = "person_in_review_window";
 /** A portal_runs row whose own report says a person's submit from the review window FILED (#378): in any
@@ -951,8 +965,9 @@ export function assertTrackMayStage(db: AppDb, projectId: string, track: Submitt
  *     track names (an unknown tag still counts: a filing is never missed because its tag is new);
  *   - HELD: an application of this side waiting on payment (a submission or a run at
  *     awaiting_payment; the Stage door refuses it too, it sits on the portal at its pay step).
- *     #410's person-set "do not stage again" hold is not on main; when it lands, its
- *     trackStagingRefusal belongs here, in this one place.
+ *   - HELD BY A PERSON (#410): a person's "do not stage again" hold on a track of this side
+ *     (projectTrackHolds, read by kind so an orphan hold still counts) — the hold half of
+ *     trackStagingRefusal, in this one place.
  * A read error THROWS (the caller refuses: an unknown never reassures). A read: writes nothing.
  */
 export function sideFiledOnPortal(db: AppDb, projectId: string, side: "ahj" | "utility"): string[] {
@@ -974,6 +989,11 @@ export function sideFiledOnPortal(db: AppDb, projectId: string, side: "ahj" | "u
     "SELECT permit_type FROM submissions WHERE project_id = ? AND status = 'awaiting_payment' UNION ALL SELECT permit_type FROM portal_runs WHERE project_id = ? AND status = 'awaiting_payment'",
     [projectId, projectId])) {
     if (onSide(r.permit_type)) { out.add(`The ${s(r.permit_type) || "permit"} track's application is waiting on payment on the portal; it is never staged again.`); break; }
+  }
+  // HELD BY A PERSON (#410): a "do not stage again" hold on a track of this side. A hold is read by
+  // kind (holdKind), so an orphan hold on a track the project no longer requires still counts.
+  for (const h of projectTrackHolds(db, projectId)) {
+    if ((holdKind(h.track) === "nem") === nem) { out.add(trackHoldSentence(h.track, h)); break; }
   }
   // HELD: AN APPROVED RUN THAT WAS INTERRUPTED (#682 review). The submit gate cleared this run to click
   // the final submit (portal.auto_submit_allowed names its runId) and its process died before an
@@ -1537,6 +1557,10 @@ export function getSubmittalTracks(db: AppDb, project: ProjectRecord): Submittal
     const second = category === "permit" ? secondStageView(db, project, type) : null;
     const secondHolds = Boolean(second?.pending) && status === "staged" && !payment;
     const secondDocuments = second?.pending ? secondStageDocuments(db, project, type) : [];
+    // PAID ON ANY FILED TRACK (2026-12-01 "finish buttons"): with no fee stop and no fee due, a track
+    // with a filing on record still takes a person's Paid (a fee paid after filing). The same
+    // question markTrackPaid asks (trackPaidAfterFiling), so the form shows only where the press works.
+    const paidAfterFiling = !payment && !feeDue && trackPaidAfterFiling(db, project.id, type);
     const paid = db.query<Row>(
       "SELECT kind, amount_usd, record_number, paid_by, paid_at, confirmation_shot_path FROM track_fee_payments WHERE project_id = ? AND track = ? ORDER BY paid_at DESC, rowid DESC",
       [project.id, type],
@@ -1609,6 +1633,7 @@ export function getSubmittalTracks(db: AppDb, project: ProjectRecord): Submittal
       ...(issuer ? { issuer } : {}),
       ...(payment ? { payment } : {}),
       ...(feeDue ? { feeDue } : {}),
+      ...(paidAfterFiling ? { paidAfterFiling } : {}),
       ...(paid.length ? { paid } : {}),
       // #436 PR1: the staged draft's review (NEM, while staged), and ruling 5's Stage block.
       ...(type === "nem" && status === "staged" ? { stagedReview: stagedReviewViewFor(db, project.id) } : {}),

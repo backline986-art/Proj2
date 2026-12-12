@@ -41,6 +41,7 @@ import { trackProgress, type TrackProgress } from "./submittalTracks";
 import { clientPortalUploads, type ClientPortalUpload } from "./portalUploadRows";
 import { UNREADABLE_AUDIT_ACTION } from "./lastUnreadable";
 import { openIntakeAsk } from "./intakeRequests";
+import { decideNextStep, loadNextStepFacts } from "./nextStep";
 
 /**
  * The job's filed → PTO timeline (#497) for a public page. A page a client opened from an email
@@ -160,6 +161,62 @@ function pendingFilingsFor(progress: { tracks: TrackProgress[] } | null, listedL
 function withFilingProgress(text: string, statusKey: string, progress: { done: number; total: number } | null, allTracksDone: boolean): string {
   if (allTracksDone || !PROJECT_DONE_STATUSES.has(statusKey) || !progress || progress.total < 2) return text;
   return `${text} — ${progress.done} of ${progress.total} filings done`;
+}
+
+/**
+ * THE HEADLINE FOLLOWS THE FURTHEST TRUE FACT (#734). The project status alone said "Approved — ready
+ * for installation" on a job with installation, the final and PTO all recorded, and "Submitted —
+ * awaiting agency review" on a job where only one of three filings had gone in. In order:
+ *   1. the furthest closeout milestone a person recorded (the timeline's own steps);
+ *   2. (tracker only) Keelix waiting on the client — the next step's own "who";
+ *   3. a whole-job "Submitted" with some, not all, filings in says how many are;
+ *   4. otherwise the status's own words (already carrying "— 1 of 2 filings done" where it applies).
+ */
+const MILESTONE_HEADLINES: Array<[string, string]> = [
+  ["pto_granted", "Permission to operate granted"],
+  ["pto_requested", "Installed — permission to operate requested"],
+  ["final_passed", "Final inspection passed"],
+  ["installed", "Installed"],
+];
+const SUBMITTED_SOUNDING: ReadonlySet<string> = new Set(["submitted"]);
+const FILED_TRACK: ReadonlySet<string> = new Set(["submitted", "in_review", "correction", "ready_for_issue", "issued"]);
+export function clientHeadline(input: {
+  base: string;
+  statusKey: string;
+  timeline: ClientTimeline;
+  progress: { tracks: TrackProgress[] } | null;
+  waitingOn?: string | null;
+}): string {
+  const done = new Set(input.timeline.steps.filter((s) => s.state === "done").map((s) => String(s.key)));
+  for (const [key, text] of MILESTONE_HEADLINES) if (done.has(key)) return text;
+  if (input.waitingOn) return input.waitingOn;
+  const tracks = input.progress?.tracks ?? [];
+  if (SUBMITTED_SOUNDING.has(input.statusKey) && tracks.length >= 2) {
+    const filed = tracks.filter((t) => t.filedAt || FILED_TRACK.has(t.status)).length;
+    // At least one in: a status set with no filing recorded (an old or hand-set row) keeps its words.
+    if (filed >= 1 && filed < tracks.length) return `Partly submitted — ${filed} of ${tracks.length} filings in, the rest being prepared`;
+  }
+  return input.base;
+}
+
+/** Before anything is filed: is Keelix waiting on the CLIENT (the next step's who = customer)? A
+ *  fixed client-safe line, or null. Never throws: the tracker renders without it. */
+const PRE_FILING: ReadonlySet<string> = new Set(["parsed", "qc_failed", "qc_passed", "ready_to_stage", "blocked"]);
+function waitingOnClient(db: AppDb, statusKey: string, project: () => ProjectRecord): string | null {
+  if (!PRE_FILING.has(statusKey)) return null;
+  try {
+    const record = project();
+    const facts = loadNextStepFacts(db, [record]).get(record.id);
+    if (!facts) return null;
+    const step = decideNextStep(facts);
+    if (step.who !== "customer") return null;
+    if (step.key === "payment_due") return "Waiting on you — the filing fee is due before we file";
+    if (step.key === "awaiting_signature") return "Waiting on the homeowner's signature";
+    return "Waiting on you — your Keelix contact will tell you what we need";
+  } catch (err) {
+    logger.warn("portal", `could not read whether a job waits on the client: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
 }
 
 /** THE ONE LOOKUP both public pages use. The map is exhaustive over ProjectStatus (the compiler
@@ -809,6 +866,7 @@ export function clientPortalPayload(db: AppDb, token: string): ClientPortalPaylo
       const progress = filingProgress(db, projectRecord);
       const allTracksDone = progress !== null && progress.total > 0 && progress.done === progress.total;
       const open = openIntakeAsk(db, String(p.id), statusKey);
+      const timeline = timelineFor(db, projectRecord);
       return {
         id: String(p.id),
         homeownerName: String(p.homeowner_name || "").trim(),
@@ -822,7 +880,10 @@ export function clientPortalPayload(db: AppDb, token: string): ClientPortalPaylo
         statusKey,
         // The MAP is exhaustive and the compiler enforces that; the LOOKUP still tolerates a
         // value the database holds that the union does not — "Being confirmed", never "In progress".
-        status: open ? WAITING_ON_YOU_TEXT : withFilingProgress(publicStatusText(statusKey), statusKey, progress, allTracksDone),
+        status: open ? WAITING_ON_YOU_TEXT : clientHeadline({
+          base: withFilingProgress(publicStatusText(statusKey), statusKey, progress, allTracksDone),
+          statusKey, timeline, progress, waitingOn: waitingOnClient(db, statusKey, projectRecord),
+        }),
         allTracksDone,
         // The link is the job's own intake link (this client's job, read above): relative, as every
         // other link on the page.
@@ -833,7 +894,7 @@ export function clientPortalPayload(db: AppDb, token: string): ClientPortalPaylo
           structureFor(db, String(p.id), "combo", structures)),
         // The project record the tracks panel reads (getProjectDetail), one per job like the
         // history below; the ids are this client's own, read above.
-        timeline: timelineFor(db, projectRecord),
+        timeline,
         updates: updatesByProject.get(String(p.id)) || [],
         // ONE QUERY PER PROJECT, unlike the batched reads above. Deliberate: the collapse is a
         // per-target running comparison over a window of rows, and a single batched query would
@@ -882,16 +943,19 @@ export function publicProjectStatusPayload(db: AppDb, token: string): PublicProj
   // status with filings still open says how far it has got on both pages.
   const progress = filingProgress(db, () => p);
   const allTracksDone = progress !== null && progress.total > 0 && progress.done === progress.total;
+  const timeline = timelineFor(db, p);
   const payload: PublicProjectStatusPayload = {
     project: {
       address: formatProjectAddress(p),
       ahj: p.ahj,
       utility: p.utility,
       status: p.status,
-      statusText: withFilingProgress(statusPageText(p.status), p.status, progress, allTracksDone),
+      // The same furthest-fact headline (#734), without "waiting on you": this link is often forwarded
+      // to the homeowner, who is not the one Keelix waits on.
+      statusText: clientHeadline({ base: withFilingProgress(statusPageText(p.status), p.status, progress, allTracksDone), statusKey: p.status, timeline, progress }),
       updatedAt: p.updatedAt,
     },
-    timeline: timelineFor(db, p),
+    timeline,
     tracks: (detail.permitCheckTargets || []).map((t) => ({
       type: t.targetType,
       // SAME LABEL RULE AS THE PER-CLIENT PORTAL. This page had its own copy of the hardcoded

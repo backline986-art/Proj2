@@ -134,6 +134,7 @@ import {
   recordDesignRevisionsReceived,
   reopenCorrectionOnPortal,
   resolveCorrection,
+  closeCorrectionByHand,
   setCorrectionRejectionReason,
   listOverdueCorrections,
   setCorrectionsSlaDays,
@@ -1282,9 +1283,12 @@ app.post("/api/projects/:id/intake-request", asyncHandler(async (req, res) => {
     createdBy: typeof b.createdBy === "string" ? b.createdBy : undefined,
     expiresInDays: typeof b.expiresInDays === "number" ? b.expiresInDays : 30,
   });
-  // Absolute URL so the operator can copy/paste it straight into an email.
-  const base = `${req.protocol}://${req.get("host")}`;
-  res.json({ ...result, url: `${base}${result.path}` });
+  // Absolute URL so the operator can copy/paste it straight into an email. Built from PUBLIC_BASE_URL
+  // like every other client link (#737), never from the request host (a staff member on localhost or
+  // a LAN address would hand the client a link it cannot open); linkProblem carries the same
+  // "do not send yet" warning the company setup and credentials links carry.
+  const base = String(process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
+  res.json({ ...result, ...clientLinkForStaff(`${base}${result.path}`) });
 }));
 
 // Operator: which portal per-job questions are still unanswered for this project
@@ -2053,7 +2057,7 @@ const creditsPublic = [publicRateLimit({ windowMs: 10 * 60_000, max: 60, maxMiss
 }];
 app.get("/api/public/portal/:token/credits", ...creditsPublic, asyncHandler(async (req, res) => {
   const { clientForPortalToken } = await import("./clientPortalUpload");
-  const { creditBalance, listCreditPackages, listCreditPurchases } = await import("./accountCredits");
+  const { creditBalance, listCreditPackages, listCreditPurchases, clientActivityText } = await import("./accountCredits");
   const { stripeCheckoutEnabled } = await import("./stripeCredits");
   const { getServicePriceList } = await import("./servicePrices");
   const client = clientForPortalToken(db, String(req.params.token || ""));
@@ -2066,8 +2070,8 @@ app.get("/api/public/portal/:token/credits", ...creditsPublic, asyncHandler(asyn
     companyName: String(client.company_name || ""),
     packages: listCreditPackages(db, orgId, { activeOnly: true }).map((p) => ({ key: p.key, name: p.name, priceUsd: p.priceUsd, bonusCredits: p.bonusCredits, totalCredits: p.totalCredits })),
     prices: (() => { const t = getServicePriceList(db, orgId).tiers[tier]; return { permitUsd: t.permit.priceUsd, nemUsd: t.nem.priceUsd, capUsd: t.project_cap.priceUsd }; })(),
-    balance: { availableCredits: balance.availableCredits, paidCredits: balance.paidCredits, bonusCredits: balance.bonusCredits, owedCredits: balance.owedCredits, nextBonusExpiry: balance.nextBonusExpiry, hasLedger: balance.hasLedger },
-    activity: balance.activity.slice(0, 30).map((a) => ({ at: a.at, credits: a.credits, description: a.description })),
+    balance: { availableCredits: balance.availableCredits, paidCredits: balance.paidCredits, bonusCredits: balance.bonusCredits, owedCredits: balance.owedCredits, owedAfter: balance.owedAfter, nextBonusExpiry: balance.nextBonusExpiry, hasLedger: balance.hasLedger },
+    activity: balance.activity.slice(0, 30).map((a) => ({ at: a.at, credits: a.credits, description: clientActivityText(a.description) })),
     purchases: listCreditPurchases(db, clientId).slice(0, 20).map((p) => ({ at: p.createdAt, name: p.packageName, priceUsd: p.priceUsd, credits: p.baseCredits + p.bonusCredits, status: p.status })),
     paymentsEnabled: stripeCheckoutEnabled(),
   });
@@ -2113,6 +2117,12 @@ app.get("/api/events", (req, res) => {
 app.get("/api/ops-actions", (req, res) => {
   res.json(getOperationsActionQueue(db, reqOrgFilter(db, req)));
 });
+
+// Open portal windows (owner process review 2026-12-01): read-only, the caller's org's windows only.
+app.get("/api/portal-windows", asyncHandler(async (req, res) => {
+  const { portalWindowsForOrg } = await import("./portalWindows");
+  res.json(portalWindowsForOrg(db, reqOrgFilter(db, req)));
+}));
 
 app.get("/api/ops-report", (req, res) => {
   res.json(getOperationsDailyReport(db, reqOrgFilter(db, req)));
@@ -2171,6 +2181,11 @@ app.post("/api/email-intake/:id/file", asyncHandler(async (req, res) => {
   const clientId = String((req.body || {}).clientId || "").trim();
   if (!clientId) throw new HttpError(400, "Choose the client to file this message under.");
   res.json(await fileEmailIntake(db, String(req.params.id), clientId, reqOrgFilter(db, req), currentUser(db, req)?.email || "operator"));
+}));
+// #736: one click on an unsorted portal upload: the client's tracker asks them for a new plan set.
+app.post("/api/email-intake/:id/ask-plan-set", asyncHandler(async (req, res) => {
+  const { askClientForPlanSet } = await import("./emailIntake");
+  res.json(askClientForPlanSet(db, String(req.params.id), reqOrgFilter(db, req), currentUser(db, req)?.email || "operator"));
 }));
 app.post("/api/email-intake/:id/retry", asyncHandler(async (req, res) => {
   const { retryEmailIntake } = await import("./emailIntake");
@@ -2383,6 +2398,46 @@ app.post("/api/projects/:id/handoff-packet/send", asyncHandler(async (req, res) 
   const result = await sendInstallerHandoff(db, project, { trigger: "manual", actor: currentUser(db, req)?.email || "operator" });
   if (result.deliveryStatus === "skipped") throw new HttpError(result.refusedStatus ?? 409, result.detail);
   res.json(result);
+}));
+
+// HANDED OFF BY HAND (2026-12-01 "finish buttons"): a named person gave the installer the handoff
+// outside Keelix (client email off, a call, their own email). Clears the closeout and SENDS NOTHING.
+// Under /api/projects/:id, so the org scope guard 404s another org's project (rule 6).
+app.post("/api/projects/:id/handoff-packet/by-hand", asyncHandler(async (req, res) => {
+  const projectId = String(req.params.id);
+  getProjectDetail(db, projectId); // 404 if missing
+  const by = await handActPerson(req, "record a handoff by hand");
+  const { recordHandoffByHand } = await import("./installerHandoff");
+  res.json({ ok: true, handoff: recordHandoffByHand(db, projectId, { by, note: req.body?.note }) });
+}));
+
+// PARK UNTIL A DATE (2026-12-01 "finish buttons"): a named person sets the job's team step aside until
+// a date, with a reason; it comes back by itself on the date. A view of the step only — no gate,
+// status, run or automation changes. Under /api/projects/:id (org scope guard, rule 6).
+app.post("/api/projects/:id/park", asyncHandler(async (req, res) => {
+  const projectId = String(req.params.id);
+  getProjectDetail(db, projectId); // 404 if missing
+  const by = await handActPerson(req, "park a job");
+  const { parkProject } = await import("./projectPark");
+  res.json({ ok: true, nextStep: parkProject(db, projectId, { until: req.body?.until, reason: req.body?.reason, by }) });
+}));
+app.post("/api/projects/:id/unpark", asyncHandler(async (req, res) => {
+  const projectId = String(req.params.id);
+  getProjectDetail(db, projectId); // 404 if missing
+  const by = await handActPerson(req, "take a job off park");
+  const { unparkProject } = await import("./projectPark");
+  res.json({ ok: true, nextStep: unparkProject(db, projectId, { by }) });
+}));
+
+// REMINDER SENT BY HAND (2026-12-01 "finish buttons"): a named person reminded the client about an
+// open ask outside Keelix. Under /api/projects/:id (the org scope guard 404s another org's project),
+// and the ask must be one of THIS project's open asks or it is a 404 too (rule 6). Sends nothing.
+app.post("/api/projects/:id/client-asks/:askId/reminder-by-hand", asyncHandler(async (req, res) => {
+  const projectId = String(req.params.id);
+  getProjectDetail(db, projectId); // 404 if missing
+  const by = await handActPerson(req, "record a reminder sent by hand");
+  const { recordAskReminderByHand } = await import("./clientRequestLinks");
+  res.json({ ok: true, ask: recordAskReminderByHand(db, projectId, String(req.params.askId), by) });
 }));
 
 app.get("/api/projects/:id/communication-drafts", (req, res) => {
@@ -2702,6 +2757,34 @@ app.post("/api/corrections/:id/resolve", (req, res) => {
   maybeResumeAutopilot(db, correction.projectId, "a correction was resolved"); // closing the last correction makes the project re-stageable
   res.json(correction);
 });
+
+// FINISH BUTTONS (2026-12-01 review): the person behind a hand-recorded act. The signed-in user when
+// sign-in is on (never the body's name); with sign-in off, the name the dashboard asked for (`by`),
+// which must name a person (isConfirmingPerson: not "operator", "system", blank...). 401/400 else.
+async function handActPerson(req: express.Request, what: string): Promise<string> {
+  const user = currentUser(db, req);
+  if (AUTH_ENABLED && !user) throw new HttpError(401, `Sign in to ${what}.`);
+  const { isConfirmingPerson } = await import("./feeConfirm");
+  // A signed-in account whose display name is a role ("Admin") is recorded by its email — the same
+  // rule as the other named-person doors; a typed name must name a person.
+  const name = AUTH_ENABLED
+    ? String((user?.name && isConfirmingPerson(user.name) ? user.name : user?.email) || "").trim()
+    : String(req.body?.by || "").trim();
+  if (!isConfirmingPerson(name)) throw new HttpError(400, `Enter your name to ${what}: it is recorded under a person's name.`);
+  return name.slice(0, 120);
+}
+
+// CLOSE A CORRECTION BY HAND (2026-12-01 review, finish button 1): a named person closes an open
+// correction as handled by hand / answered by reply / not really a correction. Under
+// /api/corrections/:id, so the child scope guard 404s another org's correction (rule 6). Sends
+// nothing; closing the last one moves the project back out of the correction state, as /resolve does.
+app.post("/api/corrections/:id/close-by-hand", asyncHandler(async (req, res) => {
+  const by = await handActPerson(req, "close a correction");
+  const correction = closeCorrectionByHand(db, String(req.params.id), { reason: req.body?.reason, by });
+  maybeResumeAutopilot(db, correction.projectId, "a correction was resolved");
+  const project = getProjectDetail(db, correction.projectId).project;
+  res.json({ correction, projectStatus: project.status });
+}));
 
 // "This was not a real rejection — stop learning from it" (L4). Deletes the failure pattern this
 // correction taught the knowledge base and rebuilds the shared rollup; sticky, so a later triage
@@ -5113,7 +5196,7 @@ app.post("/api/projects/:id/prepare-submission", (req, res) => {
         sseBroadcast({ type: "run_paused", projectId, message: run.errorMessage || "Payment needed on the portal. Pay there, then press We paid the portal on the track.", data: { pauseReason: "fee_payment" } });
       } else if (run.pauseReason === "mfa_captcha") {
         // There is no Resume button. The pause can come after a draft exists, so: check the portal first.
-        sseBroadcast({ type: "run_paused", projectId, message: `Portal paused: ${pauseReasonLabel(run.pauseReason)}. Complete it in the open browser; check the portal for a draft before staging again.`, data: { pauseReason: run.pauseReason } });
+        sseBroadcast({ type: "run_paused", projectId, message: `Portal paused: ${pauseReasonLabel(run.pauseReason)}. Complete it in its window if that is still open; check the portal for a draft before staging this track again when someone can enter the code.`, data: { pauseReason: run.pauseReason } });
       } else if (run.status === "failed") {
         const why = run.errorMessage || "see the run log on the project for details";
         sseBroadcast({ type: "run_failed", projectId, message: `Portal run failed: ${why}` });

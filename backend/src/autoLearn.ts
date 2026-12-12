@@ -76,6 +76,7 @@ import { FILING_CONTACT_EMAIL_KEY, contactTrackOf, isOwnerEmailSlot, planFilingC
 import { applyContractorBlock } from "../../shared/src/contactRoles";
 import { pauseReasonLabel } from "../../shared/src/pauseReason";
 import { ADDRESS_COMPONENT_FIELD_KEYS } from "../../portal-bot/src/addressParse";
+import { alertStaffOnPortalWait } from "./staffAlerts";
 
 /** The submittal track an AHJ learn files, from the recipe discipline it will be keyed under
  *  (authoritative — the value the recipe lookup asks for), else the requested permit type.
@@ -1645,6 +1646,14 @@ async function autoLearnPortalInner(
       project,
       planner,
       credential,
+      // A LEARN WAITING FOR A SECURITY CODE / CAPTCHA tells staff at the park (owner process review
+      // 2026-12-01). One alert per learn: its run id when it has one, else this learn's start.
+      onPersonWait: (wait) => {
+        void alertStaffOnPortalWait(db, {
+          projectId: project.id, ref: `learn:${input.runId || `${project.id}:${budgetStartedAt}`}`, track: learnTrack ?? "permit",
+          site: wait.site, kind: wait.kind, sinceMs: wait.since, waitMs: wait.waitMs,
+        });
+      },
       // A LOGIN MET MID-RUN on another host (a city page first, then the statewide Accela
       // sign-in) gets THAT host's own saved login — host and jurisdiction segment matched by
       // getDecryptedCredentialByUrl, so one portal's password is never typed into another.

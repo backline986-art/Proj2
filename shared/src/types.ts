@@ -1236,11 +1236,16 @@ export type NextStepKey =
   | "fee_due"
   | "correction_open"
   | "payment_due"
+  /** A late invoice holds the client's new filings (#199); the staging door refuses with a 402 (#732). */
+  | "billing_hold"
   | "ready_to_stage"
   | "filing_untracked"
   | "portal_readings"
   | "waiting_on_agency"
   | "handoff_ready"
+  // 2026-12-01 "finish buttons": a person set the team's step aside until a date, with a reason
+  // (nextStep.applyPark). Comes back by itself on the date; never "done".
+  | "parked"
   | "done"
   | "archived"
   | "unknown";
@@ -1279,15 +1284,24 @@ export interface NextStep {
   recordCandidates?: SubmitCaptureCandidate[];
   /** The intake / portal-login links the server emailed the client for this job and that are still
    *  open (#488) — the banner's "Sent to <contact> on <date>". Detail tier only; absent when none. */
-  clientAsks?: ClientAskSent[];  /** The tracks a PERSON recorded as filed (a submitted filing row), with the number they captured
+  clientAsks?: ClientAskSent[];
+  /** The tracks a PERSON recorded as filed (a submitted filing row), with the number they captured
    *  ("" when none was). A tracking card's number alone is never here (PowerClerk numbers a draft).
    *  The board shows each as "Filed"; absent when none. */
   filedTracks?: Array<{ track: SubmittalTrackType; number: string }>;
   /** The tracks a person put on hold ("do not stage again"), still unfiled. Absent when none. */
   heldTracks?: SubmittalTrackType[];
+  /** The team's step may be parked until a date (nextStep.stepParkable) — the banner's "Park until…"
+   *  shows only then. Absent otherwise. */
+  parkable?: boolean;
+  /** key "parked" only: the park in force — until (YYYY-MM-DD), why, who, when. */
+  parked?: { until: string; reason: string; by: string; at: string };
 }
 /** One automatic ask of the client that is still open (clientRequestLinks.ts, client_request_sends). */
 export interface ClientAskSent {
+  /** The ask's own row (client_request_sends.id) — what "Reminder sent by hand" names. Optional so
+   *  hand-built answers stay valid. */
+  id?: string;
   kind: "intake" | "credentials";
   /** The address it went to (the client's updates inbox, else its business email). */
   recipient: string;
@@ -1298,7 +1312,10 @@ export interface ClientAskSent {
   /** What was asked, as plain labels (never a value). */
   needs: string[];
   reminderAt?: string;
+  /** "sent" | "draft" | "failed" for the automatic reminder; "by_hand" when a person recorded that
+   *  they sent the reminder outside Keelix (reminderBy names them). */
   reminderStatus?: string;
+  reminderBy?: string;
 }
 /** One record number a person may confirm (NextStep.recordCandidates). */
 export interface SubmitCaptureCandidate {
@@ -1562,6 +1579,10 @@ export interface CorrectionRecord {
   noticedAt: string | null;
   createdAt: string;
   closedAt: string | null;
+  /** A person's close by hand (2026-12-01 "finish buttons"): why, and who. '' for every other
+   *  close (a resubmission, a terminal status) and while open. Optional so hand-built rows stay valid. */
+  closeReason?: "" | "handled_by_hand" | "answered_by_reply" | "not_a_correction";
+  closedBy?: string;
   dueAt: string | null;
   slaDays: number;
   daysOpen: number;
@@ -3934,6 +3955,9 @@ export interface EmailIntakeFile {
    *  PDF has many pages ("One PDF, 30 pages, filed as the utility bill: is this the plan set?").
    *  A flag, never a stop; a person answers it on the job or at the drop's list. */
   planSetQuestion?: string;
+  /** #736: a file a client put in the PORTAL's Plan set box that is not a plan set — a photo, or a PDF
+   *  whose text reads as a utility bill and has no plan sheets (emailIntake.planSetBoxMismatch). */
+  boxMismatch?: "photo" | "bill";
 }
 
 export interface EmailIntakeView {
@@ -3955,6 +3979,10 @@ export interface EmailIntakeView {
   canFile: boolean;
   /** #541: an unsorted message that failed partway and can be re-run as the poll would have. */
   canRetry: boolean;
+  /** #736: sent from the client's own portal page (the server-minted key), not by email. */
+  portalUpload?: boolean;
+  /** #736: when a person pressed "Ask the client for a new plan set" (the client's tracker says so). */
+  planSetAskedAt?: string | null;
 }
 
 export interface EmailIntakeRunResult {

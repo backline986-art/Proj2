@@ -20,7 +20,7 @@ const stranded = undeliveredCommunications(db);
 // HELD messages (written while client email was switched off) are never listed for --send and never
 // re-sent: only a person's release of that one message may send one. They are COUNTED, so an empty
 // backlog never reads as "every client was told".
-const held = heldCommunications(db).length;
+const held = heldCommunications(db, null).length;
 const heldLine = held
   ? `${held} client message(s) are HELD because client email was switched off when they were written. They are never sent by this script or anything else automatic.\n`
   : "";

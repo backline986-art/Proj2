@@ -251,6 +251,25 @@ await check("a per-submission client's unpaid track: payment_due (the 402) befor
   assert.equal(step.why[0].fixTarget, "paymentPanel");
 });
 
+await check("#732: the staging door's client gate / late-invoice hold, live, before payment_due and ready_to_stage", () => {
+  const ccb = decide(facts({ gate: cleanGate, clientRefusal: { code: "needs_ccb", sentence: "Submitting client \"X\" has no CCB license number on file. Add it in the Clients tab before staging." } }));
+  assert.equal(ccb.key, "gate_blocked");
+  assert.equal(ccb.who, "me");
+  assert.match(ccb.headline, /CCB number/);
+  assert.match(ccb.headline, /Clients/);
+  assert.doesNotMatch(ccb.headline, /Ready to stage|nothing blocks/i);
+  assert.equal(ccb.button, null, "never the Stage portals button beside a refusal");
+  const hold = decide(facts({ gate: cleanGate, billingHold: [{ number: "INV-0007", dueTotalUsd: 480, daysLate: 35 }], tracks: [track("nem", { paymentDue: true }), track("combo")] }));
+  assert.equal(hold.key, "billing_hold");
+  assert.equal(hold.who, "customer");
+  assert.match(hold.headline, /^Held: invoice INV-0007 is 35 days late/);
+  assert.equal(hold.button, null);
+  // Fixed: back to ready_to_stage.
+  assert.equal(decide(facts({ gate: cleanGate, clientRefusal: null, billingHold: [] })).key, "ready_to_stage");
+  // Nothing left to stage: neither holds anything.
+  assert.notEqual(decide(facts({ clientRefusal: { code: "needs_ccb", sentence: "x" }, tracks: [track("nem", { filed: true }), track("combo", { filed: true })] })).key, "gate_blocked");
+});
+
 await check("past Submit, an unfiled track points at its track card, not the (disabled) Stage portals button", () => {
   const step = decide(facts({ status: "submitted", tracks: [track("nem", { filed: true }), track("combo")] }));
   assert.equal(step.key, "ready_to_stage");
@@ -450,6 +469,46 @@ await check("the fixture project reads ready_to_stage on BOTH tiers, and the lis
   assert.equal(row.nextStep.hasStagedDraft, false);
   assert.equal(row.nextStep.gateCanOverrule, true, "a list-tier ready_to_stage is one the gate can overrule");
   assert.equal(detail.gateCanOverrule, false, "the full answer ran the gate — nothing left to overrule it");
+});
+
+await check("#732: a CCB missing / a late invoice is named on the next step, the board row and the autopilot panel — live, read-only", () => {
+  const ccb = db.get<{ ccb_license_number: string }>("SELECT ccb_license_number FROM clients WHERE id = ?", [client.id])!.ccb_license_number;
+  db.run("UPDATE clients SET ccb_license_number = '' WHERE id = ?", [client.id]);
+  try {
+    const t = trapWrites(() => ({ step: computeNextStep(db, passingId), state: getAutopilotState(db, passingId), list: getProjectList(db, { limit: 50 }) }));
+    assert.deepEqual(t.writes, [], `reads wrote: ${t.writes.join(" | ")}`);
+    const { step, state, list } = t.value;
+    // The submit gate's own check may name it first (gate_blocked either way); never "Ready to stage".
+    assert.equal(step.key, "gate_blocked", `${step.key}: ${step.headline}`);
+    assert.match([step.headline, ...step.why.map((w) => w.text)].join(" "), /CCB/);
+    assert.equal(list.projects.find((p) => p.id === passingId)!.nextStep.key, "gate_blocked", "the board card names it too");
+    assert.equal(state.canStage, false, "Stage portals would only run into the same refusal");
+    assert.notEqual(state.phase, "idle");
+    assert.doesNotMatch(state.message, /nothing blocks it now/);
+  } finally {
+    db.run("UPDATE clients SET ccb_license_number = ? WHERE id = ?", [ccb, client.id]);
+  }
+  assert.equal(computeNextStep(db, passingId).key, "ready_to_stage", "fixed: back to ready to stage");
+
+  const now = new Date().toISOString();
+  const due = new Date(Date.now() - 40 * 86_400_000).toISOString().slice(0, 10);
+  db.run(
+    `INSERT INTO client_invoices (id, number, client_id, period_start, period_end, status, due_at, due_total_usd, created_at, updated_at)
+     VALUES ('inv-732', 'INV-732', ?, '2026-01-01', '2026-02-01', 'sent', ?, 480, ?, ?)`,
+    [client.id, due, now, now],
+  );
+  try {
+    const step = computeNextStep(db, passingId);
+    assert.equal(step.key, "billing_hold", `${step.key}: ${step.headline}`);
+    assert.match(step.headline, /^Held: invoice INV-732 is \d+ days late/);
+    assert.equal(getProjectList(db, { limit: 50 }).projects.find((p) => p.id === passingId)!.nextStep.key, "billing_hold");
+    const state = getAutopilotState(db, passingId);
+    assert.equal(state.canStage, false);
+    assert.match(String(state.stageDisabledReason), /INV-732/);
+  } finally {
+    db.run("DELETE FROM client_invoices WHERE id = 'inv-732'");
+  }
+  assert.equal(computeNextStep(db, passingId).key, "ready_to_stage");
 });
 
 await check("an un-profiled jurisdiction: reading the next step does NOT enqueue code research (a write)", async () => {

@@ -22,6 +22,12 @@
 //                       answered (#445). No run row exists, so the run alert never fired (#551).
 //                       ref = project + track, state = the gap keys, so a retry of the same
 //                       refusal sends nothing and a changed set of gaps sends once more.
+//              portal_wait  a staging / replay / learn run PARKED at a security code or CAPTCHA
+//                       with its window open (owner process review 2026-12-01): sent AT the park,
+//                       not at the run's end, because an emailed code dies in about 20 minutes.
+//                       ref = the run id (a learn's: "learn:" + its run id), state = "waiting:"
+//                       + the kind, so one park sends once. Staff only, never a client. Rule 1
+//                       unchanged: it says a challenge is waiting; nothing types or requests it.
 //              client_onboarding  a client submitted its Company setup page (ref = the link id,
 //                       state = "submitted"): staff accept or reject what it sent on the Clients
 //                       screen. No project; the org is the client row's own.
@@ -61,8 +67,9 @@ import { redactSecretValues } from "../../shared/src/portalSafety";
 import { usd } from "./feePause";
 import { configuredStaffOrgs, smtpConfiguredFor, staffAlertChannels, staffDigestHour, type StaffAlertChannels } from "./staffAlertConfig";
 import { addressIsClientSide, jobAlertAssignee, staffUserLabel } from "./jobAssignee";
+import { SECURITY_CODE_EXPIRY_MINUTES, clockTime, personWaitWords, type PersonWaitKind } from "../../shared/src/personWait";
 
-export type StaffAlertKind = "run" | "correction" | "status" | "digest" | "unmatched_email" | "unsorted_intake" | "stage_held" | "client_onboarding";
+export type StaffAlertKind = "run" | "correction" | "status" | "digest" | "unmatched_email" | "unsorted_intake" | "stage_held" | "client_onboarding" | "portal_wait";
 
 /** Stage-run endings that need a person. awaiting_human_submit (staged cleanly, waiting for
  *  review) is deliberately absent: it is the expected end of a run and the digest carries it. */
@@ -630,6 +637,64 @@ export function alertStaffOnStageHeld(
     return recordAndSend(db, { orgId: facts.orgId, projectId: input.projectId, kind: "stage_held", ref: `${input.projectId}:${track}`, state, ...mail });
   } catch (err) {
     logger.warn("staff-alert", `stage-held alert skipped: ${err instanceof Error ? err.message : String(err)}`);
+    return Promise.resolve();
+  }
+}
+
+/** What staff do for each kind of park, in our own words. */
+const PORTAL_WAIT_NEXT: Record<PersonWaitKind, string> = {
+  security_code: `enter the security code in that window now: a code usually expires in about ${SECURITY_CODE_EXPIRY_MINUTES} minutes.`,
+  captcha: "solve the CAPTCHA in that window now.",
+  challenge: `complete the security code or CAPTCHA in that window now: a code usually expires in about ${SECURITY_CODE_EXPIRY_MINUTES} minutes.`,
+};
+
+/**
+ * The park alert (pure). The job's address, the track, the portal's SITE (a registrable domain we
+ * derived from the URL, never the page's text), what it waits for, since when and how long the window
+ * is held. Nothing from the portal's page and no credential.
+ */
+export function portalWaitAlertEmail(input: { address: string; projectId: string; track: string; site: string; kind: PersonWaitKind; sinceMs: number; waitMs: number }): StaffEmail {
+  const track = trackLabel(input.track);
+  const words = personWaitWords(input.kind);
+  const held = input.waitMs > 0
+    ? `up to ${Math.max(1, Math.round(input.waitMs / 60_000))} min (until ${clockTime(input.sinceMs + input.waitMs)})`
+    : "for a person";
+  const portal = input.site ? scrubStaffText(input.site, []) : "the portal";
+  return renderStaff(`Action needed now: ${trackPhrase(input.track)} run ${words.charAt(0).toLowerCase()}${words.slice(1)} — ${shortAddress(input.address)}`, {
+    audience: "staff",
+    preheader: `${input.address}: ${words} on ${portal} since ${clockTime(input.sinceMs)}.`,
+    eyebrow: `Action needed now · ${track}`,
+    headline: `${words} on ${portal}`,
+    intro: [input.address],
+    rows: [
+      ["Track", track],
+      ["Portal", portal],
+      ["What happened", `${words} since ${clockTime(input.sinceMs)}`],
+      ["Window", `open on the server, held ${held}`],
+      ["Next", PORTAL_WAIT_NEXT[input.kind]],
+      ["Note", "automation never types, requests or solves it; it only waits and goes on once the portal moves past it."],
+    ],
+    action: { label: "Open the project", url: projectLink(input.projectId) },
+  });
+}
+
+/**
+ * A run PARKED at a security code or CAPTCHA (portal-bot index.ts personWaitReporter, told once per
+ * run at the park). STAFF ONLY, through the same channel and config as every other staff alert (off
+ * is recorded, never sent). Deduped per ref (the run). Callers `void` it.
+ */
+export function alertStaffOnPortalWait(
+  db: AppDb,
+  input: { projectId: string; ref: string; track: string; site: string; kind: PersonWaitKind; sinceMs: number; waitMs: number },
+): Promise<void> {
+  try {
+    if (!input.projectId || !input.ref) return Promise.resolve();
+    const facts = projectFacts(db, input.projectId);
+    if (!facts || facts.archived) return Promise.resolve();
+    const mail = portalWaitAlertEmail({ address: facts.address, projectId: input.projectId, track: input.track, site: input.site, kind: input.kind, sinceMs: input.sinceMs, waitMs: input.waitMs });
+    return recordAndSend(db, { orgId: facts.orgId, projectId: input.projectId, kind: "portal_wait", ref: input.ref, state: `waiting:${input.kind}`, ...mail });
+  } catch (err) {
+    logger.warn("staff-alert", `portal wait alert skipped: ${err instanceof Error ? err.message : String(err)}`);
     return Promise.resolve();
   }
 }

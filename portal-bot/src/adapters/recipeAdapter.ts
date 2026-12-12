@@ -348,6 +348,7 @@ import { isPaymentField as isCardFieldIdentity, type FieldIdentity } from "../..
 import { findFilingStatus } from "../statusFinder";
 import { UNRECORDED_WRITE_ATTR, gapFillMayAnswer, isSubmitIntentField, questionsOfRaw } from "../llmGapFill";
 import { performLogin, portalErrorPage } from "./loginFlow";
+import { personWaitKind, personWaitLine, type PersonWaitKind } from "../../../shared/src/personWait";
 import { describeLeadingSignIn, leadingSignInSequence } from "./leadingSignIn";
 import { chooseCorrectionForm, correctionFormSelector, isRefusal, scanProjectForms, type ProjectFormRow } from "./correctionForm";
 import { type ExtractedField, type RawField, EXTRACT_SEL, extractFieldsInPage, toExtractedField, recordedRoleOf, dismissPageModals, clearPageOverlays, equipmentMakeCandidates, pageFingerprintOf, collectValidationErrorsFrom, acaApplyEntryFrom, advanceSignatureOf } from "./autoLearnAdapter";
@@ -2199,6 +2200,13 @@ export class RecipeAdapter extends BasePortalAdapter {
       /** #279 — the automatic information-page pass on replay (see ReplayInfoPageAuto). Absent / null /
        *  malformed = never asked: the terminal-page gate refuses an information page as drift, as before. */
       infoPageAuto?: ReplayInfoPageAuto | null;
+      /** THE RUN IS WAITING FOR A PERSON (owner process review 2026-12-01): the sign-in parked at a
+       *  second factor or a CAPTCHA with the window open (loginFlow.holdForPerson). Told once, at the
+       *  park, with what it waits for (shared/src/personWait.ts) — the backend raises a staff alert.
+       *  Never a credential and never the portal's text. Nothing here types or requests a code. */
+      onPersonWait?: (wait: { kind: PersonWaitKind; since: number; waitMs: number }) => void;
+      /** The parked sign-in returned (completed, closed or timed out): the wait is over. */
+      onPersonWaitEnd?: () => void;
     } = {},
   ) {
     super();
@@ -2270,7 +2278,11 @@ export class RecipeAdapter extends BasePortalAdapter {
       // When the persistent session is still valid there's no form and it's a no-op.
       // Never logs credentials.
       const tLogin = Date.now();
-      const login = await this.withProgress("login", "Signing in to the portal", () => performLogin(this.page, context.credential));
+      // A PARK SAYS WHAT IT WAITS FOR (owner process review 2026-12-01): the sign-in used to read
+      // "Signing in to the portal" for the whole of a 15-minute wait at a security code. onPark only
+      // TELLS (notePersonWait); the park itself, and rule 1 inside it, are performLogin's, unchanged.
+      const login = await this.withProgress("login", "Signing in to the portal", () => performLogin(this.page, context.credential, { onPark: (info) => this.notePersonWait(info) }));
+      this.endPersonWait();
       mark("login", tLogin, login.status);
       if (login.status === "mfa_captcha") {
         return { ok: false, message: login.message, pauseReason: "mfa_captcha" };
@@ -2287,6 +2299,7 @@ export class RecipeAdapter extends BasePortalAdapter {
       this.progress("login", "Signed in — starting the recipe", Date.now() - tStart);
       return ok(`Opened ${this.portalName}. ${login.message}`, { phaseTimings: this.phaseTimings, msToRecipeStart: Date.now() - tStart });
     } catch (err) {
+      this.endPersonWait();
       return fail(`Recipe login failed: ${err instanceof Error ? err.message : String(err)}`, { phaseTimings: this.phaseTimings });
     }
   }
@@ -13639,13 +13652,39 @@ export class RecipeAdapter extends BasePortalAdapter {
     try { sink({ phase, message: message.slice(0, 200), elapsedMs, ...(stepIndex != null ? { stepIndex } : {}) }); } catch { /* a progress sink must never break a run */ }
   }
 
+  /** The sign-in is parked for a person (notePersonWait), else null. */
+  private personWait: { kind: PersonWaitKind; since: number } | null = null;
+  /** How often withProgress repeats its line. A static so a test need not wait ten seconds. */
+  static progressTickMs = 10_000;
+
+  /** The sign-in parked for a person (performLogin's onPark): the progress line says what it waits
+   *  for and since when, and the caller hears it once. A notifier: it never changes the outcome. */
+  notePersonWait(info: { reason: string; waitMs: number }): void {
+    const kind = personWaitKind(info?.reason);
+    const since = Date.now();
+    this.personWait = { kind, since };
+    this.progress("login", personWaitLine(kind, since, since), 0);
+    try { this.options.onPersonWait?.({ kind, since, waitMs: Math.max(0, Number(info?.waitMs) || 0) }); } catch { /* a notifier must never change the outcome */ }
+  }
+
+  /** The parked sign-in returned: the wait is over (told only when there was one). */
+  endPersonWait(): void {
+    if (!this.personWait) return;
+    this.personWait = null;
+    try { this.options.onPersonWaitEnd?.(); } catch { /* a notifier must never change the outcome */ }
+  }
+
   /** Run `work` while reporting progress every 10 s until it finishes (F3: a wait longer than ten
-   *  seconds says what it is waiting on instead of freezing the dashboard). */
+   *  seconds says what it is waiting on instead of freezing the dashboard). A sign-in parked for a
+   *  person says that instead ("Waiting for a security code since 10:42 (3 min)"). */
   private async withProgress<T>(phase: "open" | "login" | "goto" | "step" | "wait", what: string, work: () => Promise<T>, stepIndex?: number): Promise<T> {
     const started = Date.now();
     this.progress(phase, what, 0, stepIndex);
     const timer = this.options.onProgress
-      ? setInterval(() => this.progress(phase, `${what} (still waiting — ${Math.round((Date.now() - started) / 1000)}s)`, Date.now() - started, stepIndex), 10_000)
+      ? setInterval(() => {
+        const wait = this.personWait;
+        this.progress(phase, wait ? personWaitLine(wait.kind, wait.since, Date.now()) : `${what} (still waiting — ${Math.round((Date.now() - started) / 1000)}s)`, Date.now() - started, stepIndex);
+      }, RecipeAdapter.progressTickMs)
       : null;
     try { return await work(); } finally { if (timer) clearInterval(timer); }
   }

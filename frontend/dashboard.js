@@ -527,6 +527,7 @@ async function loadProjects(opts) {
   await loadAhjForms();
   await loadSignatures();
   await loadEmailTracker();
+  loadPortalWindows();
   const selectedStillExists = state.projects.some((project) => project.id === state.selectedProjectId);
   // Don't auto-open a project on load — the landing page is the Dashboard board.
   // Only refresh the open project's detail when the operator is actually on its
@@ -555,6 +556,27 @@ async function refreshProjectListOnly() {
   await fetchProjectPage(false);
   await loadKnowledgeBase();
   await loadEmailTracker();
+  loadPortalWindows();
+}
+
+// OPEN PORTAL WINDOWS (owner process review 2026-12-01): the windows this server holds open for a
+// person and the runs waiting at a security code right now. Its own request: a failure says so in
+// the strip (never "nothing open") and leaves the board standing. Re-read every 30 s while shown.
+let portalWindowsTimer = null;
+async function loadPortalWindows() {
+  const slot = $("portalWindowsStrip");
+  if (!slot || !window.PortalWindows) return;
+  let payload = null;
+  let error = "";
+  try { payload = await api("/api/portal-windows"); } catch (err) { error = err.message || "request failed"; }
+  const view = window.PortalWindows.renderPortalWindows(payload, Date.now(), error);
+  slot.innerHTML = view.html;
+  slot.hidden = view.hidden;
+  slot.onclick = (event) => {
+    const button = event.target instanceof Element ? event.target.closest("button[data-portal-window-open]") : null;
+    if (button) selectProject(button.dataset.portalWindowOpen);
+  };
+  if (!portalWindowsTimer) portalWindowsTimer = setInterval(() => { if (!document.hidden) loadPortalWindows(); }, 30000);
 }
 
 async function loadOpsReport() {
@@ -1125,6 +1147,24 @@ async function loadEmailIntake() {
       retry.addEventListener("click", () => rerun(retry, item, "retry"));
       actions.push(retry, " ");
     }
+    // #736: a job the client sent from their portal page: one click puts "send a new plan set" on
+    // their tracker (nothing is emailed from here).
+    if (item.portalUpload) {
+      if (item.planSetAskedAt) {
+        actions.push(el("span", { className: "muted", textContent: `Asked the client for a new plan set ${new Date(item.planSetAskedAt).toLocaleString()}. ` }));
+      } else {
+        const ask = el("button", { type: "button", textContent: "Ask the client for a new plan set" });
+        ask.addEventListener("click", async () => {
+          ask.disabled = true;
+          try {
+            await api(`/api/email-intake/${encodeURIComponent(item.id)}/ask-plan-set`, { method: "POST", body: "{}" });
+            showMessage("Asked: the client's tracker now asks them for a new plan set.");
+            await loadEmailIntake();
+          } catch (err) { ask.disabled = false; showMessage(err.message || "Could not ask the client.", "error"); }
+        });
+        actions.push(ask, " ");
+      }
+    }
     const dismiss = el("button", { className: "secondary", type: "button", textContent: "Dismiss" });
     dismiss.addEventListener("click", async () => {
       dismiss.disabled = true;
@@ -1132,9 +1172,10 @@ async function loadEmailIntake() {
       catch (err) { dismiss.disabled = false; showMessage(err.message || "Could not dismiss.", "error"); }
     });
     rows.push(el("div", { className: "panel" }, [
-      el("strong", { textContent: `Needs a person: ${item.subject || "(no subject)"}` }),
+      el("strong", { textContent: `Needs a person: ${item.portalUpload ? "sent from the client's portal page" : item.subject || "(no subject)"}` }),
       el("div", { className: "muted", textContent: `From ${item.sender || "unknown sender"}${item.intakeTag ? ` to tag "${item.intakeTag}"` : ""}, ${new Date(item.receivedAt || item.createdAt).toLocaleString()}` }),
       el("div", { textContent: item.reasonText }),
+      ...((item.files || []).some((f) => f.boxMismatch) ? [el("div", { className: "error", textContent: `The Plan set box holds ${(item.files || []).find((f) => f.boxMismatch).boxMismatch === "photo" ? "a photo" : "what reads as a utility bill"}, not a plan set.` })] : []),
       el("ul", {}, files),
       el("div", {}, [...actions, dismiss]),
     ]));
@@ -1427,7 +1468,7 @@ function renderProjectTable() {
       <td class="project-cell"><input type="checkbox" class="bulk-pick" data-bulk-pid="${esc(project.id)}" aria-label="Select this job"${bulkPicked.has(project.id) ? " checked" : ""} /><strong>${esc(project.homeownerName || "Unnamed")}</strong><br><span class="muted">${esc(project.projectAddress || "No address")}</span>${project.clientName ? `<br><span class="muted" style="font-size:11px">🏢 ${esc(project.clientName)}</span>` : ""}</td>
       <td data-label="Assignee">${assigneeHtml}</td>
       <td data-label="Stage">${stagePillHtml(project)}${stepAgeHtml(boardStepFor(project))}</td>
-      <td data-label="Permit" class="lane-cell">${projectLaneStatusCell(project.latestPermitLabel, project.latestPermitOutcome, project.latestPermitCheckedAt, project.readyForIssue, "ready for issue")}</td>
+      <td data-label="Permit" class="lane-cell">${projectLaneStatusCell(project.latestPermitLabel, project.latestPermitOutcome, project.latestPermitCheckedAt, project.readyForIssue, project.latestPermitOutcome === "issued" || project.status === "issued" ? "issued" : "ready for issue")}</td>
       <td data-label="NEM" class="lane-cell">${projectLaneStatusCell(project.latestNemLabel, project.latestNemOutcome, project.latestNemCheckedAt, project.nemApproved, "NEM approved")}</td>
       <td data-label="QC" class="qc-cell">${project.qcFailCount ? `<strong class="danger">${project.qcFailCount} fail</strong>` : "0 fail"}<br><span class="muted">${project.qcWarningCount ?? 0} warn</span></td>
       <td data-label="Review">${project.pendingReviewCount ?? 0}</td>
@@ -1545,11 +1586,14 @@ const NEXT_STEP_CHIP = {
   fee_due: { pill: "to_fix", tone: "warning", label: "Fee due" },
   correction_open: { pill: "corrections", tone: "neutral", label: "Correction open" },
   payment_due: { pill: "ready", tone: "warning", label: "Payment due" },
+  billing_hold: { pill: "to_fix", tone: "danger", label: "Held: invoice late" },
   ready_to_stage: { pill: "ready", tone: "neutral", label: "Ready to stage" },
   filing_untracked: { pill: "to_fix", tone: "warning", label: "Not tracked" },
   portal_readings: { pill: "to_fix", tone: "warning", label: "Readings to confirm", count: (n) => `${n} reading(s) to confirm` },
   waiting_on_agency: { pill: "waiting", tone: "neutral", label: "Waiting on agency" },
   handoff_ready: { pill: "to_fix", tone: "neutral", label: "Hand off" },
+  // A person set the team's step aside until a date (2026-12-01 "finish buttons"); the chip names the date.
+  parked: { pill: "waiting", tone: "neutral", label: "Parked" },
   done: { pill: "done", tone: "neutral", label: "Done" },
   archived: { pill: "done", tone: "neutral", label: "Archived" },
   unknown: { pill: "to_fix", tone: "warning", label: "Check it" },
@@ -1584,6 +1628,11 @@ function nextStepChip(step) {
   const row = NEXT_STEP_CHIP[step.key] || NEXT_STEP_CHIP.unknown;
   const first = /\b(\d+)\b/.exec(String(step.headline || ""));
   let label = row.count && first ? row.count(Number(first[1])) : row.label;
+  // Parked: the date it comes back, from the server's own headline ("Parked until YYYY-MM-DD …").
+  if (step.key === "parked") {
+    const until = /until (\d{4}-\d{2}-\d{2})/.exec(String(step.headline || ""));
+    if (until) label = `Parked until ${until[1]}`;
+  }
   // Someone else has the ball: say who, never a bare "Correction open".
   if (step.who && WAITING_ON_LABEL[step.who] && step.urgency === "waiting") label = WAITING_ON_LABEL[step.who];
   const tone = step.urgency === "overdue" ? "danger" : row.tone;
@@ -1822,7 +1871,9 @@ function boardCardHtml(p, userMap) {
   // "Take this job" (#432): signed in, on any card that is not already mine. Inline (not myUserId())
   // so this function stays self-contained for the tests that lift it out of the file.
   const me = state.authMe && state.authMe.enabled && state.authMe.user ? state.authMe.user.id : "";
-  const permit = p.readyForIssue ? "ready for issue" : (p.latestPermitLabel || (p.latestPermitOutcome ? p.latestPermitOutcome.replaceAll("_", " ") : ""));
+  // readyForIssue is also true for an issued permit (#737): say "issued" when that is the latest reading.
+  const permitIssued = p.latestPermitOutcome === "issued" || p.status === "issued";
+  const permit = p.readyForIssue ? (permitIssued ? "issued" : "ready for issue") : (p.latestPermitLabel || (p.latestPermitOutcome ? p.latestPermitOutcome.replaceAll("_", " ") : ""));
   const nem = p.nemApproved ? "NEM approved" : (p.latestNemLabel || (p.latestNemOutcome ? p.latestNemOutcome.replaceAll("_", " ") : ""));
   const active = p.id === state.selectedProjectId ? " active" : "";
   const attn = boardAttention(p);
@@ -2907,6 +2958,8 @@ async function handlePaymentAction(action, track, btn) {
     const res = await api(`/api/projects/${id}/payment/${path}`, { method: "POST", body: JSON.stringify(body) });
     state.paymentQuotes = { ...(state.paymentQuotes || {}), [res.quote.track]: res.quote };
     renderPaymentPanel();
+    // The banner's "Who acts: The customer · BLOCKED" was the payment hold: re-read it now, not on reload (#737).
+    if (state.selectedProjectId === id) { await loadNextStep(id); renderNextStep(); }
     if (action === "mark-paid") showMessage(`Client payment recorded — ${res.quote.track} staging unlocked.`);
   } catch (err) {
     showMessage(`Payment update failed: ${err.message}`, "error");
@@ -3851,7 +3904,10 @@ function clientAskLine(a) {
   const what = a.kind === "credentials" ? "Portal-login link" : "Intake link";
   const day = String(a.sentAt || "").slice(0, 10);
   const needs = Array.isArray(a.needs) && a.needs.length ? ` (${a.needs.slice(0, 3).join("; ")}${a.needs.length > 3 ? "; …" : ""})` : "";
-  const reminder = a.reminderAt ? ` Reminder ${a.reminderStatus === "sent" ? "sent" : `not sent (${a.reminderStatus || "unknown"})`} ${String(a.reminderAt).slice(0, 10)}.` : "";
+  // "by_hand": a person recorded sending the reminder outside Keelix — said as theirs, never as an email we sent.
+  const reminder = !a.reminderAt ? ""
+    : a.reminderStatus === "by_hand" ? ` Reminder sent by hand${a.reminderBy ? ` by ${a.reminderBy}` : ""} ${String(a.reminderAt).slice(0, 10)}.`
+    : ` Reminder ${a.reminderStatus === "sent" ? "sent" : `not sent (${a.reminderStatus || "unknown"})`} ${String(a.reminderAt).slice(0, 10)}.`;
   if (a.deliveryStatus === "sent") return `${what} sent to ${a.recipient} on ${day}${needs}.${reminder}`;
   if (a.deliveryStatus === "failed") return `${what} for ${a.recipient} could not be sent on ${day}${needs}: see the project's communications and send it by hand.`;
   // Held by the client-email switch: recorded, NOT sent, and never sent by itself later.
@@ -3871,7 +3927,8 @@ function nextStepBannerHtml(step, ctx) {
   const tone = step.urgency === "overdue" ? " is-danger"
     : step.urgency === "done" ? " is-done"
       : NEXT_STEP_PROBLEM_KEYS.includes(step.key) || (step.urgency === "today" && step.who === "me" && step.key !== "ready_to_stage") ? " is-warn" : "";
-  const who = NEXT_STEP_WHO[step.who] || "You";
+  // A parked step is set aside, not finished: never "nothing is asked".
+  const who = step.key === "parked" ? "Parked — back by itself on the date" : NEXT_STEP_WHO[step.who] || "You";
   const since = step.since ? String(step.since).slice(0, 10) : "";
   const whys = Array.isArray(step.why) ? step.why.slice(0, 3) : [];
   const cands = Array.isArray(step.recordCandidates) ? step.recordCandidates.filter((cand) => cand && cand.runId && cand.recordNumber) : [];
@@ -3891,6 +3948,18 @@ function nextStepBannerHtml(step, ctx) {
         ? ` <button type="button" class="linklike next-step-fix" data-fix-target="${esc(w.fixTarget)}">Show</button>` : ""}</li>`).join("")}</ul>`
       : "")
     + (button ? `<button type="button" class="secondary next-step-go" data-next-button="${esc(button.id)}">${esc(button.label)} ↓</button>` : "")
+    // HANDED OFF BY HAND (2026-12-01 "finish buttons"): only while the closeout is the team's (no
+    // packet went, none recorded) — the server refuses it otherwise.
+    + (step.key === "handoff_ready" && step.who === "me"
+      ? `<button type="button" class="secondary next-step-by-hand" data-handoff-by-hand="1" title="Record that you gave the installer the handoff yourself. Keelix sends nothing.">Handed off by hand</button>`
+      : "")
+    // PARK UNTIL A DATE (2026-12-01 "finish buttons"): offered only where the server says the step may
+    // be parked (step.parkable — never a running clock); a parked step offers taking it off park.
+    + (step.key === "parked"
+      ? `<button type="button" class="secondary next-step-unpark" data-unpark="1">Take off park</button>`
+      : step.parkable === true
+        ? `<button type="button" class="linklike next-step-park" data-park="1" title="Set this step aside until a date, with a reason. It comes back by itself on that date; nothing about the job changes.">Park until…</button>`
+        : "")
     // UNSURE RECORD NUMBERS (#400): read off the portal after a person's submit, not sure enough to
     // save. Each is one click to confirm; nothing is saved until then. esc() on every value.
     + (cands.length
@@ -3902,7 +3971,12 @@ function nextStepBannerHtml(step, ctx) {
     // THE LINKS THE SERVER EMAILED THE CLIENT (#488): "Sent to <contact> on <date>", or why it did
     // not leave. esc() on every value.
     + (asks.length
-      ? `<ul class="next-step-whys next-step-client-asks">${asks.map((a) => `<li>${esc(clientAskLine(a))}</li>`).join("")}</ul>`
+      ? `<ul class="next-step-whys next-step-client-asks">${asks.map((a) => `<li>${esc(clientAskLine(a))}${
+        // REMINDER SENT BY HAND (2026-12-01 "finish buttons"): only for an ask that reached the client
+        // and has no reminder on record yet — the same refusals the server applies.
+        a.id && a.deliveryStatus === "sent" && !a.reminderAt
+          ? ` <button type="button" class="linklike" data-ask-reminder-by-hand="${esc(a.id)}" title="Record that you reminded the client yourself (call, your own email). Sends nothing; the automatic reminder will not repeat it.">Reminder sent by hand</button>`
+          : ""}</li>`).join("")}</ul>`
       : "")
     + provisional
     + `</span>`;
@@ -4025,6 +4099,18 @@ function renderNextStep() {
     banner.querySelectorAll("button[data-confirm-record]").forEach((b) => {
       const cand = cands[Number(b.dataset.confirmRecord)];
       if (cand) b.addEventListener("click", () => confirmRecordCandidate(cand, b));
+    });
+    banner.querySelectorAll("button[data-ask-reminder-by-hand]").forEach((b) => {
+      b.addEventListener("click", () => recordAskReminderByHand(b.dataset.askReminderByHand, b));
+    });
+    banner.querySelectorAll("button[data-handoff-by-hand]").forEach((b) => {
+      b.addEventListener("click", () => recordHandoffByHand(b));
+    });
+    banner.querySelectorAll("button[data-park]").forEach((b) => {
+      b.addEventListener("click", () => parkSelectedProject(b));
+    });
+    banner.querySelectorAll("button[data-unpark]").forEach((b) => {
+      b.addEventListener("click", () => unparkSelectedProject(b));
     });
     return;
   }
@@ -6261,8 +6347,10 @@ function trackPaymentHtml(t) {
 // "PAID" (#576 item 4): one form under a payment wait or a fee due — the record / permit number the
 // portal shows and the amount actually paid. Server data esc()'d; the press posts to the track's own
 // project-scoped route.
+// A FILED track with neither (paidAfterFiling, 2026-12-01 "finish buttons") takes the same form,
+// folded away: a fee paid after filing is recorded, nothing about the filing changes.
 function trackPaidFormHtml(t) {
-  if (!t || !(t.payment || t.feeDue)) return "";
+  if (!t || !(t.payment || t.feeDue || t.paidAfterFiling)) return "";
   const type = esc(t.type);
   const numberLabel = t.payment ? "Record / application number" : "Permit / record number";
   return `<div class="track-paid-form" style="display:flex;flex-wrap:wrap;gap:6px;align-items:flex-end;margin:6px 0 2px" data-track-paid-form="${type}">
@@ -6281,6 +6369,12 @@ function trackFeeDueHtml(t) {
         <p style="margin:0 0 4px"><strong>Fee due</strong>${t.feeDue.label ? ` <span class="muted">(${esc(t.feeDue.label)})</span>` : ""}: ${esc(t.feeDue.sentence || "")} Automation never pays.</p>
         ${trackPaidFormHtml(t)}
       </div>`
+    : t && t.paidAfterFiling && !t.payment && !t.feeDue
+    ? `<details style="margin:4px 0 6px;font-size:12px" data-track-paid-after-filing="${esc(t.type)}">
+        <summary style="cursor:pointer">Record a fee we paid on this filing</summary>
+        <p class="muted" style="margin:4px 0 2px">For a fee paid on the portal after filing. It is recorded and audited; it changes nothing about the filing. Automation never pays.</p>
+        ${trackPaidFormHtml(t)}
+      </details>`
     : "";
   const paid = Array.isArray(t && t.paid) && t.paid.length
     ? `<p class="muted" style="margin:0 0 4px;font-size:11px" data-track-paid-list="${esc(t.type)}">Paid: ${t.paid.map((p) => `${esc(money(p.amountUsd))} (${esc(p.kind === "filing" ? "filing fee" : "fee")}, ${esc(p.recordNumber)}, ${esc(String(p.paidAt || "").slice(0, 10))}${p.paidBy ? `, ${esc(p.paidBy)}` : ""})${
@@ -7758,6 +7852,12 @@ async function generateIntakeLink() {
   try {
     const res = await api(`/api/projects/${state.selectedProjectId}/intake-request`, { method: "POST", body: "{}" });
     const url = res.url || (location.origin + res.path);
+    if (res.linkProblem) {
+      // The same warning every other client link carries (#737): never copied, never "paste it into an email".
+      if (out) out.innerHTML = `<span class="error">${esc(`Do not send this yet: ${res.linkProblem}. Fix PUBLIC_BASE_URL, then create the link again.`)}</span> <code>${esc(url)}</code>`;
+      showMessage(`Do not send this intake link yet: ${res.linkProblem}.`);
+      return;
+    }
     let copied = false;
     try { await navigator.clipboard.writeText(url); copied = true; } catch (_) { /* clipboard may be blocked */ }
     if (out) out.innerHTML = `${copied ? "✅ Copied to clipboard. " : ""}<a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a>`;
@@ -10916,6 +11016,18 @@ function correctionCardHtml(correction, triage, projectStatus) {
         <button class="secondary" data-reopen-correction="${esc(correction.id)}" style="font-size:12px">Reopen correction form in portal</button>
         <span class="muted" style="font-size:11px">Opens the SUSPENDED filing's own correction form (never a new application, never a cancel/withdraw) and stages revised docs — you review and click the portal's resubmit yourself.</span>
       </div>` : ""}
+      ${!correction.closedAt ? `
+      <div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap" data-close-correction-wrap="${esc(correction.id)}">
+        <select data-close-correction-reason="${esc(correction.id)}" aria-label="Why this correction is closed">
+          <option value="">Close because…</option>
+          <option value="handled_by_hand">Handled by hand</option>
+          <option value="answered_by_reply">Answered by reply</option>
+          <option value="not_a_correction">Not really a correction</option>
+        </select>
+        <button class="secondary" data-close-correction="${esc(correction.id)}" style="font-size:12px">Close correction</button>
+        <span class="muted" style="font-size:11px">Under your name; sends nothing. “Not really” also stops learning from it.</span>
+      </div>` : correction.closeReason ? `
+      <p class="muted" style="margin:6px 0 0;font-size:12px" data-correction-closed-by="${esc(correction.id)}">Closed ${esc(({ handled_by_hand: "— handled by hand", answered_by_reply: "— answered by reply", not_a_correction: "— not really a correction" })[correction.closeReason] || "")} by ${esc(correction.closedBy || "a person")} on ${esc(fmtDate(correction.closedAt, true))}.</p>` : ""}
     </article>`;
 }
 
@@ -11002,6 +11114,30 @@ function renderCorrections() {
         button.disabled = false;
         button.textContent = originalLabel;
       }
+    });
+  });
+
+  // CLOSE A CORRECTION BY HAND (2026-12-01 "finish buttons"): a reason, then a named person. The
+  // toast reports where the SERVER put the project (still filed / ready to re-stage / unchanged).
+  $("corrections").querySelectorAll("button[data-close-correction]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const cid = button.dataset.closeCorrection;
+      const sel = $("corrections").querySelector(`select[data-close-correction-reason="${CSS.escape(cid)}"]`);
+      const reason = sel ? sel.value : "";
+      if (!reason) { showMessage("Pick why the correction is closed first.", "warning"); return; }
+      const by = namedPersonConsent(await authForDecision(), "Close this correction? It stops counting as open and overdue.", "closed it", "a correction is closed under a person's name");
+      if (by == null) return;
+      button.disabled = true;
+      try {
+        const res = await api(`/api/corrections/${encodeURIComponent(cid)}/close-by-hand`, { method: "POST", body: JSON.stringify({ reason, by }) });
+        await selectProject(state.selectedProjectId);
+        const st = res && res.projectStatus;
+        showMessage(st === "ready_to_resubmit"
+          ? "Correction closed. Nothing else is open, and nothing is on file: the project is READY TO RESUBMIT."
+          : st === "submitted"
+          ? "Correction closed. The filing is still on file with the agency: the project is back to waiting on its review."
+          : "Correction closed. Nothing was sent.");
+      } catch (err) { showMessage(err.message, "error"); button.disabled = false; }
     });
   });
 }
@@ -11303,8 +11439,8 @@ function pausedRunBannerHtml(run) {
   if (!run || (run.status !== "paused_for_human" && run.pauseReason !== "mfa_captcha")) return "";
   const label = run.pauseLabel || "Paused - needs a person";
   const next = run.runType === "correction_reopen"
-    ? "Finish it in the open browser window, then check the portal before pressing Reopen correction form in portal again."
-    : "Finish it in the open browser window. Check the portal for a draft before pressing Stage in portal on the track card again.";
+    ? "Finish it in the open browser window (Open portal windows, on the Dashboard), then check the portal before pressing Reopen correction form in portal again."
+    : "Finish it in the open browser window (Open portal windows, on the Dashboard). Check the portal for a draft before pressing Stage in portal on the track card again.";
   return `<p class="submit-gate-check warning" style="margin-top:6px">Portal paused: ${esc(label)}. ${esc(next)}</p>`;
 }
 
@@ -11552,14 +11688,18 @@ function renderClientRecord() {
 }
 
 async function loadClientComms() {
-  state.clientComms = null;
-  if (!state.selectedProjectId) return;
+  // The project this read is FOR: a late answer for a project the person has since left is dropped,
+  // never written over the open project's list (loadProjectResource's rule).
+  const id = state.selectedProjectId;
+  if (!id) { state.clientComms = null; return; }
+  let comms = null;
   try {
-    const comms = await api(`/api/projects/${state.selectedProjectId}/communications`);
-    state.clientComms = Array.isArray(comms) ? comms : null;
+    const answer = await api(`/api/projects/${id}/communications`);
+    comms = Array.isArray(answer) ? answer : null;
   } catch {
-    state.clientComms = null;
+    comms = null;
   }
+  if (state.selectedProjectId === id) state.clientComms = comms;
 }
 
 // `explicitValue`: a value the card itself holds rather than a typed box — the inverter item's
@@ -12542,6 +12682,80 @@ async function captureConfirmation(event) {
     }),
   });
   await afterConfirmationCaptured();
+}
+
+// REMINDER SENT BY HAND (2026-12-01 "finish buttons"): a named person reminded the client about an
+// open ask outside Keelix. Sends nothing; the server stamps the ask's one reminder as theirs.
+async function recordAskReminderByHand(askId, button) {
+  if (!state.selectedProjectId || !askId) return;
+  const by = namedPersonConsent(await authForDecision(), "Record that you reminded the client yourself (a call, your own email)? Keelix sends nothing, and its automatic reminder will not repeat it.", "sent the reminder", "a reminder sent by hand is recorded under a person's name");
+  if (by == null) return;
+  if (button) button.disabled = true;
+  try {
+    await api(`/api/projects/${encodeURIComponent(state.selectedProjectId)}/client-asks/${encodeURIComponent(askId)}/reminder-by-hand`, {
+      method: "POST", body: JSON.stringify({ by }),
+    });
+    await selectProject(state.selectedProjectId);
+    showMessage("Reminder recorded as sent by hand. Nothing was sent by Keelix.", "info");
+  } catch (err) {
+    showMessage(err.message || "Could not record the reminder.", "error");
+    if (button) button.disabled = false;
+  }
+}
+
+// HANDED OFF BY HAND (2026-12-01 "finish buttons"): a named person gave the installer the handoff
+// outside Keelix. Sends nothing; the closeout reads as theirs.
+async function recordHandoffByHand(button) {
+  if (!state.selectedProjectId) return;
+  const by = namedPersonConsent(await authForDecision(), "Record that you gave the installer the handoff yourself (a call, your own email)? Keelix sends nothing.", "handed it off", "a handoff by hand is recorded under a person's name");
+  if (by == null) return;
+  const note = String(window.prompt("Optional note (how it was handed off):", "") || "").trim();
+  if (button) button.disabled = true;
+  try {
+    await api(`/api/projects/${encodeURIComponent(state.selectedProjectId)}/handoff-packet/by-hand`, {
+      method: "POST", body: JSON.stringify({ by, note }),
+    });
+    await selectProject(state.selectedProjectId);
+    showMessage("Recorded as handed off by hand. Nothing was sent by Keelix.", "info");
+  } catch (err) {
+    showMessage(err.message || "Could not record the handoff.", "error");
+    if (button) button.disabled = false;
+  }
+}
+
+// PARK UNTIL A DATE (2026-12-01 "finish buttons"): the date it comes back and why, under a person's
+// name. The server re-checks that the step may be parked and that the date is in the future.
+async function parkSelectedProject(button) {
+  if (!state.selectedProjectId) return;
+  const until = String(window.prompt("Park this job's next step until which date? (YYYY-MM-DD — it comes back by itself that day)", "") || "").trim();
+  if (!until) return;
+  const reason = String(window.prompt("Why is it parked? (shown on the job while parked)", "") || "").trim();
+  if (!reason) { showMessage("Nothing was parked: say why the job is parked.", "warning"); return; }
+  const by = namedPersonConsent(await authForDecision(), `Park this job until ${until}?`, "parked it", "a park is recorded under a person's name");
+  if (by == null) return;
+  if (button) button.disabled = true;
+  try {
+    await api(`/api/projects/${encodeURIComponent(state.selectedProjectId)}/park`, { method: "POST", body: JSON.stringify({ until, reason, by }) });
+    await selectProject(state.selectedProjectId);
+    showMessage(`Parked until ${until}. It comes back by itself that day; nothing about the job changed.`, "info");
+  } catch (err) {
+    showMessage(err.message || "Could not park the job.", "error");
+    if (button) button.disabled = false;
+  }
+}
+async function unparkSelectedProject(button) {
+  if (!state.selectedProjectId) return;
+  const by = namedPersonConsent(await authForDecision(), "Take this job off park now?", "took it off park", "taking a job off park is recorded under a person's name");
+  if (by == null) return;
+  if (button) button.disabled = true;
+  try {
+    await api(`/api/projects/${encodeURIComponent(state.selectedProjectId)}/unpark`, { method: "POST", body: JSON.stringify({ by }) });
+    await selectProject(state.selectedProjectId);
+    showMessage("Taken off park.", "info");
+  } catch (err) {
+    showMessage(err.message || "Could not take the job off park.", "error");
+    if (button) button.disabled = false;
+  }
 }
 
 // A person confirmed a record number read off the portal after their submit (#400, the next-step
@@ -13596,7 +13810,7 @@ async function loadClientCredits(clientId) {
       <strong>${esc(p.packageName)}</strong> <span class="badge ${esc(CREDIT_PURCHASE_BADGE[p.status] || "")}">${esc(p.status)}</span>
       <span class="muted">${billingMoney(p.priceUsd)} · ${n(p.baseCredits + p.bonusCredits)} credits · ${esc(String(p.createdAt).slice(0, 10))} · ${esc(p.provider === "stripe" ? "Stripe" : "recorded by hand")}${p.reference ? ` (${esc(p.reference)})` : ""}</span></div></div>`).join("");
   box.innerHTML = `<p class="clients-creds-hint" style="margin:0 0 4px">
-      ${b.owedCredits > 0 ? `<span class="badge badge-danger">${n(b.owedCredits)} credits owed</span> after a disputed payment: new filings wait until it is settled.` : `<strong>${n(b.availableCredits)}</strong> credits available <span class="muted">(${n(b.paidCredits)} paid, ${n(b.bonusCredits)} bonus${b.nextBonusExpiry ? `, bonus expires ${esc(String(b.nextBonusExpiry).slice(0, 10))}` : ""})</span>`}
+      ${b.owedCredits > 0 ? `<span class="badge badge-danger">${n(b.owedCredits)} credits owed</span> after ${esc(b.owedAfter || "a disputed payment")}: new filings wait until it is settled.` : `<strong>${n(b.availableCredits)}</strong> credits available <span class="muted">(${n(b.paidCredits)} paid, ${n(b.bonusCredits)} bonus${b.nextBonusExpiry ? `, bonus expires ${esc(String(b.nextBonusExpiry).slice(0, 10))}` : ""})</span>`}
       <span class="muted"> · bought ${billingMoney(b.purchasedUsd)}, used ${billingMoney(b.usedValueUsd)}, still owed as service ${billingMoney(b.deferredUsd)}</span></p>
     <p class="muted clients-creds-hint" style="margin:0 0 4px">Credits pay this client's up-front filing fee and come off our fee lines on statements, after the onboarding credit. Never an agency fee.</p>
     ${purchases || '<p class="muted clients-creds-hint">No purchases yet.</p>'}
@@ -13653,7 +13867,7 @@ function renderBillingInvoices(invoices) {
         <button type="button" class="secondary" data-inv-action="print" data-inv-id="${esc(inv.id)}"><span style="white-space:nowrap">View / print</span></button>
         ${open ? `<button type="button" class="secondary" data-inv-action="send" data-inv-id="${esc(inv.id)}"><span style="white-space:nowrap">Email</span></button>` : ""}
         ${inv.status === "draft" ? `<button type="button" class="secondary" data-inv-action="mark-sent" data-inv-id="${esc(inv.id)}"><span style="white-space:nowrap">Mark sent</span></button>` : ""}
-        ${inv.status === "draft" && !inv.externalRef ? `<button type="button" class="secondary" data-inv-action="add-line" data-inv-id="${esc(inv.id)}"><span style="white-space:nowrap">Add onboarding line</span></button>` : ""}
+        ${inv.status === "draft" && !inv.externalRef && !inv.projectId ? `<button type="button" class="secondary" data-inv-action="add-line" data-inv-id="${esc(inv.id)}"><span style="white-space:nowrap">Add onboarding line</span></button>` : ""}
         ${open && !inv.externalRef && state.quickbooks && state.quickbooks.connected && state.quickbooks.syncOn ? `<button type="button" class="secondary" data-inv-action="quickbooks" data-inv-id="${esc(inv.id)}"><span style="white-space:nowrap">Send to QuickBooks</span></button>` : ""}
         ${open ? `<button type="button" class="secondary" data-inv-action="mark-paid" data-inv-id="${esc(inv.id)}"><span style="white-space:nowrap">Mark paid</span></button>` : ""}
         ${open ? `<button type="button" class="danger-button" data-inv-action="void" data-inv-id="${esc(inv.id)}"><span style="white-space:nowrap">Void</span></button>` : ""}

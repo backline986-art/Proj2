@@ -1,4 +1,5 @@
 import { uploadNameRulesFrom } from "../../shared/src/uploadNaming";
+import { clientStagingRefusal } from "./clientStagingRefusal";
 import type {
   ApplicationDocumentPackage,
   ApprovalAcknowledgements,
@@ -96,7 +97,8 @@ import { learnRecordNumberFormat, findCompleteRecipeForProject, findAnyRecipeFor
 import { notServedVerdictInResult } from "../../shared/src/portalNotServed";
 import { notifyClientOfStatusChange, shouldNotifyClient } from "./clientNotifier";
 import { notifyClientOfFiling } from "./clientFilingUpdate";
-import { alertStaffOnCorrection, alertStaffOnRunOutcome, alertStaffOnStageHeld, alertStaffOnStatusChange, alertStaffOnUnmatchedCorrectionEmail, senderDomain } from "./staffAlerts";
+import { alertStaffOnCorrection, alertStaffOnPortalWait, alertStaffOnRunOutcome, alertStaffOnStageHeld, alertStaffOnStatusChange, alertStaffOnUnmatchedCorrectionEmail, senderDomain } from "./staffAlerts";
+import type { PersonWaitNotice } from "../../portal-bot/src/index";
 import { installerHandoffNoteBody, sendInstallerHandoff } from "./installerHandoff";
 // detectPlatform moved with the target INSERT into submittalTracks.ts's ensureCheckTarget; the
 // card's Edit (updatePermitCheckTarget) re-detects with the same function when the URL changes.
@@ -119,7 +121,7 @@ import { STAGE_COUNT, stageForStatus, isBlockedProject } from "./projectStage";
 import { compactNextStep, decideNextStep, loadNextStepFacts, withoutCodeResearch } from "./nextStep";
 import { correctionHoldScope, criticalFieldHoldScope, findingHoldScope, GATE_TRACKS, scopeHoldsTrack, tracksHeld, type GateHoldScope } from "./gateScope";
 import { addAuditLog } from "./audit";
-import { clientLicenceRow, clientStagingOverlay, contractorLicenceForState, getClient, stagingIdentityDisagreement, stagingIdentityPortal } from "./clients";
+import { clientLicenceRow, clientStagingOverlay, contractorLicenceForState, getClient, stagingIdentityDisagreement, stagingIdentityPortal, stagingNeedsNamedContractorLicence } from "./clients";
 import { planSetLicenceWarning } from "./clientMatch";
 import { assertSubmissionPaid } from "./submissionFees";
 import { snapshotFilingQuote } from "./feeAccuracy";
@@ -180,6 +182,7 @@ import {
   learnFromSubmissionConfirmation,
   rebuildKnowledgeRollup,
   relearnCorrection,
+  retractCorrectionLearning,
   findLearnedProfileForProject,
   findKnowledgeForLearn,
   knowledgeResearchHint,
@@ -907,6 +910,9 @@ export function mapCorrection(row: Row): CorrectionRecord {
     newRuleRecommended: bool(row.new_rule_recommended),
     createdAt,
     closedAt,
+    // A person's close by hand (closeCorrectionByHand): why and who. '' for every other close.
+    closeReason: text(row.close_reason) as CorrectionRecord["closeReason"],
+    closedBy: text(row.closed_by),
     dueAt,
     slaDays,
     daysOpen,
@@ -7384,6 +7390,45 @@ export function resolveCorrection(
   return mapCorrection(db.get<Row>("SELECT * FROM corrections WHERE id = ?", [correctionId])!);
 }
 
+/** The reasons a PERSON closes a correction by hand (2026-12-01 review, "finish buttons"). */
+export const CORRECTION_CLOSE_REASONS = ["handled_by_hand", "answered_by_reply", "not_a_correction"] as const;
+export type CorrectionCloseReason = (typeof CORRECTION_CLOSE_REASONS)[number];
+export const CORRECTION_CLOSE_REASON_TEXT: Record<CorrectionCloseReason, string> = {
+  handled_by_hand: "handled by hand",
+  answered_by_reply: "answered by reply",
+  not_a_correction: "not really a correction",
+};
+
+/**
+ * A named person closes an OPEN correction by hand, with one of three reasons. The same close as
+ * resolveCorrection (closed_at, the review items, the project's way back out of the correction
+ * state), plus who and why on the row. "Not really a correction" also stops the knowledge base
+ * learning from it (retractCorrectionLearning — the existing sticky "not a real rejection" path).
+ * Refuses (409) a correction that is already closed: closing it again would re-stamp its date.
+ * Sends nothing and touches no portal.
+ */
+export function closeCorrectionByHand(
+  db: AppDb,
+  correctionId: string,
+  input: { reason: unknown; by: string },
+): CorrectionRecord {
+  const reason = String(input.reason ?? "") as CorrectionCloseReason;
+  if (!CORRECTION_CLOSE_REASONS.includes(reason)) {
+    throw new HttpError(400, `Pick why it is closed: ${CORRECTION_CLOSE_REASONS.map((r) => CORRECTION_CLOSE_REASON_TEXT[r]).join(" / ")}.`);
+  }
+  const by = String(input.by ?? "").trim().slice(0, 120);
+  if (!by) throw new HttpError(400, "A correction is closed by hand under a person's name.");
+  const row = db.get<Row>("SELECT project_id, closed_at FROM corrections WHERE id = ?", [correctionId]);
+  if (!row) throw new HttpError(404, "Correction not found.");
+  if (text(row.closed_at)) throw new HttpError(409, "This correction is already closed.");
+  if (reason === "not_a_correction") {
+    const removed = retractCorrectionLearning(db, correctionId);
+    addAuditLog(db, text(row.project_id), "human", by, "correction.learning_retracted", { correctionId, removedRows: removed, via: "close_by_hand" });
+  }
+  db.run("UPDATE corrections SET close_reason = ?, closed_by = ? WHERE id = ?", [reason, by, correctionId]);
+  return resolveCorrection(db, correctionId, { actor: { type: "human", name: by }, reason });
+}
+
 /**
  * Close any open corrections for a project once its resubmission has actually gone out.
  * Sets resubmitted=1 + closed_at so cycle-time KPIs complete and every "open correction"
@@ -11520,14 +11565,14 @@ export async function prepareSubmission(
   // ROCK-SOLID CLIENT GATE: never stage a submittal without an explicitly assigned
   // client whose CCB/license will be on the filing. This is the guardrail against
   // submitting with the wrong (or default/blank) contractor's info.
+  // One predicate (clientStagingRefusal), which the next step and the autopilot panel read live (#732).
   if (!detail.project.clientId) {
-    throw new HttpError(409, "No submitting client assigned. Assign the client whose CCB/contractor license belongs on this permit before staging — we never submit with default or another client's info.", { needsClient: true });
+    throw new HttpError(409, clientStagingRefusal(detail.project, null)!.sentence, { needsClient: true });
   }
   const submittingClient = getClient(db, detail.project.clientId);
-  // The CCB is Oregon's contractor board: required for an Oregon filing only. Elsewhere the
-  // licence a state requires is on its own form, and the gate reports it (never a CCB demand).
-  if (["OR", ""].includes(String(detail.project.state || "").trim().toUpperCase()) && !submittingClient.ccbLicenseNumber?.trim()) {
-    throw new HttpError(409, `Submitting client "${submittingClient.companyName || submittingClient.legalBusinessName || detail.project.clientId}" has no CCB license number on file. Add it in the Clients tab before staging.`, { needsCcb: true, clientId: detail.project.clientId });
+  const clientRefusal = clientStagingRefusal(detail.project, submittingClient);
+  if (clientRefusal) {
+    throw new HttpError(409, clientRefusal.sentence, clientRefusal.code === "needs_ccb" ? { needsCcb: true, clientId: detail.project.clientId } : { needsClient: true });
   }
 
   // THE EMAIL DOOR (#667). A track whose authority a person has recorded as taking applications by
@@ -12070,6 +12115,11 @@ export async function prepareSubmission(
     loginUrl: credentialUrl || undefined,
     // The replay's existing-draft check (#302): NEM only — the two-part utility portals.
     siteDraft: siteDraftParts,
+    // THE RUN IS WAITING FOR A SECURITY CODE / CAPTCHA (owner process review 2026-12-01): staff hear
+    // it at the park, while the code can still be entered, not when the run ends. Staff only.
+    onPersonWait: (wait: PersonWaitNotice) => {
+      void alertStaffOnPortalWait(db, { projectId, ref: runId, track: track ?? "permit", site: wait.site, kind: wait.kind, sinceMs: wait.since, waitMs: wait.waitMs });
+    },
   };
 
   // UNIVERSAL-FIRST dispatch with SELF-SEED (see selectStagingActor):

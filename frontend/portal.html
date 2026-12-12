@@ -443,10 +443,11 @@
               <div class="card-head">
                 <div class="what">
                   <h3>${u.state === "reading" ? "New job" : "Files you sent"}</h3>
-                  <div class="muted">Sent ${esc(when(u.receivedAt))}${u.state === "reading" ? " · it will show below as a project in about a minute" : " · Keelix will set the job up and it will show below"}</div>
+                  <div class="muted">Sent ${esc(when(u.receivedAt))}${u.state === "reading" ? " · it will show below as a project in about a minute" : u.notice ? "" : " · Keelix will set the job up and it will show below"}</div>
                 </div>
-                <span class="badge${u.state === "reading" ? " warn" : ""}">${esc(u.label)}</span>
+                <span class="badge${u.state === "reading" || u.notice ? " warn" : ""}">${esc(u.label)}</span>
               </div>
+              ${u.notice ? `<p class="needs-you" style="margin:8px 0 0">${esc(u.notice)}</p>` : ""}
               ${files ? `<ul class="done-list">${files}</ul>` : ""}
             </div>`;
         }).join("");
@@ -539,7 +540,7 @@
               <p class="lede">${projects.length
                 ? `${projects.length} project${projects.length === 1 ? "" : "s"} tracked here. Reload this page any time for the latest status.`
                 : uploads.length ? "Keelix has your files. The job will appear here as soon as it is set up."
-                : "Every job you send us is tracked here, from filing to permission to operate."}</p>
+                : "Every job you send us is tracked here, from filing to approval."}</p>
               ${yours ? `<div class="needs-you">${yours} need${yours === 1 ? "s" : ""} something from you</div>` : ""}
               ${projects.length || uploadCards ? `<div><a class="cta" href="${esc(uploadHref(token))}">${PLUS_ICON} Send a new job</a> <span id="creditsLinkSlot"></span></div>` : `<span id="creditsLinkSlot"></span>`}
             </div>
@@ -840,7 +841,7 @@
               <p class="eyebrow">A little more for your next project</p>
               <h1>Add credits. Keep projects moving.</h1>
               <p class="lede">${b.owedCredits > 0
-                ? `Your account owes ${esc(fmtCredits(b.owedCredits))} credits after a disputed payment. New filings wait until it is settled: contact your Keelix contact.`
+                ? `Your account owes ${esc(fmtCredits(b.owedCredits))} credits after ${esc(b.owedAfter || "a disputed payment")}. New filings wait until it is settled: contact your Keelix contact.`
                 : `Credit balance: <strong>${esc(fmtCredits(b.availableCredits))}</strong> credits${b.bonusCredits ? ` (${esc(fmtCredits(b.bonusCredits))} bonus${b.nextBonusExpiry ? `, used first, good until ${esc(when(b.nextBonusExpiry))}` : ""})` : ""}. Credits pay our filing fees automatically before each job is filed.`}</p>
             </div>
           </div>

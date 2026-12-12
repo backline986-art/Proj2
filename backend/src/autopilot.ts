@@ -41,6 +41,8 @@ import { stageForStatus } from "./projectStage";
 import { paymentNeededForRun } from "./feePause";
 import { decideNextStep, gateBlockerHoldsTrack, loadFullNextStepFacts, reviewInfoFromResultJson, reviewerBlockerList, reviewerBlockersFor, reviewerGateRead, stagingFailedFor, withoutCodeResearch, type NextStepFacts, type ReviewMismatch } from "./nextStep";
 import { portalAutomationDisabled } from "../../portal-bot/src/browser";
+import { listOpenPortalWindows, type OpenPortalWindow } from "../../portal-bot/src/openWindows";
+import { SECURITY_CODE_EXPIRY_MINUTES, personWaitLine, personWaitWords } from "../../shared/src/personWait";
 import { projectClassHoldReason } from "./projectClassHold";
 import { billingHoldSentence, clientBillingHold } from "./invoiceCollections";
 import { pauseReasonLabel } from "../../shared/src/pauseReason";
@@ -337,6 +339,39 @@ function reviewInfoFromRun(run: Row | null): { reviewMismatches: ReviewMismatch[
   return reviewInfoFromResultJson(run?.result_json);
 }
 
+/** A run of this project parked at a security code / CAPTCHA right now (portal-bot openWindows), or
+ *  null. In memory, this process only. */
+export function livePersonWaitFor(projectId: string, windows: OpenPortalWindow[] = listOpenPortalWindows()): OpenPortalWindow | null {
+  return windows.find((w) => w.why === "person_wait" && w.projectId === projectId) ?? null;
+}
+
+/** "Waiting for a security code since 10:42 (3 min) …": what the parked run waits for and what to do. */
+export function livePersonWaitMessage(wait: OpenPortalWindow, nowMs: number): string {
+  const since = Date.parse(wait.since);
+  const line = Number.isFinite(since) ? personWaitLine(wait.waitKind ?? "challenge", since, nowMs) : personWaitWords(wait.waitKind ?? "challenge");
+  const what = wait.waitKind === "captcha" ? "Solve the CAPTCHA" : wait.waitKind === "security_code" ? "Enter the security code" : "Complete the security code or CAPTCHA";
+  const expiry = wait.waitKind === "captcha" ? "" : ` A code usually expires in about ${SECURITY_CODE_EXPIRY_MINUTES} minutes.`;
+  return `${line}${wait.site ? ` on ${wait.site}` : ""}. ${what} in the portal window the run holds open on the server; the run goes on once the portal moves past it. Automation never types, requests or solves it.${expiry}`;
+}
+
+/**
+ * WHAT A PAUSED RUN SAYS ON THE AUTOPILOT PANEL (owner process review 2026-12-01). Only a run that
+ * stopped at a security code or CAPTCHA is called one; every other pause (a fee page, a signer, a
+ * stop before review…) names its own code and the run's own first line. The run is over by now, so
+ * nothing here says it is still waiting.
+ */
+export function pausedRunMessage(run: { pauseReason: string | null; errorMessage: string; startedAt: string }): string {
+  const at = run.startedAt ? ` (run started ${String(run.startedAt).slice(0, 16).replace("T", " ")} UTC)` : "";
+  if (run.pauseReason === "mfa_captcha") {
+    // mfa_captcha is raised at login AND mid-run, even on the review page after a draft exists
+    // (89dade7 / #409): never "nothing was staged", and a draft check comes before any re-stage.
+    return `The portal stopped at a security code or CAPTCHA${at}. Automation never enters it. If its window is still open (Open portal windows, on the Dashboard), complete it there. Otherwise check the portal for a draft before staging this track again when someone can enter the code (a code usually expires in about ${SECURITY_CODE_EXPIRY_MINUTES} minutes).`;
+  }
+  const own = String(run.errorMessage || "").split(/\r?\n/)[0].trim().slice(0, 300);
+  const code = run.pauseReason ? run.pauseReason.replace(/_/g, " ") : "a reason the run did not name";
+  return `The portal run is paused for a person (${code})${at}${own ? `: ${own}` : "; see the run log on the project"}.`;
+}
+
 // Derive the current autopilot snapshot for the UI from the project status, the
 // latest portal run, and the latest autopilot job result. No dedicated table —
 // the state machine is a pure function of state we already persist.
@@ -408,6 +443,12 @@ function autopilotStateOnce(db: AppDb, projectId: string): AutopilotState {
           ? personHolds.map((r) => r.refusal.sentence).join(" ")
         : stillToStage.length === 0
           ? "Every required track is already staged or filed — re-staging would open a duplicate draft. Submit the staged application(s) in the portal."
+          // #732: the staging door's client gate and late-invoice hold, read live — an enabled Stage
+          // beside them only runs into the same refusal again.
+          : facts.clientRefusal
+            ? facts.clientRefusal.sentence
+          : facts.billingHold?.length
+            ? billingHoldSentence(facts.billingHold as Parameters<typeof billingHoldSentence>[0])
           : stageGateBlockers.length
             ? `The submit gate holds back the ${stillToStage.filter((t) => heldTracks.has(t)).join(", ")} filing(s): ${stageGateBlockers.map((b) => b.nextAction.replace(/[.\s]+$/, "")).join("; ")}.`
               + (freeTracks.length ? ` The ${freeTracks.join(", ")} track(s) can be staged on their own from the track card.` : "")
@@ -435,8 +476,9 @@ function autopilotStateOnce(db: AppDb, projectId: string): AutopilotState {
   if (pausedRun) {
     return {
       projectId, phase: "paused_for_human", stage: "Portal paused for human",
-      // The run's OWN reason, never a blanket "MFA/CAPTCHA" (shared/src/pauseReason.ts).
-      message: `Portal run paused: ${pauseReasonLabel(pausedRun.pauseReason)}. A person must finish it in the open browser.`,
+      // The run's OWN reason, never a blanket "MFA/CAPTCHA" (shared/src/pauseReason.ts), then its own
+      // words (owner process review 2026-12-01): every pause used to read as MFA/CAPTCHA.
+      message: `Portal run paused: ${pauseReasonLabel(pausedRun.pauseReason)}. ${pausedRunMessage(pausedRun)}`,
       blockers: [], canApprove: false, approveDisabledReason: "A portal run is paused for a person.",
       pauseReason: pausedRun.pauseReason ?? "human input required", portalRunId: pausedRun.id, updatedAt: ts,
       ...noReview, ...stageInfo,
@@ -551,6 +593,12 @@ function autopilotStateOnce(db: AppDb, projectId: string): AutopilotState {
   }
 
   if (jobInFlight) {
+    // A RUN OF THIS JOB IS PARKED AT A SECURITY CODE / CAPTCHA RIGHT NOW (owner process review
+    // 2026-12-01): say so, and since when, instead of "running". The phase is unchanged.
+    const wait = livePersonWaitFor(projectId);
+    if (wait) {
+      return { projectId, phase: "running", stage: personWaitWords(wait.waitKind ?? "challenge"), message: livePersonWaitMessage(wait, Date.now()), blockers: [], canApprove: false, approveDisabledReason: "A portal run is waiting for a person.", pauseReason: null, portalRunId: wait.runId, updatedAt: ts, ...noReview, ...stageInfo };
+    }
     return { projectId, phase: "running", stage: "Autopilot running", message: "Running QC → build → reviewer gate → stage.", blockers: [], canApprove: false, approveDisabledReason: "Autopilot is running.", pauseReason: null, portalRunId: null, updatedAt: ts, ...noReview, ...stageInfo };
   }
 
@@ -575,6 +623,8 @@ function autopilotStateOnce(db: AppDb, projectId: string): AutopilotState {
     ...(stillToStage.length ? [] : personHolds.map(refusedTrackBlocker)),
     ...stagingFailed.map((t) => ({ code: "stage_failed", detail: `${t.track}: ${t.latestRun?.errorMessage || "the staging run failed before the review screen — see the run's debug bundle"}` })),
     ...(unpaid.length ? [{ code: "payment_required", detail: `Payment required before staging ${unpaid.map((t) => t.track).join(", ")}: this client bills per submission — collect it on the Payment screen, then mark it paid.` }] : []),
+    // The staging door's client gate (#732), live: the same predicate prepareSubmission refuses on.
+    ...(stillToStage.length && facts.clientRefusal && !facts.gate?.blockers.some((b) => b.id === "submitting-client") ? [{ code: facts.clientRefusal.code, detail: facts.clientRefusal.sentence }] : []),
     // A late invoice holding this client's new filings (#199): the staging door's own 402, live.
     ...(stillToStage.length && billingHold.length ? [{ code: "payment_required", detail: billingHoldSentence(billingHold) }] : []),
     // Only the gate blockers that hold a filing still to be made, each worded for the tracks it
@@ -836,6 +886,25 @@ export async function runAutopilotSegmentA(
         // the same one filing.
         const perJobQuestions = (err.details as { unansweredPortalQuestions?: unknown } | undefined)?.unansweredPortalQuestions;
         const missingInputs = (err.details as { missingRecipeInputs?: unknown } | undefined)?.missingRecipeInputs;
+        // #733: A REFUSAL OF THE NEM FILING'S OWN INPUTS HOLDS ONLY THE NEM TRACK. The utility bill wait
+        // (#511: "the permit side is not held by this"), the NEM portal's own fields and the NEM package's
+        // own documents are refused per track — prepareSubmission scopes each to the track it stages
+        // (validatePortalFields / billWaitFields / stagingMissingDocuments). requiredTracks lists NEM
+        // first, so returning here left the building and electrical permits "not started" while the
+        // message promised they were not held. Each permit track still meets every one of its own gates
+        // in its own prepareSubmission call and still stops at review (rule 1); nothing here picks a
+        // portal (rule 5). A permit track's refusal is unchanged: it still stops the run.
+        const nemDetails = (err.details ?? {}) as { missingPortalFields?: unknown; missingDocuments?: unknown };
+        const nemOwnRefusal = t === "nem" && (
+          (Array.isArray(nemDetails.missingPortalFields) && nemDetails.missingPortalFields.length > 0)
+          || (Array.isArray(nemDetails.missingDocuments) && nemDetails.missingDocuments.length > 0));
+        if (nemOwnRefusal) {
+          trackBlockers.push(...blockers);
+          logger.warn("autopilot", "Segment A: the NEM filing is held by its own inputs — holding NEM, staging the permit tracks", {
+            project: projectId, track: t, ms: `${Math.round(performance.now() - t0)}ms`,
+          });
+          continue;
+        }
         if ((Array.isArray(perJobQuestions) && perJobQuestions.length) || (Array.isArray(missingInputs) && missingInputs.length)) {
           trackBlockers.push(...blockers);
           logger.warn("autopilot", "Segment A: this track's recipe needs per-job answers or fields the job does not have — holding this track, staging the rest", {
